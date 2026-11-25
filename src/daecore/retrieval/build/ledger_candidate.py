@@ -25,7 +25,7 @@ from daecore.retrieval.build import identity, pipeline, state, vectors
 from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.metrics import BuildMetrics
 from daecore.retrieval.corpus_date import GitState
-from daecore.storage.index import chunk_projection, metadata
+from daecore.storage.index import chunk_projection, file_ledger, metadata
 
 
 class NotSameLayout(ValueError):
@@ -105,8 +105,12 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         state.initialize_ledger_build_state(conn, contract=contract,
                                             basis_sha256=ledger_basis(serving_path, contract, workspaces),
                                             build_id=uuid4().hex, started_at=_utc_text())
-        outcomes = {workspace.workspace_id: _bring_up_to_date(conn, workspace, embed=embedded, now=now)
-                    for workspace in workspaces}
+        outcomes, looks = {}, {}
+        for workspace in workspaces:
+            outcomes[workspace.workspace_id], look = _bring_up_to_date(conn, workspace, embed=embedded, now=now)
+            if look is not None:
+                looks[workspace.workspace_id] = look
+        _verify_ledger(conn, serving, workspaces, outcomes, looks)
         state.complete_stage(conn, stage='rows', item_ids=state.corpus_membership(conn), completed_at=_utc_text(),
                              ordered_unique=True)
         conn.commit()
@@ -166,23 +170,132 @@ def _available(workspace: CandidateWorkspace) -> bool:
         return False
 
 
-def _bring_up_to_date(conn, workspace: CandidateWorkspace, *, embed, now: datetime) -> str:
-    """Bring one workspace's rows in the candidate up to its files, or say why they are carried as the copy holds
-    them: ``settled``, ``unavailable`` or ``policy deferred``."""
+@dataclass(frozen=True)
+class _Look:
+    """The last look a settled workspace's build took: what its rows are checked against before the seal."""
+
+    survey: object
+    result: sweep.SweepResult
+
+
+def _bring_up_to_date(conn, workspace: CandidateWorkspace, *, embed, now: datetime) -> tuple[str, _Look | None]:
+    """Bring one workspace's rows in the candidate up to its files and return its last look, or say why they are
+    carried as the copy holds them: ``settled``, ``unavailable`` or ``policy deferred``."""
     if not _available(workspace):
-        return 'unavailable'
+        return 'unavailable', None
     sources = sweep.workspace_sources(workspace.policy)
     policy_sha256 = workspace.policy.policy_hash
+    surveys = []
+
+    def survey():
+        surveys[:] = [workspace.survey()]
+        return surveys[0]
+
     if sweep.needs_policy_pass(conn, workspace.workspace_id, policy_sha256):
-        passed = sweep.apply_policy(conn, workspace.workspace_id, workspace.root, workspace.survey,
+        passed = sweep.apply_policy(conn, workspace.workspace_id, workspace.root, survey,
                                     policy_sha256=policy_sha256, sources=sources, now=now)
         if not passed.applied:
             # Its files wait for a policy pass, and the ingestion step reads none of them before it.
-            return 'policy deferred'
-    sweep.settle_candidate(workspace.config, conn, workspace.workspace_id, workspace.root,
-                           survey_for=workspace.survey, sources=sources, policy_sha256=policy_sha256,
-                           ignore_rules=workspace.ignore_rules(), embed=embed, now=now)
-    return 'settled'
+            return 'policy deferred', None
+    result = sweep.settle_candidate(workspace.config, conn, workspace.workspace_id, workspace.root,
+                                    survey_for=survey, sources=sources, policy_sha256=policy_sha256,
+                                    ignore_rules=workspace.ignore_rules(), embed=embed, now=now)
+    return 'settled', _Look(surveys[0], result)
+
+
+def _verify_ledger(conn, serving, workspaces: tuple[CandidateWorkspace, ...], outcomes: dict[str, str],
+                   looks: dict[str, _Look]) -> None:
+    """Check the candidate's file ledger against what the build saw, before the seal binds it.
+
+    A workspace brought up to date holds a row for every file its last look selected, under the owner that look
+    chose, and no row the look does not account for. A workspace the build kept as the copy held it holds the
+    predecessor's rows unchanged. In every workspace, each file's passages are as many as its row records.
+    """
+    by_id = {workspace.workspace_id: workspace for workspace in workspaces}
+    faults = [fault for workspace_id, look in looks.items() for fault in _settled_faults(conn, by_id[workspace_id], look)]
+    kept = (_workspace_ids(serving) | set(outcomes)) - set(looks)
+    for workspace_id in sorted(kept):
+        owed = by_id[workspace_id].policy.policy_hash if outcomes.get(workspace_id) == 'policy deferred' else None
+        faults += _kept_faults(conn, serving, workspace_id, owed)
+    faults += _passage_faults(conn)
+    if faults:
+        more = f' (and {len(faults) - 5} more)' if len(faults) > 5 else ''
+        raise state.BuildStateIntegrityError(
+            f'candidate file ledger disagrees with what the build saw: {"; ".join(faults[:5])}{more}')
+
+
+def _settled_faults(conn, workspace: CandidateWorkspace, look: _Look) -> list[str]:
+    workspace_id, survey = workspace.workspace_id, look.survey
+    faults = []
+    record = file_ledger.read_workspace(conn, workspace_id)
+    if record is None or record.policy_sha256 != workspace.policy.policy_hash or record.policy_owed is not None:
+        faults.append(f'{workspace_id} does not record the policy the build applied')
+    rows = file_ledger.read_files(conn, workspace_id)
+    for key, seen in survey.files.items():
+        row = rows.get(key)
+        if row is None:
+            faults.append(f'{workspace_id}: {key} is selected but has no row')
+            continue
+        held = (row.lane, row.source_name, row.selected_as)
+        # An owner that rests on an earlier declaration the look could not list stays as it was.
+        chosen = held if survey.provisional(seen) else (seen.lane, seen.source_name, seen.spelling)
+        if held != chosen:
+            faults.append(f'{workspace_id}: {key} is owned by {held[1] or held[0]}, not {chosen[1] or chosen[0]}')
+    for key, row in rows.items():
+        # A row the look did not select stays while a loss is owed for it, or where the look could not see.
+        if key not in survey.files and row.pending not in file_ledger.LOSS_PENDING and key not in look.result.unexamined \
+                and not _under(key, survey.unlisted):
+            faults.append(f'{workspace_id}: {key} has a row but is neither selected nor owed a loss')
+    return faults
+
+
+def _under(key: str, folders) -> bool:
+    return any(folder == '.' or key == folder or key.startswith(f'{folder}/') for folder in folders)
+
+
+def _kept_faults(conn, serving, workspace_id: str, owed: str | None) -> list[str]:
+    faults = []
+    rows_before = [item for item in file_ledger.membership(serving, workspace_id) if item.startswith('file:')]
+    rows_after = [item for item in file_ledger.membership(conn, workspace_id) if item.startswith('file:')]
+    if rows_before != rows_after:
+        faults.append(f'{workspace_id} was kept as the copy held it, but its rows changed')
+    before, after = file_ledger.read_workspace(serving, workspace_id), file_ledger.read_workspace(conn, workspace_id)
+    if owed is None:
+        if after != before:
+            faults.append(f'{workspace_id} was kept as the copy held it, but its record changed')
+    elif after is None or after.policy_owed != owed or after.policy_sha256 != (before and before.policy_sha256):
+        faults.append(f'{workspace_id} does not record the policy it still owes')
+    return faults
+
+
+def _passage_faults(conn) -> list[str]:
+    """Each file's passages against its row: as many as the row records, all built under the lane, and for a
+    declared file the declaration, that the row records them built under. A discovered passage's source name
+    differs between routes, so only its lane is compared."""
+    stored: dict[tuple[str, str], tuple[int, set]] = {}
+    for workspace_id, source_path, origin, source, count in conn.execute(
+            'SELECT workspace_id, source_path, origin, source, COUNT(*) FROM chunks WHERE memory_id IS NULL '
+            'GROUP BY workspace_id, source_path, origin, source'):
+        total, built = stored.setdefault((str(workspace_id), str(source_path)), (0, set()))
+        built.add((origin, str(source) if origin == 'declared' else None))
+        stored[(str(workspace_id), str(source_path))] = (total + int(count), built)
+    recorded = {(str(row[0]), str(row[1])): (int(row[2]), (row[3], row[4])) for row in conn.execute(
+        'SELECT workspace_id, source_path, passage_count, stored_lane, stored_source_name FROM ledger_files '
+        'WHERE passage_count > 0')}
+    faults = []
+    for key in sorted(stored.keys() | recorded.keys()):
+        count, built = stored.get(key, (0, set()))
+        records, owner = recorded.get(key, (0, None))
+        if count != records:
+            faults.append(f'{key[0]}: {key[1]} has {count} passages, its row records {records}')
+        elif built != {owner}:
+            faults.append(f'{key[0]}: {key[1]} has passages built under another owner than its row records')
+    return faults
+
+
+def _workspace_ids(conn) -> set[str]:
+    return {str(row[0]) for row in conn.execute(
+        'SELECT workspace_id FROM ledger_workspaces UNION SELECT workspace_id FROM ledger_files')}
 
 
 def _utc_text() -> str:

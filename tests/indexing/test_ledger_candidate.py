@@ -14,12 +14,13 @@ import pytest
 from daecore.config import load_authority_document, load_config, resolve_workspace_policy
 from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal
 from daecore.retrieval import embedders, workspace_resolution
-from daecore.retrieval.build import global_build
+from daecore.retrieval.build import global_build, state
 from daecore.retrieval.build.ledger_candidate import (
     CandidateWorkspace,
     NotSameLayout,
     build_ledger_candidate,
 )
+from daecore.retrieval.build.state import BuildStateIntegrityError
 from daecore.storage.index import (
     chunk_projection,
     connections,
@@ -383,3 +384,159 @@ def test_a_new_workspace_whose_root_cannot_be_listed_takes_nothing(tmp_path):
     rows = _rows(candidate, 'ws-c')
     assert (rows['chunks'], rows['ledger']) == ([], {})
     assert rows['record'].policy_owed == resolve_workspace_policy(load_authority_document(), 'ws-c').policy_hash
+
+
+def _damaged_after_settling(monkeypatch, damage) -> None:
+    """Let each workspace settle as usual, then damage the candidate before the build checks and seals it."""
+    from daecore.retrieval import sweep
+
+    real = sweep.settle_candidate
+
+    def settle(config, conn, workspace_id, *args, **kwargs):
+        result = real(config, conn, workspace_id, *args, **kwargs)
+        damage(conn)
+        conn.commit()
+        return result
+
+    monkeypatch.setattr(sweep, 'settle_candidate', settle)
+
+
+@contextmanager
+def _held_open(path: Path):
+    """Every open of ``path`` fails as a file another program holds does."""
+    from daecore import source_capture
+
+    real = source_capture.open_checked_regular
+
+    def refuse(target, *args, **kwargs):
+        if Path(target).name == path.name:
+            raise PermissionError(13, 'The process cannot access the file', str(target))
+        return real(target, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(source_capture, 'open_checked_regular', refuse)
+        yield
+
+
+def test_a_candidate_missing_the_row_of_a_file_still_waiting_is_refused(tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md')}})
+    workspaces.write('ws-a', 'b.md', _note('b.md') + b'edited')
+    # Held open, its read fails, so its row waits for a retry when the damage takes it.
+    _damaged_after_settling(monkeypatch, lambda conn: conn.execute(
+        "DELETE FROM ledger_files WHERE workspace_id = 'ws-a' AND source_path = 'docs/b.md' AND pending = 'read'"))
+
+    with _held_open(workspaces.roots['ws-a'] / 'docs' / 'b.md'), \
+            pytest.raises(BuildStateIntegrityError, match='docs/b.md is selected but has no row'):
+        workspaces.candidate('ws-a')
+
+
+def test_a_candidate_whose_file_has_another_owner_than_the_first_declaration_is_refused(tmp_path, monkeypatch):
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md')}})
+    first = '[[workspace."ws-a".sources]]\nname = "first"\npath = "docs"\nfiles = ["a.md"]\n'
+    second = '[[workspace."ws-a".sources]]\nname = "second"\npath = "docs"\nfiles = ["*"]\n'
+    sync_authority_with_registry({'ws-a': first + second})
+    # Row and passages move together to the later declaration, so only the owner the look chose disagrees.
+    _damaged_after_settling(monkeypatch, lambda conn: conn.executescript(
+        "UPDATE ledger_files SET source_name = 'second', stored_source_name = 'second' "
+        "WHERE workspace_id = 'ws-a' AND source_path = 'docs/a.md';"
+        "UPDATE chunks SET source = 'second' WHERE workspace_id = 'ws-a' AND source_path = 'docs/a.md';"))
+
+    with pytest.raises(BuildStateIntegrityError, match='docs/a.md is owned by second, not first'):
+        workspaces.candidate('ws-a')
+
+
+@pytest.mark.parametrize(('damage', 'refusal'), [
+    ("UPDATE ledger_files SET pending = 'read', queued_at = '2026-11-25T12:00:00+00:00' WHERE workspace_id = 'ws-b'",
+     'ws-b was kept as the copy held it, but its rows changed'),
+    ("UPDATE ledger_workspaces SET walk_error = 'damaged' WHERE workspace_id = 'ws-b'",
+     'ws-b was kept as the copy held it, but its record changed'),
+])
+def test_a_candidate_that_changed_a_kept_workspace_is_refused(tmp_path, monkeypatch, damage, refusal):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+    _damaged_after_settling(monkeypatch, lambda conn: conn.execute(damage))
+
+    with pytest.raises(BuildStateIntegrityError, match=refusal):
+        workspaces.candidate('ws-a')
+
+
+def test_an_owner_that_rests_on_an_earlier_declaration_the_look_could_not_list_is_kept(tmp_path, monkeypatch):
+    import os
+
+    from daecore import filesystem_walk
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    root = workspaces.roots['ws-a']
+    (root / 'real').mkdir()
+    (root / 'real' / 'x.md').write_bytes(_note('x.md'))
+    if os.name == 'nt':
+        import _winapi
+
+        _winapi.CreateJunction(str(root / 'real'), str(root / 'docs' / 'linked'))
+    else:
+        (root / 'docs' / 'linked').symlink_to(root / 'real', target_is_directory=True)
+    # The first declaration reaches the file through the link, the second names it.
+    sync_authority_with_registry({'ws-a': '[[workspace."ws-a".sources]]\nname = "first"\npath = "docs"\n'
+                                          'files = ["linked/x.md"]\n[[workspace."ws-a".sources]]\nname = "second"\n'
+                                          'path = "real/x.md"\n'})
+    workspaces.full_build()
+    real = filesystem_walk.os.scandir
+
+    def scandir(path):
+        if os.path.basename(os.fspath(path).rstrip('\\/')) == 'docs':
+            raise PermissionError(13, 'denied', os.fspath(path))
+        return real(path)
+
+    monkeypatch.setattr(filesystem_walk.os, 'scandir', scandir)
+
+    # Only the second declaration is seen to select the file; the first may still, so its owner stands.
+    candidate, result = workspaces.candidate('ws-a')
+
+    assert (result['outcomes'], _rows(candidate, 'ws-a')['ledger']['real/x.md'].source_name) == (
+        {'ws-a': 'settled'}, 'first')
+
+
+@pytest.mark.parametrize(('damage', 'refusal'), [
+    ("DELETE FROM chunks WHERE workspace_id = 'ws-a' AND source_path = 'docs/a.md'",
+     'docs/a.md has 0 passages, its row records 1'),
+    # As many passages as the row records, built under another declaration than the one it records.
+    ("UPDATE chunks SET source = 'notes' WHERE workspace_id = 'ws-a' AND source_path = 'docs/a.md'",
+     'docs/a.md has passages built under another owner than its row records'),
+], ids=['missing', 'another owner'])
+def test_a_candidate_whose_passages_disagree_with_their_row_is_refused(tmp_path, monkeypatch, damage, refusal):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md')}})
+    _damaged_after_settling(monkeypatch, lambda conn: conn.execute(damage))
+
+    with pytest.raises(BuildStateIntegrityError, match=refusal):
+        workspaces.candidate('ws-a')
+
+
+@pytest.mark.parametrize(('damage', 'refusal'), [
+    ("INSERT INTO ledger_files (workspace_id, source_path, lane, source_name) "
+     "VALUES ('ws-a', 'docs/ghost.md', 'declared', 'docs')",
+     'docs/ghost.md has a row but is neither selected nor owed a loss'),
+    (f"UPDATE ledger_workspaces SET policy_owed = '{'0' * 64}' WHERE workspace_id = 'ws-a'",
+     'ws-a does not record the policy the build applied'),
+])
+def test_a_candidate_whose_ledger_holds_what_the_look_did_not_see_is_refused(tmp_path, monkeypatch, damage, refusal):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    _damaged_after_settling(monkeypatch, lambda conn: conn.execute(damage))
+
+    with pytest.raises(BuildStateIntegrityError, match=refusal):
+        workspaces.candidate('ws-a')
+
+
+def test_a_sealed_candidate_whose_ledger_changed_no_longer_matches_its_receipt(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md')}})
+    candidate, _result = workspaces.candidate('ws-a')
+
+    with closing(connections.open_db(candidate)) as conn:
+        receipt = state.read_finalized_build_receipt(conn)
+        state.verify_finalized_build_receipt(conn, receipt)
+        # A row lost after the seal, as a damaged or edited candidate could lose it.
+        conn.execute("DELETE FROM ledger_files WHERE workspace_id = 'ws-a' AND source_path = 'docs/b.md'")
+        conn.commit()
+        with pytest.raises(BuildStateIntegrityError, match='does not match candidate file ledger'):
+            state.verify_finalized_build_receipt(conn, receipt)

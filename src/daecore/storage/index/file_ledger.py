@@ -5,7 +5,9 @@ ledger to decide anything yet: tests check it against the inventory, manifest an
 """
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Iterator
 from dataclasses import astuple, dataclass, fields, replace
 
 from daecore.sqlite_identity import sql_contract_tokens
@@ -197,6 +199,8 @@ class LedgerWorkspace:
 _FILE_COLUMNS = tuple(field.name for field in fields(LedgerFile))
 _RECHECK = _FILE_COLUMNS.index('recheck')
 _WORKSPACE_COLUMNS = tuple(field.name for field in fields(LedgerWorkspace))
+# What a row can be owed for a loss: proven, waiting for a look that can prove it, or held by a guard.
+LOSS_PENDING = frozenset({'withdraw', 'confirm', 'held'})
 
 
 def init_file_ledger(conn) -> None:
@@ -347,8 +351,36 @@ def read_workspace(conn, workspace_id: str) -> LedgerWorkspace | None:
     return LedgerWorkspace(*values[:3], bool(values[3]), *values[4:])
 
 
+# What a file's row says the index holds and owes for it; attempts, observations, counters and times are left out.
+_MEMBERSHIP_FILE = ('lane', 'source_name', 'selected_as', 'stored_fingerprint', 'stored_reader', 'stored_lane',
+                    'stored_source_name', 'stored_parser_options', 'passage_count', 'verdict', 'reason',
+                    'verdict_fingerprint', 'verdict_reader', 'pending')
+
+
+def membership(conn, workspace_id: str | None = None) -> Iterator[str]:
+    """The ledger's membership as a strictly increasing stream, of every workspace or of one: one item per file
+    row, in workspace and path order, then one per workspace record.
+
+    A file's item names its owner and spelling, its verdict, what its stored passages were built under and what it
+    is owed; a workspace's item its policy, any policy it owes, its ignore files, and the folders its last walk
+    could not list. Counters and times are left out.
+    """
+    where = ' WHERE workspace_id = ?' if workspace_id is not None else ''
+    bound = (workspace_id,) if workspace_id is not None else ()
+    for row in conn.execute(f"SELECT workspace_id, source_path, {', '.join(_MEMBERSHIP_FILE)} FROM ledger_files"
+                            f'{where} ORDER BY workspace_id, source_path', bound):
+        values = tuple(row)
+        yield f'file:{values[0]}\x00{values[1]}\x00{json.dumps(values[2:], ensure_ascii=False, separators=(",", ":"))}'
+    for row in conn.execute('SELECT workspace_id, policy_sha256, policy_owed, ignore_files, walk_complete, '
+                            f'unlisted_folders FROM ledger_workspaces{where} ORDER BY workspace_id', bound):
+        values = tuple(row)
+        payload = [*values[1:4], bool(values[4]), sorted(json.loads(values[5]))]
+        yield f'workspace:{values[0]}\x00{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}'
+
+
 __all__ = [
     'FILE_LEDGER_DDL',
+    'LOSS_PENDING',
     'LedgerFile',
     'LedgerWorkspace',
     'add_files',
@@ -360,6 +392,7 @@ __all__ = [
     'holds_files',
     'init_file_ledger',
     'mark',
+    'membership',
     'move_files',
     'read_file',
     'read_files',

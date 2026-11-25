@@ -16,6 +16,7 @@ from daecore.retrieval.build.contract import (
     SourceRevision,
     SourceSnapshotItem,
 )
+from daecore.storage.index import file_ledger
 from daecore.storage.index.document_reads import document_membership, document_payload_membership
 from daecore.storage.index.document_schema import document_integrity_faults
 from daecore.storage.index.schema import CHUNK_COLUMNS
@@ -153,12 +154,16 @@ class FinalizedBuildReceipt:
     rows_sha256: str
     vectors_count: int
     vectors_sha256: str
+    ledger_count: int
+    ledger_sha256: str
 
     @property
     def canonical_json(self) -> str:
         return json.dumps(
             {
                 "build_id": self.build_id,
+                "ledger_count": self.ledger_count,
+                "ledger_sha256": self.ledger_sha256,
                 "rows_count": self.rows_count,
                 "rows_sha256": self.rows_sha256,
                 "semantic_contract_sha256": self.semantic_contract_sha256,
@@ -658,6 +663,8 @@ def _parse_finalized_build_receipt(raw: str) -> FinalizedBuildReceipt:
         ) from exc
     expected_keys = {
         "build_id",
+        "ledger_count",
+        "ledger_sha256",
         "rows_count",
         "rows_sha256",
         "semantic_contract_sha256",
@@ -678,18 +685,21 @@ def _parse_finalized_build_receipt(raw: str) -> FinalizedBuildReceipt:
             rows_sha256=str(payload["rows_sha256"]),
             vectors_count=int(payload["vectors_count"]),
             vectors_sha256=str(payload["vectors_sha256"]),
+            ledger_count=int(payload["ledger_count"]),
+            ledger_sha256=str(payload["ledger_sha256"]),
         )
     except (TypeError, ValueError) as exc:
         raise BuildStateIntegrityError("finalized build receipt is malformed") from exc
     if not receipt.build_id or not receipt.started_at:
         raise BuildStateIntegrityError("finalized build receipt has empty identity fields")
-    if receipt.rows_count < 0 or receipt.vectors_count < 0:
+    if receipt.rows_count < 0 or receipt.vectors_count < 0 or receipt.ledger_count < 0:
         raise BuildStateIntegrityError("finalized build receipt has negative counts")
     for value in (
         receipt.semantic_contract_sha256,
         receipt.source_revision_sha256,
         receipt.rows_sha256,
         receipt.vectors_sha256,
+        receipt.ledger_sha256,
     ):
         if not is_sha256(value):
             raise BuildStateIntegrityError("finalized build receipt has a malformed hash")
@@ -835,6 +845,10 @@ def verify_finalized_build_receipt(
         raise BuildStateIntegrityError(
             "finalized build receipt does not match candidate vectors"
         )
+    if _ordered_unique_membership(file_ledger.membership(conn)) != (receipt.ledger_count, receipt.ledger_sha256):
+        raise BuildStateIntegrityError(
+            "finalized build receipt does not match candidate file ledger"
+        )
     _verify_search_integrity(conn)
 
 
@@ -912,6 +926,7 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
     vectors_count, vectors_sha256 = _ordered_unique_membership(
         _vector_payload_membership(conn)
     )
+    ledger_count, ledger_sha256 = _ordered_unique_membership(file_ledger.membership(conn))
     from daecore.storage.index.lexical import prepare_commit
 
     prepare_commit(conn)
@@ -925,6 +940,8 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
         rows_sha256=rows_sha256,
         vectors_count=vectors_count,
         vectors_sha256=vectors_sha256,
+        ledger_count=ledger_count,
+        ledger_sha256=ledger_sha256,
     )
     conn.execute(
         "INSERT INTO daecore_meta(key, value) VALUES (?, ?) "

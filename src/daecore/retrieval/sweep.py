@@ -119,9 +119,6 @@ def _commit_unless_overtaken(conn, workspace_id: str, epoch: int,
     return bool(ran)
 
 
-# What a row can be owed for a loss: proven, waiting for a look that can prove it, or held by a guard.
-_LOSSES = frozenset({'withdraw', 'confirm', 'held'})
-
 
 @dataclass(frozen=True)
 class _Comparison:
@@ -180,7 +177,7 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
                 marks[key] = 'read'
                 if reason != 'retry' and row.next_attempt_at is not None and _time(row.next_attempt_at) > now:
                     woken.append(key)  # It changed since its failed read, so it need not wait for the retry.
-        elif row is not None and row.pending in _LOSSES:
+        elif row is not None and row.pending in file_ledger.LOSS_PENDING:
             # Seen eligible: no loss is owed, though a failed read still waits for its retry.
             marks[key] = 'read' if row.attempt_cause is not None else None
 
