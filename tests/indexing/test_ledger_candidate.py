@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
@@ -17,7 +17,7 @@ from daecore.retrieval import embedders, workspace_resolution
 from daecore.retrieval.build import global_build, state
 from daecore.retrieval.build.ledger_candidate import (
     CandidateWorkspace,
-    NotSameLayout,
+    WorkspaceUnreadable,
     build_ledger_candidate,
 )
 from daecore.retrieval.build.state import BuildStateIntegrityError
@@ -29,6 +29,7 @@ from daecore.storage.index import (
     metadata,
     vector_encoding,
 )
+from daecore.storage.index.payloads import hydrate_text_rows
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 from tests.indexing.build.equivalence import assert_semantic_equivalent
 
@@ -49,7 +50,12 @@ def _vector(text: str) -> np.ndarray:
 
 
 class _Embedder:
+    def __init__(self):
+        self.texts: list[str] = []
+
     def embed(self, texts, batch_size=None, parallel=None):
+        texts = list(texts)
+        self.texts.extend(texts)
         return [_vector(text) for text in texts]
 
     def close(self):
@@ -75,14 +81,15 @@ class _Workspaces:
         sync_authority_with_registry({workspace_id: _DOCS.format(id=workspace_id) for workspace_id in files})
         self.full_build()
         self.embedded: list[str] = []
+        self.built = 0
 
     @property
     def config(self):
         return load_config(repo_root=next(iter(self.roots.values())))
 
-    def full_build(self) -> dict:
+    def full_build(self, *, cold: bool = False) -> dict:
         with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
-            return global_build.build_global_index(self.config, load_registry())
+            return global_build.build_global_index(self.config, load_registry(), cold=cold)
 
     def served_path(self) -> Path:
         return global_build.resolve_rebuild_source(self.config.index_path)[0]
@@ -98,21 +105,25 @@ class _Workspaces:
         return {chunk_projection.resolve_chunk_id(chunk, workspace_id=str(chunk['workspace_id'])):
                 vector_encoding.pack_embedding(_vector(chunk['content'])) for chunk in chunks}
 
-    def candidate(self, *workspace_ids: str, prepared: tuple[CandidateWorkspace, ...] = ()) -> tuple[Path, dict]:
+    def candidate(self, *workspace_ids: str, prepared: tuple[CandidateWorkspace, ...] = (),
+                  cold: bool = False) -> tuple[Path, dict]:
         """Build a candidate for the named workspaces, resolved now, or for workspaces resolved earlier, and return
-        a copy of it.
+        a copy of it. ``memory_embedded`` then holds the texts it embedded for memories.
 
         An unpublished candidate sits at the next generation's path, which the next build reserves and clears, so
         the tests read a copy that no later build can replace.
         """
         target = generations.begin_generation(self.config.index_path)
+        memory_embedder = _Embedder()
+        self.memory_embedded = memory_embedder.texts
         with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
             result = build_ledger_candidate(
                 self.config,
                 workspaces=prepared or tuple(self.workspace(workspace_id) for workspace_id in workspace_ids),
-                candidate_path=target, serving_path=self.served_path(), embed=self.embed, embedder=_Embedder(),
-                target_encryption_key=None, now=_NOW)
-        kept = self.tmp_path / f'candidate-{target.name}'
+                candidate_path=target, serving_path=self.served_path(), embed=self.embed, embedder=memory_embedder,
+                target_encryption_key=None, now=_NOW, reuse_inference_artifacts=not cold)
+        self.built += 1
+        kept = self.tmp_path / f'candidate-{self.built}-{target.name}'
         connections.snapshot_index_copy(target, kept)
         return kept, result
 
@@ -211,17 +222,19 @@ def test_a_passage_the_copy_holds_without_a_vector_gets_one(tmp_path):
     assert vectorless == 0
 
 
-def test_a_build_leaves_the_parser_rules_stamp_as_the_copy_holds_it(tmp_path):
+@pytest.mark.parametrize('cold', [False, True], ids=['a copy', 'an empty start'])
+def test_only_a_build_that_reads_every_file_replaces_the_parser_rules_stamp(tmp_path, cold):
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     with closing(connections.open_db(workspaces.served_path())) as conn:
+        current = metadata.get_meta(conn, 'parser_contract_version')
         # Rules some files not read since would still carry: a build that reads only what changed cannot replace them.
         metadata.set_meta(conn, 'parser_contract_version', 'older')
         conn.commit()
 
-    candidate, _result = workspaces.candidate('ws-a')
+    candidate, _result = workspaces.candidate('ws-a', cold=cold)
 
     with closing(connections.open_db(candidate)) as conn:
-        assert metadata.get_meta(conn, 'parser_contract_version') == 'older'
+        assert metadata.get_meta(conn, 'parser_contract_version') == (current if cold else 'older')
 
 
 def test_a_deleted_files_passages_are_journaled_for_the_memory_service_to_drop(tmp_path):
@@ -249,19 +262,88 @@ def test_a_workspace_outside_the_build_keeps_what_the_served_generation_holds(tm
         _note('a.md') + b'edited').hexdigest()
 
 
-@pytest.mark.parametrize(('key', 'refusal'), [
+def _texts(path: Path) -> list[str]:
+    """The exact text of every document passage a generation holds."""
+    with closing(connections.open_db(path)) as conn:
+        return sorted(row['content'] for row in hydrate_text_rows(
+            conn, conn.execute('SELECT content_ref FROM chunks WHERE memory_id IS NULL').fetchall()))
+
+
+@pytest.mark.parametrize(('key', 'reason'), [
     ('schema_version', 'another layout'),
     ('embedder_max_seq', 'another embedding contract'),
     ('passage_total_tokens', 'other passage or document rules: passage_total_tokens'),
 ])
-def test_a_served_generation_built_under_other_rules_cannot_start_a_copy(tmp_path, key, refusal):
-    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+def test_a_served_generation_built_under_other_rules_starts_an_empty_candidate_that_reads_every_file(
+        tmp_path, key, reason):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
     with closing(connections.open_db(workspaces.served_path())) as conn:
         metadata.set_meta(conn, key, '1')
+        if key == 'schema_version':
+            # As an index from before the file ledger, which the first install builds from.
+            conn.execute('DROP TABLE ledger_files')
+            conn.execute('DROP TABLE ledger_workspaces')
         conn.commit()
 
-    with pytest.raises(NotSameLayout, match=refusal):
-        workspaces.candidate('ws-a')
+    candidate, result = workspaces.candidate('ws-a', 'ws-b')
+    workspaces.full_build()
+
+    assert (result['start'], result['outcomes']) == ('fresh', {'ws-a': 'settled', 'ws-b': 'settled'})
+    assert reason in result['start_reason']
+    assert sorted(workspaces.embedded) == _texts(candidate)
+    assert_semantic_equivalent(candidate, workspaces.served_path(),
+                               exact_vector_ids=frozenset(_passage_ids(candidate, 'ws-a') | _passage_ids(candidate, 'ws-b')))
+
+
+def test_a_cold_candidate_embeds_every_passage_and_memory_as_a_cold_full_build_does(tmp_path):
+    from daecore.memory.store import MemoryStore
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+    memory = 'Durable note: webhook retries need idempotency keys to avoid duplicate ledger writes.'
+    MemoryStore(workspaces.config).remember(memory)
+    workspaces.full_build()
+
+    candidate, result = workspaces.candidate('ws-a', 'ws-b', cold=True)
+    workspaces.full_build(cold=True)
+
+    assert (result['start'], result['start_reason']) == ('cold', None)
+    assert sorted(workspaces.embedded) == _texts(candidate)
+    assert memory in workspaces.memory_embedded
+    assert_semantic_equivalent(candidate, workspaces.served_path(),
+                               exact_vector_ids=frozenset(_passage_ids(candidate, 'ws-a') | _passage_ids(candidate, 'ws-b')))
+
+
+@pytest.mark.parametrize('start', ['fresh', 'cold'])
+@pytest.mark.parametrize('how', ['unavailable', 'unlistable'])
+def test_an_empty_candidate_refuses_a_workspace_it_cannot_read_before_reading_any_file(tmp_path, start, how):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+    if start == 'fresh':
+        with closing(connections.open_db(workspaces.served_path())) as conn:
+            metadata.set_meta(conn, 'passage_total_tokens', '1')
+            conn.commit()
+    if how == 'unavailable':
+        workspaces.roots['ws-b'].rename(tmp_path / 'ws-b-away')
+        unreadable = nullcontext()
+    else:
+        unreadable = _unlistable(workspaces.roots['ws-b'])
+
+    with unreadable, pytest.raises(WorkspaceUnreadable, match='ws-b'):
+        workspaces.candidate('ws-a', 'ws-b', cold=start == 'cold')
+
+    assert workspaces.embedded == []
+
+
+def test_how_a_candidate_starts_is_part_of_what_it_is_built_from(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+
+    bases = []
+    for cold in (False, True):
+        candidate, _result = workspaces.candidate('ws-a', cold=cold)
+        with closing(connections.open_db(candidate)) as conn:
+            bases.append(state.read_finalized_build_receipt(conn).source_revision_sha256)
+
+    # A build resumed from this basis must not take a cold candidate for a copy, or a copy for a cold one.
+    assert bases[0] != bases[1]
 
 
 _NEW_OPTIONS = '[workspace."{id}".sources.parser_options]\ncsv_rows_per_chunk = 2\n'

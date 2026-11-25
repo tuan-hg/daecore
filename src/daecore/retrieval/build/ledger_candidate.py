@@ -1,9 +1,10 @@
 """A private candidate built on the file ledger, one file at a time.
 
-The candidate starts as a copy of the served generation. Each workspace the build brings up to date is compared
-with its files by the sweep and read by the ingestion step, file by file; every other workspace keeps what the
-copy holds. The candidate is then sealed with the build's receipt. Nothing here publishes: the routes that switch
-to this candidate arrive with the cutover.
+The candidate starts as a copy of the served generation when that generation was cut and embedded under this
+build's contracts, and empty otherwise, or when the build is cold. Each workspace the build brings up to date is
+compared with its files by the sweep and read by the ingestion step, file by file; in a copy, every other workspace
+keeps what the copy holds. The candidate is then sealed with the build's receipt. Nothing here publishes: the
+routes that switch to this candidate arrive with the cutover.
 """
 from __future__ import annotations
 
@@ -28,8 +29,8 @@ from daecore.retrieval.corpus_date import GitState
 from daecore.storage.index import chunk_projection, file_ledger, metadata
 
 
-class NotSameLayout(ValueError):
-    """The served generation cannot start this candidate as a copy."""
+class WorkspaceUnreadable(ValueError):
+    """A candidate that starts empty must read every workspace it serves, and one of them cannot be read."""
 
 
 @dataclass(frozen=True)
@@ -58,33 +59,40 @@ class CandidateWorkspace:
                                 ignore_rules=self.ignore_rules())
 
 
-def ledger_basis(serving_path: Path, contract: BuildSemanticContract,
-                 workspaces: tuple[CandidateWorkspace, ...]) -> str:
-    """The digest of what a ledger build starts from, all known before it walks a folder: the generation it
-    copies, the contract it builds under, and each workspace it brings up to date with the policy it applies."""
+def ledger_basis(serving_path: Path | None, contract: BuildSemanticContract,
+                 workspaces: tuple[CandidateWorkspace, ...], *, start: str) -> str:
+    """The digest of what a ledger build starts from, all known before it walks a folder: the generation before
+    it, how it starts (``copy``, ``fresh`` or ``cold``), the contract it builds under, and each workspace it brings
+    up to date with the policy it applies."""
     return sha256_text(canonical_json({
         'contract': contract.sha256,
-        'predecessor': Path(serving_path).name,
+        'predecessor': None if serving_path is None else Path(serving_path).name,
+        'start': start,
         'workspaces': sorted([workspace.workspace_id, workspace.policy.policy_hash] for workspace in workspaces),
     }))
 
 
 def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWorkspace, ...], candidate_path: Path,
-                           serving_path: Path, embed: Callable[[list[dict]], dict[str, bytes]], embedder,
-                           target_encryption_key: bytes | None, now: datetime) -> dict:
-    """Build a private candidate that brings ``workspaces`` up to their files and keeps every other workspace as
-    the served generation holds it, then seal it unpublished.
+                           serving_path: Path | None, embed: Callable[[list[dict]], dict[str, bytes]], embedder,
+                           target_encryption_key: bytes | None, now: datetime,
+                           reuse_inference_artifacts: bool = True) -> dict:
+    """Build a private candidate that brings ``workspaces`` up to their files, then seal it unpublished.
 
-    The candidate is a copy of the served generation, so that generation must be cut and embedded under this
-    build's contracts; otherwise the build is refused with ``NotSameLayout``. A workspace whose policy changed is
-    brought under the new policy first, and a workspace new to the index takes the files it could list. One whose
-    folder is unavailable, or whose new policy cannot be applied yet because part of it could not be listed, keeps
-    what the copy holds, with that policy still owed; the result's ``outcomes`` says which. ``embed`` gives the
-    vectors of passages a file read adds, after the ingestion step has reused any vector the index holds for the
-    same text; ``embedder`` projects memories.
+    The candidate starts as a copy of the served generation when that generation was cut and embedded under this
+    build's contracts, and every workspace outside ``workspaces`` keeps what the copy holds. Otherwise, and always
+    when ``reuse_inference_artifacts`` is false (a cold build), it starts empty and holds only ``workspaces``, each
+    read in full; then a workspace whose folder is unavailable or cannot be listed refuses the build with
+    ``WorkspaceUnreadable`` before any file is read, since the candidate would lose it. The result's ``start`` says
+    which, with ``start_reason`` naming why a warm build could not copy.
+
+    A workspace whose policy changed is brought under the new policy first, and a workspace new to the index takes
+    the files it could list. In a copy, one whose folder is unavailable, or whose new policy cannot be applied yet
+    because part of it could not be listed, keeps what the copy holds, with that policy still owed; the result's
+    ``outcomes`` says which. ``embed`` gives the vectors of passages a file read adds, after the ingestion step has
+    reused any vector the candidate holds for the same text; ``embedder`` projects memories.
     """
     if file_probe.path_exists(candidate_path):
-        raise ValueError('a ledger candidate starts as a fresh copy, and this candidate already exists')
+        raise ValueError('a ledger candidate starts new, and this candidate already exists')
     bundle = identity.stage_embedder_bundle(root_config.embedder_model)
     geometry = identity.passage_geometry_for_config(root_config, embedder_bundle_path=bundle)
     contract = identity.semantic_contract_for_workspaces(
@@ -93,24 +101,34 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
     embedded = _Counted(embed)
     with ExitStack() as stack:
         git_state = stack.enter_context(closing(GitState()))
-        serving, _reusable = pipeline._open_serving(serving_path, reuse_inference_artifacts=True, connections=stack)
-        refusal = _copy_refusal(serving, serving_path, contract, geometry, target_encryption_key)
-        if refusal is not None:
-            raise NotSameLayout(refusal)
+        serving, _reusable = pipeline._open_serving(serving_path, reuse_inference_artifacts=reuse_inference_artifacts,
+                                                    connections=stack)
+        reason = (_copy_refusal(serving, serving_path, contract, geometry, target_encryption_key)
+                  if reuse_inference_artifacts else None)
+        start = 'cold' if not reuse_inference_artifacts else 'copy' if reason is None else 'fresh'
         # Taken before any file is read, so an edit made while the build runs is newer than the candidate.
         watermark = metadata.IndexWatermark.now()
-        conn, _seeded = pipeline._open_candidate(candidate_path, serving, serving_path, may_seed=True,
+        conn, _seeded = pipeline._open_candidate(candidate_path, serving, serving_path, may_seed=start == 'copy',
                                                  target_encryption_key=target_encryption_key, connections=stack)
         chunk_projection.init_schema(conn, embed_dim=contract.embedder_dim)
+        if start != 'copy':
+            # The ingestion step writes only into an index cut and embedded under its contracts. The parser rules
+            # are stamped by the seal, once every file has been read under them.
+            for key, value in contract.serving_meta().items():
+                if key != 'parser_contract_version':
+                    metadata.set_meta(conn, key, value)
         state.initialize_ledger_build_state(conn, contract=contract,
-                                            basis_sha256=ledger_basis(serving_path, contract, workspaces),
+                                            basis_sha256=ledger_basis(serving_path, contract, workspaces, start=start),
                                             build_id=uuid4().hex, started_at=_utc_text())
-        outcomes, looks = {}, {}
-        for workspace in workspaces:
-            outcomes[workspace.workspace_id], look = _bring_up_to_date(conn, workspace, embed=embedded, now=now)
-            if look is not None:
-                looks[workspace.workspace_id] = look
-        _verify_ledger(conn, serving, workspaces, outcomes, looks)
+        # The policy passes list folders and read no file, so a refusal comes before any file is read.
+        outcomes = {workspace.workspace_id: _policy_pass(conn, workspace, now=now) for workspace in workspaces}
+        unread = sorted(f'{workspace_id} ({outcome})' for workspace_id, outcome in outcomes.items() if outcome != 'ready')
+        if start != 'copy' and unread:
+            raise WorkspaceUnreadable(f'an empty candidate must read every workspace it serves: {", ".join(unread)}')
+        looks = {workspace.workspace_id: _settle(conn, workspace, embed=embedded, now=now) for workspace in workspaces
+                 if outcomes[workspace.workspace_id] == 'ready'}
+        outcomes.update(dict.fromkeys(looks, 'settled'))
+        _verify_ledger(conn, serving if start == 'copy' else None, workspaces, outcomes, looks)
         state.complete_stage(conn, stage='rows', item_ids=state.corpus_membership(conn), completed_at=_utc_text(),
                              ordered_unique=True)
         conn.commit()
@@ -123,12 +141,16 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
             workspaces=tuple(pipeline.PreparedWorkspace(workspace.entry, workspace.config) for workspace in workspaces
                              if outcomes[workspace.workspace_id] == 'settled'),
             contract=contract, geometry=geometry, metrics=BuildMetrics(), git_state=git_state, conn=conn,
-            serving=serving, watermark=watermark, reuse_inference_artifacts=True, yield_to_manual_priority=False,
+            serving=serving, watermark=watermark, reuse_inference_artifacts=reuse_inference_artifacts,
+            yield_to_manual_priority=False,
         )
         memory = pipeline._project_candidate_memories(run, embedder)
         result = pipeline._Embedded(embedder, embedded.count + repaired.embedded, embedded.seconds)
-        pipeline._seal_candidate(run, finalize=True, memory=memory, embedded=result, decision=None, parser_rules=False)
-        return {**pipeline._candidate_result(run, memory=memory, embedded=result), 'outcomes': outcomes}
+        # A copy keeps the parser rules stamp the files it did not read still carry; an empty candidate read them all.
+        pipeline._seal_candidate(run, finalize=True, memory=memory, embedded=result, decision=None,
+                                 parser_rules=start != 'copy')
+        return {**pipeline._candidate_result(run, memory=memory, embedded=result), 'outcomes': outcomes,
+                'start': start, 'start_reason': reason}
 
 
 class _Counted:
@@ -178,29 +200,36 @@ class _Look:
     result: sweep.SweepResult
 
 
-def _bring_up_to_date(conn, workspace: CandidateWorkspace, *, embed, now: datetime) -> tuple[str, _Look | None]:
-    """Bring one workspace's rows in the candidate up to its files and return its last look, or say why they are
-    carried as the copy holds them: ``settled``, ``unavailable`` or ``policy deferred``."""
+def _policy_pass(conn, workspace: CandidateWorkspace, *, now: datetime) -> str:
+    """Bring one workspace's rows under its policy, reading no file, and say whether its files can be brought up
+    to date (``ready``) or why its rows are carried as the candidate holds them: ``unavailable`` or
+    ``policy deferred``."""
     if not _available(workspace):
-        return 'unavailable', None
-    sources = sweep.workspace_sources(workspace.policy)
+        return 'unavailable'
     policy_sha256 = workspace.policy.policy_hash
+    if sweep.needs_policy_pass(conn, workspace.workspace_id, policy_sha256):
+        passed = sweep.apply_policy(conn, workspace.workspace_id, workspace.root, workspace.survey,
+                                    policy_sha256=policy_sha256, sources=sweep.workspace_sources(workspace.policy),
+                                    now=now)
+        if not passed.applied:
+            # Its files wait for a policy pass, and the ingestion step reads none of them before it.
+            return 'policy deferred'
+    return 'ready'
+
+
+def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime) -> _Look:
+    """Bring one workspace's rows in the candidate up to its files and return its last look."""
     surveys = []
 
     def survey():
         surveys[:] = [workspace.survey()]
         return surveys[0]
 
-    if sweep.needs_policy_pass(conn, workspace.workspace_id, policy_sha256):
-        passed = sweep.apply_policy(conn, workspace.workspace_id, workspace.root, survey,
-                                    policy_sha256=policy_sha256, sources=sources, now=now)
-        if not passed.applied:
-            # Its files wait for a policy pass, and the ingestion step reads none of them before it.
-            return 'policy deferred', None
     result = sweep.settle_candidate(workspace.config, conn, workspace.workspace_id, workspace.root,
-                                    survey_for=survey, sources=sources, policy_sha256=policy_sha256,
+                                    survey_for=survey, sources=sweep.workspace_sources(workspace.policy),
+                                    policy_sha256=workspace.policy.policy_hash,
                                     ignore_rules=workspace.ignore_rules(), embed=embed, now=now)
-    return 'settled', _Look(surveys[0], result)
+    return _Look(surveys[0], result)
 
 
 def _verify_ledger(conn, serving, workspaces: tuple[CandidateWorkspace, ...], outcomes: dict[str, str],
@@ -213,7 +242,8 @@ def _verify_ledger(conn, serving, workspaces: tuple[CandidateWorkspace, ...], ou
     """
     by_id = {workspace.workspace_id: workspace for workspace in workspaces}
     faults = [fault for workspace_id, look in looks.items() for fault in _settled_faults(conn, by_id[workspace_id], look)]
-    kept = (_workspace_ids(serving) | set(outcomes)) - set(looks)
+    # Only a copy keeps workspaces as the served generation holds them; an empty candidate settled every one.
+    kept = ((set() if serving is None else _workspace_ids(serving)) | set(outcomes)) - set(looks)
     for workspace_id in sorted(kept):
         owed = by_id[workspace_id].policy.policy_hash if outcomes.get(workspace_id) == 'policy deferred' else None
         faults += _kept_faults(conn, serving, workspace_id, owed)
@@ -302,4 +332,4 @@ def _utc_text() -> str:
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
 
-__all__ = ['CandidateWorkspace', 'NotSameLayout', 'build_ledger_candidate', 'ledger_basis']
+__all__ = ['CandidateWorkspace', 'WorkspaceUnreadable', 'build_ledger_candidate', 'ledger_basis']
