@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from daecore.storage.index import connections, generations, metadata, pointer
+from daecore.storage.index import connections, file_ledger, generations, metadata, pointer
 from daecore.storage.index.document_writers import replace_workspace_documents
 from daecore.storage.index.name_inventory import remove_workspace_inventory
 
@@ -114,6 +114,7 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
                 replace_workspace_documents(conn, workspace_id, ())
                 remove_workspace_inventory(conn, workspace_id)
                 conn.execute('DELETE FROM ingestion_reports WHERE workspace_id = ?', (workspace_id,))
+                file_ledger.clear_workspace(conn, workspace_id)
                 metadata.delete_meta(conn, ws_source_manifest_key(workspace_id))
                 metadata.delete_meta(conn, ws_discovery_inventory_key(workspace_id))
                 # Only membership changed in this copy. A pending policy edit

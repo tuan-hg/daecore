@@ -12,6 +12,7 @@ from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.storage.index.document_schema import document_schema_faults, init_document_schema
 from daecore.storage.index.errors import SchemaMismatchError
+from daecore.storage.index.file_ledger import file_ledger_faults, init_file_ledger
 from daecore.storage.index.model_policy import EMBED_DIM
 from daecore.storage.index.name_inventory import init_name_inventory, name_inventory_faults
 from daecore.storage.index.schema import (
@@ -155,6 +156,7 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         or bool(search_schema_faults(conn))
         or bool(document_schema_faults(conn))
         or bool(name_inventory_faults(conn))
+        or bool(file_ledger_faults(conn))
     )
     if needs_rebuild:
         raise SchemaMismatchError(
@@ -194,6 +196,7 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
     init_search_schema(conn)
     init_document_schema(conn)
     init_name_inventory(conn)
+    init_file_ledger(conn)
     from daecore.storage.index.payloads import initialize_retention
 
     initialize_retention(conn)

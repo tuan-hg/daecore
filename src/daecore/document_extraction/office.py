@@ -174,7 +174,7 @@ def docx(data: bytes, omissions: set[str]) -> dict:
     from docx import Document
 
     document = Document(io.BytesIO(data))
-    projection = Projection('docx', 'python-docx', 'lxml')
+    projection = Projection('docx')
     projection.omissions.update(omissions)
     parts = [(document.part, document.element.body, 'Section')]
     seen = {str(document.part.partname)}
@@ -264,7 +264,7 @@ def pptx(data: bytes, omissions: set[str]) -> dict:
     presentation = Presentation(io.BytesIO(data))
     if len(presentation.slides) > PPTX_SLIDES:
         raise ExtractionLimit(f'PowerPoint slide limit exceeded ({PPTX_SLIDES:,} slides)')
-    projection = Projection('pptx', 'python-pptx', 'lxml')
+    projection = Projection('pptx')
     projection.omissions.update(omissions)
     slide_numbers = {str(slide.part.partname): number for number, slide in enumerate(presentation.slides, 1)}
 

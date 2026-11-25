@@ -8,7 +8,7 @@ from daecore.config import load_authority_document
 from daecore.memory.index_projection import project_record
 from daecore.retrieval.workspace_withdrawal import finish_removal, plan_removal
 from daecore.security.key_material import bootstrap_master
-from daecore.storage.index import chunk_projection, connections, metadata
+from daecore.storage.index import chunk_projection, connections, file_ledger, metadata
 from daecore.storage.index.payloads import verify_payloads
 from daecore.workspace import config_transaction
 from daecore.workspace.availability import RemovalDeferred, request_removal
@@ -46,6 +46,9 @@ def installation(tmp_path, monkeypatch):
             chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
             write_source_document(conn, workspace_id=entry.workspace_id,
                                   source_path=chunk['source_path'], text=chunk['content'])
+            file_ledger.write_files(conn, [file_ledger.LedgerFile(entry.workspace_id, chunk['source_path'],
+                                                                  'discovered')])
+            file_ledger.write_workspace(conn, file_ledger.LedgerWorkspace(entry.workspace_id, None, '[]', True))
         project_record(conn, memory, [0., 1., 0.])
         conn.commit()
     return first, second, base, memory
@@ -80,6 +83,8 @@ def test_unregister_preserves_memory_other_workspace_shared_payload_and_source(i
         assert [row[0] for row in conn.execute('SELECT workspace_id FROM documents')] == [second.workspace_id]
         assert [row[0] for row in conn.execute('SELECT workspace_id FROM name_scans')] == [second.workspace_id]
         assert [tuple(row) for row in conn.execute('SELECT workspace_id,path FROM name_files')] == [(second.workspace_id, 'code.py')]
+        assert [row[0] for row in conn.execute('SELECT workspace_id FROM ledger_files')] == [second.workspace_id]
+        assert [row[0] for row in conn.execute('SELECT workspace_id FROM ledger_workspaces')] == [second.workspace_id]
     with closing(connections.open_db_readonly(before, allow_wal=True)) as conn:
         assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 3
         assert conn.execute('SELECT count(*) FROM documents').fetchone()[0] == 2

@@ -57,7 +57,9 @@
 # Index schema 38 records the files and directories a name scan excluded.
 # Index schema 39 records where each imported memory's own words lie in its file's
 # document, and judges a citation of an imported memory there.
-INDEX_SCHEMA_VERSION = 39
+# Index schema 40 adds the file ledger: a row for each eligible file, written with
+# its passages, and a row for each workspace's walk.
+INDEX_SCHEMA_VERSION = 40
 MEMORY_SCHEMA_VERSION = 23
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

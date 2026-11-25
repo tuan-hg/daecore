@@ -1,8 +1,8 @@
 """A discovered file's life through the watcher: added, edited, ignored, taken again and deleted.
 
-After every step the published receipt, the stored file report, the passages and
-`daecore sources --path` agree, the stored report verifies in full, and after a restart
-sync asks for no rebuild. A document without text arriving the same way is left out
+After every step the published receipt, the stored file report, the passages, the file
+ledger and `daecore sources --path` agree, the stored report verifies in full, and after a
+restart sync asks for no rebuild. A document without text arriving the same way is left out
 with its reason, and a file that is emptied or filled in keeps only its latest decision.
 """
 from __future__ import annotations
@@ -17,6 +17,7 @@ import pytest
 from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent
 
 from tests._helpers import extracted_documents
+from tests._helpers.file_ledger_check import assert_ledger_agrees, refusal_without_fingerprint
 from tests._helpers.watching import wait_for
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
@@ -25,6 +26,8 @@ _NOTE = '# {title}\n\nThis note records a decision and the reason for it, writte
 GUIDE = 'notes/guide.md'
 LATER = 'notes/later.md'
 SCAN = 'notes/scan.pdf'
+# While the scan is refused, its ledger row carries no fingerprint and the receipt's does.
+_SCAN_REFUSED = refusal_without_fingerprint(SCAN)
 
 
 class _FakeEmbedder:
@@ -60,8 +63,8 @@ def _sync_asks() -> list:
     return asked
 
 
-def _state(root, rel: str) -> dict:
-    """What every reader says about one path now."""
+def _state(root, rel: str, intended: dict | None = None) -> dict:
+    """What every reader says about one path now; `intended` lists the ledger's expected differences."""
     from daecore.retrieval import freshness
     from daecore.status.sources import build_sources_snapshot
     from daecore.storage.index import connections, ingestion_reports
@@ -69,8 +72,9 @@ def _state(root, rel: str) -> dict:
     served = _served(root)
     conn = connections.open_db(served.index_path)
     try:
-        # Rows, counts and hashes of the whole stored report agree after this step.
+        # Rows, counts and hashes of the whole stored report agree after this step, and the ledger with them.
         ingestion_reports.verify_ingestion_report(conn, 'ws-test')
+        assert_ledger_agrees(conn, 'ws-test', intended=intended)
         passages = conn.execute(
             'SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL AND source_path = ?', (rel,)).fetchone()[0]
         parser = [row[0] for row in conn.execute(
@@ -171,12 +175,12 @@ def test_a_discovered_file_is_followed_from_its_first_event_to_its_deletion(monk
         serving.watchers.start_corpus()
         harness = CorpusHarness(serving, root, observers)
 
-        def restart_and_read(rel: str) -> dict:
+        def restart_and_read(rel: str, intended: dict | None = None) -> dict:
             harness.restart()
             monkeypatch.setattr(harness.serving, '_resident_delta_embedder', _FakeEmbedder)
-            return _state(root, rel)
+            return _state(root, rel, intended)
 
-        def apply(event, rel: str = GUIDE) -> dict:
+        def apply(event, rel: str = GUIDE, intended: dict | None = None) -> dict:
             """Deliver one event, wait until the queue is empty, then restart and read every reader."""
             seen = len(harness.receipts())
             harness.emit(event)
@@ -188,7 +192,7 @@ def test_a_discovered_file_is_followed_from_its_first_event_to_its_deletion(monk
 
             wait_for(settled)
             assert not harness.receipts('error')
-            return restart_and_read(rel)
+            return restart_and_read(rel, intended)
 
         def rescan() -> dict:
             """Deliver the ignore-file event, run the rescan the watcher hands over, then restart and read."""
@@ -227,7 +231,7 @@ def test_a_discovered_file_is_followed_from_its_first_event_to_its_deletion(monk
 
         # A PDF with no text layer: left out with its reason, fingerprinted so sync stays quiet.
         scan = extracted_documents.pdf(root / 'notes' / 'scan.pdf', ('',))
-        refused = apply(FileCreatedEvent(str(scan)), SCAN)
+        refused = apply(FileCreatedEvent(str(scan)), SCAN, _SCAN_REFUSED)
         assert _subset(refused, _REFUSED) == _REFUSED
         assert _sync_asks() == []
 
@@ -236,16 +240,16 @@ def test_a_discovered_file_is_followed_from_its_first_event_to_its_deletion(monk
         scan.write_bytes(b'')
         assert _subset(apply(FileModifiedEvent(str(scan)), SCAN), _EMPTY) == _EMPTY
         extracted_documents.pdf(scan, ('',))
-        assert _subset(apply(FileModifiedEvent(str(scan)), SCAN), _REFUSED) == _REFUSED
+        assert _subset(apply(FileModifiedEvent(str(scan)), SCAN, _SCAN_REFUSED), _REFUSED) == _REFUSED
 
         # A note emptied and written again: left out while empty, then taken with no trace of the exclusion.
         later = root / 'notes' / 'later.md'
         later.write_text(_NOTE.format(title='later'), encoding='utf-8')
-        assert _subset(apply(FileCreatedEvent(str(later)), LATER), _TAKEN) == _TAKEN
+        assert _subset(apply(FileCreatedEvent(str(later)), LATER, _SCAN_REFUSED), _TAKEN) == _TAKEN
         later.write_bytes(b'')
-        assert _subset(apply(FileModifiedEvent(str(later)), LATER), _EMPTY) == _EMPTY
+        assert _subset(apply(FileModifiedEvent(str(later)), LATER, _SCAN_REFUSED), _EMPTY) == _EMPTY
         later.write_text(_NOTE.format(title='later again'), encoding='utf-8')
-        filled = apply(FileModifiedEvent(str(later)), LATER)
+        filled = apply(FileModifiedEvent(str(later)), LATER, _SCAN_REFUSED)
         assert _subset(filled, _TAKEN) == _TAKEN and filled['passages'] >= 1
     finally:
         close_serving()

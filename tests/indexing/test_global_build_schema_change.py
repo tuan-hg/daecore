@@ -66,6 +66,9 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
             f"SELECT {revision_columns} FROM chunks WHERE memory_id IS NULL")}
         counts = _chunks_by_workspace(cfg.index_path)
         metadata.set_meta(conn, "schema_version", str(schema.SCHEMA_VERSION - 1))
+        # The layout before the file ledger has no ledger tables; reuse must not need them.
+        conn.execute("DROP TABLE ledger_files")
+        conn.execute("DROP TABLE ledger_workspaces")
         if case == "changed-layout":
             conn.execute("ALTER TABLE chunks ADD COLUMN unknown_layout TEXT")
         elif case == 'retired-row-stamps':

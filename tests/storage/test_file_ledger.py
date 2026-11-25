@@ -1,0 +1,92 @@
+"""The file ledger's table refuses rows that contradict themselves, and clears per workspace."""
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from daecore.storage.index import chunk_projection, connections, file_ledger
+from daecore.storage.index.file_ledger import LedgerFile, LedgerWorkspace
+
+_INDEXED = LedgerFile(
+    'ws-a', 'docs/guide.md', 'declared', 'docs', stored_fingerprint='a' * 64, stored_reader='reader',
+    stored_lane='declared', stored_source_name='docs', stored_parser_options='{}', passage_count=2,
+    verdict='indexed', reason='parsed', detail='parsed', verdict_fingerprint='a' * 64, verdict_reader='reader',
+)
+
+
+@pytest.fixture
+def conn(tmp_path):
+    conn = connections.open_db(tmp_path / 'index.db', encryption_key=b'r' * 32)
+    chunk_projection.init_schema(conn, embed_dim=3)
+    yield conn
+    conn.close()
+
+
+def test_a_fresh_index_has_the_ledger_tables_this_runtime_expects(conn):
+    assert file_ledger.file_ledger_faults(conn) == []
+
+
+def test_an_index_without_the_ledger_is_refused_and_not_repaired(conn):
+    from daecore.storage.index.errors import SchemaMismatchError
+    from daecore.storage.index.profiles import (
+        EmbeddingCompatibilityEvidence,
+        check_version_drift,
+        verify_schema,
+    )
+
+    conn.execute('DROP TABLE ledger_files')
+    conn.commit()
+    with pytest.raises(SchemaMismatchError):
+        chunk_projection.init_schema(conn, embed_dim=3)
+    with pytest.raises(SchemaMismatchError, match='ledger_files'):
+        verify_schema(conn, embed_dim=3)
+    drift = check_version_drift(conn, embed_dim=3, compatibility=EmbeddingCompatibilityEvidence('test', None, None,
+                                                                                               None, {}))
+    assert 'ledger_files' in drift.message
+    assert file_ledger.file_ledger_faults(conn) == ['ledger_files']
+
+
+@pytest.mark.parametrize('row', [
+    replace(_INDEXED, source_name=None),
+    replace(_INDEXED, lane='discovered'),
+    replace(_INDEXED, verdict_fingerprint='b' * 64),
+    replace(_INDEXED, verdict='left_out'),
+    replace(_INDEXED, passage_count=None),
+    replace(_INDEXED, verdict_reader=None),
+    replace(_INDEXED, verdict=None, reason=None, detail=None, verdict_fingerprint=None, verdict_reader=None),
+    replace(_INDEXED, stored_fingerprint='not a digest', verdict_fingerprint='not a digest'),
+    LedgerFile('ws-a', 'docs/new.md', 'discovered', attempt_cause='input_unreadable'),
+    LedgerFile('ws-a', 'docs/new.md', 'discovered', verdict='left_out'),
+    LedgerFile('ws-a', 'docs/new.md', 'discovered', attempt_fingerprint='a' * 64),
+], ids=['declared without a name', 'discovered with a name', 'verdict on other bytes', 'left out with passages',
+        'passages without a count', 'verdict without a reader', 'passages without a verdict', 'not a digest',
+        'half an attempt',
+        'verdict without a reason', 'attempt fields without an attempt'])
+def test_a_row_that_contradicts_itself_is_refused(conn, row):
+    from daecore_core import sqlcipher
+
+    with pytest.raises(sqlcipher.IntegrityError):
+        file_ledger.write_files(conn, [row])
+
+
+def test_clearing_a_workspace_leaves_the_others(conn):
+    other = replace(_INDEXED, workspace_id='ws-b')
+    pending = LedgerFile('ws-a', 'notes/new.md', 'discovered')
+    file_ledger.write_files(conn, [_INDEXED, other, pending])
+    file_ledger.write_workspace(conn, LedgerWorkspace('ws-a', 'c' * 64, '[]', True))
+    file_ledger.write_workspace(conn, LedgerWorkspace('ws-b', 'c' * 64, '[]', True))
+    assert file_ledger.read_files(conn, 'ws-a') == {'docs/guide.md': _INDEXED, 'notes/new.md': pending}
+
+    file_ledger.clear_workspace(conn, 'ws-a')
+    assert file_ledger.read_files(conn, 'ws-a') == {} and file_ledger.read_workspace(conn, 'ws-a') is None
+    assert file_ledger.read_files(conn, 'ws-b') == {'docs/guide.md': other}
+    assert file_ledger.read_workspace(conn, 'ws-b') == LedgerWorkspace('ws-b', 'c' * 64, '[]', True)
+
+
+def test_deleting_a_path_leaves_the_same_path_in_another_workspace(conn):
+    other = replace(_INDEXED, workspace_id='ws-b')
+    file_ledger.write_files(conn, [_INDEXED, other])
+    file_ledger.delete_file(conn, 'ws-a', 'docs/guide.md')
+    assert file_ledger.read_files(conn, 'ws-a') == {}
+    assert file_ledger.read_files(conn, 'ws-b') == {'docs/guide.md': other}

@@ -339,6 +339,7 @@ PUBLIC_MODULES = {
         'daecore.storage.index.document_schema',
         'daecore.storage.index.document_writers',
         'daecore.storage.index.errors',
+        'daecore.storage.index.file_ledger',
         'daecore.storage.index.generations',
         'daecore.storage.index.ingestion_reports',
         'daecore.storage.index.key',

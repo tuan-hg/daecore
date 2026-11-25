@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import io
 import re
+from functools import cache
 from html import escape
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from urllib.parse import urljoin
 
 from daecore.document_extraction.limits import (
@@ -45,12 +46,38 @@ def anchor(name: str) -> str:
     return f'<a id="{value}"></a>' if name else ''
 
 
+# The packages each format's decoder reads with. With the decoder's class and contract they name the decoder, so
+# a new version of one re-reads that format's documents and nothing else.
+_PACKAGES = {'pdf': ('pypdf',), 'html': ('lxml',), 'docx': ('python-docx', 'lxml'), 'pptx': ('python-pptx', 'lxml')}
+
+
+def document_format(suffix: str) -> str:
+    """The decoder format of a native document's file suffix."""
+    return 'html' if suffix.lower() == '.htm' else suffix.lower().removeprefix('.')
+
+
+@cache
+def decoder_identity(format: str) -> dict:
+    """The decoder a document of this format is read with, known before any read.
+
+    Its class, contract and the version of each package it reads with; a package that is not installed has
+    none, so installing it changes the identity.
+    """
+    def installed(name: str) -> str | None:
+        try:
+            return version(name)
+        except PackageNotFoundError:
+            return None
+
+    return {'class': 'native_text', 'contract': 1, 'provider': {name: installed(name) for name in _PACKAGES[format]}}
+
+
 class Projection:
     """One current projection and the source location of each synthetic section."""
 
-    def __init__(self, format: str, *packages: str):
+    def __init__(self, format: str):
         self.format = format
-        self.provider = {name: version(name) for name in packages}
+        self.provider = dict(decoder_identity(format)['provider'])
         self.parts: list[str] = []
         self.sections: list[dict] = []
         self.omissions: set[str] = set()
@@ -77,8 +104,8 @@ class Projection:
         text = ''.join(self.parts)
         return {
             'text': text,
-            'extraction': {'format': self.format, 'class': 'native_text', 'contract': 1,
-                           'provider': self.provider, 'sections': self.sections,
+            'extraction': {'format': self.format, **decoder_identity(self.format), 'provider': self.provider,
+                           'sections': self.sections,
                            'omissions': sorted(self.omissions), 'omitted_locations': self.omitted_locations},
             'disposition': 'parsed' if text else 'empty',
             'reason': ('extracted_with_omissions' if self.omissions else 'native_text_extracted')
@@ -108,7 +135,7 @@ def pdf(data: bytes) -> dict:
         raise ExtractionRefused('password_protected')
     if len(reader.pages) > PDF_PAGES:
         raise ExtractionLimit(f'PDF page limit exceeded ({PDF_PAGES:,} pages)')
-    projection = Projection('pdf', 'pypdf')
+    projection = Projection('pdf')
     annotation_count = 0
     for ordinal, page in enumerate(reader.pages, 1):
         contents = page.get_contents()
@@ -220,7 +247,7 @@ def html(data: bytes) -> dict:
     if root is None or any(error.level >= 2 and error.type_name != 'HTML_UNKNOWN_TAG' for error in parser.error_log):
         raise ExtractionRefused('malformed_HTML', 'malformed')
     check_tree(root)
-    projection = Projection('html', 'lxml')
+    projection = Projection('html')
     base = next((element.get('href') for element in root.iter('base') if element.get('href') is not None), '')
     for element in root.iter():
         tag = _tag(element)

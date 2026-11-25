@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
@@ -14,7 +15,7 @@ from daecore import envconf, exception_text, file_probe, term
 from daecore.config import Config
 from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
 from daecore.retrieval import embedders, ingest_governor, workspace_resolution
-from daecore.retrieval.build import discovery
+from daecore.retrieval.build import discovery, ledger_rows
 from daecore.retrieval.build import ingestion_report as build_report
 from daecore.retrieval.build import residency as build_residency
 from daecore.retrieval.build.cancellation import defer_first_sigint
@@ -40,6 +41,7 @@ from daecore.retrieval.build.rows import (
 from daecore.retrieval.build.source import (
     count_planned_source_files,
     iter_workspace_chunk_windows,
+    normalize_source_path,
     plan_workspace_source_files,
 )
 from daecore.retrieval.build.state import (
@@ -56,7 +58,14 @@ from daecore.retrieval.build.vectors import (
 )
 from daecore.retrieval.corpus_date import GitState
 from daecore.retrieval.document_projection import CorpusPass
-from daecore.storage.index import chunk_projection, errors, ingestion_reports, metadata, profiles
+from daecore.storage.index import (
+    chunk_projection,
+    errors,
+    file_ledger,
+    ingestion_reports,
+    metadata,
+    profiles,
+)
 from daecore.storage.index import connections as _connections
 from daecore.storage.index.generations import (
     manual_build_priority_requested_by_other,
@@ -465,8 +474,14 @@ class _SourceIntake:
         """Walk one workspace into durable rows and finish its report; return the passages staged."""
         run, conn = self.run, self.run.conn
         build_report.open_ingestion_report(conn, prepared.config)
+        file_ledger.write_workspace(conn, ledger_rows.workspace_row(prepared.config))
+        # Discovery's refusals are never parsed, so their rows start the walk.
+        file_ledger.write_files(conn, ledger_rows.refusal_rows(prepared.config))
         conn.commit()
-        walk = _WorkspaceWalk(self, prepared)
+        repo_root = prepared.config.repo_root
+        walk = _WorkspaceWalk(self, prepared, Counter(
+            normalize_source_path(path, repo_root) for _source, paths in source_plan for path in paths
+        ))
         # A suspended walk keeps its frozen input plan active for this whole
         # context, so a stop between windows must end it here, not whenever
         # its frame happens to be collected.
@@ -481,6 +496,7 @@ class _SourceIntake:
                 on_started=walk.started,
                 on_parsed=walk.parsed,
                 on_projected=walk.projected,
+                on_last_window=walk.last_window,
                 on_completed=walk.completed,
             )
         ) as windows:
@@ -493,7 +509,7 @@ class _SourceIntake:
                 walk.stage(window)
         if walk.documents:
             raise RuntimeError("a projected source document was never staged with its passages")
-        if walk.entries:
+        if walk.entries or walk.ledger:
             with run.metrics.measure("write"):
                 walk.flush_entries()
         self.stop_if_cancelled()
@@ -505,13 +521,26 @@ class _SourceIntake:
 
 @dataclass
 class _WorkspaceWalk:
-    """One workspace's walk callbacks, and the evidence waiting for its next durable write."""
+    """One workspace's walk callbacks, and the evidence waiting for its next durable write.
+
+    A file gets one ledger row, keyed as its passages are and under the first
+    declaration that selects it, after its last occurrence in the plan: with
+    the window that holds its last passages, or with the next evidence batch
+    when that occurrence stores none. The row counts every occurrence's
+    passages.
+    """
 
     intake: _SourceIntake
     prepared: PreparedWorkspace
+    occurrences: Counter
     entries: list = field(default_factory=list)
     documents: list = field(default_factory=list)
+    ledger: list = field(default_factory=list)
     passages: int = 0
+    owners: dict = field(default_factory=dict)
+    stored: dict = field(default_factory=dict)
+    current: str | None = None
+    finishing: bool = False
 
     def started(self, _source, path) -> None:
         self.intake.progress.set_note(_display_path(path, self.prepared.config.repo_root))
@@ -520,6 +549,9 @@ class _WorkspaceWalk:
         self.entries.extend(
             build_report.ingestion_entries_for_parse(self.prepared.config, source, path, outcome, chunks)
         )
+        self.current, self.finishing = normalize_source_path(path, self.prepared.config.repo_root), False
+        self.owners.setdefault(self.current, (source, outcome))
+        self.stored.setdefault(self.current, set())
         if len(self.entries) >= _INGESTION_ENTRY_BATCH or self.intake.cancel_requested():
             # A long run of zero-chunk outcomes does not yield a chunk window,
             # so bound its evidence buffer here. The candidate remains unserved
@@ -534,7 +566,23 @@ class _WorkspaceWalk:
         if document is not None:
             self.documents.append(document)
 
+    def last_window(self, _source, _path, _outcome, _chunks) -> None:
+        self.finishing = True
+
+    def finish_occurrence(self) -> None:
+        """Count down the current occurrence; after a file's last, queue its row."""
+        source_path, self.current = self.current, None
+        self.occurrences[source_path] -= 1
+        if self.occurrences[source_path] == 0:
+            source, outcome = self.owners.pop(source_path)
+            self.ledger.append(ledger_rows.file_row(
+                self.prepared.config, source, source_path, outcome, len(self.stored.pop(source_path)),
+            ))
+
     def completed(self, _source, _path, _outcome, _chunks) -> None:
+        # An occurrence whose text left no window stores no passages; it ends here.
+        if self.current is not None:
+            self.finish_occurrence()
         self.intake.files_done += 1
         self.intake.progress.update(self.intake.files_done)
         self.intake.stop_if_cancelled()
@@ -546,6 +594,9 @@ class _WorkspaceWalk:
             chunk["workspace_id"] = self.prepared.entry.workspace_id
         projection = run.geometry.project(window)
         self.passages += len(projection.passages)
+        self.stored[self.current].update(chunk_projection.resolve_chunk_id(chunk) for chunk in projection.passages)
+        if self.finishing:
+            self.finish_occurrence()
         with run.metrics.measure("write"):
             stage_chunk_batch(
                 run.conn,
@@ -555,15 +606,19 @@ class _WorkspaceWalk:
                 ingestion_entries=tuple(self.entries),
                 overflow_parents=projection.overflow_parents,
                 documents=tuple(self.documents),
+                ledger_rows=tuple(self.ledger),
             )
             self.entries.clear()
             self.documents.clear()
+            self.ledger.clear()
         self.intake.stop_if_cancelled()
 
     def flush_entries(self) -> None:
         run = self.intake.run
-        stage_ingestion_entry_batch(run.conn, tuple(self.entries), checkpoint_cadence=run.checkpoint_cadence)
+        stage_ingestion_entry_batch(run.conn, tuple(self.entries), checkpoint_cadence=run.checkpoint_cadence,
+                                    ledger_rows=tuple(self.ledger))
         self.entries.clear()
+        self.ledger.clear()
 
 
 def _stage_sources(run: _CandidateRun, plan: _SourcePlan) -> list[tuple[str, int]]:

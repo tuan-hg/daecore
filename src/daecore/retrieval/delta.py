@@ -11,7 +11,7 @@ from daecore import file_probe
 from daecore.config import Config
 from daecore.inference import profile as execution_profile
 from daecore.retrieval import embedders, freshness, workspace_resolution
-from daecore.retrieval.build import discovery
+from daecore.retrieval.build import discovery, ledger_rows
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import ingestion_report as build_report
 from daecore.retrieval.build import source as build_source
@@ -21,6 +21,7 @@ from daecore.storage.index import (
     chunk_projection,
     connections,
     errors,
+    file_ledger,
     ingestion_reports,
     metadata,
     profiles,
@@ -328,6 +329,7 @@ def delta_update_for_file(
                     readmission_entries=readmission_entries,
                     parse_outcome=parse_outcome,
                     parser_evidence_chunks=parser_evidence_chunks,
+                    passage_count=len(new_id_set),
                 )
                 now_epoch = _apply_chunk_diff(
                     conn,
@@ -600,9 +602,10 @@ def _record_ingestion_evidence(
     readmission_entries: list,
     parse_outcome,
     parser_evidence_chunks: list[dict],
+    passage_count: int,
 ):
-    """Bring the workspace's ingestion report up to this file inside the delta's transaction; return the
-    report summary it verified first."""
+    """Bring the workspace's ingestion report and the file's ledger row up to this file inside the delta's
+    transaction; return the report summary it verified first."""
     previous_report = ingestion_reports.verify_ingestion_report_summary(
         conn,
         report_workspace_id,
@@ -635,10 +638,20 @@ def _record_ingestion_evidence(
                 ),
             ],
         )
+        # Keyed as this update finds and replaces the file's passages.
+        file_ledger.write_files(conn, [ledger_rows.file_row(
+            config, source, source_path_str, parse_outcome, passage_count,
+        )])
     elif file_exists and refresh_discovered_admission:
         # A present discovery-owned file can cease to be admissible: it keeps
         # its fresh reject or walker evidence and projects as zero chunks.
         ingestion_reports.upsert_ingestion_entries(conn, readmission_entries)
+        # A refused file keeps a row; one the walk leaves out is not eligible and has none.
+        refusal = ledger_rows.refusal_row(config, source_path_str)
+        if refusal is None:
+            file_ledger.delete_file(conn, report_workspace_id, source_path_str)
+        else:
+            file_ledger.write_files(conn, [refusal])
     else:
         ingestion_reports.delete_ingestion_entries_for_path(
             conn,
@@ -646,6 +659,7 @@ def _record_ingestion_evidence(
             source_path=source_path_str,
             admitted_only=not refresh_discovered_admission,
         )
+        file_ledger.delete_file(conn, report_workspace_id, source_path_str)
     return previous_report
 
 

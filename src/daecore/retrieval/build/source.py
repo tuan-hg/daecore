@@ -62,12 +62,15 @@ def iter_workspace_chunk_windows(
     on_started=None,
     on_parsed=None,
     on_projected=None,
+    on_last_window=None,
     on_completed=None,
 ):
     """Parse the frozen source plan one file at a time.
 
     ``on_projected`` sees each file's canonical chunks after corpus projection,
-    before any of its windows is yielded.
+    before any of its windows is yielded. ``on_last_window`` is called just
+    before a file's last window is yielded, so its consumer can commit what the
+    finished file earns with that window.
     """
     from daecore.parsers import source_text_overrides
 
@@ -105,7 +108,14 @@ def iter_workspace_chunk_windows(
                     projector.project_source(chunks, source)
                 if on_projected is not None:
                     on_projected(source, path, outcome, chunks)
-                yield from logical_windows(chunks, max_groups=max_groups)
+                windows = logical_windows(chunks, max_groups=max_groups)
+                window = next(windows, None)
+                while window is not None:
+                    following = next(windows, None)
+                    if following is None and on_last_window is not None:
+                        on_last_window(source, path, outcome, chunks)
+                    yield window
+                    window = following
                 if on_completed is not None:
                     on_completed(source, path, outcome, chunks)
 

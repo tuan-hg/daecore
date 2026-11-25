@@ -11,7 +11,7 @@ from daecore.retrieval.build.state import (
     read_stage,
     verify_stage_membership,
 )
-from daecore.storage.index import chunk_projection, ingestion_reports
+from daecore.storage.index import chunk_projection, file_ledger, ingestion_reports
 from daecore.storage.index.document_writers import delete_document_by_id, write_document
 
 
@@ -26,7 +26,11 @@ def _now() -> str:
 
 
 def begin_row_staging(conn) -> bool:
-    """Prepare a complete desired-membership walk; return false if already done."""
+    """Prepare a complete desired-membership walk; return false if already done.
+
+    A fresh walk also clears the ledger rows the candidate inherited, so no file
+    keeps a verdict its new passages have not earned yet.
+    """
     if read_stage(conn, "rows") is not None:
         verify_stage_membership(
             conn,
@@ -38,6 +42,7 @@ def begin_row_staging(conn) -> bool:
     conn.execute("DELETE FROM build_desired_chunks")
     conn.execute("DELETE FROM build_desired_chunk_parents")
     conn.execute("DELETE FROM build_desired_documents")
+    file_ledger.clear_all(conn)
     conn.commit()
     return True
 
@@ -51,11 +56,13 @@ def stage_chunk_batch(
     ingestion_entries=(),
     overflow_parents=(),
     documents=(),
+    ledger_rows=(),
 ) -> RowStageMetrics:
     """Stage one bounded chunk batch with its desired-membership evidence.
 
     ``documents`` are the source documents of the files whose first passages
-    this batch holds; they commit in the same transaction.
+    this batch holds, and ``ledger_rows`` the rows of files this batch finishes
+    or that store no passages; they commit in the same transaction.
     """
     unique: dict[str, dict] = {}
     for chunk in chunks:
@@ -68,7 +75,7 @@ def stage_chunk_batch(
             raise ValueError("overflow parent requires a stable parent id")
         unique_parents.setdefault(parent_id, parent)
     if not unique and not unique_parents:
-        if ingestion_entries or documents:
+        if ingestion_entries or documents or ledger_rows:
             raise ValueError(
                 "ingestion-only writes require stage_ingestion_entry_batch"
             )
@@ -82,6 +89,7 @@ def stage_chunk_batch(
     conn.execute("BEGIN")
     try:
         ingestion_reports.upsert_ingestion_entries(conn, tuple(ingestion_entries))
+        file_ledger.write_files(conn, ledger_rows)
         for parent_id, parent in unique_parents.items():
             desired_insert = conn.execute(
                 "INSERT OR IGNORE INTO build_desired_chunk_parents(id) VALUES (?)",
@@ -139,15 +147,17 @@ def stage_ingestion_entry_batch(
     entries,
     *,
     checkpoint_cadence=None,
+    ledger_rows=(),
 ) -> None:
-    """Commit a bounded evidence-only batch without fabricating a chunk window."""
+    """Commit a bounded evidence-only batch, with the ledger rows of files that store no passages."""
 
     entries = tuple(entries)
-    if not entries:
+    if not entries and not ledger_rows:
         return
     conn.execute("BEGIN")
     try:
         ingestion_reports.upsert_ingestion_entries(conn, entries)
+        file_ledger.write_files(conn, ledger_rows)
         conn.commit()
     except BaseException:
         conn.rollback()

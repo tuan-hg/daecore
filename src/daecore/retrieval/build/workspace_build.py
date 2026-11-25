@@ -11,7 +11,7 @@ from daecore import envconf, file_probe
 from daecore.config import Config
 from daecore.documents.identity import normalize_path
 from daecore.retrieval import embedders, freshness, ingest_governor, workspace_resolution
-from daecore.retrieval.build import discovery, global_build
+from daecore.retrieval.build import discovery, global_build, ledger_rows
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import ingestion_report as build_report
 from daecore.retrieval.build import publication as build_publication
@@ -22,6 +22,7 @@ from daecore.retrieval.document_projection import CorpusPass
 from daecore.storage.index import (
     chunk_projection,
     connections,
+    file_ledger,
     ingestion_reports,
     metadata,
     model_policy,
@@ -41,9 +42,11 @@ class _ParsedFiles:
     config: Config
     entries: list = field(default_factory=list)
     outcomes: dict[tuple[str, str], object] = field(default_factory=dict)
+    files: list = field(default_factory=list)
 
     def record(self, source, path, outcome, chunks) -> None:
         self.entries.extend(build_report.ingestion_entries_for_parse(self.config, source, path, outcome, chunks))
+        self.files.append((source, path, outcome))
         if chunks:
             self.outcomes.setdefault((source.name, normalize_path(str(chunks[0].get('source_path') or ''))), outcome)
 
@@ -460,6 +463,7 @@ def _commit_workspace_rows(
     cur.execute('BEGIN')
     try:
         entries = build_report.open_ingestion_report(conn, build.workspace, entries=build.parsed.entries)
+        _replace_workspace_ledger(conn, build, passages)
         withdrawn_corpus_result_ids = _replace_workspace_rows(
             conn, cur, build, passages, documents, left_out=any(entry.needs_attention for entry in entries),
         )
@@ -493,6 +497,27 @@ def _commit_workspace_rows(
     except Exception:
         conn.rollback()
         raise
+
+
+def _replace_workspace_ledger(conn, build: _ScopedBuild, passages: _Passages) -> None:
+    """Replace the workspace's ledger rows with what this build stores, inside its transaction.
+
+    Each file gets one row, keyed as its passages are and under the first declaration that selects it,
+    counting the passages of every declaration.
+    """
+    stored: dict[str, set] = {}
+    for chunk, passage_id in zip(passages.chunks, passages.ids, strict=True):
+        stored.setdefault(normalize_path(str(chunk.get('source_path') or '')), set()).add(passage_id)
+    owners: dict[str, tuple] = {}
+    for source, path, outcome in build.parsed.files:
+        owners.setdefault(build_source.normalize_source_path(path, build.workspace.repo_root), (source, outcome))
+    rows = ledger_rows.refusal_rows(build.workspace) + [
+        ledger_rows.file_row(build.workspace, source, source_path, outcome, len(stored.get(source_path, ())))
+        for source_path, (source, outcome) in owners.items()
+    ]
+    file_ledger.clear_workspace(conn, build.workspace_id)
+    file_ledger.write_workspace(conn, ledger_rows.workspace_row(build.workspace))
+    file_ledger.write_files(conn, rows)
 
 
 def _replace_workspace_rows(

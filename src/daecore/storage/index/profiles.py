@@ -59,12 +59,13 @@ def _meta_layout_fault(cur: sqlite3.Cursor) -> str | None:
 def _derived_layout_faults(conn) -> list[str]:
     """The same derived tables are required by serving and drift checks."""
     from daecore.storage.index.document_schema import document_schema_faults
+    from daecore.storage.index.file_ledger import file_ledger_faults
     from daecore.storage.index.name_inventory import name_inventory_faults
     from daecore.storage.index.payloads import retention_schema_faults
     from daecore.storage.index.search_atoms import search_schema_faults
 
     return (search_schema_faults(conn) + retention_schema_faults(conn)
-            + document_schema_faults(conn) + name_inventory_faults(conn))
+            + document_schema_faults(conn) + name_inventory_faults(conn) + file_ledger_faults(conn))
 
 
 def verify_schema(
