@@ -318,7 +318,7 @@ Results come in the order your agents' recall uses. --inspect shows one result i
 | `--inspect REF` | Inspect one exact mem_, imp_ or corp_ result, or a doc_ file or heading |
 | `-w, --workspace WORKSPACE` | Workspace name or NAME@SUFFIX; repeat to include more workspaces |
 | `--all` | Search files from every enabled workspace |
-| `--type TYPE` | Show only saved memories (memory) or only workspace files (corpus). Choices: `memory`, `corpus`. |
+| `--type TYPE` | Show only saved and agent memory (memory) or only workspace files (corpus). Choices: `memory`, `corpus`. |
 | `--include-bodies` | With --inspect, include the wording of every other memory in its correction history |
 | `--cursor CURSOR` | With --inspect, show the next page of a result's history |
 | `-v, --verbose` | Also show which workspaces were searched and how results were ranked |
@@ -478,7 +478,7 @@ daecore memory import memories.daecore
 
 Exit codes: 0 success; 1 failed; 2 invalid usage; 5 Daecore or this workspace is disabled, or its on/off state could not be read; 130 cancelled
 
-For Claude Code or Codex agent memory on this device, use `daecore sync connect`.
+For Claude Code or Codex agent memory on this device, run `daecore sources -v`, then `daecore sync connect SOURCE` with the source reference it shows.
 
 ## `daecore memory rebuild-word-index`
 

@@ -112,7 +112,8 @@ COMMANDS: Mapping[str, CommandHelp] = MappingProxyType({
         notes=('Enter the code in an interactive terminal. Review which memories will be added. '
                'This device keeps its own copy of any exact match. After approval, you can link matching projects. '
                'Import the file again to reconsider a link.',),
-        see_also='For Claude Code or Codex agent memory on this device, use `daecore sync connect`.',
+        see_also=('For Claude Code or Codex agent memory on this device, run `daecore sources -v`, '
+                  'then `daecore sync connect SOURCE` with the source reference it shows.'),
         examples=('daecore memory import memories.daecore',),
         exits={_OK: None, _FAILED: None, _DISABLED: None},
     ),

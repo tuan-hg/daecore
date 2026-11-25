@@ -315,7 +315,7 @@ def _wire_daemon_verbs(sub, *, classifier_installed: bool = False):
         dest='result_type',
         metavar='TYPE',
         choices=('memory', 'corpus'),
-        help='Show only saved memories (memory) or only workspace files (corpus)',
+        help='Show only saved and agent memory (memory) or only workspace files (corpus)',
     )
     search_p.add_argument(
         '--include-bodies',

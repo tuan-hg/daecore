@@ -277,7 +277,8 @@ def test_import_help_ends_with_the_local_agent_memory_command(classifier, capsys
         parser.parse_args(['memory', 'import', '--help'])
     assert help_exit.value.code == 0
     help_text = ' '.join(capsys.readouterr().out.replace('`', '').split())
-    assert help_text.endswith('For Claude Code or Codex agent memory on this device, use daecore sync connect.')
+    assert help_text.endswith('For Claude Code or Codex agent memory on this device, run daecore sources -v, '
+                              'then daecore sync connect SOURCE with the source reference it shows.')
 
 
 def test_the_cli_cannot_lower_export_key_derivation_cost():

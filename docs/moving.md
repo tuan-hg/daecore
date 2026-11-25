@@ -57,8 +57,8 @@ date, in its name. If the code never appeared, nobody can open the file; run the
 
 ## After the move
 
-- Connect this device's agent apps with `daecore setup`, and its Claude Code or Codex memory with
-  `daecore sync connect`.
+- Connect this device's agent apps with `daecore setup`. To connect its Claude Code or Codex memory, run
+  `daecore sources -v`, then `daecore sync connect SOURCE` with the source reference it shows.
 - Add your project folders with `daecore add FOLDER`. When a folder matches a project from the file, `add` offers
   the link too.
 - Importing the same file again adds no memories and offers any project links you declined.

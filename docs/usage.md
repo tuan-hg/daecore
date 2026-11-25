@@ -434,7 +434,7 @@ is missing from storage that is still there, it keeps that folder's memory for s
 days, and `daecore sources` shows the folder as missing and `-v` shows when it leaves.
 If the folder comes back in time, nothing changes. If it is still gone afterwards, its
 memory leaves; when it was the source's last folder the source is disconnected, so a
-folder that returns later needs `daecore sync connect`. A drive that is offline never
+folder that returns later needs `daecore sync connect SOURCE`. A drive that is offline never
 counts as missing.
 
 ## Synchronization
