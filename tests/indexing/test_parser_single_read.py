@@ -80,8 +80,49 @@ def test_a_capture_parses_as_its_file_would_without_reading_the_file(tmp_path, m
     assert outcome.chunks == expected.chunks
     assert outcome.input_content_hash == expected.input_content_hash
     assert outcome.input_text == expected.input_text
+    # Bytes alone cannot say when or under what identity the original file was read.
+    assert expected.input_stamp is not None and outcome.input_stamp is None
     with pytest.raises(ValueError, match='not a text document'):
         auto.parse_auto_capture(tmp_path / 'rows.jsonl', b'{}\n', 'docs', {}, tmp_path)
+
+
+@pytest.mark.parametrize(('filename', 'data'), [
+    ('guide.md', b'# Guide\n\nOriginal words in the file.\n'),
+    ('rows.csv', b'name,value\nalpha,the first row\n'),
+])
+def test_a_parse_carries_the_original_files_stamp_and_a_frozen_copys_read_none(tmp_path, filename, data) -> None:
+    import time
+
+    path = tmp_path / filename
+    path.write_bytes(data)
+    hour_ago = time.time_ns() - 3_600_000_000_000
+    os.utime(path, ns=(hour_ago, hour_ago))
+    before = time.time_ns()
+    outcome = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
+    info = os.stat(path)
+    stamp = outcome.input_stamp
+    assert (stamp.size, stamp.mtime_ns, stamp.identity) == (len(data), hour_ago, source_capture.file_identity(info))
+    assert stamp.read_at_ns >= before
+
+    # A frozen copy holds the same bytes, but its own time and identity are not the original's.
+    snapshot = tmp_path / 'frozen.snapshot'
+    snapshot.write_bytes(data)
+    with source_text_overrides({path.resolve(): snapshot}):
+        frozen = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
+    assert frozen.input_content_hash == outcome.input_content_hash
+    assert frozen.input_stamp is None
+
+
+def test_a_capture_stamps_the_opened_file_even_over_its_limit(tmp_path, monkeypatch) -> None:
+    path = tmp_path / 'big.pdf'
+    path.write_bytes(b'%PDF-1.4\n' + b'x' * 100)
+    monkeypatch.setattr(source_capture, 'document_input_limit', lambda _suffix: 10)
+    capture = source_capture.capture_source(path, root=tmp_path)
+    info = os.stat(path)
+    # Never read: named by its size, with the stamp of the file it opened.
+    assert capture.data is None and capture.head == b''
+    assert (capture.stamp.size, capture.stamp.mtime_ns, capture.stamp.identity) == (
+        info.st_size, info.st_mtime_ns, source_capture.file_identity(info))
 
 
 def test_crlf_and_a_byte_order_mark_decode_as_a_text_read_would(tmp_path) -> None:

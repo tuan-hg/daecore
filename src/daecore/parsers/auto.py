@@ -17,7 +17,7 @@ import hashlib
 import logging
 import re
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -29,7 +29,7 @@ from daecore.document_formats import (
 )
 from daecore.file_read import lexical_path
 from daecore.input_budget import JSON_MAX_INPUT_BYTES, DocumentLimitExceeded, bounded_parse, charge
-from daecore.source_capture import capture_source
+from daecore.source_capture import ReadStamp, capture_source
 
 from ._registry import register
 from ._source import (
@@ -108,6 +108,10 @@ class ParseOutcome:
     # record file. Content-bearing, so it never enters ``to_dict``.
     input_text: str | None = None
     extraction: dict | None = None
+    # The original file's stamp at the read that produced the fingerprint; None when the bytes came from a
+    # frozen copy or a caller's capture, which cannot say when or under what identity the original was read.
+    # A fact about the read, not the parse: two parses of the same bytes are equal whenever they were read.
+    input_stamp: ReadStamp | None = field(default=None, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         """Content-free operational projection for indexing results/logs."""
@@ -142,6 +146,7 @@ class _InputInspection:
     sha256: str
     byte_count: int
     data: bytes | None = None
+    stamp: ReadStamp | None = None
 
 
 def _inspect_input(filepath: Path, *, retain: bool, copy_to=None, root=None) -> _InputInspection:
@@ -155,13 +160,15 @@ def _inspect_input(filepath: Path, *, retain: bool, copy_to=None, root=None) -> 
         from daecore.input_budget import document_input_limit
 
         limit = document_input_limit(filepath.suffix)
-    capture = capture_source(resolve_source_path(filepath), root=root, retain=retain, destination=copy_to,
-                             max_bytes=limit)
+    source = resolve_source_path(filepath)
+    capture = capture_source(source, root=root, retain=retain, destination=copy_to, max_bytes=limit)
     return _InputInspection(
         head=capture.head.decode('utf-8', errors='replace'),
         sha256=capture.sha256,
         byte_count=capture.size,
         data=capture.data,
+        # A frozen copy's own size, time and identity are not the original file's.
+        stamp=capture.stamp if source == lexical_path(filepath) else None,
     )
 
 
@@ -354,10 +361,11 @@ def parse_auto_outcome(
     try:
         with _input_snapshot(filepath, repo_root) as inspection:
             try:
-                return _parse_inspected(filepath, source_name, options, repo_root, inspection)
+                outcome = _parse_inspected(filepath, source_name, options, repo_root, inspection)
             except DocumentLimitExceeded as exc:
-                return ParseOutcome([], ShapeVerdict('unknown', 'ABSTAIN'), 'unsupported', exc.reason,
-                                    inspection.sha256, inspection.byte_count)
+                outcome = ParseOutcome([], ShapeVerdict('unknown', 'ABSTAIN'), 'unsupported', exc.reason,
+                                       inspection.sha256, inspection.byte_count)
+            return replace(outcome, input_stamp=inspection.stamp)
     except DocumentLimitExceeded as exc:
         return ParseOutcome([], ShapeVerdict('unknown', 'ABSTAIN'), 'unsupported', exc.reason, None, None)
     except UnicodeError:

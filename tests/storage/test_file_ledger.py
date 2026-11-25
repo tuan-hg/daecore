@@ -59,15 +59,44 @@ def test_an_index_without_the_ledger_is_refused_and_not_repaired(conn):
     LedgerFile('ws-a', 'docs/new.md', 'discovered', attempt_cause='input_unreadable'),
     LedgerFile('ws-a', 'docs/new.md', 'discovered', verdict='left_out'),
     LedgerFile('ws-a', 'docs/new.md', 'discovered', attempt_fingerprint='a' * 64),
+    replace(_INDEXED, verdict_size=10),
+    LedgerFile('ws-a', 'docs/new.md', 'discovered', verdict_size=10, verdict_mtime_ns=1, verdict_at='2026-11-24'),
+    replace(_INDEXED, recheck=True),
+    LedgerFile('ws-a', 'docs/new.md', 'discovered', attempt_crashes=1),
+    LedgerFile('ws-a', 'docs/new.md', 'discovered', next_attempt_at='2026-11-25'),
+    LedgerFile('ws-a', 'docs/new.md', 'discovered', observed_size=10, observed_at='2026-11-24'),
+    replace(_INDEXED, observed_size=10, observed_mtime_ns=1, observed_at='2026-11-24', observed_locality='cloud'),
 ], ids=['declared without a name', 'discovered with a name', 'verdict on other bytes', 'left out with passages',
         'passages without a count', 'verdict without a reader', 'passages without a verdict', 'not a digest',
-        'half an attempt',
-        'verdict without a reason', 'attempt fields without an attempt'])
+        'half an attempt', 'verdict without a reason', 'attempt fields without an attempt', 'half a verdict stamp',
+        'a stamp without a verdict', 'a recheck mark without a stamp', 'crashes without an attempt',
+        'a next attempt without an attempt', 'half an observation', 'an unknown locality'])
 def test_a_row_that_contradicts_itself_is_refused(conn, row):
     from daecore_core import sqlcipher
 
     with pytest.raises(sqlcipher.IntegrityError):
         file_ledger.write_files(conn, [row])
+
+
+def test_stamps_observations_and_owed_work_read_back_as_written(conn):
+    from daecore_core import sqlcipher
+
+    stamped = replace(
+        _INDEXED, verdict_size=10, verdict_mtime_ns=1_700_000_000_000_000_000, verdict_identity='a:1',
+        verdict_at='2026-11-24T00:00:00Z', recheck=True, observed_size=10, observed_mtime_ns=1_700_000_000_000_000_000,
+        observed_identity='a:1', observed_locality='local', observed_at='2026-11-24T00:00:00Z', queued_at='2026-11-24',
+    )
+    failing = LedgerFile('ws-a', 'notes/locked.md', 'discovered', attempt_cause='sharing_violation',
+                         attempt_count=2, attempted_at='2026-11-24', attempt_crashes=1, next_attempt_at='2026-11-25')
+    file_ledger.write_files(conn, [stamped, failing])
+    assert file_ledger.read_files(conn, 'ws-a') == {'docs/guide.md': stamped, 'notes/locked.md': failing}
+    owed = LedgerWorkspace('ws-a', 'c' * 64, '[]', True, pruned_folders='["build"]',
+                           unlisted_folders='{"locked": "2026-11-24"}', last_sweep_at='2026-11-24',
+                           sweep_owed_at='2026-11-24', sweep_owed_reason='overflow', policy_owed='d' * 64)
+    file_ledger.write_workspace(conn, owed)
+    assert file_ledger.read_workspace(conn, 'ws-a') == owed
+    with pytest.raises(sqlcipher.IntegrityError):
+        file_ledger.write_workspace(conn, replace(owed, sweep_owed_reason=None))
 
 
 def test_clearing_a_workspace_leaves_the_others(conn):

@@ -129,26 +129,32 @@ def test_full_and_workspace_builds_leave_a_ledger_the_report_tables_explain(tmp_
         assert_ledger_agrees(conn, 'ws-a', file_bytes=files, intended=_REFUSAL)
 
 
-def test_a_declared_files_edit_and_deletion_keep_the_ledger_with_its_passages(tmp_path):
-    """The per-file update of a declared file, as the watcher calls it, rewrites and then removes its row."""
+def _update(root: Path, path: Path) -> str:
+    """Apply one file's update as the watcher routes it, with the configuration the index published."""
     from dataclasses import replace
 
     from daecore.retrieval import delta, workspace_resolution
+    from daecore.server import watch_routing
 
-    root, files = _mixed_workspace(tmp_path)
     config = load_config(repo_root=root)
+    served = workspace_resolution.resolve_workspace_config(
+        load_registry().get('ws-a'), embedder_model=config.embedder_model, manifest_index_path=config.index_path,
+        manifest_only=True)
+    served = replace(served, index_path=config.index_path, is_global=True)
+    if watch_routing.corpus_event_route(served, path) == 'discovered':
+        result, _updated = delta.delta_update_discovered_file(served, path, document_embedder=_FakeEmbedder())
+    else:
+        result = delta.delta_update_for_file(served, path, document_embedder=_FakeEmbedder())
+    return result['action']
 
-    def update(path: Path) -> str:
-        served = workspace_resolution.resolve_workspace_config(
-            load_registry().get('ws-a'), embedder_model=config.embedder_model,
-            manifest_index_path=config.index_path, manifest_only=True)
-        served = replace(served, index_path=config.index_path, is_global=True)
-        return delta.delta_update_for_file(served, path, document_embedder=_FakeEmbedder())['action']
 
+def test_a_declared_files_edit_and_deletion_keep_the_ledger_with_its_passages(tmp_path):
+    """The per-file update of a declared file, as the watcher calls it, rewrites and then removes its row."""
+    root, files = _mixed_workspace(tmp_path)
     declared = root / 'docs' / 'declared.md'
     declared.write_bytes(files['docs/declared.md'] + b'\n## Later\n\nA later section, in words of its own.\n')
     files['docs/declared.md'] = declared.read_bytes()
-    assert update(declared) == 'modified'
+    assert _update(root, declared) == 'modified'
     with _served(root) as conn:
         assert_ledger_agrees(conn, 'ws-a', file_bytes=files, intended=_REFUSAL)
         assert file_ledger.read_files(conn, 'ws-a')['docs/declared.md'].passage_count == conn.execute(
@@ -156,10 +162,37 @@ def test_a_declared_files_edit_and_deletion_keep_the_ledger_with_its_passages(tm
 
     declared.unlink()
     del files['docs/declared.md']
-    assert update(declared) == 'deleted'
+    assert _update(root, declared) == 'deleted'
     with _served(root) as conn:
         assert_ledger_agrees(conn, 'ws-a', file_bytes=files, intended=_REFUSAL)
         assert 'docs/declared.md' not in file_ledger.read_files(conn, 'ws-a')
+
+
+def test_a_per_file_update_records_the_stamp_its_verdict_rests_on(tmp_path):
+    import os
+    import time
+
+    from daecore.source_capture import file_identity
+
+    root, files = _mixed_workspace(tmp_path)
+    guide = root / 'notes' / 'guide.md'
+    guide.write_bytes(files['notes/guide.md'] + b'\n## Later\n\nA later section, in words of its own.\n')
+    hour_ago = time.time_ns() - 3_600_000_000_000
+    os.utime(guide, ns=(hour_ago, hour_ago))
+    assert _update(root, guide) == 'modified'
+    info = guide.stat()
+    with _served(root) as conn:
+        row = file_ledger.read_files(conn, 'ws-a')['notes/guide.md']
+    assert (row.verdict_size, row.verdict_mtime_ns, row.verdict_identity) == (info.st_size, hour_ago,
+                                                                              file_identity(info))
+    assert (row.observed_size, row.observed_mtime_ns, row.observed_locality) == (info.st_size, hour_ago, 'local')
+    assert row.verdict_at == row.observed_at and not row.recheck
+
+    # Read moments after it was written: a coarse clock could hide a same-size edit, so the row is marked.
+    guide.write_bytes(guide.read_bytes() + b'\nOne more line, written just now.\n')
+    assert _update(root, guide) == 'modified'
+    with _served(root) as conn:
+        assert file_ledger.read_files(conn, 'ws-a')['notes/guide.md'].recheck
 
 
 def test_a_document_over_its_size_limit_gets_no_fingerprint(tmp_path, monkeypatch):

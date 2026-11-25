@@ -6,7 +6,7 @@ ledger to decide anything yet: tests check it against the inventory, manifest an
 from __future__ import annotations
 
 import re
-from dataclasses import astuple, dataclass, fields
+from dataclasses import astuple, dataclass, fields, replace
 
 from daecore.sqlite_identity import sql_contract_tokens
 
@@ -33,11 +33,24 @@ CREATE TABLE IF NOT EXISTS ledger_files (
     detail                 TEXT,
     verdict_fingerprint    TEXT CHECK ({_digest('verdict_fingerprint')}),
     verdict_reader         TEXT,
+    verdict_size           INTEGER CHECK (verdict_size IS NULL OR verdict_size >= 0),
+    verdict_mtime_ns       INTEGER,
+    verdict_identity       TEXT,
+    verdict_at             TEXT,
+    recheck                INTEGER NOT NULL DEFAULT 0 CHECK (recheck IN (0, 1)),
     attempt_cause          TEXT,
     attempt_fingerprint    TEXT CHECK ({_digest('attempt_fingerprint')}),
     attempt_reader         TEXT,
     attempt_count          INTEGER CHECK (attempt_count IS NULL OR attempt_count > 0),
     attempted_at           TEXT,
+    attempt_crashes        INTEGER CHECK (attempt_crashes IS NULL OR attempt_crashes > 0),
+    next_attempt_at        TEXT,
+    observed_size          INTEGER CHECK (observed_size IS NULL OR observed_size >= 0),
+    observed_mtime_ns      INTEGER,
+    observed_identity      TEXT,
+    observed_locality      TEXT CHECK (observed_locality IS NULL OR observed_locality IN ('local', 'nonlocal', 'unknown')),
+    observed_at            TEXT,
+    queued_at              TEXT,
     PRIMARY KEY (workspace_id, source_path),
     CHECK ((lane IS 'declared') = (source_name IS NOT NULL)),
     CHECK ((stored_lane IS 'declared') = (stored_source_name IS NOT NULL)),
@@ -49,18 +62,31 @@ CREATE TABLE IF NOT EXISTS ledger_files (
     CHECK (verdict IS NOT NULL OR passage_count IS NULL),
     CHECK (verdict IS NOT 'indexed' OR (passage_count IS NOT NULL AND verdict_fingerprint IS stored_fingerprint)),
     CHECK (verdict IS NOT 'left_out' OR passage_count IS NULL),
+    CHECK ((verdict_at IS NULL) = (verdict_size IS NULL) AND (verdict_at IS NULL) = (verdict_mtime_ns IS NULL)
+           AND (verdict IS NOT NULL OR verdict_at IS NULL) AND (recheck = 0 OR verdict_at IS NOT NULL)),
     CHECK ((attempt_cause IS NULL) = (attempt_count IS NULL) AND (attempt_cause IS NULL) = (attempted_at IS NULL)
-           AND (attempt_cause IS NOT NULL OR (attempt_fingerprint IS NULL AND attempt_reader IS NULL)))
+           AND (attempt_cause IS NOT NULL OR (attempt_fingerprint IS NULL AND attempt_reader IS NULL
+                                              AND attempt_crashes IS NULL AND next_attempt_at IS NULL))),
+    CHECK ((observed_at IS NULL) = (observed_size IS NULL) AND (observed_at IS NULL) = (observed_mtime_ns IS NULL)
+           AND (observed_at IS NULL) = (observed_locality IS NULL))
 ) WITHOUT ROWID
 """
 
 LEDGER_WORKSPACES_DDL = f"""
 CREATE TABLE IF NOT EXISTS ledger_workspaces (
-    workspace_id     TEXT PRIMARY KEY CHECK (length(workspace_id) > 0),
-    policy_sha256    TEXT CHECK ({_digest('policy_sha256')}),
-    ignore_files     TEXT NOT NULL,
-    walk_complete    INTEGER NOT NULL CHECK (walk_complete IN (0, 1)),
-    walk_error       TEXT
+    workspace_id        TEXT PRIMARY KEY CHECK (length(workspace_id) > 0),
+    policy_sha256       TEXT CHECK ({_digest('policy_sha256')}),
+    ignore_files        TEXT NOT NULL,
+    walk_complete       INTEGER NOT NULL CHECK (walk_complete IN (0, 1)),
+    walk_error          TEXT,
+    pruned_folders      TEXT NOT NULL DEFAULT '[]',
+    unlisted_folders    TEXT NOT NULL DEFAULT '{{}}',
+    last_sweep_at       TEXT,
+    last_full_check_at  TEXT,
+    sweep_owed_at       TEXT,
+    sweep_owed_reason   TEXT,
+    policy_owed         TEXT CHECK ({_digest('policy_owed')}),
+    CHECK ((sweep_owed_at IS NULL) = (sweep_owed_reason IS NULL))
 ) WITHOUT ROWID
 """
 
@@ -69,7 +95,12 @@ FILE_LEDGER_DDL = (LEDGER_FILES_DDL, LEDGER_WORKSPACES_DDL)
 
 @dataclass(frozen=True)
 class LedgerFile:
-    """One eligible file's row. The stored-passages fields are empty unless passages are stored for it."""
+    """One eligible file's row. The stored-passages fields are empty unless passages are stored for it.
+
+    The verdict stamp is the file's size, modified time and identity when the verdict was reached, and when:
+    for an indexed file, the read its stored passages came from. The observed fields are the latest look at the
+    file, which a sweep compares with that stamp.
+    """
 
     workspace_id: str
     source_path: str
@@ -87,25 +118,53 @@ class LedgerFile:
     detail: str | None = None
     verdict_fingerprint: str | None = None
     verdict_reader: str | None = None
+    verdict_size: int | None = None
+    verdict_mtime_ns: int | None = None
+    verdict_identity: str | None = None
+    verdict_at: str | None = None
+    # Read so close to the file's own modified time that a same-size edit could hide: fingerprint it once more.
+    recheck: bool = False
     attempt_cause: str | None = None
     attempt_fingerprint: str | None = None
     attempt_reader: str | None = None
     attempt_count: int | None = None
     attempted_at: str | None = None
+    attempt_crashes: int | None = None
+    next_attempt_at: str | None = None
+    observed_size: int | None = None
+    observed_mtime_ns: int | None = None
+    observed_identity: str | None = None
+    observed_locality: str | None = None
+    observed_at: str | None = None
+    # When the file was first seen waiting to be read; kept across restarts and retries.
+    queued_at: str | None = None
 
 
 @dataclass(frozen=True)
 class LedgerWorkspace:
-    """What a workspace's last walk was made under: its composed policy and the ignore files it read."""
+    """What a workspace's last walk was made under, and the work it still owes.
+
+    ``pruned_folders`` is a JSON list of the folders its rules pruned; ``unlisted_folders`` a JSON object of the
+    folders it could not list, each with when that was first seen. A sweep owed by a lost-events overflow or a
+    publication stays until a sweep handles it, and a policy whose change could not be applied stays owed.
+    """
 
     workspace_id: str
     policy_sha256: str | None
     ignore_files: str
     walk_complete: bool
     walk_error: str | None = None
+    pruned_folders: str = '[]'
+    unlisted_folders: str = '{}'
+    last_sweep_at: str | None = None
+    last_full_check_at: str | None = None
+    sweep_owed_at: str | None = None
+    sweep_owed_reason: str | None = None
+    policy_owed: str | None = None
 
 
 _FILE_COLUMNS = tuple(field.name for field in fields(LedgerFile))
+_RECHECK = _FILE_COLUMNS.index('recheck')
 _WORKSPACE_COLUMNS = tuple(field.name for field in fields(LedgerWorkspace))
 
 
@@ -165,7 +224,7 @@ def read_files(conn, workspace_id: str) -> dict[str, LedgerFile]:
         f"SELECT {', '.join(_FILE_COLUMNS)} FROM ledger_files WHERE workspace_id = ? ORDER BY source_path",
         (workspace_id,),
     ).fetchall()
-    return {row[1]: LedgerFile(*tuple(row)) for row in rows}
+    return {row[1]: replace(LedgerFile(*tuple(row)), recheck=bool(row[_RECHECK])) for row in rows}
 
 
 def read_workspace(conn, workspace_id: str) -> LedgerWorkspace | None:
@@ -175,7 +234,7 @@ def read_workspace(conn, workspace_id: str) -> LedgerWorkspace | None:
     if row is None:
         return None
     values = tuple(row)
-    return LedgerWorkspace(*values[:3], bool(values[3]), values[4])
+    return LedgerWorkspace(*values[:3], bool(values[3]), *values[4:])
 
 
 __all__ = [

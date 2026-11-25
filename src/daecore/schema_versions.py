@@ -59,7 +59,10 @@
 # document, and judges a citation of an imported memory there.
 # Index schema 40 adds the file ledger: a row for each eligible file, written with
 # its passages, and a row for each workspace's walk.
-INDEX_SCHEMA_VERSION = 40
+# Index schema 41 gives each ledger row the size, modified time and identity its
+# verdict rests on, the latest look at the file, retry and queue times, and gives
+# each workspace the folders it pruned or could not list and the work it owes.
+INDEX_SCHEMA_VERSION = 41
 MEMORY_SCHEMA_VERSION = 23
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

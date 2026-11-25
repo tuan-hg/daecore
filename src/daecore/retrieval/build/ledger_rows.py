@@ -1,21 +1,44 @@
 """What the file ledger records for each file the existing routes take in, and for each workspace.
 
 The rows come from the evidence those routes already have: the parser's outcome, the passages stored for the
-file, and discovery's receipt. Size, modified time and file identity are not known to them; the sweeps that
-observe them come later.
+file, and discovery's receipt. When the parser read the original file, its outcome carries the file's size,
+modified time and identity at that read, and the row keeps them with its verdict; a read from a frozen copy
+carries none.
 """
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
 from daecore.chunk_identity import canonical_json
 from daecore.storage.index.file_ledger import LedgerFile, LedgerWorkspace
 
+# A file clock as coarse as two seconds can hide a same-size edit made just after a read this close to the
+# file's modified time, so such a read is fingerprinted once more by the next sweep.
+_RECHECK_WINDOW_NS = 2_000_000_000
+
 
 def _now() -> str:
     return datetime.now(UTC).isoformat().replace('+00:00', 'Z')
+
+
+def _iso(ns: int) -> str:
+    return datetime.fromtimestamp(ns / 1_000_000_000, UTC).isoformat().replace('+00:00', 'Z')
+
+
+def _stamped(row: LedgerFile, stamp) -> LedgerFile:
+    """The row with the read's stamp: the latest look at the file, and what its verdict rests on."""
+    if stamp is None:
+        return row
+    at = _iso(stamp.read_at_ns)
+    row = replace(row, observed_size=stamp.size, observed_mtime_ns=stamp.mtime_ns, observed_identity=stamp.identity,
+                  observed_locality='local', observed_at=at)
+    if row.verdict is None:
+        return row
+    return replace(row, verdict_size=stamp.size, verdict_mtime_ns=stamp.mtime_ns, verdict_identity=stamp.identity,
+                   verdict_at=at, recheck=abs(stamp.read_at_ns - stamp.mtime_ns) < _RECHECK_WINDOW_NS)
 
 
 def _lane(source) -> tuple[str, str | None]:
@@ -55,6 +78,11 @@ def _notes(outcome) -> str | None:
 
 def file_row(config, source, source_path: str, outcome, passage_count: int) -> LedgerFile:
     """The row for one file a route read, given how many distinct passages it now stores for it."""
+    return _stamped(_decided_row(config, source, source_path, outcome, passage_count),
+                    getattr(outcome, 'input_stamp', None))
+
+
+def _decided_row(config, source, source_path: str, outcome, passage_count: int) -> LedgerFile:
     workspace_id = str(config.workspace_id or '')
     lane, name = _lane(source)
     reader = reader_identity(source, source_path)
