@@ -139,10 +139,16 @@ window. Neither a saved filter nor a successful preview is approval to erase.
 
 Use the exact source reference printed by `daecore sources -v`. `sync connect` and
 `sync disconnect` support `--dry-run`, then ask you to approve their resolved
-scope. For a non-interactive change, including JSON output, provide `--yes`:
+scope. For a non-interactive change, including JSON output, provide `--yes`.
+To connect a source:
 
 ```bash
 daecore sync connect SOURCE --yes --json
+```
+
+To disconnect one:
+
+```bash
 daecore sync disconnect SOURCE --yes --json
 ```
 
@@ -154,20 +160,33 @@ mirror without changing original files. See [agent memory consent](../usage.md#a
 Ordinary `daecore uninstall` uses yes/no approval and accepts `--yes` for a
 script. It removes the installation while retaining its encrypted memory bundle.
 Purge also removes that bundle and its key material, so it requires the exact
-confirmation token `PURGE`.
+confirmation token `PURGE`. Read [what uninstall removes](../usage.md#uninstalling)
+first, then preview the purge:
 
 ```bash
 daecore uninstall --purge --dry-run
+```
+
+The preview changes nothing. To purge interactively, run the command without
+`--dry-run`; it asks you to type the confirmation:
+
+```bash
 daecore uninstall --purge
+```
+
+In an interactive run, `--confirm-purge` alone does not replace the typed
+confirmation.
+
+> [!CAUTION]
+> The unattended form below erases the retained memory bundle and its keys
+> without asking. Run it only from a script you have reviewed.
+
+```bash
 daecore uninstall --purge --yes --confirm-purge PURGE
 ```
 
-The first command previews without destructive confirmation. The second asks
-for confirmation interactively. The third is the unattended form: both flags
-and the exact token are required. An unattended purge with only one flag or a
-wrong token is refused before removal. In an interactive run, `--confirm-purge`
-alone does not replace the typed confirmation. Read
-[what uninstall removes](../usage.md#uninstalling) first.
+Both flags and the exact token are required. An unattended purge with only one
+flag or a wrong token is refused before removal.
 
 Removal stops the daemon under a maintenance lock before changing host files
 or installation data. Automatic starts cannot recreate the installation while
