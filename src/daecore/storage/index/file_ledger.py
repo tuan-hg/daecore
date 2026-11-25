@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS ledger_workspaces (
     sweep_owed_since    TEXT,
     sweep_owed_reason   TEXT,
     policy_owed         TEXT CHECK ({_digest('policy_owed')}),
+    membership_epoch    INTEGER NOT NULL DEFAULT 0 CHECK (membership_epoch >= 0),
     CHECK (sweep_covered >= 0 AND sweep_covered <= sweep_requested),
     CHECK ((sweep_owed_since IS NULL) = (sweep_owed_reason IS NULL)
            AND (sweep_owed_since IS NULL) = (sweep_covered = sweep_requested))
@@ -152,7 +153,8 @@ class LedgerWorkspace:
     folders it could not list, each with when that was first seen. Each request for a sweep, from lost events or
     a publication, advances ``sweep_requested``; ``sweep_covered`` is the latest request a complete sweep answered,
     and while any request is unanswered the workspace keeps the cause and time that began the wait. A policy whose
-    change could not be applied stays owed.
+    change could not be applied stays owed. ``membership_epoch`` advances with each sweep or policy pass that writes,
+    so one that another overtook while it walked writes nothing.
     """
 
     workspace_id: str
@@ -169,6 +171,7 @@ class LedgerWorkspace:
     sweep_owed_since: str | None = None
     sweep_owed_reason: str | None = None
     policy_owed: str | None = None
+    membership_epoch: int = 0
 
 
 _FILE_COLUMNS = tuple(field.name for field in fields(LedgerFile))

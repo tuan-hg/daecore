@@ -600,6 +600,51 @@ def test_a_sweep_answers_only_the_requests_made_before_it_began(tmp_path):
     assert (answered.sweep_covered, answered.sweep_owed_since, answered.sweep_owed_reason) == (3, None, None)
 
 
+def test_a_sweep_overtaken_while_it_walks_writes_nothing(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    workspace.write('docs/new.md', _NOTE + b'new')
+
+    def survey_then_sweep_again():
+        surveyed = workspace.survey()
+        workspace.sweep(_T0 + timedelta(minutes=1))
+        return surveyed
+
+    with workspace.connect() as conn:
+        late = sweep.sweep_workspace(conn, 'ws-a', workspace.root, survey_then_sweep_again,
+                                     sources=workspace.sources(), now=_T0 + timedelta(minutes=2))
+    # The sweep that finished first stands; the one it overtook reports itself incomplete.
+    assert (late.due, late.complete) == ({}, False)
+    assert datetime.fromisoformat(workspace.workspace().last_sweep_at) == _T0 + timedelta(minutes=1)
+
+    workspace.declare(_DECLARED.format(name='docs') + _IGNORE_SUB)
+    policy = workspace.policy().policy_hash
+    with workspace.connect() as conn:
+        passed = sweep.apply_policy(conn, 'ws-a', workspace.root, survey_then_sweep_again, policy_sha256=policy,
+                                    sources=workspace.sources(), now=_T0 + timedelta(minutes=3))
+        assert not passed.applied and sweep.needs_policy_pass(conn, 'ws-a', policy)
+
+
+def test_a_sweep_that_outlives_its_workspaces_removal_brings_back_nothing(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    workspace.write('docs/new.md', _NOTE + b'new')
+    with workspace.connect() as conn:
+        sweep.owe_sweep(conn, 'ws-a', 'lost events', _T0)
+
+    def survey_then_remove():
+        surveyed = workspace.survey()
+        with workspace.connect() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            file_ledger.clear_workspace(conn, 'ws-a')
+            conn.commit()
+        return surveyed
+
+    with workspace.connect() as conn:
+        result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, survey_then_remove, sources=workspace.sources(),
+                                       now=_T0 + timedelta(minutes=1))
+        rows = file_ledger.read_files(conn, 'ws-a')
+    assert (result.complete, rows, workspace.workspace()) == (False, {}, None)
+
+
 def test_a_sweep_that_could_not_fingerprint_a_marked_file_does_not_pay_what_is_owed(tmp_path):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
     # Written now and read at once, so its row carries a recheck mark the next sweep must fingerprint.

@@ -63,7 +63,8 @@
 # verdict rests on, the latest look at the file, retry and queue times, and gives
 # each workspace the folders it pruned or could not list and the work it owes.
 # Index schema 42 numbers each workspace's requests for a sweep and records the
-# latest one a complete sweep answered, so no clock decides whether one is owed.
+# latest one a complete sweep answered, so no clock decides whether one is owed,
+# and counts the sweeps and policy passes that wrote, so an overtaken one writes nothing.
 INDEX_SCHEMA_VERSION = 42
 MEMORY_SCHEMA_VERSION = 23
 
