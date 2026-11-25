@@ -5,7 +5,7 @@ from unittest.mock import patch
 from daecore.server import watch_routing
 
 
-def test_an_event_is_not_applied_once_a_retired_registry_file_appears(watched_corpus, monkeypatch):
+def test_an_edit_waits_out_a_retired_registry_file_and_then_applies(watched_corpus, monkeypatch):
     from watchdog.events import FileModifiedEvent
 
     from daecore.paths import home
@@ -35,9 +35,8 @@ def test_an_event_is_not_applied_once_a_retired_registry_file_appears(watched_co
         assert (queue['queue_depth'], queue['inflight'], applied) == (0, 0, ['first'])
     finally:
         retired.unlink()
-    # With the file gone the same edit is routed and applied again.
-    watched_corpus.emit(FileModifiedEvent(str(note)))
-    wait_for(lambda: applied == ['first', 'second'])
+    # With the file gone, the daemon's maintenance ticks deliver the edit it kept; nothing is emitted again.
+    wait_for(lambda: watched_corpus.serving.watchers.reconcile_corpus() or applied == ['first', 'second'])
 
 
 def test_successful_full_build_clears_a_prior_corpus_pause(monkeypatch, tmp_path):

@@ -25,8 +25,16 @@ def _plan_payload(plan) -> dict:
     return {**common, 'change': 'resume' if plan.is_update else 'register',
             'source_count': plan.source_count, 'document_count': plan.document_count,
             'documents': [path.relative_to(entry.root_path).as_posix() for path in plan.resolved_files],
-            'complete': True, 'index_build_required': bool(plan.document_count),
+            'complete': True, 'index_build_required': _builds_index(plan),
             'agent_memory': None if plan.is_update else _agent_memory_note()}
+
+
+def _builds_index(plan) -> bool:
+    """Whether applying ``plan`` builds: always when an index exists to record the workspace in, even with
+    nothing to index; without one, only for documents, so a folder with nothing to index makes no empty index."""
+    from daecore.storage.index.generations import index_exists
+
+    return bool(plan.document_count) or index_exists(plan.target_index)
 
 
 def _agent_memory_note() -> str:
@@ -80,11 +88,13 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict]:
             expected_authority_existed=plan.authority_exists, expected_authority_sha256=plan.authority_hash,
             expected_policy_hash=plan.workspace_config.policy_hash,
         )
-    if not plan.document_count:
+    if not _builds_index(plan):
         return exit_codes.OK, 'workspace registered; nothing to index yet', {'registered': True}
     flow.stage('verify', 'Indexing workspace files', detail=entry.display_name, settled='Workspace files indexed')
     try:
-        # The membership transaction changed the configuration signature.
+        # The membership transaction changed the configuration signature. The
+        # build runs even with nothing to index: it records the workspace and
+        # any file it left out, which sync and per-file updates read.
         root_config = load_config()
         pin_gpu_reserve_mb(root_config.resources.gpu_reserve_mb)
         with term.suspend_live_output(stream=out):
@@ -114,7 +124,9 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict]:
     term.step('info', 'Ingestion evidence', detail=f'daecore sources --workspace {selector_argument(entry, registry)}', stream=out)
     # The shared total also holds other workspaces and saved or imported memory.
     workspace_chunks = stats['workspace_chunks'].get(entry.workspace_id, 0)
-    return exit_codes.OK, f"{term.count(workspace_chunks, 'chunk')} in workspace '{entry.display_name}'", {
+    detail = (f"{term.count(workspace_chunks, 'chunk')} in workspace '{entry.display_name}'" if plan.document_count
+              else 'workspace registered; nothing to index yet')
+    return exit_codes.OK, detail, {
         'registered': True, 'publication_complete': True, 'chunk_count': stats['chunk_count'],
         'workspace_chunk_count': workspace_chunks,
     }

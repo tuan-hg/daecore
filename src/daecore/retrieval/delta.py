@@ -613,6 +613,14 @@ def _record_ingestion_evidence(
             previous_report_sha256=previous_report.report_sha256,
             **build_report.ingestion_report_header(config),
         )
+        if file_exists:
+            # Discovery's fresh decision is the file's whole record: an earlier
+            # exclusion, refusal or parse of it goes before the new rows land.
+            ingestion_reports.delete_ingestion_entries_for_path(
+                conn,
+                workspace_id=report_workspace_id,
+                source_path=source_path_str,
+            )
     if file_is_projected:
         ingestion_reports.upsert_ingestion_entries(
             conn,
@@ -628,16 +636,9 @@ def _record_ingestion_evidence(
             ],
         )
     elif file_exists and refresh_discovered_admission:
-        # A present discovery-owned file can cease to be admissible.
-        # Persist its fresh reject/walker evidence, remove the prior
-        # parser/admit relationship, and project it as zero chunks.
+        # A present discovery-owned file can cease to be admissible: it keeps
+        # its fresh reject or walker evidence and projects as zero chunks.
         ingestion_reports.upsert_ingestion_entries(conn, readmission_entries)
-        ingestion_reports.delete_ingestion_entries_for_path(
-            conn,
-            workspace_id=report_workspace_id,
-            source_path=source_path_str,
-            admitted_only=True,
-        )
     else:
         ingestion_reports.delete_ingestion_entries_for_path(
             conn,

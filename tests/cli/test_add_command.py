@@ -589,6 +589,53 @@ def test_add_empty_workspace_registers_without_indexing(tmp_path, capsys):
     assert not index_exists(tmp_path / "home" / "index.db")
 
 
+def _sync_asks() -> list:
+    from daecore.sync.catchup import catch_up_all
+
+    asked = []
+    with model_free_release_stack():
+        lanes = catch_up_all(refresh=lambda entry: asked.append(entry) or 0)
+    assert all(lane.ok for lane in lanes if lane.family == 'corpus')
+    return asked
+
+
+@pytest.mark.parametrize('content', ['empty', 'image-only PDF'])
+def test_add_records_a_folder_with_nothing_to_index(tmp_path, capsys, content):
+    from daecore.config import load_config
+    from daecore.retrieval import delta, workspace_resolution
+    from daecore.status.sources import build_sources_snapshot
+    from tests._helpers import extracted_documents
+
+    _make_workspace(tmp_path / 'repo-indexed', doc_name='guide.md',
+                    body='# Guide\n\nEnough durable workspace knowledge to index this file.\n')
+    assert _add(tmp_path / 'repo-indexed') == exit_codes.OK
+    root = tmp_path / 'repo-empty'
+    root.mkdir()
+    if content == 'image-only PDF':
+        extracted_documents.pdf(root / 'scan.pdf', ('',))
+    capsys.readouterr()
+
+    assert _add(root) == exit_codes.OK
+    assert 'nothing to index yet' in capsys.readouterr().out
+    # The index records the folder, so sync finds nothing to build, twice.
+    assert _sync_asks() == [] and _sync_asks() == []
+    if content == 'image-only PDF':
+        row = build_sources_snapshot(workspace='repo-empty', source_path='scan.pdf')['sources'][0]
+        assert [(item['entry_kind'], item['verdict']) for item in row['decisions']['entries']] == [
+            ('admission', 'reject')]
+    # A first document lands through the watcher's per-file update, with no build.
+    entry = workspace_at_root(load_registry(), root)
+    config = load_config()
+    served = workspace_resolution.resolve_workspace_config(
+        entry, embedder_model=config.embedder_model, manifest_index_path=config.index_path, manifest_only=True)
+    (root / 'docs').mkdir()
+    note = root / 'docs' / 'note.md'
+    note.write_text('# Note\n\nA decision and the reason for it, written down for later.\n', encoding='utf-8')
+    with model_free_release_stack():
+        result, _config = delta.delta_update_discovered_file(served, note)
+    assert result['action'] == 'created' and result['inserted'] >= 1
+
+
 def test_add_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     # Convention discovery: absorbing a workspace with NO daecore.toml registers
     # it and indexes its knowledge docs via the admission cascade, and must NOT

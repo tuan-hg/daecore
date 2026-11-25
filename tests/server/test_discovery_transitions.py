@@ -3,7 +3,7 @@
 After every step the published receipt, the stored file report, the passages and
 `daecore sources --path` agree, the stored report verifies in full, and after a restart
 sync asks for no rebuild. A document without text arriving the same way is left out
-with its reason.
+with its reason, and a file that is emptied or filled in keeps only its latest decision.
 """
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'model_f
 
 _NOTE = '# {title}\n\nThis note records a decision and the reason for it, written for a person to read.\n'
 GUIDE = 'notes/guide.md'
+LATER = 'notes/later.md'
+SCAN = 'notes/scan.pdf'
 
 
 class _FakeEmbedder:
@@ -111,6 +113,9 @@ _REFUSED = {
     'receipt': False, 'fingerprinted': True, 'stored_decision': [('reject', 'extraction')], 'parser': [],
     'passages': 0, 'sources_lane': 'discovered', 'sources_decisions': [('admission', 'reject')], 'behind': (),
     'sync_asks': [],
+}
+_EMPTY = {
+    **_ABSENT, 'sources_lane': None, 'sources_reason': 'empty file', 'sources_decisions': [('walker', 'empty file')],
 }
 
 
@@ -222,8 +227,25 @@ def test_a_discovered_file_is_followed_from_its_first_event_to_its_deletion(monk
 
         # A PDF with no text layer: left out with its reason, fingerprinted so sync stays quiet.
         scan = extracted_documents.pdf(root / 'notes' / 'scan.pdf', ('',))
-        refused = apply(FileCreatedEvent(str(scan)), 'notes/scan.pdf')
+        refused = apply(FileCreatedEvent(str(scan)), SCAN)
         assert _subset(refused, _REFUSED) == _REFUSED
         assert _sync_asks() == []
+
+        # Emptied, the PDF is left out by the walk; given a page without text again, it is refused again.
+        # No ignore file changes, so no rescan rewrites the report: each update replaces the last decision.
+        scan.write_bytes(b'')
+        assert _subset(apply(FileModifiedEvent(str(scan)), SCAN), _EMPTY) == _EMPTY
+        extracted_documents.pdf(scan, ('',))
+        assert _subset(apply(FileModifiedEvent(str(scan)), SCAN), _REFUSED) == _REFUSED
+
+        # A note emptied and written again: left out while empty, then taken with no trace of the exclusion.
+        later = root / 'notes' / 'later.md'
+        later.write_text(_NOTE.format(title='later'), encoding='utf-8')
+        assert _subset(apply(FileCreatedEvent(str(later)), LATER), _TAKEN) == _TAKEN
+        later.write_bytes(b'')
+        assert _subset(apply(FileModifiedEvent(str(later)), LATER), _EMPTY) == _EMPTY
+        later.write_text(_NOTE.format(title='later again'), encoding='utf-8')
+        filled = apply(FileModifiedEvent(str(later)), LATER)
+        assert _subset(filled, _TAKEN) == _TAKEN and filled['passages'] >= 1
     finally:
         close_serving()

@@ -391,7 +391,9 @@ class WatcherService:
                 queue = self._watch_queues.corpus_queue(config)
                 return bool(queue and queue.enqueue(str(path), scope=unverified.workspace_id, payload=None))
             corpus_config = self._config_for_event_path(path)
-        except Exception:  # noqa: BLE001 - a dropped event is recovered by the next sweep
+        except Exception:  # noqa: BLE001 - routing cannot read the registry or a workspace's settings now
+            # Owed, so the maintenance tick delivers it once routing reads them again.
+            self._watch_queues.pending_replays((path,))
             return False
         if corpus_config is None:
             return False
@@ -609,8 +611,12 @@ class WatcherService:
             if self._unverified_workspace(candidate) is not None:
                 return True
             match_cfg = self._config_for_event_path(candidate)
-            if match_cfg is None:
-                return False
+        except Exception:  # noqa: BLE001 - routing cannot read the registry or a workspace's settings now
+            # A document event goes on to routing, which keeps it owed until it can.
+            return document
+        if match_cfg is None:
+            return False
+        try:
             return watch_routing.corpus_event_route(match_cfg, candidate) is not None
         except Exception:  # noqa: BLE001 - a dropped event is recovered by the next sweep
             return False
