@@ -1,0 +1,266 @@
+"""The sweep: compare a workspace's survey with its ledger rows and mark the files that must be read again.
+
+A sweep reads names and metadata, never a document, except to fingerprint a file whose row carries a recheck
+mark or, for ``daecore sync``, every file. It marks a file due when it is new, when its size, modified time,
+identity or locality differs from the stamp its verdict rests on, when its owner or reader changed, when a
+failed attempt's wait has run out, or when it is proven gone or no longer eligible. A due file keeps its row and
+passages until the ingestion step reads it. A file the survey could not examine keeps its row untouched.
+
+Withdrawals are guarded against data loss: nothing is withdrawn on the strength of a root that is missing or
+cannot be listed; a root or declaration that held more than ten files and lost them all at once, and a
+declaration that held passages and now matches nothing, are held and reported until ``daecore sync`` applies
+them.
+"""
+from __future__ import annotations
+
+import json
+from collections import Counter
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from daecore import file_probe
+from daecore.input_budget import InputBudgetExceeded
+from daecore.retrieval import file_ingest
+from daecore.retrieval.build import ledger_rows
+from daecore.source_capture import capture_source
+from daecore.storage.index import file_ledger
+from daecore.storage.index.file_ledger import LedgerFile, LedgerWorkspace
+
+# A root or declaration that held more than this many files and lost all of them at once is held for sync.
+MASS_LOSS_FILES = 10
+# Sweeps run at most this often, and never more often than a hundred times the last warm sweep's duration.
+SWEEP_INTERVAL = timedelta(minutes=15)
+
+
+@dataclass(frozen=True)
+class SweepResult:
+    """What a sweep found: the files due for a read and why, the withdrawals held, and what it could not see.
+
+    ``owners`` names the lane and declaration that take each due file now; a due file without one is gone or no
+    longer eligible, and is withdrawn when its turn comes.
+    """
+
+    due: dict[str, str]
+    owners: dict[str, tuple[str, str | None]]
+    held: dict[str, str]
+    unexamined: dict[str, str]
+    complete: bool
+
+
+def next_sweep_after(last_duration: timedelta) -> timedelta:
+    """How long after a sweep the next one runs: fifteen minutes, or a hundred times the sweep, if longer."""
+    return max(SWEEP_INTERVAL, last_duration * 100)
+
+
+def sweep_workspace(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, now: datetime,
+                    fingerprint_all: bool = False, release_held: bool = False, write: bool = True) -> SweepResult:
+    """Compare one workspace's survey with its ledger and mark what is due, in one transaction.
+
+    ``sources`` maps each declaration's name, and None for discovery, to the source that reads its files.
+    ``fingerprint_all`` is ``daecore sync``: every local file with a fingerprint is hashed and compared.
+    ``release_held`` lets sync apply a withdrawal a guard held, but never one resting on a root or declaration
+    that could not be listed. ``write=False`` reports without marking anything.
+    """
+    rows = file_ledger.read_files(conn, workspace_id)
+    root = Path(root)
+    due: dict[str, str] = {}
+    owners: dict[str, tuple[str, str | None]] = {}
+    unexamined = dict(survey.unexamined)
+    new: list[LedgerFile] = []
+    marked: list[str] = []
+    settled: list[tuple[str, str | None]] = []
+
+    for key, seen in survey.files.items():
+        row = rows.get(key)
+        reason = _changed(row, seen, sources, key, now) if row is not None else 'new'
+        if reason is None and row is not None and (row.recheck or fingerprint_all):
+            reason = _fingerprinted(root, key, row, seen)
+            if reason == 'unreadable':
+                unexamined[key] = 'could not be fingerprinted'
+                reason = None
+            elif reason is None and row.recheck:
+                settled.append((key, row.verdict_fingerprint))
+        if reason is not None:
+            due[key] = reason
+            owners[key] = (seen.lane, seen.source_name)
+            if row is None:
+                new.append(_new_row(workspace_id, key, seen, now))
+            else:
+                marked.append(key)
+
+    root_listed = '.' not in survey.unlisted
+    missing = [key for key in rows if key not in survey.files and key not in unexamined]
+    gone: dict[str, str] = {}
+    for key in missing:
+        if not root_listed:
+            unexamined[key] = 'the workspace root could not be listed'
+            continue
+        try:
+            info = file_probe.path_stat(root / key)
+        except OSError:
+            unexamined[key] = 'could not be examined'
+            continue
+        if info is None:
+            gone[key] = 'gone'
+        elif survey.complete:
+            gone[key] = 'ineligible'
+        else:
+            unexamined[key] = 'present but not seen by an incomplete survey'
+
+    held = _guarded(conn, workspace_id, rows, survey, gone, release_held)
+    for key, reason in gone.items():
+        if key not in held:
+            due[key] = reason
+            marked.append(key)
+
+    complete = survey.complete and not unexamined
+    if write:
+        # A full check is done only when every file was fingerprinted.
+        _write(conn, workspace_id, survey, now, new=new, marked=marked, settled=settled,
+               full_check=fingerprint_all and complete)
+    return SweepResult(due, owners, held, unexamined, complete)
+
+
+def _changed(row: LedgerFile, seen, sources: Mapping, key: str, now: datetime) -> str | None:
+    """Why a file the survey saw must be read again, from metadata alone; None when its row still holds."""
+    if (row.lane, row.source_name) != (seen.lane, seen.source_name):
+        return 'owner'
+    stamp = (seen.size, seen.mtime_ns, seen.identity)
+    if row.attempt_cause is not None:
+        # A failed read waits out its delay unless the file changed since that attempt looked at it.
+        if stamp != (row.observed_size, row.observed_mtime_ns, row.observed_identity):
+            return 'changed'
+        return 'retry' if row.next_attempt_at is None or _time(row.next_attempt_at) <= now else None
+    if row.verdict is None:
+        # Not read yet: due until the ingestion step reads it, so a sweep after a restart finds it again.
+        return 'new'
+    if stamp != (row.verdict_size, row.verdict_mtime_ns, row.verdict_identity):
+        return 'changed'
+    if seen.locality != row.observed_locality and 'nonlocal' in {seen.locality, row.observed_locality}:
+        return 'local' if seen.locality == 'local' else 'changed'
+    source = sources[seen.source_name if seen.lane == 'declared' else None]
+    if row.verdict == 'indexed':
+        built = ledger_rows.built_under(source, key)
+        if any(getattr(row, name) != value for name, value in built.items()):
+            return 'reader'
+    elif row.verdict_reader != ledger_rows.reader_identity(source, key):
+        return 'reader'
+    return None
+
+
+def _fingerprinted(root: Path, key: str, row: LedgerFile, seen) -> str | None:
+    """Fingerprint a file whose stamp held: ``changed`` when its bytes differ, ``unreadable`` when they could not
+    be read, and None when they are the same or cannot be fingerprinted without downloading or reading nothing."""
+    if seen.locality != 'local' or row.verdict_fingerprint is None:
+        return None
+    try:
+        capture = capture_source(root / key, root=root)
+    except InputBudgetExceeded:
+        raise
+    except OSError:
+        return 'unreadable'
+    return 'changed' if capture.sha256 != row.verdict_fingerprint else None
+
+
+def _guarded(conn, workspace_id: str, rows: Mapping[str, LedgerFile], survey, gone: Mapping[str, str],
+             release_held: bool) -> dict[str, str]:
+    """The withdrawals a data-loss guard holds."""
+    held: dict[str, str] = {}
+    unproven: set[str] = set()
+    leaving = {key: rows[key] for key in gone}
+    # The workspace counts under '' and each declaration under its name: how many files each held, and lost.
+    held_files = Counter(['' for _ in rows] + [row.source_name for row in rows.values() if row.lane == 'declared'])
+    lost = Counter(['' for _ in leaving] + [row.source_name for row in leaving.values() if row.lane == 'declared'])
+    for key, row in leaving.items():
+        name = row.source_name if row.lane == 'declared' else None
+        # A loss resting on a declaration that could not be listed is not proven, whatever else would hold it.
+        if name is not None and name in survey.unlisted_declarations:
+            held[key] = f'declaration {name!r} could not be listed'
+            unproven.add(key)
+        elif held_files[''] > MASS_LOSS_FILES and lost[''] == held_files['']:
+            held[key] = f'the workspace lost all of its {held_files[""]} files at once'
+        elif name is None:
+            continue
+        elif held_files[name] > MASS_LOSS_FILES and lost[name] == held_files[name]:
+            held[key] = f'declaration {name!r} lost all of its {held_files[name]} files at once'
+        elif not survey.declared_matches.get(name) and _held_passages(conn, workspace_id, name):
+            held[key] = f'declaration {name!r} held passages and now matches nothing'
+    if release_held:
+        # Sync applies a proven loss, never an unproven one.
+        held = {key: reason for key, reason in held.items() if key in unproven}
+    return held
+
+
+def _held_passages(conn, workspace_id: str, source_name: str) -> bool:
+    return conn.execute('SELECT 1 FROM chunks WHERE source = ? AND workspace_id = ? LIMIT 1',
+                        (source_name, workspace_id)).fetchone() is not None
+
+
+def _proven_gone(path: Path) -> bool:
+    try:
+        return file_probe.path_stat(path) is None
+    except OSError:
+        return False  # A path that cannot be examined is not proven gone.
+
+
+def _new_row(workspace_id: str, key: str, seen, now: datetime) -> LedgerFile:
+    """A row for a file the ledger does not hold: not indexed yet, waiting since now."""
+    at = ledger_rows.ledger_time(now)
+    return LedgerFile(workspace_id, key, seen.lane, seen.source_name, observed_size=seen.size,
+                      observed_mtime_ns=seen.mtime_ns, observed_identity=seen.identity,
+                      observed_locality=seen.locality, observed_at=at, queued_at=at)
+
+
+def _write(conn, workspace_id: str, survey, now: datetime, *, new: list[LedgerFile], marked: list[str],
+           settled: list[tuple[str, str | None]], full_check: bool) -> None:
+    """Add the new rows, mark the due ones and clear settled recheck marks, touching no other field: a row the
+    ingestion step wrote since the comparison keeps what it wrote."""
+    at = ledger_rows.ledger_time(now)
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        current = file_ledger.read_workspace(conn, workspace_id)
+        first_seen = json.loads(current.unlisted_folders) if current is not None else {}
+        unlisted = {folder: first_seen.get(folder, at) for folder in survey.unlisted}
+        workspace = replace(
+            current or LedgerWorkspace(workspace_id, None, '[]', survey.complete),
+            walk_complete=survey.complete, walk_error=survey.error,
+            pruned_folders=json.dumps(list(survey.pruned), separators=(',', ':')),
+            unlisted_folders=json.dumps(unlisted, separators=(',', ':'), sort_keys=True), last_sweep_at=at,
+            last_full_check_at=at if full_check else (current.last_full_check_at if current is not None else None),
+        )
+        file_ledger.add_files(conn, new)
+        file_ledger.mark_due(conn, workspace_id, marked, at)
+        for key, fingerprint in settled:
+            file_ledger.settle_recheck(conn, workspace_id, key, fingerprint)
+        file_ledger.write_workspace(conn, workspace)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def drain(config, conn, workspace_id: str, root: Path, result: SweepResult, *, source_for: Callable,
+          embed: file_ingest.Embed, now: datetime | None = None) -> dict[str, file_ingest.IngestResult]:
+    """Run the ingestion step for each due file in path order; a file without an owner now is withdrawn.
+
+    ``source_for(key, lane, owner)`` gives the source that reads a file the survey assigned to that lane and
+    declaration.
+    """
+    done = {}
+    for key in sorted(result.due):
+        owner = result.owners.get(key)
+        if owner is None and result.due[key] == 'gone' and not _proven_gone(Path(root) / key):
+            # Recreated since the sweep found it gone: it stays due, and the next sweep reads it as it is now.
+            continue
+        source = source_for(key, *owner) if owner is not None else None
+        done[key] = file_ingest.ingest_file(config, source, Path(root) / key, conn=conn, embed=embed, now=now)
+    return done
+
+
+def _time(text: str) -> datetime:
+    return datetime.fromisoformat(text)
+
+
+__all__ = ['MASS_LOSS_FILES', 'SWEEP_INTERVAL', 'SweepResult', 'drain', 'next_sweep_after', 'sweep_workspace']

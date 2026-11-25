@@ -69,11 +69,12 @@ def retry_wait(count: int) -> timedelta:
 def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | None = None) -> IngestResult:
     """Bring one file's ledger row and passages up to the file as it is now.
 
-    ``source`` is the declaration or discovered source that owns the file, ``conn`` an open connection to the
-    index being written, and ``embed`` turns new passages into vectors by passage id. The caller serializes work
-    on one path; the step observes the present, so a late delete hint for a file that has since been recreated
-    ingests the new file. A budget the whole operation shares, the disk reserve and a failed index write stop
-    the operation; every other failure is the file's.
+    ``source`` is the declaration or discovered source that owns the file, or None when no lane takes it any
+    more, and its row and passages are withdrawn. ``conn`` is an open connection to the index being written,
+    and ``embed`` turns new passages into vectors by passage id. The caller serializes work on one path; the
+    step observes the present, so a late delete hint for a file that has since been recreated ingests the new
+    file. A budget the whole operation shares, the disk reserve and a failed index write stop the operation;
+    every other failure is the file's.
     """
     from daecore.retrieval.build.identity import passage_geometry_for_config
 
@@ -84,6 +85,8 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     file_passages.check_index_contracts(conn, geometry)
     step = _Step(conn, config, source, build_source.normalize_source_path(path, config.repo_root),
                  now or datetime.now(UTC))
+    if source is None:
+        return step.withdraw()
     try:
         info = file_probe.path_stat(path)
     except OSError:
@@ -131,7 +134,7 @@ class _Step:
         self.conn, self.config, self.source, self.key, self.now = conn, config, source, key, now
         self.workspace_id = str(config.workspace_id)
         self.row = file_ledger.read_file(conn, self.workspace_id, key)
-        self.reader = ledger_rows.reader_identity(source, key)
+        self.reader = ledger_rows.reader_identity(source, key) if source is not None else None
         self.observed: dict = {}
 
     def observe(self, info) -> None:

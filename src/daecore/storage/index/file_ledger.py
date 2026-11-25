@@ -198,6 +198,34 @@ def delete_file(conn, workspace_id: str, source_path: str) -> None:
     conn.execute('DELETE FROM ledger_files WHERE workspace_id = ? AND source_path = ?', (workspace_id, source_path))
 
 
+def add_files(conn, rows) -> None:
+    """Add rows for files the ledger does not hold yet, inside the caller's transaction; a row already there stays."""
+    placeholders = ', '.join('?' for _ in _FILE_COLUMNS)
+    conn.executemany(
+        f"INSERT OR IGNORE INTO ledger_files ({', '.join(_FILE_COLUMNS)}) VALUES ({placeholders})",
+        [astuple(row) for row in rows],
+    )
+
+
+def mark_due(conn, workspace_id: str, source_paths, queued_at: str) -> None:
+    """Mark files due, inside the caller's transaction, touching nothing else; a waiting file keeps its first-seen
+    time."""
+    conn.executemany(
+        'UPDATE ledger_files SET queued_at = COALESCE(queued_at, ?) WHERE workspace_id = ? AND source_path = ?',
+        [(queued_at, workspace_id, path) for path in source_paths],
+    )
+
+
+def settle_recheck(conn, workspace_id: str, source_path: str, fingerprint: str | None) -> None:
+    """Clear a file's recheck mark while its verdict still rests on ``fingerprint``, inside the caller's
+    transaction."""
+    conn.execute(
+        'UPDATE ledger_files SET recheck = 0 '
+        'WHERE workspace_id = ? AND source_path = ? AND verdict_fingerprint IS ?',
+        (workspace_id, source_path, fingerprint),
+    )
+
+
 def write_workspace(conn, row: LedgerWorkspace) -> None:
     placeholders = ', '.join('?' for _ in _WORKSPACE_COLUMNS)
     conn.execute(
@@ -254,14 +282,17 @@ __all__ = [
     'FILE_LEDGER_DDL',
     'LedgerFile',
     'LedgerWorkspace',
+    'add_files',
     'clear_all',
     'clear_workspace',
     'delete_file',
     'file_ledger_faults',
     'init_file_ledger',
+    'mark_due',
     'read_file',
     'read_files',
     'read_workspace',
+    'settle_recheck',
     'write_files',
     'write_workspace',
 ]

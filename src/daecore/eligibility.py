@@ -436,6 +436,9 @@ class Survey:
     pruned: tuple[str, ...]        # folders the rules left out
     complete: bool
     error: str | None = None
+    # How many files each declaration's own lines select, whether or not an earlier declaration owns them.
+    declared_matches: dict[str, int] = field(default_factory=dict)
+    unlisted_declarations: frozenset[str] = frozenset()
 
 
 def survey_workspace(
@@ -460,9 +463,20 @@ def survey_workspace(
     unlisted: dict[str, str] = {}
     pruned: list[str] = []
     errors: list[str] = []
+    matches: dict[str, int] = {}
+    unlisted_declarations: set[str] = set()
 
     def observed(lane: str, name: str | None, info: os.stat_result) -> Observed:
         return Observed(lane, name, info.st_size, info.st_mtime_ns, file_identity(info), content_locality(info))
+
+    try:
+        if not file_probe.path_is_dir(os.fspath(physical_path(root))):
+            unlisted['.'] = 'the workspace root is missing'
+    except OSError as exc:
+        unlisted['.'] = f'unreadable: {exception_text.error_kind(exc)}'
+    if unlisted:
+        # A root that is missing or cannot be examined proves nothing about the files it held.
+        return Survey({}, {}, unlisted, (), False, 'WorkspaceRootUnavailable')
 
     for declaration in declarations:
         try:
@@ -470,11 +484,14 @@ def survey_workspace(
         except TraversalIncompleteError as exc:
             errors.append(exc.report.error or 'TraversalIncomplete')
             unlisted[declaration.path] = f'declaration {declaration.name!r} could not be listed'
+            unlisted_declarations.add(declaration.name)
             continue
         except (OSError, ValueError) as exc:
             errors.append(exception_text.type_name(exc))
             unlisted[declaration.path] = f'declaration {declaration.name!r}: {exception_text.error_kind(exc)}'
+            unlisted_declarations.add(declaration.name)
             continue
+        matches[declaration.name] = len(members)
         for member in members:
             key = logical_relative_path(member, root)
             if key in files or key in unexamined:
@@ -505,7 +522,7 @@ def survey_workspace(
             errors.append(report.error or 'TraversalIncomplete')
     # A name that could not be examined leaves the survey incomplete, even where the walk itself finished.
     return Survey(files, unexamined, unlisted, tuple(sorted(pruned)), not (errors or unexamined or unlisted),
-                  errors[0] if errors else None)
+                  errors[0] if errors else None, matches, frozenset(unlisted_declarations))
 
 
 __all__ = [

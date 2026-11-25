@@ -322,6 +322,7 @@ PUBLIC_MODULES = {
         'daecore.retrieval.resource_posture',
         'daecore.retrieval.searcher',
         'daecore.retrieval.selection',
+        'daecore.retrieval.sweep',
         'daecore.retrieval.workspace_admission',
         'daecore.retrieval.workspace_resolution',
         'daecore.retrieval.workspace_withdrawal',
