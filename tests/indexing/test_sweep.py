@@ -300,6 +300,29 @@ def test_a_loss_resting_on_a_declaration_that_cannot_be_listed_is_held_even_by_s
     assert (set(result.held), result.due) == (set(files), {})
 
 
+def test_a_loss_under_a_declared_link_that_leads_nowhere_is_held_even_by_sync(tmp_path):
+    root = tmp_path / 'ws-a'
+    old = time.time_ns() - 3_600_000_000_000
+    for number in range(2):
+        path = root / 'real' / f'r{number}.md'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(_NOTE + f'record {number}'.encode())
+        os.utime(path, ns=(old, old))
+    if os.name == 'nt':
+        import _winapi
+
+        _winapi.CreateJunction(str(root / 'real'), str(root / 'linked'))
+    else:
+        (root / 'linked').symlink_to(root / 'real', target_is_directory=True)
+    workspace = _Workspace(tmp_path, {}, stanza=_DECLARED.format(name='linked'))
+    shutil.rmtree(root / 'real')
+
+    # The declared link is still there but its folder is not, as when the drive it leads to is unavailable.
+    result = workspace.sweep(_T0, release_held=True)
+
+    assert (set(result.held), result.due) == ({'real/r0.md', 'real/r1.md'}, {})
+
+
 @pytest.mark.parametrize(('count', 'held'), [(10, False), (11, True)])
 def test_a_declaration_that_lost_more_than_ten_files_at_once_is_held_until_sync(tmp_path, count, held):
     # Files that parse to nothing store no passages, so only the count decides.

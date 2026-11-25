@@ -263,8 +263,9 @@ class DeclaredWalk:
     """One declaration's members in two parts, so the walk of its folder can join a walk shared with others.
 
     Making it checks the declaration's path as `visit_source_files` describes. ``kind`` says what the path
-    names: ``file``, ``folder``, or ``missing`` when it names neither. ``rules`` is the walk of a folder, starting
-    at it, and None otherwise. ``take`` receives each member as the walk reaches it, once it
+    names: ``file``, ``folder``, ``missing`` when its own entry is not there, or ``unlistable`` when the entry is
+    there but leads to neither a file nor a folder, like a link to a folder that is gone. ``rules`` is the walk of
+    a folder, starting at it, and None otherwise. ``take`` receives each member as the walk reaches it, once it
     passes the containment and intrinsic checks; ``finish`` takes the walk's outcome, takes the file a path
     names, and raises what kept the walk from completing.
     """
@@ -299,6 +300,8 @@ class DeclaredWalk:
             start = (lexical_path(declared).relative_to(lexical_path(repo_root)).as_posix() if preserve_aliases
                      else logical_relative_path(contained_anchor, repo_root))
             self.rules = self._folder_rules('' if start == '.' else start, files, preserve_aliases)
+        elif file_probe.path_exists(os.fspath(physical_path(declared)), follow_symlinks=False):
+            self.kind = 'unlistable'
         else:
             self.kind = 'missing'
 
@@ -568,6 +571,10 @@ class SurveyWalk:
         elif failure is not None:
             self.errors.append(exception_text.type_name(failure))
             self.unlisted[declaration.path] = f'declaration {declaration.name!r}: {exception_text.error_kind(failure)}'
+        elif part.walk.kind == 'unlistable':
+            # Its path is there but leads nowhere, as when a linked folder is unavailable: nothing it held is gone.
+            self.errors.append('DeclarationUnlistable')
+            self.unlisted[declaration.path] = f'declaration {declaration.name!r}: its path leads to no file or folder'
         else:
             self.matches[declaration.name] = len(members)
             for member in members:

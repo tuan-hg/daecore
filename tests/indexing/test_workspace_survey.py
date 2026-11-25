@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shutil
 from collections import Counter
 from contextlib import closing, contextmanager
 from types import SimpleNamespace
@@ -235,6 +236,20 @@ def test_a_survey_of_declarations_alone_never_lists_the_workspace_root(tmp_path)
                                   ignore_rules=None)
 
     assert (set(survey.files), survey.unlisted, survey.complete) == ({'docs/guide.md'}, {}, True)
+
+
+def test_a_declared_path_that_is_gone_matches_nothing_and_one_that_leads_nowhere_is_unlisted(tmp_path):
+    root = tmp_path / 'ws'
+    _notes(root, 'docs/guide.md', 'real/kept.md')
+    _link(root / 'linked', root / 'real')
+    shutil.rmtree(root / 'real')
+
+    survey = _survey(root, [_declared('gone', 'gone', ['*']), _declared('linked', 'linked', ['*'])])
+
+    # A path that is not there proves its files gone; a link to a folder that is unavailable proves nothing.
+    assert survey.declared_matches == {'gone': 0}
+    assert (survey.unlisted_declarations, list(survey.unlisted), survey.error) == (
+        frozenset({'linked'}), ['linked'], 'DeclarationUnlistable')
 
 
 def test_a_declaration_that_fails_takes_nothing_and_a_later_one_owns_its_files(tmp_path):
