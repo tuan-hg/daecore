@@ -24,7 +24,7 @@ def derived_index_artifacts_exist(config) -> bool:
 
 
 def memory_only_index_exists(config) -> bool:
-    """Prove an existing shared index has no corpus rows.
+    """Prove an existing shared index has no corpus rows and no file rows.
 
     A memory projection can exist before the first corpus workspace is
     absorbed.  ``refresh --all`` is the migration owner for that index too,
@@ -50,6 +50,9 @@ def memory_only_index_exists(config) -> bool:
                 corpus_row = conn.execute(
                     'SELECT 1 FROM chunk_parents WHERE memory_id IS NULL LIMIT 1'
                 ).fetchone()
+            if corpus_row is None:
+                # A workspace whose files all wait or are left out stores no passages, but holds file rows.
+                corpus_row = conn.execute('SELECT 1 FROM ledger_files LIMIT 1').fetchone()
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 - uncertainty must preserve the refusal

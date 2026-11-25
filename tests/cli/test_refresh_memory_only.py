@@ -58,7 +58,7 @@ def test_refresh_all_rebuilds_an_existing_memory_only_index(
     assert calls == ["global"]
 
 
-@pytest.mark.parametrize('population', ['chunk', 'overflow_parent'])
+@pytest.mark.parametrize('population', ['chunk', 'overflow_parent', 'file_without_passages'])
 def test_memory_only_refresh_gate_refuses_unowned_corpus_rows(tmp_path, population):
     """A lost registry must not turn corpus rows into disposable state."""
     from tests._helpers.chunks import projected_chunk
@@ -69,6 +69,11 @@ def test_memory_only_refresh_gate_refuses_unowned_corpus_rows(tmp_path, populati
     chunk = projected_chunk('abcdefghijk', workspace_id="ws-lost")
     if population == 'chunk':
         chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)
+    elif population == 'file_without_passages':
+        from daecore.storage.index import file_ledger
+
+        # A workspace whose files are all waiting or left out stores no passages, yet it is corpus all the same.
+        file_ledger.write_files(conn, [file_ledger.LedgerFile('ws-lost', 'docs/waiting.md', 'discovered')])
     else:
         from daecore.chunking.geometry import HybridChunkGeometry
 
