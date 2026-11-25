@@ -586,9 +586,9 @@ def exact_text_sha256(content: str) -> str:
     return exact_text_digest(content).hex()
 
 
-def _text_vectors(conn, digests: list[bytes]) -> list[tuple[bytes, bytes]]:
+def _text_vectors(conn, digests: list[bytes], *, skip_incomplete: bool = False) -> list[tuple[bytes, bytes]]:
     """The vector reference of each text the index holds, looked up by exact text digest a bounded batch at a time;
-    a held text whose vector is incomplete raises."""
+    a held text whose vector is incomplete raises, or is left out with ``skip_incomplete``."""
     found = []
     for offset in range(0, len(digests), 512):
         batch = digests[offset:offset + 512]
@@ -598,6 +598,8 @@ def _text_vectors(conn, digests: list[bytes]) -> list[tuple[bytes, bytes]]:
                 'LEFT JOIN vec_chunks v ON v.rowid=a.atom_id LEFT JOIN vec_codes c ON c.rowid=a.atom_id '
                 f'WHERE a.text_sha256_bytes IN ({marks})', tuple(batch)):
             if vector is None or code is None:
+                if skip_incomplete:
+                    continue
                 raise ValueError('an existing search text has an incomplete vector')
             found.append((digest, vector))
     return found
@@ -609,16 +611,18 @@ def embedded_texts(conn, texts):
     return {by_digest[digest] for digest, _vector in _text_vectors(conn, list(by_digest))}
 
 
-def vectors_for_texts(conn, texts) -> dict[str, bytes]:
+def vectors_for_texts(conn, texts, *, lending: bool = False) -> dict[str, bytes]:
     """The packed vectors the index already holds for these exact texts; a text it does not hold is left out.
 
     Deleting a passage deletes its text's vector once nothing else uses that text, so a writer that deletes before
-    it inserts reads here first the vectors it will reuse.
+    it inserts reads here first the vectors it will reuse. ``lending`` reads a generation that lends its vectors to
+    a build of the next one: a text it holds with an incomplete vector, as an older update could leave one, is left
+    out, to be embedded, instead of raising.
     """
     from daecore.storage.index.payloads import payloads
 
     by_digest = {exact_text_digest(text): text for text in texts}
-    found = _text_vectors(conn, list(by_digest))
+    found = _text_vectors(conn, list(by_digest), skip_incomplete=lending)
     vectors = payloads(conn).read(reference for _digest, reference in found)
     return {by_digest[digest]: vector for (digest, _reference), vector in zip(found, vectors, strict=True)}
 

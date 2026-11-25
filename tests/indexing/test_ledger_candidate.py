@@ -263,27 +263,44 @@ def test_a_workspace_outside_the_build_keeps_what_the_served_generation_holds(tm
         _note('a.md') + b'edited').hexdigest()
 
 
-def _texts(path: Path) -> list[str]:
-    """The exact text of every document passage a generation holds."""
+def _texts(path: Path, source_path: str | None = None) -> list[str]:
+    """The exact text of every document passage a generation holds, or of one file's passages."""
     with closing(connections.open_db(path)) as conn:
-        return sorted(row['content'] for row in hydrate_text_rows(
-            conn, conn.execute('SELECT content_ref FROM chunks WHERE memory_id IS NULL').fetchall()))
+        return sorted(row['content'] for row in hydrate_text_rows(conn, conn.execute(
+            'SELECT content_ref FROM chunks WHERE memory_id IS NULL AND (? IS NULL OR source_path = ?)',
+            (source_path, source_path)).fetchall()))
 
 
-@pytest.mark.parametrize(('key', 'reason'), [
-    ('schema_version', 'another layout'),
-    ('embedder_max_seq', 'another embedding contract'),
-    ('passage_total_tokens', 'other passage or document rules: passage_total_tokens'),
+@pytest.mark.parametrize(('key', 'reason', 'lends'), [
+    ('schema_version', 'another layout', True),
+    ('search_scope_code_atom', 'another embedding contract', True),
+    ('embedder_max_seq', 'another embedding contract', False),
+    ('passage_total_tokens', 'other passage or document rules: passage_total_tokens', True),
 ])
 def test_a_served_generation_built_under_other_rules_starts_an_empty_candidate_that_reads_every_file(
-        tmp_path, key, reason):
-    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+        tmp_path, key, reason, lends):
+    from daecore.memory.store import MemoryStore
+
+    sections = _note('c.md') + b'\n## One\n\nThe first section of c.md.\n\n## Two\n\nThe second section of c.md.\n'
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'c.md': sections},
+                                        'ws-b': {'b.md': _note('b.md')}})
+    memory = 'Remember the reason for each release decision.'
+    MemoryStore(workspaces.config).remember(memory)
+    workspaces.full_build()
+    # A section no build before this one embedded, beside sections the predecessor holds vectors for.
+    workspaces.write('ws-a', 'c.md', sections + b'\n## Three\n\nThe third section of c.md.\n')
     with closing(connections.open_db(workspaces.served_path())) as conn:
-        metadata.set_meta(conn, key, '1')
         if key == 'schema_version':
-            # As an index from before the file ledger, which the first install builds from.
+            # Layout 39 predates both the file ledger and the keyword completion index.
+            metadata.set_meta(conn, key, '39')
             conn.execute('DROP TABLE ledger_files')
             conn.execute('DROP TABLE ledger_workspaces')
+            conn.execute('DROP INDEX lexical_file_completion')
+        elif key == 'search_scope_code_atom':
+            # A copy needs the scope partitions intact. Neither corpus nor memory lending reads their index.
+            conn.execute('DROP INDEX search_scope_code_atom')
+        else:
+            metadata.set_meta(conn, key, '1')
         conn.commit()
 
     candidate, result = workspaces.candidate('ws-a', 'ws-b')
@@ -291,9 +308,33 @@ def test_a_served_generation_built_under_other_rules_starts_an_empty_candidate_t
 
     assert (result['start'], result['outcomes']) == ('fresh', {'ws-a': 'settled', 'ws-b': 'settled'})
     assert reason in result['start_reason']
-    assert sorted(workspaces.embedded) == _texts(candidate)
+    # Every file is read; only a text whose vector the predecessor cannot lend reaches the model.
+    texts = _texts(candidate)
+    embedded = [text for text in texts if 'third section' in text] if lends else texts
+    assert sorted(workspaces.embedded) == embedded
+    assert (result['embedded'], result['cached']) == (len(embedded), len(texts) - len(embedded))
+    assert result['memory_rows'] == 1
+    assert workspaces.memory_embedded == ([] if lends else [memory])
     assert_semantic_equivalent(candidate, workspaces.served_path(),
                                exact_vector_ids=frozenset(_passage_ids(candidate, 'ws-a') | _passage_ids(candidate, 'ws-b')))
+
+
+def test_a_text_the_predecessor_holds_without_a_vector_is_embedded_by_an_empty_candidate(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {name: _note(name) for name in ('a.md', 'b.md')}})
+    with closing(connections.open_db(workspaces.served_path())) as conn:
+        # As an older per-file update could leave a passage: bound to its text, which has no vector.
+        atom = conn.execute(
+            "SELECT r.atom_id FROM chunks c JOIN chunk_search_atoms r ON r.chunk_id = c.id "
+            "WHERE c.source_path = 'docs/a.md'").fetchone()[0]
+        conn.execute('DELETE FROM vec_chunks WHERE rowid = ?', (atom,))
+        conn.execute('DELETE FROM vec_codes WHERE rowid = ?', (atom,))
+        metadata.set_meta(conn, 'passage_total_tokens', '1')
+        conn.commit()
+
+    candidate, result = workspaces.candidate('ws-a')
+
+    assert result['start'] == 'fresh'
+    assert workspaces.embedded == _texts(candidate, 'docs/a.md')
 
 
 def test_a_cold_candidate_embeds_every_passage_and_memory_as_a_cold_full_build_does(tmp_path):

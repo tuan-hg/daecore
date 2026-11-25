@@ -26,7 +26,7 @@ from daecore.retrieval.build import identity, pipeline, state, vectors
 from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.metrics import BuildMetrics
 from daecore.retrieval.corpus_date import GitState
-from daecore.storage.index import chunk_projection, file_ledger, metadata
+from daecore.storage.index import chunk_projection, file_ledger, metadata, search_atoms
 
 
 class WorkspaceUnreadable(ValueError):
@@ -89,7 +89,8 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
     the files it could list. In a copy, one whose folder is unavailable, or whose new policy cannot be applied yet
     because part of it could not be listed, keeps what the copy holds, with that policy still owed; the result's
     ``outcomes`` says which. ``embed`` gives the vectors of passages a file read adds, after the ingestion step has
-    reused any vector the candidate holds for the same text; ``embedder`` projects memories.
+    reused any vector the candidate holds for the same text and a warm build any the predecessor holds for it under
+    the same embedding contract; ``embedder`` projects memories.
     """
     if file_probe.path_exists(candidate_path):
         raise ValueError('a ledger candidate starts new, and this candidate already exists')
@@ -98,14 +99,17 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
     contract = identity.semantic_contract_for_workspaces(
         root_config, (workspace.config for workspace in workspaces if workspace.config is not None),
         geometry=geometry, embedder_bundle_path=bundle)
-    embedded = _Counted(embed)
     with ExitStack() as stack:
         git_state = stack.enter_context(closing(GitState()))
-        serving, _reusable = pipeline._open_serving(serving_path, reuse_inference_artifacts=reuse_inference_artifacts,
-                                                    connections=stack)
+        serving, reusable = pipeline._open_serving(serving_path, reuse_inference_artifacts=reuse_inference_artifacts,
+                                                   connections=stack)
         reason = (_copy_refusal(serving, serving_path, contract, geometry, target_encryption_key)
                   if reuse_inference_artifacts else None)
         start = 'cold' if not reuse_inference_artifacts else 'copy' if reason is None else 'fresh'
+        # A warm build reuses the predecessor's vector for a text it holds, when that vector is the one this build's
+        # model would give; a cold build embeds every text.
+        lends = reusable and pipeline._serving_vectors_compatible(serving, contract, for_reuse=True)
+        embedded = _Counted(embed, lender=serving if lends else None)
         # Taken before any file is read, so an edit made while the build runs is newer than the candidate.
         watermark = metadata.IndexWatermark.now()
         conn, _seeded = pipeline._open_candidate(candidate_path, serving, serving_path, may_seed=start == 'copy',
@@ -142,7 +146,8 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
             # Only a workspace brought up to date changes the source metadata the copy holds for it.
             workspaces=tuple(pipeline.PreparedWorkspace(workspace.entry, workspace.config) for workspace in workspaces
                              if outcomes[workspace.workspace_id] == 'settled'),
-            contract=contract, geometry=geometry, metrics=BuildMetrics(), git_state=git_state, conn=conn,
+            contract=contract, geometry=geometry, metrics=BuildMetrics(vectors_reused_serving=embedded.lent),
+            git_state=git_state, conn=conn,
             serving=serving, watermark=watermark, reuse_inference_artifacts=reuse_inference_artifacts,
             yield_to_manual_priority=False,
         )
@@ -156,16 +161,26 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
 
 
 class _Counted:
-    """The build's ``embed``, counting the passages it embeds and the time it takes."""
+    """The build's ``embed``: a passage whose exact text ``lender``, the generation before the build, holds takes
+    that text's vector, and the rest go to ``embed``. Only what ``embed`` is given counts as embedded, with the
+    time it takes."""
 
-    def __init__(self, embed: Callable[[list[dict]], dict[str, bytes]]):
-        self.embed, self.count, self.seconds = embed, 0, 0.0
+    def __init__(self, embed: Callable[[list[dict]], dict[str, bytes]], *, lender):
+        self.embed, self.lender = embed, lender
+        self.count, self.seconds, self.lent = 0, 0.0, 0
 
     def __call__(self, chunks: list[dict]) -> dict[str, bytes]:
-        started = time.perf_counter()
-        vectors = self.embed(chunks)
-        self.seconds += time.perf_counter() - started
-        self.count += len(chunks)
+        held = {} if self.lender is None or not chunks else search_atoms.vectors_for_texts(
+            self.lender, (chunk['content'] for chunk in chunks), lending=True)
+        vectors = {chunk_projection.resolve_chunk_id(chunk, workspace_id=str(chunk['workspace_id'])):
+                   held[chunk['content']] for chunk in chunks if chunk['content'] in held}
+        rest = [chunk for chunk in chunks if chunk['content'] not in held]
+        self.lent += len(chunks) - len(rest)
+        if rest:
+            started = time.perf_counter()
+            vectors.update(self.embed(rest))
+            self.seconds += time.perf_counter() - started
+            self.count += len(rest)
         return vectors
 
 
