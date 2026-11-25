@@ -125,8 +125,10 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         unread = sorted(f'{workspace_id} ({outcome})' for workspace_id, outcome in outcomes.items() if outcome != 'ready')
         if start != 'copy' and unread:
             raise WorkspaceUnreadable(f'an empty candidate must read every workspace it serves: {", ".join(unread)}')
-        looks = {workspace.workspace_id: _settle(conn, workspace, embed=embedded, now=now) for workspace in workspaces
-                 if outcomes[workspace.workspace_id] == 'ready'}
+        # A file the candidate holds no history for, as in an empty candidate, inherits the predecessor's, as a full
+        # build's files do.
+        looks = {workspace.workspace_id: _settle(conn, workspace, embed=embedded, now=now, history=serving)
+                 for workspace in workspaces if outcomes[workspace.workspace_id] == 'ready'}
         outcomes.update(dict.fromkeys(looks, 'settled'))
         _verify_ledger(conn, serving if start == 'copy' else None, workspaces, outcomes, looks)
         state.complete_stage(conn, stage='rows', item_ids=state.corpus_membership(conn), completed_at=_utc_text(),
@@ -217,8 +219,9 @@ def _policy_pass(conn, workspace: CandidateWorkspace, *, now: datetime) -> str:
     return 'ready'
 
 
-def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime) -> _Look:
-    """Bring one workspace's rows in the candidate up to its files and return its last look."""
+def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, history) -> _Look:
+    """Bring one workspace's rows in the candidate up to its files and return its last look; ``history`` is the
+    generation before the candidate, for a file the candidate holds no history of."""
     surveys = []
 
     def survey():
@@ -228,7 +231,7 @@ def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime) -> _Lo
     result = sweep.settle_candidate(workspace.config, conn, workspace.workspace_id, workspace.root,
                                     survey_for=survey, sources=sweep.workspace_sources(workspace.policy),
                                     policy_sha256=workspace.policy.policy_hash,
-                                    ignore_rules=workspace.ignore_rules(), embed=embed, now=now)
+                                    ignore_rules=workspace.ignore_rules(), embed=embed, now=now, history=history)
     return _Look(surveys[0], result)
 
 

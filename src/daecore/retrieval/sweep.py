@@ -448,7 +448,7 @@ def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], o
 
 
 def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, policy_sha256: str, ignore_rules,
-          embed: file_ingest.Embed, now: datetime) -> dict[str, str]:
+          embed: file_ingest.Embed, now: datetime, history=None) -> dict[str, str]:
     """Give each file the ledger holds due its turn, in path order, and return what each turn did.
 
     A turn reads the file as it is now, not the mark that queued it. A file that is there and that its owner still
@@ -458,6 +458,7 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
     look, which the workspace is owed. Nothing runs while the workspace's root is missing or its policy waits for
     its pass; a changed ignore file stops the turns and owes that pass. ``sources`` maps each declaration's name,
     and None for discovery, to the source that reads its files; ``ignore_rules`` are the workspace's.
+    ``history`` is the generation before the one ``conn`` writes, for a file ``conn`` holds no history of.
     """
     recorded = file_ledger.read_workspace(conn, workspace_id)
     if recorded is None or recorded.policy_sha256 != policy_sha256 or recorded.policy_owed is not None:
@@ -468,7 +469,7 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
     except OSError:
         return {}
     turns = _Turns(config, conn, workspace_id, Path(root), recorded, sources=sources, ignore_rules=ignore_rules,
-                   embed=embed, now=now)
+                   embed=embed, now=now, history=history)
     done: dict[str, str] = {}
     for row in file_ledger.due_files(conn, workspace_id, ledger_rows.ledger_time(now)):
         outcome = turns.take(row)
@@ -489,9 +490,10 @@ class _Turns:
     """The turns of one workspace's due files."""
 
     def __init__(self, config, conn, workspace_id: str, root: Path, recorded: LedgerWorkspace, *, sources: Mapping,
-                 ignore_rules, embed: file_ingest.Embed, now: datetime):
+                 ignore_rules, embed: file_ingest.Embed, now: datetime, history=None):
         self.config, self.conn, self.workspace_id, self.root = config, conn, workspace_id, root
         self.sources, self.ignore_rules, self.embed, self.now = sources, ignore_rules, embed, now
+        self.history = history
         self.recorded_ignore = {path: digest for path, _in_tree, digest in json.loads(recorded.ignore_files)}
 
     def take(self, row: LedgerFile) -> str:
@@ -539,12 +541,12 @@ class _Turns:
     def _apply(self, row: LedgerFile, source) -> str:
         """Read the file under ``source``, or withdraw it when there is none."""
         return file_ingest.ingest_file(self.config, source, self.root / row.source_path, conn=self.conn,
-                                       embed=self.embed, now=self.now).action
+                                       embed=self.embed, now=self.now, history=self.history).action
 
 
 def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for: Callable[[], object],
                      sources: Mapping, policy_sha256: str, ignore_rules, embed: file_ingest.Embed, now: datetime,
-                     rounds: int = SETTLE_ROUNDS) -> SweepResult:
+                     rounds: int = SETTLE_ROUNDS, history=None) -> SweepResult:
     """End an ordinary build: look at the workspace again and bring the candidate up to it, a bounded number of
     times.
 
@@ -552,14 +554,15 @@ def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for:
     was already waiting, such as an edit only a full check could see. A file that keeps changing never holds the
     build: what is still due after the last round is left to a sweep the candidate records as owed, so it
     survives the generation switch, an interrupted publication and a publisher that exits before any worker runs.
-    A failed read keeps its own retry time and needs no mark. Returns the last comparison.
+    A failed read keeps its own retry time and needs no mark. ``history`` is the generation before the
+    candidate, for a file the candidate holds no history of. Returns the last comparison.
     """
     result = sweep_workspace(conn, workspace_id, root, survey_for, sources=sources, now=now)
     for _ in range(rounds):
         if not result.due and not file_ledger.due_files(conn, workspace_id, ledger_rows.ledger_time(now)):
             break
         drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
-              ignore_rules=ignore_rules, embed=embed, now=now)
+              ignore_rules=ignore_rules, embed=embed, now=now, history=history)
         result = sweep_workspace(conn, workspace_id, root, survey_for, sources=sources, now=now)
     if result.due:
         owe_sweep(conn, workspace_id, 'files still due at publication', now)

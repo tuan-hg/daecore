@@ -30,6 +30,7 @@ from daecore.storage.index import (
     vector_encoding,
 )
 from daecore.storage.index.payloads import hydrate_text_rows
+from daecore.storage.index.schema import digest_column
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 from tests.indexing.build.equivalence import assert_semantic_equivalent
 
@@ -331,6 +332,42 @@ def test_an_empty_candidate_refuses_a_workspace_it_cannot_read_before_reading_an
         workspaces.candidate('ws-a', 'ws-b', cold=start == 'cold')
 
     assert workspaces.embedded == []
+
+
+def _history(path: Path, source_path: str) -> dict:
+    """What a generation inherits for one file from the builds before it, which the semantic comparison leaves out:
+    each passage's revision occurrence, result targets and first-seen time, and the document's first-indexed date."""
+    with closing(connections.open_db(path)) as conn:
+        return {
+            'passages': sorted(tuple(row) for row in conn.execute(
+                f'SELECT id, {digest_column("revision_occurrence_id")}, {digest_column("qrel_target_id")}, '
+                f'{digest_column("parent_qrel_target_id")}, updated_at FROM chunks '
+                'WHERE memory_id IS NULL AND source_path = ?', (source_path,))),
+            'documents': sorted(tuple(row) for row in conn.execute(
+                "SELECT workspace_id, first_indexed_at FROM documents WHERE origin = 'corpus' AND source_path = ?",
+                (source_path,))),
+        }
+
+
+@pytest.mark.parametrize('cold', [False, True], ids=['a fresh start', 'a cold start'])
+def test_an_empty_candidate_keeps_an_unchanged_files_history_as_a_copy_does(tmp_path, cold):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md')}})
+    inherited = _history(workspaces.served_path(), 'docs/a.md')
+    workspaces.write('ws-a', 'b.md', _note('b.md') + b'edited')
+    copy, _result = workspaces.candidate('ws-a')
+    if not cold:
+        with closing(connections.open_db(workspaces.served_path())) as conn:
+            metadata.set_meta(conn, 'passage_total_tokens', '1')
+            conn.commit()
+
+    empty, result = workspaces.candidate('ws-a', cold=cold)
+    workspaces.full_build(cold=cold)
+
+    assert result['start'] == ('cold' if cold else 'fresh')
+    assert inherited['passages'] and inherited['documents']
+    assert _history(copy, 'docs/a.md') == _history(empty, 'docs/a.md') == inherited
+    # The full build inherits the same history from the generation before it.
+    assert _history(workspaces.served_path(), 'docs/a.md') == inherited
 
 
 def test_how_a_candidate_starts_is_part_of_what_it_is_built_from(tmp_path):

@@ -68,12 +68,15 @@ def retry_wait(count: int) -> timedelta:
     return min(FIRST_RETRY * 2 ** min(count - 1, 16), LONGEST_RETRY)
 
 
-def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | None = None) -> IngestResult:
+def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | None = None,
+                history=None) -> IngestResult:
     """Bring one file's ledger row and passages up to the file as it is now.
 
     ``source`` is the declaration or discovered source that owns the file, or None when no lane takes it any
     more, and its row and passages are withdrawn. ``conn`` is an open connection to the index being written,
-    and ``embed`` turns new passages into vectors by passage id. The caller serializes work on one path; the
+    and ``embed`` turns new passages into vectors by passage id. ``history``, a connection to the generation
+    before it, gives the file's first-seen revisions and dates when ``conn`` holds none for the file, as in a
+    build that started empty. The caller serializes work on one path; the
     step observes the present, so a late delete hint for a file that has since been recreated ingests the new
     file. A budget the whole operation shares, the disk reserve and a failed index write stop the operation;
     every other failure is the file's.
@@ -88,7 +91,7 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     geometry = passage_geometry_for_config(config)
     file_passages.check_index_contracts(conn, geometry)
     step = _Step(conn, config, source, build_source.normalize_source_path(path, config.repo_root),
-                 now or datetime.now(UTC))
+                 now or datetime.now(UTC), history=history)
     if source is None:
         return step.withdraw()
     try:
@@ -175,8 +178,9 @@ def _read(source, path: Path, repo_root):
 class _Step:
     """One run of the step over one path: the row the ledger held, and the file as it was observed."""
 
-    def __init__(self, conn, config, source, key: str, now: datetime):
+    def __init__(self, conn, config, source, key: str, now: datetime, *, history=None):
         self.conn, self.config, self.source, self.key, self.now = conn, config, source, key, now
+        self.history = history
         self.workspace_id = str(config.workspace_id)
         self.row = file_ledger.read_file(conn, self.workspace_id, key)
         self.reader = ledger_rows.reader_identity(source, key) if source is not None else None
@@ -215,9 +219,10 @@ class _Step:
         return IngestResult('reused', row)
 
     def store(self, outcome, chunks: list[dict], *, geometry, embed: Embed) -> IngestResult:
-        # The file's history comes from the index: a failure to read it stops the operation, not this file.
+        # The file's history comes from the index, or the one before it: a failure to read it stops the operation,
+        # not this file.
         corpus = CorpusPass.for_file(self.conn, workspace_id=self.workspace_id, source_path=self.key,
-                                     at=self.now.timestamp())
+                                     at=self.now.timestamp(), earlier=self.history)
         try:
             with stage('packing'):
                 canonical = geometry.canonicalize(chunks)

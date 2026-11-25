@@ -126,19 +126,20 @@ class CorpusPass:
         )
 
     @classmethod
-    def for_file(cls, conn, *, workspace_id: str, source_path: str, at: float) -> CorpusPass:
+    def for_file(cls, conn, *, workspace_id: str, source_path: str, at: float, earlier=None) -> CorpusPass:
         """A pass over one file that inherits only that file's revisions and date, read by its key.
 
         Its cost does not grow with the index, so a single file's update stays as cheap in a large index as in
-        a small one.
+        a small one. ``earlier``, a connection to the generation before the one ``conn`` writes, gives the file's
+        history when ``conn`` holds none of it, as in a build that started empty.
         """
         observed_at = format_time(datetime.fromtimestamp(at, tz=UTC))
         file = (workspace_id, source_path)
-        return cls(
-            observed_at,
-            CorpusProjector(updated_at=observed_at, previous_revisions=read_previous_source_revisions(conn, file=file)),
-            read_previous_document_dates(conn, file=file),
-        )
+        revisions, dates = read_previous_source_revisions(conn, file=file), read_previous_document_dates(conn, file=file)
+        if earlier is not None and not revisions and not dates:
+            revisions = read_previous_source_revisions(earlier, file=file)
+            dates = read_previous_document_dates(earlier, file=file)
+        return cls(observed_at, CorpusProjector(updated_at=observed_at, previous_revisions=revisions), dates)
 
     def document(self, *, workspace_id: str, outcome, chunks: list[dict]) -> IndexedDocument | None:
         """The document for one file's projected passages; None when it has none."""
