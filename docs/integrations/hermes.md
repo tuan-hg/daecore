@@ -38,8 +38,11 @@ things change around it: the file's line endings become LF, and Hermes treats a
 replaces an untouched older default persona. Removal takes the section out and
 leaves the file in place, even when nothing else is in it.
 
-Hermes starts MCP servers with a reduced environment, so the entry names the
-Daecore home itself. Other `DAECORE_*` variables set in your shell do not reach
+Hermes starts MCP servers with a reduced environment, so the entry carries what
+the connection needs: the `daecore` command, the service port and how long to
+wait for the service to start. It never names Daecore's folder: the connection
+reads where that folder is recorded, so it keeps working after a
+[move](../moving.md). Other `DAECORE_*` variables set in your shell do not reach
 a Daecore service that Hermes starts.
 
 Start a new Hermes session, or run `/reload-mcp` in an open one, and ask the
@@ -64,8 +67,8 @@ profile [by hand](#connecting-by-hand).
 ## Connecting by hand
 
 `daecore setup --guide` prints the server entry as JSON and the continuity text.
-In a Hermes home, write the same command and arguments into `config.yaml` in
-Hermes's layout:
+In a Hermes home, write the same command, arguments and `env` values into
+`config.yaml` in Hermes's layout:
 
 ```yaml
 mcp_servers:
@@ -74,11 +77,12 @@ mcp_servers:
     args:
       - "ARGUMENT"
     env:
-      DAECORE_HOME: "DAECORE-HOME"
+      DAECORE_CLI: "DAECORE-COMMAND"
+      DAECORE_DAEMON_PORT: "PORT"
 ```
 
-Leave `env` out unless Daecore's home is somewhere other than `~/.daecore`;
-Hermes does not pass a `DAECORE_HOME` from your shell on. Then add the
+Do not add `DAECORE_HOME`: a folder named there overrides the recorded location,
+so the entry would stop working after Daecore's folder moves. Then add the
 continuity text to that home's `SOUL.md` as its own section, below your own
 text. Setup does not check, refresh or remove entries written this way.
 
