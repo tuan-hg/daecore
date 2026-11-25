@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -113,6 +114,17 @@ class _Workspaces:
         kept = self.tmp_path / f'candidate-{target.name}'
         connections.snapshot_index_copy(target, kept)
         return kept, result
+
+    def add(self, workspace_id: str, files: dict[str, bytes]) -> None:
+        """Register another workspace after the index was built, so the index holds nothing of it yet."""
+        from tests._authority_fixtures import sync_authority_with_registry
+
+        root = self.roots[workspace_id] = self.tmp_path / workspace_id
+        for name, data in files.items():
+            (root / 'docs' / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / 'docs' / name).write_bytes(data)
+        register_workspace(WorkspaceEntry(workspace_id, workspace_id, str(root), added_at='2026-11-25T00:00:00Z'))
+        sync_authority_with_registry({known: _DOCS.format(id=known) for known in self.roots})
 
     def write(self, workspace_id: str, name: str, data: bytes) -> None:
         (self.roots[workspace_id] / 'docs' / name).write_bytes(data)
@@ -329,15 +341,45 @@ def test_a_workspace_whose_folder_is_unavailable_keeps_its_rows(tmp_path, goes):
     assert _rows(candidate, 'ws-b') == before
 
 
-def test_a_workspace_with_no_ledger_record_is_refused(tmp_path):
-    from tests._authority_fixtures import sync_authority_with_registry
-
+def test_a_workspace_new_to_the_index_takes_its_files_as_a_full_build_would(tmp_path):
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
-    root = tmp_path / 'ws-c'
-    (root / 'docs').mkdir(parents=True)
-    (root / 'docs' / 'c.md').write_bytes(_note('c.md'))
-    register_workspace(WorkspaceEntry('ws-c', 'ws-c', str(root), added_at='2026-11-25T00:00:00Z'))
-    sync_authority_with_registry({workspace_id: _DOCS.format(id=workspace_id) for workspace_id in ('ws-a', 'ws-c')})
+    workspaces.add('ws-c', {name: _note(name) for name in ('c.md', 'd.md')})
 
-    with pytest.raises(ValueError, match='ws-c has no ledger record yet'):
-        workspaces.candidate('ws-c')
+    candidate, result = workspaces.candidate('ws-c')
+    workspaces.full_build()
+
+    assert result['outcomes'] == {'ws-c': 'settled'}
+    record = _rows(candidate, 'ws-c')['record']
+    assert (record.policy_sha256, record.walk_complete) == (
+        resolve_workspace_policy(load_authority_document(), 'ws-c').policy_hash, True)
+    assert_semantic_equivalent(candidate, workspaces.served_path(),
+                               exact_vector_ids=frozenset(_passage_ids(candidate, 'ws-c')))
+
+
+def test_a_new_workspace_takes_what_could_be_listed_and_records_the_folder_it_could_not(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    workspaces.add('ws-c', {'c.md': _note('c.md'), 'private/d.md': _note('d.md')})
+
+    with _unlistable(workspaces.roots['ws-c'] / 'docs' / 'private'):
+        candidate, result = workspaces.candidate('ws-c')
+
+    assert result['outcomes'] == {'ws-c': 'settled'}
+    rows = _rows(candidate, 'ws-c')
+    assert {key: row.verdict for key, row in rows['ledger'].items()} == {'docs/c.md': 'indexed'}
+    assert _passage_ids(candidate, 'ws-c', 'docs/c.md') and not _passage_ids(candidate, 'ws-c', 'docs/private/d.md')
+    # The declaration that holds the folder counts as not fully listed too.
+    assert (rows['record'].walk_complete, sorted(json.loads(rows['record'].unlisted_folders))) == (
+        False, ['docs', 'docs/private'])
+
+
+def test_a_new_workspace_whose_root_cannot_be_listed_takes_nothing(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    workspaces.add('ws-c', {'c.md': _note('c.md')})
+
+    with _unlistable(workspaces.roots['ws-c']):
+        candidate, result = workspaces.candidate('ws-c')
+
+    assert (result['outcomes'], workspaces.embedded) == ({'ws-c': 'policy deferred'}, [])
+    rows = _rows(candidate, 'ws-c')
+    assert (rows['chunks'], rows['ledger']) == ([], {})
+    assert rows['record'].policy_owed == resolve_workspace_policy(load_authority_document(), 'ws-c').policy_hash

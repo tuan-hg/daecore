@@ -310,6 +310,11 @@ def read_files(conn, workspace_id: str) -> dict[str, LedgerFile]:
     return {row[1]: _file(row) for row in rows}
 
 
+def holds_files(conn, workspace_id: str) -> bool:
+    """Whether the ledger holds any file of the workspace."""
+    return conn.execute('SELECT 1 FROM ledger_files WHERE workspace_id = ? LIMIT 1', (workspace_id,)).fetchone() is not None
+
+
 def due_files(conn, workspace_id: str, now: str) -> list[LedgerFile]:
     """The files whose turn has come, in path order: those owed a read whose failed read has waited out its
     retry by ``now``, and those owed a proven loss."""
@@ -352,6 +357,7 @@ __all__ = [
     'delete_file',
     'due_files',
     'file_ledger_faults',
+    'holds_files',
     'init_file_ledger',
     'mark',
     'move_files',

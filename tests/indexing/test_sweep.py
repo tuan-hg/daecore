@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -720,6 +720,78 @@ def test_a_declaration_reorder_moves_a_shared_files_owner_without_withdrawing_it
     assert (result.withdrawn, result.sweep.due) == ((), {'docs/guide.md': 'owner'})
     row = workspace.row('docs/guide.md')
     assert (row.source_name, row.stored_source_name, row.verdict) == ('two', 'one', 'indexed')
+
+
+def _first_pass(workspace: _Workspace, root: Path) -> tuple[sweep.PolicyResult, object, dict]:
+    """A first policy pass for a workspace the index holds nothing of: its result, record and rows."""
+    policy = hashlib.sha256(b'first policy').hexdigest()
+
+    def survey():
+        return survey_workspace(root, declarations=(), discovers=True, ignore_rules=WorkspaceIgnore(root, ()))
+
+    with workspace.connect() as conn:
+        result = sweep.apply_policy(conn, 'ws-new', root, survey, policy_sha256=policy, sources={None: _DISCOVERED},
+                                    now=_T0)
+        return result, file_ledger.read_workspace(conn, 'ws-new'), file_ledger.read_files(conn, 'ws-new')
+
+
+def test_a_first_policy_pass_takes_what_it_could_list_and_records_the_folder_it_could_not(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    root = tmp_path / 'ws-new'
+    for key in ('notes/b.md', 'private/c.md'):
+        (root / key).parent.mkdir(parents=True, exist_ok=True)
+        (root / key).write_bytes(_NOTE + key.encode())
+
+    with _unlistable(workspace, '../ws-new/private'):
+        result, record, rows = _first_pass(workspace, root)
+
+    assert (result.applied, sorted(rows), record.policy_owed) == (True, ['notes/b.md'], None)
+    assert (record.walk_complete, sorted(json.loads(record.unlisted_folders))) == (False, ['private'])
+
+
+@pytest.mark.parametrize('root_state', ['missing', 'unlistable'])
+def test_a_first_policy_pass_takes_nothing_when_the_root_cannot_be_listed(tmp_path, root_state):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    root = tmp_path / 'ws-new'
+    blocked = _unlistable(workspace, '../ws-new') if root_state == 'unlistable' else nullcontext()
+    if root_state == 'unlistable':
+        (root / 'notes').mkdir(parents=True)
+        (root / 'notes' / 'b.md').write_bytes(_NOTE)
+
+    with blocked:
+        result, record, rows = _first_pass(workspace, root)
+
+    assert (result.applied, rows, record.policy_owed) == (False, {}, hashlib.sha256(b'first policy').hexdigest())
+
+
+def test_a_first_pass_that_could_not_list_the_root_leaves_the_next_pass_first(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    root = tmp_path / 'ws-new'
+    for key in ('notes/b.md', 'private/c.md'):
+        (root / key).parent.mkdir(parents=True, exist_ok=True)
+        (root / key).write_bytes(_NOTE + key.encode())
+    with _unlistable(workspace, '../ws-new'):
+        assert not _first_pass(workspace, root)[0].applied
+
+    # The deferred pass left a record that owes the policy, but nothing was applied and no file was taken.
+    with _unlistable(workspace, '../ws-new/private'):
+        result, record, rows = _first_pass(workspace, root)
+
+    assert (result.applied, sorted(rows), record.policy_owed) == (True, ['notes/b.md'], None)
+
+
+def test_a_workspace_that_holds_files_is_not_taken_for_a_first_pass(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/private/b.md': _NOTE + b'private'})
+    with workspace.connect() as conn:
+        # Rows without a recorded policy, as a build that recorded none leaves them.
+        file_ledger.write_workspace(conn, replace(file_ledger.read_workspace(conn, 'ws-a'), policy_sha256=None))
+        conn.commit()
+
+    with _unlistable(workspace, 'docs/private'):
+        result = workspace.apply_policy(_T0)
+
+    assert not result.applied
+    assert workspace.row('docs/private/b.md') is not None
 
 
 def test_a_policy_that_cannot_be_evaluated_everywhere_stays_owed(tmp_path, monkeypatch):

@@ -409,14 +409,21 @@ def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], o
     adds a row for each newly eligible file. A moved or new file is marked due and keeps its last good passages
     until the ingestion step reads it, the second step. When the survey could not see the whole workspace, or a
     guard holds a withdrawal, nothing changes: the prior policy stays in force and the new one is recorded as owed.
-    A pass that applies answers the requests for a sweep made before it began, as a sweep does; one that another
-    sweep, policy pass or the workspace's removal overtook while it walked changes nothing and does not apply.
+    A workspace's first pass has no prior policy and no files to lose, so it takes what the survey could list and
+    records the folders it could not, unless the root itself could not be listed. A pass that applies answers the
+    requests for a sweep made before it began, as a sweep does; one that another sweep, policy pass or the
+    workspace's removal overtook while it walked changes nothing and does not apply.
     """
     start = _started(conn, workspace_id)
+    # No policy applied and no file taken yet: a pass that could not list the root leaves only a record that owes one.
+    recorded = file_ledger.read_workspace(conn, workspace_id)
+    first = (recorded is None or recorded.policy_sha256 is None) and not file_ledger.holds_files(conn, workspace_id)
     survey = survey_for()
     compared = _compare(conn, workspace_id, root, survey, sources=sources, now=now)
     found = compared.result
-    if not found.complete or found.held:
+    # A root that is missing or could not be listed is recorded as '.'.
+    enrolls = first and '.' not in survey.unlisted
+    if found.held or not (found.complete or enrolls):
         def owe(current: LedgerWorkspace | None) -> None:
             file_ledger.write_workspace(conn, replace(
                 current or LedgerWorkspace(workspace_id, None, '[]', survey.complete), policy_owed=policy_sha256))

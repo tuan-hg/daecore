@@ -25,7 +25,7 @@ from daecore.retrieval.build import identity, pipeline, state, vectors
 from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.metrics import BuildMetrics
 from daecore.retrieval.corpus_date import GitState
-from daecore.storage.index import chunk_projection, file_ledger, metadata
+from daecore.storage.index import chunk_projection, metadata
 
 
 class NotSameLayout(ValueError):
@@ -77,10 +77,11 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
 
     The candidate is a copy of the served generation, so that generation must be cut and embedded under this
     build's contracts; otherwise the build is refused with ``NotSameLayout``. A workspace whose policy changed is
-    brought under the new policy first. One whose folder is unavailable, or whose new policy cannot be applied yet
-    because part of it could not be listed, keeps what the copy holds, with that policy still owed; the result's
-    ``outcomes`` says which. ``embed`` gives the vectors of passages a file read adds, after the ingestion step
-    has reused any vector the index holds for the same text; ``embedder`` projects memories.
+    brought under the new policy first, and a workspace new to the index takes the files it could list. One whose
+    folder is unavailable, or whose new policy cannot be applied yet because part of it could not be listed, keeps
+    what the copy holds, with that policy still owed; the result's ``outcomes`` says which. ``embed`` gives the
+    vectors of passages a file read adds, after the ingestion step has reused any vector the index holds for the
+    same text; ``embedder`` projects memories.
     """
     if file_probe.path_exists(candidate_path):
         raise ValueError('a ledger candidate starts as a fresh copy, and this candidate already exists')
@@ -101,9 +102,6 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         conn, _seeded = pipeline._open_candidate(candidate_path, serving, serving_path, may_seed=True,
                                                  target_encryption_key=target_encryption_key, connections=stack)
         chunk_projection.init_schema(conn, embed_dim=contract.embedder_dim)
-        for workspace in workspaces:
-            if _available(workspace) and file_ledger.read_workspace(conn, workspace.workspace_id) is None:
-                raise ValueError(f'workspace {workspace.workspace_id} has no ledger record yet')
         state.initialize_ledger_build_state(conn, contract=contract,
                                             basis_sha256=ledger_basis(serving_path, contract, workspaces),
                                             build_id=uuid4().hex, started_at=_utc_text())
