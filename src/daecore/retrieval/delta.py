@@ -10,7 +10,7 @@ from pathlib import Path
 from daecore import file_probe
 from daecore.config import Config
 from daecore.inference import profile as execution_profile
-from daecore.retrieval import embedders, freshness, workspace_resolution
+from daecore.retrieval import embedders, file_passages, freshness, workspace_resolution
 from daecore.retrieval.build import discovery, ledger_rows
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import ingestion_report as build_report
@@ -27,7 +27,6 @@ from daecore.storage.index import (
     profiles,
     vector_encoding,
 )
-from daecore.storage.index.search_atoms import exact_text_sha256
 from daecore.term import task as _term_task
 
 
@@ -245,12 +244,8 @@ def delta_update_for_file(
 
             geometry = passage_geometry_for_config(config)
         _check_index_contracts(conn, geometry)
-        rows, parent_rows = _existing_rows(conn, source_path_str, workspace_id)
         if not file_exists and not refresh_discovered_admission:
             _refuse_unadmitted_discovered_deletion(conn, workspace_id, source_path_str)
-        existing_ids = {r['id']: r['rowid'] for r in rows}
-        existing_id_set = set(existing_ids)
-        existing_parent_ids = {str(row["id"]) for row in parent_rows}
         # The previous projection's parser entry tells a real edit from an
         # mtime-only touch through its input hash: True when the bytes hash
         # to what the previous projection parsed, False for changed bytes or
@@ -264,51 +259,22 @@ def delta_update_for_file(
             )
         document = None
         if file_is_projected and canonical_chunks:
-            parsed_chunks, overflow_parents, document = _project_file(
-                config,
-                conn,
-                source,
-                canonical_chunks,
-                geometry=geometry,
-                workspace_id=workspace_id,
-                parse_outcome=parse_outcome,
-            )
+            from daecore.retrieval.document_projection import CorpusPass
 
-        new_ids = [
-            chunk_projection.resolve_chunk_id(chunk, workspace_id=workspace_id)
-            for chunk in parsed_chunks
-        ]
-        new_id_set = set(new_ids)
-        new_parent_ids = {
-            str(parent.get("id") or parent.get("parent_id") or "") for parent in overflow_parents
-        }
-        if "" in new_parent_ids:
-            raise ValueError("overflow parent requires a stable parent id")
-        to_delete = existing_id_set - new_id_set
-        to_insert = [
-            c for c, cid in zip(parsed_chunks, new_ids, strict=True)
-            if cid not in existing_id_set
-        ]
-        unchanged = existing_id_set & new_id_set
-        # A vector belongs to an exact text, so a kept passage whose text
-        # changed needs its new text's vector too: a passage's identity
-        # leaves out part of the text its parse gives it.
-        stored_text = {r['id']: r['content_ref'] for r in rows}
-        retexted = [
-            c for c, cid in zip(parsed_chunks, new_ids, strict=True)
-            if cid in unchanged and exact_text_sha256(c['content']) != stored_text[cid]
-        ]
-
-        # Embed inserts BEFORE the transaction. ONNX inference can take
-        # 100ms+ per chunk; doing it inside the transaction would hold
-        # SQLite write locks longer than necessary.
-        with stage('embedding'):
-            new_embeddings = _embed_inserts(
-                to_insert + retexted,
-                workspace_id=workspace_id,
-                document_embedder=document_embedder,
-                model_id=effective_embedder,
+            # Reads what the index holds for every file, not only this one, so its cost
+            # grows with the index: counted as lookup, beside finding the file's owner.
+            with stage('lookup'):
+                corpus = CorpusPass.opened(conn, at=time.time())
+            parsed_chunks, overflow_parents, document = file_passages.project_file(
+                config, source, canonical_chunks, corpus=corpus, geometry=geometry,
+                workspace_id=str(workspace_id), parse_outcome=parse_outcome,
             )
+        change = file_passages.plan_change(
+            conn, workspace_id=workspace_id, source_path=source_path_str, passages=parsed_chunks,
+            overflow_parents=overflow_parents, document=document,
+            embed=lambda chunks: _embed_inserts(chunks, workspace_id=workspace_id,
+                                                document_embedder=document_embedder, model_id=effective_embedder),
+        )
 
         # Single transaction: apply all deletes + inserts atomically.
         cur = conn.cursor()
@@ -329,28 +295,9 @@ def delta_update_for_file(
                     readmission_entries=readmission_entries,
                     parse_outcome=parse_outcome,
                     parser_evidence_chunks=parser_evidence_chunks,
-                    passage_count=len(new_id_set),
+                    passage_count=len(change.ids),
                 )
-                now_epoch = _apply_chunk_diff(
-                    conn,
-                    cur,
-                    to_delete=to_delete,
-                    to_insert=to_insert,
-                    new_embeddings=new_embeddings,
-                    stale_parent_ids=existing_parent_ids - new_parent_ids,
-                    overflow_parents=overflow_parents,
-                    document=document,
-                    workspace_id=workspace_id,
-                    source_path_str=source_path_str,
-                )
-                _refresh_unchanged_chunks(
-                    conn,
-                    parsed_chunks=parsed_chunks,
-                    unchanged_ids=unchanged,
-                    new_embeddings=new_embeddings,
-                    workspace_id=workspace_id,
-                    now_epoch=now_epoch,
-                )
+                now_epoch = file_passages.apply_change(conn, cur, change)
                 _write_delta_meta(
                     conn,
                     config,
@@ -365,15 +312,6 @@ def delta_update_for_file(
                     changed_paths=(source_path_str,),
                     previous_report_sha256=previous_report.report_sha256,
                 )
-                from daecore.memory.projection_outbox import (
-                    enqueue_query_result_withdrawals,
-                )
-
-                # The corpus row deletion and its durable handoff to the memory
-                # owner are one index transaction.  The worker removes delivered
-                # links later, so store contention cannot turn a committed file
-                # update into a failed watcher event.
-                enqueue_query_result_withdrawals(conn, to_delete)
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -384,9 +322,9 @@ def delta_update_for_file(
             action = 'deleted'
         elif not file_is_projected:
             action = 'no_chunks'
-        elif not existing_id_set:
+        elif not change.existing:
             action = 'created'
-        elif to_insert or to_delete:
+        elif change.to_insert or change.to_delete:
             action = 'modified'
         else:
             action = 'no_chunks'  # no-op (e.g., file touched but content unchanged)
@@ -395,16 +333,16 @@ def delta_update_for_file(
         # affected chunks without refetching and diffing the whole index.
         inserted_ids = [
             chunk_projection.resolve_chunk_id(c, workspace_id=workspace_id)
-            for c in to_insert
+            for c in change.to_insert
         ]
-        deleted_ids = list(to_delete)
+        deleted_ids = list(change.to_delete)
 
         result = {
             'action': action,
             'source_path': source_path_str,
-            'inserted': len(to_insert),
-            'deleted': len(to_delete),
-            'unchanged': len(unchanged),
+            'inserted': len(change.to_insert),
+            'deleted': len(change.to_delete),
+            'unchanged': len(change.unchanged),
             'chunk_count': profiles.get_chunk_count(conn),
             'inserted_ids': inserted_ids,
             'deleted_ids': deleted_ids,
@@ -479,24 +417,6 @@ def _check_index_contracts(conn, geometry) -> None:
         raise errors.EmbeddingCompatibilityMismatchError(compat_fault)
 
 
-def _existing_rows(conn, source_path_str: str, workspace_id):
-    """The file's corpus rows and overflow parents in this workspace.
-
-    A bare `WHERE source_path = ?` would match a sibling workspace's
-    same-relative-path rows.
-    """
-    rows = conn.execute(
-        "SELECT id, rowid, content_ref FROM chunks WHERE memory_id IS NULL "
-        "AND source_path = ? AND workspace_id = ?",
-        (source_path_str, workspace_id),
-    ).fetchall()
-    parent_rows = conn.execute(
-        "SELECT id FROM chunk_parents WHERE source_path = ? AND workspace_id = ?",
-        (source_path_str, workspace_id),
-    ).fetchall()
-    return rows, parent_rows
-
-
 def _refuse_unadmitted_discovered_deletion(conn, workspace_id, source_path_str: str) -> None:
     """A discovery-owned file may leave the index only with fresh admission evidence."""
     discovered_admission = conn.execute(
@@ -530,38 +450,6 @@ def _content_unchanged(conn, workspace_id, source, source_path_str: str, parse_o
         and parse_outcome is not None
         and parse_outcome.input_content_hash == previous_hash
     )
-
-
-def _project_file(
-    config: Config,
-    conn,
-    source,
-    canonical_chunks: list[dict],
-    *,
-    geometry,
-    workspace_id,
-    parse_outcome,
-):
-    """Prepare canonical inputs and dates, then project and cut passages."""
-    build_source.prepare_corpus_chunks(config, canonical_chunks)
-    resolved_workspace_id = str(workspace_id)
-    for chunk in canonical_chunks:
-        chunk["workspace_id"] = resolved_workspace_id
-    from daecore.retrieval.document_projection import CorpusPass
-
-    # Reads what the index holds for every file, not only this one, so its cost
-    # grows with the index: counted as lookup, beside finding the file's owner.
-    with stage('lookup'):
-        corpus = CorpusPass.opened(conn, at=time.time())
-    corpus.projector.project_source(canonical_chunks, source)
-    if geometry is None:
-        raise AssertionError("projected source has no passage geometry")
-    with stage('packing'):
-        projection = geometry.project(canonical_chunks)
-    passages = projection.passages
-    overflow_parents = projection.overflow_parents
-    document = corpus.document(workspace_id=resolved_workspace_id, outcome=parse_outcome, chunks=canonical_chunks)
-    return passages, overflow_parents, document
 
 
 def _embed_inserts(to_insert: list[dict], *, workspace_id, document_embedder, model_id) -> dict[str, bytes]:
@@ -661,82 +549,6 @@ def _record_ingestion_evidence(
         )
         file_ledger.delete_file(conn, report_workspace_id, source_path_str)
     return previous_report
-
-
-def _apply_chunk_diff(
-    conn,
-    cur,
-    *,
-    to_delete,
-    to_insert: list[dict],
-    new_embeddings: dict[str, bytes],
-    stale_parent_ids,
-    overflow_parents: list[dict],
-    document,
-    workspace_id,
-    source_path_str: str,
-) -> int:
-    """Delete, stage and insert the file's rows and move its document; return the epoch they were stamped with."""
-    for chunk_id_val in to_delete:
-        cur.execute('DELETE FROM chunks WHERE id = ?', (chunk_id_val,))
-
-    now_epoch = int(time.time())
-    for parent_id in stale_parent_ids:
-        cur.execute(
-            "DELETE FROM chunk_parents WHERE id = ?",
-            (parent_id,),
-        )
-    for parent in overflow_parents:
-        chunk_projection.stage_chunk_parent(
-            conn,
-            chunk=parent,
-            now_epoch=now_epoch,
-        )
-    for chunk in to_insert:
-        cid = chunk_projection.resolve_chunk_id(chunk, workspace_id=workspace_id)
-        emb = new_embeddings[cid]
-        chunk_projection.insert_chunk(
-            conn, chunk=chunk, embedding=emb, now_epoch=now_epoch,
-        )
-    from daecore.storage.index import document_writers
-
-    # The file's document moves with its passages: rewritten when its
-    # bytes changed, removed when the file no longer projects any.
-    if document is not None:
-        document_writers.write_document(conn, document)
-    else:
-        document_writers.delete_document(
-            conn, str(workspace_id or ''), source_path_str,
-        )
-    return now_epoch
-
-
-def _refresh_unchanged_chunks(
-    conn,
-    *,
-    parsed_chunks: list[dict],
-    unchanged_ids,
-    new_embeddings: dict[str, bytes],
-    workspace_id,
-    now_epoch: int,
-) -> None:
-    """Refresh dates, input digests and source metadata of the passages that keep their identity.
-
-    An edited fragment changes the input of its entire logical group,
-    including passages whose own content and identity did not change. A
-    kept passage keeps its vector unless its exact text changed; then
-    ``new_embeddings`` holds its new text's vector. All refreshed fields
-    commit in the same transaction as the delta.
-    """
-    projected = {
-        chunk_projection.resolve_chunk_id(chunk, workspace_id=workspace_id): chunk
-        for chunk in parsed_chunks
-    }
-    for chunk_id in unchanged_ids:
-        chunk_projection.refresh_chunk_projection(
-            conn, chunk_id, chunk=projected[chunk_id], now_epoch=now_epoch,
-            embedding=new_embeddings.get(chunk_id),
-        )
 
 
 def _write_delta_meta(

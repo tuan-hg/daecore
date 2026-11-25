@@ -1,0 +1,133 @@
+"""How one file's stored passages change: planned before a write transaction, applied inside it.
+
+Every route that replaces a single file's passages goes through here, so the same bytes give the same rows,
+document and withdrawal handoff whichever route wrote them.
+"""
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from daecore.retrieval.build import source as build_source
+from daecore.stage_timings import stage
+from daecore.storage.index import chunk_projection
+from daecore.storage.index.search_atoms import exact_text_sha256
+
+
+@dataclass(frozen=True)
+class PassageChange:
+    """One file's passages as they will be stored, and the difference from what is stored now."""
+
+    workspace_id: str
+    source_path: str
+    passages: list[dict]
+    ids: frozenset[str]
+    to_insert: list[dict]
+    to_delete: frozenset[str]
+    unchanged: frozenset[str]
+    # Kept passages whose exact text changed: a passage's identity leaves out part of the text its parse gives it.
+    retexted: frozenset[str]
+    stale_parent_ids: frozenset[str]
+    overflow_parents: list[dict]
+    document: object | None
+    vectors: dict[str, bytes]
+    existing: frozenset[str]
+
+
+def stored_passages(conn, source_path: str, workspace_id: str) -> tuple[dict[str, str], frozenset[str]]:
+    """The file's stored passages in this workspace, each with the digest of the exact text it carries, and its
+    overflow parent ids.
+
+    A bare ``WHERE source_path = ?`` would match a sibling workspace's same-relative-path rows.
+    """
+    rows = conn.execute(
+        "SELECT id, content_ref FROM chunks WHERE memory_id IS NULL AND source_path = ? AND workspace_id = ?",
+        (source_path, workspace_id),
+    ).fetchall()
+    parents = conn.execute(
+        "SELECT id FROM chunk_parents WHERE source_path = ? AND workspace_id = ?",
+        (source_path, workspace_id),
+    ).fetchall()
+    return {str(row[0]): str(row[1]) for row in rows}, frozenset(str(row[0]) for row in parents)
+
+
+def project_file(config, source, canonical_chunks: list[dict], *, corpus, geometry, workspace_id: str,
+                 parse_outcome) -> tuple[list[dict], list[dict], object | None]:
+    """Prepare canonical inputs and dates, then project and cut passages; return them with the file's document."""
+    build_source.prepare_corpus_chunks(config, canonical_chunks)
+    for chunk in canonical_chunks:
+        chunk["workspace_id"] = workspace_id
+    corpus.projector.project_source(canonical_chunks, source)
+    if geometry is None:
+        raise AssertionError("projected source has no passage geometry")
+    with stage('packing'):
+        projection = geometry.project(canonical_chunks)
+    document = corpus.document(workspace_id=workspace_id, outcome=parse_outcome, chunks=canonical_chunks)
+    return projection.passages, projection.overflow_parents, document
+
+
+def plan_change(conn, *, workspace_id: str, source_path: str, passages: list[dict], overflow_parents: list[dict],
+                document, embed: Callable[[list[dict]], dict[str, bytes]]) -> PassageChange:
+    """Diff the projected passages against the stored ones and embed only new texts, before any write."""
+    stored, existing_parents = stored_passages(conn, source_path, workspace_id)
+    existing = frozenset(stored)
+    ids = [chunk_projection.resolve_chunk_id(chunk, workspace_id=workspace_id) for chunk in passages]
+    new_parents = {str(parent.get("id") or parent.get("parent_id") or "") for parent in overflow_parents}
+    if "" in new_parents:
+        raise ValueError("overflow parent requires a stable parent id")
+    inserted = [(chunk, chunk_id) for chunk, chunk_id in zip(passages, ids, strict=True) if chunk_id not in stored]
+    # A vector belongs to an exact text, so a kept passage whose text changed needs its new text's vector too.
+    retexted = [(chunk, chunk_id) for chunk, chunk_id in zip(passages, ids, strict=True)
+                if chunk_id in stored and exact_text_sha256(chunk['content']) != stored[chunk_id]]
+    # Embedding runs before the transaction: inference inside it would hold the write lock.
+    with stage('embedding'):
+        vectors = embed([chunk for chunk, _chunk_id in inserted + retexted])
+    return PassageChange(
+        workspace_id=workspace_id, source_path=source_path, passages=passages, ids=frozenset(ids),
+        to_insert=[chunk for chunk, _chunk_id in inserted], to_delete=existing - set(ids),
+        unchanged=existing & set(ids), retexted=frozenset(chunk_id for _chunk, chunk_id in retexted),
+        stale_parent_ids=existing_parents - new_parents, overflow_parents=overflow_parents, document=document,
+        vectors=vectors, existing=existing,
+    )
+
+
+def apply_change(conn, cur, change: PassageChange) -> int:
+    """Write the change inside the caller's transaction; return the epoch its rows were stamped with.
+
+    Deleted passages are handed to the memory owner in the same transaction, which removes delivered links
+    later, so store contention cannot turn a committed file update into a failed one.
+    """
+    from daecore.memory.projection_outbox import enqueue_query_result_withdrawals
+    from daecore.storage.index import document_writers
+
+    for chunk_id in change.to_delete:
+        cur.execute('DELETE FROM chunks WHERE id = ?', (chunk_id,))
+    now_epoch = int(time.time())
+    for parent_id in change.stale_parent_ids:
+        cur.execute("DELETE FROM chunk_parents WHERE id = ?", (parent_id,))
+    for parent in change.overflow_parents:
+        chunk_projection.stage_chunk_parent(conn, chunk=parent, now_epoch=now_epoch)
+    for chunk in change.to_insert:
+        chunk_id = chunk_projection.resolve_chunk_id(chunk, workspace_id=change.workspace_id)
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=change.vectors[chunk_id], now_epoch=now_epoch)
+    # The file's document moves with its passages: rewritten when its bytes changed, removed when the file no
+    # longer projects any.
+    if change.document is not None:
+        document_writers.write_document(conn, change.document)
+    else:
+        document_writers.delete_document(conn, change.workspace_id, change.source_path)
+    # An edited fragment changes the input of its whole logical group, including passages whose identity did not
+    # change: their dates, input digests and source metadata are refreshed. A kept passage keeps its vector unless
+    # its exact text changed, when it takes its new text's vector.
+    projected = {chunk_projection.resolve_chunk_id(chunk, workspace_id=change.workspace_id): chunk
+                 for chunk in change.passages}
+    for chunk_id in change.unchanged:
+        chunk_projection.refresh_chunk_projection(
+            conn, chunk_id, chunk=projected[chunk_id], now_epoch=now_epoch,
+            embedding=change.vectors[chunk_id] if chunk_id in change.retexted else None)
+    enqueue_query_result_withdrawals(conn, change.to_delete)
+    return now_epoch
+
+
+__all__ = ['PassageChange', 'apply_change', 'plan_change', 'project_file', 'stored_passages']
