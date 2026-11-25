@@ -117,12 +117,12 @@ class _Workspace:
 
     def sweep(self, now: datetime, **kwargs) -> sweep.SweepResult:
         with self.connect() as conn:
-            return sweep.sweep_workspace(conn, 'ws-a', self.root, self.survey(), sources=self.sources(), now=now,
+            return sweep.sweep_workspace(conn, 'ws-a', self.root, self.survey, sources=self.sources(), now=now,
                                          **kwargs)
 
     def apply_policy(self, now: datetime) -> sweep.PolicyResult:
         with self.connect() as conn:
-            return sweep.apply_policy(conn, 'ws-a', self.root, self.survey(), policy_sha256=self.policy().policy_hash,
+            return sweep.apply_policy(conn, 'ws-a', self.root, self.survey, policy_sha256=self.policy().policy_hash,
                                       sources=self.sources(), now=now)
 
     def drain(self, result: sweep.SweepResult, now: datetime) -> dict[str, str]:
@@ -354,7 +354,7 @@ def test_nothing_is_withdrawn_when_the_workspace_root_is_missing(tmp_path):
     shutil.rmtree(workspace.root)
 
     with workspace.connect() as conn:
-        result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey(), sources=sources, now=_T0,
+        result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey, sources=sources, now=_T0,
                                        release_held=True)
 
     assert (result.due, result.held, result.complete) == ({}, {}, False)
@@ -450,7 +450,7 @@ def test_a_row_the_ingestion_step_writes_while_the_sweep_compares_keeps_what_it_
             return super().__getitem__(name)
 
     with workspace.connect() as conn:
-        result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey(),
+        result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey,
                                        sources=IngestDuringComparison(workspace.sources()), now=_T0)
 
     # The sweep marked the file it compared as changed; the newer row keeps its own verdict and adds the mark.
@@ -484,6 +484,17 @@ def test_an_ignore_edit_withdraws_exactly_the_files_it_now_excludes(tmp_path):
     assert (result.applied, result.withdrawn, result.sweep.due) == (True, ('notes/sub/c.md',), {})
     assert workspace.row('notes/sub/c.md') is None and workspace.row('notes/a.md').verdict == 'indexed'
     assert workspace.workspace().policy_sha256 == workspace.policy().policy_hash
+
+
+def test_a_policy_pass_that_applies_answers_the_sweeps_owed_before_it(tmp_path):
+    workspace = _policy_workspace(tmp_path)
+    with workspace.connect() as conn:
+        sweep.owe_sweep(conn, 'ws-a', 'lost events', _T0)
+    workspace.declare(_DECLARED.format(name='docs') + _DISCOVERY + _IGNORE_SUB)
+
+    # It compared the whole workspace under the new policy, as a sweep does.
+    assert workspace.apply_policy(_T0 + timedelta(minutes=1)).applied
+    assert (workspace.workspace().sweep_covered, workspace.workspace().sweep_owed_reason) == (1, None)
 
 
 def test_a_parser_option_edit_marks_exactly_its_declarations_files_due(tmp_path):
@@ -561,24 +572,32 @@ def test_an_ignore_file_edit_in_the_tree_leaves_out_exactly_the_files_it_names(t
     assert workspace.row('notes/a.md').verdict == 'indexed'
 
 
-def test_a_sweep_owed_is_paid_only_by_a_complete_sweep_that_started_after_every_loss(tmp_path):
+def test_a_sweep_answers_only_the_requests_made_before_it_began(tmp_path):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
     with workspace.connect() as conn:
         sweep.owe_sweep(conn, 'ws-a', 'lost events', _T0 + timedelta(minutes=1))
         sweep.owe_sweep(conn, 'ws-a', 'lost events again', _T0 + timedelta(minutes=3))
     owed = workspace.workspace()
-    # The first cause stands, with the time of the latest loss.
-    assert (datetime.fromisoformat(owed.sweep_owed_at), owed.sweep_owed_reason) == (
-        _T0 + timedelta(minutes=3), 'lost events')
+    # The cause and time that began the wait stand while any request is unanswered.
+    assert (owed.sweep_requested, owed.sweep_covered, owed.sweep_owed_reason) == (2, 0, 'lost events')
+    assert datetime.fromisoformat(owed.sweep_owed_since) == _T0 + timedelta(minutes=1)
 
-    # A sweep that started between the two losses answers only the first: it may have passed the folder the second
-    # one changed before that loss was reported.
-    workspace.sweep(_T0 + timedelta(minutes=2))
-    assert workspace.workspace().sweep_owed_at is not None
-    workspace.sweep(_T0 + timedelta(minutes=3))
-    assert workspace.workspace().sweep_owed_at is not None
-    workspace.sweep(_T0 + timedelta(minutes=4))
-    assert (workspace.workspace().sweep_owed_at, workspace.workspace().sweep_owed_reason) == (None, None)
+    def survey_while_events_are_lost():
+        # Events are lost while the walk runs, stamped by a clock set back an hour: the walk may already have passed
+        # the folder they changed, and no clock decides that.
+        surveyed = workspace.survey()
+        with workspace.connect() as conn:
+            sweep.owe_sweep(conn, 'ws-a', 'lost during the walk', _T0 - timedelta(hours=1))
+        return surveyed
+
+    with workspace.connect() as conn:
+        assert sweep.sweep_workspace(conn, 'ws-a', workspace.root, survey_while_events_are_lost,
+                                     sources=workspace.sources(), now=_T0 + timedelta(minutes=4)).complete
+    after = workspace.workspace()
+    assert (after.sweep_requested, after.sweep_covered, after.sweep_owed_reason) == (3, 2, 'lost events')
+    workspace.sweep(_T0 + timedelta(minutes=5))
+    answered = workspace.workspace()
+    assert (answered.sweep_covered, answered.sweep_owed_since, answered.sweep_owed_reason) == (3, None, None)
 
 
 def test_a_sweep_that_could_not_fingerprint_a_marked_file_does_not_pay_what_is_owed(tmp_path):
@@ -594,7 +613,7 @@ def test_a_sweep_that_could_not_fingerprint_a_marked_file_does_not_pay_what_is_o
         incomplete = workspace.sweep(_T0 + timedelta(minutes=1))
     assert (incomplete.complete, workspace.workspace().sweep_owed_reason) == (False, 'lost events')
     assert workspace.sweep(_T0 + timedelta(minutes=2)).complete
-    assert workspace.workspace().sweep_owed_at is None
+    assert workspace.workspace().sweep_owed_since is None
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows directory change reads')
@@ -619,7 +638,7 @@ def test_a_burst_that_drops_events_ends_with_every_changed_file_marked_due(tmp_p
         for key, data in files.items():
             workspace.write(key, data + b' edited')
         deadline = time.monotonic() + 10
-        while workspace.workspace().sweep_owed_at is None and time.monotonic() < deadline:
+        while workspace.workspace().sweep_owed_since is None and time.monotonic() < deadline:
             time.sleep(0.05)
     finally:
         observer.stop()
@@ -628,7 +647,7 @@ def test_a_burst_that_drops_events_ends_with_every_changed_file_marked_due(tmp_p
     assert workspace.workspace().sweep_owed_reason == 'lost events'
     result = workspace.sweep(_T0 + timedelta(minutes=1))
     assert result.due == {key: 'changed' for key in files}
-    assert workspace.workspace().sweep_owed_at is None
+    assert workspace.workspace().sweep_owed_since is None
 
 
 _BUILT = {'docs/locked.md': _NOTE + b'locked', 'docs/sibling.md': _NOTE + b'sibling', 'docs/gone.md': _NOTE + b'gone',
@@ -725,7 +744,7 @@ def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, in
     result = workspace.sweep(later)
     assert result.due == expected
     assert set(workspace.drain(result, later).values()) <= {'indexed', 'withdrawn'}
-    assert workspace.workspace().sweep_owed_at is None
+    assert workspace.workspace().sweep_owed_since is None
 
 
 def test_an_approved_list_publishes_exactly_its_files_and_the_rest_arrives_afterwards(tmp_path):
@@ -746,7 +765,7 @@ def test_an_approved_list_publishes_exactly_its_files_and_the_rest_arrives_after
         {'docs/a.md': 'reused', 'docs/b.md': 'withdrawn'}, {'docs/a.md'})
     assert workspace.workspace().sweep_owed_reason == 'files the approval did not list'
     result = workspace.sweep(_T0 + timedelta(minutes=1))
-    assert result.due == {'docs/later.md': 'new'} and workspace.workspace().sweep_owed_at is None
+    assert result.due == {'docs/later.md': 'new'} and workspace.workspace().sweep_owed_since is None
 
 
 def test_a_restore_publishes_its_sealed_candidate_and_reads_later_changes_afterwards(tmp_path):

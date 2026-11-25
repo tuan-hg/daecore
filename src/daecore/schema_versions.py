@@ -62,7 +62,9 @@
 # Index schema 41 gives each ledger row the size, modified time and identity its
 # verdict rests on, the latest look at the file, retry and queue times, and gives
 # each workspace the folders it pruned or could not list and the work it owes.
-INDEX_SCHEMA_VERSION = 41
+# Index schema 42 numbers each workspace's requests for a sweep and records the
+# latest one a complete sweep answered, so no clock decides whether one is owed.
+INDEX_SCHEMA_VERSION = 42
 MEMORY_SCHEMA_VERSION = 23
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

@@ -62,15 +62,35 @@ def next_sweep_after(last_duration: timedelta) -> timedelta:
     return max(SWEEP_INTERVAL, last_duration * 100)
 
 
-def sweep_workspace(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, now: datetime,
-                    fingerprint_all: bool = False, release_held: bool = False, write: bool = True) -> SweepResult:
-    """Compare one workspace's survey with its ledger and mark what is due, in one transaction.
+def sweep_workspace(conn, workspace_id: str, root: Path, survey_for: Callable[[], object], *, sources: Mapping,
+                    now: datetime, fingerprint_all: bool = False, release_held: bool = False) -> SweepResult:
+    """Survey one workspace, compare the survey with its ledger and mark what is due, in one transaction.
 
-    ``sources`` maps each declaration's name, and None for discovery, to the source that reads its files.
-    ``fingerprint_all`` is ``daecore sync``: every local file with a fingerprint is hashed and compared.
-    ``release_held`` lets sync apply a withdrawal a guard held, but never one resting on a root or declaration
-    that could not be listed. ``write=False`` reports without marking anything.
+    ``survey_for`` takes the survey; the requests for a sweep made before it is called are answered when the
+    comparison is complete, and one made while it walks stays owed. ``sources`` maps each declaration's name, and
+    None for discovery, to the source that reads its files. ``fingerprint_all`` is ``daecore sync``: every local
+    file with a fingerprint is hashed and compared. ``release_held`` lets sync apply a withdrawal a guard held, but
+    never one resting on a root or declaration that could not be listed.
     """
+    covers = _requested(conn, workspace_id)
+    survey = survey_for()
+    found, new, marked, settled = _compare(conn, workspace_id, root, survey, sources=sources, now=now,
+                                           fingerprint_all=fingerprint_all, release_held=release_held)
+    # A full check is done only when every file was fingerprinted.
+    _write(conn, workspace_id, survey, now, new=new, marked=marked, settled=settled,
+           full_check=fingerprint_all and found.complete, complete=found.complete, covers=covers)
+    return found
+
+
+def _requested(conn, workspace_id: str) -> int:
+    """The latest request for a sweep of the workspace; read before a sweep walks, so it answers no later one."""
+    current = file_ledger.read_workspace(conn, workspace_id)
+    return current.sweep_requested if current is not None else 0
+
+
+def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, now: datetime,
+             fingerprint_all: bool = False, release_held: bool = False):
+    """What a survey shows against the ledger: the result, and the rows to add, mark due and settle."""
     rows = file_ledger.read_files(conn, workspace_id)
     root = Path(root)
     due: dict[str, str] = {}
@@ -123,12 +143,7 @@ def sweep_workspace(conn, workspace_id: str, root: Path, survey, *, sources: Map
             due[key] = reason
             marked.append(key)
 
-    complete = survey.complete and not unexamined
-    if write:
-        # A full check is done only when every file was fingerprinted.
-        _write(conn, workspace_id, survey, now, new=new, marked=marked, settled=settled,
-               full_check=fingerprint_all and complete, complete=complete)
-    return SweepResult(due, owners, held, unexamined, complete)
+    return SweepResult(due, owners, held, unexamined, survey.complete and not unexamined), new, marked, settled
 
 
 def _changed(row: LedgerFile, seen, sources: Mapping, key: str, now: datetime) -> str | None:
@@ -222,49 +237,46 @@ def _new_row(workspace_id: str, key: str, seen, now: datetime) -> LedgerFile:
 
 
 def _swept(current: LedgerWorkspace | None, workspace_id: str, survey, now: datetime, *,
-           full_check: bool, complete: bool) -> LedgerWorkspace:
+           full_check: bool, complete: bool, covers: int) -> LedgerWorkspace:
     """The workspace's record after a sweep: what the walk could not list and since when, and what it pruned.
 
-    A folder keeps the time it was first found unlisted until a walk lists it again. A sweep owed since before
-    this one started is paid when this one compared the whole workspace, every fingerprint it needed included.
+    A folder keeps the time it was first found unlisted until a walk lists it again. A sweep that compared the
+    whole workspace, every fingerprint it needed included, answers the requests up to ``covers``, the latest made
+    before it began.
     """
     at = ledger_rows.ledger_time(now)
     first_seen = json.loads(current.unlisted_folders) if current is not None else {}
     unlisted = {folder: first_seen.get(folder, at) for folder in survey.unlisted}
-    paid = (complete and current is not None and current.sweep_owed_at is not None
-            and _time(current.sweep_owed_at) < now)
+    record = current or LedgerWorkspace(workspace_id, None, '[]', survey.complete)
+    covered = max(record.sweep_covered, covers) if complete else record.sweep_covered
     return replace(
-        current or LedgerWorkspace(workspace_id, None, '[]', survey.complete),
+        record,
         walk_complete=survey.complete, walk_error=survey.error,
         pruned_folders=json.dumps(list(survey.pruned), separators=(',', ':')),
         unlisted_folders=json.dumps(unlisted, separators=(',', ':'), sort_keys=True), last_sweep_at=at,
-        last_full_check_at=at if full_check else (current.last_full_check_at if current is not None else None),
-        **({'sweep_owed_at': None, 'sweep_owed_reason': None} if paid else {}),
+        last_full_check_at=at if full_check else record.last_full_check_at, sweep_covered=covered,
+        **({'sweep_owed_since': None, 'sweep_owed_reason': None} if covered == record.sweep_requested else {}),
     )
 
 
 def owe_sweep(conn, workspace_id: str, reason: str, now: datetime) -> None:
     """Record durably that a workspace needs a sweep, for instance because events under it were lost.
 
-    Repeated causes coalesce into the first cause, and the mark takes the time of the latest: a loss reported while
-    a sweep runs may have changed a folder the sweep already passed, so only a complete sweep that started after
-    every loss pays it.
+    Each request advances the workspace's request number, and a sweep answers only those made before it began: a
+    loss reported while it walks may have changed a folder it already passed, so it stays owed. While any request
+    is owed, the cause and time that began the wait are kept.
     """
     def owe() -> None:
-        current = file_ledger.read_workspace(conn, workspace_id)
-        if current is not None and current.sweep_owed_at is not None:
-            if _time(current.sweep_owed_at) < now:
-                file_ledger.write_workspace(conn, replace(current, sweep_owed_at=ledger_rows.ledger_time(now)))
-            return
-        file_ledger.write_workspace(conn, replace(
-            current or LedgerWorkspace(workspace_id, None, '[]', False),
-            sweep_owed_at=ledger_rows.ledger_time(now), sweep_owed_reason=reason))
+        current = file_ledger.read_workspace(conn, workspace_id) or LedgerWorkspace(workspace_id, None, '[]', False)
+        first = {} if current.sweep_covered < current.sweep_requested else {
+            'sweep_owed_since': ledger_rows.ledger_time(now), 'sweep_owed_reason': reason}
+        file_ledger.write_workspace(conn, replace(current, sweep_requested=current.sweep_requested + 1, **first))
 
     _commit(conn, owe)
 
 
 def _write(conn, workspace_id: str, survey, now: datetime, *, new: list[LedgerFile], marked: list[str],
-           settled: list[tuple[str, str | None]], full_check: bool, complete: bool) -> None:
+           settled: list[tuple[str, str | None]], full_check: bool, complete: bool, covers: int) -> None:
     """Add the new rows, mark the due ones and clear settled recheck marks, touching no other field: a row the
     ingestion step wrote since the comparison keeps what it wrote."""
     at = ledger_rows.ledger_time(now)
@@ -276,7 +288,7 @@ def _write(conn, workspace_id: str, survey, now: datetime, *, new: list[LedgerFi
         for key, fingerprint in settled:
             file_ledger.settle_recheck(conn, workspace_id, key, fingerprint)
         file_ledger.write_workspace(conn, _swept(current, workspace_id, survey, now, full_check=full_check,
-                                                 complete=complete))
+                                                 complete=complete, covers=covers))
 
     _commit(conn, write)
 
@@ -312,17 +324,20 @@ def needs_policy_pass(conn, workspace_id: str, policy_sha256: str) -> bool:
                for path, in_tree, digest in json.loads(current.ignore_files))
 
 
-def apply_policy(conn, workspace_id: str, root: Path, survey, *, policy_sha256: str, sources: Mapping,
-                 now: datetime) -> PolicyResult:
+def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], object], *, policy_sha256: str,
+                 sources: Mapping, now: datetime) -> PolicyResult:
     """Apply a changed policy, ignore file, declaration or parser option: the first of two steps.
 
-    ``survey`` is taken under the new policy. One transaction records that policy with its membership: it
-    withdraws each row no longer eligible, gives a row whose owner changed to its new owner, and adds a row for
-    each newly eligible file. A moved or new file is marked due and keeps its last good passages until the
-    ingestion step reads it, the second step. When the survey could not see the whole workspace, or a guard
-    holds a withdrawal, nothing changes: the prior policy stays in force and the new one is recorded as owed.
+    ``survey_for`` takes the survey under the new policy. One transaction records that policy with its
+    membership: it withdraws each row no longer eligible, gives a row whose owner changed to its new owner, and
+    adds a row for each newly eligible file. A moved or new file is marked due and keeps its last good passages
+    until the ingestion step reads it, the second step. When the survey could not see the whole workspace, or a
+    guard holds a withdrawal, nothing changes: the prior policy stays in force and the new one is recorded as owed.
+    A pass that applies answers the requests for a sweep made before it began, as a sweep does.
     """
-    found = sweep_workspace(conn, workspace_id, root, survey, sources=sources, now=now, write=False)
+    covers = _requested(conn, workspace_id)
+    survey = survey_for()
+    found = _compare(conn, workspace_id, root, survey, sources=sources, now=now)[0]
     if not found.complete or found.held:
         def owe() -> None:
             current = file_ledger.read_workspace(conn, workspace_id)
@@ -346,7 +361,7 @@ def apply_policy(conn, workspace_id: str, root: Path, survey, *, policy_sha256: 
         file_ledger.move_files(conn, workspace_id, moved)
         file_ledger.mark_due(conn, workspace_id, moved, at)
         file_ledger.write_workspace(conn, replace(
-            _swept(current, workspace_id, survey, now, full_check=False, complete=found.complete),
+            _swept(current, workspace_id, survey, now, full_check=False, complete=found.complete, covers=covers),
             policy_sha256=policy_sha256,
             ignore_files=ledger_rows.ignore_files_json(survey.ignore_files), policy_owed=None))
 
@@ -384,12 +399,12 @@ def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for:
     publisher that exits before any worker runs. A failed read keeps its own retry time and needs no mark.
     Returns the last comparison.
     """
-    result = sweep_workspace(conn, workspace_id, root, survey_for(), sources=sources, now=now)
+    result = sweep_workspace(conn, workspace_id, root, survey_for, sources=sources, now=now)
     for _ in range(rounds):
         if not result.due:
             break
         drain(config, conn, workspace_id, root, result, source_for=source_for, embed=embed, now=now)
-        result = sweep_workspace(conn, workspace_id, root, survey_for(), sources=sources, now=now)
+        result = sweep_workspace(conn, workspace_id, root, survey_for, sources=sources, now=now)
     if result.due:
         owe_sweep(conn, workspace_id, 'files still due at publication', now)
     return result

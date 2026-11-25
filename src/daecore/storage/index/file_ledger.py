@@ -83,10 +83,14 @@ CREATE TABLE IF NOT EXISTS ledger_workspaces (
     unlisted_folders    TEXT NOT NULL DEFAULT '{{}}',
     last_sweep_at       TEXT,
     last_full_check_at  TEXT,
-    sweep_owed_at       TEXT,
+    sweep_requested     INTEGER NOT NULL DEFAULT 0,
+    sweep_covered       INTEGER NOT NULL DEFAULT 0,
+    sweep_owed_since    TEXT,
     sweep_owed_reason   TEXT,
     policy_owed         TEXT CHECK ({_digest('policy_owed')}),
-    CHECK ((sweep_owed_at IS NULL) = (sweep_owed_reason IS NULL))
+    CHECK (sweep_covered >= 0 AND sweep_covered <= sweep_requested),
+    CHECK ((sweep_owed_since IS NULL) = (sweep_owed_reason IS NULL)
+           AND (sweep_owed_since IS NULL) = (sweep_covered = sweep_requested))
 ) WITHOUT ROWID
 """
 
@@ -145,8 +149,10 @@ class LedgerWorkspace:
     """What a workspace's last walk was made under, and the work it still owes.
 
     ``pruned_folders`` is a JSON list of the folders its rules pruned; ``unlisted_folders`` a JSON object of the
-    folders it could not list, each with when that was first seen. A sweep owed by a lost-events overflow or a
-    publication stays until a sweep handles it, and a policy whose change could not be applied stays owed.
+    folders it could not list, each with when that was first seen. Each request for a sweep, from lost events or
+    a publication, advances ``sweep_requested``; ``sweep_covered`` is the latest request a complete sweep answered,
+    and while any request is unanswered the workspace keeps the cause and time that began the wait. A policy whose
+    change could not be applied stays owed.
     """
 
     workspace_id: str
@@ -158,7 +164,9 @@ class LedgerWorkspace:
     unlisted_folders: str = '{}'
     last_sweep_at: str | None = None
     last_full_check_at: str | None = None
-    sweep_owed_at: str | None = None
+    sweep_requested: int = 0
+    sweep_covered: int = 0
+    sweep_owed_since: str | None = None
     sweep_owed_reason: str | None = None
     policy_owed: str | None = None
 

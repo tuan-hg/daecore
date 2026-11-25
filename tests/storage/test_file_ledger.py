@@ -92,11 +92,16 @@ def test_stamps_observations_and_owed_work_read_back_as_written(conn):
     assert file_ledger.read_files(conn, 'ws-a') == {'docs/guide.md': stamped, 'notes/locked.md': failing}
     owed = LedgerWorkspace('ws-a', 'c' * 64, '[]', True, pruned_folders='["build"]',
                            unlisted_folders='{"locked": "2026-11-24"}', last_sweep_at='2026-11-24',
-                           sweep_owed_at='2026-11-24', sweep_owed_reason='overflow', policy_owed='d' * 64)
+                           sweep_requested=3, sweep_covered=1, sweep_owed_since='2026-11-24',
+                           sweep_owed_reason='overflow', policy_owed='d' * 64)
     file_ledger.write_workspace(conn, owed)
     assert file_ledger.read_workspace(conn, 'ws-a') == owed
-    with pytest.raises(sqlcipher.IntegrityError):
-        file_ledger.write_workspace(conn, replace(owed, sweep_owed_reason=None))
+    # A cause without its time, an answered request still owed, an owed one without a cause, or more answered than
+    # asked is refused.
+    for broken in (replace(owed, sweep_owed_reason=None), replace(owed, sweep_covered=3),
+                   replace(owed, sweep_owed_since=None, sweep_owed_reason=None), replace(owed, sweep_covered=4)):
+        with pytest.raises(sqlcipher.IntegrityError):
+            file_ledger.write_workspace(conn, broken)
 
 
 def test_clearing_a_workspace_leaves_the_others(conn):
