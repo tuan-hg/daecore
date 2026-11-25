@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
-from daecore import file_probe
+from daecore import envconf, file_probe
 from daecore.chunk_identity import canonical_json, sha256_text
 from daecore.config import Config
 from daecore.eligibility import survey_workspace
@@ -29,8 +29,9 @@ from daecore.retrieval.corpus_date import GitState
 from daecore.storage.index import chunk_projection, file_ledger, metadata, search_atoms
 
 
-class WorkspaceUnreadable(ValueError):
-    """A candidate that starts empty must read every workspace it serves, and one of them cannot be read."""
+class LossNotProven(ValueError):
+    """A candidate that started empty would drop content the generation before it serves, without proof that it is
+    gone. ``DAECORE_ALLOW_EMPTY_REBUILD=1`` lets the build drop it."""
 
 
 @dataclass(frozen=True)
@@ -81,9 +82,11 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
     The candidate starts as a copy of the served generation when that generation was cut and embedded under this
     build's contracts, and every workspace outside ``workspaces`` keeps what the copy holds. Otherwise, and always
     when ``reuse_inference_artifacts`` is false (a cold build), it starts empty and holds only ``workspaces``, each
-    read in full; then a workspace whose folder is unavailable or cannot be listed refuses the build with
-    ``WorkspaceUnreadable`` before any file is read, since the candidate would lose it. The result's ``start`` says
-    which, with ``start_reason`` naming why a warm build could not copy.
+    read in full. An empty candidate has no rows of its own to keep, so it refuses with ``LossNotProven`` to drop what
+    the generation before it serves without proof that it is gone: a workspace whose folder is unavailable or cannot
+    be listed, before any file is read, and after reading, a file it could not read or examine and a loss a sweep's
+    guard would hold. ``DAECORE_ALLOW_EMPTY_REBUILD=1`` drops them, and the result's ``dropped`` names them. The
+    result's ``start`` says how the candidate started, with ``start_reason`` naming why a warm build could not copy.
 
     A workspace whose policy changed is brought under the new policy first, and a workspace new to the index takes
     the files it could list. In a copy, one whose folder is unavailable, or whose new policy cannot be applied yet
@@ -124,16 +127,25 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         state.initialize_ledger_build_state(conn, contract=contract,
                                             basis_sha256=ledger_basis(serving_path, contract, workspaces, start=start),
                                             build_id=uuid4().hex, started_at=_utc_text())
+        allow_loss = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
         # The policy passes list folders and read no file, so a refusal comes before any file is read.
         outcomes = {workspace.workspace_id: _policy_pass(conn, workspace, now=now) for workspace in workspaces}
-        unread = sorted(f'{workspace_id} ({outcome})' for workspace_id, outcome in outcomes.items() if outcome != 'ready')
-        if start != 'copy' and unread:
-            raise WorkspaceUnreadable(f'an empty candidate must read every workspace it serves: {", ".join(unread)}')
+        dropped = [] if start == 'copy' else sorted(
+            [f'{workspace_id} ({outcome})' for workspace_id, outcome in outcomes.items() if outcome != 'ready']
+            + [f'{workspace_id} (not in this build)' for workspace_id in _served_workspaces(serving) - set(outcomes)])
+        if dropped and not allow_loss:
+            raise LossNotProven(f'an empty candidate must read every workspace it serves: {", ".join(dropped)}')
         # A file the candidate holds no history for, as in an empty candidate, inherits the predecessor's, as a full
         # build's files do.
         looks = {workspace.workspace_id: _settle(conn, workspace, embed=embedded, now=now, history=serving)
                  for workspace in workspaces if outcomes[workspace.workspace_id] == 'ready'}
         outcomes.update(dict.fromkeys(looks, 'settled'))
+        if start != 'copy':
+            lost = _unproven_losses(conn, serving, workspaces, looks)
+            if lost and not allow_loss:
+                more = f' (and {len(lost) - 5} more)' if len(lost) > 5 else ''
+                raise LossNotProven(f'an empty candidate would drop what it could not see: {"; ".join(lost[:5])}{more}')
+            dropped += lost
         _verify_ledger(conn, serving if start == 'copy' else None, workspaces, outcomes, looks)
         state.complete_stage(conn, stage='rows', item_ids=state.corpus_membership(conn), completed_at=_utc_text(),
                              ordered_unique=True)
@@ -157,7 +169,7 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         pipeline._seal_candidate(run, finalize=True, memory=memory, embedded=result, decision=None,
                                  parser_rules=start != 'copy')
         return {**pipeline._candidate_result(run, memory=memory, embedded=result), 'outcomes': outcomes,
-                'start': start, 'start_reason': reason}
+                'start': start, 'start_reason': reason, 'dropped': dropped}
 
 
 class _Counted:
@@ -260,8 +272,8 @@ def _verify_ledger(conn, serving, workspaces: tuple[CandidateWorkspace, ...], ou
     """
     by_id = {workspace.workspace_id: workspace for workspace in workspaces}
     faults = [fault for workspace_id, look in looks.items() for fault in _settled_faults(conn, by_id[workspace_id], look)]
-    # Only a copy keeps workspaces as the served generation holds them; an empty candidate settled every one.
-    kept = ((set() if serving is None else _workspace_ids(serving)) | set(outcomes)) - set(looks)
+    # Only a copy keeps workspaces as the served generation holds them; an empty candidate holds only what it read.
+    kept = set() if serving is None else (_workspace_ids(serving) | set(outcomes)) - set(looks)
     for workspace_id in sorted(kept):
         owed = by_id[workspace_id].policy.policy_hash if outcomes.get(workspace_id) == 'policy deferred' else None
         faults += _kept_faults(conn, serving, workspace_id, owed)
@@ -341,6 +353,51 @@ def _passage_faults(conn) -> list[str]:
     return faults
 
 
+def _unproven_losses(conn, serving, workspaces: tuple[CandidateWorkspace, ...], looks: dict[str, _Look]) -> list[str]:
+    """What an empty candidate would drop of the files the generation before it serves passages of, in the
+    workspaces it read, without proof that they are gone, each as the workspace, the file and why."""
+    if serving is None:
+        return []
+    lost = []
+    for workspace in workspaces:
+        look = looks.get(workspace.workspace_id)
+        if look is None:
+            continue
+        workspace_id = workspace.workspace_id
+        held = {str(row[0]) for row in conn.execute(
+            'SELECT DISTINCT source_path FROM chunks WHERE memory_id IS NULL AND workspace_id = ?', (workspace_id,))}
+        # A file the build read and left out, such as one now empty, is proven to have no passages.
+        held |= {key for key, row in file_ledger.read_files(conn, workspace_id).items() if row.verdict == 'left_out'}
+        found = sweep.unproven_losses(serving, workspace_id, workspace.root, look.survey,
+                                      _served(serving, workspace_id, look.survey.declarations), held)
+        lost += [f'{workspace_id}: {key} ({why})' for key, why in sorted(found.items())]
+    return lost
+
+
+def _served(serving, workspace_id: str, declarations: tuple[str, ...]) -> dict[str, file_ledger.LedgerFile]:
+    """The files a generation serves passages of in one workspace, each under a declaration that stored it, or
+    discovered: its passages name the lane, in any layout, whether or not it holds a file ledger."""
+    served: dict[str, file_ledger.LedgerFile] = {}
+    for path, source in serving.execute('SELECT DISTINCT source_path, source FROM chunks WHERE memory_id IS NULL '
+                                        'AND workspace_id = ? ORDER BY source_path, source', (workspace_id,)):
+        declared = source in declarations
+        if path not in served or (declared and served[path].lane == 'discovered'):
+            served[str(path)] = file_ledger.LedgerFile(workspace_id, str(path), 'declared' if declared else 'discovered',
+                                                       source if declared else None)
+    return served
+
+
+def _served_workspaces(serving) -> set[str]:
+    """The workspaces a generation holds passages or file records of, in any layout: one can hold only files left
+    out or waiting for a read, and the work it owes."""
+    if serving is None:
+        return set()
+    served = {str(row[0]) for row in serving.execute('SELECT DISTINCT workspace_id FROM chunks WHERE memory_id IS NULL')}
+    tables = serving.execute("SELECT count(*) FROM sqlite_master WHERE type = 'table' "
+                             "AND name IN ('ledger_files', 'ledger_workspaces')").fetchone()[0]
+    return served | _workspace_ids(serving) if tables == 2 else served
+
+
 def _workspace_ids(conn) -> set[str]:
     return {str(row[0]) for row in conn.execute(
         'SELECT workspace_id FROM ledger_workspaces UNION SELECT workspace_id FROM ledger_files')}
@@ -350,4 +407,4 @@ def _utc_text() -> str:
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
 
-__all__ = ['CandidateWorkspace', 'WorkspaceUnreadable', 'build_ledger_candidate', 'ledger_basis']
+__all__ = ['CandidateWorkspace', 'LossNotProven', 'build_ledger_candidate', 'ledger_basis']

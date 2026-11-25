@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from contextlib import closing, contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,7 +18,7 @@ from daecore.retrieval import embedders, workspace_resolution
 from daecore.retrieval.build import global_build, state
 from daecore.retrieval.build.ledger_candidate import (
     CandidateWorkspace,
-    WorkspaceUnreadable,
+    LossNotProven,
     build_ledger_candidate,
 )
 from daecore.retrieval.build.state import BuildStateIntegrityError
@@ -369,10 +370,147 @@ def test_an_empty_candidate_refuses_a_workspace_it_cannot_read_before_reading_an
     else:
         unreadable = _unlistable(workspaces.roots['ws-b'])
 
-    with unreadable, pytest.raises(WorkspaceUnreadable, match='ws-b'):
+    with unreadable, pytest.raises(LossNotProven, match='ws-b'):
         workspaces.candidate('ws-a', 'ws-b', cold=start == 'cold')
 
     assert workspaces.embedded == []
+
+
+def test_the_operator_can_let_an_empty_candidate_drop_a_workspace_it_cannot_read(tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+    workspaces.roots['ws-b'].rename(tmp_path / 'ws-b-away')
+    monkeypatch.setenv('DAECORE_ALLOW_EMPTY_REBUILD', '1')
+
+    candidate, result = workspaces.candidate('ws-a', 'ws-b', cold=True)
+
+    assert (result['outcomes'], result['dropped']) == ({'ws-a': 'settled', 'ws-b': 'unavailable'},
+                                                       ['ws-b (unavailable)'])
+    assert _passage_ids(candidate, 'ws-a') and not _passage_ids(candidate, 'ws-b')
+
+
+@pytest.mark.parametrize('allowed', [False, True], ids=['refused', 'allowed by the operator'])
+def test_an_empty_candidate_does_not_drop_a_served_workspace_the_build_leaves_out(tmp_path, monkeypatch, allowed):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+    if not allowed:
+        with pytest.raises(LossNotProven, match=re.escape('ws-b (not in this build)')):
+            workspaces.candidate('ws-a', cold=True)
+        return
+    monkeypatch.setenv('DAECORE_ALLOW_EMPTY_REBUILD', '1')
+
+    candidate, result = workspaces.candidate('ws-a', cold=True)
+
+    assert result['dropped'] == ['ws-b (not in this build)']
+    assert _passage_ids(candidate, 'ws-a') and not _passage_ids(candidate, 'ws-b')
+
+
+def test_an_empty_candidate_does_not_drop_a_served_workspace_that_holds_no_passages(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'empty.md': b''}})
+    # The served generation holds only the record of a file it left out for this workspace.
+    served = _rows(workspaces.served_path(), 'ws-b')
+    assert not served['chunks'] and served['ledger']['docs/empty.md'].verdict == 'left_out'
+
+    with pytest.raises(LossNotProven, match=re.escape('ws-b (not in this build)')):
+        workspaces.candidate('ws-a', cold=True)
+
+
+def test_an_empty_candidate_finds_the_workspaces_a_generation_without_a_file_ledger_serves(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+    with closing(connections.open_db(workspaces.served_path())) as conn:
+        # As an index written before the file ledger existed holds them: by its passages alone.
+        conn.execute('DROP TABLE ledger_files')
+        conn.execute('DROP TABLE ledger_workspaces')
+        conn.commit()
+
+    with pytest.raises(LossNotProven, match=re.escape('ws-b (not in this build)')):
+        workspaces.candidate('ws-a', cold=True)
+
+
+_DOCS_AND_DATA = ('[[workspace."ws-a".sources]]\nname = "docs"\npath = "docs"\nfiles = ["*.md"]\n\n'
+                  '[[workspace."ws-a".sources]]\nname = "data"\npath = "data"\nfiles = ["*.csv"]\n')
+# What an empty candidate cannot see of what the generation before it serves, and why it is not proven gone.
+_UNSEEN = {
+    'a folder it cannot list': ('docs/private/b.md', 'present but not seen by an incomplete survey'),
+    'a declaration that now matches nothing': ('data/rows.csv', "declaration 'data' held passages and now matches "
+                                                                'nothing'),
+    'more than ten files gone at once': ('docs/n0.md', 'the workspace lost all of its 12 files at once'),
+    'a file it cannot read': ('docs/private/b.md', 'could not be read'),
+}
+
+
+def _unseen(tmp_path, case: str):
+    """A workspace built once, then changed so an empty candidate cannot see part of what it served."""
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    many = case == 'more than ten files gone at once'
+    files = {f'n{i}.md': _note(f'n{i}.md') for i in range(12)} if many else {'a.md': _note('a.md'),
+                                                                               'private/b.md': _note('b.md')}
+    workspaces = _Workspaces(tmp_path, {'ws-a': files})
+    root = workspaces.roots['ws-a']
+    if case == 'a declaration that now matches nothing':
+        (root / 'data').mkdir()
+        (root / 'data' / 'rows.csv').write_bytes(_ROWS)
+        sync_authority_with_registry({'ws-a': _DOCS_AND_DATA})
+        workspaces.full_build()
+        (root / 'data' / 'rows.csv').unlink()
+    elif many:
+        for path in (root / 'docs').iterdir():
+            path.unlink()
+    unseen = nullcontext()
+    if case == 'a folder it cannot list':
+        unseen = _unlistable(root / 'docs' / 'private')
+    elif case == 'a file it cannot read':
+        unseen = _held_open(root / 'docs' / 'private' / 'b.md')
+    return workspaces, unseen
+
+
+@pytest.mark.parametrize('case', list(_UNSEEN))
+def test_an_empty_candidate_refuses_to_drop_what_it_could_not_see(tmp_path, case):
+    workspaces, unseen = _unseen(tmp_path, case)
+    key, why = _UNSEEN[case]
+
+    with unseen, pytest.raises(LossNotProven, match=re.escape(f'ws-a: {key} ({why})')):
+        workspaces.candidate('ws-a', cold=True)
+
+
+@pytest.mark.parametrize('case', list(_UNSEEN))
+def test_the_operator_can_let_an_empty_candidate_drop_what_it_could_not_see(tmp_path, monkeypatch, case):
+    workspaces, unseen = _unseen(tmp_path, case)
+    key, why = _UNSEEN[case]
+    monkeypatch.setenv('DAECORE_ALLOW_EMPTY_REBUILD', '1')
+
+    with unseen:
+        candidate, result = workspaces.candidate('ws-a', cold=True)
+
+    assert f'ws-a: {key} ({why})' in result['dropped']
+    assert not _passage_ids(candidate, 'ws-a', key)
+
+
+@pytest.mark.parametrize('change', ['deleted', 'emptied'])
+def test_an_empty_candidate_drops_a_file_proven_to_have_no_passages_without_refusing(tmp_path, change):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {name: _note(name) for name in ('a.md', 'b.md')}})
+    if change == 'deleted':
+        (workspaces.roots['ws-a'] / 'docs' / 'b.md').unlink()
+    else:
+        workspaces.write('ws-a', 'b.md', b'')
+
+    candidate, result = workspaces.candidate('ws-a', cold=True)
+
+    assert result['dropped'] == []
+    assert _passage_ids(candidate, 'ws-a', 'docs/a.md') and not _passage_ids(candidate, 'ws-a', 'docs/b.md')
+
+
+def test_an_empty_candidate_publishes_everything_else_around_a_new_file_it_cannot_read(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    # The generation before it never served this file, so leaving it unread drops nothing.
+    workspaces.write('ws-a', 'new.md', _note('new.md'))
+
+    with _held_open(workspaces.roots['ws-a'] / 'docs' / 'new.md'):
+        candidate, result = workspaces.candidate('ws-a', cold=True)
+
+    assert result['dropped'] == []
+    assert _passage_ids(candidate, 'ws-a', 'docs/a.md') and not _passage_ids(candidate, 'ws-a', 'docs/new.md')
+    row = _rows(candidate, 'ws-a')['ledger']['docs/new.md']
+    assert (row.verdict, row.attempt_cause) == (None, 'input_unreadable')
 
 
 def _history(path: Path, source_path: str) -> dict:

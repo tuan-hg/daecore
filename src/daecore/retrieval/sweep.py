@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import stat
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -181,24 +181,8 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
             # Seen eligible: no loss is owed, though a failed read still waits for its retry.
             marks[key] = 'read' if row.attempt_cause is not None else None
 
-    root_listed = '.' not in survey.unlisted
-    missing = [key for key in rows if key not in survey.files and key not in unexamined]
-    gone: dict[str, str] = {}
-    for key in missing:
-        if not root_listed:
-            unexamined[key] = 'the workspace root could not be listed'
-            continue
-        try:
-            info = file_probe.path_stat(root / key)
-        except OSError:
-            unexamined[key] = 'could not be examined'
-            continue
-        if info is None:
-            gone[key] = 'gone'
-        elif survey.complete:
-            gone[key] = 'ineligible'
-        else:
-            unexamined[key] = 'present but not seen by an incomplete survey'
+    gone, unproven = _proven_gone(root, survey, [key for key in rows if key not in survey.files and key not in unexamined])
+    unexamined.update(unproven)
 
     held = _guarded(conn, workspace_id, rows, survey, gone, release_held)
     for key, reason in gone.items():
@@ -256,6 +240,42 @@ def _fingerprinted(root: Path, key: str, row: LedgerFile, seen) -> str | None:
     except OSError:
         return 'unreadable'
     return 'changed' if capture.sha256 != row.verdict_fingerprint else None
+
+
+def _proven_gone(root: Path, survey, keys) -> tuple[dict[str, str], dict[str, str]]:
+    """Of files a look did not select, those proven gone or ineligible, and those it could not examine, each with
+    why."""
+    gone: dict[str, str] = {}
+    unexamined: dict[str, str] = {}
+    for key in keys:
+        if '.' in survey.unlisted:
+            unexamined[key] = 'the workspace root could not be listed'
+            continue
+        try:
+            info = file_probe.path_stat(root / key)
+        except OSError:
+            unexamined[key] = 'could not be examined'
+            continue
+        if info is None:
+            gone[key] = 'gone'
+        elif survey.complete:
+            gone[key] = 'ineligible'
+        else:
+            unexamined[key] = 'present but not seen by an incomplete survey'
+    return gone, unexamined
+
+
+def unproven_losses(conn, workspace_id: str, root: Path, survey, rows: Mapping[str, LedgerFile],
+                    kept: Collection[str]) -> dict[str, str]:
+    """What a build that keeps only ``kept`` of ``rows``, the files an earlier index ``conn`` serves, would lose
+    without proof, each with why: a file the look selected but the build could not read, one the look could not
+    examine, and a loss a data-loss guard holds, as a sweep would hold it."""
+    missing = [key for key in rows if key not in kept]
+    lost = {key: 'could not be read' for key in missing if key in survey.files}
+    gone, unexamined = _proven_gone(Path(root), survey, [key for key in missing if key not in lost])
+    lost.update(unexamined)
+    lost.update(_guarded(conn, workspace_id, rows, survey, gone, release_held=False))
+    return lost
 
 
 def _guarded(conn, workspace_id: str, rows: Mapping[str, LedgerFile], survey, gone: Mapping[str, str],
@@ -591,4 +611,4 @@ def _time(text: str) -> datetime:
 
 __all__ = ['MASS_LOSS_FILES', 'SETTLE_ROUNDS', 'SWEEP_INTERVAL', 'PolicyResult', 'SweepResult', 'apply_policy',
            'drain', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep', 'publish_approved', 'settle_candidate',
-           'sweep_workspace', 'workspace_sources']
+           'sweep_workspace', 'unproven_losses', 'workspace_sources']
