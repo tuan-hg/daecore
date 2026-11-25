@@ -21,11 +21,15 @@ from daecore.filesystem_walk import (
     TraversalIncompleteError,
     TraversalLimits,
     TraversalReport,
+    TraversalResult,
+    WalkOutcome,
+    WalkRules,
     logical_relative_path,
     physical_path,
     resolved_logical_path,
     usable_path,
     walk_files,
+    walk_shared,
 )
 from daecore.ignore_policy import IgnoreRules, PatternList, WorkspaceIgnore, workspace_ignore_case
 
@@ -159,22 +163,33 @@ def walk_discovered(
     """
     root = resolved_logical_path(root)
     extra_skip_dirs = tuple(extra_skip_dirs)
+    rules = _discovery_rules(ignore_rules, extra_skip_dirs, limits)
+    traversal = walk_shared(root, (rules,), containment_root=root)[0].result()
+    return _discovered(root, traversal, ignore_rules, extra_skip_dirs)
+
+
+def _discovery_rules(ignore_rules: WorkspaceIgnore, extra_skip_dirs: tuple[str, ...],
+                     limits: TraversalLimits | None) -> WalkRules:
+    """The discovery walk: it never enters an ignored or intrinsic folder, and holds only document files."""
 
     def _prune_reason(rel_path: str) -> str | None:
         if ignore_rules.excludes(rel_path, is_dir=True):
             return 'ignore policy excludes this directory'
         return None
 
-    traversal = walk_files(
-        root,
+    return WalkRules(
         recursive=True,
         skip_dirs=INTRINSIC_SKIP_DIRS | frozenset(extra_skip_dirs),
-        containment_root=root,
         limits=limits,
         directory_prune_reason=_prune_reason,
         # Only documents can be taken, so the walk holds no other file.
         keep_file=lambda rel_path: discovery_suffix(rel_path) in CONVENTION_DOCUMENT_SUFFIXES,
     )
+
+
+def _discovered(root: Path, traversal: TraversalResult, ignore_rules: WorkspaceIgnore,
+                extra_skip_dirs: tuple[str, ...]) -> tuple[list[DiscoveredFile], list[ExcludedPath], TraversalReport]:
+    """Apply the discovery rules to each file a discovery walk held."""
     files: list[DiscoveredFile] = []
     excluded = [
         ExcludedPath(rel_path=issue.rel_path, reason=issue.reason)
@@ -443,6 +458,99 @@ class Survey:
     ignore_files: tuple[tuple[str, bool, str | None], ...] = ()
 
 
+class SurveyWalk:
+    """One survey in two parts, so another observer can share its discovery walk.
+
+    Making it checks the root and expands the declarations; ``rules`` is the discovery walk the survey needs, or
+    None when it needs none, and ``finish`` adds what that walk found and returns the ``Survey``.
+    ``survey_workspace`` runs one alone.
+    """
+
+    def __init__(self, root: Path, *, declarations: Sequence = (), discovers: bool,
+                 ignore_rules: WorkspaceIgnore | None, limits: TraversalLimits | None = None):
+        self.root = resolved_logical_path(root)
+        self.ignore_rules = ignore_rules
+        self.files: dict[str, Observed] = {}
+        self.unexamined: dict[str, str] = {}
+        self.unlisted: dict[str, str] = {}
+        self.errors: list[str] = []
+        self.matches: dict[str, int] = {}
+        self.unlisted_declarations: set[str] = set()
+        self.rules: WalkRules | None = None
+        try:
+            if not file_probe.path_is_dir(os.fspath(physical_path(self.root))):
+                self.unlisted['.'] = 'the workspace root is missing'
+        except OSError as exc:
+            self.unlisted['.'] = f'unreadable: {exception_text.error_kind(exc)}'
+        self.root_unavailable = bool(self.unlisted)
+        if self.root_unavailable:
+            return
+        for declaration in declarations:
+            self._declared(declaration)
+        if discovers and ignore_rules is not None:
+            self.rules = _discovery_rules(ignore_rules, (), limits)
+
+    def _declared(self, declaration) -> None:
+        try:
+            members = expand_paths(declaration.path, declaration.files, self.root)
+        except TraversalIncompleteError as exc:
+            self.errors.append(exc.report.error or 'TraversalIncomplete')
+            self.unlisted[declaration.path] = f'declaration {declaration.name!r} could not be listed'
+            self.unlisted_declarations.add(declaration.name)
+            return
+        except (OSError, ValueError) as exc:
+            self.errors.append(exception_text.type_name(exc))
+            self.unlisted[declaration.path] = f'declaration {declaration.name!r}: {exception_text.error_kind(exc)}'
+            self.unlisted_declarations.add(declaration.name)
+            return
+        self.matches[declaration.name] = len(members)
+        for member in members:
+            key = logical_relative_path(member, self.root)
+            if key in self.files or key in self.unexamined:
+                continue  # The first declaration that selects a file owns it.
+            try:
+                info = os.stat(physical_path(member))
+            except OSError as exc:
+                self.unexamined[key] = f'stat failed: {exception_text.error_kind(exc)}'
+                continue
+            self.files[key] = _observed('declared', declaration.name, info)
+
+    def finish(self, outcome: WalkOutcome | None) -> Survey:
+        """The survey, with what the discovery walk found; ``outcome`` is that walk's, None when it had none."""
+        if self.root_unavailable:
+            # A root that is missing or cannot be examined proves nothing about the files it held.
+            return Survey({}, {}, self.unlisted, (), False, 'WorkspaceRootUnavailable')
+        pruned: list[str] = []
+        if self.rules is not None:
+            found, excluded, report = _discovered(self.root, outcome.result(), self.ignore_rules, ())
+            for item in found:
+                if item.rel_path not in self.files and item.rel_path not in self.unexamined:
+                    self.files[item.rel_path] = _observed('discovered', None, item.info)
+            for item in excluded:
+                if not item.examined:
+                    self.unexamined.setdefault(item.rel_path, item.reason)
+            for issue in report.issues:
+                if issue.kind in {'unlisted', 'hole'}:
+                    self.unlisted[issue.rel_path] = issue.reason
+                elif issue.kind == 'unexamined':
+                    self.unexamined.setdefault(issue.rel_path, issue.reason)
+                elif issue.kind == 'pruned':
+                    pruned.append(issue.rel_path)
+            if not report.complete:
+                self.errors.append(report.error or 'TraversalIncomplete')
+        # A name that could not be examined leaves the survey incomplete, even where the walk itself finished.
+        return Survey(self.files, self.unexamined, self.unlisted, tuple(sorted(pruned)),
+                      not (self.errors or self.unexamined or self.unlisted), self.errors[0] if self.errors else None,
+                      self.matches, frozenset(self.unlisted_declarations),
+                      self.ignore_rules.ignore_files() if self.ignore_rules is not None else ())
+
+
+def _observed(lane: str, name: str | None, info: os.stat_result) -> Observed:
+    from daecore.source_capture import content_locality, file_identity
+
+    return Observed(lane, name, info.st_size, info.st_mtime_ns, file_identity(info), content_locality(info))
+
+
 def survey_workspace(
     root: Path,
     *,
@@ -457,79 +565,15 @@ def survey_workspace(
     first that selects a file owns it, and discovery takes what none selects. A declared empty file is still
     taken: the declared lane's non-empty rule arrives with the cutover.
     """
-    from daecore.source_capture import content_locality, file_identity
-
-    root = resolved_logical_path(root)
-    files: dict[str, Observed] = {}
-    unexamined: dict[str, str] = {}
-    unlisted: dict[str, str] = {}
-    pruned: list[str] = []
-    errors: list[str] = []
-    matches: dict[str, int] = {}
-    unlisted_declarations: set[str] = set()
-
-    def observed(lane: str, name: str | None, info: os.stat_result) -> Observed:
-        return Observed(lane, name, info.st_size, info.st_mtime_ns, file_identity(info), content_locality(info))
-
-    try:
-        if not file_probe.path_is_dir(os.fspath(physical_path(root))):
-            unlisted['.'] = 'the workspace root is missing'
-    except OSError as exc:
-        unlisted['.'] = f'unreadable: {exception_text.error_kind(exc)}'
-    if unlisted:
-        # A root that is missing or cannot be examined proves nothing about the files it held.
-        return Survey({}, {}, unlisted, (), False, 'WorkspaceRootUnavailable')
-
-    for declaration in declarations:
-        try:
-            members = expand_paths(declaration.path, declaration.files, root)
-        except TraversalIncompleteError as exc:
-            errors.append(exc.report.error or 'TraversalIncomplete')
-            unlisted[declaration.path] = f'declaration {declaration.name!r} could not be listed'
-            unlisted_declarations.add(declaration.name)
-            continue
-        except (OSError, ValueError) as exc:
-            errors.append(exception_text.type_name(exc))
-            unlisted[declaration.path] = f'declaration {declaration.name!r}: {exception_text.error_kind(exc)}'
-            unlisted_declarations.add(declaration.name)
-            continue
-        matches[declaration.name] = len(members)
-        for member in members:
-            key = logical_relative_path(member, root)
-            if key in files or key in unexamined:
-                continue  # The first declaration that selects a file owns it.
-            try:
-                info = os.stat(physical_path(member))
-            except OSError as exc:
-                unexamined[key] = f'stat failed: {exception_text.error_kind(exc)}'
-                continue
-            files[key] = observed('declared', declaration.name, info)
-
-    if discovers and ignore_rules is not None:
-        found, excluded, report = walk_discovered(root, ignore_rules=ignore_rules, limits=limits)
-        for item in found:
-            if item.rel_path not in files and item.rel_path not in unexamined:
-                files[item.rel_path] = observed('discovered', None, item.info)
-        for item in excluded:
-            if not item.examined:
-                unexamined.setdefault(item.rel_path, item.reason)
-        for issue in report.issues:
-            if issue.kind in {'unlisted', 'hole'}:
-                unlisted[issue.rel_path] = issue.reason
-            elif issue.kind == 'unexamined':
-                unexamined.setdefault(issue.rel_path, issue.reason)
-            elif issue.kind == 'pruned':
-                pruned.append(issue.rel_path)
-        if not report.complete:
-            errors.append(report.error or 'TraversalIncomplete')
-    # A name that could not be examined leaves the survey incomplete, even where the walk itself finished.
-    return Survey(files, unexamined, unlisted, tuple(sorted(pruned)), not (errors or unexamined or unlisted),
-                  errors[0] if errors else None, matches, frozenset(unlisted_declarations),
-                  ignore_rules.ignore_files() if ignore_rules is not None else ())
+    survey = SurveyWalk(root, declarations=declarations, discovers=discovers, ignore_rules=ignore_rules,
+                        limits=limits)
+    if survey.rules is None:
+        return survey.finish(None)
+    return survey.finish(walk_shared(survey.root, (survey.rules,), containment_root=survey.root)[0])
 
 
 __all__ = [
-    'DiscoveredFile', 'ExcludedPath', 'Observed', 'PathVerdict', 'Survey', 'consider_discovered',
+    'DiscoveredFile', 'ExcludedPath', 'Observed', 'PathVerdict', 'Survey', 'SurveyWalk', 'consider_discovered',
     'decide_path', 'discovery_check', 'discovery_suffix', 'expand_paths', 'survey_workspace', 'visit_source_files',
     'walk_discovered', 'within_declaration',
 ]

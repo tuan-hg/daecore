@@ -114,13 +114,13 @@ def test_a_walk_cancelled_in_the_last_workspace_ends_the_round(installed_workspa
     from daecore.retrieval import name_scan
 
     config, _, entry = installed_workspace
-    walking, walk = threading.Event(), name_scan.walk_files
+    walking, walk = threading.Event(), name_scan.walk_shared
 
     def cancel_once_walking(*args, **kwargs):
         walking.set()
         return walk(*args, **kwargs)
 
-    monkeypatch.setattr(name_scan, 'walk_files', cancel_once_walking)
+    monkeypatch.setattr(name_scan, 'walk_shared', cancel_once_walking)
     # The walk stops with a cancelled receipt; the round must end there, not return a cut-short scan for
     # the round to finish with.
     with pytest.raises(InterruptedError):
