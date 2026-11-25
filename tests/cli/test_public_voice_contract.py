@@ -66,6 +66,19 @@ def _without_markdown_code(text: str) -> str:
     return text
 
 
+_QUOTATION = re.compile(r'"[^"\n]*"|“[^”\n]*”')
+
+
+def _without_quotations(text: str) -> str:
+    """Remove quoted speech: a question or prompt someone says may use the first person; the pages may not."""
+    return _QUOTATION.sub('', text)
+
+
+def test_the_voice_check_allows_the_first_person_only_inside_quotations() -> None:
+    prose = 'Ask **"Why did we pick Postgres?"** or “What did I save?” We recommend asking.'
+    assert _FIRST_PERSON.findall(_without_quotations(prose)) == ['We']
+
+
 def _public_markdown_paths(root: Path) -> list[Path]:
     paths = [
         root / 'CHANGELOG.md',
@@ -140,7 +153,7 @@ def test_public_documentation_uses_neutral_professional_voice() -> None:
     root = Path(__file__).parents[2]
     assert all((root / page).is_file() for page in _AUTHOR_PAGES)
     for path in _public_markdown_paths(root):
-        prose = _without_markdown_code(path.read_text(encoding='utf-8'))
+        prose = _without_quotations(_without_markdown_code(path.read_text(encoding='utf-8')))
         if path.relative_to(root).as_posix() in _AUTHOR_PAGES:
             opening, heading, prose = prose.partition('\n## ')
             assert heading, path
