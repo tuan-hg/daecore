@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from daecore import exception_text, file_probe
@@ -43,14 +43,17 @@ class ExcludedPath:
     """A path the rules considered and left out. Surfaces in the report."""
     rel_path: str              # POSIX
     reason: str                # human-readable, e.g. 'matched skip-dir node_modules'
+    # False when the path could not be resolved or its details read: it was left out without being examined.
+    examined: bool = True
 
 
 @dataclass(frozen=True)
 class DiscoveredFile:
-    """A discovered file the rules take, with the size its metadata gave."""
+    """A discovered file the rules take, with the metadata they decided it from."""
     path: Path                 # absolute, usable for I/O
     rel_path: str              # POSIX, workspace-root-relative
     size_bytes: int
+    info: os.stat_result | None = field(default=None, compare=False, repr=False)
 
 
 def discovery_suffix(rel_path: str) -> str:
@@ -81,7 +84,10 @@ def consider_discovered(
     candidate_path = Path(path)
     try:
         rel_path = logical_relative_path(candidate_path, root)
-    except (OSError, ValueError):
+    except OSError as e:
+        return ExcludedPath(rel_path=str(candidate_path).replace('\\', '/'),
+                            reason=f'could not be resolved: {exception_text.error_kind(e)}', examined=False)
+    except ValueError:
         return ExcludedPath(
             rel_path=str(candidate_path).replace('\\', '/'),
             reason='resolves outside repo_root (symlink/junction)',
@@ -116,7 +122,10 @@ def _consider_file(path: Path, root: Path) -> DiscoveredFile | ExcludedPath:
     """Decide one discovery-suffixed file from its metadata."""
     try:
         resolved_rel_path = logical_relative_path(path, root)
-    except (OSError, ValueError):
+    except OSError as e:
+        return ExcludedPath(rel_path=str(path).replace('\\', '/'),
+                            reason=f'could not be resolved: {exception_text.error_kind(e)}', examined=False)
+    except ValueError:
         # File resolved outside the root (junction/symlink). Drop it
         # rather than index a path that resolves outside the workspace.
         return ExcludedPath(
@@ -124,13 +133,14 @@ def _consider_file(path: Path, root: Path) -> DiscoveredFile | ExcludedPath:
             reason='resolves outside repo_root (symlink/junction)',
         )
     try:
-        size = path.stat().st_size
+        info = path.stat()
     except OSError as e:
-        return ExcludedPath(rel_path=resolved_rel_path, reason=f'stat failed: {exception_text.error_kind(e)}')
+        return ExcludedPath(rel_path=resolved_rel_path, reason=f'stat failed: {exception_text.error_kind(e)}',
+                            examined=False)
     # Empty files contribute nothing to retrieval. Quietly drop.
-    if size == 0:
+    if info.st_size == 0:
         return ExcludedPath(rel_path=resolved_rel_path, reason='empty file')
-    return DiscoveredFile(path=usable_path(path), rel_path=resolved_rel_path, size_bytes=size)
+    return DiscoveredFile(path=usable_path(path), rel_path=resolved_rel_path, size_bytes=info.st_size, info=info)
 
 
 def walk_discovered(
@@ -402,8 +412,104 @@ def expand_paths(source_path: str, files: Sequence[str], repo_root: Path) -> lis
     return sorted(contained_by_identity.values(), key=_member_identity)
 
 
+@dataclass(frozen=True)
+class Observed:
+    """One eligible file as its metadata shows it, read without opening the file."""
+    lane: str                  # 'declared' or 'discovered'
+    source_name: str | None    # the declaration that owns it
+    size: int
+    mtime_ns: int
+    identity: str | None
+    locality: str              # 'local', or 'nonlocal' when a cloud provider keeps the content elsewhere
+
+
+@dataclass(frozen=True)
+class Survey:
+    """One look at a workspace: its eligible files by the path the index keys them by, and what it could not see.
+
+    Only what was seen is evidence. A file under a folder that could not be listed, or whose details could not
+    be read, is neither in ``files`` nor proof that the file is gone.
+    """
+    files: dict[str, Observed]
+    unexamined: dict[str, str]     # names whose details could not be read, with the reason
+    unlisted: dict[str, str]       # folders, or declarations, that exist but could not be listed
+    pruned: tuple[str, ...]        # folders the rules left out
+    complete: bool
+    error: str | None = None
+
+
+def survey_workspace(
+    root: Path,
+    *,
+    declarations: Sequence = (),
+    discovers: bool,
+    ignore_rules: WorkspaceIgnore | None,
+    limits: TraversalLimits | None = None,
+) -> Survey:
+    """List a workspace's eligible files with their metadata, as a build would take them, without reading one.
+
+    ``declarations`` are the stanza's declared sources in order, each with ``name``, ``path`` and ``files``; the
+    first that selects a file owns it, and discovery takes what none selects. A declared empty file is still
+    taken: the declared lane's non-empty rule arrives with the cutover.
+    """
+    from daecore.source_capture import content_locality, file_identity
+
+    root = resolved_logical_path(root)
+    files: dict[str, Observed] = {}
+    unexamined: dict[str, str] = {}
+    unlisted: dict[str, str] = {}
+    pruned: list[str] = []
+    errors: list[str] = []
+
+    def observed(lane: str, name: str | None, info: os.stat_result) -> Observed:
+        return Observed(lane, name, info.st_size, info.st_mtime_ns, file_identity(info), content_locality(info))
+
+    for declaration in declarations:
+        try:
+            members = expand_paths(declaration.path, declaration.files, root)
+        except TraversalIncompleteError as exc:
+            errors.append(exc.report.error or 'TraversalIncomplete')
+            unlisted[declaration.path] = f'declaration {declaration.name!r} could not be listed'
+            continue
+        except (OSError, ValueError) as exc:
+            errors.append(exception_text.type_name(exc))
+            unlisted[declaration.path] = f'declaration {declaration.name!r}: {exception_text.error_kind(exc)}'
+            continue
+        for member in members:
+            key = logical_relative_path(member, root)
+            if key in files or key in unexamined:
+                continue  # The first declaration that selects a file owns it.
+            try:
+                info = os.stat(physical_path(member))
+            except OSError as exc:
+                unexamined[key] = f'stat failed: {exception_text.error_kind(exc)}'
+                continue
+            files[key] = observed('declared', declaration.name, info)
+
+    if discovers and ignore_rules is not None:
+        found, excluded, report = walk_discovered(root, ignore_rules=ignore_rules, limits=limits)
+        for item in found:
+            if item.rel_path not in files and item.rel_path not in unexamined:
+                files[item.rel_path] = observed('discovered', None, item.info)
+        for item in excluded:
+            if not item.examined:
+                unexamined.setdefault(item.rel_path, item.reason)
+        for issue in report.issues:
+            if issue.kind in {'unlisted', 'hole'}:
+                unlisted[issue.rel_path] = issue.reason
+            elif issue.kind == 'unexamined':
+                unexamined.setdefault(issue.rel_path, issue.reason)
+            elif issue.kind == 'pruned':
+                pruned.append(issue.rel_path)
+        if not report.complete:
+            errors.append(report.error or 'TraversalIncomplete')
+    # A name that could not be examined leaves the survey incomplete, even where the walk itself finished.
+    return Survey(files, unexamined, unlisted, tuple(sorted(pruned)), not (errors or unexamined or unlisted),
+                  errors[0] if errors else None)
+
+
 __all__ = [
-    'DiscoveredFile', 'ExcludedPath', 'PathVerdict', 'consider_discovered',
-    'decide_path', 'discovery_check', 'discovery_suffix', 'expand_paths', 'visit_source_files',
+    'DiscoveredFile', 'ExcludedPath', 'Observed', 'PathVerdict', 'Survey', 'consider_discovered',
+    'decide_path', 'discovery_check', 'discovery_suffix', 'expand_paths', 'survey_workspace', 'visit_source_files',
     'walk_discovered', 'within_declaration',
 ]

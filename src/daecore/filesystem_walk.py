@@ -55,11 +55,19 @@ class TraversalLimits:
 
 @dataclass(frozen=True)
 class TraversalIssue:
-    """One skipped or unreadable path observed during traversal."""
+    """One skipped or unreadable path observed during traversal.
+
+    ``kind`` says what the walk knows about the path: ``unlisted``, a folder that exists but could not be
+    listed; ``unexamined``, an entry whose details could not be read; ``hole``, a folder holding a name that
+    cannot be encoded; ``pruned``, a folder a rule or the caller's policy left out; ``outside``, a link leading
+    out of the boundary; ``cycle``, a link back to a folder above it; ``limit`` and ``cancelled``, where the walk
+    stopped.
+    """
 
     rel_path: str
     reason: str
     affects_completeness: bool
+    kind: str = ''
 
 
 @dataclass(frozen=True)
@@ -258,7 +266,7 @@ def walk_files(
         if cancelled is None or not cancelled():
             return False
         error = 'TraversalCancelled'
-        issues.append(TraversalIssue(_report_path(rel_path), 'traversal cancelled', True))
+        issues.append(TraversalIssue(_report_path(rel_path), 'traversal cancelled', True, 'cancelled'))
         return True
 
     while stack:
@@ -270,12 +278,13 @@ def walk_files(
                 rel_path=_report_path(current_rel),
                 reason='resolves outside traversal boundary (symlink/junction)',
                 affects_completeness=False,
+                kind='outside',
             ))
             continue
 
         directory_identity = _identity(current_physical)
         if preserve_aliases and directory_identity in ancestors:
-            issues.append(TraversalIssue(_report_path(current_rel), 'directory alias cycle', False))
+            issues.append(TraversalIssue(_report_path(current_rel), 'directory alias cycle', False, 'cycle'))
             continue
         if not preserve_aliases and directory_identity in visited_dirs:
             continue
@@ -292,6 +301,7 @@ def walk_files(
                     f'directory safety limit exceeded ({limits.directories:,})'
                 ),
                 affects_completeness=True,
+                kind='limit',
             ))
             break
 
@@ -307,13 +317,17 @@ def walk_files(
                     try:
                         entry.name.encode('utf-8')
                     except UnicodeError:
-                        error = 'TraversalNameEncodingError'
-                        break
+                        # A hole in this folder's listing; its other names are still listed.
+                        error = error or 'TraversalNameEncodingError'
+                        issues.append(TraversalIssue(_report_path(current_rel), 'a name that cannot be encoded',
+                                                     True, 'hole'))
+                        continue
                     entries.append(entry)
-                if error in {'TraversalEntryLimitExceeded', 'TraversalNameEncodingError', 'TraversalCancelled'}:
+                if error in {'TraversalEntryLimitExceeded', 'TraversalCancelled'}:
                     issues.append(TraversalIssue(
                         rel_path=_report_path(current_rel),
                         reason=error, affects_completeness=True,
+                        kind='limit' if error == 'TraversalEntryLimitExceeded' else 'cancelled',
                     ))
                     break
                 entries.sort(key=lambda entry: (_normal_name(entry.name), entry.name))
@@ -323,6 +337,7 @@ def walk_files(
                 rel_path=_report_path(current_rel),
                 reason=f'unreadable: {exception_text.error_kind(exc)}',
                 affects_completeness=True,
+                kind='unlisted',
             ))
             continue
 
@@ -344,6 +359,7 @@ def walk_files(
                     rel_path=entry_rel,
                     reason=f'unreadable: {exception_text.error_kind(exc)}',
                     affects_completeness=True,
+                    kind='unexamined',
                 ))
                 continue
 
@@ -353,6 +369,7 @@ def walk_files(
                         rel_path=entry_rel,
                         reason=f'matched skip-dir {entry.name!r}',
                         affects_completeness=False,
+                        kind='pruned',
                     ))
                 else:
                     descent_in_scope = (
@@ -370,6 +387,7 @@ def walk_files(
                             rel_path=entry_rel,
                             reason=policy_reason,
                             affects_completeness=False,
+                            kind='pruned',
                         ))
                     elif (
                         descent_in_scope
@@ -396,6 +414,7 @@ def walk_files(
                     rel_path=entry_rel,
                     reason=f'file safety limit exceeded ({limits.files:,})',
                     affects_completeness=True,
+                    kind='limit',
                 ))
                 break
 
