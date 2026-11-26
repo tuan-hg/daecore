@@ -15,8 +15,6 @@ through MCP.
   installed status renderer on 2026-10-20 UTC, in their real order. Counts are
   unchanged; transient warnings are left out. Workspace names are replaced with
   neutral labels, and no paths, identifiers or memory text are retained.
-- **Scope:** which memory and documents agents search, drawn on the same terminal
-  grid. It is a still; `website` and `library` are example workspaces.
 
 `example.json` contains only the reviewed display values. The animations are
 illustrations and excerpts, not full command recordings or claims about the

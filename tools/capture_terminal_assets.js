@@ -8,7 +8,7 @@ async (page) => {
   const results = [];
   for (const mode of ['dark', 'light']) {
     for (const suffix of ['', '-mobile']) {
-      for (const name of ['ingestion', 'status', 'scope']) {
+      for (const name of ['ingestion', 'status']) {
         const stem = `${name}${suffix}-${mode}`;
         const url = `http://127.0.0.1:8766/${stem}.html`;
         await framesPage.goto(url);

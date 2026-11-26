@@ -109,85 +109,6 @@ def render_frames(sample: dict, name: str, columns: int) -> list[tuple[str, int]
     return frames
 
 
-def render_scope(columns: int) -> str:
-    """Draw which memory and documents agents search, on the examples' terminal grid."""
-    stream = Terminal()
-    narrow = columns < 60
-    # A one-cell margin each side: a full-width row would wrap, as in a terminal.
-    width = columns - 2
-    grid = [[(' ', ())] * width for _ in range(17 if narrow else 12)]
-
-    def put(row, col, text, *styles):
-        for offset, char in enumerate(text):
-            grid[row][col + offset] = (char, styles)
-
-    def section(row, col, title, note, items):
-        put(row, col, title, 'bold')
-        put(row + 1, col, note, 'dim')
-        for offset, (label, value) in enumerate(items, start=3):
-            put(row + offset, col, label.rjust(8), 'dim')
-            put(row + offset, col + 10, value)
-
-    def border(row, left, right, joins):
-        put(row, 0, left + '─' * (width - 2) + right, 'dim')
-        for col, char in joins:
-            put(row, col, char, 'dim')
-
-    memory = ('Shared memory', 'available in every workspace',
-              (('saved', 'decisions and lessons'), ('imported', 'Claude Code and Codex')))
-    documents = ('Workspace documents', "scoped by the agent's workspace",
-                 (('website', 'guides and plans'), ('library', 'specs and notes')))
-    middle = (width - 1) // 2
-    if narrow:
-        col = 0
-        for index, agent in enumerate(('Claude Code', 'Codex', 'Cursor', 'others')):
-            if index:
-                put(0, col, ' · ', 'dim')
-                col += 3
-            put(0, col, agent, 'bold')
-            col += len(agent)
-        put(1, middle, '│', 'dim')
-    else:
-        drops = (middle - 28, middle - 9, middle + 10, middle + 29)
-        for center, agent in zip(drops, ('Claude Code', 'Codex', 'Cursor', 'other MCP agents'), strict=True):
-            put(0, center - len(agent) // 2, agent, 'bold')
-            put(1, center, '│', 'dim')
-        put(2, drops[0], '└' + '─' * (drops[-1] - drops[0] - 1) + '┘', 'dim')
-        for center in drops[1:-1]:
-            put(2, center, '┴', 'dim')
-        put(2, middle, '┬', 'dim')
-    top = 2 if narrow else 3
-    border(top, '┌', '┐', [(middle, '┴')])
-    put(top + 1, 2, f'D A E C {term.glyph("◈", stream)} R E', 'cyan', 'bold')
-    put(top + 1, width - 17, 'on your machine', 'dim')
-    for row in range(top + 1, len(grid) - 1):
-        put(row, 0, '│', 'dim')
-        put(row, width - 1, '│', 'dim')
-    if narrow:
-        border(top + 2, '├', '┤', [])
-        section(top + 3, 2, *memory)
-        border(top + 8, '├', '┤', [])
-        section(top + 9, 2, *documents)
-        border(top + 14, '└', '┘', [])
-    else:
-        border(top + 2, '├', '┤', [(middle, '┬')])
-        section(top + 3, 2, *memory)
-        section(top + 3, middle + 2, *documents)
-        for row in range(top + 3, top + 8):
-            put(row, middle, '│', 'dim')
-        border(top + 8, '└', '┘', [(middle, '┴')])
-    lines = []
-    for row in grid:
-        runs = []
-        for char, styles in row:
-            if runs and runs[-1][1] == styles:
-                runs[-1][0] += char
-            else:
-                runs.append([char, styles])
-        lines.append(' ' + ''.join(term.style(text, *styles, stream=stream) for text, styles in runs).rstrip())
-    return '\n'.join(lines)
-
-
 def export_frame(frame: str, columns: int, rows: int, theme, title: str, *, dim_color: str | None) -> str:
     console = Console(file=io.StringIO(), record=True, width=columns, height=1000,
                       force_terminal=True, color_system='truecolor', legacy_windows=False, _environ={})
@@ -307,12 +228,10 @@ def main() -> None:
         palette[6] = cyan
         theme = TerminalTheme(background, foreground, palette, palette)
         for suffix, columns in (('', 76), ('-mobile', 40)):
-            for name in ('ingestion', 'status', 'scope'):
+            for name in ('ingestion', 'status'):
                 with patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}):
-                    frames = ([(render_scope(columns), 0)] if name == 'scope'
-                              else render_frames(sample, name, columns))
-                title = {'ingestion': 'Add documents', 'status': 'Selected status output',
-                         'scope': 'What agents can search'}[name]
+                    frames = render_frames(sample, name, columns)
+                title = {'ingestion': 'Add documents', 'status': 'Selected status output'}[name]
                 measurement = Console(width=columns, height=1000, _environ={})
                 rows = max(len(measurement.render_lines(Text.from_ansi(frame), pad=False))
                            for frame, _ in frames)
