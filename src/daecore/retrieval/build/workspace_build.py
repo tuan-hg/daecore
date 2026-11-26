@@ -1,13 +1,12 @@
 """Rebuilding one workspace's rows into the index."""
 from __future__ import annotations
 
-import dataclasses
 import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from daecore import envconf, file_probe
+from daecore import file_probe
 from daecore.config import Config
 from daecore.documents.identity import normalize_path
 from daecore.retrieval import embedders, freshness, ingest_governor, workspace_resolution
@@ -25,7 +24,6 @@ from daecore.storage.index import (
     file_ledger,
     ingestion_reports,
     metadata,
-    model_policy,
     profiles,
     search_atoms,
     vector_encoding,
@@ -87,122 +85,31 @@ class _Passages:
         return self.cached.get(chunk_id) or self.embedded[chunk_id]
 
 
-def build_workspace_index(
-    config: Config,
-    registry,
-    workspace_id: str,
-    *,
-    workspace_config_override: Config | None = None,
-    workspace_config_overrides: dict[str, Config | None] | None = None,
-    yield_to_manual_priority: bool = False,
+def build_workspace_index_leased(
+    config: Config, registry, workspace: Config, *, entry, serving: Path,
+    embedder_dim: int, allow_empty: bool, watermark: metadata.IndexWatermark,
 ) -> dict:
-    """Incrementally (re)index ONLY `workspace_id` into the shared global index,
-    surgically replacing that workspace's rows in one transaction and leaving
-    every OTHER workspace + the memory store untouched. `daecore add <dir>`
-    uses this so adding/updating one repo is O(that repo), not O(all registered
-    workspaces) -- no re-walk / re-admit / re-embed of the others.
-
-    Falls back to the trusted full `build_global_index` whenever a scoped update
-    is not provably safe: the index is absent or empty (nothing to merge into),
-    or the on-disk embedder differs from the configured one (every stored
-    vector would be a stale / dim-mismatched cache miss). An index holding only
-    memory still takes the scoped path for its first workspace; document writes
-    judge memory citations again in the same transaction. The full path stays
-    byte-unchanged.
-
-    Embeddings are computed BEFORE the write transaction (ONNX inference is slow);
-    the delete+insert+meta then commit atomically, so a mid-embed failure leaves
-    the live index untouched and a tx error rolls back cleanly.
-
-    The surgical replacement runs against a fresh GENERATION copy of the
-    serving index (``VACUUM INTO`` — consistent under a concurrent WAL
-    writer), installed by atomic pointer flip only after the transaction
-    commits and the artifact passes quick_check. The serving generation is
-    never written, so a live daemon's own index writers cannot interleave
-    with this out-of-process build.
-    """
+    """Publish the prepared workspace and finish its catch-up under the caller's lease."""
     from daecore.storage.index import generations as gens
 
-    # Intentionally NOT residency-gated: a scoped/delta update is BuildClass.DELTA,
-    # which never escalates to the offline path (it degrades to the least
-    # restrictive non-offline mode instead), so there is nothing for a gate to
-    # decide here. The full-build fallback below re-enters `build_global_index`,
-    # which gates as FULL/COLD.
     src_path = Path(config.index_path)
-    serving, _pointer_repair_required = global_build.resolve_rebuild_source(src_path)
-    entry = next(
-        (e for e in registry.workspaces if e.workspace_id == workspace_id), None,
+    build, target = _prepare_scoped_build(
+        config, workspace, serving=serving, src_path=src_path,
+        embedder_dim=embedder_dim, allow_empty=allow_empty, watermark=watermark,
     )
-    if entry is not None and entry.disabled:
-        raise ValueError(
-            f"workspace {entry.display_name!r} is disabled and cannot be "
-            f"rebuilt — enable it with `daecore enable {entry.display_name}` "
-            "first"
-        )
-    if workspace_config_overrides is None:
-        workspace_config_overrides = (
-            {workspace_id: workspace_config_override}
-            if workspace_config_override is not None else None
-        )
-    elif workspace_config_override is None:
-        workspace_config_override = workspace_config_overrides.get(workspace_id)
-    if (workspace_config_overrides is not None and workspace_id in workspace_config_overrides
-            and workspace_config_overrides[workspace_id] is None):
-        return {'mode': 'workspace', 'skipped': [workspace_id],
-                'publication_incomplete': 'workspace-unavailable-at-approval'}
-    if workspace_refresh_requires_global(config, registry, workspace_id):
-        return global_build.build_global_index(
-            config, registry,
-            workspace_config_overrides=workspace_config_overrides,
-            yield_to_manual_priority=yield_to_manual_priority,
-        )
-
-    config = discovery._pin_build_authority_revision(config, registry)
-    effective_embedder = config.embedder_model
-    effective_dim = model_policy.infer_embed_dim(effective_embedder)
-
-    if config.authority_geometry_hash is not None:
-        from daecore.workspace.availability import prepare_refresh
-
-        registry, unavailable = prepare_refresh(registry, {workspace_id})
-        entry = registry.get(workspace_id)
-        if entry is None:
-            raise ValueError('workspace is no longer registered')
-        if unavailable:
-            return {'mode': 'workspace', 'skipped': [workspace_id],
-                    'unavailable_workspaces': unavailable,
-                    'publication_incomplete': 'workspace-unavailable'}
-
-    pcfg = workspace_config_override or workspace_resolution.resolve_workspace_config(
-        entry, embedder_model=effective_embedder, freeze_inputs=True,
-    )
-    if pcfg is None:
-        return global_build.build_global_index(config, registry,
-                                  yield_to_manual_priority=yield_to_manual_priority)
-    if pcfg.workspace_id != workspace_id:
-        pcfg = dataclasses.replace(pcfg, workspace_id=workspace_id)
-    # Lets an operator force a populated→empty scoped wipe past the fail-closed
-    # guards when the rows are replaced.
-    allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
-    watermark = metadata.IndexWatermark.now()
-    with gens.generation_lease(src_path):
-        build, target = _prepare_scoped_build(
-            config, pcfg, serving=serving, src_path=src_path,
-            embedder_dim=effective_dim, allow_empty=allow_empty, watermark=watermark,
-        )
-        result, published = _publish_scoped_build(build, target, src_path=src_path, registry=registry)
-        if not published:
-            return result
-        gens.prune_generations(src_path)
-        build_publication._clear_corpus_watcher_pause(scope=workspace_id)
-        if config.authority_geometry_hash is not None:
-            from daecore.workspace.availability import mark_caught_up
-
-            if not mark_caught_up(entry):
-                result.setdefault('unavailable_workspaces', {})[workspace_id] = (
-                    'availability changed after publication; catch-up remains pending'
-                )
+    result, published = _publish_scoped_build(build, target, src_path=src_path, registry=registry)
+    if not published:
         return result
+    gens.prune_generations(src_path)
+    build_publication._clear_corpus_watcher_pause(scope=workspace.workspace_id)
+    if config.authority_geometry_hash is not None:
+        from daecore.workspace.availability import mark_caught_up
+
+        if not mark_caught_up(entry):
+            result.setdefault('unavailable_workspaces', {})[workspace.workspace_id] = (
+                'availability changed after publication; catch-up remains pending'
+            )
+    return result
 
 
 def _prepare_scoped_build(

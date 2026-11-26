@@ -28,8 +28,7 @@ from unittest.mock import patch
 import pytest
 
 from daecore.config import Config, LiveReindexConfig, SourceConfig
-from daecore.retrieval import delta, workspace_resolution
-from daecore.retrieval.build import global_build
+from daecore.retrieval import delta, rebuild, workspace_resolution
 from daecore.storage.index import chunk_projection, connections, metadata, model_policy
 from daecore.storage.index import ingestion_reports as _ingestion_reports
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
@@ -178,7 +177,7 @@ def _seed_via_global_core(cfg: Config) -> dict:
         from tests._authority_fixtures import sync_authority_with_registry
         sync_authority_with_registry()
     with patch.object(workspace_resolution, "resolve_workspace_config", return_value=cfg):
-        return global_build.build_global_index(cfg, load_registry())
+        return rebuild.build_global_index(cfg, load_registry())
 
 
 def _seeded_index(cfg: Config, f: Path, content: str) -> None:

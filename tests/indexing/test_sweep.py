@@ -24,8 +24,7 @@ from daecore.config import (
 )
 from daecore.eligibility import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
-from daecore.retrieval import embedders, file_ingest, sweep, workspace_resolution
-from daecore.retrieval.build import global_build
+from daecore.retrieval import embedders, file_ingest, rebuild, sweep, workspace_resolution
 from daecore.storage.index import chunk_projection, connections, file_ledger, vector_encoding
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 
@@ -77,7 +76,7 @@ class _Workspace:
         register_workspace(WorkspaceEntry('ws-a', 'ws-a', str(self.root), added_at='2026-11-24T00:00:00Z'))
         self.declare(stanza if stanza is not None else ''.join(_DECLARED.format(name=name) for name in folders))
         with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
-            global_build.build_global_index(load_config(repo_root=self.root), load_registry())
+            rebuild.build_global_index(load_config(repo_root=self.root), load_registry())
         # The configuration the index was published under; a later policy edit changes only the sources.
         self.config = self._served()
         self.settle(_T0)

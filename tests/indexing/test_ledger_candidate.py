@@ -14,7 +14,7 @@ import pytest
 
 from daecore.config import load_authority_document, load_config, resolve_workspace_policy
 from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal
-from daecore.retrieval import embedders, workspace_resolution
+from daecore.retrieval import embedders, rebuild, workspace_resolution
 from daecore.retrieval.build import global_build, state
 from daecore.retrieval.build.ledger_candidate import (
     CandidateWorkspace,
@@ -93,7 +93,7 @@ class _Workspaces:
 
     def full_build(self, *, cold: bool = False) -> dict:
         with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
-            return global_build.build_global_index(self.config, load_registry(), cold=cold)
+            return rebuild.build_global_index(self.config, load_registry(), cold=cold)
 
     def served_path(self) -> Path:
         return global_build.resolve_rebuild_source(self.config.index_path)[0]

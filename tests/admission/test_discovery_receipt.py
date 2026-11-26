@@ -304,13 +304,12 @@ def _home(tmp_path, monkeypatch, _daecore_env_isolation):
 
 
 def _build_global(global_config, registry):
-    from daecore.retrieval import embedders
-    from daecore.retrieval.build import global_build
+    from daecore.retrieval import embedders, rebuild
     with mock.patch.dict(os.environ), mock.patch.object(
         embedders, "make_embedder", return_value=FakeEmbedder(dim=_DIM, value=1.0)
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        return global_build.build_global_index(
+        return rebuild.build_global_index(
             global_config,
             registry,
             target_encryption_key=_INDEX_KEY,

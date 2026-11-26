@@ -8,8 +8,7 @@ import numpy as np
 import pytest
 
 from daecore.config import load_config
-from daecore.retrieval import embedders, freshness
-from daecore.retrieval.build import global_build
+from daecore.retrieval import embedders, freshness, rebuild
 from daecore.storage.index import connections
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 from tests._authority_fixtures import sync_authority_with_registry
@@ -121,7 +120,7 @@ def test_every_route_names_the_same_owner_for_every_file(tmp_path, monkeypatch):
     with mock.patch.dict(os.environ), mock.patch.object(embedders, 'make_embedder',
                                                          mock.Mock(return_value=_FakeEmbedder())):
         os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
-        global_build.build_global_index(config, load_registry())
+        rebuild.build_global_index(config, load_registry())
 
     passages, parsers = _stored_owners(config.index_path)
     served = workspace_resolution.resolve_workspace_config(

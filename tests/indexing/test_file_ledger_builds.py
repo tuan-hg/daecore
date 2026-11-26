@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 
 from daecore.config import load_config
-from daecore.retrieval import embedders
-from daecore.retrieval.build import global_build, pipeline, workspace_build
+from daecore.retrieval import embedders, rebuild
+from daecore.retrieval.build import pipeline
 from daecore.storage.index import connections, file_ledger
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 from tests._helpers import extracted_documents
@@ -40,7 +40,7 @@ def _workspace(root: Path, stanza: str) -> None:
 
 def _build(root: Path) -> None:
     with mock.patch.object(embedders, 'make_embedder', return_value=_FakeEmbedder()):
-        global_build.build_global_index(load_config(repo_root=root), load_registry())
+        rebuild.build_global_index(load_config(repo_root=root), load_registry())
 
 
 def _served(root: Path):
@@ -123,7 +123,7 @@ def test_full_and_workspace_builds_leave_a_ledger_the_report_tables_explain(tmp_
     (root / 'notes' / 'guide.md').write_bytes(files['notes/guide.md'] + b'\n## Later\n\nA later section.\n')
     files['notes/guide.md'] = (root / 'notes' / 'guide.md').read_bytes()
     with mock.patch.object(embedders, 'make_embedder', return_value=_FakeEmbedder()):
-        result = workspace_build.build_workspace_index(load_config(repo_root=root), load_registry(), 'ws-a')
+        result = rebuild.build_workspace_index(load_config(repo_root=root), load_registry(), 'ws-a')
     assert result.get('scoped') is True
     with _served(root) as conn:
         assert_ledger_agrees(conn, 'ws-a', file_bytes=files, intended=_REFUSAL)
@@ -299,7 +299,7 @@ def test_a_workspace_build_counts_both_cuts_of_a_file_under_its_first_declaratio
     rows = root / 'data' / 'rows.csv'
     rows.write_text(_ROWS, encoding='utf-8')
     with mock.patch.object(embedders, 'make_embedder', return_value=_FakeEmbedder()):
-        result = workspace_build.build_workspace_index(load_config(repo_root=root), load_registry(), 'ws-a')
+        result = rebuild.build_workspace_index(load_config(repo_root=root), load_registry(), 'ws-a')
     assert result.get('scoped') is True
     with _served(root) as conn:
         assert_ledger_agrees(conn, 'ws-a', file_bytes={'data/rows.csv': rows.read_bytes()})
@@ -346,7 +346,7 @@ def test_a_build_stopped_after_a_files_first_window_resumes_to_a_clean_builds_le
     _build(root)
     clean = replace(config, index_path=tmp_path / 'clean' / 'index.db')
     with mock.patch.object(embedders, 'make_embedder', return_value=_FakeEmbedder()):
-        global_build.build_global_index(clean, load_registry())
+        rebuild.build_global_index(clean, load_registry())
     ledgers = []
     for path in (config.index_path, clean.index_path):
         with closing(connections.open_db(path)) as conn:

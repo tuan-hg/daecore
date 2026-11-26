@@ -86,8 +86,8 @@ def test_an_edit_undone_while_a_build_resolves_never_reaches_the_index(tmp_path,
     import numpy as np
 
     from daecore.config import load_config
-    from daecore.retrieval import embedders
-    from daecore.retrieval.build import discovery, global_build
+    from daecore.retrieval import embedders, rebuild
+    from daecore.retrieval.build import discovery
     from daecore.retrieval.rebuild import rebuild_index
     from daecore.storage.index import connections
     from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
@@ -109,7 +109,7 @@ def test_an_edit_undone_while_a_build_resolves_never_reaches_the_index(tmp_path,
                                       added_at='2026-10-19T00:00:00Z'))
     sync_authority_with_registry({'ws-frozen': ''})
     config = load_config(repo_root=root)
-    global_build.build_global_index(config, load_registry())
+    rebuild.build_global_index(config, load_registry())
     freeze = discovery.freeze_build_source_plan
     frozen = []
 
@@ -123,7 +123,7 @@ def test_an_edit_undone_while_a_build_resolves_never_reaches_the_index(tmp_path,
 
     monkeypatch.setattr(discovery, 'freeze_build_source_plan', freeze_while_edited)
     if scope == 'all workspaces':
-        global_build.build_global_index(config, load_registry())
+        rebuild.build_global_index(config, load_registry())
     else:
         rebuild_index(config, load_registry(), workspace_id='ws-frozen')
 

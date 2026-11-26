@@ -73,52 +73,6 @@ def _journal_full_build_query_withdrawals(
         target_conn.close()
 
 
-def build_global_index(
-    config: Config,
-    registry,
-    *,
-    cold: bool = False,
-    persist_workspace_availability: bool = True,
-    workspace_config_overrides: dict[str, Config | None] | None = None,
-    precommit_validator: Callable[[Path], None] | None = None,
-    target_encryption_key: bytes | None = None,
-    yield_to_manual_priority: bool = False,
-    checked_sources: CapturedSources | None = None,
-    restore_memory_only: bool = False,
-) -> dict:
-    """Build and publish one global generation under the lifecycle lease.
-
-    Duration is stamped HERE, at the sole build core, so every caller
-    (`daecore refresh`, `absorb`) records it —
-    stamping only in a wrapper left generational builds without the meta and
-    `reports stats` showing an unknown build time. Stamped on full publication
-    only: a withheld publication keeps the previous successful duration.
-    """
-    from daecore.storage.index import generations as gens
-
-    config = discovery._pin_build_authority_revision(config, registry)
-    started = time.perf_counter()
-    with gens.generation_lease(config.index_path):
-        result = build_global_index_leased(
-            config,
-            registry,
-            cold=cold,
-            persist_workspace_availability=persist_workspace_availability,
-            workspace_config_overrides=workspace_config_overrides,
-            precommit_validator=precommit_validator,
-            target_encryption_key=target_encryption_key,
-            yield_to_manual_priority=yield_to_manual_priority,
-            checked_sources=checked_sources,
-            restore_memory_only=restore_memory_only,
-        )
-    if 'publication_incomplete' not in result:
-        duration_ms = (time.perf_counter() - started) * 1000
-        result[LAST_INDEX_DURATION_MS_META] = duration_ms
-        _record_last_index_duration(str(config.index_path), duration_ms)
-        build_publication._clear_corpus_watcher_pause()
-    return result
-
-
 def resolve_rebuild_source(index_path: str | Path) -> tuple[Path, bool]:
     """Resolve the served source for a rebuild and expose pointer repair state.
 
@@ -625,6 +579,15 @@ def _drop_finalized_build_receipt(target: Path, target_encryption_key: bytes | N
             detail=str(exc),
             stream=sys.stderr,
         )
+
+
+def finish_global_build(config: Config, result: dict, *, started: float) -> None:
+    """Stamp a successful foreground publication and clear its watcher pause after releasing the lease."""
+    if 'publication_incomplete' not in result:
+        duration_ms = (time.perf_counter() - started) * 1000
+        result[LAST_INDEX_DURATION_MS_META] = duration_ms
+        _record_last_index_duration(str(config.index_path), duration_ms)
+        build_publication._clear_corpus_watcher_pause()
 
 
 def _record_last_index_duration(db_path: str, duration_ms: float) -> None:

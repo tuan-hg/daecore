@@ -18,8 +18,7 @@ import pytest
 
 from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.documents.outline import HeadingLocator, match_heading
-from daecore.retrieval import delta, workspace_resolution
-from daecore.retrieval.build import global_build, workspace_build
+from daecore.retrieval import delta, rebuild, workspace_resolution
 from daecore.retrieval.build import source as build_source
 from daecore.storage.index import connections, document_writers, errors, metadata, model_policy
 from daecore.storage.index import document_reads as documents
@@ -107,7 +106,7 @@ def workspace(tmp_path):
 
 def _build(cfg: Config, *, cold: bool = False) -> None:
     with mock.patch.object(workspace_resolution, 'resolve_workspace_config', return_value=cfg):
-        global_build.build_global_index(cfg, load_registry(), cold=cold)
+        rebuild.build_global_index(cfg, load_registry(), cold=cold)
 
 
 def _documents(cfg: Config) -> dict[str, tuple]:
@@ -173,7 +172,7 @@ def test_a_file_in_two_sources_keeps_one_document_on_the_whole_and_scoped_paths(
     whole = _documents(cfg)
     assert sum(path == 'docs/guide.md' for path in whole) == 1
 
-    scoped = workspace_build.build_workspace_index(cfg, load_registry(), _WSID, workspace_config_override=cfg)
+    scoped = rebuild.build_workspace_index(cfg, load_registry(), _WSID, workspace_config_override=cfg)
 
     assert scoped.get('scoped') is True
     assert _documents(cfg) == whole
@@ -191,7 +190,7 @@ def test_whole_and_scoped_builds_stamp_the_same_identity(workspace) -> None:
 
     _build(cfg)
     whole = stamps()
-    workspace_build.build_workspace_index(cfg, load_registry(), _WSID, workspace_config_override=cfg)
+    rebuild.build_workspace_index(cfg, load_registry(), _WSID, workspace_config_override=cfg)
     scoped = stamps()
 
     assert all(whole[key] for key in keys)
@@ -213,7 +212,7 @@ def test_the_freshness_watermark_predates_reading_the_sources(workspace, monkeyp
 
     monkeypatch.setattr(build_source, 'parse_source_path', noting_the_read)
     if scoped:
-        workspace_build.build_workspace_index(cfg, load_registry(), _WSID, workspace_config_override=cfg)
+        rebuild.build_workspace_index(cfg, load_registry(), _WSID, workspace_config_override=cfg)
     else:
         _build(cfg)
 

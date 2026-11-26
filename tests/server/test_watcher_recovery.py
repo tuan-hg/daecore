@@ -41,7 +41,7 @@ def test_recovery_of_a_missing_index_does_not_create_an_empty_database(watched_c
 def test_startup_watcher_reparses_identical_bytes_after_an_unsettled_parse(watched_corpus, monkeypatch, disposition):
     from dataclasses import replace
 
-    from daecore.retrieval.build.global_build import build_global_index
+    from daecore.retrieval.rebuild import build_global_index
     from daecore.storage.index import ingestion_reports
     from daecore.workspace.registry import load_registry
     from tests._helpers.model_stubs import model_free_release_stack

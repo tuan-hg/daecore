@@ -133,8 +133,7 @@ def test_a_discovered_file_is_followed_from_its_first_event_to_its_deletion(monk
 
     from daecore.config import LiveReindexConfig, load_config
     from daecore.daemon import sync_policy
-    from daecore.retrieval import embedders
-    from daecore.retrieval.build import global_build
+    from daecore.retrieval import embedders, rebuild
     from daecore.server.lifecycle import close_serving, get_context
     from daecore.workspace.registry import load_registry
     from tests._helpers.watching import CorpusHarness
@@ -157,7 +156,7 @@ def test_a_discovered_file_is_followed_from_its_first_event_to_its_deletion(monk
     with mock.patch.dict(os.environ):
         os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
         # The discovery lane starts empty: the only file is declared.
-        global_build.build_global_index(load_config(repo_root=root), load_registry())
+        rebuild.build_global_index(load_config(repo_root=root), load_registry())
     observers = []
 
     def observer():

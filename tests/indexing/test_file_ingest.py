@@ -16,8 +16,7 @@ import pytest
 
 from daecore import source_capture
 from daecore.config import load_config
-from daecore.retrieval import delta, embedders, file_ingest, workspace_resolution
-from daecore.retrieval.build import global_build
+from daecore.retrieval import delta, embedders, file_ingest, rebuild, workspace_resolution
 from daecore.retrieval.build import source as build_source
 from daecore.storage.index import (
     chunk_projection,
@@ -64,7 +63,7 @@ def _workspaces(tmp_path, **files: dict[str, bytes]) -> dict[str, Path]:
 
 def _build(root: Path) -> None:
     with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
-        global_build.build_global_index(load_config(repo_root=root), load_registry())
+        rebuild.build_global_index(load_config(repo_root=root), load_registry())
 
 
 def _served(root: Path, workspace_id: str = 'ws-a'):

@@ -95,8 +95,7 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
         INTERNAL_OPERATION_TYPES,
     )
     from daecore.operations.runtime import operation_scope
-    from daecore.retrieval import embedders
-    from daecore.retrieval.build import global_build
+    from daecore.retrieval import embedders, rebuild
     from daecore.retrieval.build import residency as build_residency
     from tests._helpers.memory_capacity import roomy_build_memory
     from daecore.workspace.registry import (
@@ -175,7 +174,7 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES['projection-outbox'],
         initiator=Initiator.SCHEDULER,
     ):
-        result = global_build.build_global_index(config, load_registry())
+        result = rebuild.build_global_index(config, load_registry())
 
     incomplete = result.get('publication_incomplete')
     if incomplete:

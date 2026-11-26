@@ -13,8 +13,7 @@ from daecore.config import load_config
 from daecore.inference import residency
 from daecore.inference.roles import classifier as classifier_role
 from daecore.operations.contract import Posture
-from daecore.retrieval import embedders
-from daecore.retrieval.build import global_build
+from daecore.retrieval import embedders, rebuild
 from daecore.retrieval.build import residency as build_residency
 from daecore.storage.index import connections, metadata
 from daecore.workspace.registry import (
@@ -148,7 +147,7 @@ def test_offline_required_live_raises_before_any_session(tmp_path, monkeypatch):
         ),
     )
     with pytest.raises(residency.ResidencyEscalationRequired):
-        global_build.build_global_index(cfg, load_registry())
+        rebuild.build_global_index(cfg, load_registry())
 
 
 def test_gate_offline_but_fenced_still_refuses_when_nothing_fits(tmp_path, monkeypatch):
@@ -262,7 +261,7 @@ def _build_recording_events(cfg, monkeypatch, *, snapshot, release_error=False):
     monkeypatch.setattr(build_residency, 'capture_build_memory', capture)
     with mock.patch.dict(os.environ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        global_build.build_global_index(cfg, load_registry())
+        rebuild.build_global_index(cfg, load_registry())
     return events
 
 
@@ -314,7 +313,7 @@ def test_unknown_cpu_capacity_forces_batch_one_on_the_dense_session(
         build_residency, "capture_build_memory", lambda *_a, **_kwargs: _CPU_CONSTRAINED,
     )
 
-    global_build.build_global_index(cfg, load_registry())
+    rebuild.build_global_index(cfg, load_registry())
 
     assert 1 in observed_caps
 
@@ -330,7 +329,7 @@ def test_residency_decision_meta_round_trips(tmp_path, monkeypatch):
     monkeypatch.setattr(build_residency, "capture_build_memory", lambda *_a, **_k: _ROOMY)
     with mock.patch.dict(os.environ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        global_build.build_global_index(cfg, load_registry())
+        rebuild.build_global_index(cfg, load_registry())
     raw = _meta(str(cfg.index_path), "residency_decision")
     assert raw is not None
     payload = json.loads(raw)

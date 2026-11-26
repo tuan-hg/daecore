@@ -75,8 +75,7 @@ def test_sync_never_reads_a_discovered_file_an_ignore_line_now_names(tmp_path, m
     import numpy as np
 
     from daecore.config import load_config
-    from daecore.retrieval import embedders, freshness, workspace_resolution
-    from daecore.retrieval.build import global_build
+    from daecore.retrieval import embedders, freshness, rebuild, workspace_resolution
     from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
     from tests._authority_fixtures import sync_authority_with_registry
     from tests._helpers.opens import counted_opens
@@ -91,7 +90,7 @@ def test_sync_never_reads_a_discovered_file_an_ignore_line_now_names(tmp_path, m
     config = load_config(repo_root=root)
     monkeypatch.delenv('DAECORE_CLASSIFIER_DIR', raising=False)
     monkeypatch.setattr(embedders, 'make_embedder', lambda *_args, **_kwargs: embedder)
-    global_build.build_global_index(config, load_registry())
+    rebuild.build_global_index(config, load_registry())
     (root / '.gitignore').write_text('secret.md\n', encoding='utf-8')
     secret, keep = root / 'docs' / 'secret.md', root / 'docs' / 'keep.md'
     with counted_opens(secret, keep) as opens:

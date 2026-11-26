@@ -268,7 +268,7 @@ def corpus(install_project):
 @pytest.fixture
 def indexed_corpus(corpus):
     from daecore.config import load_config
-    from daecore.retrieval.build.global_build import build_global_index
+    from daecore.retrieval.rebuild import build_global_index
     from daecore.workspace.registry import load_registry
     from tests._helpers.model_stubs import model_free_release_stack
 

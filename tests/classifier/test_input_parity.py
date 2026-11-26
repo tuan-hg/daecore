@@ -15,8 +15,7 @@ from daecore.memory.native_import import (
     import_native_memory_sources,
 )
 from daecore.memory.store import MemoryStore
-from daecore.retrieval import delta, workspace_resolution
-from daecore.retrieval.build import global_build
+from daecore.retrieval import delta, rebuild, workspace_resolution
 from daecore.retrieval.build.source import group_logical_sections
 from daecore.storage.index import connections, model_policy
 from daecore.storage.index.payloads import hydrate_text_rows
@@ -74,7 +73,7 @@ def _workspace(tmp_path: Path, text: str) -> tuple[Config, Path]:
 
 def _build(config: Config) -> None:
     with mock.patch.object(workspace_resolution, 'resolve_workspace_config', return_value=config):
-        global_build.build_global_index(config, load_registry())
+        rebuild.build_global_index(config, load_registry())
 
 
 def _update(config: Config, document: Path, text: str) -> None:

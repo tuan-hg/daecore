@@ -18,8 +18,7 @@ import pytest
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import residency as build_residency
 from daecore.retrieval.build.discovery import EmptyRebuildError
-from daecore.retrieval.build.global_build import build_global_index
-from daecore.retrieval.build.workspace_build import build_workspace_index
+from daecore.retrieval.rebuild import build_global_index, build_workspace_index
 from daecore.storage.index import chunk_projection, connections, metadata, model_policy
 
 # Builds (global AND scoped — build_workspace_index VACUUM-INTO-copies the
@@ -191,7 +190,7 @@ class TestFallbacksToFullRebuild:
         cfg = _load_config(root_a, index_path)
 
         called = [False]
-        with mock.patch("daecore.retrieval.build.global_build.build_global_index",
+        with mock.patch("daecore.retrieval.rebuild.build_global_index",
                         side_effect=self._sentinel_rebuild(called)):
             with _patch_embedder():
                 build_workspace_index(cfg, registry, "ws-a")
@@ -213,7 +212,7 @@ class TestFallbacksToFullRebuild:
         _persist_registry_and_stanzas(registry)
 
         called = [False]
-        with mock.patch("daecore.retrieval.build.global_build.build_global_index",
+        with mock.patch("daecore.retrieval.rebuild.build_global_index",
                         side_effect=self._sentinel_rebuild(called)):
             with _patch_embedder():
                 build_workspace_index(_load_config(root_a, index_path), registry, "ws-a")
@@ -253,7 +252,7 @@ class TestFallbacksToFullRebuild:
         from daecore.retrieval.rebuild import rebuild_index
 
         with mock.patch(
-            "daecore.retrieval.build.global_build.build_global_index",
+            "daecore.retrieval.rebuild.build_global_index",
             return_value={"status": "rebuilt"},
         ) as rebuild:
             with _patch_embedder():
@@ -556,7 +555,7 @@ def test_first_workspace_joins_a_memory_index_without_a_full_rebuild(tmp_path, m
     _persist_registry_and_stanzas(registry)
     # Memory has no passages to cut, so this first build sets their geometry.
     with _patch_embedder(seed=2, geometry=character_geometry(2048)), mock.patch(
-        "daecore.retrieval.build.global_build.build_global_index",
+        "daecore.retrieval.rebuild.build_global_index",
         side_effect=AssertionError("the first workspace must not rebuild memory"),
     ):
         result = build_workspace_index(_load_config(root, index_path), registry, "ws-a")

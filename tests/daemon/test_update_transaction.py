@@ -1752,8 +1752,7 @@ def test_update_rebuilds_an_index_owing_new_stamps_without_losing_source_content
     monkeypatch.setattr(update_proof, 'prove', lambda *_args: None)  # The candidate here is a fixture.
     from daecore.config import load_config
     from daecore.reconcile import RECONCILE_RULES, package_fingerprints, plan_current
-    from daecore.retrieval import embedders
-    from daecore.retrieval.build import global_build
+    from daecore.retrieval import embedders, rebuild
     from daecore.storage.index import connections, metadata, pointer
     from daecore.workspace.registry import load_registry, register_workspace
     from tests.indexing.test_global_build import (
@@ -1785,7 +1784,7 @@ def test_update_rebuilds_an_index_owing_new_stamps_without_losing_source_content
     monkeypatch.setattr(build_identity, 'stage_embedder_bundle', lambda _model: bundle)
     monkeypatch.setattr(build_identity, 'passage_geometry_for_config', lambda *a, **kw: character_geometry())
     with operation_scope("daecore.cli.refresh", initiator=Initiator.INTERNAL):
-        global_build.build_global_index(config, load_registry())
+        rebuild.build_global_index(config, load_registry())
     conn = connections.open_db(config.index_path)
     try:
         for name, value in package_fingerprints(RECONCILE_RULES, config=config).items():

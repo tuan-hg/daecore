@@ -14,8 +14,8 @@ import daecore.admission.receipt as admission
 from daecore.chunk_identity import canonical_json
 from daecore.config import load_config
 from daecore.retrieval import delta as delta_module
-from daecore.retrieval import embedders, workspace_resolution
-from daecore.retrieval.build import discovery, global_build
+from daecore.retrieval import embedders, rebuild, workspace_resolution
+from daecore.retrieval.build import discovery
 from daecore.retrieval.build import pipeline as pipeline_mod
 from daecore.retrieval.workspace_admission import WorkspaceAdmission
 from daecore.storage.index import connections, ingestion_reports
@@ -96,7 +96,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         pipeline_then_edit,
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        global_build.build_global_index(config, load_registry())
+        rebuild.build_global_index(config, load_registry())
 
     conn = connections.open_db(config.index_path)
     try:

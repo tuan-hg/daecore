@@ -32,8 +32,7 @@ def test_an_edit_to_a_discovered_file_an_ignore_line_now_names_never_opens_it(mo
 
     from daecore.config import LiveReindexConfig, load_config
     from daecore.daemon import sync_policy
-    from daecore.retrieval import embedders, freshness, workspace_resolution
-    from daecore.retrieval.build import global_build
+    from daecore.retrieval import embedders, freshness, rebuild, workspace_resolution
     from daecore.server.lifecycle import close_serving, get_context
     from daecore.workspace.registry import load_registry
     from tests._helpers.watching import CorpusHarness
@@ -58,7 +57,7 @@ def test_an_edit_to_a_discovered_file_an_ignore_line_now_names_never_opens_it(mo
     with mock.patch.dict(os.environ), mock.patch.object(embedders, 'make_embedder',
                                                          mock.Mock(return_value=_FakeEmbedder())):
         os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
-        global_build.build_global_index(load_config(repo_root=root), load_registry())
+        rebuild.build_global_index(load_config(repo_root=root), load_registry())
 
     models, observers = [], []
     monkeypatch.setattr(embedders, 'make_embedder', lambda **_kwargs: models.append('embedder') or _FakeEmbedder())

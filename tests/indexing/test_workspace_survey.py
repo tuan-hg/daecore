@@ -22,8 +22,7 @@ from daecore.filesystem_walk import (
     physical_path,
 )
 from daecore.ignore_policy import WorkspaceIgnore
-from daecore.retrieval import embedders
-from daecore.retrieval.build import global_build
+from daecore.retrieval import embedders, rebuild
 from daecore.storage.index import connections, file_ledger
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 
@@ -93,7 +92,7 @@ def test_the_survey_finds_each_file_a_build_keeps_a_row_for_with_its_owner(tmp_p
                                           '[[workspace."ws-a".sources]]\nname = "again"\npath = "docs"\n'
                                           'files = ["guide.md"]\n[workspace."ws-a".discovery]\ncascade = true\n'})
     with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
-        global_build.build_global_index(load_config(repo_root=root), load_registry())
+        rebuild.build_global_index(load_config(repo_root=root), load_registry())
     with closing(connections.open_db(load_config(repo_root=root).index_path)) as conn:
         rows = file_ledger.read_files(conn, 'ws-a')
 

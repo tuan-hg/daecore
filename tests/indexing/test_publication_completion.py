@@ -32,8 +32,7 @@ import numpy as np
 import pytest
 
 from daecore.config import load_config
-from daecore.retrieval import delta, embedders
-from daecore.retrieval.build import global_build, workspace_build
+from daecore.retrieval import delta, embedders, rebuild
 from daecore.retrieval.build import publication as build_publication
 from daecore.retrieval.build import reconcile as reconcile_mod
 from daecore.retrieval.build.state import (
@@ -145,7 +144,7 @@ def _build(cfg, *, after_flip=None, allow_empty=False, **kwargs):
             os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
         else:
             os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
-        return global_build.build_global_index(cfg, load_registry(), **kwargs)
+        return rebuild.build_global_index(cfg, load_registry(), **kwargs)
 
 
 def _published_content(index_path: Path) -> str:
@@ -908,7 +907,7 @@ def test_a_scoped_builds_generation_carries_no_earned_attestation(tmp_path):
         embedders, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        workspace_build.build_workspace_index(cfg, load_registry(), "ws-a")
+        rebuild.build_workspace_index(cfg, load_registry(), "ws-a")
 
     scoped = _served(cfg)
     assert scoped.generation == published.generation + 1
@@ -959,7 +958,7 @@ def test_an_interrupted_predecessor_is_not_reported_as_this_generations_crash(
         embedders, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        workspace_build.build_workspace_index(cfg, load_registry(), "ws-a")
+        rebuild.build_workspace_index(cfg, load_registry(), "ws-a")
 
     scoped = _served(cfg)
     assert scoped.generation == interrupted.generation + 1

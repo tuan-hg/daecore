@@ -19,8 +19,8 @@ import pytest
 
 from daecore.config import load_config
 from daecore.paths import home
-from daecore.retrieval import embedders
-from daecore.retrieval.build import discovery, global_build, precommit, workspace_build
+from daecore.retrieval import embedders, rebuild
+from daecore.retrieval.build import discovery, precommit
 from daecore.retrieval.build import pipeline as pipeline_mod
 from daecore.storage.index import connections, metadata
 from daecore.storage.index.pointer import read_pointer
@@ -87,7 +87,7 @@ def _build(config, **options):
         embedders, 'make_embedder', return_value=_FakeEmbedder(),
     ):
         os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
-        return global_build.build_global_index(config, load_registry(), **options)
+        return rebuild.build_global_index(config, load_registry(), **options)
 
 
 def test_full_build_rechecks_model_bytes_after_the_caller_accepts(tmp_path, controlled_embedder_assets):
@@ -168,6 +168,57 @@ def test_availability_race_after_flip_does_not_relabel_publication(tmp_path, mon
     assert 'publication_incomplete' not in result
     assert 'after publication' in result['unavailable_workspaces']['ws-a']
     assert not load_registry().serving_workspaces()
+
+
+@pytest.mark.parametrize('returns_again', [False, True], ids=['same-return', 'second-return'])
+def test_scoped_refresh_opens_only_the_current_workspace_revision(
+    tmp_path, monkeypatch, controlled_embedder, returns_again,
+):
+    from daecore.storage.index import generations
+    from daecore.workspace.availability import record_observation
+    from daecore.workspace.filesystem import RootObservation
+
+    _seed_workspace(tmp_path)
+    sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
+    config = load_config()
+    rebuild.rebuild_index(config, load_registry())
+    before = read_pointer(config.index_path)
+
+    def record_return(now):
+        entry = load_registry().get('ws-a')
+        missing = record_observation(entry, RootObservation('missing', entry.root_path), now=now)
+        present = RootObservation('present', entry.root_path, entry.root_identity)
+        returned = record_observation(missing, present, now=now + 1)
+        assert returned.availability == 'catchup'
+        return returned
+
+    returning = record_return(100)
+    commit = generations.commit_generation
+
+    def publish(*args, **kwargs):
+        assert load_registry().get('ws-a') == returning
+        pointer = commit(*args, **kwargs)
+        if returns_again:
+            # The pointer switched, but a second outage and return still needs its own catch-up.
+            record_return(200)
+        return pointer
+
+    monkeypatch.setattr(generations, 'commit_generation', publish)
+    result = rebuild.rebuild_index(config, load_registry(), workspace_id='ws-a')
+
+    assert result['scoped'] is True
+    assert read_pointer(config.index_path).generation == before.generation + 1
+    assert 'publication_incomplete' not in result
+    entry = load_registry().get('ws-a')
+    if returns_again:
+        assert entry.availability == 'catchup'
+        assert entry.availability_revision > returning.availability_revision
+        assert result['unavailable_workspaces']['ws-a'] == (
+            'availability changed after publication; catch-up remains pending'
+        )
+    else:
+        assert entry.availability == 'available'
+        assert 'ws-a' not in result.get('unavailable_workspaces', {})
 
 
 def test_missing_root_does_not_block_healthy_refresh_or_reappear_in_corpus(tmp_path):
@@ -437,7 +488,7 @@ def test_scoped_workspace_build_rechecks_the_revision(tmp_path):
         discovery, 'validated_source_snapshots', validate_then_edit_config,
     ):
         os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
-        result = workspace_build.build_workspace_index(
+        result = rebuild.build_workspace_index(
             load_config(), load_registry(), 'ws-a',
         )
 

@@ -306,7 +306,7 @@ def test_source_link_crossing_canonical_sizing_still_blocks_undo(served, tmp_pat
     from daecore.documents.identity import document_id
     from daecore.documents.links import written_links
     from daecore.parsers import get
-    from daecore.retrieval.build.global_build import build_global_index
+    from daecore.retrieval.rebuild import build_global_index
     from daecore.server.lifecycle import get_context
     from daecore.storage.index import connections
     from daecore.storage.index.document_reads import retained_document_texts

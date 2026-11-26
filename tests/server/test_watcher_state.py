@@ -42,6 +42,7 @@ def test_an_edit_waits_out_a_retired_registry_file_and_then_applies(watched_corp
 def test_successful_full_build_clears_a_prior_corpus_pause(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     from daecore.corpus_pause import latch_corpus_pause, read_corpus_pause
+    from daecore.retrieval import rebuild
     from daecore.retrieval.build import global_build
     from daecore.storage.index import connections
 
@@ -64,7 +65,7 @@ def test_successful_full_build_clears_a_prior_corpus_pause(monkeypatch, tmp_path
     ):
         generation_lease.return_value.__enter__.return_value = None
         generation_lease.return_value.__exit__.return_value = False
-        result = global_build.build_global_index(config, registry)
+        result = rebuild.build_global_index(config, registry)
 
     assert result['ok'] is True
     assert read_corpus_pause() is None
@@ -73,6 +74,7 @@ def test_successful_full_build_clears_a_prior_corpus_pause(monkeypatch, tmp_path
 def test_incomplete_full_publication_keeps_corpus_pause(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     from daecore.corpus_pause import latch_corpus_pause, read_corpus_pause
+    from daecore.retrieval import rebuild
     from daecore.retrieval.build import global_build
 
     latch_corpus_pause(
@@ -92,7 +94,7 @@ def test_incomplete_full_publication_keeps_corpus_pause(monkeypatch, tmp_path):
     ):
         lease.return_value.__enter__.return_value = None
         lease.return_value.__exit__.return_value = False
-        global_build.build_global_index(config, SimpleNamespace(workspaces=[object()]))
+        rebuild.build_global_index(config, SimpleNamespace(workspaces=[object()]))
 
     assert read_corpus_pause(scope='ws-a') is not None
 

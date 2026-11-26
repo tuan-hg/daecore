@@ -534,8 +534,7 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
     import os
 
     from daecore.config import load_config
-    from daecore.retrieval import embedders
-    from daecore.retrieval.build import global_build
+    from daecore.retrieval import embedders, rebuild
     from daecore.workspace.registry import load_registry
 
     repo = _stanza_workspace(
@@ -549,7 +548,7 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
         embedders, "make_embedder", return_value=FakeEmbedder(dim=768, value=1.0)
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        global_build.build_global_index(
+        rebuild.build_global_index(
             cfg,
             load_registry(),
             target_encryption_key=_INDEX_KEY,
@@ -592,8 +591,7 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
     import os
 
     from daecore.config import load_config
-    from daecore.retrieval import embedders, workspace_resolution
-    from daecore.retrieval.build import global_build
+    from daecore.retrieval import embedders, rebuild, workspace_resolution
     from daecore.retrieval.build.discovery import collect_source_files
     from daecore.workspace.registry import load_registry
 
@@ -608,7 +606,7 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
         embedders, "make_embedder", return_value=FakeEmbedder(dim=768, value=1.0)
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        global_build.build_global_index(
+        rebuild.build_global_index(
             cfg,
             load_registry(),
             target_encryption_key=_INDEX_KEY,

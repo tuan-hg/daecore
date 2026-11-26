@@ -42,10 +42,10 @@ def test_refresh_all_rebuilds_an_existing_memory_only_index(
         "daecore.inference.accelerator.accelerator_notice", lambda: None,
     )
     calls: list[str] = []
-    from daecore.retrieval.build import global_build
+    from daecore.retrieval import rebuild
 
     monkeypatch.setattr(
-        global_build, "build_global_index",
+        rebuild, "build_global_index",
         lambda _cfg, _registry: calls.append("global")
         or {"chunk_count": 0, "memory_rows": 1},
     )

@@ -32,7 +32,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.config import load_config
-from daecore.retrieval import freshness
+from daecore.retrieval import freshness, rebuild
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import precommit, workspace_build
 from daecore.storage.index import chunk_projection, connections, model_policy, pointer
@@ -127,7 +127,7 @@ def test_workspace_build_keeps_the_generation_when_commit_fails_after_the_replac
     _flip_then_fail_commit(monkeypatch)
 
     with pytest.raises(gens.PointerDurabilityError):
-        workspace_build.build_workspace_index(
+        rebuild.build_workspace_index(
             config, registry, 'ws-a', workspace_config_override=pcfg,
         )
 
@@ -147,7 +147,7 @@ def test_workspace_build_still_discards_the_target_on_a_pre_commit_failure(
     _fail_before_commit(monkeypatch)
 
     with pytest.raises(gens.IndexIntegrityError):
-        workspace_build.build_workspace_index(
+        rebuild.build_workspace_index(
             config, registry, 'ws-a', workspace_config_override=pcfg,
         )
 

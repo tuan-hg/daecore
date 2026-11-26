@@ -15,7 +15,7 @@ from unittest import mock
 import pytest
 
 import daecore.server.scoping as server
-from daecore.retrieval.build import global_build
+from daecore.retrieval import rebuild
 from daecore.retrieval.searcher import SemanticSearcher
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.index.pointer import resolve_index_path
@@ -144,7 +144,7 @@ def _build_two_workspace_index(tmp_path):
         from daecore.operations.runtime import operation_scope
 
         with operation_scope("daecore.cli.refresh", initiator=Initiator.INTERNAL):
-            global_build.build_global_index(
+            rebuild.build_global_index(
                 cfg,
                 load_registry(),
                 target_encryption_key=_INDEX_KEY,

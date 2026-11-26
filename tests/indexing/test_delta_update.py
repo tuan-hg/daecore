@@ -30,8 +30,7 @@ from daecore.config import Config, DiscoveryConfig, LiveReindexConfig, SourceCon
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.inference import profile as execution_profile
 from daecore.inference.roles import classifier as classifier_role
-from daecore.retrieval import delta, embedders, freshness, workspace_resolution
-from daecore.retrieval.build import global_build, workspace_build
+from daecore.retrieval import delta, embedders, freshness, rebuild, workspace_resolution
 from daecore.retrieval.build import source as build_source
 from daecore.storage.index import connections, metadata, model_policy, vector_encoding
 from daecore.storage.index.payloads import hydrate_text_rows
@@ -96,7 +95,7 @@ def _seed(cfg: Config) -> dict:
         from tests._authority_fixtures import sync_authority_with_registry
         sync_authority_with_registry()
     with mock.patch.object(workspace_resolution, "resolve_workspace_config", return_value=cfg):
-        return global_build.build_global_index(cfg, load_registry())
+        return rebuild.build_global_index(cfg, load_registry())
 
 
 def _chunk_count(db_path: Path) -> int:
@@ -652,7 +651,7 @@ class _TextEmbedder:
 
 def _build_workspace(cfg: Config, _note: Path) -> None:
     with mock.patch.object(workspace_resolution, "resolve_workspace_config", return_value=cfg):
-        workspace_build.build_workspace_index(cfg, load_registry(), cfg.workspace_id)
+        rebuild.build_workspace_index(cfg, load_registry(), cfg.workspace_id)
 
 
 class KeptPassageWithNewTextTests:

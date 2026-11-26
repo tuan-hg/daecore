@@ -22,8 +22,8 @@ import numpy as np
 import pytest
 
 from daecore.config import load_config
-from daecore.retrieval import embedders
-from daecore.retrieval.build import discovery, global_build, workspace_build
+from daecore.retrieval import embedders, rebuild
+from daecore.retrieval.build import discovery
 from daecore.retrieval.build import pipeline as pipeline_mod
 from daecore.retrieval.build import reconcile as reconcile_mod
 from daecore.retrieval.build.state import read_publication_state
@@ -107,7 +107,7 @@ def _build(cfg, *, after_pipeline=None, **kwargs):
             ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
-        return global_build.build_global_index(cfg, load_registry(), **kwargs)
+        return rebuild.build_global_index(cfg, load_registry(), **kwargs)
 
 
 def _published_sources(index_path: Path) -> set[str]:
@@ -465,7 +465,7 @@ def test_the_scoped_workspace_path_never_re_attests_publication(tmp_path):
         embedders, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        workspace_build.build_workspace_index(cfg, load_registry(), "ws-a")
+        rebuild.build_workspace_index(cfg, load_registry(), "ws-a")
 
     after = _publication_state()
     assert after == before, (

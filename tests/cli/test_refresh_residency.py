@@ -144,7 +144,7 @@ def test_offline_branch_enters_fence_with_journal_kind_and_marks_cutover(
         order.append("flip")
         return {"chunk_count": 7}
 
-    monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _fake_build, raising=False)
+    monkeypatch.setattr("daecore.retrieval.rebuild.build_global_index", _fake_build, raising=False)
     monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
     rc = refresh_offline.run(
@@ -253,7 +253,7 @@ def test_offline_branch_threads_cold_mode_into_the_build(
         return {"chunk_count": 7, "mode": "cold"}
 
     monkeypatch.setattr(
-        "daecore.retrieval.build.global_build.build_global_index",
+        "daecore.retrieval.rebuild.build_global_index",
         _fake_build,
         raising=False,
     )
@@ -363,7 +363,7 @@ def test_offline_branch_failure_before_cutover_reopens_frozen_then_refuses(
     def _boom(config, registry, *, precommit_validator=None, **kwargs):
         raise RuntimeError("embedder unavailable")
 
-    monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _boom, raising=False)
+    monkeypatch.setattr("daecore.retrieval.rebuild.build_global_index", _boom, raising=False)
     monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
     rc = refresh_offline.run(
@@ -400,7 +400,7 @@ def test_offline_branch_refuses_neutrally_when_fence_entry_is_blocked(
         "daecore.daemon.fence.enter_offline_maintenance", _blocked
     )
     monkeypatch.setattr(
-        "daecore.retrieval.build.global_build.build_global_index",
+        "daecore.retrieval.rebuild.build_global_index",
         lambda *a, **k: pytest.fail("build must not run when the fence is unavailable"),
         raising=False,
     )
@@ -430,7 +430,7 @@ def test_offline_branch_hands_a_lock_fault_to_the_command_boundary(tmp_path, mon
 
     monkeypatch.setattr("daecore.daemon.fence.enter_offline_maintenance", _denied)
     monkeypatch.setattr(
-        "daecore.retrieval.build.global_build.build_global_index",
+        "daecore.retrieval.rebuild.build_global_index",
         lambda *a, **k: pytest.fail("build must not run when the fence is unavailable"),
         raising=False,
     )
@@ -465,7 +465,7 @@ def test_live_build_residency_escalation_refuses_without_entering_a_fence(
     def _raise(*_a, **_k):
         raise ResidencyEscalationRequired(_offline_decision())
 
-    monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _raise, raising=False)
+    monkeypatch.setattr("daecore.retrieval.rebuild.build_global_index", _raise, raising=False)
 
     rc = retrieval.cmd_refresh(
         SimpleNamespace(incremental=False, rebuild_global=True)
@@ -573,7 +573,7 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
         observed["phase_after_flip"] = read_maintenance_manifest().phase
         return {"chunk_count": 9}
 
-    monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _fake_build, raising=False)
+    monkeypatch.setattr("daecore.retrieval.rebuild.build_global_index", _fake_build, raising=False)
 
     rc = refresh_offline.run(
         SimpleNamespace(index_path=tmp_path / "index.db"),
@@ -835,7 +835,7 @@ def test_offline_branch_success_clears_the_daemon_residency_skip(
         precommit_validator(config.index_path)
         return {"chunk_count": 6}
 
-    monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _fake_build, raising=False)
+    monkeypatch.setattr("daecore.retrieval.rebuild.build_global_index", _fake_build, raising=False)
     monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
     rc = refresh_offline.run(
@@ -858,7 +858,7 @@ def test_offline_branch_failure_leaves_the_daemon_residency_skip(
     def _boom(config, registry, *, precommit_validator=None, **kwargs):
         raise RuntimeError("embedder unavailable")
 
-    monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _boom, raising=False)
+    monkeypatch.setattr("daecore.retrieval.rebuild.build_global_index", _boom, raising=False)
     monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
     rc = refresh_offline.run(
@@ -894,7 +894,7 @@ def test_live_global_refresh_success_clears_the_daemon_residency_skip(tmp_path, 
     assert rp.read_daemon_residency_skip(cfg) is not None
 
     monkeypatch.setattr(
-        "daecore.retrieval.build.global_build.build_global_index",
+        "daecore.retrieval.rebuild.build_global_index",
         lambda *a, **k: {"chunk_count": 6},
         raising=False,
     )
@@ -919,7 +919,7 @@ def test_live_global_refresh_failure_leaves_the_daemon_residency_skip(tmp_path, 
     def _raise(*_a, **_k):
         raise ResidencyEscalationRequired(_offline_decision())
 
-    monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _raise, raising=False)
+    monkeypatch.setattr("daecore.retrieval.rebuild.build_global_index", _raise, raising=False)
     rc = retrieval.cmd_refresh(
         SimpleNamespace(rebuild_global=True, incremental=False),
         connected=True,

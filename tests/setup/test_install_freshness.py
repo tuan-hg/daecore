@@ -31,7 +31,7 @@ def prepare(project):
 @pytest.fixture
 def discovered_index(corpus, monkeypatch):
     from daecore.config import authority_config_path, load_config
-    from daecore.retrieval.build.global_build import build_global_index
+    from daecore.retrieval.rebuild import build_global_index
     from daecore.storage.index import connections
     from daecore.workspace.registry import load_registry
     from tests._helpers.model_stubs import model_free_release_stack

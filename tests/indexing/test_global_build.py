@@ -11,7 +11,7 @@ import json
 import os
 import re
 import sys
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -21,9 +21,9 @@ import pytest
 
 from daecore.config import load_config
 from daecore.inference.roles import classifier as classifier_role
-from daecore.retrieval import embedders, freshness, ingest_governor, workspace_resolution
+from daecore.retrieval import embedders, freshness, ingest_governor, rebuild, workspace_resolution
 from daecore.retrieval.build import discovery as discovery_module
-from daecore.retrieval.build import global_build, workspace_build
+from daecore.retrieval.build import global_build
 from daecore.storage.index import connections, metadata
 from daecore.storage.index.generations import GenerationCandidateExistsError
 from daecore.storage.index.pointer import generation_path, read_pointer
@@ -104,7 +104,7 @@ def _build_global(global_config, registry, *, cold=False, make_embedder=None, **
     make_embedder = make_embedder or mock.Mock(return_value=_FakeEmbedder())
     with mock.patch.dict(os.environ), mock.patch.object(embedders, "make_embedder", make_embedder):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        return global_build.build_global_index(global_config, registry, cold=cold, **options)
+        return rebuild.build_global_index(global_config, registry, cold=cold, **options)
 
 
 def _single_workspace(tmp_path, documents):
@@ -114,6 +114,78 @@ def _single_workspace(tmp_path, documents):
     register_workspace(_entry("ws-a", root, "repo-a"))
     _sync_stanzas()
     return load_config(repo_root=root)
+
+
+@pytest.mark.parametrize('caller', ['foreground', 'workspace', 'daemon', 'maintenance'])
+def test_build_callers_enter_once_under_the_generation_lease(tmp_path, monkeypatch, caller):
+    from daecore.inference.model import registry as model_registry
+    from daecore.inference.residency import ResidencyMode
+    from daecore.retrieval import rebuild, resource_posture
+    from daecore.server.lifecycle import ServingContext
+    from daecore.storage.index import file_ledger, generations
+
+    config = _single_workspace(tmp_path, {'a.md': '# A\n\nA decision and its reasons.\n'})
+    base = config.index_path
+    _build_global(config, load_registry())
+    served = read_pointer(base)
+    real_lease = generations.generation_lease
+    with real_lease(base), closing(connections.open_db(served.path)) as conn:
+        file_ledger.mark(conn, 'ws-a', {'docs/a.md': 'read'}, '2026-11-25T12:00:00Z')
+        conn.commit()
+        pending = file_ledger.read_file(conn, 'ws-a', 'docs/a.md')
+        assert pending.pending == 'read'
+
+    acquire = mock.Mock(wraps=real_lease)
+    monkeypatch.setattr(generations, 'generation_lease', acquire)
+    leased_build = rebuild.rebuild_index_leased
+    scopes = []
+
+    def build_under_lease(*args, workspace=None, **options):
+        with pytest.raises(generations.GenerationLeaseHeldError), real_lease(base):
+            pytest.fail('the caller entered the build without its lease')
+        scopes.append(workspace.workspace_id if workspace is not None else None)
+        return leased_build(*args, workspace=workspace, **options)
+
+    monkeypatch.setattr(rebuild, 'rebuild_index_leased', build_under_lease)
+    before_publish = mock.Mock()
+    if caller == 'daemon':
+        monkeypatch.setattr(model_registry, 'register_embed_model', lambda _model: None)
+        monkeypatch.setattr(resource_posture, 'decide_daemon_build_residency',
+                            lambda _config: mock.Mock(mode=ResidencyMode.SEQUENTIAL))
+
+    def run():
+        if caller == 'daemon':
+            with ServingContext(config) as serving:
+                return serving.index_rebuilds.rebuild()
+        if caller == 'maintenance':
+            return rebuild.rebuild_in_maintenance(config, before_publish=before_publish)
+        return rebuild.rebuild_index(config, load_registry(), workspace_id='ws-a' if caller == 'workspace' else None)
+
+    with real_lease(base):
+        if caller == 'daemon':
+            assert run() is False
+        else:
+            with pytest.raises(generations.GenerationLeaseHeldError):
+                run()
+        acquire.assert_called_once_with(base)
+        assert scopes == []
+        before_publish.assert_not_called()
+        assert read_pointer(base) == served
+        with closing(connections.open_db_readonly(served.path)) as conn:
+            assert file_ledger.read_file(conn, 'ws-a', 'docs/a.md') == pending
+
+    acquire.reset_mock()
+    result = run()
+    if caller == 'daemon':
+        assert result is True
+    else:
+        assert 'publication_incomplete' not in result
+    acquire.assert_called_once_with(base)
+    assert scopes == ['ws-a' if caller == 'workspace' else None]
+    published = read_pointer(base)
+    assert published.generation == served.generation + 1
+    if caller == 'maintenance':
+        before_publish.assert_called_once_with(published.path)
 
 
 def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
@@ -361,7 +433,7 @@ def test_duplicate_passages_count_model_work_once_and_preserve_every_source(tmp_
             return super().embed(texts, batch_size=batch_size, parallel=parallel)
 
     monkeypatch.setattr(embedders, 'make_embedder', lambda *_a, **_kw: CountingEmbedder())
-    first = global_build.build_global_index(cfg, load_registry())
+    first = rebuild.build_global_index(cfg, load_registry())
     assert len(embedded) == 1
     assert first['metrics']['vectors_embedded'] == 1
     assert first['metrics']['vectors_reused_candidate'] == 0
@@ -373,7 +445,7 @@ def test_duplicate_passages_count_model_work_once_and_preserve_every_source(tmp_
     finally:
         conn.close()
     # A full source rebuild can reuse the single vector for all six occurrences.
-    second = global_build.build_global_index(cfg, load_registry())
+    second = rebuild.build_global_index(cfg, load_registry())
     assert len(embedded) == 1
     assert second['metrics']['vectors_embedded'] == 0
     assert second['metrics']['vectors_reused_candidate'] + second['metrics']['vectors_reused_serving'] == 1
@@ -567,7 +639,7 @@ def test_warm_global_rebuild_reuses_memory_vectors_without_classification(tmp_pa
              mock.patch.object(classifier_role, "load_default",
                                side_effect=AssertionError("classifier loaded")):
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-            return global_build.build_global_index(cfg, load_registry(), cold=cold)
+            return rebuild.build_global_index(cfg, load_registry(), cold=cold)
 
     # The first build embeds memory content without classifier work.
     _build()
@@ -638,7 +710,7 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
             embedders, "make_embedder", return_value=_RecordingEmbedder()
         ):
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-            return global_build.build_global_index(cfg, load_registry())
+            return rebuild.build_global_index(cfg, load_registry())
 
     # Cold build at clamp=512 (no live index yet -- nothing to warm-reuse from).
     monkeypatch.setattr("daecore.config.effective_embedder_max_seq", lambda _m: 512)
@@ -730,7 +802,7 @@ def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         with pytest.raises(RuntimeError):
-            global_build.build_global_index(cfg, load_registry())
+            rebuild.build_global_index(cfg, load_registry())
 
     # The pointer must still name the pre-failure generation, byte-identical —
     # the failed build's target was never installed.
@@ -973,7 +1045,7 @@ def test_cold_global_rebuild_retires_a_resumable_candidate(tmp_path):
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         with pytest.raises(RuntimeError, match="retain completed candidate"):
-            global_build.build_global_index(
+            rebuild.build_global_index(
                 cfg,
                 load_registry(),
                 precommit_validator=_retain_candidate,
@@ -1027,7 +1099,7 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
     monkeypatch.setattr(ingest_governor, "IngestRamGovernor", _Governor)
     with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
          mock.patch.object(classifier_role, "load_default", side_effect=AssertionError("classifier loaded")):
-        global_build.build_global_index(cfg, load_registry())
+        rebuild.build_global_index(cfg, load_registry())
 
     captured = capsys.readouterr().err.lower()
     assert len(governors) == 1
@@ -1065,7 +1137,7 @@ def test_warm_build_does_not_construct_embedder_when_every_vector_is_reused(
         side_effect=AssertionError("warm build constructed the embedder"),
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        result = global_build.build_global_index(cfg, load_registry())
+        result = rebuild.build_global_index(cfg, load_registry())
 
     assert result["embedded"] == 0
     assert result["cached"] >= 1
@@ -1098,7 +1170,7 @@ def test_build_global_zero_chunks_over_populated_raises_and_preserves(tmp_path):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
         with pytest.raises(discovery_module.EmptyRebuildError):
-            global_build.build_global_index(cfg, load_registry())
+            rebuild.build_global_index(cfg, load_registry())
 
     ptr_after = read_pointer(cfg.index_path)
     assert ptr_after is not None
@@ -1150,7 +1222,7 @@ def test_resumed_candidate_rechecks_declared_source_data_loss_guard(tmp_path):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
         with pytest.raises(RuntimeError, match="retain completed candidate"):
-            global_build.build_global_index(
+            rebuild.build_global_index(
                 cfg,
                 load_registry(),
                 precommit_validator=fail_after_candidate,
@@ -1165,7 +1237,7 @@ def test_resumed_candidate_rechecks_declared_source_data_loss_guard(tmp_path):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
         with pytest.raises(discovery_module.EmptyRebuildError, match="now match 0 files"):
-            global_build.build_global_index(cfg, load_registry())
+            rebuild.build_global_index(cfg, load_registry())
 
     pointer_after = read_pointer(cfg.index_path)
     assert pointer_after is not None
@@ -1195,7 +1267,7 @@ def test_scoped_refresh_preserves_an_interrupted_global_candidate(tmp_path):
 
     with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
          pytest.raises(RuntimeError, match="retain candidate"):
-        global_build.build_global_index(
+        rebuild.build_global_index(
             cfg,
             load_registry(),
             precommit_validator=lambda _path: (_ for _ in ()).throw(
@@ -1206,7 +1278,7 @@ def test_scoped_refresh_preserves_an_interrupted_global_candidate(tmp_path):
     candidate = generation_path(cfg.index_path, pointer.generation + 1)
     before = candidate.read_bytes()
     with pytest.raises(GenerationCandidateExistsError, match="unserved index candidate"):
-        workspace_build.build_workspace_index(cfg, load_registry(), "ws-a")
+        rebuild.build_workspace_index(cfg, load_registry(), "ws-a")
     assert candidate.read_bytes() == before
 
 
@@ -1264,7 +1336,7 @@ def test_build_global_zero_chunks_allowed_with_override(tmp_path):
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
-        result = global_build.build_global_index(cfg, load_registry())
+        result = rebuild.build_global_index(cfg, load_registry())
     assert result["chunk_count"] == 0
     history = MemoryStore(cfg, create=False)
     try:
@@ -1330,7 +1402,7 @@ def test_the_build_core_records_its_duration(tmp_path):
         embedders, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        result = global_build.build_global_index(cfg, load_registry())
+        result = rebuild.build_global_index(cfg, load_registry())
     assert global_build.LAST_INDEX_DURATION_MS_META in result
     conn = connections.open_db(str(cfg.index_path))
     try:

@@ -9,8 +9,7 @@ import pytest
 
 from daecore.config import load_config
 from daecore.inference.roles import classifier as classifier_role
-from daecore.retrieval import embedders
-from daecore.retrieval.build import global_build
+from daecore.retrieval import embedders, rebuild
 from daecore.storage.index import connections, metadata, schema
 from daecore.storage.index.pointer import read_pointer
 from daecore.workspace.registry import load_registry, register_workspace
@@ -54,7 +53,7 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
              mock.patch.object(embedders, "make_embedder", return_value=_RecordingEmbedder()), \
              mock.patch.object(classifier_role, "load_default", side_effect=AssertionError("classifier loaded")):
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-            return global_build.build_global_index(cfg, load_registry())
+            return rebuild.build_global_index(cfg, load_registry())
 
     revision_columns = "id, qrel_target_id, source_uid, revision_occurrence_id, passage_content_hash, updated_at"
     _build()

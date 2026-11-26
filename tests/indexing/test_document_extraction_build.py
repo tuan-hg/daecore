@@ -184,7 +184,7 @@ def _built_document_workspace(tmp_path, monkeypatch, stanza, *, notes=True):
     """A guide PDF and, unless ``notes`` is false, Markdown notes, already published under ``stanza``."""
 
     from daecore.config import load_config
-    from daecore.retrieval.build import global_build
+    from daecore.retrieval import rebuild
     from daecore.workspace.registry import load_registry
     from tests._authority_fixtures import sync_authority_with_registry
 
@@ -198,7 +198,7 @@ def _built_document_workspace(tmp_path, monkeypatch, stanza, *, notes=True):
     register_workspace(entry)
     sync_authority_with_registry({'ws-discovery': stanza})
     config = load_config(repo_root=root)
-    global_build.build_global_index(config, load_registry())
+    rebuild.build_global_index(config, load_registry())
     assert set(_documents(config)) == ({'guide.pdf', 'notes.md'} if notes else {'guide.pdf'})
     return entry, config, path
 
@@ -212,8 +212,7 @@ def _origins(config, source_path):
 @pytest.mark.parametrize('fault', ['worker_exit', 'worker_io', 'worker_output'])
 def test_discovery_extraction_failure_preserves_the_full_published_index(tmp_path, monkeypatch, declared, fault):
     from daecore.document_extraction import session
-    from daecore.retrieval import workspace_resolution
-    from daecore.retrieval.build import global_build
+    from daecore.retrieval import rebuild, workspace_resolution
     from daecore.workspace.registry import load_registry
 
     entry, config, _path = _built_document_workspace(tmp_path, monkeypatch, _NOTES_SOURCE if declared else '')
@@ -233,7 +232,7 @@ def test_discovery_extraction_failure_preserves_the_full_published_index(tmp_pat
     with pytest.raises(RuntimeError, match='document extraction'):
         workspace_resolution.resolve_workspace_config(entry, embedder_model=config.embedder_model)
     with pytest.raises(RuntimeError, match='document extraction'):
-        global_build.build_global_index(config, load_registry())
+        rebuild.build_global_index(config, load_registry())
     assert _documents(config) == before
     assert _passages(config) == passages
     assert read_pointer(config.index_path) == pointer
@@ -241,7 +240,7 @@ def test_discovery_extraction_failure_preserves_the_full_published_index(tmp_pat
 
 @pytest.mark.parametrize('origin', ['discovered', 'additive', 'declared'])
 def test_an_oversized_document_is_left_out_of_a_full_build(tmp_path, monkeypatch, caplog, origin):
-    from daecore.retrieval.build import global_build
+    from daecore.retrieval import rebuild
     from daecore.workspace.registry import load_registry
 
     stanza = {
@@ -255,7 +254,7 @@ def test_an_oversized_document_is_left_out_of_a_full_build(tmp_path, monkeypatch
     with path.open('wb') as output:
         output.truncate(64 * 1024 * 1024 + 1)
     caplog.clear()
-    global_build.build_global_index(config, load_registry())
+    rebuild.build_global_index(config, load_registry())
     # A closing count points to the per-file detail.
     warnings = [record for record in caplog.records if 'guide.pdf' in record.getMessage()]
     assert [(record.live_aggregate, record.live_aggregate_hint) for record in warnings] == [(
@@ -275,7 +274,7 @@ def test_an_oversized_document_is_left_out_of_a_full_build(tmp_path, monkeypatch
 @pytest.mark.parametrize('build', ['scoped', 'full'])
 @pytest.mark.parametrize('origin', ['discovered', 'declared'])
 def test_a_workspace_whose_only_document_is_left_out_is_emptied(tmp_path, monkeypatch, origin, build):
-    from daecore.retrieval.build import global_build, workspace_build
+    from daecore.retrieval import rebuild
     from daecore.workspace.registry import load_registry
 
     stanza = '' if origin == 'discovered' else (
@@ -285,9 +284,9 @@ def test_a_workspace_whose_only_document_is_left_out_is_emptied(tmp_path, monkey
     with path.open('wb') as output:
         output.truncate(64 * 1024 * 1024 + 1)
     if build == 'scoped':
-        workspace_build.build_workspace_index(config, load_registry(), 'ws-discovery')
+        rebuild.build_workspace_index(config, load_registry(), 'ws-discovery')
     else:
-        global_build.build_global_index(config, load_registry())
+        rebuild.build_global_index(config, load_registry())
     # Unlike a moved root, the file is still there: its older copy goes and the reason is recorded.
     assert not _documents(config)
     assert not _passages(config, 'guide.pdf')
@@ -296,7 +295,8 @@ def test_a_workspace_whose_only_document_is_left_out_is_emptied(tmp_path, monkey
 
 def test_a_left_out_document_excuses_only_its_own_workspace_from_the_empty_guard(tmp_path, monkeypatch):
     from daecore.config import load_config
-    from daecore.retrieval.build import discovery, global_build
+    from daecore.retrieval import rebuild
+    from daecore.retrieval.build import discovery
     from daecore.workspace.registry import load_registry
     from tests._authority_fixtures import sync_authority_with_registry
 
@@ -309,7 +309,7 @@ def test_a_left_out_document_excuses_only_its_own_workspace_from_the_empty_guard
                                       added_at='2026-10-19T00:00:00Z'))
     sync_authority_with_registry()
     config = load_config(repo_root=tmp_path / 'repo')
-    global_build.build_global_index(config, load_registry())
+    rebuild.build_global_index(config, load_registry())
     before = _passages(config)
     assert {row[1] for row in before} == {'guide.pdf', 'notes.md'}
     notes.unlink()
@@ -317,7 +317,7 @@ def test_a_left_out_document_excuses_only_its_own_workspace_from_the_empty_guard
         output.truncate(64 * 1024 * 1024 + 1)
     # The other workspace emptied with nothing recorded, as a moved root would.
     with pytest.raises(discovery.EmptyRebuildError, match='refusing to wipe it'):
-        global_build.build_global_index(config, load_registry())
+        rebuild.build_global_index(config, load_registry())
     assert _passages(config) == before
 
 
@@ -329,7 +329,7 @@ def test_sync_asks_for_no_rebuild_over_an_unchanged_document_without_text(tmp_pa
     import os
 
     from daecore.config import load_config
-    from daecore.retrieval.build import global_build
+    from daecore.retrieval import rebuild
     from daecore.sync.catchup import catch_up_all
     from daecore.workspace.registry import load_registry
     from tests._authority_fixtures import sync_authority_with_registry
@@ -343,7 +343,7 @@ def test_sync_asks_for_no_rebuild_over_an_unchanged_document_without_text(tmp_pa
                                       added_at='2026-10-19T00:00:00Z'))
     sync_authority_with_registry({'ws-discovery': ''})
     config = load_config(repo_root=root)
-    global_build.build_global_index(config, load_registry())
+    rebuild.build_global_index(config, load_registry())
     assert set(_documents(config)) == {'notes.md', 'mixed.pdf'} and not _passages(config, 'scan.pdf')
     entry = _attention_entry(config, 'scan.pdf')
     assert (entry.entry_kind, entry.stage, entry.reason) == ('admission', 'extraction', 'no_text_layer')
