@@ -37,8 +37,10 @@ Callers request the key for their purpose; they do not independently choose a
 provider or invent replacement material when opening a database fails.
 
 A new home selects an available supported provider and records the choice.
-Windows tries its OS-protected storage before the OS keychain; macOS and Linux
-use the OS keychain. Later starts use the recorded provider. An unavailable
+Windows tries its OS-protected storage (DPAPI) before Credential Manager; macOS
+uses the login Keychain and Linux a desktop keyring, such as GNOME Keyring or
+KWallet. A host with none of these is refused: no key is ever kept in an
+ordinary file. Later starts use the recorded provider. An unavailable
 provider causes a refusal, not a silent switch to another key. A caller needs
 permission to initialize key storage before creating a key, and existing
 encrypted artifacts prevent minting over data. An inconclusive artifact check

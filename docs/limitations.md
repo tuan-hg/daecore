@@ -130,7 +130,9 @@ not been fully tested. Apple Silicon can use a Metal execution profile; Intel
 Macs cannot.
 
 The encrypted stores require a verified local filesystem and usable key storage.
-A cloud-synced or network home can be refused. Changing `DAECORE_HOME` selects a
+On Linux, usable key storage means a running desktop keyring, such as GNOME
+Keyring or KWallet; a headless server, container or minimal WSL install often
+has none, and setup then refuses. A cloud-synced or network home can be refused. Changing `DAECORE_HOME` selects a
 path; it does not relocate existing state. Use the reported
 [relocation action](troubleshooting.md#setup-refuses-a-cloud-synced-or-network-home).
 

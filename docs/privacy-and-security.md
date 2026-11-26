@@ -53,10 +53,17 @@ separate purposes. Daecore does not encrypt your original workspace files or
 agent memory files. Settings, control files, model caches and some diagnostic logs remain
 readable as ordinary files.
 
-A fresh installation selects a supported key provider and records that choice.
-Windows can use DPAPI or the OS keychain; macOS and Linux use the OS keychain.
-Later starts use the recorded provider, without silently switching to another
-one or minting a replacement over existing encrypted data. If that provider is
+A fresh installation creates one master key, keeps it in the operating
+system's key store under your user account, and records which store it used:
+
+- **Windows:** DPAPI, or Credential Manager when DPAPI is unavailable.
+- **macOS:** the login Keychain.
+- **Linux:** a desktop keyring, such as GNOME Keyring or KWallet.
+
+On a machine with no usable key store, such as a headless server without a
+keyring, setup refuses rather than keep the key unprotected. Later starts use
+the recorded store, without silently switching to another
+one or minting a replacement over existing encrypted data. If that store is
 unavailable or its key cannot open the data, content access is refused.
 
 Encryption at rest does not protect evidence already displayed in a terminal or
