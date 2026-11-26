@@ -32,6 +32,10 @@ class FileTurnDispatcher:
                 self._background_active = True
         try:
             with self._index_updates(), ExitStack() as held:
+                # A waiting refresh retries the lease. Leave it free between those attempts.
+                if generations.manual_build_priority_requested_by_other():
+                    yield None
+                    return
                 try:
                     held.enter_context(generations.generation_lease(config.index_path))
                 except generations.GenerationLeaseHeldError:

@@ -28,7 +28,7 @@ from daecore.retrieval.build import candidate, identity, pipeline, precommit, st
 from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.metrics import BuildMetrics
 from daecore.retrieval.corpus_date import GitState
-from daecore.storage.index import chunk_projection, file_ledger, metadata, search_atoms
+from daecore.storage.index import chunk_projection, file_ledger, generations, metadata, search_atoms
 from daecore.storage.index.document_reads import retained_document_texts
 
 
@@ -219,7 +219,8 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
                            target_encryption_key: bytes | None, now: datetime,
                            reuse_inference_artifacts: bool = True, adopted: bool = False,
                            approvals: Mapping[str, Approval] | None = None, restore: str | None = None,
-                           documents_sealed: Callable[[object], None] | None = None) -> dict:
+                           documents_sealed: Callable[[object], None] | None = None,
+                           yield_to_manual_priority: bool = False) -> dict:
     """Build a private candidate that brings ``workspaces`` up to their files, then seal it unpublished.
 
     The candidate starts as a copy of the served generation when that generation was cut and embedded under this
@@ -243,6 +244,9 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
     checked before anything is written and then reopened, and it keeps the instant it took before reading any
     file. A cold build always starts new.
 
+    An automatic build opts into manual priority. It yields between committed files so a compatible warm build
+    can continue those commits. The caller owns the generation lease through this call.
+
     A workspace in ``approvals`` ends as a setup or ``add`` build: it is brought to exactly the files its approval
     listed, under the rules it was made with, and owes a sweep for the rest. An approval that no longer describes
     its workspace raises ``ApprovalStale`` before anything is read or written.
@@ -259,6 +263,12 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         raise ValueError('a cold build starts new')
     if (restore is None) != (documents_sealed is None):
         raise ValueError('a restore build names its restore and gives its proof together')
+    requested = generations.manual_build_priority_requested_by_other if yield_to_manual_priority else None
+
+    def checkpoint():
+        if requested is not None and requested():
+            raise vectors.BuildCancelled('automatic build yielded to manual priority at a candidate checkpoint')
+
     with ExitStack() as stack:
         git_state = stack.enter_context(closing(GitState()))
         serving, reusable = pipeline._open_serving(serving_path, reuse_inference_artifacts=reuse_inference_artifacts,
@@ -286,8 +296,11 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         allow_loss = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
         # The policy passes list folders and read no file, so a refusal comes before any file is read.
         # An approved workspace takes its policy from its approval when it settles.
-        outcomes = {workspace.workspace_id: 'ready' if workspace.workspace_id in looked
-                    else _policy_pass(conn, workspace, now=now) for workspace in workspaces}
+        outcomes = {}
+        for workspace in workspaces:
+            checkpoint()
+            outcomes[workspace.workspace_id] = ('ready' if workspace.workspace_id in looked
+                                                else _policy_pass(conn, workspace, now=now))
         if adopted:
             _require_unchanged_since_it_began(conn, workspaces, outcomes, record.copied)
         dropped = [] if start == 'copy' else sorted(
@@ -299,10 +312,11 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         # build's files do.
         looks = {workspace.workspace_id: _settle_approved(conn, workspace, approvals[workspace.workspace_id],
                                                           looked[workspace.workspace_id], embed=embedded, now=now,
-                                                          history=serving)
+                                                          history=serving, checkpoint=checkpoint)
                  if workspace.workspace_id in looked else
-                 _settle(conn, workspace, embed=embedded, now=now, history=serving)
+                 _settle(conn, workspace, embed=embedded, now=now, history=serving, checkpoint=checkpoint)
                  for workspace in workspaces if outcomes[workspace.workspace_id] == 'ready'}
+        checkpoint()
         outcomes.update({workspace_id: 'approved' if workspace_id in looked else 'settled' for workspace_id in looks})
         if start != 'copy':
             lost = _unproven_losses(conn, serving, workspaces, looks)
@@ -323,7 +337,9 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         conn.commit()
         # The copy can hold a passage without a vector, as an older update could leave one: it is embedded here as
         # in a full build, and the stage then requires one vector per passage.
-        repaired = vectors.embed_missing_vectors(conn, embedder, batch_size=embedders.EMBED_BATCH_SIZE)
+        checkpoint()
+        repaired = vectors.embed_missing_vectors(conn, embedder, batch_size=embedders.EMBED_BATCH_SIZE,
+                                                cancel_requested=requested)
         proved = None
         if documents_sealed is not None:
             proved = state.corpus_payload_sha256(conn)
@@ -336,9 +352,11 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
             contract=contract, geometry=geometry, metrics=BuildMetrics(vectors_reused_serving=embedded.lent),
             git_state=git_state, conn=conn,
             serving=serving, watermark=watermark, reuse_inference_artifacts=reuse_inference_artifacts,
-            yield_to_manual_priority=False,
+            yield_to_manual_priority=yield_to_manual_priority,
         )
+        checkpoint()
         memory = pipeline._project_candidate_memories(run, embedder)
+        checkpoint()
         result = pipeline._Embedded(embedder, embedded.count + repaired.embedded, embedded.seconds)
         if proved is not None and state.corpus_payload_sha256(conn) != proved:
             raise state.BuildStateIntegrityError("the candidate's documents changed after its proof read them")
@@ -482,25 +500,26 @@ def _policy_pass(conn, workspace: CandidateWorkspace, *, now: datetime) -> str:
     return 'ready'
 
 
-def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, history) -> _Look:
+def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, history, checkpoint) -> _Look:
     """Bring one workspace's rows in the candidate up to its files and return its last look; ``history`` is the
     generation before the candidate, for a file the candidate holds no history of."""
     settled = sweep.settle_candidate(workspace.config, conn, workspace.workspace_id, workspace.root,
                                      survey_for=workspace.survey, sources=sweep.workspace_sources(workspace.policy),
                                      policy_sha256=workspace.policy.policy_hash,
-                                     ignore_rules_for=workspace.ignore_rules, embed=embed, now=now, history=history)
+                                     ignore_rules_for=workspace.ignore_rules, embed=embed, now=now, history=history,
+                                     checkpoint=checkpoint)
     return _Look(settled.survey, settled.last, settled.policy_owed)
 
 
 def _settle_approved(conn, workspace: CandidateWorkspace, approval: Approval, survey, *, embed, now: datetime,
-                     history) -> _Look:
+                     history, checkpoint) -> _Look:
     """Bring an approved workspace's rows in the candidate to exactly the files its approval listed, from
     ``survey``, the look that checked the approval, and return the look its rows are checked against."""
     workspace_id = workspace.workspace_id
     result = sweep.settle_approved(workspace.config, conn, workspace_id, workspace.root, survey, approval.files,
                                    sources=sweep.workspace_sources(workspace.policy),
                                    policy_sha256=approval.policy_sha256, ignore_rules=workspace.ignore_rules(),
-                                   embed=embed, now=now, history=history)
+                                   embed=embed, now=now, history=history, checkpoint=checkpoint)
     if result is None:
         raise ApprovalStale(f'the approval of {workspace_id} cannot be applied: part of the workspace could not be '
                             f'listed, or a loss could not be proven')
