@@ -24,7 +24,6 @@ from typing import Any
 from daecore.memory._correction_inspection import FROZEN_NOTE, dependents_shown, inspect_correction
 from daecore.memory._inspection_contract import (
     DisconnectedSourceReference,
-    DocumentTextUnavailable,
     InvalidContinuation,
     StaleEvidenceReference,
     decode_cursor,
@@ -218,7 +217,6 @@ __all__ = [
     'OWNED_ONLY_NOTE',
     'OWNED_ONLY_SECTIONS',
     'SOURCE_CONTEXT_UNAVAILABLE',
-    'DocumentTextUnavailable',
     'InspectionOptions',
     'InvalidContinuation',
     'StaleEvidenceReference',

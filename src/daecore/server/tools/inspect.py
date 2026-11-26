@@ -139,8 +139,7 @@ def inspect(
     ambiguous prefix (`ambiguous_id`): give more characters.
     A repeated section or one from the other lane, or an argument the view
     does not take (`invalid_request`): fix `include` or drop the argument. A cursor whose state changed (`cursor_stale`, `invalid_cursor`):
-    start again without it. A records file (`document_text_unavailable`):
-    inspect its passages instead. Similar content is never substituted.
+    start again without it. Similar content is never substituted.
 
     Sources are snapshots: check live files when currency matters. Dates and
     hashes establish neither currency nor truth. Read-only: no
@@ -151,7 +150,6 @@ def inspect(
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.evidence_inspection import (
         OWNED_ONLY_SECTIONS,
-        DocumentTextUnavailable,
         InvalidContinuation,
         StaleEvidenceReference,
     )
@@ -237,9 +235,6 @@ def inspect(
         hits = 0
     except WorkspaceRegistryUnavailable as exc:
         failure = (exc.code, str(exc))
-        hits = 0
-    except DocumentTextUnavailable as exc:
-        failure = ('document_text_unavailable', str(exc))
         hits = 0
     except InvalidContinuation as exc:
         failure = ('invalid_cursor', str(exc))

@@ -46,8 +46,7 @@ def _marks(item: dict) -> set[str]:
         marks.add('corrected')
     # A note block carries its hint exactly while some notes are not shown.
     left_out = item.get('shortened') or item.get('metadata_omitted') or (item.get('annotations') or {}).get('hint')
-    # Inspect gives a memory or passage whole; a document may keep no text to give.
-    if left_out and not str(item.get('id', '')).startswith('doc_'):
+    if left_out:
         marks.add('whole')
     if (item.get('support') or {}).get('code_references'):
         marks.add('code_references')

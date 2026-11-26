@@ -68,7 +68,7 @@ To read around a passage:
 
 A retained section is context for its passages, not a result of its own, so no
 reply gives it an id to open. Records files such as CSV, JSON and logs have no
-whole-document text, so their `corp_` passages remain the way to read them.
+headings, so their `doc_` ID reads all the record text the index kept, in order.
 
 ## Chunking methods
 

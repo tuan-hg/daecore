@@ -30,10 +30,6 @@ class InvalidContinuation(ValueError):
     """The supplied continuation token is not one this surface issued."""
 
 
-class DocumentTextUnavailable(LookupError):
-    """An indexed records file has passages but keeps no document text."""
-
-
 def events_cursor(reference: str, *, offset: int, classifier_installed: bool) -> str:
     """One opaque continuation token — never a set of caller-tunable offsets.
 

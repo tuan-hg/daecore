@@ -247,7 +247,21 @@ def read_whole_text(conn, doc_id: str) -> str | None:
         row = conn.execute('SELECT format FROM documents WHERE id = ?', (doc_id,)).fetchone()
         if row is None:
             return None
-        return '\n\n'.join(_record_units(conn, doc_id)) if row[0] == 'records' else read_document_text(conn, doc_id)
+        return _joined_units(conn, doc_id) if row[0] == 'records' else read_document_text(conn, doc_id)
+
+
+def read_document_whole(conn, doc_id: str) -> tuple[StoredDocument, str | None] | None:
+    """A document with everything it says, as ``read_whole_text`` gives it, both from one committed state."""
+    with _one_snapshot(conn, protect_payloads=True):
+        stored = read_document_by_id(conn, doc_id, include_text=True, include_navigation=False)
+        if stored is None:
+            return None
+        return stored, _joined_units(conn, doc_id) if stored.format == 'records' else stored.text
+
+
+def _joined_units(conn, doc_id: str) -> str:
+    """A records file's text: its units in parser order, a blank line apart."""
+    return '\n\n'.join(_record_units(conn, doc_id))
 
 
 def _record_units(conn, doc_id: str) -> tuple[str, ...]:
@@ -419,6 +433,7 @@ __all__ = [
     'member_place',
     'read_document',
     'read_document_by_id',
+    'read_document_whole',
     'read_whole_text',
     'read_document_links',
     'read_document_link_prefixes',

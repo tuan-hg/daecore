@@ -139,8 +139,8 @@ _STEPS: dict[str, NextStep] = {
     'file_checks_unavailable': NextStep('Retry after the next file scan completes.', _AGENT),
     'links_unavailable': NextStep(_RETRY_THEN_HEALTH, _AGENT),
     'labels_unavailable': NextStep(_RETRY_THEN_HEALTH, _AGENT),
-    'document_text_unavailable': NextStep('A records file keeps no document text: inspect one of its passages '
-                                          'instead.', _AGENT),
+    'document_too_large': NextStep('This document view cannot fit in a reply: inspect one of its passages '
+                                   'instead.', _AGENT),
     'inspection_unavailable': NextStep(_RETRY_THEN_HEALTH, _AGENT),
     'composition_failed': NextStep('Ask a narrower question so the reply fits.', _AGENT),
     'metadata_unavailable': NextStep(_DOCTOR, _OPERATOR),

@@ -9,7 +9,6 @@ from daecore import exception_text
 from daecore.evidence_identity import EvidenceIdentityError
 from daecore.inference.model.registry import ModelStagingInProgress
 from daecore.memory.evidence_inspection import (
-    DocumentTextUnavailable,
     InvalidContinuation,
     StaleEvidenceReference,
 )
@@ -140,10 +139,6 @@ async def retrieval(request):
             parsed, mode=parsed.mode, error=str(exc), retryable=True,
             code='deadline_exceeded',
         ).to_payload(), status_code=503)
-    except DocumentTextUnavailable as exc:
-        return JSONResponse(RetrievalResponse.failure(
-            parsed, mode=parsed.mode, error=str(exc), code='document_text_unavailable',
-        ).to_payload(), status_code=400)
     except InvalidContinuation as exc:
         response_payload = RetrievalResponse.failure(
             parsed,

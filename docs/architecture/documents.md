@@ -231,10 +231,9 @@ binds the text revision: changed indexed text requires a restart rather than
 joining fragments from different texts. The command line reads the same text whole.
 
 This is indexed text, never an arbitrary path read or an extraction of the live
-file. Records files such as CSV, JSON and logs have no whole-document text here;
-they return `document_text_unavailable`, and their `corp_` passages remain the
-text-inspection route. Exact reads still check workspace availability and import
-consent.
+file. Records files such as CSV, JSON and logs have no headings: their `doc_` ID
+reads all the record text the index kept, in order and a blank line apart, as
+`browse` shows it with `full_text`. Exact reads still check workspace availability and import consent.
 
 ## Written links are evidence, not filesystem instructions
 

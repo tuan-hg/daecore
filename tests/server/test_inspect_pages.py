@@ -29,13 +29,13 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 def _write(base, text, *, path='docs/read.md', records=False, scope='ws-test',
-           origin='corpus', markdown=True, extraction=None):
+           origin='corpus', markdown=True, extraction=None, units=()):
     with closing(connections.open_db(base)) as conn:
         write_document(conn, IndexedDocument(
             workspace_id=scope, source_path=path, corpus_state='live', origin=origin, extraction=extraction,
             input_sha256=hashlib.sha256(text.encode()).hexdigest(),
-            outline=None if records else outline_document(text, markdown=markdown),
-            record_units=(text,) if records else None,
+            outline=None if records or units else outline_document(text, markdown=markdown),
+            record_units=units or ((text,) if records else None),
         ))
         conn.commit()
     return document_id(scope, path)
@@ -101,12 +101,31 @@ def test_document_cursor_binds_text_but_survives_an_unchanged_rewrite(served):
 
 
 @pytest.mark.parametrize('suffix', ['csv', 'json', 'jsonl', 'ndjson', 'log'])
-def test_records_files_refuse_document_text(served, suffix):
+def test_a_records_file_reads_whole_as_browse_shows_it(served, suffix):
     tools, base, _store = served
-    reference = _write(base, 'records have passages but no document text', path=f'rows.{suffix}', records=True)
+    units = ('first record', 'second record', 'third record')
+    reference = _write(base, '', path=f'rows.{suffix}', units=units)
     page = rendered(tools['inspect'](id=reference))
-    assert page['outcome'] == 'refused'
-    assert page['error']['code'] == 'document_text_unavailable'
+    assert page['outcome'] == 'served', page
+    assert page['content'] == 'first record\n\nsecond record\n\nthird record'
+    assert page['source_path'] == f'rows.{suffix}' and 'cursor' not in page
+    listed = rendered(tools['browse'](query={'where': {'source_path': f'rows.{suffix}', 'id_prefix': ['doc_']},
+                                             'include': ['full_text']}, workspaces='all'))
+    whole, = listed['full_text']
+    assert whole['content'] == page['content'] and not whole.get('shortened'), listed
+
+
+def test_a_long_records_file_pages_to_its_end_and_its_cursor_binds_the_records(served):
+    tools, base, _store = served
+    units = tuple(f'{{"row": {index}, "text": "日本語 record"}}' for index in range(2_000))
+    reference = _write(base, '', path='rows.jsonl', units=units)
+    pages = list(_pages(tools['inspect'], reference))
+    assert len(pages) > 1 and all(len(wire.encode('utf-8')) <= 24_000 for _, wire in pages)
+    assert ''.join(page['content'] for page, _ in pages) == '\n\n'.join(units)
+    cursor = pages[0][0]['cursor']
+    _write(base, '', path='rows.jsonl', units=(*units[:-1], 'a changed last record'))
+    stale = rendered(tools['inspect'](id=reference, cursor=cursor))
+    assert stale['outcome'] == 'refused' and stale['error']['code'] == 'cursor_stale', stale
 
 
 def test_exact_document_lookup_ignores_search_scope(served):
@@ -615,7 +634,8 @@ def test_a_document_too_large_to_describe_within_a_reply_is_refused_with_or_with
     reference = heading_id('ws-test', 'docs/read.md', (title,), 0)
     for body in (True, False):
         refused = rendered(tools['inspect'](id=reference, body=body))
-        assert refused['error']['code'] == 'document_text_unavailable', (body, refused)
+        assert refused['error']['code'] == 'document_too_large', (body, refused)
+        assert 'passages' in refused['error']['action'], refused
 
 
 def test_a_page_of_other_wording_reads_only_the_bodies_it_can_show(served, monkeypatch):

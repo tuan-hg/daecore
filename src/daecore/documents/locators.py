@@ -447,13 +447,13 @@ def locate_records_file(
 ) -> DocumentLocator:
     """Build the locator for one citation into a records file.
 
-    A JSON, JSON Lines, CSV or log file keeps no document text, so it is cited
-    whole, fingerprinted by the bytes it was parsed from, and never quoted.
+    A JSON, JSON Lines, CSV or log file stores no quote position, so it is
+    cited whole, fingerprinted by the bytes it was parsed from, and never quoted.
     """
     if quote is not None:
         raise LocatorError(
             'invalid_request',
-            'a records file keeps no document text to quote; cite it without target_quote', field='target_quote',
+            'a records file is cited as a whole; omit target_quote', field='target_quote',
         )
     return DocumentLocator(
         scope=scope, path=path, heading=None, quote=None, prefix=None, suffix=None,

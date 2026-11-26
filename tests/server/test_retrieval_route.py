@@ -389,23 +389,6 @@ def test_an_unreadable_workspace_registry_answers_inspection_as_it_answers_searc
     assert (payload['code'], payload['retryable']) == ('workspace_registry_unavailable', False)
 
 
-def test_records_document_refusal_survives_http_and_cli_decoding(monkeypatch, registry):
-    from daecore.documents.identity import document_id
-    from daecore.memory.evidence_inspection import DocumentTextUnavailable
-    from daecore.server.reads import execution as read_execution
-
-    def unavailable(_request):
-        raise DocumentTextUnavailable('records files keep indexed passages, not document text; inspect a returned passage')
-
-    monkeypatch.setattr(read_execution, 'execute_retrieval', unavailable)
-    request = RetrievalRequest.inspect(document_id('workspace', 'rows.csv'))
-    status, payload = _drive(_build_app(monkeypatch), request.to_payload())
-    response = RetrievalResponse.from_payload(payload)
-    assert status == 400 and not response.ok and response.mode == 'inspect'
-    assert response.code == 'document_text_unavailable' and response.retryable is False
-    assert 'inspect a returned passage' in response.error
-
-
 @pytest.fixture
 def runtime_probe(monkeypatch):
     """Observe real worker ownership independently of disk admission and models."""

@@ -1,13 +1,14 @@
 """The evidence the index holds for one source passage or document."""
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime
 from typing import Any
 
 from daecore.classifier.labels import label_payload
 from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY, passage_basis, source_date
-from daecore.memory._inspection_contract import DocumentTextUnavailable, StaleEvidenceReference
+from daecore.memory._inspection_contract import StaleEvidenceReference
 from daecore.memory.records.coordinates import governance as _governance
 from daecore.storage.database import DB_ERRORS, is_database_interruption
 from daecore.time_utils import format_time
@@ -256,34 +257,38 @@ def inspect_corpus_occurrence(index_conn, row, *, store, contract: str | None,
 
 
 def _indexed_document(conn, reference: str):
-    """The stored document ``reference`` names, and the entry it points at."""
-    from daecore.storage.index.document_reads import read_document_by_id
+    """The stored document ``reference`` names, the text it selects and the heading entry, None for a whole
+    records file: such a file has no headings, and its text is every record in parser order."""
+    from daecore.storage.index.document_reads import read_document_whole
 
     placed = conn.execute('SELECT document_id FROM document_outline WHERE id = ?', (reference,)).fetchone()
     file_id = str(placed[0]) if placed is not None else reference
-    stored = read_document_by_id(conn, file_id, include_text=True, include_navigation=False)
-    if stored is None:
+    found = read_document_whole(conn, file_id)
+    if found is None:
         raise StaleEvidenceReference('the indexed document is no longer available')
-    if stored.format == 'records':
-        raise DocumentTextUnavailable('records files keep indexed passages, not document text; inspect a returned passage')
+    stored, text = found
+    if stored.format == 'records' and reference == stored.id:
+        return stored, text, None
     if stored.text is None or reference not in stored.entry_ids:
         raise StaleEvidenceReference('the indexed document or heading is no longer available')
-    return stored, stored.entries[stored.entry_ids.index(reference)]
+    entry = stored.entries[stored.entry_ids.index(reference)]
+    return stored, stored.text.encode('utf-8')[entry.start:entry.subtree_end].decode('utf-8'), entry
 
 
 def inspect_document(conn, reference: str) -> dict[str, Any]:
     """Read a file or heading subtree from one indexed text revision."""
-    stored, entry = _indexed_document(conn, reference)
-    content = stored.text.encode('utf-8')[entry.start:entry.subtree_end].decode('utf-8')
+    stored, content, entry = _indexed_document(conn, reference)
     document = {
         'id': reference, 'workspace_id': stored.workspace_id, 'source_path': stored.source_path,
-        'section_path': ' > '.join(entry.path), 'corpus_state': stored.corpus_state,
-        'content': content, 'text_revision': stored.text_sha256,
+        'section_path': ' > '.join(entry.path) if entry is not None else '', 'corpus_state': stored.corpus_state,
+        'content': content,
+        # A records file keeps no normalized text of its own, so its revision is that of the joined records.
+        'text_revision': stored.text_sha256 if entry is not None else hashlib.sha256(content.encode()).hexdigest(),
         'recorded_at': stored.recorded_at, 'time_basis': stored.time_basis,
     }
     if stored.extraction is not None:
         document['source_document'] = {key: value for key, value in stored.extraction.items() if key != 'sections'}
-        if entry.ordinal:
+        if entry is not None and entry.ordinal:
             document['source_document']['locations'] = [section['location'] for section in stored.extraction['sections']
                                                        if section['heading'] == entry.title]
     return {'kind': 'evidence_inspection', 'id': reference, 'lane': 'source_document',

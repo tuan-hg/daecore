@@ -124,7 +124,7 @@ class InspectionPager:
         if not self.body:
             # Without its text a reply is the document's facts alone, and those must fit too.
             if not fits():
-                raise PageError('document_text_unavailable', _NO_ROOM)
+                raise PageError('document_too_large', _NO_ROOM)
             return
 
         def take(end):
@@ -148,7 +148,7 @@ class InspectionPager:
             else:
                 high = middle - 1
         if low == offset or not take(low):
-            raise PageError('document_text_unavailable', _NO_ROOM)
+            raise PageError('document_too_large', _NO_ROOM)
 
     def _memory_page(self, result, payload):
         record = payload['record']

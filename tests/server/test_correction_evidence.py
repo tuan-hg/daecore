@@ -216,7 +216,7 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
     assert located[1].heading.path == ('Guide', 'Install')
     assert located[2].file_fingerprint == hashlib.sha256(records_bytes).digest()
 
-    # A records file keeps no document text, so it cannot be quoted.
+    # A records file is cited as a whole, so it cannot be quoted.
     refused = _cite(store, target, [{'target_id': records, 'target_quote': '"id"'}])
     assert (refused['ok'], refused['code'], refused['field']) == (False, 'invalid_request', 'add[0].target_quote')
 

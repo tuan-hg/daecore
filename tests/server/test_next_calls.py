@@ -69,8 +69,8 @@ def test_a_whole_read_is_offered_only_where_something_was_left_out_and_inspect_c
     assert items_next([{'id': memory, 'annotations': {'total': 1}}]) == []
     assert [call['arguments'] for call in items_next(
         [{'id': memory, 'annotations': {'total': 2, 'hint': 'Not all notes shown; inspect for every note.'}}])] == [{}]
-    # A records file keeps no document text, so a shortened document excerpt offers no whole read.
-    assert items_next([{'id': 'doc_' + '0' * 16, 'shortened': True}]) == []
+    # Inspect gives any document whole, a records file as its records joined, so a shortened excerpt offers it.
+    assert [call['arguments'] for call in items_next([{'id': 'doc_' + '0' * 16, 'shortened': True}])] == [{}]
 
 
 def test_a_shortened_full_text_entry_is_offered_whole():
