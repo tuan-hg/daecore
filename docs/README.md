@@ -67,8 +67,10 @@ reports a problem, it names the next step, usually on a line that starts with
 ## Contributing
 
 - [Tests](https://github.com/tuan-hg/daecore/blob/main/docs/development/tests.md)
+- [Installed verification](https://github.com/tuan-hg/daecore/blob/main/docs/development/installed-verification.md)
 - [Schema versioning](https://github.com/tuan-hg/daecore/blob/main/docs/development/schema-versioning.md)
 - [Dependency updates](https://github.com/tuan-hg/daecore/blob/main/docs/development/dependencies.md)
+- [Releasing](https://github.com/tuan-hg/daecore/blob/main/docs/development/releasing.md)
 - [Security reporting](https://github.com/tuan-hg/daecore/blob/main/SECURITY.md)
 - [Release notes](../CHANGELOG.md)
 

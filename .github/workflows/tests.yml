@@ -12,8 +12,8 @@ name: tests
 #   contracts  on each of the three operating systems: the architecture,
 #              packaging and contract tests, the event semantic-convention
 #              contract, database failure regressions, and the operational
-#              smoke gate. Every system runs Python 3.14, the default; Linux,
-#              the cheapest runner, also covers 3.12 and 3.13.
+#              smoke gate, on Python 3.14, the Python the runtime uses. The
+#              launcher job covers 3.12, 3.13 and 3.14.
 #   suite      the whole test suite on Windows with the default Python
 #              (operator ruling, 2026-11-04). scripts/run_full_suite.py runs
 #              the main phase split by test file across four machines, and
