@@ -95,4 +95,5 @@ checksum before use. Their licenses accompany them in their repositories.
 - Daecore/ettin-150m-memory-reranker-ft-v1 (Apache License 2.0), the
   cross-encoder reranker, fine-tuned from cross-encoder/ettin-reranker-150m-v1
   (Apache License 2.0), built on jhu-clsp/ettin-encoder-150m (MIT License),
-  and exported to FP16 ONNX for CUDA and FP32 ONNX for Vulkan.
+  and exported to FP16 ONNX for CUDA and FP32 ONNX for Vulkan, Metal and the
+  CPU.
