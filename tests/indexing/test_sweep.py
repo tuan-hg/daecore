@@ -360,6 +360,49 @@ def _unlink(path: Path) -> None:
     (os.rmdir if os.name == 'nt' else os.unlink)(path)
 
 
+@pytest.mark.parametrize('route', ['sweep', 'turn', 'build'])
+def test_a_folder_link_outside_the_workspace_is_never_read_or_enrolled(tmp_path, route):
+    from daecore.server.lifecycle import ServingContext
+
+    key = 'notes/guide.md'
+    files = {'keep.md': _NOTE + b'stable'}
+    if route == 'turn':
+        files[key] = _NOTE
+    workspace = _Workspace(tmp_path, files, stanza='')
+    folder = workspace.root / 'notes'
+    outside = tmp_path / 'outside'
+    if route == 'turn':
+        assert workspace.row(key).verdict == 'indexed'
+        workspace.write(key, _NOTE + b'changed before the turn')
+        assert key in workspace.sweep(_T0).due
+        folder.rename(outside)
+    else:
+        outside.mkdir()
+        (outside / 'guide.md').write_bytes(_NOTE)
+    (outside / 'new.md').write_bytes(_NOTE + b'never indexed')
+    _link(folder, outside)
+    try:
+        with _opens() as opened:
+            if route == 'turn':
+                with ServingContext(workspace.config) as serving:
+                    serving.file_turns.foreground(workspace.config, key, embed=_embed, now=_T0)
+            elif route == 'sweep':
+                workspace.write('keep.md', _NOTE + b'changed inside the workspace')
+                assert set(workspace.sweep(_T0).due) == {'keep.md'}
+            else:
+                config = load_config(repo_root=workspace.root)
+                result = rebuild.rebuild_index(config, load_registry(), cold=True)
+                assert not result.get('publication_incomplete')
+                assert 'keep.md' in opened
+        assert set(opened).isdisjoint({'guide.md', 'new.md'})
+        with workspace.connect() as conn:
+            assert set(file_ledger.read_files(conn, 'ws-a')) == {'keep.md'}
+            paths = {row[0] for row in conn.execute('SELECT source_path FROM chunks WHERE memory_id IS NULL')}
+            assert paths == {'keep.md'}
+    finally:
+        _unlink(folder)
+
+
 def _written_before(root: Path, files: dict[str, bytes]) -> None:
     """Write files well before any read, as `_Workspace` does, for a workspace that needs links before its build."""
     old = time.time_ns() - 3_600_000_000_000
