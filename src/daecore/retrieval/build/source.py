@@ -153,6 +153,8 @@ def prepare_corpus_chunks(config: Config, chunks: list[dict], *, git_state=None,
     Dates are resolved once per document; callers streaming a build share the
     GitState and cache across its row windows.
     """
+    from daecore.parsers import captured_source_path
+
     dates = {} if date_cache is None else date_cache
     with closing(GitState()) if git_state is None else nullcontext(git_state) as state:
         for group in group_logical_sections(chunks):
@@ -163,6 +165,7 @@ def prepare_corpus_chunks(config: Config, chunks: list[dict], *, git_state=None,
                 frontmatter, head = doc_frontmatter(config, source_path, {})
                 dates[key] = resolve_corpus_date(
                     source_path, head, frontmatter, repo_root=config.repo_root, git_state=state,
+                    captured=captured_source_path(source_path_to_abs(config, source_path)) if source_path else None,
                 )
             date, basis = dates[key]
             for chunk in group:

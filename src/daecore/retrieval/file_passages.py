@@ -81,9 +81,13 @@ def project_source_chunks(config, source, chunks: list[dict], *, corpus, workspa
 
 
 def project_file(config, source, canonical_chunks: list[dict], *, corpus, geometry, workspace_id: str,
-                 parse_outcome) -> tuple[list[dict], list[dict], object | None]:
-    """Prepare canonical inputs and dates, then project and cut passages; return them with the file's document."""
-    project_source_chunks(config, source, canonical_chunks, corpus=corpus, workspace_id=workspace_id)
+                 parse_outcome, git_state=None) -> tuple[list[dict], list[dict], object | None]:
+    """Prepare canonical inputs and dates, then project and cut passages; return them with the file's document.
+
+    A caller reading many files shares ``git_state``.
+    """
+    project_source_chunks(config, source, canonical_chunks, corpus=corpus, workspace_id=workspace_id,
+                          git_state=git_state)
     if geometry is None:
         raise AssertionError("projected source has no passage geometry")
     document = corpus.document(workspace_id=workspace_id, outcome=parse_outcome, chunks=canonical_chunks)

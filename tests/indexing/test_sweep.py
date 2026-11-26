@@ -1368,6 +1368,91 @@ def _held_open(path: Path):
                 yield
 
 
+@pytest.mark.parametrize('route', ['build', 'sweep', 'served'])
+def test_reading_more_files_starts_no_more_git_processes(tmp_path, monkeypatch, route):
+    import subprocess
+
+    from daecore.server.lifecycle import ServingContext
+    from tests._helpers.git import run_git
+
+    keys = [f'{folder}/n{number}.md' for folder in ('docs', 'notes') for number in range(4)]
+    workspace = _Workspace(tmp_path, {key: _NOTE + key.encode() for key in keys}, git=True)
+    run_git(workspace.root, 'add', '-A')
+    run_git(workspace.root, 'commit', '-q', '-m', 'notes')
+    gits = []
+    run = subprocess.run
+
+    def counted(command, *args, **kwargs):
+        if Path(str(command[0])).stem.lower() == 'git':
+            gits.append(command)
+        return run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'run', counted)
+
+    def gits_to_take(changed: list[str], revision: bytes, now: datetime) -> int:
+        gits.clear()
+        for key in changed:
+            workspace.write(key, _NOTE + key.encode() + revision)
+        if route == 'build':
+            with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
+                rebuild.build_global_index(load_config(repo_root=workspace.root), load_registry())
+        elif route == 'sweep':
+            workspace.settle(now)
+        else:
+            with ServingContext(workspace.config) as serving:
+                serving.file_turns.check_workspace(workspace.config, trigger='sync')
+                serving.file_turns.drain_ready(workspace.config, embed=_embed)
+        assert {key: workspace.row(key).stored_fingerprint for key in changed} == {
+            key: hashlib.sha256(_NOTE + key.encode() + revision).hexdigest() for key in changed}
+        return len(gits)
+
+    # The first run after a commit also lists the files at it, which later runs reuse.
+    gits_to_take(keys[-1:], b' first', _T0 + timedelta(minutes=1))
+    # One drain reads each repository its files live in once, for their dates, however many files it reads, as the
+    # build before the per-file route did.
+    assert gits_to_take(keys[:1], b' one', _T0 + timedelta(minutes=2)) == gits_to_take(
+        keys, b' all', _T0 + timedelta(minutes=3)) >= 1
+
+
+@pytest.mark.parametrize('checkout_eol', ['lf', 'crlf'])
+def test_a_second_file_edited_during_a_drain_has_the_same_date_as_a_single_turn(tmp_path, checkout_eol):
+    from tests._helpers.git import run_git
+
+    first, second, control = ('docs/a.md', 'docs/b.md', 'docs/c.md')
+    work = _Workspace(tmp_path, dict.fromkeys((first, second, control), _NOTE), git=True)
+    (work.root / '.gitattributes').write_bytes(f'*.md text eol={checkout_eol}\n'.encode())
+    committed = _NOTE + b'Committed text.\n'
+    if checkout_eol == 'crlf':
+        committed = committed.replace(b'\n', b'\r\n')
+    edited = committed.replace(b'Committed', b'Different')
+    for key in (first, second, control):
+        work.write(key, committed)
+    run_git(work.root, 'add', '.gitattributes', 'docs')
+    run_git(work.root, 'commit', '-qm', 'Record notes', date='2026-10-01T00:00:00Z')
+
+    # Queue two files. The third takes a separate turn with its own fresh repository state.
+    with work.connect() as conn:
+        file_ledger.mark(conn, 'ws-a', {first: 'read', second: 'read'}, '2026-11-24T12:00:00Z')
+        conn.commit()
+        turns = []
+
+        def after_turn(key, action):
+            turns.append((key, action))
+            if key == first:
+                work.write(second, edited)
+
+        sweep.drain(work.config, conn, 'ws-a', work.root, sources=work.sources(), policy_sha256=work.policy().policy_hash,
+                    ignore_rules=WorkspaceIgnore(work.root, ()), embed=_embed, now=_T0, on_turn=after_turn)
+        assert turns == [(first, 'indexed'), (second, 'indexed')]
+        work.write(control, edited)
+        assert file_ingest.ingest_file(work.config, work.sources()['docs'], work.root / control,
+                                       conn=conn, embed=_embed, now=_T0).action == 'indexed'
+        dates = {key: (date, basis) for key, date, basis in conn.execute(
+            "SELECT source_path, corpus_date, json_extract(metadata, '$.corpus_date_basis') FROM chunks")}
+    assert dates[first] == ('2026-10-01T00:00:00Z', 'last_committed')
+    assert dates[second] == dates[control] == (None, None)
+
+
 def test_an_ordinary_build_reads_a_file_already_waiting_that_its_own_survey_finds_unchanged(tmp_path):
     archive = {f'archive/{number}.md': _NOTE for number in range(33)}
     workspace = _Workspace(tmp_path, {**archive, 'docs/a.md': _NOTE})

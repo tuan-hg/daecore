@@ -26,6 +26,7 @@ path, so an unresolved date degrades to None (NULL column), never an exception.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -75,7 +76,7 @@ _REPO_DATES_CACHE: dict[str, tuple[str, dict[str, str] | None]] = {}
 
 # repo top level str -> (head sha, the paths at that head). Only each
 # repository's latest HEAD is kept: an ingest always reads the current one.
-_TRACKED_CACHE: dict[str, tuple[str, frozenset[str]]] = {}
+_TRACKED_CACHE: dict[str, tuple[str, dict[str, str]]] = {}
 
 
 def parse_frontmatter(text: str | None) -> dict[str, str]:
@@ -168,17 +169,22 @@ def _git_probe(start: Path, *, budget=None) -> tuple[Path, str] | None:
     return Path(lines[1]), lines[2]
 
 
-def _tracked_paths(top: Path, head: str, inspect) -> frozenset[str] | None:
-    """The paths at ``head``: a file absent from it has no commit to describe it."""
+def _tracked_paths(top: Path, head: str, inspect) -> dict[str, str] | None:
+    """Committed regular files and their blob IDs, obtained from the same tree listing."""
     cached = _TRACKED_CACHE.get(str(top))
     if cached is not None and cached[0] == head:
         return cached[1]
     try:
-        listing = inspect(['ls-tree', '-r', '-z', '--name-only', head],
-                               timeout=_GIT_BATCH_TIMEOUT_SECONDS)
+        listing = inspect(['ls-tree', '-r', '-z', head], timeout=_GIT_BATCH_TIMEOUT_SECONDS)
+        tracked = {}
+        for entry in listing.stdout.split('\0'):
+            if entry:
+                header, path = entry.split('\t', 1)
+                mode, kind, blob = header.split()
+                if kind == 'blob' and mode in ('100644', '100755'):
+                    tracked[path] = blob
     except Exception:  # noqa: BLE001 - an unread tree never vouches for a commit date
         return None
-    tracked = frozenset(name for name in listing.stdout.split("\x00") if name)
     _TRACKED_CACHE[str(top)] = (head, tracked)
     return tracked
 
@@ -350,9 +356,26 @@ class _Repository:
 
     top: Path
     head: str
-    tracked: frozenset[str]
+    tracked: dict[str, str]
     uncommitted: frozenset[str]
     inspect: Callable[..., subprocess.CompletedProcess[str]]
+
+    def matches_capture(self, relative: str, capture: Path) -> bool:
+        """Compare the private copy to HEAD, even if the working tree changed after status ran."""
+        expected = self.tracked[relative]
+        try:
+            with capture.open('rb') as stream:
+                digest = hashlib.new('sha256' if len(expected) == 64 else 'sha1', usedforsecurity=False)
+                digest.update(f'blob {os.fstat(stream.fileno()).st_size}\0'.encode('ascii'))
+                if hashlib.file_digest(stream, lambda: digest).hexdigest() == expected:
+                    return True
+                # Git may normalize checkout bytes. Use only the isolated inspector's built-in conversions.
+                stream.seek(0)
+                result = self.inspect(['hash-object', '--stdin', f'--path={relative}'],
+                                      timeout=_GIT_TIMEOUT_SECONDS, stdin=stream)
+                return result.stdout.strip() == expected
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
 
     @cached_property
     def dates(self) -> dict[str, str] | None:
@@ -426,6 +449,7 @@ class GitState:
 
 def _git_commit_date(
     source_path: str | None, repo_root: Path | str | None, git_state: GitState | None = None,
+    captured: Path | None = None,
 ) -> str | None:
     """Last commit instant for `source_path`, in UTC, or None — never raises.
 
@@ -453,6 +477,8 @@ def _git_commit_date(
             return None  # Reached through a link outside the repository's own tree.
         if relative not in repository.tracked or relative in repository.uncommitted:
             return None
+        if captured is not None and not repository.matches_capture(relative, captured):
+            return None
         dates = repository.dates
         if dates is None:
             return _git_commit_date_single(relative, repository.head, repository.inspect)
@@ -466,6 +492,7 @@ def resolve_corpus_date(
     *,
     repo_root: Path | str | None = None,
     git_state: GitState | None = None,
+    captured: Path | None = None,
 ) -> tuple[str | None, str | None]:
     """A document's `corpus_date` (a day or a UTC instant) and its basis.
 
@@ -479,5 +506,5 @@ def resolve_corpus_date(
     authored = _date_from_frontmatter(frontmatter) or _date_from_body(content)
     if authored is not None:
         return authored, DATED_IN_DOCUMENT
-    committed = _git_commit_date(source_path, repo_root, git_state)
+    committed = _git_commit_date(source_path, repo_root, git_state, captured)
     return (committed, LAST_COMMITTED) if committed is not None else (None, None)

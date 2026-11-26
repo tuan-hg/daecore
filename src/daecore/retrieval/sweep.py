@@ -23,6 +23,7 @@ import json
 import stat
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping
+from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from itertools import chain
@@ -33,6 +34,7 @@ from daecore.config import SourceConfig
 from daecore.input_budget import InputBudgetExceeded
 from daecore.retrieval import file_ingest
 from daecore.retrieval.build import ledger_rows
+from daecore.retrieval.corpus_date import GitState
 from daecore.source_capture import capture_source
 from daecore.storage.index import file_ledger
 from daecore.storage.index.file_ledger import LedgerFile, LedgerWorkspace
@@ -548,25 +550,27 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
     look, which the workspace is owed. Nothing runs while the workspace's root is missing or its policy waits for
     its pass; a changed ignore file stops the turns and owes that pass. ``sources`` maps each declaration's name,
     and None for discovery, to the source that reads its files; ``ignore_rules`` are the workspace's.
-    ``history`` is the generation before the one ``conn`` writes, for a file ``conn`` holds no history of.
+    ``history`` is the generation before the one ``conn`` writes, for a file ``conn`` holds no history of. The
+    drain reads each repository its files live in once, for all of their dates.
     """
     checkpoint()
-    turns = workspace_turns(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
-                            ignore_rules=ignore_rules, embed=embed, now=now, history=history)
-    if turns is None:
-        return {}
-    done: Counter[str] = Counter()
-    for key in chain.from_iterable(file_ledger.due_files(conn, workspace_id, ledger_rows.ledger_time(now))):
-        outcome = turns.take(key)
-        if outcome == 'policy':
-            break
-        if outcome is None:
-            continue
-        done[outcome] += 1
-        if on_turn is not None:
-            on_turn(key, outcome)
-        checkpoint()
-    return dict(done)
+    with closing(GitState()) as git_state:
+        turns = workspace_turns(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
+                                ignore_rules=ignore_rules, embed=embed, now=now, history=history, git_state=git_state)
+        if turns is None:
+            return {}
+        done: Counter[str] = Counter()
+        for key in chain.from_iterable(file_ledger.due_files(conn, workspace_id, ledger_rows.ledger_time(now))):
+            outcome = turns.take(key)
+            if outcome == 'policy':
+                break
+            if outcome is None:
+                continue
+            done[outcome] += 1
+            if on_turn is not None:
+                on_turn(key, outcome)
+            checkpoint()
+        return dict(done)
 
 
 def mark_observed(conn, config, key: str, policy, now: datetime) -> str | None:
@@ -625,8 +629,11 @@ def mark_observed(conn, config, key: str, policy, now: datetime) -> str | None:
 
 
 def workspace_turns(config, conn, workspace_id: str, root: Path, *, sources: Mapping, policy_sha256: str,
-                    ignore_rules, embed: file_ingest.Embed, now: datetime, history=None) -> _Turns | None:
-    """Prepare keyed turns while the caller owns the writer. An unavailable root or an unapplied policy waits."""
+                    ignore_rules, embed: file_ingest.Embed, now: datetime, history=None,
+                    git_state=None) -> _Turns | None:
+    """Prepare keyed turns while the caller owns the writer. An unavailable root or an unapplied policy waits.
+
+    A caller giving several files their turns shares ``git_state`` across them."""
     recorded = file_ledger.read_workspace(conn, workspace_id)
     if recorded is None or recorded.policy_sha256 != policy_sha256 or recorded.policy_owed is not None:
         return None
@@ -636,7 +643,7 @@ def workspace_turns(config, conn, workspace_id: str, root: Path, *, sources: Map
     except OSError:
         return None
     return _Turns(config, conn, workspace_id, Path(root), recorded, sources=sources, ignore_rules=ignore_rules,
-                  embed=embed, now=now, history=history)
+                  embed=embed, now=now, history=history, git_state=git_state)
 
 
 _UNRECORDED = object()
@@ -646,10 +653,10 @@ class _Turns:
     """The turns of one workspace's due files."""
 
     def __init__(self, config, conn, workspace_id: str, root: Path, recorded: LedgerWorkspace, *, sources: Mapping,
-                 ignore_rules, embed: file_ingest.Embed, now: datetime, history=None):
+                 ignore_rules, embed: file_ingest.Embed, now: datetime, history=None, git_state=None):
         self.config, self.conn, self.workspace_id, self.root = config, conn, workspace_id, root
         self.sources, self.ignore_rules, self.embed, self.now = sources, ignore_rules, embed, now
-        self.history = history
+        self.history, self.git_state = history, git_state
         self.policy_sha256 = recorded.policy_sha256
         self.confirmation_owed = False
         self.recorded_ignore = {path: digest for path, _in_tree, digest in json.loads(recorded.ignore_files)}
@@ -748,7 +755,8 @@ class _Turns:
     def _apply(self, row: LedgerFile, source) -> str:
         """Read the file under ``source``, or withdraw it when there is none."""
         return file_ingest.ingest_file(self.config, source, self.root / row.source_path, conn=self.conn,
-                                       embed=self.embed, now=self.now, history=self.history).action
+                                       embed=self.embed, now=self.now, history=self.history,
+                                       git_state=self.git_state).action
 
 
 @dataclass(frozen=True)

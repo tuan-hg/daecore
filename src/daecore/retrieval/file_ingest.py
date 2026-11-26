@@ -70,14 +70,15 @@ def retry_wait(count: int) -> timedelta:
 
 
 def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | None = None,
-                history=None) -> IngestResult:
+                history=None, git_state=None) -> IngestResult:
     """Bring one file's ledger row and passages up to the file as it is now.
 
     ``source`` is the declaration or discovered source that owns the file, or None when no lane takes it any
     more, and its row and passages are withdrawn. ``conn`` is an open connection to the index being written,
     and ``embed`` turns new passages into vectors by passage id. ``history``, a connection to the generation
     before it, gives the file's first-seen revisions and dates when ``conn`` holds none for the file, as in a
-    build that started empty. The caller serializes work on one path; the
+    build that started empty. ``git_state`` holds the repository reads of a caller reading many files; without
+    it the file's dating reads its repository itself. The caller serializes work on one path; the
     step observes the present, so a late delete hint for a file that has since been recreated ingests the new
     file. A budget the whole operation shares, the disk reserve and a failed index write stop the operation;
     every other failure is the file's.
@@ -92,7 +93,7 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     geometry = passage_geometry_for_config(config)
     file_passages.check_index_contracts(conn, geometry)
     step = _Step(conn, config, source, build_source.normalize_source_path(path, config.repo_root),
-                 now or datetime.now(UTC), history=history)
+                 now or datetime.now(UTC), history=history, git_state=git_state)
     if source is None:
         return step.withdraw()
     try:
@@ -225,9 +226,9 @@ def _read(source, path: Path, repo_root):
 class _Step:
     """One run of the step over one path: the row the ledger held, and the file as it was observed."""
 
-    def __init__(self, conn, config, source, key: str, now: datetime, *, history=None):
+    def __init__(self, conn, config, source, key: str, now: datetime, *, history=None, git_state=None):
         self.conn, self.config, self.source, self.key, self.now = conn, config, source, key, now
-        self.history = history
+        self.history, self.git_state = history, git_state
         self.workspace_id = str(config.workspace_id)
         self.row = file_ledger.read_file(conn, self.workspace_id, key)
         self.reader = ledger_rows.reader_identity(source, key) if source is not None else None
@@ -275,7 +276,7 @@ class _Step:
                 canonical = geometry.canonicalize(chunks)
             passages, overflow, document = file_passages.project_file(
                 self.config, self.source, canonical, corpus=corpus, geometry=geometry,
-                workspace_id=self.workspace_id, parse_outcome=outcome,
+                workspace_id=self.workspace_id, parse_outcome=outcome, git_state=self.git_state,
             )
         except DocumentLimitExceeded as exc:
             if is_moment(exc.cause):

@@ -13,6 +13,7 @@ from daecore.config import Config
 from daecore.ignore_policy import WorkspaceIgnore, ignore_file_digest
 from daecore.retrieval import sweep, workspace_resolution
 from daecore.retrieval.build.ledger_rows import ledger_time
+from daecore.retrieval.corpus_date import GitState
 from daecore.stage_timings import stage
 from daecore.storage.index import connections, errors, file_ledger, generations
 
@@ -104,7 +105,7 @@ class FileTurnDispatcher:
             action = sweep.mark_observed(conn, config, key, policy, datetime.now(UTC))
             return MarkedEdit(config, key, generations.generation_token(config.index_path), action)
 
-    def _turn(self, config, key, *, foreground, embed, now, observe=False, marked=None):
+    def _turn(self, config, key, *, foreground, embed, now, observe=False, marked=None, git_state=None):
         with self._connection(config, foreground=foreground) as conn:
             if isinstance(conn, str):
                 return conn
@@ -122,7 +123,7 @@ class FileTurnDispatcher:
             turns = sweep.workspace_turns(config, conn, config.workspace_id, config.repo_root,
                                           sources=sweep.workspace_sources(policy), policy_sha256=policy.policy_hash,
                                           ignore_rules=WorkspaceIgnore(config.repo_root, policy.ignore_patterns),
-                                          embed=embed, now=now or datetime.now(UTC))
+                                          embed=embed, now=now or datetime.now(UTC), git_state=git_state)
             return turns.take(key) if turns is not None else 'policy'
 
     def foreground(self, config, key: str, *, embed, now: datetime | None = None) -> str | None:
@@ -196,29 +197,32 @@ class FileTurnDispatcher:
             return PassResult(end, {'examined': len(surveyed.files)})
 
     def drain_pass(self, config, *, embed, now=None, on_turn=None):
-        """Seek through pending keys once, reporting contention separately from exhaustion."""
+        """Seek through pending keys once, reporting contention separately from exhaustion. The pass reads each
+        repository its files live in once, for all of their dates."""
         done = Counter()
         after = ''
         unexamined = False
         pending = False
-        while after is not None:
-            with self._connection(config, foreground=False) as conn:
-                if isinstance(conn, str):
-                    return PassResult(conn, dict(done))
-                page = file_ledger.due_page(conn, config.workspace_id, ledger_time(now or datetime.now(UTC)), after=after)
-            if page is None:
-                break
-            pending = True
-            keys, after = page
-            for key in keys:
-                action = self._turn(config, key, foreground=False, embed=embed, now=now)
-                if action in {'deferred', 'policy', 'index-fault', 'no-index', 'contract'}:
-                    return PassResult(action, dict(done))
-                if action is not None:
-                    unexamined |= action == 'unexamined'
-                    done[action] += 1
-                    if on_turn is not None:
-                        on_turn(key, action)
+        with closing(GitState()) as git_state:
+            while after is not None:
+                with self._connection(config, foreground=False) as conn:
+                    if isinstance(conn, str):
+                        return PassResult(conn, dict(done))
+                    page = file_ledger.due_page(conn, config.workspace_id, ledger_time(now or datetime.now(UTC)),
+                                                after=after)
+                if page is None:
+                    break
+                pending = True
+                keys, after = page
+                for key in keys:
+                    action = self._turn(config, key, foreground=False, embed=embed, now=now, git_state=git_state)
+                    if action in {'deferred', 'policy', 'index-fault', 'no-index', 'contract'}:
+                        return PassResult(action, dict(done))
+                    if action is not None:
+                        unexamined |= action == 'unexamined'
+                        done[action] += 1
+                        if on_turn is not None:
+                            on_turn(key, action)
         if unexamined:
             return PassResult('unexamined', dict(done))
         return PassResult('visited' if done else 'waiting' if pending else 'empty', dict(done))

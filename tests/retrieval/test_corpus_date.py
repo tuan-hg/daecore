@@ -117,7 +117,7 @@ def _fake_git(walk_stdout: str, tracked=None):
         if "status" in cmd:
             return completed(cmd, 0, stdout="", stderr="")
         if "ls-tree" in cmd:
-            return completed(cmd, 0, stdout="".join(f"{path}\x00" for path in tracked),
+            return completed(cmd, 0, stdout="".join(f"100644 blob {'a' * 40}\t{path}\x00" for path in tracked),
                                                stderr="")
         if "--name-only" in cmd:
             output = walk_stdout
