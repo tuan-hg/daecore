@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -52,12 +51,10 @@ def render(tools=None) -> str:
         '**Tools:** ' + ' · '.join(f'[`{tool.name}`](#{tool.name})' for tool in tools), '',
     ]
     for tool in tools:
-        description = tool.description or ''
-        # A description can contain its own Markdown examples.
-        fence = '`' * max(3, max(map(len, re.findall(r'`+', description)), default=0) + 1)
+        # Served descriptions are plain prose, code spans and dash lists, so
+        # they read the same as Markdown and fill the page's width.
         lines.extend([
-            f'## `{tool.name}`', '', 'Description:', '',
-            fence + 'text', description, fence, '',
+            f'## `{tool.name}`', '', tool.description or '', '',
             '<details>', '<summary>Input schema (Click to expand)</summary>', '', '```json',
             json.dumps(tool.input_schema, ensure_ascii=False, indent=2, sort_keys=True),
             '```', '', '</details>', '',
