@@ -55,6 +55,15 @@ def test_every_description_is_within_budget_unindented_and_unwrapped():
         assert not re.findall(r'[^\n]\n(?!\n|- )[^\n]*', description), tool.name
 
 
+def test_descriptions_that_list_citation_problems_name_every_one():
+    """A citation problem a reply can flag but no description names leaves the agent guessing at its repair."""
+    from daecore.link_contract import SUPPORT_PRIORITY
+
+    tools = {tool.name: tool for tool in _served_tools()}
+    for name in ('recall', 'health', 'update_citations'):
+        assert [status for status in SUPPORT_PRIORITY if f'`{status}`' not in tools[name].description] == [], name
+
+
 def test_every_argument_that_takes_memory_text_says_how_to_name_work():
     tools = {tool.name: tool for tool in _served_tools()}
 

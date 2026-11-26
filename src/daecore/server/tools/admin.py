@@ -190,7 +190,9 @@ def health(
     `memory_search` and `notices` before concluding that nothing relevant
     exists. Health diagnoses the service, not one write: to learn a lost
     write's result, repeat the identical call within the hour, which replays
-    it. To work through `recheck`, read each memory's claim, unless you
+    it; a code reference acknowledgment or its withdrawal runs again
+    against current state instead. To work through
+    `recheck`, read each memory's claim, unless you
     already reviewed it, and the cited source: correct a claim that no longer
     holds; otherwise call the named repair tool with the given tokens.
     These are indexed support judgments, within this reader's visibility.
@@ -205,14 +207,16 @@ def health(
     route last served on in this process, and each route's latest success
     and standing failure with their times and worker sessions; it is not a
     fresh inference test. A model is `warming` until its recall route first
-    serves. A `degraded` model names its `failure`, which only a later real
-    inference on that route clears; `recovery` gives the phase of the GPU
+    serves. A `degraded` model may name its `failure`, which only a later
+    real inference on that route clears, or its `recovery`, which gives the
+    phase of the GPU
     or CPU worker's recovery, or of the model's own, its failed attempts and
     the seconds until the next use retries it. The embedder's
     `semantic_retrieval` and the reranker's `calibrated_reranking` say
     whether recall gets that complete result now, null before it has served.
     `citations` counts current memory citations needing rechecking (`gone`,
-    `changed` or probably `moved`; `pending` is not yet judged), and
+    `changed`, probably `moved`, or `unresolved`: missing or hidden here, so
+    check before removing; `pending` is not yet judged), and
     `recheck` gives the first five memories holding them, owned first, worst
     first, then newest, each with the repair its worst citation needs: the
     citation, its file, the repair tool and its revision tokens, as recall's

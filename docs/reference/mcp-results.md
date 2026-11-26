@@ -90,9 +90,10 @@ their exact strings, with `body_dates` keyed by the same IDs.
 
 Required dates, note counts, correction, support and origin facts remain visible.
 Every reply that shows a memory with notes carries `annotations` with their `total`,
-and a memory without notes carries none; `annotations.hint` appears while some
-notes are not shown, and `inspect` lists every note. When a reply has space, it can
-add whole notes (recall, browse and `explore_link`), compact correction context,
+and a memory without notes carries none; except in `explore_link`, which gives
+only the `total`, `annotations.hint` appears while some notes are not shown, and
+`inspect` lists every note. When a reply has space, it can
+add whole notes (recall and browse), compact correction context,
 origin labels, selected browse text or nearby source context. Explicitly requested
 sections keep priority. Automatic additions do not change ranking, selected IDs,
 saved text or edit tokens.
@@ -261,7 +262,10 @@ is kept by its agent and has none.
   references no registered workspace ever held (`not_tracked`), which are never
   a problem; `telemetry` also counts those out of view (`out_of_view`).
 - **`citations`** counts visible current citations whose support is changed,
-  gone or probably moved; pending evaluation is separate. `health` gives the
+  gone, probably moved or unresolved, meaning the cited target is missing or
+  hidden from this reader, as when its source or workspace is disconnected;
+  check access before removing the citation. Pending evaluation is separate.
+  `health` gives the
   first five memories holding them, owned first, worst first, then newest, each
   with the repair its worst citation needs, and its `next` names the `browse`
   call that lists them all; `daecore memory health -v` lists every one.
@@ -336,7 +340,8 @@ See [memory behavior](../architecture/memory.md#correct-the-claim-that-is-alread
 ## Recover a lost response or continue a read
 
 Within the replay window, retry the identical mutation arguments. A committed
-retry does not apply the change again. `retry.replayed` and
+retry does not apply the change again, except a code reference acknowledgment
+or its withdrawal, which runs again on the present state. `retry.replayed` and
 `retry.result_availability` distinguish the recorded result from current state;
 old receipt tokens are not newly verified tokens. After the window, inspect
 current state before deciding on another write. An unsupported old argument,

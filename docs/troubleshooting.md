@@ -357,7 +357,9 @@ does not prove that the operation stopped or that the service is down. For an
 uncertain memory write, retry the identical call within an hour, from the same
 agent app, with the same workspace and arguments. A call that already committed
 is replayed with `retry.replayed`, not run again; if its result has changed since,
-the reply shows the current state and says this call wrote nothing. Different
+the reply shows the current state and says this call wrote nothing. A code
+reference acknowledgment or its withdrawal is the exception: it runs again
+against the current state. Different
 wording is not the same retry. For other operations, read the reported action,
 and run `daecore status` and `daecore doctor` when you need to check the
 installation yourself. The [environment reference](reference/environment.md)

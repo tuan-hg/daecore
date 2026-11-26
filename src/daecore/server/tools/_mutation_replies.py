@@ -6,6 +6,7 @@ from daecore.memory.correction import CorrectionTargetChangedError
 from daecore.memory.correction_dependencies import CorrectionIsolationError
 from daecore.server.attribution import InvalidModelDeclaration, declared_model
 from daecore.server.packets import PendingToolResult, exception_outcome, failure_text
+from daecore.server.refusals import next_step
 
 
 def finish(factory, *, outcome: str, code: str | None = None,
@@ -39,6 +40,13 @@ def failed_from(factory, exc, **fields):
         fields['retirement'] = retirement_of(exc.memory_id)
     if exc.code == 'memory_changed' and isinstance(exc, CorrectionTargetChangedError):
         fields['action'] = 'Read the target and replacement again before choosing a correction.'
+    retirement = fields.get('retirement') or {}
+    if exc.code == 'memory_retired' and 'retirement_revision' not in retirement:
+        # Readoption needs the token, which a retirement with a current replacement, or with a path that cannot be
+        # established, never carries: that replacement is corrected instead, and any other path inspected first.
+        fields['action'] = ('Correct the current replacement `retirement` names as `current_id` with correct_memory, '
+                            'or save different wording.' if retirement.get('current_id')
+                            else next_step('readoption_ineligible').action)
     if isinstance(exc, CorrectionIsolationError):
         return failed(factory, exc.code, str(exc), refused=False, retryable=retryable,
                       action=str(exc), by='agent' if retryable else 'operator', **fields)

@@ -174,10 +174,10 @@ def browse(
       that carry it. Each item then shows that number.
     - include: record_facts adds citation count, lifecycle and tier;
       link_counts, each condition's items and occurrences; full_text gives
-      whole bodies and fewer items per page; totals sizes the listing
+      whole bodies, cut only past a page, and fewer items per page; totals sizes the listing
       exactly before paging it, or says why it cannot.
 
-    Reading the reply: items carry id, memory_revision, a preview, and
+    Reading the reply: items carry id, a memory's memory_revision, a preview, and
     recorded_at with its time_basis. A retired item shows state retired,
     retired_at and replaced_by. inspect or full_text opens shortened text.
     A cursor means more may remain, even after a short or empty page. No
@@ -250,8 +250,8 @@ def fetch_stats(
     """Count saved memory and document passages exactly, optionally grouped by
     up to two dimensions; it returns numbers, never the records. Use when the
     answer is a number or a split: how many match, how they divide by author,
-    kind, state, workspace or link. Use browse with the same where to list
-    what a count counted, and recall for relevant answers.
+    kind, state, workspace or link. Use browse with the same from, where and
+    workspaces to list what a count counted, and recall for relevant answers.
 
     query holds from, where, group, measure and reports; the schema names
     every key and its allowed values. where means what it means in browse:
@@ -283,8 +283,8 @@ def fetch_stats(
     - Unknown attribution is a null bucket, and inapplicable means that kind
       of record cannot carry the fact. Model names ignore case and
       separators; the most frequent spelling is shown.
-    - To list a bucket, call browse with the same where plus the bucket's
-      value: a creator or contributor bucket goes in created_by or
+    - To list a bucket, call browse with the same from, where and workspaces
+      plus the bucket's value: a creator or contributor bucket goes in created_by or
       contributed_by with exact true, a named_file bucket in named_file with its
       named_file_match, a document bucket in source_path, a date bucket in
       recorded_from and recorded_to (the null one is dated false). A link

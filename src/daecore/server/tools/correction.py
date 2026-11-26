@@ -111,7 +111,7 @@ def correct_memory(
     Reading the reply: `outcome` is `replaced`, `retired` or `merged`, with
     `correction_id` (what `revert_correction` takes), the `retired` targets
     and, with a replacement, its short `id` and `memory_revision`.
-    `citations_dropped` gives each citation not carried with its `reason`:
+    `citations_dropped` groups dropped citations by `target_id` and `reason`:
     `cites_retired_memory`, `cites_replacement`, `quote_not_in_new_text`
     (its quoted words are not once in the new text), `stale` or
     `over_limit`. `notes_left` shows the notes each target keeps.
@@ -119,10 +119,13 @@ def correct_memory(
     targets. An identical retry within an hour replays the committed result
     (`retry.replayed`).
 
-    Refusals: a retired target (`target_retired`): `retirement` says how
-    and names its current replacement when one exists; correct that one. An
-    unknown id (`not_found`), one that is not a memory (`invalid_id`) or a
-    prefix several share (`ambiguous_id`): use an id a read tool returned.
+    Refusals: a retired memory (`target_retired`): if the message names a
+    citation, such as `citations[0]`, revise or drop that citation, citing
+    the `current_id` in `retirement` or other current evidence; otherwise a
+    target retired: `retirement` says how and names its current replacement
+    when one exists; correct that one. An unknown id (`not_found`), one that
+    is not an owned `mem_` memory (`invalid_id`) or a prefix several share
+    (`ambiguous_id`): use an id a read tool returned.
     One that re-syncs from a source document (`authority_denied`): change it
     at its source. An empty or over-long reason, a wrong target count, two
     ids naming one memory, or text missing or given against the operation
@@ -252,7 +255,7 @@ def _apply(packet, operation, targets, request, *, new_content, replacement_revi
 def revert_correction(
     correction_id: Annotated[str, Field(description=(
         'The `corr_` id correct_memory returned (short form or unique prefix of at least 8 '
-        "characters), not a memory id; a memory id is refused with the correction that last changed it. If the "
+        "characters), not a memory id; a memory id is refused with a hint about its latest change. If the "
         'result was lost, the `correction` events inspect shows on a target carry its id.'
     ))],
     model: Model,
@@ -281,8 +284,10 @@ def revert_correction(
     identical retry within an hour replays the committed result
     (`retry.replayed`).
 
-    Refusals: a memory id or malformed id (`invalid_id`): the message names
-    the correction that last changed that memory. An unknown id (`not_found`)
+    Refusals: a malformed id or a memory id (`invalid_id`): pass the `corr_`
+    id from the correction's reply or a target's inspected history; for a
+    memory id, follow the message's hint about its latest change. An unknown
+    id (`not_found`)
     or a prefix several share (`ambiguous_id`): check it against the
     correction's reply or a target's history. A correction already reverted,
     or whose targets are current again (`correction_inactive`): nothing is

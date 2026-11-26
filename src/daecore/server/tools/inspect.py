@@ -92,15 +92,15 @@ def inspect(
     location. Follow `cursor`
     until absent. Events, lineage, bodies and
     code_references share it; bodies page up to 32 whole records toward 24,000 bytes,
-    dated in `body_dates`. Items keep `recorded_at` and `time_basis`.
-    links=true lists every held link, followed or not, with status, reasons
-    and repairs; `explore_link` walks resolved links up to 3 hops.
+    dated in `body_dates`. links=true lists its citations and written links both ways, followed or
+    not, with status, reasons and repairs; `explore_link` also walks
+    replacements and outlines, up to 3 hops.
 
     Reading the reply: a retained memory's first page returns its whole body
     even when retired, with origin, dates, citations, active notes and, for
     owned memory, tier and lifecycle. Copy `memory_revision` into edits; a
-    note edit also names its `note_id`. `current` describes retained state,
-    not truth. An imported memory names its `source_path` and
+    note edit also names its `note_id`. `state` describes retention, not
+    truth. An imported memory names its `source_path` and
     `section_path`; a piece of a longer file adds `piece`: its `number` of
     `count` and the `previous_id` and `next_id` pieces.
     `correction` separates the immediate `replaced_by` from the resolved
@@ -119,7 +119,7 @@ def inspect(
     shows its indexed text and source dates. A `doc_` pages the indexed file
     or heading within 24,000 bytes: join `content` in `offset_chars` order;
     `original_chars` is the full length.
-    With links=true, the reply holds `root`, `items` (type, direction,
+    With links=true, the reply holds `root`, `items` (`kind`, direction,
     `owner` body, note with its `note_id` or document, `edge_id`, `status`,
     unavailable `reason`, `repair`) and `cursor`.
     A `corr_` id takes no other argument and shows one correction: its

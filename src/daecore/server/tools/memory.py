@@ -81,7 +81,7 @@ def remember(
 ) -> RememberPacket:
     """Save one durable fact, decision, preference, plan or verified finding as
     memory for future sessions, with citations to its sources. Returns the
-    memory's id and edit tokens, and related memories to compare.
+    memory's id and `memory_revision`, and related memories to compare.
 
     Use in the same turn when a point settles, the user asks you to keep
     something, or work will continue in a later session. Use evidence
@@ -125,9 +125,10 @@ def remember(
     identical retry within an hour replays the committed result
     (`retry.replayed`).
 
-    Refusals: exact retired wording (`memory_retired`): review the retirement
-    details it returns, then pass `readopt` with its `retirement_revision` and
-    a new reason, or save different wording. A current replacement exists
+    Refusals: exact retired wording (`memory_retired`): read `retirement`.
+    With a `current_id`, correct that replacement with `correct_memory`; with
+    a `retirement_revision`, pass `readopt` with it and a new reason; or save
+    different wording. A current replacement exists
     (`current_replacement_required`): correct that memory with
     `correct_memory` instead. A quote missing from its text or repeated in it
     (`quote_not_found`, `ambiguous_quote`), or a citation target that is
@@ -273,9 +274,11 @@ def update_citations(
     cited source first; indexed targets are snapshots, not a live check. If
     the claim no longer holds, correct it with `correct_memory` instead. To
     repair a flagged citation: `changed`, renew it once the source still
-    supports the claim; moved, edit it to the target and quotes it should
+    supports the claim; `moved`, edit it to the target and quotes it should
     have now; `gone`, remove it, which is the repair when the source no
-    longer exists. Renewing records support again; it cannot prove the
+    longer exists; `unresolved`, the cited target is missing or hidden from
+    you, perhaps behind a disconnected source or workspace: check access
+    before removing it. Renewing records support again; it cannot prove the
     source's claims. All changes in one call apply or none do, and each
     citation is named once. Citations you do not mention stay; removing one
     retracts only the link.
@@ -295,8 +298,12 @@ def update_citations(
     renewal whose source is gone, or whose quote no longer occurs exactly
     once: remove or edit that citation instead. A changed memory
     (`memory_changed`): read it again before deciding. A retired memory
-    (`target_retired`): `retirement` names its replacement; change that one.
-    Imported memory (`authority_denied`): its evidence changes at its source.
+    (`target_retired`): if the message names a citation, such as `add[0]`,
+    keep this memory and revise or drop that citation, citing the
+    `current_id` in `retirement` or other current evidence; otherwise this
+    memory retired, so inspect `retirement` and any `current_id` before
+    deciding whether the edit belongs there. Imported memory (`invalid_id`):
+    its evidence changes at its source.
     Over 32 changes or 32
     active citations: split the call or remove first. A quote missing from the
     text or repeated in it: fix the quote.

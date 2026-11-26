@@ -70,7 +70,8 @@ TOOL_TEXT = {
          '  cut, false the stored labels. label groups by stored labels and\n'
          '  strict_label by that cut; a record with several labels counts in each.\n'
          '  To list a label bucket, browse with that label and strict false; a\n'
-         '  strict_label bucket lists with the label alone.\n'
+         '  strict_label bucket lists with the label alone, its null bucket with\n'
+         '  scored false.\n'
          '- A record counts once per bucket.'),
         ('Unknown attribution is a null bucket', 'Unknown attribution, or the strict_label of a record the classifier\n'
                                                  '  never scored, is a null bucket'),

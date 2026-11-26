@@ -52,6 +52,37 @@ def test_refusal_and_inspection_offer_the_same_token_and_identical_retry_replays
     assert refused['outcome'] == 'refused' and store.get(original.id).is_current
 
 
+def test_a_refusal_over_a_current_replacement_says_to_correct_it_rather_than_readopt(served):
+    """Readoption needs a token that a retirement with a current replacement never carries, so the refusal's
+    next step must lead to that replacement instead of to a token the agent cannot have."""
+    tools, _base, store = served
+    old, new = [store.remember(body).record for body in ('Use port 5001.', 'Use port 5002.')]
+    _retire(store, old, winner=new)
+    refusal = rendered(tools['remember'](content=old.content, model=None))
+    assert refusal['error']['code'] == 'memory_retired'
+    assert refusal['retirement']['current_id'] == shown(new.id)
+    assert 'retirement_revision' not in refusal['retirement']
+    action = refusal['error']['action']
+    assert 'correct_memory' in action and 'current_id' in action and 'readopt' not in action
+
+
+def test_a_refusal_whose_retirement_path_cannot_be_established_says_to_inspect_it(served, monkeypatch):
+    """Without a token or a current replacement, the only safe next step is reading the history first."""
+    import daecore.memory.correction_state as state
+    from daecore.server.refusals import next_step
+
+    tools, _base, store = served
+    first, second, third = [store.remember(body).record for body in ('First.', 'Second.', 'Third.')]
+    _retire(store, first, winner=second)
+    _retire(store, second, winner=third)
+    _retire(store, third)
+    monkeypatch.setattr(state, 'READOPTION_MAX_HOPS', 1)
+    refusal = rendered(tools['remember'](content=first.content, model=None))
+    assert refusal['error']['code'] == 'memory_retired'
+    assert not {'retirement_revision', 'current_id'} & set(refusal['retirement'])
+    assert refusal['error']['action'] == next_step('readoption_ineligible').action
+
+
 def test_terminal_inspection_keeps_retirement_and_later_adoption_as_distinct_facts(served):
     tools, _base, store = served
     a, b = [store.remember(body).record for body in ('Use port 5001.', 'Use port 5002.')]

@@ -230,11 +230,12 @@ def annotate_memory(
     again. An unknown note (`annotation_unknown`): copy its `note_id` from
     inspect's `notes`.
     References neither flagged nor acknowledged now
-    (`code_references_not_flagged`), unknown before the first check publishes
-    (`code_references_unavailable`), or that returned or disappeared again
+    (`code_references_not_flagged`), or that returned or disappeared again
     since you read them (`code_references_changed`, which changes none): the
     refusal lists them in `references`; inspect with include
-    ["code_references"] again.
+    ["code_references"] again. Before the first check publishes
+    (`code_references_unavailable`), nothing can be acknowledged: retry
+    after the next check.
     """
 
     from daecore.memory.action_preflight import (
