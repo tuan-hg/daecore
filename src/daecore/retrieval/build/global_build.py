@@ -11,7 +11,7 @@ from daecore import envconf, file_probe, term
 from daecore.config import Config
 from daecore.inference import residency
 from daecore.retrieval import embedders, freshness
-from daecore.retrieval.build import discovery
+from daecore.retrieval.build import discovery, precommit
 from daecore.retrieval.build import publication as build_publication
 from daecore.retrieval.build import residency as build_residency
 from daecore.retrieval.build.source_selection import (
@@ -587,8 +587,6 @@ def _verify_before_commit(
 
     Returns the reason the configuration revision withholds publication, or None when the flip may go ahead.
     """
-    from daecore.retrieval.build.identity import BuildIdentityError
-
     drift_notes: list[str] = []
     for entry in registry.enabled_workspaces():
         pcfg = resolved_workspace_configs.get(entry.workspace_id)
@@ -598,18 +596,9 @@ def _verify_before_commit(
                 inventory=discovery._workspace_discovery_eligible(pcfg),
             )
     freshness._report_publication_drift(drift_notes)
-    if precommit_validator is not None:
-        precommit_validator(target)
-    if sealed.current().sha256 != sealed.contract.sha256:
-        raise BuildIdentityError(
-            "build semantic inputs changed after candidate admission; "
-            "retry the refresh against one stable artifact set"
-        )
-    return discovery.config_revision_gate(
-        list(resolved_workspace_configs.values()),
-        root_config=config,
-        registry=registry,
-    )
+    revision = precommit.ConfigRevision.from_configs(config, registry, resolved_workspace_configs.values())
+    return precommit.check(target, revision, precommit_validator=precommit_validator,
+                           semantic_contract=(sealed.contract.sha256, sealed.current))
 
 
 def _drop_finalized_build_receipt(target: Path, target_encryption_key: bytes | None) -> None:

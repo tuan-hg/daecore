@@ -11,7 +11,7 @@ from daecore import envconf, file_probe
 from daecore.config import Config
 from daecore.documents.identity import normalize_path
 from daecore.retrieval import embedders, freshness, ingest_governor, workspace_resolution
-from daecore.retrieval.build import discovery, global_build, ledger_rows
+from daecore.retrieval.build import discovery, global_build, ledger_rows, precommit
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import ingestion_report as build_report
 from daecore.retrieval.build import publication as build_publication
@@ -252,9 +252,8 @@ def _publish_scoped_build(build: _ScopedBuild, target: Path, *, src_path: Path, 
             workspace,
             inventory=discovery._workspace_discovery_eligible(workspace),
         ))
-        config_withheld = discovery.config_revision_gate(
-            [workspace], root_config=build.config, registry=registry,
-        )
+        revision = precommit.ConfigRevision.from_configs(build.config, registry, [workspace])
+        config_withheld = precommit.check(target, revision)
         if config_withheld is not None:
             # Withheld exactly like a pre-flip interruption: the candidate
             # stays reusable, the enclosing finally releases the snapshot,

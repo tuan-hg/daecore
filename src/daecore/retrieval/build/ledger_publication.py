@@ -11,7 +11,7 @@ query-result withdrawals the switch causes. Nothing is left to an interrupted pu
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import ExitStack, closing
 from datetime import datetime
 from pathlib import Path
@@ -20,7 +20,14 @@ from daecore import envconf, file_probe
 from daecore.config import Config
 from daecore.memory.projection_outbox import journal_generation_withdrawals
 from daecore.retrieval import sweep
-from daecore.retrieval.build import discovery, global_build, ledger_candidate, state
+from daecore.retrieval.build import (
+    discovery,
+    global_build,
+    identity,
+    ledger_candidate,
+    precommit,
+    state,
+)
 from daecore.retrieval.build.ledger_candidate import LossNotProven
 from daecore.storage.index import connections, file_ledger, generations
 from daecore.storage.index import pointer as _pointer
@@ -32,6 +39,7 @@ class CannotPublish(ValueError):
 
 def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, target_encryption_key: bytes | None,
                              now: datetime, built: str | None = None, watched_quiet: Iterable[str] = (),
+                             precommit_validator: Callable[[Path], None] | None = None,
                              approved: Iterable[tuple[ledger_candidate.CandidateWorkspace,
                                                       ledger_candidate.Approval]] = ()) -> dict:
     """Publish the sealed ledger candidate at ``candidate_path`` in place of the served generation. The caller holds
@@ -44,8 +52,10 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
     ``DAECORE_ALLOW_EMPTY_REBUILD=1`` set again, and one that would leave nothing where the served generation holds
     passages or memories is refused unless that is set. A candidate built by setup or ``add`` is published only
     with ``approved``, each approved workspace with the approval its build applied, and only while each still
-    describes its workspace (``ApprovalStale``). The result names the generation now served, the workspaces owed
-    a sweep, and what was dropped.
+    describes its workspace (``ApprovalStale``). Just before the switch, the caller may veto publication and the
+    build's semantic inputs and configuration are rechecked. A configuration change returns
+    ``publication_incomplete`` with its reason. On success the result names the generation now served, the
+    workspaces owed a sweep, and what was dropped.
     """
     base = Path(root_config.index_path)
     served = global_build.resolve_rebuild_source(base)[0]
@@ -82,6 +92,24 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
     from daecore.testing.crashpoints import crashpoint
 
     crashpoint('ledger-publication-handed-over')
+
+    def current_contract():
+        bundle = identity.resolve_staged_embedder_bundle(root_config.embedder_model)
+        if bundle is None:
+            raise identity.BuildIdentityError('the staged embedder bundle is unavailable at publication')
+        geometry = identity.passage_geometry_for_config(root_config, embedder_bundle_path=bundle)
+        return identity.semantic_contract_for_build(
+            root_config, encrypted_index=True, resolved_config_sha256=basis['resolved_config_sha256'],
+            embedder_bundle_path=bundle, passage_counter_sha256=geometry.counter.identity,
+            passage_total_tokens=geometry.max_total_tokens,
+        )
+
+    withheld = precommit.check(
+        candidate_path, precommit.ConfigRevision(**basis['config_revision']), precommit_validator=precommit_validator,
+        semantic_contract=(receipt.semantic_contract_sha256, current_contract),
+    )
+    if withheld is not None:
+        return {'publication_incomplete': withheld}
     pointer = generations.commit_generation(base, candidate_path, encryption_key=target_encryption_key)
     crashpoint('ledger-publication-switched')
     _complete(pointer.path, target_encryption_key)

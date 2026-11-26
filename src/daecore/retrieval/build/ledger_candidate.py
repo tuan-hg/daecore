@@ -24,7 +24,7 @@ from daecore.config import Config
 from daecore.eligibility import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval import embedders, freshness, sweep
-from daecore.retrieval.build import candidate, identity, pipeline, state, vectors
+from daecore.retrieval.build import candidate, identity, pipeline, precommit, state, vectors
 from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.metrics import BuildMetrics
 from daecore.retrieval.corpus_date import GitState
@@ -148,6 +148,7 @@ def check_approval(workspace: CandidateWorkspace, approval: Approval):
 
 def ledger_basis(serving_path: Path | None, contract: BuildSemanticContract,
                  workspaces: tuple[CandidateWorkspace, ...], *, start: str,
+                 revision: precommit.ConfigRevision,
                  approvals: Mapping[str, Approval] | None = None, restore: str | None = None) -> dict:
     """What a ledger build starts from, all known before it walks a folder: the generation before it, how it
     starts (``copy``, ``fresh`` or ``cold``), the contract it builds under, each workspace it brings up to date
@@ -156,6 +157,8 @@ def ledger_basis(serving_path: Path | None, contract: BuildSemanticContract,
     return {
         'approved': {workspace_id: approval.sha256 for workspace_id, approval in sorted((approvals or {}).items())},
         'contract': contract.sha256,
+        'config_revision': asdict(revision),
+        'resolved_config_sha256': contract.resolved_config_sha256,
         'predecessor': None if serving_path is None else Path(serving_path).name,
         'restore': restore,
         'start': start,
@@ -205,9 +208,10 @@ def _start(root_config: Config, workspaces: tuple[CandidateWorkspace, ...], serv
     reason = (_copy_refusal(serving, serving_path, contract, geometry, target_encryption_key)
               if reuse_inference_artifacts else None)
     start = 'cold' if not reuse_inference_artifacts else 'copy' if reason is None else 'fresh'
+    revision = precommit.ConfigRevision.from_ledger_workspaces(root_config, workspaces)
     return LedgerStart(contract, geometry, bundle, start, reason,
-                       ledger_basis(serving_path, contract, workspaces, start=start, approvals=approvals,
-                                    restore=restore))
+                       ledger_basis(serving_path, contract, workspaces, start=start, revision=revision,
+                                    approvals=approvals, restore=restore))
 
 
 def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWorkspace, ...], candidate_path: Path,

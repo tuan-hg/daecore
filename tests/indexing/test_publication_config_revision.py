@@ -20,7 +20,7 @@ import pytest
 from daecore.config import load_config
 from daecore.paths import home
 from daecore.retrieval import embedders
-from daecore.retrieval.build import discovery, global_build, workspace_build
+from daecore.retrieval.build import discovery, global_build, precommit, workspace_build
 from daecore.retrieval.build import pipeline as pipeline_mod
 from daecore.storage.index import connections, metadata
 from daecore.storage.index.pointer import read_pointer
@@ -82,12 +82,30 @@ def _docs_stanza(wsid: str, *, ignore: str | None = None) -> str:
     return '\n'.join(lines)
 
 
-def _build(config):
+def _build(config, **options):
     with mock.patch.dict(os.environ), mock.patch.object(
         embedders, 'make_embedder', return_value=_FakeEmbedder(),
     ):
         os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
-        return global_build.build_global_index(config, load_registry())
+        return global_build.build_global_index(config, load_registry(), **options)
+
+
+def test_full_build_rechecks_model_bytes_after_the_caller_accepts(tmp_path, controlled_embedder_assets):
+    from daecore.retrieval.build.identity import BuildIdentityError
+
+    _seed_workspace(tmp_path)
+    sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
+    config = load_config()
+    _build(config)
+    predecessor = read_pointer(config.index_path)
+
+    def accept(_candidate):
+        (controlled_embedder_assets / 'model.onnx').write_bytes(b'changed before the switch')
+
+    with pytest.raises(BuildIdentityError, match='semantic inputs changed'):
+        _build(config, precommit_validator=accept)
+
+    assert read_pointer(config.index_path) == predecessor
 
 
 def _receipt_kinds() -> list[str]:
@@ -105,7 +123,7 @@ def test_fresh_home_template_revision_allows_publication(tmp_path):
     config = load_config()
 
     assert not (home() / 'daecore.toml').exists()
-    assert discovery.config_revision_gate([], root_config=config) is None
+    assert precommit.check(config.index_path, precommit.ConfigRevision.from_configs(config, None, [])) is None
 
 
 def test_intake_without_policy_hash_still_checks_root_availability(tmp_path):
@@ -120,7 +138,8 @@ def test_intake_without_policy_hash_still_checks_root_availability(tmp_path):
     entry = registry.get('ws-a')
     assert replace_workspace_if_current(entry, replace(entry, availability='missing', availability_revision=1))
     intake = replace(config, workspace_id='ws-a', policy_hash=None)
-    assert discovery.config_revision_gate([intake], root_config=config, registry=registry) == 'workspace-availability-changed'
+    revision = precommit.ConfigRevision.from_configs(config, registry, [intake])
+    assert precommit.check(config.index_path, revision) == 'workspace-availability-changed'
     assert 'config_publication_withheld' in _receipt_kinds()
 
 

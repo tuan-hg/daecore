@@ -21,6 +21,8 @@ from daecore.storage.index import connections, file_ledger
 from tests._helpers.held_files import held_open
 from tests.indexing.test_ledger_candidate import (
     _NOW,
+    _assess_current,
+    _build_id,
     _forced_fresh,
     _handoff,
     _note,
@@ -33,13 +35,161 @@ from tests.indexing.test_ledger_candidate import (
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
 
 
-def _publish(workspaces: _Workspaces, *, built: str | None = None, quiet=(), candidate=None) -> dict:
+def _publish(workspaces: _Workspaces, *, built: str | None = None, quiet=(), candidate=None, **options) -> dict:
     return publish_ledger_candidate(workspaces.config, candidate_path=candidate or workspaces.target,
-                                    target_encryption_key=None, now=_NOW, built=built, watched_quiet=quiet)
+                                    target_encryption_key=None, now=_NOW, built=built, watched_quiet=quiet, **options)
 
 
 def _served(workspaces: _Workspaces):
     return global_build.resolve_rebuild_source(workspaces.config.index_path)[0]
+
+
+def test_publication_withholds_a_sealed_candidate_after_registration_changes(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    predecessor = _served(workspaces)
+    workspaces.candidate('ws-a')
+    workspaces.add('ws-b', {'b.md': _note('b.md')})
+
+    published = _publish(workspaces)
+
+    assert published.get('publication_incomplete') == 'config-revision-advanced'
+    assert _served(workspaces) == predecessor
+    assert workspaces.target.is_file()
+
+
+@pytest.mark.parametrize('root_source', ['authority', 'source payload'])
+def test_a_sealed_candidate_is_withheld_after_a_workspace_declaration_changes(tmp_path, root_source):
+    import json
+
+    from daecore.config import config_from_source_payload
+    from daecore.paths import home
+    from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    predecessor = _served(workspaces)
+    root = workspaces.config
+    authority = root.config_path
+    original = authority.read_bytes()
+    if root_source == 'source payload':
+        root = config_from_source_payload({'sources': [{'name': 'docs', 'path': 'docs'}]}, repo_root=root.repo_root)
+        assert root.authority_geometry_hash is None
+    # The workspace resolves after the root. Restoring the original declaration after the seal makes even
+    # the authority-backed root current again. Only the policy the workspace built under is stale.
+    sync_authority_with_registry({'ws-a': docs_source_stanza('ws-a', files=('*.md',))})
+    workspaces.candidate('ws-a', root_config=root)
+    authority.write_bytes(original)
+
+    published = _publish(workspaces)
+
+    assert published.get('publication_incomplete') == 'config-revision-advanced'
+    assert _served(workspaces) == predecessor
+    events = (json.loads(line) for line in (home() / 'reindex_events.jsonl').read_text(encoding='utf-8').splitlines())
+    assert [event['scope'] for event in events if event['kind'] == 'config_publication_withheld'] == ['ws-a']
+
+
+def test_a_registry_revision_rejects_a_stopped_candidate_and_a_new_build_publishes(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from daecore.retrieval.build.candidate import CandidateCompatibility
+    from daecore.workspace.config_transaction import replace_workspace_if_current
+    from daecore.workspace.registry import load_registry
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    predecessor = _served(workspaces)
+    stopped_id = _build_id(_stopped(workspaces, monkeypatch, 'ws-a'))
+    assert _assess_current(workspaces, 'ws-a') is CandidateCompatibility.EXACT
+
+    # A later availability revision changes the build's registry evidence while keeping the same files and policy.
+    entry = load_registry().get('ws-a')
+    assert replace_workspace_if_current(entry, replace(entry, availability_revision=entry.availability_revision + 1))
+    assert _assess_current(workspaces, 'ws-a') is CandidateCompatibility.REJECT
+    assert _served(workspaces) == predecessor
+
+    _, result = workspaces.candidate('ws-a')
+    assert result['build_id'] != stopped_id
+    published = _publish(workspaces, built=result['build_id'])
+    assert 'generation' in published
+    assert _served(workspaces) == workspaces.target
+
+
+@pytest.mark.parametrize('when', ['before publication', 'during validation'])
+def test_publication_refuses_after_the_sealed_models_bytes_change(tmp_path, when):
+    from daecore.retrieval.build import identity
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    predecessor = _served(workspaces)
+    workspaces.candidate('ws-a')
+    bundle = identity.resolve_staged_embedder_bundle(workspaces.config.embedder_model)
+
+    def change_bytes(_candidate):
+        (bundle / 'model.onnx').write_bytes(b'different model contents')
+
+    options = {}
+    if when == 'before publication':
+        change_bytes(workspaces.target)
+    else:
+        options['precommit_validator'] = change_bytes
+    with pytest.raises(identity.BuildIdentityError, match='semantic inputs changed'):
+        _publish(workspaces, **options)
+
+    assert _served(workspaces) == predecessor
+
+
+def test_a_later_publication_rechecks_the_geometry_a_sealed_candidate_used(tmp_path, monkeypatch):
+    from daecore.retrieval.build import identity
+    from tests._helpers.chunk_geometry import character_geometry
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    predecessor = _served(workspaces)
+    workspaces.candidate('ws-a')
+    monkeypatch.setattr(identity, 'passage_geometry_for_config', lambda *args, **kwargs: character_geometry(limit=512))
+
+    with pytest.raises(identity.BuildIdentityError, match='semantic inputs changed'):
+        _publish(workspaces)
+
+    assert _served(workspaces) == predecessor
+
+
+def test_publication_rechecks_workspace_availability_after_the_caller_accepts(tmp_path):
+    from dataclasses import replace
+
+    from daecore.workspace.config_transaction import replace_workspace_if_current
+    from daecore.workspace.registry import load_registry
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    predecessor = _served(workspaces)
+    _, result = workspaces.candidate('ws-a')
+
+    def accept(_candidate):
+        entry = load_registry().get('ws-a')
+        assert replace_workspace_if_current(entry, replace(entry, availability='catchup',
+                                                          availability_revision=entry.availability_revision + 1))
+
+    published = _publish(workspaces, built=result['build_id'], precommit_validator=accept)
+
+    assert published.get('publication_incomplete') == 'workspace-availability-changed'
+    assert _served(workspaces) == predecessor
+
+
+def test_caller_can_veto_a_handed_over_candidate_and_publish_it_on_retry(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    predecessor = _served(workspaces)
+    _, result = workspaces.candidate('ws-a')
+    veto = ValueError('caller withheld the switch')
+
+    def validate(path):
+        assert path == workspaces.target
+        assert _handoff(path).phase == 'handed_over'
+        assert _served(workspaces) == predecessor
+        raise veto
+
+    with pytest.raises(ValueError) as stopped:
+        _publish(workspaces, built=result['build_id'], precommit_validator=validate)
+    assert stopped.value is veto
+    assert _served(workspaces) == predecessor
+
+    _publish(workspaces)
+    assert _served(workspaces) == workspaces.target
 
 
 def _owes(path, workspace_id: str) -> tuple[int, int, str | None]:

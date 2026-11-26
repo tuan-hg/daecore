@@ -33,8 +33,8 @@ import pytest
 
 from daecore.config import load_config
 from daecore.retrieval import freshness
-from daecore.retrieval.build import discovery, workspace_build
 from daecore.retrieval.build import ingest as build_ingest
+from daecore.retrieval.build import precommit, workspace_build
 from daecore.storage.index import chunk_projection, connections, model_policy, pointer
 from daecore.storage.index import generations as gens
 
@@ -111,7 +111,7 @@ def _workspace_harness(tmp_path, monkeypatch):
     # This harness owns only the exception boundary around pointer commit.
     # Authority-revision withholding has its own end-to-end suite; a synthetic
     # in-memory registry has no on-disk authority pair for that gate to prove.
-    monkeypatch.setattr(discovery, 'config_revision_gate', lambda *_a, **_k: None)
+    monkeypatch.setattr(precommit, 'check', lambda *_a, **_k: None)
     from daecore.retrieval.build import identity
     from tests._helpers.chunk_geometry import character_geometry
 
