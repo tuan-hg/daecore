@@ -99,9 +99,12 @@ daecore add /path/to/cedar --dry-run
 daecore add /path/to/cedar
 ```
 
-Run inside the directory, `daecore add` needs no path. Adding a workspace also
-connects that project's Claude Code memory at the next sync, unless you
-disconnected it or left it unticked in setup; see [agent memory](#agent-memory-sync).
+Run inside the directory, `daecore add` needs no path.
+
+> [!NOTE]
+> Adding a workspace also connects that project's Claude Code memory at the next
+> sync, unless you disconnected it or left it unticked in setup; see
+> [agent memory](#agent-memory-sync).
 
 Source selection and ignore rules belong in [the settings file](configuring.md).
 Repository-local `daecore.toml` and `.daecoreignore` files have no effect.
@@ -269,8 +272,10 @@ works; otherwise the old version keeps running with its data unchanged. The
 search is skipped when Daecore is turned off, nothing is indexed yet, a security
 alert is blocking reads or a scheduled forget is due, and the result says so.
 Read the reported result: a failed or interrupted update may need recovery.
-Upgrading the uv or pipx package alone does not update the runtime your agents
-use.
+
+> [!IMPORTANT]
+> Upgrading the uv or pipx package alone does not update the runtime your agents
+> use. Run `daecore update`.
 
 Update also refreshes Daecore's sections in your agent apps' files, including
 ones you edited, without asking per file. Keep personal instructions outside
@@ -325,8 +330,11 @@ To change installers while keeping memory and settings, follow
 Uninstall affects the whole installation. To disconnect one agent, follow the
 manual removal on [that agent's page](integrations/README.md#hosts).
 
-`daecore uninstall --purge` also removes the retained bundle, its key material
-and its lock files, and cannot be undone. A small record of the purge stays in
+> [!WARNING]
+> `daecore uninstall --purge` also removes the retained bundle, its key material
+> and its lock files, and cannot be undone.
+
+A small record of the purge stays in
 Daecore's per-user control folder (`%LOCALAPPDATA%\DaecoreControl` on Windows,
 `~/.local/state/daecore-control` elsewhere), so an agent session still running
 an older Daecore connection cannot start it again. That folder also keeps the
@@ -366,6 +374,6 @@ retrieval quality.
 
 ## Next steps
 
-- [Settings and workspace sources](configuring.md): what each workspace includes.
+- [Settings](configuring.md): what each workspace includes.
 - [Troubleshooting](troubleshooting.md): when a command reports a problem.
 - [Moving to another device](moving.md): export memories and add them elsewhere.

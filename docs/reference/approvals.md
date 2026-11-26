@@ -132,7 +132,7 @@ can create empty coordination files, and restore verification uses temporary
 scratch; the installation's content is unchanged. Apply rechecks the relevant
 source and destination state.
 
-[Intentional erasure](../erasure.md) has its own typed confirmation and undo
+[Erasing memory](../erasure.md) has its own typed confirmation and undo
 window. Neither a saved filter nor a successful preview is approval to erase.
 
 ## Source connections

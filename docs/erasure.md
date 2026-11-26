@@ -1,16 +1,19 @@
-# Deliberate memory erasure
+# Erasing memory
 
 `daecore forget` permanently erases saved memories you choose. For an ordinary
 fix, agents use `correct_memory` instead, which keeps the history. Erasure is a
 command-line operation; agents are not told to use it.
 
-**Permanent erasure includes the selected memories and all their older revisions.**
-Daecore normally waits 24 hours. Undo remains available until execution begins. Once erasure
-starts, Daecore cannot restore those memories. Newer replacements are erased only
+> [!WARNING]
+> Erasure is permanent and includes the selected memories and all their older
+> revisions. Once it starts, Daecore cannot restore them.
+
+Daecore normally waits 24 hours, and undo remains available until execution
+begins. Newer replacements are erased only
 if the selector directly includes them, as `--all` can do.
 Copies managed outside Daecore are unaffected.
 
-**Query logs are outside erasure scope.** They are encrypted per entry and kept
+Query logs are outside erasure scope. They are encrypted per entry and kept
 until deleted; `forget` does not remove them. Source-owned agent memories,
 workspace documents, original host files and host conversation histories are also
 outside this command's scope. Disconnect an agent memory source to revoke its mirror;

@@ -90,7 +90,7 @@ A reversed decision is part of what a project knows. A note saying "this was rev
 in search beside it, and the next agent might read only one of the two.
 
 **By design:** retired text stays stored until a person removes it. Removing text for good is a separate,
-deliberate step: [intentional erasure](erasure.md) shows what it would erase and asks you to confirm. Undo is for
+deliberate step: [erasing memory](erasure.md) shows what it would erase and asks you to confirm. Undo is for
 mistakes only; a real change of mind is a new correction with its own reason.
 
 ## Decisions live beside the documents they rest on

@@ -46,9 +46,9 @@ Daecore does not silently search only the beginning.
 
 ## Documents and synchronization
 
-Automatic discovery supports Markdown, text markup (reStructuredText, AsciiDoc
-and Org), PDF, DOCX and PPTX. Plain `.txt` files, logs, local HTML, CSV, JSON,
-JSONL and NDJSON files require explicit sources.
+Automatic discovery finds Markdown, reStructuredText, AsciiDoc, Org, PDF, Word
+(`.docx`) and PowerPoint (`.pptx`) files. Plain `.txt` files, logs, local HTML
+and records such as CSV, JSON, JSONL and NDJSON need a declared source.
 Document extraction reads existing text with explicit coverage and resource limits.
 OCR, protected files, legacy Office formats and embedded active content are
 unsupported. See [document formats](reference/document-formats.md) and

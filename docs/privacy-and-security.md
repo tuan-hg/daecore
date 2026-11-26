@@ -17,9 +17,12 @@ Agent memory files remain owned by their source. Review source paths and the sha
 boundary before connecting a source. See [agent memory consent](usage.md#agent-memory-sync).
 
 Workspace selection limits document results, including when requests come from
-different checkouts. It is not a confidentiality boundary for saved memories or connected agent
-memory. Use separate installations when memory must be kept apart. Daecore is
-not a multi-user access-control service.
+different checkouts.
+
+> [!IMPORTANT]
+> Workspaces are not a confidentiality boundary for saved memories or connected
+> agent memory. Use separate installations when memory must be kept apart.
+> Daecore is not a multi-user access-control service.
 
 Connected agents can read returned passages and use the enabled memory tools.
 Your host's permissions govern its tool calls. Instructions ask agents to treat
@@ -69,8 +72,10 @@ timing, and host/session identifiers when supplied. The default destination is
 `queries.jsonl` under the Daecore home. Each record is encrypted under the
 installation's telemetry key, including rotated and archived segments.
 
-Query logs are kept until deleted. Rotation preserves old encrypted segments;
-`forget` does not remove them. To stop future writes, set `[query_log] enabled =
+> [!NOTE]
+> Query logs are kept until you delete them, and `forget` does not remove them.
+
+Rotation preserves old encrypted segments. To stop future writes, set `[query_log] enabled =
 false` in [settings](configuring.md#installation-wide-tables), then run
 `daecore restart`. Existing history remains. `DAECORE_QUERY_LOG_PATH` can place
 the log elsewhere, so account for that path and its retained segments separately.
@@ -108,7 +113,7 @@ original evidence private, review any proposed excerpt yourself, and use the
 
 ## Erasure and retained copies
 
-[Deliberate erasure](erasure.md) removes the approved saved-memory records and
+[Erasing memory](erasure.md) removes the approved saved-memory records and
 their older revisions after the waiting period. Supported restore, import and
 rebuild paths consult the retained erasure record. This is not a wipe of every
 copy of the words, and deliberately saving the same text later creates a new

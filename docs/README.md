@@ -22,7 +22,7 @@ reports a problem, it names the next step, usually on a line that starts with
 
 - [Everyday use](usage.md): save and search, documents, agent memory, sync,
   status, updates and uninstalling.
-- [Settings and workspace sources](configuring.md): the settings file, which files
+- [Settings](configuring.md): the settings file, which files
   each workspace includes, and ignore rules.
 - [Troubleshooting](troubleshooting.md): find a problem by its symptom.
 - [Moving to another device](moving.md): export saved memories and add them on

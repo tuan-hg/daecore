@@ -188,8 +188,8 @@ Then add it:
 daecore add
 ```
 
-Markdown, reStructuredText, AsciiDoc, Org, PDF, Word and PowerPoint files are
-found automatically, within the
+Markdown, reStructuredText, AsciiDoc, Org, PDF, Word (`.docx`) and PowerPoint
+(`.pptx`) files are found automatically, within the
 [extraction limits](https://github.com/tuan-hg/daecore/blob/main/docs/reference/document-formats.md).
 Plain `.txt` files, logs, local HTML and records such as CSV and JSON need a
 [declared source](https://github.com/tuan-hg/daecore/blob/main/docs/configuring.md#workspace-sources-and-discovery).
@@ -222,7 +222,7 @@ agents are separate.
 |---|---|
 | Install and make the first connection | [Quickstart](https://github.com/tuan-hg/daecore/blob/main/docs/quickstart.md) |
 | Save, search, add documents, sync and update | [Everyday use](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md) |
-| Change settings | [Configuration](https://github.com/tuan-hg/daecore/blob/main/docs/configuring.md) |
+| Change settings | [Settings](https://github.com/tuan-hg/daecore/blob/main/docs/configuring.md) |
 | Find a problem by its symptom | [Troubleshooting](https://github.com/tuan-hg/daecore/blob/main/docs/troubleshooting.md) |
 | Move memories to another device | [Moving to another device](https://github.com/tuan-hg/daecore/blob/main/docs/moving.md) |
 | Understand storage, search and recovery | [Architecture](https://github.com/tuan-hg/daecore/blob/main/docs/architecture/README.md) |

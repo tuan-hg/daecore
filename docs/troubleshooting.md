@@ -1,7 +1,10 @@
 # Troubleshooting
 
-Find your problem below, or start with Doctor. Keep files and logs before trying
-a repair. To install, see the [quickstart](quickstart.md); for routine work,
+Find your problem below, or start with Doctor.
+
+> [!IMPORTANT]
+> Keep Daecore's files and logs as they are before trying a repair: recovery
+> often needs them. To install, see the [quickstart](quickstart.md); for routine work,
 [everyday use](usage.md).
 
 | Symptom | Section |
@@ -371,8 +374,11 @@ current failure. Query history has different content and retention rules: read
 
 An offline operation is running or left recovery work. Inspect `daecore status`
 for the owner and action. New work is refused while the installation cannot
-safely admit it; the barrier is not a stale lock to delete just to make a command
-run.
+safely admit it.
+
+> [!WARNING]
+> The barrier is not a stale lock. Deleting it, or the journal, to make a command
+> run can lose the state recovery needs.
 
 At an admitted recovery opportunity, Daecore continues or rolls back only when
 the operation's journal and validation establish a safe result. Corrupt,

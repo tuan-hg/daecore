@@ -20,7 +20,7 @@ not reach the other. To bring later memories over, export again.
 
 ## Before you start
 
-- Set up Daecore on the other device with [first use](quickstart.md). It does not need any projects or memories
+- Set up Daecore on the other device with [the quickstart](quickstart.md). It does not need any projects or memories
   yet, and it can also be a device you already use.
 - Update both devices with `daecore update`. Import never converts a file, so a file in a different stored format
   is refused.
@@ -36,7 +36,11 @@ not reach the other. To bring later memories over, export again.
 4. Daecore writes `daecore-memories-YYYY-MM-DD.daecore` and shows a six-word code once. Write the code down and
    keep it apart from the file.
 
-Anyone with both the file and the code can read your memories. Without the code, the file shows only its export
+> [!IMPORTANT]
+> Anyone with both the file and the code can read your memories, so keep them in
+> separate places.
+
+Without the code, the file shows only its export
 date, in its name. If the code never appeared, nobody can open the file; run the export again.
 
 ## Add the memories on the other device

@@ -1,4 +1,4 @@
-# Configuring Daecore
+# Settings
 
 Edit the installation's `daecore.toml` in Daecore's folder, normally
 `~/.daecore/daecore.toml`. Setup or `daecore relocate` may have recorded another
