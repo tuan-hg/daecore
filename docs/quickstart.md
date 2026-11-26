@@ -4,11 +4,6 @@ Install Daecore, connect an agent, and check that a memory saved in one session
 is there in a fresh one. Project documents are optional; memory works without
 them.
 
-> [!NOTE]
-> Daecore is not yet on PyPI. The install commands below work once `daecore` and
-> `daecore-core` are published. The later steps also apply to an existing
-> installation.
-
 ## Requirements
 
 | You need | Details |
@@ -41,8 +36,8 @@ Reopen the terminal and run `uv --version`; you should see a version number. The
 [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/)
 lists alternatives when WinGet is unavailable.
 
-<details>
-<summary>Use pipx instead (Click to expand)</summary>
+<details open>
+<summary>Use pipx instead</summary>
 
 Check `pipx --version`; automatic Python downloads need pipx 1.12 or later. To
 install pipx from an existing Python, run:
@@ -82,12 +77,14 @@ pipx install daecore
 daecore setup
 ```
 
+> [!TIP]
+> If `daecore` is not found afterwards, run `uv tool update-shell` or
+> `pipx ensurepath`, then reopen the terminal; see
+> [PATH troubleshooting](troubleshooting.md#daecore-is-not-found-after-installation).
+
 If your default Python is older than 3.12, add `--python 3.14` to the install
 command, and `--fetch-python=missing` for pipx. If local policy blocks Python
 downloads, install Python 3.12 or newer first and pass its path with `--python`.
-If `daecore` is not found afterwards, run `uv tool update-shell` or
-`pipx ensurepath`, then reopen the terminal; see
-[PATH troubleshooting](troubleshooting.md#daecore-is-not-found-after-installation).
 
 Setup prepares a managed runtime, downloads and verifies the models, and checks
 that the service is ready. On the way it asks two separate questions:
@@ -142,13 +139,16 @@ daecore setup --guide
    Which language style do Cedar project documents use? Check Daecore.
    ```
 
-The check succeeds when the agent finds the saved note through Daecore and
-answers from it. An answer from the current conversation alone does not count.
+> [!IMPORTANT]
+> The check succeeds only when the agent finds the saved note through Daecore
+> and answers from it. An answer from the current conversation alone does not
+> count.
+
 If the agent skips the tool, ask it to use Daecore explicitly; that proves tool
 access, not that the agent uses memory unprompted.
 
-<details>
-<summary>Check memory from the command line (Click to expand)</summary>
+<details open>
+<summary>Check memory from the command line</summary>
 
 ```bash
 daecore remember "Cedar project documents use UK English."
@@ -174,9 +174,10 @@ Then add it:
 daecore add
 ```
 
-Adding a workspace also connects that project's Claude Code memory at the next
-sync, unless you disconnected it or left it unticked in setup; that memory is
-then shared across the installation like any other.
+> [!NOTE]
+> Adding a workspace also connects that project's Claude Code memory at the next
+> sync, unless you disconnected it or left it unticked in setup. That memory is
+> then shared across the installation like any other.
 
 Markdown, reStructuredText, AsciiDoc, Org, PDF, Word (`.docx`) and PowerPoint
 (`.pptx`) files are found automatically, within the
