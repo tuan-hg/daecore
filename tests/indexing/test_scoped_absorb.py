@@ -685,24 +685,41 @@ def test_stored_vectors_are_reused_only_from_the_same_embedder_dim_and_sequence_
 
 def test_a_discovery_only_workspace_that_empties_is_refused(tmp_path, monkeypatch):
     """No declared source collapsed here, so only the empty-result guard stands before the delete."""
+    from daecore.retrieval.rebuild import rebuild_index
+    from daecore.storage.index.pointer import read_pointer
+
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
     monkeypatch.delenv("DAECORE_ALLOW_EMPTY_REBUILD", raising=False)
     root = _make_ws_root(tmp_path, "ws-a", "# A\n\nDiscovered words.\n")
+    neighbor = _make_ws_root(tmp_path, "ws-b", "# B\n\nThe neighbor keeps its passages.\n")
     index_path = tmp_path / "home" / "index.db"
     index_path.parent.mkdir(parents=True, exist_ok=True)
-    registry = Registry(workspaces=(_make_entry("ws-a", root),))
+    registry = Registry(workspaces=(_make_entry("ws-a", root), _make_entry("ws-b", neighbor)))
     _persist_registry_and_stanzas(registry, overrides={"ws-a": ""})
+    config = _load_config(root, index_path)
     with _patch_embedder():
-        build_global_index(_load_config(root, index_path), registry)
+        rebuild_index(config, registry)
+    pointer = read_pointer(index_path)
     before = _corpus_row_ids(index_path, "ws-a")
-    assert before
+    other = _corpus_row_ids(index_path, "ws-b")
+    assert pointer and before and other
     (root / "docs" / "main.md").unlink()
 
     with _patch_embedder(), pytest.raises(EmptyRebuildError, match="refusing to wipe"):
-        build_workspace_index(_load_config(root, index_path), registry, "ws-a")
+        rebuild_index(config, registry, workspace_id="ws-a")
 
+    assert read_pointer(index_path) == pointer
     assert _corpus_row_ids(index_path, "ws-a") == before
+    assert _corpus_row_ids(index_path, "ws-b") == other
+
+    monkeypatch.setenv("DAECORE_ALLOW_EMPTY_REBUILD", "1")
+    with _patch_embedder():
+        result = rebuild_index(config, registry, workspace_id="ws-a")
+    assert result["scoped"] and not result.get("publication_incomplete")
+    assert read_pointer(index_path).generation == pointer.generation + 1
+    assert not _corpus_row_ids(index_path, "ws-a")
+    assert _corpus_row_ids(index_path, "ws-b") == other
 
 
 # ---------------------------------------------------------------------------

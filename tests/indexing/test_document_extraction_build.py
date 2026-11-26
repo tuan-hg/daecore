@@ -271,29 +271,39 @@ def test_an_oversized_document_is_left_out_of_a_full_build(tmp_path, monkeypatch
         assert (entry.entry_kind, entry.stage) == ('admission', 'extraction')
 
 
-@pytest.mark.parametrize('build', ['scoped', 'full'])
+@pytest.mark.parametrize('build', ['scoped', 'full', 'cold'])
 @pytest.mark.parametrize('origin', ['discovered', 'declared'])
-def test_a_workspace_whose_only_document_is_left_out_is_emptied(tmp_path, monkeypatch, origin, build):
+def test_a_workspace_whose_only_document_is_left_out_is_emptied(tmp_path, monkeypatch, capsys, origin, build):
+    from types import SimpleNamespace
+
+    from daecore.cli.commands.sources import cmd_sources
     from daecore.retrieval import rebuild
+    from daecore.storage.index import file_ledger
     from daecore.workspace.registry import load_registry
 
     stanza = '' if origin == 'discovered' else (
-        '[[workspace."ws-discovery".sources]]\nname = "guide"\npath = "guide.pdf"\n'
-        '[workspace."ws-discovery".discovery]\ncascade = false\n')
+        '[[workspace."ws-discovery".sources]]\nname = "guide"\npath = "guide.pdf"\n')
     _entry, config, path = _built_document_workspace(tmp_path, monkeypatch, stanza, notes=False)
     with path.open('wb') as output:
         output.truncate(64 * 1024 * 1024 + 1)
-    if build == 'scoped':
-        rebuild.build_workspace_index(config, load_registry(), 'ws-discovery')
-    else:
-        rebuild.build_global_index(config, load_registry())
+    before = read_pointer(config.index_path)
+    result = rebuild.rebuild_index(config, load_registry(), workspace_id='ws-discovery' if build == 'scoped' else None,
+                                   cold=build == 'cold')
     # Unlike a moved root, the file is still there: its older copy goes and the reason is recorded.
+    assert not result.get('publication_incomplete')
+    assert read_pointer(config.index_path).generation == before.generation + 1
     assert not _documents(config)
     assert not _passages(config, 'guide.pdf')
-    assert _attention_entry(config, 'guide.pdf').reason == 'input byte limit exceeded (64 MiB)'
+    with closing(connections.open_db(config.index_path)) as conn:
+        row = file_ledger.read_file(conn, 'ws-discovery', 'guide.pdf')
+    assert (row.lane, row.verdict, row.detail) == (origin, 'left_out', 'input byte limit exceeded (64 MiB)')
+    capsys.readouterr()
+    cmd_sources(SimpleNamespace(workspace='ws-discovery', path='guide.pdf'))
+    assert 'input byte limit exceeded (64 MiB)' in capsys.readouterr().out
 
 
-def test_a_left_out_document_excuses_only_its_own_workspace_from_the_empty_guard(tmp_path, monkeypatch):
+@pytest.mark.parametrize('cold', [False, True], ids=['warm', 'cold'])
+def test_a_left_out_document_excuses_only_its_own_workspace_from_the_empty_guard(tmp_path, monkeypatch, cold):
     from daecore.config import load_config
     from daecore.retrieval import rebuild
     from daecore.retrieval.build import discovery
@@ -311,14 +321,16 @@ def test_a_left_out_document_excuses_only_its_own_workspace_from_the_empty_guard
     config = load_config(repo_root=tmp_path / 'repo')
     rebuild.build_global_index(config, load_registry())
     before = _passages(config)
+    pointer = read_pointer(config.index_path)
     assert {row[1] for row in before} == {'guide.pdf', 'notes.md'}
     notes.unlink()
     with path.open('wb') as output:
         output.truncate(64 * 1024 * 1024 + 1)
     # The other workspace emptied with nothing recorded, as a moved root would.
     with pytest.raises(discovery.EmptyRebuildError, match='refusing to wipe it'):
-        rebuild.build_global_index(config, load_registry())
+        rebuild.rebuild_index(config, load_registry(), cold=cold)
     assert _passages(config) == before
+    assert read_pointer(config.index_path) == pointer
 
 
 def test_sync_asks_for_no_rebuild_over_an_unchanged_document_without_text(tmp_path):
