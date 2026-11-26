@@ -22,6 +22,9 @@ from daecore.storage.index.shared_objects import BATCH_ROWS, SharedObjects, path
 STAGING_BYTES = 32 << 20
 # The most text one verification read holds at once, unless a single text is larger.
 READ_BYTES = 8 << 20
+# The most texts one ``prepare_texts`` transaction allocates. A writer keeps the identities of the last two such
+# batches ready, so a caller that prepares at most this many texts before binding them never prepares one twice.
+TEXT_BATCH = BATCH_ROWS
 BINDING_DDL = (
     'CREATE TABLE shared_payloads (id INTEGER PRIMARY KEY CHECK(id=1), '
     'catalog TEXT NOT NULL, catalog_identity TEXT NOT NULL, root TEXT NOT NULL)'

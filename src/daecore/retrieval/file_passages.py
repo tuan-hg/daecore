@@ -8,10 +8,12 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import batched
 
 from daecore.retrieval.build import source as build_source
 from daecore.stage_timings import stage
 from daecore.storage.index import chunk_projection
+from daecore.storage.index.payloads import TEXT_BATCH, payloads
 from daecore.storage.index.search_atoms import exact_text_sha256, vectors_for_texts
 
 
@@ -143,9 +145,11 @@ def apply_change(conn, cur, change: PassageChange) -> int:
         cur.execute("DELETE FROM chunk_parents WHERE id = ?", (parent_id,))
     for parent in change.overflow_parents:
         chunk_projection.stage_chunk_parent(conn, chunk=parent, now_epoch=now_epoch)
-    for chunk in change.to_insert:
-        chunk_id = chunk_projection.resolve_chunk_id(chunk, workspace_id=change.workspace_id)
-        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=change.vectors[chunk_id], now_epoch=now_epoch)
+    for window in batched(change.to_insert, TEXT_BATCH):
+        _prepare_texts(conn, [chunk['content'] for chunk in window])
+        for chunk in window:
+            chunk_id = chunk_projection.resolve_chunk_id(chunk, workspace_id=change.workspace_id)
+            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=change.vectors[chunk_id], now_epoch=now_epoch)
     # The file's document moves with its passages: rewritten when its bytes changed, removed when the file no
     # longer projects any.
     if change.document is not None:
@@ -157,12 +161,21 @@ def apply_change(conn, cur, change: PassageChange) -> int:
     # its exact text changed, when it takes its new text's vector.
     projected = {chunk_projection.resolve_chunk_id(chunk, workspace_id=change.workspace_id): chunk
                  for chunk in change.passages}
-    for chunk_id in change.unchanged:
-        chunk_projection.refresh_chunk_projection(
-            conn, chunk_id, chunk=projected[chunk_id], now_epoch=now_epoch,
-            embedding=change.vectors[chunk_id] if chunk_id in change.retexted else None)
+    for window in batched(change.unchanged, TEXT_BATCH):
+        _prepare_texts(conn, [projected[chunk_id]['content'] for chunk_id in window if chunk_id in change.retexted])
+        for chunk_id in window:
+            chunk_projection.refresh_chunk_projection(
+                conn, chunk_id, chunk=projected[chunk_id], now_epoch=now_epoch,
+                embedding=change.vectors[chunk_id] if chunk_id in change.retexted else None)
     enqueue_query_result_withdrawals(conn, sorted(change.to_delete))
     return now_epoch
+
+
+def _prepare_texts(conn, texts: list[str]) -> None:
+    """Allocate these texts' shared identities in one batch, so binding each passage to its text needs no
+    transaction of its own."""
+    if texts:
+        payloads(conn).prepare_texts(texts)
 
 
 __all__ = ['PassageChange', 'apply_change', 'check_index_contracts', 'plan_change', 'project_file',

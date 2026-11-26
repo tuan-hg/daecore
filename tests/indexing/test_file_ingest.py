@@ -302,6 +302,34 @@ def test_a_left_out_file_that_changes_and_is_then_locked_waits_its_turn(tmp_path
     assert _ingest(root, 'blank.md').row.verdict == 'indexed'
 
 
+def test_a_file_stores_its_passage_texts_in_batches_however_many_it_has(tmp_path, monkeypatch):
+    from daecore.storage.index.payloads import IndexPayloads
+
+    root = _workspaces(tmp_path, **{'ws-a': {'short.md': _NOTE, 'long.md': _NOTE}})['ws-a']
+    batches = []
+    prepare = IndexPayloads.prepare_texts
+
+    def counted(self, texts):
+        texts = list(texts)
+        batches.append(len(texts))
+        return prepare(self, texts)
+
+    monkeypatch.setattr(IndexPayloads, 'prepare_texts', counted)
+
+    def batches_to_store(name: str, parts: int) -> list[int]:
+        batches.clear()
+        (root / 'docs' / name).write_bytes(_NOTE + b''.join(
+            b'\n## Part %d\n\nPart %d gives a reason of its own, worded for this part alone. %s\n'
+            % (number, number, b'It explains the decision once more. ' * 40) for number in range(parts)))
+        result = _ingest(root, name)
+        assert result.action == 'indexed'
+        return list(batches)
+
+    few, many = batches_to_store('short.md', 3), batches_to_store('long.md', 12)
+    # The shared identities of a file's new texts are allocated together, not one transaction per passage.
+    assert len(many) == len(few) and sum(many) > sum(few)
+
+
 def test_two_fresh_decoder_crashes_on_the_same_bytes_leave_a_document_out(tmp_path, monkeypatch):
     from daecore.document_extraction import providers
     from daecore.server.lifecycle import ServingContext
