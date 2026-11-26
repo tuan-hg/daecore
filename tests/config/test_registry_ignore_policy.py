@@ -94,7 +94,6 @@ blocked = {
     'daecore.retrieval.build.global_build',
     'daecore.retrieval.build.ledger_candidate',
     'daecore.retrieval.build.ledger_publication',
-    'daecore.retrieval.build.publication',
     'daecore.retrieval.build.residency',
     'daecore.retrieval.build.source',
     'daecore.retrieval.build.workspace_build',

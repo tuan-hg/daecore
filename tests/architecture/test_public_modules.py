@@ -392,7 +392,6 @@ TEST_INTERNALS = {
         'daecore.retrieval.build.memory',
         'daecore.retrieval.build.metrics',
         'daecore.retrieval.build.pipeline',
-        'daecore.retrieval.build.publication',
         'daecore.retrieval.build.residency',
         'daecore.retrieval.ingest_governor',
         'daecore.retrieval.projection',

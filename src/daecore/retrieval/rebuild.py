@@ -192,9 +192,23 @@ def build_workspace_index(config, registry, workspace_id, *, workspace_config_ov
                                     workspace_config_overrides=workspace_config_overrides, **options)
 
 
+def _clear_corpus_watcher_pause(*, scope: str | None = None) -> None:
+    """Clear only pause state repaired by a completed publication."""
+    import sys
+
+    from daecore import term
+
+    try:
+        from daecore.corpus_pause import clear_corpus_pause
+
+        clear_corpus_pause(scope=scope)
+    except OSError as exc:
+        term.step('warn', 'Watcher remains paused',
+                  detail=f'index published, but the durable pause could not be cleared: {exc}', stream=sys.stderr)
+
+
 def _finish_publication(basis: dict, outcomes: dict, unavailable: dict) -> None:
     from daecore.retrieval.build import precommit
-    from daecore.retrieval.build.publication import _clear_corpus_watcher_pause
     from daecore.workspace.availability import finish_catchup
     from daecore.workspace.registry import load_registry
 
