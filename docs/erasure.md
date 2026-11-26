@@ -13,11 +13,14 @@ begins. Newer replacements are erased only
 if the selector directly includes them, as `--all` can do.
 Copies managed outside Daecore are unaffected.
 
-Query logs are outside erasure scope. They are encrypted per entry and kept
-until deleted; `forget` does not remove them. Source-owned agent memories,
-workspace documents, original host files and host conversation histories are also
-outside this command's scope. Disconnect an agent memory source to revoke its mirror;
-use that source's own tools to remove its original files.
+This command does not erase:
+
+- query logs, which are encrypted per entry and kept until you delete them;
+- agent memory owned by its source, workspace documents, original host files or
+  host conversation histories.
+
+Disconnect an agent memory source to remove its mirror, and use that source's
+own tools to remove its original files.
 
 Checkpoints and restore's retained `recovery/damaged-<id>/` copies have separate
 retention. Supported restore and import paths use erasure evidence to refuse
@@ -43,19 +46,24 @@ double quotes before Daecore receives it.
 
 ### Choosing a selector
 
-Choose exactly one selector. A filter uses the applicable `fetch_stats` JSON fields:
-`origin_workspace`, `recorded_from`, `recorded_to`, `created_by`, `contributed_by`,
-`contains`, `match`, `state`, `lifecycle` and `tier`.
-A client name in `created_by` or `contributed_by` matches the stored name or that
-name's first word, so `cursor` also selects `cursor-vscode`; add `"exact": true`
-to match the stored name alone. The dry run counts
-every match before anything is erased, and with `--json` lists each one.
-If supplied, `id_prefix` must be `["mem_"]`; it is not a selection predicate.
-The default revision state is `current`; choose `retired` or `all` explicitly.
-The workspace and all-memory shortcuts include retained history. Link filters and
-source-owned agent memories or file passages are excluded. JSON must be one
-non-empty object within 64 KiB, with a memory predicate and no duplicate or unknown fields. An input file holds criteria,
-not approval.
+Choose exactly one selector. The dry run counts every match before anything is
+erased, and with `--json` lists each one.
+
+A filter uses these `fetch_stats` JSON fields: `origin_workspace`,
+`recorded_from`, `recorded_to`, `created_by`, `contributed_by`, `contains`,
+`match`, `state`, `lifecycle` and `tier`.
+
+- A client name in `created_by` or `contributed_by` matches the stored name or
+  that name's first word, so `cursor` also selects `cursor-vscode`. Add
+  `"exact": true` to match the stored name alone.
+- If supplied, `id_prefix` must be `["mem_"]`; it selects nothing by itself.
+- The default revision state is `current`; choose `retired` or `all` explicitly.
+  The workspace and all-memory shortcuts include kept history.
+- Link filters are not accepted, and agent memory owned by its source and file
+  passages are never selected.
+- The JSON must be one non-empty object within 64 KiB, with a memory condition
+  and no duplicate or unknown fields.
+- An input file holds criteria, not approval.
 
 Literal text uses `contains` with `match: "all"`, `"any"` or `"phrase"`, as in
 browse and statistics, but matches only a memory's own text: browse and
@@ -65,9 +73,14 @@ lists. An omitted, null or blank `contains` adds no word restriction, and
 another qualifying memory predicate; use the explicit `--all` selector when
 erasing all owned memory is intended.
 
-Workspace selection matches every recorded origin, including workspaces that later saved the same text.
-A workspace name also selects the origins linked to that workspace, including links confirmed while adding memories from an export file. A full historical project ID selects only that origin. The preview discloses memories attributed
-to more than one workspace because erasure removes them everywhere.
+Workspace selection matches every recorded origin, including workspaces that
+later saved the same text:
+
+- A workspace name also selects the origins linked to that workspace, including
+  links confirmed while adding memories from an export file.
+- A full historical project ID selects only that origin.
+- The preview shows memories attributed to more than one workspace, because
+  erasure removes them everywhere.
 
 ### Reading the preview
 
@@ -113,3 +126,11 @@ The receipt gives the scheduled execution time and the undo command.
   cannot restore a memory it erased, and never changes those decisions. An
   interrupted import rolls back.
 - Forgetting a memory does not remove it from an export file made earlier.
+
+## Next steps
+
+- [Privacy and security](privacy-and-security.md#erasure-and-retained-copies):
+  what erasure leaves behind.
+- [Approvals](reference/approvals.md#workspace-changes-and-previews): previews and
+  unattended confirmation.
+- [Moving to another device](moving.md): exports and forget decisions.
