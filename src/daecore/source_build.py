@@ -27,20 +27,18 @@ class _SourceProjects:
     projects: list[tuple[str, Path, str]]
     native: Path
     core_identity: str | None
-    binary_identity: str | None
 
 
 def _source_projects(source: Path) -> _SourceProjects:
     projects = [('daecore', source, 'Building the Python package')]
     native = source / 'core'
-    core_identity = binary_identity = None
+    core_identity = None
     if file_probe.path_exists(native):
         if not file_probe.path_is_file(native / 'pyproject.toml'):
             raise RuntimeError(f'compiled source is incomplete: {native / "pyproject.toml"} is missing')
         projects.insert(0, ('daecore-core', native, 'Building the compiled core'))
         core_identity = package_build.native_core_identity(native)
-        binary_identity = package_build.native_binary_identity(native)
-    return _SourceProjects(projects, native, core_identity, binary_identity)
+    return _SourceProjects(projects, native, core_identity)
 
 
 def _reuse_core(source: _SourceProjects, wheel_dir: Path, say, events: list[dict]):
@@ -55,12 +53,10 @@ def _reuse_core(source: _SourceProjects, wheel_dir: Path, say, events: list[dict
         else:
             say('The kept compiled core could not be copied; rebuilding')
             cached = None
-    refreshed = (package_build.refresh_core_readme(source.native, source.binary_identity, wheel_dir)
-                 if source.core_identity is not None and cached is None else None)
     if source.core_identity is not None:
-        events.append({'kind': 'update.core_reuse', 'disposition': (
-            'cached' if cached is not None else 'readme_only' if refreshed is not None else 'build_required')})
-    return cached, refreshed
+        events.append({'kind': 'update.core_reuse',
+                       'disposition': 'cached' if cached is not None else 'build_required'})
+    return cached
 
 
 def _timings(path: Path, events: list[dict]) -> None:
@@ -116,7 +112,6 @@ class SourceWheels:
     version: str
     core_identity: str | None
     core_built: str | None
-    core_binary_identity: str | None
     events: tuple[dict, ...]
 
 
@@ -125,9 +120,9 @@ def build_wheels(tree: Path, wheel_dir: Path, *, uv: str, python: str,
     """Build ``tree`` into ``wheel_dir``, refusing anything but exactly its packages."""
     source = _source_projects(tree.resolve())
     events: list[dict] = []
-    cached, refreshed = _reuse_core(source, wheel_dir, say, events)
+    cached = _reuse_core(source, wheel_dir, say, events)
     for project in source.projects:
-        if project[0] == 'daecore-core' and (cached is not None or refreshed is not None):
+        if project[0] == 'daecore-core' and cached is not None:
             continue
         _build_project(uv, python, project, wheel_dir, say, events)
     wheels = sorted(file_probe.path_glob(wheel_dir, '*.whl'))
@@ -142,7 +137,7 @@ def build_wheels(tree: Path, wheel_dir: Path, *, uv: str, python: str,
         if cached is None:
             built = str(next(path for path, item in identities.items() if item[0] == 'daecore-core'))
     return SourceWheels(tuple(str(path) for path in wheels), version, source.core_identity, built,
-                        source.binary_identity, tuple(events))
+                        tuple(events))
 
 
 __all__ = ['SourceWheels', 'build_wheels']

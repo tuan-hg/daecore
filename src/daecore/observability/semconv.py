@@ -258,7 +258,7 @@ _DAEMON_EVENTS = {
         'duration_ms': NUMBER,
         'update_id': STR,
     }),
-    # A source update's compiled-core outcome: cached, readme_only or build_required.
+    # A source update's compiled-core outcome: cached or build_required.
     'update.core_reuse': _schema({
         'disposition': STR,
     }, closed=True),

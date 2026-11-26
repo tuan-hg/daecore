@@ -34,7 +34,6 @@ class UpdatePlan:
     wheels: tuple[str, ...] = ()
     core_identity: str | None = None
     core_built: str | None = None
-    core_binary_identity: str | None = None
     events: tuple[dict, ...] = ()
 
 
@@ -56,7 +55,6 @@ def build_plan(args) -> UpdatePlan:
             wheels=tuple(payload.get('wheels', ())),
             core_identity=payload.get('core_identity'),
             core_built=payload.get('core_built'),
-            core_binary_identity=payload.get('core_binary_identity'),
             events=tuple(payload.get('events', ())),
         )
     except (OSError, KeyError, TypeError) as exc:

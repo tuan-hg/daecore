@@ -509,8 +509,7 @@ def _build_tree_wheels(args, plan, source_hash: str):
         return exit_codes.FAILED
     for event in built.events:
         emit_maintenance_event(**event)
-    return replace(plan, wheels=built.wheels, core_identity=built.core_identity, core_built=built.core_built,
-                   core_binary_identity=built.core_binary_identity)
+    return replace(plan, wheels=built.wheels, core_identity=built.core_identity, core_built=built.core_built)
 
 
 def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate | int:
@@ -535,9 +534,7 @@ def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate 
         candidate_version = plan.version
         target_version = plan.runtime_name
         if plan.core_identity is not None:
-            core = package_build.CompiledCore(
-                plan.core_identity, Path(plan.core_built) if plan.core_built else None, plan.core_binary_identity,
-            )
+            core = package_build.CompiledCore(plan.core_identity, Path(plan.core_built) if plan.core_built else None)
         pip_install = _runtime_pip_install(plan.wheels, core_identity=plan.core_identity)
     else:
         if resolved.published_version is None:
@@ -627,7 +624,7 @@ def _publish_update_core(core: package_build.CompiledCore | None, outcome: Activ
         # Only now has a runtime carrying this core been validated and selected.
         # The runtime's own record says so, whether this run installed it, a
         # retry adopted it, or a recovered transition selected it.
-        failure = package_build.store_core_wheel(core.identity, core.built, binary_identity=core.binary_identity)
+        failure = package_build.store_core_wheel(core.identity, core.built)
         if failure is not None:
             term.step('warn', 'Compiled core not kept for reuse', detail=failure, stream=sys.stdout)
 

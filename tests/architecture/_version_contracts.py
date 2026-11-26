@@ -674,11 +674,6 @@ def _literal_group(
 
 
 VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
-    **_literal_group(disposition='cli-finalization', test_owner='tests/cli/test_core_readme_reuse.py', rows={
-        # Exact-version manifest binds compiled inputs to the cached wheel digest.
-        'src/daecore/package_build.py:reader:schema=1': 1,
-        'src/daecore/package_build.py:writer:schema=1': 1,
-    }),
     **_literal_group(disposition='cli-finalization', test_owner='tests/packaging/test_core_build_environment.py', rows={
         # Optional native-build timing diagnostics; unknown versions are ignored.
         'src/daecore/source_build.py:reader:schema=1': 1,

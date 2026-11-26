@@ -212,10 +212,9 @@ separate steps. Each time estimate applies to its current phase.
 - **Embedding texts** counts distinct texts that need new vectors. Reused vectors
   are reported separately, so this total can be smaller than the passage count.
 
-An update from source compiles the core when its build inputs change. A verified
-cached core handles a change to the core's README alone by refreshing the wheel's
-metadata. Missing or incompatible cache evidence means a build; it never skips
-validation.
+An update from source compiles the core only when its build inputs change, and
+otherwise reuses a verified cached core. Missing or incompatible cache evidence
+means a build; it never skips validation.
 
 ### Configuration or a stored format is refused
 

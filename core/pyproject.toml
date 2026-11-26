@@ -6,8 +6,10 @@ backend-path = ["."]
 [project]
 name = "daecore-core"
 dynamic = ["version"]
-description = "Daecore's encrypted storage and native keyword search"
-readme = "README.md"
+description = "Daecore's encrypted storage and compiled search components"
+# The PyPI description. Contributor documentation lives in README.md, which is
+# not a build input, so editing it never rebuilds the core.
+readme = "PYPI.md"
 requires-python = ">=3.14,<3.15"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
@@ -19,7 +21,7 @@ license-files = ["LICENSE", "NOTICE"]
 # file beneath that folder.
 build-inputs = [
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "pyproject.toml", "build_backend.py",
-    "LICENSE", "NOTICE", "README.md", "python/daecore_core/__init__.py", "src/",
+    "LICENSE", "NOTICE", "PYPI.md", "python/daecore_core/__init__.py", "src/",
 ]
 
 [tool.maturin]

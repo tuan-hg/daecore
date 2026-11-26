@@ -488,7 +488,7 @@ class CmdUpdateFlowTests:
 
             def build(tree, wheel_dir, **_kwargs):
                 builds.append((Path(tree), wheel_dir))
-                return source_build.SourceWheels((wheel,), '9.9.9', None, None, None, ())
+                return source_build.SourceWheels((wheel,), '9.9.9', None, None, ())
 
             def activate(request, **kwargs):
                 request.pip_install(ws / 'candidate', request.candidate_version)
@@ -547,7 +547,7 @@ class CmdUpdateFlowTests:
         wheel = work / 'daecore_core-9.9.9-cp312-cp312-win_amd64.whl'
         built = {
             'wheels': (str(work / 'daecore-9.9.9-py3-none-any.whl'), str(wheel)), 'core_identity': 'f' * 64,
-            'core_built': str(wheel), 'core_binary_identity': 'b' * 64,
+            'core_built': str(wheel),
         }
         promoted = [None]
 
@@ -581,7 +581,7 @@ class CmdUpdateFlowTests:
                  mock.patch.object(up, '_run', return_value=0):
                 rc = up.cmd_update(self._args(source=str(src)))
         assert (rc == 0) == (status == 'committed')
-        assert store.call_args_list == ([mock.call('f' * 64, wheel, binary_identity='b' * 64)] if published else [])
+        assert store.call_args_list == ([mock.call('f' * 64, wheel)] if published else [])
 
     def test_published_spec_never_builds_a_wheel_and_passes_no_pip_install_override(self):
         # A published plan names no wheels. The owner must get pip_install=None

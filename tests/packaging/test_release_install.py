@@ -264,7 +264,7 @@ class SourceUpdate:
 
     def _wheels(self, *_args, **_kwargs):
         self.handed.calls.append('wheels')
-        return source_build.SourceWheels(('a.whl',), '1', None, None, None, ())
+        return source_build.SourceWheels(('a.whl',), '1', None, None, ())
 
 
 @pytest.fixture

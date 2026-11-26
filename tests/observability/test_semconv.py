@@ -103,7 +103,7 @@ def test_every_literal_daemon_event_name_and_level_is_valid() -> None:
 
 
 @pytest.mark.parametrize('kind,level,fields', [
-    ('update.core_reuse', 'info', {'disposition': 'readme_only'}),
+    ('update.core_reuse', 'info', {'disposition': 'build_required'}),
     ('update.build_component', 'info', {'component': 'openssl', 'duration_ms': 812.5}),
     ('maintenance.entry_aborted', 'warn', {'operation': 'update', 'correlation_id': 'c-1', 'reason': 'refused'}),
     ('maintenance.identity.unreadable', 'warn', {'reason': 'encrypted store key plane unavailable'}),

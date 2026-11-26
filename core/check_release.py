@@ -87,7 +87,7 @@ def check_source(source: Path, version: str) -> None:
     prefix = f'daecore_core-{version}/'
     if source.name != f'daecore_core-{version}.tar.gz':
         raise ValueError('source archive name differs from the release')
-    inputs = [ROOT / name for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'pyproject.toml', 'LICENSE', 'NOTICE', 'README.md')]
+    inputs = [ROOT / name for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'pyproject.toml', 'LICENSE', 'NOTICE', 'PYPI.md')]
     inputs.extend(ROOT.glob('*.py'))
     inputs.extend((ROOT / 'src').rglob('*.rs'))
     inputs.extend((ROOT / 'python').rglob('*.py'))

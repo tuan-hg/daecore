@@ -52,7 +52,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: core-wheels
-          key: core-wheels-v1-${{ matrix.os }}-${{ hashFiles('core/src/**', 'core/python/**', 'core/Cargo.toml', 'core/Cargo.lock', 'core/rust-toolchain.toml', 'core/pyproject.toml', 'core/build_backend.py', 'core/smoke.py', 'core/LICENSE', 'core/NOTICE', 'core/README.md', '.github/workflows/core-build.yml') }}
+          key: core-wheels-v1-${{ matrix.os }}-${{ hashFiles('core/src/**', 'core/python/**', 'core/Cargo.toml', 'core/Cargo.lock', 'core/rust-toolchain.toml', 'core/pyproject.toml', 'core/build_backend.py', 'core/smoke.py', 'core/LICENSE', 'core/NOTICE', 'core/PYPI.md', '.github/workflows/core-build.yml') }}
       - name: Rust unit tests
         # Reuse the exact-input wheel cache decision. A Linux wheel set is
         # saved only after these tests and the platform smoke both pass.

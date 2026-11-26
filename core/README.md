@@ -71,12 +71,9 @@ A source update keeps the last three cores it selected under `core-wheels/` in
 the Daecore home, keyed by the core build inputs they were built from; deleting an
 entry forces a rebuild. Those inputs are the files named by
 `[tool.daecore-core] build-inputs` in `pyproject.toml`. The backend builds only
-from a copy of them, so changing any other file here, such as `CHANGELOG.md` or
-`check_release.py`, reuses the kept core. When only `core/README.md` changes, a
-qualified cache entry can retain its compiled members and refresh the wheel
-description and file hashes. This requires a recorded source identity and wheel
-digest from a successful runtime selection. Older entries without that evidence
-rebuild.
+from a copy of them, so changing any other file here, such as this README,
+`CHANGELOG.md` or `check_release.py`, reuses the kept core. The PyPI description
+is `PYPI.md`, which is a build input.
 
 ## Release
 

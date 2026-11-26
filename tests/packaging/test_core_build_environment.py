@@ -172,7 +172,7 @@ def test_update_key_covers_every_file_the_backend_stages(backend, monkeypatch, t
 
 _DECLARATION = '''[tool.daecore-core]
 build-inputs = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "pyproject.toml", "build_backend.py",
-                "LICENSE", "NOTICE", "README.md", "python/daecore_core/__init__.py", "src/"]
+                "LICENSE", "NOTICE", "PYPI.md", "python/daecore_core/__init__.py", "src/"]
 '''
 
 
@@ -181,7 +181,7 @@ def staged_build(backend, monkeypatch, tmp_path):
     """Run the wheel entry point with compilers, downloads and probes replaced."""
     source = tmp_path / 'source'
     for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml',
-                 'build_backend.py', 'LICENSE', 'NOTICE', 'README.md',
+                 'build_backend.py', 'LICENSE', 'NOTICE', 'PYPI.md',
                  'python/daecore_core/__init__.py', 'src/lib.rs'):
         target = source / name
         target.parent.mkdir(parents=True, exist_ok=True)

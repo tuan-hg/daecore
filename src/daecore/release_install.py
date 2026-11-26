@@ -302,7 +302,7 @@ def update_from_source(request: dict) -> int:
         first_activation(target, str(tree), fingerprint)
     return _update(request, target, extra={
         'wheels': list(built.wheels), 'core_identity': built.core_identity, 'core_built': built.core_built,
-        'core_binary_identity': built.core_binary_identity, 'events': list(built.events),
+        'events': list(built.events),
     })
 
 

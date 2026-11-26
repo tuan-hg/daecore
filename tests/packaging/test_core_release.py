@@ -62,7 +62,7 @@ def release(tmp_path):
                 archive.writestr(f'daecore_core/sqlcipher/_sqlite3.{suffix}', b'component')
                 archive.writestr('daecore_core/sqlcipher/dbapi2.py', b'wrapper')
                 archive.writestr('daecore_core/licenses/attribution.json', '[]')
-    paths = [ROOT / name for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'pyproject.toml', 'LICENSE', 'NOTICE', 'README.md')]
+    paths = [ROOT / name for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'pyproject.toml', 'LICENSE', 'NOTICE', 'PYPI.md')]
     paths.extend(ROOT.glob('*.py'))
     paths.extend((ROOT / 'src').rglob('*.rs'))
     paths.extend((ROOT / 'python').rglob('*.py'))
