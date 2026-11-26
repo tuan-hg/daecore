@@ -89,3 +89,11 @@ export file and its code can. Export now and then, and keep the file and the cod
 cloud-synced folder. Daecore records the new location, every program and agent app finds it there without a
 restart, and the old folder is removed once nothing uses it. If the move is refused or the service does not start
 afterwards, see [troubleshooting](troubleshooting.md#setup-refuses-a-cloud-synced-or-network-home).
+
+## Next steps
+
+- [Erasing memory](erasure.md): how forget decisions travel with an export.
+- [Privacy and security](privacy-and-security.md#erasure-and-retained-copies):
+  what an export file holds.
+- [Troubleshooting](troubleshooting.md#moving-memories-and-daecores-folder):
+  problems with an export, an import or a move.
