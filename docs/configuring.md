@@ -1,5 +1,8 @@
 # Settings
 
+Daecore has one settings file. This page covers where it is, the tables that apply to the whole
+installation, which files each workspace includes, and ignore rules.
+
 Edit the installation's `daecore.toml` in Daecore's folder, normally
 `~/.daecore/daecore.toml`. Setup or `daecore relocate` may have recorded another
 folder; `daecore status -v` shows where it is. `DAECORE_HOME` is a temporary
