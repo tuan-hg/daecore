@@ -686,6 +686,35 @@ def test_real_workspace_below_the_repository_top_level_dates_its_own_files(tmp_p
     assert _date("README.md", "", {}, repo_root=tmp_path / "eval") is None
 
 
+@_real_git
+@pytest.mark.parametrize('files', [1, 65])
+def test_dating_a_few_files_reads_the_working_tree_state_of_those_files_alone(tmp_path, monkeypatch, files):
+    """Dating one edited file costs the same however large its repository is; past a few files one read of the
+    whole tree costs less than naming each."""
+    _git(tmp_path, "init", "-q")
+    names = [f"n{number}.md" for number in range(files)]
+    for name in [*names, "other.md"]:
+        (tmp_path / name).write_text(f"{name}\n", encoding="utf-8")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "notes", date="2026-10-01T00:00:00+00:00")
+    (tmp_path / "other.md").write_text("other, edited\n", encoding="utf-8")
+    statuses = []
+    run = cd.subprocess.run
+
+    def recorded(cmd, *args, **kwargs):
+        if "status" in cmd:
+            statuses.append(cmd[cmd.index("status"):])
+        return run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(cd.subprocess, "run", recorded)
+    with closing(cd.GitState(paths=[tmp_path / name for name in names])) as state:
+        dates = {_date(name, "", {}, repo_root=tmp_path, git_state=state) for name in names}
+        # A file the state was not made for has no known working-tree state, so it takes no date from git.
+        assert _date("other.md", "", {}, repo_root=tmp_path, git_state=state) is None
+    assert dates == {"2026-10-01T00:00:00Z"}
+    assert len(statuses) == 1 and ("--" in statuses[0]) == (files == 1)
+
+
 # Resolve this test file's containing git repo once for the "real repo" check.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 

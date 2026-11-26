@@ -151,12 +151,14 @@ def prepare_corpus_chunks(config: Config, chunks: list[dict], *, git_state=None,
 
     All fragments of a logical section share the digest of its complete input.
     Dates are resolved once per document; callers streaming a build share the
-    GitState and cache across its row windows.
+    GitState and cache across its row windows. Without one, the state made here
+    reads the working-tree state of these chunks' files alone.
     """
     from daecore.parsers import captured_source_path
 
     dates = {} if date_cache is None else date_cache
-    with closing(GitState()) if git_state is None else nullcontext(git_state) as state:
+    paths = {Path(config.repo_root) / str(chunk['source_path']) for chunk in chunks if chunk.get('source_path')}
+    with closing(GitState(paths=paths)) if git_state is None else nullcontext(git_state) as state:
         for group in group_logical_sections(chunks):
             digest = input_digest(section_input(group))
             source_path = group[0].get('source_path')

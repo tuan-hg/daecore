@@ -325,11 +325,15 @@ def _git_inspection(root: Path, head: str, resources: ExitStack, *, budget=None)
     return inspect
 
 
-def _uncommitted_paths(inspect) -> frozenset[str] | None:
-    """Tracked paths whose working copy differs from HEAD, or None when unknown."""
+def _uncommitted_paths(inspect, paths: list[str] | None = None) -> frozenset[str] | None:
+    """Tracked paths whose working copy differs from HEAD, among ``paths`` (relative to the repository's top) when
+    given, or None when unknown."""
+    if paths is not None and not paths:
+        return frozenset()
+    scope = [] if paths is None else ['--', *(f':(literal){path}' for path in paths)]
     try:
         status = inspect([
-            'status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=all',
+            'status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=all', *scope,
         ], timeout=_GIT_BATCH_TIMEOUT_SECONDS)
     except Exception:  # noqa: BLE001 - an unknown state never vouches for a commit date
         return None
@@ -352,13 +356,15 @@ def _uncommitted_paths(inspect) -> frozenset[str] | None:
 
 @dataclass(frozen=True)
 class _Repository:
-    """One repository as one ingest read it."""
+    """One repository as one ingest read it. ``scope`` names the paths whose working-tree state was read, when the
+    read was for those files alone; None means every path."""
 
     top: Path
     head: str
     tracked: dict[str, str]
     uncommitted: frozenset[str]
     inspect: Callable[..., subprocess.CompletedProcess[str]]
+    scope: frozenset[str] | None = None
 
     def matches_capture(self, relative: str, capture: Path) -> bool:
         """Compare the private copy to HEAD, even if the working tree changed after status ran."""
@@ -382,24 +388,39 @@ class _Repository:
         return _git_repo_dates(self.top, self.head, self.inspect)
 
 
-def _read_repository(start: Path, resources: ExitStack, *, budget=None) -> _Repository | None:
+# Past this many files, reading the whole working tree's state once costs less than naming each file.
+_SCOPED_STATUS_LIMIT = 64
+
+
+def _read_repository(start: Path, resources: ExitStack, *, budget=None,
+                     scope: frozenset[Path] | None = None) -> _Repository | None:
     probe = _git_probe(start, budget=budget)
     if probe is None:
         return None
     top, head = probe
+    inside = None
+    if scope is not None and len(scope) <= _SCOPED_STATUS_LIMIT:
+        inside = set()
+        for path in scope:
+            try:
+                inside.add(path.relative_to(top).as_posix())
+            except ValueError:
+                continue  # Outside this repository's tree: it has no state here.
     try:
         inspect = _git_inspection(top, head, resources, budget=budget)
     except Exception:  # noqa: BLE001 - an unreadable repository never vouches for a commit date
         return None
     # The working tree is read before HEAD: a commit landing in between leaves
     # the files it touched uncommitted, never vouched for by an older HEAD.
-    uncommitted = _uncommitted_paths(inspect)
+    uncommitted = _uncommitted_paths(inspect, None if inside is None else sorted(inside))
     probe = _git_probe(start, budget=budget) if uncommitted is not None else None
     if probe is None or probe[0] != top:
         return None
     _, head = probe
     tracked = _tracked_paths(top, head, inspect)
-    return _Repository(top, head, tracked, uncommitted, inspect) if tracked is not None else None
+    if tracked is None:
+        return None
+    return _Repository(top, head, tracked, uncommitted, inspect, None if inside is None else frozenset(inside))
 
 
 class GitState:
@@ -408,13 +429,17 @@ class GitState:
     Each repository is read once per ingest, fresh: a commit date describes a
     file only while the file still matches that commit, so no read is reused
     across ingests. Close the state at the ingest boundary to release its
-    sanitized Git control directories.
+    sanitized Git control directories. A state made for a few files
+    (``paths``) reads the working-tree state of those files alone, so dating
+    one edited file costs the same in any size of repository; it dates those
+    files and no other.
     """
 
-    def __init__(self, *, deadline: float | None = None, cancelled=None) -> None:
+    def __init__(self, *, deadline: float | None = None, cancelled=None, paths=None) -> None:
         self._repositories: dict[Path, _Repository | None] = {}
         self._resources = ExitStack()
         self._deadline, self._cancelled = deadline, cancelled
+        self._scope = None if paths is None else frozenset(Path(path) for path in paths)
 
     def _budget(self, limit: float) -> float:
         if self._cancelled is not None and self._cancelled():
@@ -435,7 +460,8 @@ class GitState:
 
     def repository(self, start: Path) -> _Repository | None:
         if start not in self._repositories:
-            self._repositories[start] = _read_repository(start, self._resources, budget=self._budget)
+            self._repositories[start] = _read_repository(start, self._resources, budget=self._budget,
+                                                         scope=self._scope)
         return self._repositories[start]
 
     def repository_for(self, path: Path, *, boundary: Path) -> _Repository | None:
@@ -467,7 +493,7 @@ def _git_commit_date(
         return None
     boundary = Path(repo_root)
     path = boundary / str(source_path)
-    with closing(GitState()) if git_state is None else nullcontext(git_state) as state:
+    with closing(GitState(paths=[path])) if git_state is None else nullcontext(git_state) as state:
         repository = state.repository(_repository_start(path, boundary))
         if repository is None:
             return None
@@ -475,6 +501,8 @@ def _git_commit_date(
             relative = path.relative_to(repository.top).as_posix()
         except ValueError:
             return None  # Reached through a link outside the repository's own tree.
+        if repository.scope is not None and relative not in repository.scope:
+            return None  # A state read for other files says nothing of this one's working tree.
         if relative not in repository.tracked or relative in repository.uncommitted:
             return None
         if captured is not None and not repository.matches_capture(relative, captured):
