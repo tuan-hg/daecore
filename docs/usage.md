@@ -35,8 +35,10 @@ on the save.
 
 Agents replace an outdated memory with `correct_memory` and record why it
 changed; the same tool retires a memory or merges duplicates, and
-`revert_correction` undoes a mistaken correction. Correcting never rewrites an
-agent app's own memory files.
+`revert_correction` undoes a mistaken correction. A memory that is right but
+incomplete gets a dated note through `annotate_memory` instead, and a citation
+whose source changed, moved or disappeared is repaired with `update_citations`.
+Correcting never rewrites an agent app's own memory files.
 
 To correct one yourself, run
 `daecore memory correct ID --replace TEXT --reason WHY`, or use `--retire`, or
@@ -81,6 +83,7 @@ Agents pick a read tool by what the question needs:
 | The full text or history behind a returned id | `inspect` |
 | Evidence connected to one item by citations or written links | `explore_link` |
 | Recent document and memory changes when resuming work | `recent_context` |
+| Why a search came back empty, slow or refused; memories whose citations need rechecking or whose code references disappeared | `health` |
 
 You can ask in your own words. How agents select records, page through replies
 and repair citations is in the [MCP reply contracts](reference/mcp-results.md#select-records-and-follow-their-evidence),
