@@ -11,6 +11,34 @@ from tests.indexing.test_ledger_candidate import _note, _texts, _unlistable, _Wo
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
 
 
+def test_a_restore_candidate_is_continued_only_by_its_own_restore(tmp_path):
+    from daecore.retrieval.build.candidate import CandidateCompatibility, assess_ledger_candidate
+    from daecore.retrieval.build.ledger_candidate import ledger_start
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    workspaces.candidate('ws-a', restore='checkpoint-1', documents_sealed=lambda _conn: None)
+
+    def assessed(restore):
+        begun = ledger_start(workspaces.config, workspaces=(workspaces.workspace('ws-a'),),
+                             serving_path=workspaces.served_path(), restore=restore)
+        return assess_ledger_candidate(workspaces.target, expected_contract=begun.contract,
+                                       expected_basis_sha256=begun.basis_sha256).compatibility
+
+    assert assessed('checkpoint-1') is CandidateCompatibility.EXACT
+    assert assessed(None) is CandidateCompatibility.REJECT
+    assert assessed('checkpoint-2') is CandidateCompatibility.REJECT
+
+
+@pytest.mark.parametrize('given', ['a restore without its proof', 'a proof without its restore'])
+def test_a_restore_build_names_its_restore_and_gives_its_proof_together(tmp_path, given):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    how = ({'restore': 'checkpoint-1'} if given == 'a restore without its proof'
+           else {'documents_sealed': lambda _conn: None})
+
+    with pytest.raises(ValueError, match='names its restore and gives its proof together'):
+        workspaces.candidate('ws-a', **how)
+
+
 def test_a_restore_proof_reads_the_documents_the_candidate_sealed_not_a_later_edit(tmp_path):
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     read = []
@@ -19,7 +47,7 @@ def test_a_restore_proof_reads_the_documents_the_candidate_sealed_not_a_later_ed
         workspaces.write('ws-a', 'a.md', _note('a.md') + b'Edited after the seal.')
         read.extend(text for _unit, _document, _format, _digest, text in sealed_document_texts(conn))
 
-    candidate, _result = workspaces.candidate('ws-a', cold=True, documents_sealed=proof)
+    candidate, _result = workspaces.candidate('ws-a', cold=True, restore='checkpoint', documents_sealed=proof)
 
     assert read and not any('Edited after the seal' in text for text in read)
     assert not any('Edited after the seal' in text for text in _texts(candidate, 'docs/a.md'))
@@ -32,7 +60,7 @@ def test_a_restore_proof_runs_before_the_memories_it_converges_are_projected(tmp
     order = []
     monkeypatch.setattr(crashpoints, 'crashpoint', order.append)
 
-    workspaces.candidate('ws-a', cold=True, documents_sealed=lambda _conn: order.append('proof'))
+    workspaces.candidate('ws-a', cold=True, restore='checkpoint', documents_sealed=lambda _conn: order.append('proof'))
 
     assert order.index('proof') < order.index('build-corpus-complete')
 
@@ -46,7 +74,7 @@ def test_a_candidate_whose_documents_changed_after_its_proof_is_not_sealed(tmp_p
         conn.commit()
 
     with pytest.raises(BuildStateIntegrityError, match='changed after its proof read them'):
-        workspaces.candidate('ws-a', cold=True, documents_sealed=proof)
+        workspaces.candidate('ws-a', cold=True, restore='checkpoint', documents_sealed=proof)
 
 
 def test_a_restore_proof_refuses_a_candidate_holding_a_file_it_could_not_read(tmp_path):
@@ -54,7 +82,8 @@ def test_a_restore_proof_refuses_a_candidate_holding_a_file_it_could_not_read(tm
     workspaces.write('ws-a', 'b.md', _note('b.md') + b'edited')
 
     with held_open(workspaces.roots['ws-a'] / 'docs' / 'b.md'), pytest.raises(ProofIncomplete, match='docs/b.md'):
-        workspaces.candidate('ws-a', documents_sealed=lambda conn: list(sealed_document_texts(conn)))
+        workspaces.candidate('ws-a', restore='checkpoint',
+                             documents_sealed=lambda conn: list(sealed_document_texts(conn)))
 
 
 def test_a_restore_proof_refuses_a_candidate_whose_look_could_not_list_a_folder(tmp_path):
@@ -68,4 +97,5 @@ def test_a_restore_proof_refuses_a_candidate_whose_look_could_not_list_a_folder(
     # removes.
     with _unlistable(workspaces.roots['ws-a'] / 'docs' / 'private'), \
             pytest.raises(ProofIncomplete, match='ws-a: its last look could not list or examine everything'):
-        workspaces.candidate('ws-a', documents_sealed=lambda conn: list(sealed_document_texts(conn)))
+        workspaces.candidate('ws-a', restore='checkpoint',
+                             documents_sealed=lambda conn: list(sealed_document_texts(conn)))

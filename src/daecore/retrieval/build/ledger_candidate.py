@@ -148,25 +148,73 @@ def check_approval(workspace: CandidateWorkspace, approval: Approval):
 
 def ledger_basis(serving_path: Path | None, contract: BuildSemanticContract,
                  workspaces: tuple[CandidateWorkspace, ...], *, start: str,
-                 approvals: Mapping[str, Approval] | None = None) -> dict:
+                 approvals: Mapping[str, Approval] | None = None, restore: str | None = None) -> dict:
     """What a ledger build starts from, all known before it walks a folder: the generation before it, how it
     starts (``copy``, ``fresh`` or ``cold``), the contract it builds under, each workspace it brings up to date
-    with the policy it applies, and the approval each approved workspace is published by. A candidate started from
-    another basis cannot be continued."""
+    with the policy it applies, the approval each approved workspace is published by, and the restore it builds
+    for, if any. A candidate started from another basis cannot be continued."""
     return {
         'approved': {workspace_id: approval.sha256 for workspace_id, approval in sorted((approvals or {}).items())},
         'contract': contract.sha256,
         'predecessor': None if serving_path is None else Path(serving_path).name,
+        'restore': restore,
         'start': start,
         'workspaces': sorted([workspace.workspace_id, workspace.policy.policy_hash] for workspace in workspaces),
     }
+
+
+@dataclass(frozen=True)
+class LedgerStart:
+    """How a ledger build starts, all known before it walks a folder: the contract it builds under with its passage
+    geometry and model bundle, whether it copies the served generation (``copy``) or starts empty (``fresh``, when it
+    cannot copy for ``reason``, or ``cold``), and the basis a candidate it leaves is continued only from."""
+
+    contract: BuildSemanticContract
+    geometry: object
+    bundle: object
+    start: str
+    reason: str | None
+    basis: dict
+
+    @property
+    def basis_sha256(self) -> str:
+        return state.ledger_basis_sha256(self.basis)
+
+
+def ledger_start(root_config: Config, *, workspaces: tuple[CandidateWorkspace, ...], serving_path: Path | None,
+                 reuse_inference_artifacts: bool = True, target_encryption_key: bytes | None = None,
+                 approvals: Mapping[str, Approval] | None = None, restore: str | None = None) -> LedgerStart:
+    """How ``build_ledger_candidate`` would start now with these arguments: what a candidate an earlier build left is
+    assessed against before it is continued."""
+    with ExitStack() as stack:
+        serving, _reusable = pipeline._open_serving(serving_path, reuse_inference_artifacts=reuse_inference_artifacts,
+                                                    connections=stack)
+        return _start(root_config, workspaces, serving, serving_path,
+                      reuse_inference_artifacts=reuse_inference_artifacts,
+                      target_encryption_key=target_encryption_key, approvals=approvals, restore=restore)
+
+
+def _start(root_config: Config, workspaces: tuple[CandidateWorkspace, ...], serving, serving_path: Path | None, *,
+           reuse_inference_artifacts: bool, target_encryption_key: bytes | None,
+           approvals: Mapping[str, Approval] | None, restore: str | None) -> LedgerStart:
+    bundle = identity.stage_embedder_bundle(root_config.embedder_model)
+    geometry = identity.passage_geometry_for_config(root_config, embedder_bundle_path=bundle)
+    contract = identity.semantic_contract_for_workspaces(
+        root_config, (workspace.config for workspace in workspaces if workspace.config is not None),
+        geometry=geometry, embedder_bundle_path=bundle)
+    reason = (_copy_refusal(serving, serving_path, contract, geometry, target_encryption_key)
+              if reuse_inference_artifacts else None)
+    start = 'cold' if not reuse_inference_artifacts else 'copy' if reason is None else 'fresh'
+    return LedgerStart(contract, geometry, bundle, start, reason,
+                       ledger_basis(serving_path, contract, workspaces, start=start, approvals=approvals,
+                                    restore=restore))
 
 
 def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWorkspace, ...], candidate_path: Path,
                            serving_path: Path | None, embed: Callable[[list[dict]], dict[str, bytes]], embedder,
                            target_encryption_key: bytes | None, now: datetime,
                            reuse_inference_artifacts: bool = True, adopted: bool = False,
-                           approvals: Mapping[str, Approval] | None = None,
+                           approvals: Mapping[str, Approval] | None = None, restore: str | None = None,
                            documents_sealed: Callable[[object], None] | None = None) -> dict:
     """Build a private candidate that brings ``workspaces`` up to their files, then seal it unpublished.
 
@@ -195,33 +243,32 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
     listed, under the rules it was made with, and owes a sweep for the rest. An approval that no longer describes
     its workspace raises ``ApprovalStale`` before anything is read or written.
 
-    ``documents_sealed`` is a restore's proof: it is called with the candidate, every file read and nothing written
-    to it after, before memories are projected, so the memories it converges are the ones projected. It reads the
-    documents through ``sealed_document_texts`` and writes nothing to the candidate; a change to them after it
-    leaves the candidate unsealed.
+    ``documents_sealed`` is the proof of ``restore``, the restore the build is for: it is called with the candidate,
+    every file read and nothing written to it after, before memories are projected, so the memories it converges
+    are the ones projected. It reads the documents through ``sealed_document_texts`` and writes nothing to the
+    candidate; a change to them after it leaves the candidate unsealed. The restore is part of the basis, so only
+    the same restore continues a candidate it left. ``ledger_start`` says how a build with these arguments starts.
     """
     if adopted != file_probe.path_exists(candidate_path):
         raise ValueError('a ledger candidate continues only one that exists, and starts new only where none does')
     if adopted and not reuse_inference_artifacts:
         raise ValueError('a cold build starts new')
-    bundle = identity.stage_embedder_bundle(root_config.embedder_model)
-    geometry = identity.passage_geometry_for_config(root_config, embedder_bundle_path=bundle)
-    contract = identity.semantic_contract_for_workspaces(
-        root_config, (workspace.config for workspace in workspaces if workspace.config is not None),
-        geometry=geometry, embedder_bundle_path=bundle)
+    if (restore is None) != (documents_sealed is None):
+        raise ValueError('a restore build names its restore and gives its proof together')
     with ExitStack() as stack:
         git_state = stack.enter_context(closing(GitState()))
         serving, reusable = pipeline._open_serving(serving_path, reuse_inference_artifacts=reuse_inference_artifacts,
                                                    connections=stack)
-        reason = (_copy_refusal(serving, serving_path, contract, geometry, target_encryption_key)
-                  if reuse_inference_artifacts else None)
-        start = 'cold' if not reuse_inference_artifacts else 'copy' if reason is None else 'fresh'
+        approvals = dict(approvals or {})
+        begun = _start(root_config, workspaces, serving, serving_path,
+                       reuse_inference_artifacts=reuse_inference_artifacts,
+                       target_encryption_key=target_encryption_key, approvals=approvals, restore=restore)
+        contract, geometry, start, reason = begun.contract, begun.geometry, begun.start, begun.reason
+        basis = begun.basis
         # A warm build reuses the predecessor's vector for a text it holds, when that vector is the one this build's
         # model would give; a cold build embeds every text.
         lends = reusable and pipeline._serving_vectors_compatible(serving, contract, for_reuse=True)
         embedded = _Counted(embed, lender=serving if lends else None)
-        approvals = dict(approvals or {})
-        basis = ledger_basis(serving_path, contract, workspaces, start=start, approvals=approvals)
         looked = {workspace.workspace_id: check_approval(workspace, approvals[workspace.workspace_id])
                   for workspace in workspaces if workspace.workspace_id in approvals}
         # An existing candidate is never copied over: a continued one opens as it stands.
@@ -656,5 +703,6 @@ def _utc_text() -> str:
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
 
-__all__ = ['Approval', 'ApprovalStale', 'CandidateWorkspace', 'CannotContinue', 'LossNotProven', 'ProofIncomplete',
-           'build_ledger_candidate', 'check_approval', 'ledger_basis', 'sealed_document_texts', 'served_state']
+__all__ = ['Approval', 'ApprovalStale', 'CandidateWorkspace', 'CannotContinue', 'LedgerStart', 'LossNotProven',
+           'ProofIncomplete', 'build_ledger_candidate', 'check_approval', 'ledger_basis', 'ledger_start',
+           'sealed_document_texts', 'served_state']

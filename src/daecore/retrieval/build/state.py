@@ -308,7 +308,7 @@ def initialize_ledger_build_state(
     with ``fork``, the state of the generation it starts from.
     """
     basis_json = canonical_json(dict(basis))
-    _begin_manifest(conn, contract=contract, basis_sha256=sha256_text(basis_json), build_id=build_id,
+    _begin_manifest(conn, contract=contract, basis_sha256=ledger_basis_sha256(basis), build_id=build_id,
                     started_at=started_at, phase='ledger')
     conn.execute('INSERT INTO build_ledger(singleton, basis_json, watermark_epoch, watermark_micro) '
                  'VALUES (1, ?, ?, ?)', (basis_json, watermark_epoch, watermark_micro))
@@ -320,6 +320,11 @@ def initialize_ledger_build_state(
     conn.execute("INSERT INTO build_handoff(singleton, fork_json, dropped_json, resumed, phase) "
                  "VALUES (1, ?, '[]', 0, ?)", (canonical_json(dict(fork)), HANDOFF_BUILDING))
     conn.commit()
+
+
+def ledger_basis_sha256(basis: Mapping) -> str:
+    """The digest a ledger build's manifest and receipt bind for the basis it starts from."""
+    return sha256_text(canonical_json(dict(basis)))
 
 
 def read_ledger_build_record(conn: sqlite3.Connection) -> LedgerBuildRecord:
@@ -1282,6 +1287,7 @@ __all__ = [
     "finalize_build_state",
     "initialize_build_state",
     "initialize_ledger_build_state",
+    "ledger_basis_sha256",
     "read_build_manifest",
     "read_ledger_build_record",
     "read_ledger_handoff",

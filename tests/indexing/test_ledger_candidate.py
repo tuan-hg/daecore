@@ -110,7 +110,7 @@ class _Workspaces:
                 vector_encoding.pack_embedding(_vector(chunk['content'])) for chunk in chunks}
 
     def candidate(self, *workspace_ids: str, prepared: tuple[CandidateWorkspace, ...] = (),
-                  cold: bool = False, approvals=None, documents_sealed=None) -> tuple[Path, dict]:
+                  cold: bool = False, approvals=None, restore=None, documents_sealed=None) -> tuple[Path, dict]:
         """Build a candidate for the named workspaces, resolved now, or for workspaces resolved earlier, and return
         a copy of it. ``memory_embedded`` then holds the texts it embedded for memories, and ``target`` the
         candidate itself, which a build that stops leaves in place.
@@ -120,7 +120,8 @@ class _Workspaces:
         """
         self.target = generations.begin_generation(self.config.index_path)
         return self._build(prepared or tuple(self.workspace(workspace_id) for workspace_id in workspace_ids),
-                           cold=cold, adopted=False, approvals=approvals, documents_sealed=documents_sealed)
+                           cold=cold, adopted=False, approvals=approvals, restore=restore,
+                           documents_sealed=documents_sealed)
 
     def resume(self, *workspace_ids: str, prepared: tuple[CandidateWorkspace, ...] = (),
                cold: bool = False) -> tuple[Path, dict]:
@@ -130,14 +131,14 @@ class _Workspaces:
                            cold=cold, adopted=True)
 
     def _build(self, workspaces: tuple[CandidateWorkspace, ...], *, cold: bool, adopted: bool,
-               approvals=None, documents_sealed=None) -> tuple[Path, dict]:
+               approvals=None, restore=None, documents_sealed=None) -> tuple[Path, dict]:
         memory_embedder = _Embedder()
         self.memory_embedded = memory_embedder.texts
         with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
             result = build_ledger_candidate(
                 self.config, workspaces=workspaces, candidate_path=self.target, serving_path=self.served_path(),
                 embed=self.embed, embedder=memory_embedder, target_encryption_key=None, now=_NOW,
-                reuse_inference_artifacts=not cold, adopted=adopted, approvals=approvals,
+                reuse_inference_artifacts=not cold, adopted=adopted, approvals=approvals, restore=restore,
                 documents_sealed=documents_sealed)
         self.built += 1
         kept = self.tmp_path / f'candidate-{self.built}-{self.target.name}'
@@ -974,6 +975,24 @@ def _assess(path: Path, *, basis_sha256: str | None = None):
     held = manifest.source_revision_sha256 if manifest else receipt.source_revision_sha256
     return assess_ledger_candidate(path, expected_contract=SimpleNamespace(sha256=contract),
                                    expected_basis_sha256=basis_sha256 or held)
+
+
+def test_a_stopped_candidate_is_assessed_against_the_start_a_build_would_take_now(tmp_path, monkeypatch):
+    from daecore.retrieval.build.candidate import CandidateCompatibility, assess_ledger_candidate
+    from daecore.retrieval.build.ledger_candidate import ledger_start
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    _stopped(workspaces, monkeypatch, 'ws-a')
+
+    def assessed(**how):
+        begun = ledger_start(workspaces.config, workspaces=(workspaces.workspace('ws-a'),),
+                             serving_path=workspaces.served_path(), **how)
+        return assess_ledger_candidate(workspaces.target, expected_contract=begun.contract,
+                                       expected_basis_sha256=begun.basis_sha256).compatibility
+
+    assert assessed() is CandidateCompatibility.EXACT
+    # A cold build would start empty, so the copy this one began is not its to continue.
+    assert assessed(reuse_inference_artifacts=False) is CandidateCompatibility.REJECT
 
 
 def test_a_stopped_ledger_candidate_continues_only_from_the_basis_it_started_from(tmp_path, monkeypatch):
