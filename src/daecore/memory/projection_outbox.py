@@ -5,7 +5,7 @@ import hashlib
 import json
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -114,6 +114,29 @@ def carry_query_result_withdrawals(target, serving) -> int:
         )
         inserted += int(target.total_changes > before)
     return inserted
+
+
+def journal_generation_withdrawals(target, serving) -> None:
+    """Carry pending withdrawals and journal corpus passages lost in a generation switch.
+
+    The publisher owns the target transaction. A first generation has no withdrawals to inherit or record.
+    """
+    if serving is None:
+        return
+    carry_query_result_withdrawals(target, serving)
+    enqueue_query_result_withdrawals(target, _withdrawn_corpus_ids(serving, target))
+
+
+def _withdrawn_corpus_ids(serving, target) -> Iterator[str]:
+    """The corpus results the served generation holds and the candidate does not, in ascending order."""
+    query = 'SELECT id FROM chunks WHERE memory_id IS NULL ORDER BY id'
+    kept = iter(target.execute(query))
+    candidate = next(kept, None)
+    for row in serving.execute(query):
+        while candidate is not None and candidate[0] < row[0]:
+            candidate = next(kept, None)
+        if candidate is None or candidate[0] != row[0]:
+            yield str(row[0])
 
 
 def _decode_query_withdrawal(key: str, value: str) -> QueryResultWithdrawal:
@@ -599,4 +622,5 @@ __all__ = [
     'QueryWithdrawalJournalError',
     'carry_query_result_withdrawals',
     'enqueue_query_result_withdrawals',
+    'journal_generation_withdrawals',
 ]

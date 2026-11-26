@@ -4,7 +4,7 @@ from __future__ import annotations
 import dataclasses
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 
 from daecore import envconf, file_probe, term
@@ -48,10 +48,7 @@ def _journal_full_build_query_withdrawals(
     transaction is the durable handoff; the canonical memory store is never
     opened by the indexer.
     """
-    from daecore.memory.projection_outbox import (
-        carry_query_result_withdrawals,
-        enqueue_query_result_withdrawals,
-    )
+    from daecore.memory.projection_outbox import journal_generation_withdrawals
 
     target_conn = connections.open_db(target, encryption_key=encryption_key)
     serving_conn = None
@@ -64,8 +61,7 @@ def _journal_full_build_query_withdrawals(
                 allow_wal=True,
                 metadata_only=True,
             )
-            carry_query_result_withdrawals(target_conn, serving_conn)
-            enqueue_query_result_withdrawals(target_conn, _withdrawn_corpus_ids(serving_conn, target_conn))
+        journal_generation_withdrawals(target_conn, serving_conn)
         target_conn.commit()
         target_conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
     except BaseException:
@@ -75,18 +71,6 @@ def _journal_full_build_query_withdrawals(
         if serving_conn is not None:
             serving_conn.close()
         target_conn.close()
-
-
-def _withdrawn_corpus_ids(serving, target) -> Iterator[str]:
-    """The corpus results the served generation holds and the candidate does not, in ascending order."""
-    query = 'SELECT id FROM chunks WHERE memory_id IS NULL ORDER BY id'
-    kept = iter(target.execute(query))
-    candidate = next(kept, None)
-    for row in serving.execute(query):
-        while candidate is not None and candidate[0] < row[0]:
-            candidate = next(kept, None)
-        if candidate is None or candidate[0] != row[0]:
-            yield str(row[0])
 
 
 def build_global_index(

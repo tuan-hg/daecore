@@ -18,10 +18,7 @@ from pathlib import Path
 
 from daecore import envconf, file_probe
 from daecore.config import Config
-from daecore.memory.projection_outbox import (
-    carry_query_result_withdrawals,
-    enqueue_query_result_withdrawals,
-)
+from daecore.memory.projection_outbox import journal_generation_withdrawals
 from daecore.retrieval import sweep
 from daecore.retrieval.build import discovery, global_build, ledger_candidate, state
 from daecore.retrieval.build.ledger_candidate import LossNotProven
@@ -129,9 +126,7 @@ def _hand_over(target, serving, *, quiet: frozenset[str], now: datetime) -> list
             owed.append(str(workspace_id))
         for workspace_id in owed:
             sweep.record_sweep_owed(target, workspace_id, 'changes the build may not have seen', now)
-        carry_query_result_withdrawals(target, serving)
-        if serving is not None:
-            enqueue_query_result_withdrawals(target, global_build._withdrawn_corpus_ids(serving, target))
+        journal_generation_withdrawals(target, serving)
         state.record_ledger_handed_over(target)
         target.commit()
     except BaseException:
