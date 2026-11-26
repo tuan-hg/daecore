@@ -1,47 +1,91 @@
 # GitHub Copilot
 
+This guide covers what `daecore setup` changes in GitHub Copilot, which Copilot
+surfaces it reaches, how to check the connection and how to remove it.
+[Connecting agents](README.md) covers what every agent shares: the instructions,
+tool discovery and managed files.
+
+## Connect
+
 ```bash
 daecore setup --host copilot
 ```
 
-## Files and loading
+1. Start a new Copilot CLI session, so it loads the instructions and the
+   connection.
+2. Ask the agent to call Daecore's `health` tool. It should report `healthy`,
+   or name the checks that are unavailable.
+3. Run the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
+   to confirm that a fresh session recalls a saved note.
 
-The Copilot CLI home is `COPILOT_HOME` when set, otherwise `~/.copilot`.
-Setup writes Daecore's own instruction file,
-`instructions/daecore-continuity.instructions.md`, and the `mcpServers.daecore`
-entry in `mcp-config.json` there. The CLI loads that file in every session
-beside your own `copilot-instructions.md`; setup only removes a Daecore section
-an earlier version placed in yours.
+In VS Code, check the Agent Host's MCP connection the same way. Tool calls
+remain subject to each host's own policy.
 
-| Host surface | MCP registration | Shared instruction file |
+## What setup writes
+
+| File | What setup adds |
+|---|---|
+| `~/.copilot/instructions/daecore-continuity.instructions.md` | The shared instructions, which the CLI loads in every session |
+| `~/.copilot/mcp-config.json` | The `mcpServers.daecore` connection, read by the CLI and the VS Code Agent Host |
+
+The CLI loads Daecore's instruction file beside your own
+`copilot-instructions.md`; setup only removes a Daecore section an earlier
+version placed in yours. Setup writes no project
+`.github/copilot-instructions.md` files.
+
+With `COPILOT_HOME` set, the CLI's files are in that folder instead, and setup
+adds two more:
+
+- The same connection in `~/.copilot/mcp-config.json`, for the VS Code Agent
+  Host. With the default home, these are one file.
+- The `daecore-management` skill in `<COPILOT_HOME>/skills/daecore-management/`,
+  because the CLI then stops reading the shared `~/.agents/skills/` folder. Setup
+  writes it even when the variable names the default home.
+
+## Which Copilot surfaces connect
+
+| Surface | Connection | Shared instructions |
 |---|---|---|
-| Copilot CLI | `<COPILOT_HOME>/mcp-config.json` | `<COPILOT_HOME>/instructions/daecore-continuity.instructions.md` |
-| VS Code Copilot Agent Host | `~/.copilot/mcp-config.json` | Automatic loading is not claimed |
-| Cloud Copilot coding agent | Unsupported by this user-level setup | Unsupported |
+| Copilot CLI | `<COPILOT_HOME>/mcp-config.json` | Loaded in every session |
+| VS Code Copilot Agent Host | `~/.copilot/mcp-config.json` | Not documented to load |
+| Cloud Copilot coding agent | Not reached by this local setup | Not reached |
 
-With a relocated `COPILOT_HOME`, setup also writes the same owned MCP entry to
-`~/.copilot/mcp-config.json` for the VS Code Agent Host. With the default home,
-these are one file. Setup does not write project `.github/copilot-instructions.md`
-files. The cloud coding agent is outside this local integration.
+> [!NOTE]
+> The VS Code Agent Host uses Daecore's tools, but it is not documented to load
+> the CLI's instruction file, so its agent may not be told when to use them.
 
-With `COPILOT_HOME` set, the Copilot CLI stops reading the shared
-`~/.agents/skills/` folder, so setup also writes the `daecore-management` skill
-to `<COPILOT_HOME>/skills/daecore-management/`, even when the override names
-the default home.
+## Copilot's own memory
 
-Start a new CLI session after setup. In VS Code, verify the Agent Host's MCP
-connection; do not assume it loaded the CLI's instruction file. The
-[shared guide](README.md) explains the instructions and MCP capability discovery.
-Tool permissions remain subject to the host's policy.
+Copilot keeps its memory on GitHub's servers, plus local files in VS Code.
+Daecore cannot sync either: GitHub offers no way to read the server copy, and
+VS Code's files have no documented location. Agents in Copilot can still save
+to Daecore directly.
 
-## Troubleshooting and removal
+## Troubleshooting
 
-If one local surface connects and the other does not, compare their MCP paths
-above and the environment used to start each host. Run `daecore setup --check`
-and review `daecore setup --host copilot --refresh-templates`.
-For other connection failures, use [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
+- **One surface connects and the other does not.** Compare their connection
+  paths above, and the environment used to start each host.
+- **Something else is wrong.** Run `daecore setup --check` in the environment
+  that starts Copilot, then review
+  `daecore setup --host copilot --refresh-templates`. For a connection that
+  still fails, follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
 
-To unwire only Copilot, delete Daecore's instruction file and any
-`skills/daecore-management/` folder setup wrote in the Copilot home, then remove
-its owned `mcpServers.daecore` entry from each managed MCP file. Preserve other servers.
-Full removal is covered in [uninstalling](../usage.md#uninstalling).
+## Remove Daecore from Copilot
+
+1. Delete Daecore's instruction file.
+2. Delete any `skills/daecore-management/` folder setup wrote in the Copilot
+   home.
+3. Remove the `mcpServers.daecore` entry from each MCP file setup manages.
+
+Keep your other servers. To remove Daecore itself, see
+[uninstalling](../usage.md#uninstalling).
+
+## Next steps
+
+- [Connecting agents](README.md): what every agent shares, and how setup manages
+  its files.
+- [Everyday use](../usage.md): saving, searching, documents and updates.
+- Copilot CLI documentation:
+  [custom instructions](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions),
+  [MCP servers](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers)
+  and [skills](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills).

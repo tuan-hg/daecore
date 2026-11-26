@@ -1,48 +1,74 @@
 # Antigravity CLI
 
+This guide covers what `daecore setup` changes in the Antigravity CLI, how to
+check the connection and how to remove it. [Connecting agents](README.md) covers
+what every agent shares: the instructions, tool discovery and managed files.
+
+## Connect
+
 ```bash
 daecore setup --host antigravity
 ```
 
-## Files and loading
+1. Start a new CLI session, so it loads the rule and the connection.
+2. Ask the agent to call Daecore's `health` tool. It should report `healthy`,
+   or name the checks that are unavailable.
+3. Run the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
+   to confirm continuity across sessions or agents.
 
-Setup installs an always-on continuity rule for the CLI, its management skill,
-and a local MCP connection.
+Tool approvals remain subject to Antigravity's settings. Setup does not install
+Antigravity or sign in to a model provider.
 
-| File | Purpose |
+## What setup writes
+
+| File | What setup adds |
 |---|---|
-| `~/.gemini/config/rules/daecore-continuity.md` | Global rule with `trigger: always_on` |
-| `~/.gemini/config/skills/daecore-management/` | Connection and maintenance guidance |
-| `~/.gemini/config/mcp_config.json` | Shared user-level `mcpServers.daecore` entry |
+| `~/.gemini/config/rules/daecore-continuity.md` | The shared instructions, as a global rule with `trigger: always_on` |
+| `~/.gemini/config/skills/daecore-management/` | The setup and diagnosis skill |
+| `~/.gemini/config/mcp_config.json` | The `mcpServers.daecore` connection |
 
-These files use Antigravity's shared user configuration. Setup targets the CLI;
-loading in the editor or desktop app has not been qualified. The shared path
-also avoids the CLI's automatic migration of its older customization directory.
-Existing servers, comments and unrelated settings
-are preserved. Setup does not install Antigravity or sign in to a model provider.
+These files are Antigravity's shared user configuration. Using it also avoids
+the CLI's automatic migration of its older customization directory. Existing
+servers, comments and unrelated settings are kept.
 
-Start a fresh CLI session and ask the agent to call Daecore's `health` tool.
-Use the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
-to confirm continuity across sessions or agents. Tool approvals remain subject
-to Antigravity's settings.
+> [!NOTE]
+> Setup targets the CLI; loading in the editor or desktop app has not been
+> tested. Removing these shared files also affects any other Antigravity surface
+> that reads them.
 
-Host references: [global rules](https://www.antigravity.google/docs/rules/) and
-[CLI MCP configuration](https://www.antigravity.google/docs/cli/mcp/).
+## Antigravity's own memory
 
-## Troubleshooting and removal
+Antigravity keeps Knowledge Items in a local format it does not document, so
+Daecore cannot sync them yet.
 
-Use `agy mcp list` to inspect configured servers. In CLI 1.3.5, that command
-rejects comments even though agent sessions load the same JSONC file correctly.
-For a commented configuration, verify the connection with an agent `health`
-call instead. If Daecore is absent, check the shared MCP path above and the
-user profile used to launch the CLI.
-Run `daecore setup --check`, then review
-`daecore setup --host antigravity --refresh-templates` if needed.
+## Troubleshooting
 
-The rule's YAML frontmatter controls loading. Removing `trigger: always_on`
-can leave a readable file that the host does not activate.
+- **`agy mcp list` rejects the configuration.** That command rejects comments
+  in CLI 1.3.5 and 1.5.12, while agent sessions in 1.3.5 loaded the same JSONC
+  file correctly. For a commented configuration, check the connection with an
+  agent `health` call instead.
+- **Daecore is absent.** Run `agy mcp list` to see the configured servers, then
+  check the shared MCP path above and the user profile used to launch the CLI.
+- **The rule is not active.** Its YAML frontmatter controls loading: without
+  `trigger: always_on`, the file stays readable but the host does not activate
+  it.
+- **Something else is wrong.** Run `daecore setup --check` in the environment
+  that starts the CLI, then review
+  `daecore setup --host antigravity --refresh-templates`. For a connection that
+  still fails, follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
 
-To disconnect only this integration, remove the owned rule and skill files
-and the `mcpServers.daecore` entry from the shared MCP configuration. Removing
-these shared files also affects other Antigravity surfaces that read them.
-See [full removal](../usage.md#uninstalling) to remove Daecore itself.
+## Remove Daecore from Antigravity
+
+1. Delete the rule file and the `skills/daecore-management/` folder.
+2. Remove the `mcpServers.daecore` entry from `mcp_config.json`.
+
+Keep your other servers and settings. To remove Daecore itself, see
+[uninstalling](../usage.md#uninstalling).
+
+## Next steps
+
+- [Connecting agents](README.md): what every agent shares, and how setup manages
+  its files.
+- [Everyday use](../usage.md): saving, searching, documents and updates.
+- Antigravity documentation: [rules](https://antigravity.google/docs/rules/)
+  and [MCP](https://antigravity.google/docs/mcp?tab=cli).

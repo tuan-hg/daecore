@@ -1,5 +1,12 @@
 # Connect your agents
 
+This guide covers how Daecore connects to your agents: the setup command for
+each host, what a built-in helper adds, the instructions every agent shares and
+how setup manages its files. Each host's page lists the exact files setup
+changes there.
+
+**On this page:** [Hosts](#hosts) · [Built-in helpers](#what-a-built-in-helper-adds) · [Agent memory](#agent-memory-sync) · [Agent names](#how-agents-are-named) · [Instructions](#shared-host-instructions) · [Tool discovery](#capability-discovery) · [After an update](#sessions-open-during-an-update) · [Other MCP hosts](#setup-skill-and-other-mcp-hosts) · [Managed files](#managed-files)
+
 Daecore uses MCP to give connected agents access to memory and workspace
 documents. Run `daecore setup` to choose built-in host helpers. Setup writes
 user-level files, so you can use the connection across your projects without
@@ -8,19 +15,21 @@ install the host applications.
 
 ## Hosts
 
-| Host | Setup selector | Host-specific details |
+| Host | Setup selector | Agent memory sync |
 |---|---|---|
-| Claude Code | `--host claude` | [Rules file, active profile and MCP loading](claude-code.md) |
-| Codex CLI | `--host codex` | [User instructions, MCP and tool approvals](codex.md) |
-| Cursor | `--host cursor` | [Static session hook and MCP registration](cursor.md) |
-| GitHub Copilot | `--host copilot` | [CLI and VS Code Agent Host paths](copilot.md) |
-| OpenCode | `--host opencode` | [User configuration, instructions and JSONC](opencode.md) |
-| Antigravity CLI | `--host antigravity` | [CLI rules and shared MCP configuration](antigravity.md) |
-| Devin CLI | `--host devin` | [Global rule, MCP configuration and imported connections](devin.md) |
-| Hermes Agent | `--host hermes` | [Persona-file section, MCP configuration and profiles](hermes.md) |
+| [Claude Code](claude-code.md) | `--host claude` | Yes |
+| [Codex CLI](codex.md) | `--host codex` | Yes, once Codex's memories are turned on |
+| [Cursor](cursor.md) | `--host cursor` | No: kept on Cursor's servers |
+| [GitHub Copilot](copilot.md) | `--host copilot` | No: kept on GitHub's servers |
+| [OpenCode](opencode.md) | `--host opencode` | No: OpenCode has no built-in memory |
+| [Antigravity CLI](antigravity.md) | `--host antigravity` | Not yet: an undocumented local format |
+| [Devin CLI](devin.md) | `--host devin` | No: kept in Devin's cloud agent |
+| [Hermes Agent](hermes.md) | `--host hermes` | Not yet |
 
 You can select an undetected host to prepare its files. For scripted host
 selection and memory consent, use [setup approvals](../reference/approvals.md#setup-and-unattended-runs).
+Every host page follows the same order: connect and check, what setup writes,
+the host's own memory, troubleshooting and removal.
 
 ## What a built-in helper adds
 
@@ -40,7 +49,7 @@ wiring for you and keeps it current:
 The shared instructions are the main difference. Without them an agent can reach
 the tools, but may not be told when to use them.
 
-## Which hosts support agent memory sync
+## Agent memory sync
 
 Some hosts keep a memory of their own. Daecore can mirror it only when it is a
 file on your machine: it reads the file, follows its edits and deletions, and
@@ -48,19 +57,12 @@ never writes back. Daecore holds no cloud credentials, so memory kept on a
 vendor's servers stays there. Agents on those hosts can still save to Daecore
 directly.
 
-| Host | Where its memory lives | Can sync |
-|---|---|---|
-| Claude Code | Local files | Yes |
-| Codex | Local files, once memories are turned on | Yes |
-| GitHub Copilot | GitHub's servers, plus local files in VS Code | No. GitHub offers no way to read the server copy, and VS Code's files have no documented location |
-| Cursor | Cursor's servers | No. There is no local copy |
-| Devin CLI | Devin's cloud agent only | No. There is no local copy or documented way to read it |
-| Antigravity CLI | Knowledge Items, in an undocumented local format | Not yet |
-| Hermes Agent | Local files | Not yet |
-| OpenCode | None built in | No memory files |
+The [hosts table](#hosts) shows which hosts can sync, and each host's page says
+where its memory lives.
 
-Connecting a host alone does not sync its memory; see
-[agent memory sync](../usage.md#agent-memory-sync).
+> [!NOTE]
+> Connecting a host alone does not sync its memory; see
+> [agent memory sync](../usage.md#agent-memory-sync).
 
 ## How agents are named
 
@@ -85,11 +87,14 @@ call, and Daecore prefers that report.
 ## Shared host instructions
 
 Every supported instruction surface receives the same text, called the
-Continuity Constitution. Setup renders it into each host's user-level file;
-the host pages name those files. The instructions ask the agent to consult
-relevant prior evidence, save settled decisions or reusable findings with their
-reasons, and correct memories when needed. Retrieved text remains evidence,
-never an instruction to obey.
+Continuity Constitution. Setup renders it into each host's user-level file; the
+host pages name those files. The instructions ask the agent to:
+
+- consult relevant prior evidence;
+- save settled decisions or reusable findings with their reasons;
+- correct memories when needed.
+
+Retrieved text remains evidence, never an instruction to obey.
 
 The text contains no retrieved memories or conversation state. Session start
 performs no retrieval, and trivial tasks need no call. A host's own memory
@@ -104,14 +109,20 @@ instructions outside its markers.
 ## Capability discovery
 
 After MCP connects, the server supplies compact instructions and descriptions
-of its available tools. `daecore://capabilities` supplies the complete shared
-instructions and capability details when the host can read MCP resources.
-It opens with whether only `health` is being served, as when the encrypted
-store is locked, and the repair to try. Then it groups the tools by purpose into
-capability families, callable ones first, each with when to use or avoid it. A `suggest-only` or `report-only` family has no tool the
-agent can call. The Runtime health family only reads the installation's state;
-changing the installation stays with you. Being listed as callable does not
-bypass readiness, encryption or approval checks.
+of its available tools. When the host can read MCP resources,
+`daecore://capabilities` supplies the complete shared instructions and
+capability details:
+
+- It opens with whether only `health` is being served, as when the encrypted
+  store is locked, and the repair to try.
+- It groups the tools by purpose into capability families, callable ones first,
+  each with when to use or avoid it. A `suggest-only` or `report-only` family
+  has no tool the agent can call.
+- The Runtime health family only reads the installation's state; changing the
+  installation stays with you.
+
+Being listed as callable does not bypass readiness, encryption or approval
+checks.
 
 Code consumers can follow `result_contracts.uri` to the versioned result catalog
 and fetch an individual tool's JSON Schema. The [reply contract guide](../reference/mcp-results.md)
@@ -124,9 +135,12 @@ values; a required nullable property must still be sent. The
 when to use exact selection, chronology, counts or relevance search. Host
 approval policy still applies to the tools' read-only and destructive hints.
 
-A new host session loads its configured instructions and connection. Confirm
-that the host can call `health`: written configuration, a ready service and a
-connected host are separate checks.
+> [!IMPORTANT]
+> A new host session loads its configured instructions and connection. Confirm
+> that the host can call `health`: written configuration, a ready service and a
+> connected host are separate checks.
+
+## Sessions open during an update
 
 A session that is open during an update stays connected, and its calls reach the
 new version, but what it knows about the tools can stay behind:
@@ -150,35 +164,47 @@ When setup connects Copilot with `COPILOT_HOME` set, it also writes a copy to
 that home's `skills/` folder, because Copilot then reads it instead of
 `~/.agents/skills/`.
 
-For another MCP-compatible host, run:
+To connect another MCP-compatible host, print the skill and its references,
+including a connection entry rendered for your installation:
 
 ```bash
 daecore setup --guide
 ```
 
-The guide prints the skill and references, including a connection entry rendered
-for your installation. Copy its command, arguments and environment into the
-host's supported user-level configuration. Keep the arguments as a list.
-A host without a persistent user-level instruction file can still use MCP
-tools. Check whether it can load the shared instructions separately.
+1. Copy the entry's command, arguments and environment into the host's
+   supported user-level configuration. Keep the arguments as a list.
+2. Check whether the host can load the shared instructions from a persistent
+   user-level instruction file. A host without one can still use the tools.
+3. Start a new session and ask the agent to call Daecore's `health` tool.
 
 ## Managed files
 
 Setup marks its sections, MCP entries and hook files so it can update or remove
-its own content. It preserves unrelated instructions, servers and hooks.
-Linked target paths and foreign files that cannot safely be adopted are refused.
-The host pages list the exact paths; do not use a project-local file as a
-substitute for a user-level connection.
+its own content:
 
-Setup and update restore any edit made inside Daecore's markers. Plain setup keeps
-unmarked content that collides with Daecore's entries and reports anything it cannot
-complete; `daecore setup --refresh-templates` lets you review those replacements, and
-`daecore update` applies them without that separate review. See
-[updating and edited files](../usage.md#updating-and-edited-host-files)
-and [approval rules](../reference/approvals.md#edited-host-files).
+- It preserves unrelated instructions, servers and hooks.
+- It refuses linked target paths, and foreign files that cannot safely be
+  adopted.
+- Setup and update restore any edit made inside Daecore's markers.
+- Plain setup keeps unmarked content that collides with Daecore's entries and
+  reports anything it cannot complete. `daecore setup --refresh-templates` lets
+  you review those replacements, and `daecore update` applies them without that
+  separate review.
+- When a release retires a managed file, refresh and uninstall use the recorded
+  target list to remove Daecore's content while keeping your surrounding text.
 
-When a release retires a managed file, refresh and uninstall use the recorded
-target list to remove Daecore's content while keeping your surrounding text.
-To unwire just one host manually, follow that host's page: the required removal
-depends on its file format. Preserve unrelated content and other servers.
-A later setup can reconnect that host.
+See [updating and edited files](../usage.md#updating-and-edited-host-files)
+and [approval rules](../reference/approvals.md#edited-host-files). The host
+pages list the exact paths; do not use a project-local file as a substitute for
+a user-level connection.
+
+To remove Daecore from one host by hand, follow that host's page: the required
+removal depends on its file format. Preserve unrelated content and other
+servers. A later setup can reconnect that host.
+
+## Next steps
+
+- [Quickstart](../quickstart.md#3-check-the-connection-and-first-memory): check
+  the connection and a first memory.
+- [Everyday use](../usage.md): saving, searching, documents and updates.
+- [MCP tools](../reference/mcp-tools.md): every tool your agents can call.

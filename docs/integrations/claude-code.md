@@ -1,36 +1,69 @@
 # Claude Code
 
+This guide covers what `daecore setup` changes in Claude Code, how to check the
+connection and how to remove it. [Connecting agents](README.md) covers what
+every agent shares: the instructions, tool discovery and managed files.
+
+## Connect
+
 ```bash
 daecore setup --host claude
 ```
 
-## Files and loading
+1. Start a new Claude Code session, so it loads the rules and the connection.
+2. Ask the agent to call Daecore's `health` tool. It should report `healthy`,
+   or name the checks that are unavailable.
+3. Run the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
+   to confirm that a fresh session recalls a saved note.
 
-| Purpose | Default path | With `CLAUDE_CONFIG_DIR` |
-|---|---|---|
-| Shared Daecore instructions | `~/.claude/rules/daecore-continuity.md` | `<CLAUDE_CONFIG_DIR>/rules/daecore-continuity.md` |
-| MCP registration | `~/.claude.json`, at `mcpServers.daecore` | `<CLAUDE_CONFIG_DIR>/.claude.json`, at the same key |
+Claude Code's own tool permissions still apply to Daecore's tools.
 
-Claude Code loads the user rules for new sessions across your projects.
-Daecore uses its dedicated rules file; it does not add a section to your
-`CLAUDE.md`, change `settings.json`, or install Claude hooks.
+## What setup writes
 
-Start a new Claude Code session after setup so it loads the connection and
-instructions. See [shared instructions and capability discovery](README.md)
-for what they contain. Claude Code's own tool permissions still apply.
+| File | What setup adds |
+|---|---|
+| `~/.claude/rules/daecore-continuity.md` | The shared instructions, which Claude Code loads in every new session across your projects |
+| `~/.claude.json` | The `mcpServers.daecore` connection |
+
+With `CLAUDE_CONFIG_DIR` set, setup writes `rules/daecore-continuity.md` and
+`.claude.json` inside that folder instead. Setup adds no section to your `CLAUDE.md`, does not change
+`settings.json` and installs no Claude hooks.
+
+## Claude Code's own memory
+
+Claude Code keeps its memory in local files, so Daecore can keep a copy in sync.
+That is separate from this connection: setup asks which memory to connect. See
+[agent memory sync](../usage.md#agent-memory-sync).
 
 ## Troubleshooting
 
-- If the rules or MCP server are missing, check which `CLAUDE_CONFIG_DIR` the
-  process launching Claude Code uses. Run `daecore setup --check` in the same
-  environment, then review `daecore setup --host claude --refresh-templates`.
-- If a connected tool is deferred from the active tool list, Claude Code may
-  need to discover it first through `ToolSearch`, for example
-  `select:mcp__daecore__remember`. This is host tool loading, not a second setup.
-- No output or recall at session start is expected. The rules provide
-  instructions; they do not run searches.
+- **The rules or the server are missing.** Setup writes to the folder that
+  `CLAUDE_CONFIG_DIR` names in its own environment. Check that the process
+  launching Claude Code uses the same value.
+- **A Daecore tool is not in the session's tool list.** Claude Code can defer a
+  tool until it is discovered through `ToolSearch`, for example with
+  `select:mcp__daecore__remember`. This is how the host loads tools, not a
+  missing setup.
+- **Nothing happens at session start.** That is expected: the rules are
+  instructions, and they run no search.
+- **Something else is wrong.** Run `daecore setup --check` in the environment
+  that starts Claude Code, then review
+  `daecore setup --host claude --refresh-templates`. For a connection that still
+  fails, follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
 
-For stale connections, follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
-To unwire just Claude Code, remove Daecore's marked rules section and its owned
-`mcpServers.daecore` entry from the paths above, keeping other content. A rules
-file containing only Daecore's section can be removed entirely.
+## Remove Daecore from Claude Code
+
+1. Delete Daecore's marked section from the rules file, or the whole file if
+   nothing else is in it.
+2. Remove the `mcpServers.daecore` entry from `.claude.json`, keeping your other
+   servers.
+
+To remove Daecore itself, see [uninstalling](../usage.md#uninstalling).
+
+## Next steps
+
+- [Connecting agents](README.md): what every agent shares, and how setup manages
+  its files.
+- [Everyday use](../usage.md): saving, searching, documents and updates.
+- Claude Code documentation: [MCP](https://code.claude.com/docs/en/mcp) and
+  [memory and rules](https://code.claude.com/docs/en/memory).

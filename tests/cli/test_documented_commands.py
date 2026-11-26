@@ -115,6 +115,21 @@ def test_every_host_guide_is_listed_where_readers_choose_a_host():
     assert [name for name in guides if f'/docs/integrations/{name})' not in readme] == []
 
 
+def test_every_host_guide_follows_the_shared_layout():
+    """Readers compare hosts page by page; a guide laid out differently hides its files or its removal steps."""
+    for path in sorted((ROOT / 'docs' / 'integrations').glob('*.md')):
+        if path.name == 'README.md':
+            continue
+        text = path.read_text(encoding='utf-8')
+        headings = re.findall(r'^## (.+)$', text, re.MULTILINE)
+        assert text.split('\n\n')[1].startswith('This guide covers what `daecore setup` changes in'), path.name
+        assert headings[:2] == ['Connect', 'What setup writes'], (path.name, headings)
+        assert headings[-4].endswith("'s own memory"), (path.name, headings)
+        assert headings[-3] == 'Troubleshooting', (path.name, headings)
+        assert headings[-2].startswith('Remove Daecore from '), (path.name, headings)
+        assert headings[-1] == 'Next steps', (path.name, headings)
+
+
 _SETUP_PROMPT = re.compile(r'^```text\n(Install and set up Daecore.*?)^```', re.MULTILINE | re.DOTALL)
 
 

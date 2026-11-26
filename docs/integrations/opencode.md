@@ -1,49 +1,85 @@
 # OpenCode
 
+This guide covers what `daecore setup` changes in OpenCode, which configuration
+file it uses, how to check the connection and how to remove it.
+[Connecting agents](README.md) covers what every agent shares: the instructions,
+tool discovery and managed files.
+
+## Connect
+
 ```bash
 daecore setup --host opencode
 ```
 
-## Files and loading
+1. Start a new OpenCode session, so it loads the instructions and the
+   connection.
+2. Ask the agent to call Daecore's `health` tool. It should report `healthy`,
+   or name the checks that are unavailable.
+3. Run the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
+   to confirm that a fresh session recalls a saved note.
 
-Setup adds the `mcp.daecore` server and a reference to `daecore-continuity.md`
-in OpenCode's user configuration. Existing instruction references, comments,
-model choices and other servers stay in place. The separate instruction file
-preserves OpenCode's existing `AGENTS.md` and Claude Code fallback behavior.
+## What setup writes
 
-| File | Purpose |
+| File | What setup adds |
 |---|---|
-| `~/.config/opencode/opencode.json` or `opencode.jsonc` | MCP connection and instruction reference |
-| `~/.config/opencode/daecore-continuity.md` | Managed continuity instructions |
+| `~/.config/opencode/opencode.json`, or `opencode.jsonc` | The `mcp.daecore` connection and a reference to the instructions file |
+| `~/.config/opencode/daecore-continuity.md` | The shared instructions |
 
-Setup honors `XDG_CONFIG_HOME` and `OPENCODE_CONFIG_DIR`. It supports one user
-configuration file and refuses overlapping files, including a global file
-alongside a custom directory. OpenCode merges these layers, which can replace
-inherited instructions or hide an existing server. Consolidate the user settings
-or use the [manual connection guide](README.md#setup-skill-and-other-mcp-hosts).
-Legacy `config.json` is supported only in OpenCode's global configuration directory.
-An existing Daecore server in the alternate `mcp.servers` layout is reported
-as a conflict rather than silently shadowed.
+Setup honors `XDG_CONFIG_HOME` and `OPENCODE_CONFIG_DIR`. Your existing
+instruction references, comments, model choices and other servers stay in
+place. Keeping the instructions in their own file leaves OpenCode's `AGENTS.md`
+and Claude Code fallback behavior as they were. OpenCode finds the shared
+`daecore-management` skill in `~/.agents/skills/`, so this host adds no skill
+files.
 
-Open a fresh session and ask the agent to call Daecore's `health` tool.
-The [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
-then confirms that another session can recall saved information.
-OpenCode can discover the shared `daecore-management` skill installed under
-`~/.agents/skills/`.
+## One user configuration file
 
-Host references: [configuration](https://docs.opencode.ai/docs/config/) and
-[instruction loading](https://docs.opencode.ai/docs/rules/).
+OpenCode merges its configuration layers, and a later layer can replace
+inherited instructions or hide an existing server. So setup supports one user
+configuration file:
 
-## Troubleshooting and removal
+- It refuses overlapping files, including a global file alongside a custom
+  directory. Consolidate your user settings, or use the
+  [manual connection guide](README.md#setup-skill-and-other-mcp-hosts).
+- It uses a legacy `config.json` only in OpenCode's global configuration
+  directory.
+- It reports an existing Daecore server under `mcp.servers` as a conflict,
+  rather than silently shadowing it.
 
-Project settings, `OPENCODE_CONFIG`, inline configuration and managed policies
-can override the user configuration. If the connection differs between
-sessions, inspect OpenCode's resolved configuration with `opencode debug config`.
-Setup manages the user files; it does not rewrite project settings or host policies.
+Setup writes the server directly under `mcp`, OpenCode 1's layout. OpenCode 2
+documents `mcp.servers` instead and still reads the earlier layout.
 
-Run `daecore setup --check` to inspect managed content, or review
-`daecore setup --host opencode --refresh-templates` to refresh it.
+## OpenCode's own memory
 
-To disconnect only OpenCode, remove the `mcp.daecore` entry, its instruction
-reference, and the managed instruction file. Preserve other entries and rules.
-See [full removal](../usage.md#uninstalling) to remove Daecore itself.
+OpenCode has no built-in memory, so there is nothing for Daecore to sync.
+
+## Troubleshooting
+
+- **The connection differs between sessions.** Project settings,
+  `OPENCODE_CONFIG`, inline configuration and managed policies can override the
+  user configuration. OpenCode 1 shows the configuration it resolved with
+  `opencode debug config`.
+  Setup manages the user files only; it does not rewrite project settings or
+  host policies.
+- **Something else is wrong.** Run `daecore setup --check` in the environment
+  that starts OpenCode, then review
+  `daecore setup --host opencode --refresh-templates`. For a connection that
+  still fails, follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
+
+## Remove Daecore from OpenCode
+
+1. Remove the `mcp.daecore` entry and the instruction reference from your
+   OpenCode configuration file.
+2. Delete `daecore-continuity.md`.
+
+Keep your other entries and rules. To remove Daecore itself, see
+[uninstalling](../usage.md#uninstalling).
+
+## Next steps
+
+- [Connecting agents](README.md): what every agent shares, and how setup manages
+  its files.
+- [Everyday use](../usage.md): saving, searching, documents and updates.
+- OpenCode documentation: [configuration](https://opencode.ai/docs/config/),
+  [instructions](https://opencode.ai/docs/instructions/) and
+  [MCP servers](https://opencode.ai/docs/mcp-servers/).

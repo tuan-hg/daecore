@@ -1,62 +1,103 @@
 # Codex CLI
 
+This guide covers what `daecore setup` changes in Codex, how it sets tool
+approvals, how to check the connection and how to remove it.
+[Connecting agents](README.md) covers what every agent shares: the instructions,
+tool discovery and managed files.
+
+## Connect
+
 ```bash
 daecore setup --host codex
 ```
 
-## Files and loading
+1. Start a new Codex session, so it loads the instructions and the connection.
+2. Ask the agent to call Daecore's `health` tool. It should report `healthy`,
+   or name the checks that are unavailable.
+3. Run the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
+   to confirm that a fresh session recalls a saved note.
 
-Codex's user configuration directory is `CODEX_HOME` when set, otherwise
-`~/.codex`. Setup writes:
+## What setup writes
 
-- a marked Daecore section in `AGENTS.md`, used as global instructions unless
-  a nonempty `AGENTS.override.md` in the same directory takes precedence;
-- Daecore's server, environment and selected tool-approval tables under
-  `[mcp_servers.daecore]` in `config.toml`.
+| File | What setup adds |
+|---|---|
+| `~/.codex/AGENTS.md` | A marked section with the shared instructions, which Codex uses as global instructions |
+| `~/.codex/config.toml` | The `[mcp_servers.daecore]` server, its environment and tool-approval tables |
 
-Project-local `.codex/` directories are separate and are not changed by setup.
-Start a new Codex session after changing its user configuration.
-[Shared instructions and connection behavior](README.md) apply here too.
+With `CODEX_HOME` set, both files are in that folder instead. Project-local
+`.codex/` directories are separate, and setup does not change them.
+
+> [!NOTE]
+> Codex reads a nonempty `AGENTS.override.md` in the same folder instead of
+> `AGENTS.md`, so Daecore's instructions do not load while one exists. Setup
+> does not change the override.
 
 ## Tool approvals
 
 Setup writes approval tables for the local read tools and `remember`.
-Correction tools remain subject to Codex's own approval policy. The
-`[setup.codex] approval_mode` setting controls the tables setup writes;
-choose its value on [the settings page](../configuring.md#installation-wide-tables),
-then run `daecore setup --host codex --refresh-templates` to apply it.
+Correction tools stay under Codex's own approval policy.
 
-Keep persistent choices in Daecore's settings rather than editing its managed
-Codex tables: setup and update put Daecore's tables back to the configured
-policy whenever they differ, without a separate per-file prompt. For tools that Daecore serves but does not manage an approval table for,
-Codex's own tables are preserved; tables for removed tools are removed.
+- **To change the policy,** set `[setup.codex] approval_mode` on
+  [the settings page](../configuring.md#installation-wide-tables), then run
+  `daecore setup --host codex --refresh-templates`.
+- **Keep persistent choices in Daecore's settings,** not in its managed Codex
+  tables: setup and update put those tables back to the configured policy
+  whenever they differ, without a separate per-file prompt.
+- **For tools Daecore serves without a managed table,** Codex's own tables are
+  kept. Tables for removed tools are removed.
 
-A matching unmarked Daecore server table can be adopted, and a differing
-unmarked one is reported for review; Daecore's own marked tables are restored.
-Other MCP server entries are preserved. See
-[edited host files](../reference/approvals.md#edited-host-files).
+A matching unmarked Daecore server table can be adopted, and a differing one is
+reported for review. Daecore's own marked tables are restored, and other MCP
+server entries are kept. See [edited host files](../reference/approvals.md#edited-host-files).
+
+## Codex's own memory
+
+Codex keeps its memory in local files once memories are turned on, so Daecore
+can keep a copy in sync. That is separate from this connection: setup asks
+which memory to connect. See [agent memory sync](../usage.md#agent-memory-sync).
 
 ## Troubleshooting
 
-- If Daecore's instructions are absent, check for a nonempty global
-  `<CODEX_HOME>/AGENTS.override.md`. Codex uses that file instead of `AGENTS.md`;
-  setup does not change the override. Resolve which global instructions you
+- **Daecore's instructions are absent.** Check for a nonempty
+  `AGENTS.override.md` beside `AGENTS.md`. Decide which global instructions you
   want Codex to load, then start a new session.
-- If the server is missing, inspect `<CODEX_HOME>/config.toml` and run
-  `daecore setup --check` with the same `CODEX_HOME` used to start Codex.
-  A GUI launcher and a terminal can have different environments.
-- If the connection exists but this session has no tools, restart Codex after
-  refreshing its registration. Follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring)
-  if the connection still fails.
-- If hand-edited Windows paths cause TOML errors, review a template refresh.
-  Setup renders path values using TOML literal strings and escapes argument
-  arrays for the file format.
-- If setup refuses an editable runtime, use a normal uv or pipx installation for
-  everyday use. The [editable-runtime explanation](../troubleshooting.md#setup-refuses-an-editable-runtime)
+- **The server is missing.** Inspect `config.toml`, and run
+  `daecore setup --check` with the same `CODEX_HOME` used to start Codex. A GUI
+  launcher and a terminal can have different environments.
+- **The connection exists, but this session has no tools.** Restart Codex after
+  refreshing its registration.
+- **Hand-edited Windows paths cause TOML errors.** Review a template refresh.
+  Setup writes path values as TOML literal strings and escapes argument arrays
+  for the file format.
+- **Setup refuses an editable runtime.** Use a normal uv or pipx installation
+  for everyday use. The
+  [editable-runtime explanation](../troubleshooting.md#setup-refuses-an-editable-runtime)
   covers the development-only exception.
+- **Something else is wrong.** Run `daecore setup --check` in the environment
+  that starts Codex, then review
+  `daecore setup --host codex --refresh-templates`. For a connection that still
+  fails, follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
 
-To unwire only Codex, remove Daecore's marked section and template line from
-`AGENTS.md`. In `config.toml`, remove the entire `mcp_servers.daecore` subtree,
-including unmarked subtables such as `[mcp_servers.daecore.tools.*]`. Leaving
-those tables without the server's transport can make Codex reject the file.
-Preserve other instructions and other MCP servers.
+## Remove Daecore from Codex
+
+1. Delete Daecore's marked section and its template line from `AGENTS.md`.
+2. In `config.toml`, remove the whole `mcp_servers.daecore` subtree, including
+   unmarked subtables such as `[mcp_servers.daecore.tools.*]`.
+
+> [!WARNING]
+> Tables left behind without the server's transport can make Codex reject
+> `config.toml`.
+
+Keep your other instructions and MCP servers. To remove Daecore itself, see
+[uninstalling](../usage.md#uninstalling).
+
+## Next steps
+
+- [Connecting agents](README.md): what every agent shares, and how setup manages
+  its files.
+- [Everyday use](../usage.md): saving, searching, documents and updates.
+- [Settings](../configuring.md#installation-wide-tables): the Codex approval
+  policy.
+- Codex documentation: [MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli),
+  [AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md) and
+  [memories](https://learn.chatgpt.com/docs/customization/memories).

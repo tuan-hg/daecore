@@ -1,80 +1,112 @@
 # Devin CLI
 
+This guide covers what `daecore setup` changes in Devin CLI, how it interacts
+with connections Devin imports from other hosts, how to check the connection and
+how to remove it. [Connecting agents](README.md) covers what every agent shares:
+the instructions, tool discovery and managed files.
+
+## Connect
+
+> [!IMPORTANT]
+> Setup needs Devin CLI v3000.3 or later, which reads MCP servers from
+> `mcp_config.json`.
+
 ```bash
 daecore setup --host devin
 ```
 
-## Files and loading
+1. Start a new CLI session, so it loads the rule and the connection.
+2. Ask the agent to call Daecore's `health` tool. It should report `healthy`,
+   or name the checks that are unavailable.
+3. Run the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
+   to confirm continuity across sessions or agents.
 
-Setup installs an always-on continuity rule and a local MCP connection. It needs
-Devin CLI v3000.3 or later, which reads MCP servers from `mcp_config.json`.
+Devin asks before each MCP tool call by default. To stop asking, add
+`mcp__daecore__*` to `permissions.allow` in your user `config.json`. Setup does
+not install Devin or sign in to your account.
 
-| File | Purpose |
+## What setup writes
+
+| File | What setup adds |
 |---|---|
-| `~/.devin/rules/daecore-continuity.md` | Global rule with `trigger: always_on` |
-| `%APPDATA%\devin\mcp_config.json` on Windows, `$XDG_CONFIG_HOME/devin/mcp_config.json` elsewhere (default `~/.config/devin/`) | User-level `mcpServers.daecore` entry |
+| `~/.devin/rules/daecore-continuity.md` | The shared instructions, as a global rule with `trigger: always_on` |
+| `%APPDATA%\devin\mcp_config.json` | The `mcpServers.daecore` connection |
 
-Setup leaves your global `AGENTS.md` alone. Devin finds the
-`daecore-management` skill in the shared `~/.agents/skills/` copy, so this host
-adds no skill files. Existing servers, comments and unrelated settings are
-preserved. Setup does not install Devin or sign in to your account.
+Outside Windows, the connection is in `$XDG_CONFIG_HOME/devin/mcp_config.json`,
+by default in `~/.config/devin/`. Setup leaves your global `AGENTS.md` alone, and
+Devin finds the `daecore-management` skill in the shared `~/.agents/skills/`
+copy, so this host adds no skill files. Existing servers, comments and unrelated
+settings are kept.
 
-Devin Desktop's local agent reads the same files; setup targets the CLI and that
-agent has not been qualified. Devin Cloud runs in a remote VM, so it cannot reach
-this local connection.
-
-Start a fresh CLI session and ask the agent to call Daecore's `health` tool.
-Use the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
-to confirm continuity across sessions or agents. Devin asks before each MCP tool
-call by default. To stop asking, add `mcp__daecore__*` to `permissions.allow` in
-your user `config.json`.
-
-Host references: [rules](https://docs.devin.ai/cli/extensibility/rules),
-[MCP configuration](https://docs.devin.ai/cli/extensibility/mcp/configuration)
-and [configuration import](https://docs.devin.ai/cli/reference/configuration/read-config-from).
+Devin Desktop's local agent reads the same files, but setup targets the CLI and
+that agent has not been tested. Devin Cloud runs in a remote VM, so it cannot
+reach this local connection.
 
 ## Connections imported from other hosts
 
 Devin imports MCP servers from other tools by default, including
-`~/.claude.json`, `~/.cursor/mcp.json` and OpenCode's user configuration. If Daecore
-is connected to one of those hosts, `devin mcp list` already shows `daecore` before
-you run this setup.
-After setup, Devin uses its own `mcp_config.json` entry and the imported one no
-longer appears.
+`~/.claude.json`, OpenCode's user configuration and a project's
+`.cursor/mcp.json`. If Daecore is connected through one of those, `devin mcp list`
+already shows `daecore` before you run this setup. After setup, Devin uses its own
+`mcp_config.json` entry, and the imported one no longer appears.
 
-The shared instructions do not carry over: Devin imports `~/.claude/CLAUDE.md`,
-not the continuity rule in `~/.claude/rules/`. Run this setup to give Devin the
-instructions even when it already shows the connection.
+> [!NOTE]
+> An imported connection carries no instructions: Devin imports
+> `~/.claude/CLAUDE.md`, not the continuity rule in `~/.claude/rules/`. Run this
+> setup to give Devin the instructions, even when it already shows the
+> connection.
 
 ## How Devin appears in attribution
 
-Devin CLI's client calls itself `rmcp`, the name of the library it is built on, so
-setup labels this connection `devin`. That is the name `daecore status` and
-`daecore memory health` show, and the value `created_by.client` records. The model
-is recorded as the agent declares it.
+Devin CLI's client calls itself `rmcp`, the name of the library it is built on,
+so setup labels this connection `devin`. That is the name `daecore status` and
+`daecore memory health` show, and the value `created_by.client` records. The
+model is recorded as the agent declares it.
 
-You can see both `devin` and `rmcp`. They are the same app reached through different
-connections: setup labels Devin's own connection `devin`. When Devin uses a connection
-set up for another agent app, it can appear as `rmcp`. Both screens say so when
-the two names appear together. To find everything Devin saved, filter on both names.
+You can see both `devin` and `rmcp`. They are the same app reached through
+different connections: setup labels Devin's own connection `devin`. When Devin
+uses a connection set up for another agent app, it can appear as `rmcp`. Both
+screens say so when the two names appear together. To find everything Devin
+saved, filter on both names.
 
-Memories keep the name they were saved under, so this setup does not rename earlier
-`rmcp` records. Another tool built on the same library also sends `rmcp`, so that name
-alone does not prove the record came from Devin.
+Memories keep the name they were saved under, so this setup does not rename
+earlier `rmcp` records. Another tool built on the same library also sends
+`rmcp`, so that name alone does not prove the record came from Devin.
 
-## Troubleshooting and removal
+## Devin's own memory
 
-Use `devin rules list` to confirm `daecore-continuity` is listed as always-on, and
-`devin mcp list` to see each server and the file it came from. If Daecore is
-absent, check the paths above and the user profile used to launch the CLI.
-Run `daecore setup --check`, then review
-`daecore setup --host devin --refresh-templates` if needed.
+Devin keeps memory only in its cloud agent, with no local copy or documented way
+to read it, so Daecore cannot sync it.
 
-The rule's YAML frontmatter controls loading. Removing `trigger: always_on`
-can leave a readable file that the host does not activate.
+## Troubleshooting
 
-To disconnect only this integration, delete the rule file and remove the
-`mcpServers.daecore` entry from `mcp_config.json`. Devin keeps showing `daecore`
-while another connected host's configuration remains imported; set that tool to
-`false` under `read_config_from` in `config.json` to stop importing it.
-See [full removal](../usage.md#uninstalling) to remove Daecore itself.
+- **Daecore is absent.** Run `devin rules list` to confirm `daecore-continuity`
+  is listed as always-on, and `devin mcp list` to see each server and the file
+  it came from. Then check the paths above and the user profile used to launch
+  the CLI.
+- **The rule is not active.** Its YAML frontmatter controls loading: without
+  `trigger: always_on`, the file stays readable but the host does not activate
+  it.
+- **Something else is wrong.** Run `daecore setup --check` in the environment
+  that starts the CLI, then review
+  `daecore setup --host devin --refresh-templates`. For a connection that still
+  fails, follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
+
+## Remove Daecore from Devin
+
+1. Delete the rule file.
+2. Remove the `mcpServers.daecore` entry from `mcp_config.json`.
+3. If Devin still shows `daecore`, it is importing another host's connection.
+   To stop importing it, set that tool to `false` under `read_config_from` in
+   `config.json`.
+
+To remove Daecore itself, see [uninstalling](../usage.md#uninstalling).
+
+## Next steps
+
+- [Connecting agents](README.md): what every agent shares, and how setup manages
+  its files.
+- [Everyday use](../usage.md): saving, searching, documents and updates.
+- Devin documentation: [rules](https://docs.devin.ai/cli/extensibility/rules),
+  [MCP configuration](https://docs.devin.ai/cli/extensibility/mcp/configuration)
+  and [configuration import](https://docs.devin.ai/cli/reference/configuration/read-config-from).
