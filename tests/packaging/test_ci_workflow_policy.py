@@ -540,6 +540,7 @@ CI_MARKED_MODULES = frozenset({
     'test_demo1_story.py',
     'test_dense_codes.py',
     'test_diagnostics.py',
+    'test_doc_diagrams.py',
     'test_doc_lint.py',
     'test_document_extraction.py',
     'test_document_extraction_admission.py',

@@ -133,6 +133,11 @@ Daecore can sync the memory files Claude Code and Codex keep. This is separate
 from connecting an agent: a connection does not grant permission to sync that
 agent's memory.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/sync-dark.svg">
+  <img src="../assets/diagrams/sync-light.svg" alt="Claude Code and Codex keep their own memory files. Once connected, by your consent or by adding a workspace, Daecore keeps a copy in sync that agents search as agent memory in every workspace. Disconnecting removes the copy; the original files stay untouched." width="714">
+</picture>
+
 Setup finds these sources and asks which to connect. Newly found sources are
 preselected in the picker, so review their paths and sharing scope before
 continuing; sources you disconnected before stay out. In unattended setup,

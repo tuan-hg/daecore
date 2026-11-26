@@ -122,6 +122,11 @@ the index copy alone as sufficient proof that a memory remains eligible.
 
 ## Correct the claim that is already saved
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/corrections-dark.svg">
+  <img src="../../assets/diagrams/corrections-light.svg" alt="An agent corrects a saved memory with a reason. The replacement becomes the memory recall returns, the earlier version is kept and linked in its history with the reason, and the correction can be undone. A correction can also retire a memory without a replacement or merge several into one." width="470">
+</picture>
+
 Memory reads return a `memory_revision` token alongside the observed text or
 state. Copy it into `correct_memory`, `annotate_memory` or `update_citations`;
 each `correct_memory` target carries its own token. Reusing an existing

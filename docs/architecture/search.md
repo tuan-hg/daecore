@@ -14,28 +14,10 @@ from the source.
 
 The route a relevance search takes, which the sections below follow:
 
-```mermaid
-flowchart LR
-    question(["Question<br>recall or CLI search"]) --> scope["Scope<br>workspace documents<br>+ all saved memory"]
-    scope --> meaning["Meaning search<br>query embedding"]
-    scope --> words["Word search<br>keyword index"]
-    meaning --> fusion["Fusion<br>reciprocal rank"]
-    words --> fusion
-    fusion --> pool["Candidate pool<br>documents + memory,<br>eligible only"]
-    pool --> rerank{"Reranker<br>serving?"}
-    rerank -->|yes| reranked["Reranked<br>order"]
-    rerank -->|no| fallback["Fusion order<br>marked unconfirmed"]
-    reranked --> select["Selector<br>how many to return"]
-    fallback --> select
-    select --> reply(["Reply<br>evidence with ids,<br>sources and notices"])
-
-    classDef step fill:#EEF2EE,stroke:#59685E,color:#16281F
-    classDef check fill:#E2EFEF,stroke:#00656B,color:#0B3437
-    classDef ends fill:#16281F,stroke:#16281F,color:#EEEAE2
-    class scope,meaning,words,fusion,pool,reranked,fallback,select step
-    class rerank check
-    class question,reply ends
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/search-dark.svg">
+  <img src="../../assets/diagrams/search-light.svg" alt="A question is scoped to the workspace documents and all memory, searched by meaning and by words, fused into one order of up to 50 candidates and reranked when a reranker is serving. With calibrated scores, the results at 75% or higher are kept, 3 to 20; without, up to 10 return marked unconfirmed." width="1062">
+</picture>
 
 ## Start with an evidence question
 

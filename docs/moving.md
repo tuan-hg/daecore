@@ -7,6 +7,11 @@ so it is worth keeping a recent one.
 To move Daecore's folder to another drive on the same device, see
 [moving Daecore's folder](#moving-daecores-folder-on-the-same-device) instead.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/moving-dark.svg">
+  <img src="../assets/diagrams/moving-light.svg" alt="On this device, export saves your memories to an encrypted file and shows a six-word code once; keep the two apart. On the other device, import asks for the code, previews the counts, adds the memories after approval, keeping that device&#x27;s copy of any exact match, and offers to link projects to local folders." width="914">
+</picture>
+
 ## What moves and what stays
 
 | In the export file | Stays on this device |

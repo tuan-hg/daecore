@@ -1,0 +1,290 @@
+"""Draw the documentation's diagrams as light and dark SVG files in the brand palette.
+
+Each diagram is a hand-placed set of boxes on a column grid and the arrows between
+them, so its layout stays as designed. Pages embed both files in a <picture> that
+follows the reader's theme, with the alt text defined here. Run with any Python 3:
+
+    python tools/render_doc_diagrams.py          # write assets/diagrams/
+    python tools/render_doc_diagrams.py --check  # fail if a file is out of date
+"""
+import argparse
+import html
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+OUTPUT = ROOT / 'assets' / 'diagrams'
+
+
+def constant(module: str, name: str) -> float:
+    """A module-level number from Daecore's source, read as text so this tool needs no install.
+
+    Diagrams quote limits through this, so a changed value leaves the committed files stale until they are
+    drawn again, and the check fails.
+    """
+    text = (ROOT / 'src' / 'daecore' / module).read_text(encoding='utf-8')
+    match = re.search(rf'^{name}\s*=\s*([0-9.]+)\s*$', text, re.MULTILINE)
+    if match is None:
+        raise LookupError(f'{name} is not a plain number in src/daecore/{module}')
+    return float(match[1])
+
+THEMES = {
+    'light': dict(text='#16281F', muted='#59685E', line='#7A867E', box='#F5F3ED', box_line='#B9C0B9',
+                  accent='#00656B', accent_box='#E3EFEE', end_box='#16281F', end_text='#EEEAE2',
+                  quiet_box='#FBFAF6', group='#D9D6CE', group_text='#59685E'),
+    'dark': dict(text='#EEEAE2', muted='#9AA39E', line='#7F8B84', box='#18211D', box_line='#3A4640',
+                 accent='#70CFCF', accent_box='#13292A', end_box='#EEEAE2', end_text='#101714',
+                 quiet_box='#121915', group='#2C3530', group_text='#9AA39E'),
+}
+FONT = "'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif"
+MONO = "'Cascadia Mono', Consolas, 'SFMono-Regular', Menlo, monospace"
+GAP, WIDTH, ROW = 22, 126, 64
+
+
+@dataclass
+class Diagram:
+    """One diagram: where it goes, its alt text, and its boxes, arrows and groups."""
+
+    key: str
+    page: str
+    alt: str
+    nodes: dict = field(default_factory=dict)
+    edges: list = field(default_factory=list)
+    groups: list = field(default_factory=list)
+    box: int = WIDTH
+
+    def node(self, name, col, row, lines, kind='step'):
+        """A box at a grid column and row. The first line is its title; `code` lines are set in monospace.
+
+        Kinds: step, accent (the step that matters most), end (where the flow starts or finishes) and
+        quiet (an alternative or side path, drawn dashed).
+        """
+        self.nodes[name] = dict(x=24 + col * (self.box + GAP), y=28 + row * ROW, w=self.box, h=22 + 16 * len(lines),
+                                lines=lines, kind=kind)
+        return self
+
+    def edge(self, a, b, label=None, kind='solid'):
+        """An arrow from a to b. Kinds: solid and dashed run left to right; down, up and left say the
+        direction; back returns from a's bottom to b's bottom beneath both."""
+        self.edges.append((a, b, label, kind))
+        return self
+
+    def group(self, label, names, pad=9):
+        self.groups.append((label, names, pad))
+        return self
+
+    def svg(self, theme):
+        c = THEMES[theme]
+        boxes = list(self.nodes.values())
+        right = max(n['x'] + n['w'] for n in boxes) + 24
+        bottom = max(n['y'] + n['h'] for n in boxes) + 24
+        parts = []
+        for label, names, pad in self.groups:
+            members = [self.nodes[name] for name in names]
+            x0 = min(n['x'] for n in members) - pad
+            y0 = min(n['y'] for n in members) - pad - 14
+            x1 = max(n['x'] + n['w'] for n in members) + pad
+            y1 = max(n['y'] + n['h'] for n in members) + pad
+            right, bottom = max(right, x1 + 12), max(bottom, y1 + 12)
+            parts.append(f'<rect x="{x0}" y="{y0}" width="{x1 - x0}" height="{y1 - y0}" rx="10" fill="none" '
+                         f'stroke="{c["group"]}" stroke-width="1.25" stroke-dasharray="4 4"/>')
+            parts.append(f'<text x="{x0 + 10}" y="{y0 + 15}" font-size="11" font-weight="600" '
+                         f'letter-spacing="0.06em" fill="{c["group_text"]}">{html.escape(label.upper())}</text>')
+        parts.extend(self._edge(self.nodes[a], self.nodes[b], label, kind, c, theme)
+                     for a, b, label, kind in self.edges)
+        parts.extend(self._box(n, c) for n in boxes)
+        top = min(n['y'] for n in boxes) - 28
+        if self.groups:
+            top = min(top, min(min(self.nodes[name]['y'] for name in names) - pad - 26
+                               for _, names, pad in self.groups))
+        marker = (f'<defs><marker id="arrow-{self.key}-{theme}" viewBox="0 0 10 10" refX="9" refY="5" '
+                  f'markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+                  f'<path d="M0 1 L9 5 L0 9 z" fill="{c["line"]}"/></marker></defs>')
+        return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 {top:g} {right:g} {bottom - top:g}" '
+                f'width="{right:g}" height="{bottom - top:g}" font-family="{FONT}" role="img" '
+                f'aria-label="{html.escape(self.alt)}">{marker}{"".join(parts)}</svg>\n')
+
+    @staticmethod
+    def _box(n, c):
+        kind = n['kind']
+        fill, stroke, text, sub, dash = c['box'], c['box_line'], c['text'], c['muted'], ''
+        if kind == 'accent':
+            fill, stroke = c['accent_box'], c['accent']
+        elif kind == 'end':
+            fill, stroke, text, sub = c['end_box'], c['end_box'], c['end_text'], c['end_text']
+        elif kind == 'quiet':
+            fill, dash = c['quiet_box'], ' stroke-dasharray="4 3"'
+        radius = n['h'] / 2 if kind == 'end' else 8
+        out = [f'<rect x="{n["x"]:g}" y="{n["y"]:g}" width="{n["w"]:g}" height="{n["h"]:g}" rx="{radius:g}" '
+               f'fill="{fill}" stroke="{stroke}" stroke-width="1.25"{dash}/>']
+        cx = n['x'] + n['w'] / 2
+        for index, line in enumerate(n['lines']):
+            y = n['y'] + 25 + 16 * index
+            mono = line.startswith('`') and line.endswith('`')
+            body = html.escape(line.strip('`'))
+            if index == 0:
+                out.append(f'<text x="{cx:g}" y="{y:g}" text-anchor="middle" font-size="13.5" font-weight="600" '
+                           f'fill="{text}">{body}</text>')
+            else:
+                family = f' font-family="{MONO}"' if mono else ''
+                out.append(f'<text x="{cx:g}" y="{y:g}" text-anchor="middle" font-size="{11 if mono else 11.5}"'
+                           f'{family} fill="{sub}">{body}</text>')
+        return ''.join(out)
+
+    def _edge(self, a, b, label, kind, c, theme):
+        ax, ay = a['x'] + a['w'], a['y'] + a['h'] / 2
+        bx, by = b['x'], b['y'] + b['h'] / 2
+        dash = ' stroke-dasharray="5 4"' if kind in ('dashed', 'back') else ''
+        anchor = 'middle'
+        if kind == 'down':
+            ax, ay, bx, by = a['x'] + a['w'] / 2, a['y'] + a['h'], b['x'] + b['w'] / 2, b['y']
+            path = f'M{ax:g} {ay:g} V{(ay + by) / 2:g} H{bx:g} V{by - 1:g}'
+            lx, ly, anchor = bx + 7, by - 7, 'start'
+        elif kind == 'up':
+            ax, ay, bx, by = a['x'] + a['w'] / 2, a['y'], b['x'] + b['w'] / 2, b['y'] + b['h']
+            path = f'M{ax:g} {ay:g} V{(ay + by) / 2:g} H{bx:g} V{by + 1:g}'
+            lx, ly, anchor = bx + 7, by + 15, 'start'
+        elif kind == 'left':
+            ax, bx = a['x'], b['x'] + b['w']
+            path = f'M{ax:g} {ay:g} H{(ax + bx) / 2:g} V{by:g} H{bx + 1:g}'
+            lx, ly = (ax + bx) / 2, by - 7
+        elif kind == 'back':
+            ax, ay, bx, by = a['x'] + a['w'] / 2, a['y'] + a['h'], b['x'] + b['w'] / 2, b['y'] + b['h']
+            low = max(ay, by) + 22
+            path = f'M{ax:g} {ay:g} V{low:g} H{bx:g} V{by + 1:g}'
+            lx, ly = (ax + bx) / 2, low - 6
+        elif abs(ay - by) < 1:
+            path = f'M{ax:g} {ay:g} H{bx - 1:g}'
+            lx, ly = (ax + bx) / 2, ay - 7
+        else:
+            mid = ax + (bx - ax) / 2
+            path = f'M{ax:g} {ay:g} H{mid:g} V{by:g} H{bx - 1:g}'
+            lx, ly = mid + (bx - mid) / 2, by - 7
+        out = (f'<path d="{path}" fill="none" stroke="{c["line"]}" stroke-width="1.25"{dash} '
+               f'marker-end="url(#arrow-{self.key}-{theme})"/>')
+        if label:
+            out += (f'<text x="{lx:g}" y="{ly:g}" text-anchor="{anchor}" font-size="11" fill="{c["muted"]}" '
+                    f'font-style="italic">{html.escape(label)}</text>')
+        return out
+
+
+def diagrams() -> list[Diagram]:
+    """Every diagram, with the page that embeds it. Each box restates what that page says."""
+    pool = int(constant('retrieval/channel_fusion.py', 'RERANK_MAX'))
+    useful = round(constant('retrieval/prefix_selection.py', 'MIN_RESULT_USEFULNESS') * 100)
+    floor = int(constant('retrieval/prefix_selection.py', 'FALLBACK_RESULTS'))
+    ceiling = int(constant('retrieval/prefix_selection.py', 'MAX_SELECTED'))
+    unconfirmed = int(constant('retrieval/prefix_selection.py', 'UNCONFIRMED_RESULTS'))
+    search = Diagram(
+        'search', 'docs/architecture/search.md',
+        f'A question is scoped to the workspace documents and all memory, searched by meaning and by words, '
+        f'fused into one order of up to {pool} candidates and reranked when a reranker is serving. With calibrated '
+        f'scores, the results at {useful}% or higher are kept, {floor} to {ceiling}; without, up to {unconfirmed} '
+        f'return marked unconfirmed.')
+    search.node('q', 0, 1, ['Question', 'recall or CLI search'], 'end')
+    search.node('scope', 1, 1, ['Scope', 'workspace documents', '+ all memory'])
+    search.node('meaning', 2, 0.25, ['Meaning search', 'query embedding'])
+    search.node('words', 2, 1.75, ['Word search', 'keyword index'])
+    search.node('fusion', 3, 1, ['Fusion', 'one shared order,', f'up to {pool} candidates'])
+    search.node('rerank', 4, 1, ['Rerank', 'when a reranker', 'is serving'])
+    search.node('keep', 5, 0.25, [f'Keep if ≥ {useful}%', 'likely to be useful,', f'{floor} to {ceiling} results'],
+                'accent')
+    search.node('fallback', 5, 1.75, [f'Return up to {unconfirmed}', 'no usable scores,', 'marked unconfirmed'],
+                'quiet')
+    search.node('reply', 6, 1, ['Reply', 'evidence with ids,', 'sources, notices'], 'end')
+    for a, b in (('q', 'scope'), ('scope', 'meaning'), ('scope', 'words'), ('meaning', 'fusion'),
+                 ('words', 'fusion'), ('fusion', 'rerank'), ('rerank', 'keep'), ('keep', 'reply'),
+                 ('fallback', 'reply')):
+        search.edge(a, b)
+    search.edge('rerank', 'fallback', kind='dashed')
+
+    corrections = Diagram(
+        'corrections', 'docs/architecture/memory.md',
+        'An agent corrects a saved memory with a reason. The replacement becomes the memory recall returns, the '
+        'earlier version is kept and linked in its history with the reason, and the correction can be undone. A '
+        'correction can also retire a memory without a replacement or merge several into one.')
+    corrections.node('old', 0, 0.5, ['Saved memory', 'the claim as', 'first saved'])
+    corrections.node('fix', 1, 0.5, ['Correction', '`correct_memory`', 'with a reason'], 'accent')
+    corrections.node('new', 2, 0.5, ['Current memory', 'the replacement,', 'what recall returns'])
+    corrections.node('history', 2, 2, ['History', 'earlier version kept,', 'linked, with the reason'], 'quiet')
+    corrections.node('ops', 0, 2, ['Other corrections', 'retire: no replacement', 'merge: many into one'],
+                     'quiet')
+    corrections.edge('old', 'fix').edge('fix', 'new').edge('new', 'history', kind='down')
+    corrections.edge('fix', 'old', 'undo: revert_correction', 'back')
+
+    restore = Diagram(
+        'restore', 'docs/architecture/storage.md',
+        'Restoring a checkpoint: a preview verifies it without changing anything; after approval, which is '
+        'rechecked, the saved state is replaced under maintenance, the index is rebuilt and verified, and Daecore '
+        'reopens with memory and index matching. If the rebuild fails, the restore rolls back.')
+    restore.node('cp', 0, 0.5, ['Checkpoint', '`memory backup`', 'or automatic'], 'end')
+    restore.node('preview', 1, 0.5, ['Preview', 'verifies it,', 'changes nothing'])
+    restore.node('approve', 2, 0.5, ['Approve', 'rechecked before', 'anything changes'], 'accent')
+    restore.node('replace', 3, 0.5, ['Replace', 'the saved state,', 'under maintenance'])
+    restore.node('rebuild', 4, 0.5, ['Rebuild index', 'and verify it'])
+    restore.node('open', 5, 0.5, ['Reopen', 'with memory and', 'index matching'], 'end')
+    restore.node('rollback', 4, 2, ['Roll back', 'if the rebuild fails'], 'quiet')
+    for a, b in (('cp', 'preview'), ('preview', 'approve'), ('approve', 'replace'), ('replace', 'rebuild'),
+                 ('rebuild', 'open')):
+        restore.edge(a, b)
+    restore.edge('rebuild', 'rollback', kind='down')
+
+    moving = Diagram(
+        'moving', 'docs/moving.md',
+        'On this device, export saves your memories to an encrypted file and shows a six-word code once; keep '
+        'the two apart. On the other device, import asks for the code, previews the counts, adds the memories '
+        "after approval, keeping that device's copy of any exact match, and offers to link projects to local "
+        'folders.')
+    moving.node('export', 0, 0.5, ['Export', '`memory export`'])
+    moving.node('file', 1, 0.5, ['File + code', 'keep the six-word', 'code separate'], 'accent')
+    moving.node('import', 2, 0.5, ['Import', '`memory import FILE`', 'enter the code'])
+    moving.node('preview', 3, 0.5, ['Preview', 'see the counts,', 'then approve'])
+    moving.node('added', 4, 0.5, ['Memories added', 'exact matches keep', "this device's copy"])
+    moving.node('link', 5, 0.5, ['Link projects', 'to local folders'], 'end')
+    for a, b in (('export', 'file'), ('file', 'import'), ('import', 'preview'), ('preview', 'added'),
+                 ('added', 'link')):
+        moving.edge(a, b)
+    moving.group('This device', ['export'])
+    moving.group('Other device', ['import', 'preview', 'added', 'link'])
+
+    sync = Diagram(
+        'sync', 'docs/usage.md',
+        'Claude Code and Codex keep their own memory files. Once connected, by your consent or by adding a '
+        "workspace, Daecore keeps a copy in sync that agents search as agent memory in every workspace. "
+        'Disconnecting removes the copy; the original files stay untouched.', box=150)
+    sync.node('files', 0, 0.5, ['Memory files', 'Claude Code, Codex,', 'owned by each app'], 'end')
+    sync.node('consent', 1, 0.5, ['Connect', 'with your consent, or', 'by adding its project'], 'accent')
+    sync.node('copy', 2, 0.5, ["Daecore's copy", 'kept in sync;', 'originals untouched'])
+    sync.node('search', 3, 0.5, ['Searchable', 'as agent memory,', 'in every workspace'], 'end')
+    sync.node('gone', 2, 2, ['Disconnect', 'removes the copy;', 'files stay'], 'quiet')
+    sync.edge('files', 'consent').edge('consent', 'copy').edge('copy', 'search').edge('copy', 'gone', kind='down')
+    return [search, corrections, restore, moving, sync]
+
+
+def rendered() -> dict[Path, bytes]:
+    return {OUTPUT / f'{diagram.key}-{theme}.svg': diagram.svg(theme).encode('utf-8')
+            for diagram in diagrams() for theme in THEMES}
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--check', action='store_true', help='fail if a file is missing, stale or unexpected')
+    args = parser.parse_args(argv)
+    files = rendered()
+    if args.check:
+        stale = [path.name for path, data in files.items() if not path.is_file() or path.read_bytes() != data]
+        extra = [path.name for path in OUTPUT.glob('*.svg') if path not in files]
+        for name in stale + extra:
+            print(f'out of date: assets/diagrams/{name}', file=sys.stderr)
+        return 1 if stale or extra else 0
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    for path, data in files.items():
+        path.write_bytes(data)
+    print(f'wrote {len(files)} files to {OUTPUT.relative_to(ROOT).as_posix()}')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

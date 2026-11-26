@@ -306,6 +306,11 @@ created at a separate destination.
 
 ## A restore begins with a proved plan
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/restore-dark.svg">
+  <img src="../../assets/diagrams/restore-light.svg" alt="Restoring a checkpoint: a preview verifies it without changing anything; after approval, which is rechecked, the saved state is replaced under maintenance, the index is rebuilt and verified, and Daecore reopens with memory and index matching. If the rebuild fails, the restore rolls back." width="914">
+</picture>
+
 Consider a damaged memory database for an installation whose identity, key and
 erasure evidence remain usable. You select a trusted checkpoint and preview it
 with `daecore memory restore CHECKPOINT_DIR --dry-run`. The
