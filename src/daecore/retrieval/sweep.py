@@ -38,6 +38,8 @@ from daecore.storage.index.file_ledger import LedgerFile, LedgerWorkspace
 
 # A root or declaration that held more than this many files and lost all of them at once is held for sync.
 MASS_LOSS_FILES = 10
+# How many of a gone file's siblings owed nothing its turn looks at for one still there, before it asks for a look.
+_WITNESSES = 8
 # Sweeps run at most this often, and never more often than a hundred times the last warm sweep's duration.
 SWEEP_INTERVAL = timedelta(minutes=15)
 # How many times an ordinary build reads again what changed while it ran, before it leaves the rest owed.
@@ -246,6 +248,12 @@ def _fingerprinted(root: Path, key: str, row: LedgerFile, seen) -> str | None:
     return 'changed' if capture.sha256 != row.verdict_fingerprint else None
 
 
+def within(key: str, folders) -> bool:
+    """Whether the file ``key`` lies in one of ``folders``, as a survey names the folders it could not list (the
+    root as '.')."""
+    return any(folder == '.' or key == folder or key.startswith(f'{folder}/') for folder in folders)
+
+
 def _proven_gone(root: Path, survey, keys) -> tuple[dict[str, str], dict[str, str]]:
     """Of files a look did not select, those proven gone or ineligible, and those it could not examine, each with
     why."""
@@ -296,6 +304,10 @@ def _guarded(conn, workspace_id: str, rows: Mapping[str, LedgerFile], survey, go
         # A loss resting on a declaration that could not be listed is not proven, whatever else would hold it.
         if name is not None and name in survey.unlisted_declarations:
             held[key] = f'declaration {name!r} could not be listed'
+            unproven.add(key)
+        elif within(key, survey.unlisted):
+            # So is one below a folder whose listing failed, such as a link to a drive no longer there.
+            held[key] = 'a folder above it could not be listed'
             unproven.add(key)
         elif held_files[''] > MASS_LOSS_FILES and lost[''] == held_files['']:
             held[key] = f'the workspace lost all of its {held_files[""]} files at once'
@@ -546,7 +558,8 @@ class _Turns:
         except OSError:
             return 'unexamined'
         if info is None:
-            return self._apply(row, None) if row.pending == 'withdraw' or self._anchored(row) else self._confirm(row)
+            # A loss a look proved, with its guards, leaves; one only this turn saw leaves when it is isolated.
+            return self._apply(row, None) if row.pending == 'withdraw' or self._isolated(row) else self._confirm(row)
         if not stat.S_ISREG(info.st_mode):
             return self._apply(row, None)  # Replaced by a folder, or by something else that is not a file.
         if row.lane == 'discovered':
@@ -575,6 +588,41 @@ class _Turns:
         declaration = self.sources.get(row.source_name)
         return declaration is not None and eligibility.DeclaredWalk(
             declaration.path, declaration.files, self.root).kind == 'folder'
+
+    def _isolated(self, row: LedgerFile) -> bool:
+        """Whether a file its turn found gone is an isolated delete, which leaves on its turn: its absence proves it
+        gone, the folder it lay in is still there, and each guard that could hold its loss has a witness that the
+        loss is not whole, a sibling the guard counts that is owed nothing and still there. Any other loss is
+        suspected to be part of a larger one, which only a complete look can decide."""
+        if not self._anchored(row):
+            return False
+        try:
+            if not file_probe.path_is_dir((self.root / row.source_path).parent):
+                return False  # Its folder went with it: moved, removed, or on a drive no longer there.
+        except OSError:
+            return False
+        name = row.source_name if row.lane == 'declared' else None
+        if name is not None and self._guarded(name):
+            # A sibling under its declaration witnesses the workspace's guard too.
+            return self._witnessed(name)
+        return not self._guarded(None) or self._witnessed(None)
+
+    def _guarded(self, name: str | None) -> bool:
+        """Whether a guard could hold a loss in the workspace (``name`` None) or in one declaration: it holds more
+        files than a whole loss may take unheld, or it is a declaration that holds passages."""
+        if file_ledger.count_files(self.conn, self.workspace_id, name) > MASS_LOSS_FILES:
+            return True
+        return name is not None and _held_passages(self.conn, self.workspace_id, name)
+
+    def _witnessed(self, name: str | None) -> bool:
+        for key in file_ledger.unmarked_files(self.conn, self.workspace_id, name, limit=_WITNESSES):
+            try:
+                info = file_probe.path_stat(self.root / key)
+            except OSError:
+                continue
+            if info is not None and stat.S_ISREG(info.st_mode):
+                return True
+        return False
 
     def _confirm(self, row: LedgerFile) -> str:
         at = ledger_rows.ledger_time(self.now)
@@ -684,4 +732,4 @@ def _time(text: str) -> datetime:
 
 __all__ = ['MASS_LOSS_FILES', 'SETTLE_ROUNDS', 'SWEEP_INTERVAL', 'PolicyResult', 'SettleResult', 'SweepResult',
            'apply_policy', 'drain', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep', 'record_sweep_owed',
-           'settle_approved', 'settle_candidate', 'sweep_workspace', 'unproven_losses', 'workspace_sources']
+           'settle_approved', 'settle_candidate', 'sweep_workspace', 'unproven_losses', 'within', 'workspace_sources']

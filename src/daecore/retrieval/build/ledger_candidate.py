@@ -505,13 +505,9 @@ def _settled_faults(conn, workspace: CandidateWorkspace, look: _Look) -> list[st
     for key, row in rows.items():
         # A row the look did not select stays while a loss is owed for it, or where the look could not see.
         if key not in survey.files and row.pending not in file_ledger.LOSS_PENDING and key not in look.result.unexamined \
-                and not _under(key, survey.unlisted):
+                and not sweep.within(key, survey.unlisted):
             faults.append(f'{workspace_id}: {key} has a row but is neither selected nor owed a loss')
     return faults
-
-
-def _under(key: str, folders) -> bool:
-    return any(folder == '.' or key == folder or key.startswith(f'{folder}/') for folder in folders)
 
 
 _NO_ROWS = hashlib.sha256().hexdigest()

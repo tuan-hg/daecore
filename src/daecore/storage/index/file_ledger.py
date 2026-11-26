@@ -320,6 +320,21 @@ def holds_files(conn, workspace_id: str) -> bool:
     return conn.execute('SELECT 1 FROM ledger_files WHERE workspace_id = ? LIMIT 1', (workspace_id,)).fetchone() is not None
 
 
+def count_files(conn, workspace_id: str, source_name: str | None = None) -> int:
+    """How many files the ledger holds of the workspace, or of the declaration ``source_name`` in it."""
+    declared = " AND lane = 'declared' AND source_name = ?" if source_name is not None else ''
+    return int(conn.execute(f'SELECT count(*) FROM ledger_files WHERE workspace_id = ?{declared}',
+                            (workspace_id, *(() if source_name is None else (source_name,)))).fetchone()[0])
+
+
+def unmarked_files(conn, workspace_id: str, source_name: str | None = None, *, limit: int) -> list[str]:
+    """Up to ``limit`` files of the workspace, or of the declaration ``source_name`` in it, that are owed nothing."""
+    declared = " AND lane = 'declared' AND source_name = ?" if source_name is not None else ''
+    return [str(row[0]) for row in conn.execute(
+        f'SELECT source_path FROM ledger_files WHERE workspace_id = ? AND pending IS NULL{declared} LIMIT ?',
+        (workspace_id, *(() if source_name is None else (source_name,)), limit))]
+
+
 def due_files(conn, workspace_id: str, now: str) -> list[LedgerFile]:
     """The files whose turn has come, in path order: those owed a read whose failed read has waited out its
     retry by ``now``, and those owed a proven loss."""
@@ -408,6 +423,7 @@ __all__ = [
     'clear_all',
     'clear_workspace',
     'contents_sha256',
+    'count_files',
     'delete_file',
     'due_files',
     'file_ledger_faults',
@@ -421,6 +437,7 @@ __all__ = [
     'read_files',
     'read_workspace',
     'settle_recheck',
+    'unmarked_files',
     'wake',
     'write_files',
     'write_workspace',

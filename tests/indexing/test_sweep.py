@@ -994,6 +994,70 @@ def test_an_emptied_or_deleted_discovered_file_is_withdrawn_on_its_turn(tmp_path
     assert (workspace.row('notes/a.md'), workspace.row('notes/b.md')) == (None, None)
 
 
+def _marked(workspace: _Workspace, *keys: str) -> None:
+    """Mark files due for a read, as the event that reports each one does."""
+    with workspace.connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        file_ledger.mark(conn, 'ws-a', dict.fromkeys(keys, 'read'), '2026-11-24T12:00:00Z')
+        conn.commit()
+
+
+_MANY = {f'notes/n{number:02}.md': _NOTE + f'note {number}'.encode() for number in range(12)}
+
+
+def test_an_isolated_delete_is_withdrawn_on_its_turn(tmp_path):
+    workspace = _Workspace(tmp_path, _MANY, stanza=_DISCOVERY)
+    (workspace.root / 'notes' / 'n00.md').unlink()
+    _marked(workspace, 'notes/n00.md')
+
+    # Its siblings are still there, so it is not part of a loss a guard would hold.
+    assert workspace.drain(_T0) == {'notes/n00.md': 'withdrawn'}
+
+
+def test_a_workspace_that_lost_every_file_asks_for_a_look_instead_of_withdrawing_on_turns(tmp_path):
+    workspace = _Workspace(tmp_path, _MANY, stanza=_DISCOVERY)
+    for key in _MANY:
+        (workspace.root / key).unlink()
+    _marked(workspace, *_MANY)
+
+    assert workspace.drain(_T0) == dict.fromkeys(_MANY, 'confirm')
+    assert workspace.workspace().sweep_owed_reason == 'losses that need a complete look'
+    assert workspace.sweep(_T0 + timedelta(minutes=1)).held == dict.fromkeys(
+        _MANY, 'the workspace lost all of its 12 files at once')
+
+
+def test_a_file_whose_folder_went_with_it_asks_for_a_look_instead_of_withdrawing_on_its_turn(tmp_path):
+    workspace = _Workspace(tmp_path, _MIXED, stanza=_DISCOVERY)
+    shutil.rmtree(workspace.root / 'notes' / 'sub')
+    _marked(workspace, 'notes/sub/c.md')
+
+    # A folder moved or removed, or a drive behind it gone, is not an isolated delete: a look decides.
+    assert workspace.drain(_T0) == {'notes/sub/c.md': 'confirm'}
+    assert workspace.sweep(_T0 + timedelta(minutes=1)).due == {'notes/sub/c.md': 'gone'}
+    assert workspace.drain(_T0 + timedelta(minutes=1)) == {'notes/sub/c.md': 'withdrawn'}
+
+
+def test_a_declarations_last_file_gone_asks_for_a_look_instead_of_withdrawing_on_its_turn(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'notes/b.md': _NOTE + b'b'})
+    (workspace.root / 'docs' / 'a.md').unlink()
+    _marked(workspace, 'docs/a.md')
+
+    assert workspace.drain(_T0) == {'docs/a.md': 'confirm'}
+    assert workspace.sweep(_T0 + timedelta(minutes=1)).held == {
+        'docs/a.md': "declaration 'docs' held passages and now matches nothing"}
+
+
+def test_a_loss_below_a_folder_that_cannot_be_listed_is_held_even_by_sync(tmp_path):
+    workspace = _Workspace(tmp_path, _MIXED, stanza=_DISCOVERY)
+    (workspace.root / 'notes' / 'sub' / 'c.md').unlink()
+
+    # The folder's listing failed, as a link to a drive no longer there does: the file's absence proves nothing.
+    with _unlistable(workspace, 'notes/sub'):
+        result = workspace.sweep(_T0, release_held=True)
+    assert (result.held, result.due) == ({'notes/sub/c.md': 'a folder above it could not be listed'}, {})
+    assert workspace.row('notes/sub/c.md').verdict == 'indexed'
+
+
 def test_a_file_replaced_by_a_folder_is_withdrawn_on_its_turn(tmp_path):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/b.md': _NOTE + b'b'})
     workspace.write('docs/b.md', _NOTE + b'b edited')
