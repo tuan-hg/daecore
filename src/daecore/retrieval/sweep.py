@@ -67,15 +67,19 @@ def workspace_sources(policy) -> dict[str | None, SourceConfig]:
 
 
 def sweep_workspace(conn, workspace_id: str, root: Path, survey_for: Callable[[], object], *, sources: Mapping,
-                    now: datetime, fingerprint_all: bool = False, release_held: bool = False) -> SweepResult:
+                    policy_sha256: str, now: datetime, fingerprint_all: bool = False,
+                    release_held: bool = False) -> SweepResult:
     """Survey one workspace, compare the survey with its ledger and mark what is due, in one transaction.
 
-    ``survey_for`` takes the survey; the requests for a sweep made before it is called are answered when the
-    comparison is complete, and one made while it walks stays owed. ``sources`` maps each declaration's name, and
-    None for discovery, to the source that reads its files. ``fingerprint_all`` is ``daecore sync``: every local
-    file with a fingerprint is hashed and compared. ``release_held`` lets sync apply a withdrawal a guard held, but
-    never one resting on a root or declaration that could not be listed. A sweep that another sweep, a policy
-    pass or the workspace's removal overtook while it walked marks nothing and reports itself incomplete.
+    ``survey_for`` takes the survey under the policy ``policy_sha256``; the requests for a sweep made before it is
+    called are answered when the comparison is complete, and one made while it walks stays owed. ``sources`` maps
+    each declaration's name, and None for discovery, to the source that reads its files. ``fingerprint_all`` is
+    ``daecore sync``: every local file with a fingerprint is hashed and compared. ``release_held`` lets sync apply a
+    withdrawal a guard held, but never one resting on a root or declaration that could not be listed. A sweep that
+    another sweep, a policy pass or the workspace's removal overtook while it walked marks nothing and reports itself
+    incomplete. So does one whose survey ran under rules other than those the workspace's policy was applied with,
+    another policy or an ignore file that changed: changing membership under new rules is the policy pass's work, so
+    the sweep records that pass as owed and leaves its requests owed.
     """
     start = _started(conn, workspace_id)
     survey = survey_for()
@@ -83,8 +87,8 @@ def sweep_workspace(conn, workspace_id: str, root: Path, survey_for: Callable[[]
                         fingerprint_all=fingerprint_all, release_held=release_held)
     found = compared.result
     # A full check is done only when every file was fingerprinted.
-    if not _write(conn, workspace_id, survey, now, compared, full_check=fingerprint_all and found.complete,
-                  complete=found.complete, start=start):
+    if not _write(conn, workspace_id, survey, now, compared, policy_sha256=policy_sha256,
+                  full_check=fingerprint_all and found.complete, complete=found.complete, start=start):
         return SweepResult({}, {}, {}, False)
     return found
 
@@ -363,21 +367,37 @@ def record_sweep_owed(conn, workspace_id: str, reason: str, now: datetime) -> No
     file_ledger.write_workspace(conn, replace(current, sweep_requested=current.sweep_requested + 1, **first))
 
 
-def _write(conn, workspace_id: str, survey, now: datetime, compared: _Comparison, *, full_check: bool,
-           complete: bool, start: _Start) -> bool:
+def _write(conn, workspace_id: str, survey, now: datetime, compared: _Comparison, *, policy_sha256: str,
+           full_check: bool, complete: bool, start: _Start) -> bool:
     """Add the new rows, give rows their owner as the walk found it, record what each file is owed and clear
     settled recheck marks, touching no other field: a row the ingestion step wrote since the comparison keeps what
-    it wrote. Returns whether the sweep was not overtaken."""
+    it wrote. A survey taken under rules the workspace's policy was not applied with records only that the policy
+    pass is owed. Returns whether the comparison was written."""
     at = ledger_rows.ledger_time(now)
+    written = []
 
     def write(current: LedgerWorkspace | None) -> None:
+        if _under_other_rules(current, survey, policy_sha256):
+            if current is None or current.policy_owed is None:
+                file_ledger.write_workspace(conn, replace(
+                    current or LedgerWorkspace(workspace_id, None, '[]', survey.complete), policy_owed=policy_sha256))
+            return
         _record(conn, workspace_id, compared, at, compared.marks)
         for key, fingerprint in compared.settled:
             file_ledger.settle_recheck(conn, workspace_id, key, fingerprint)
         file_ledger.write_workspace(conn, _swept(current, workspace_id, survey, now, full_check=full_check,
                                                  complete=complete, covers=start.covers))
+        written.append(True)
 
-    return _commit_unless_overtaken(conn, workspace_id, start.epoch, write)
+    _commit_unless_overtaken(conn, workspace_id, start.epoch, write)
+    return bool(written)
+
+
+def _under_other_rules(current: LedgerWorkspace | None, survey, policy_sha256: str) -> bool:
+    """Whether a survey ran under rules other than those the workspace's policy was applied with: another policy,
+    one still owed, or an ignore file that is new, changed or gone."""
+    return (current is None or current.policy_owed is not None or current.policy_sha256 != policy_sha256
+            or current.ignore_files != ledger_rows.ignore_files_json(survey.ignore_files))
 
 
 def _record(conn, workspace_id: str, compared: _Comparison, at: str, marks: Mapping[str, str | None]) -> None:
@@ -569,10 +589,12 @@ class _Turns:
 
 @dataclass(frozen=True)
 class SettleResult:
-    """How an ordinary build left one workspace: the last comparison it took, and whether a file's turn met an ignore
-    file the workspace's policy was not applied with, so it owes its policy pass and no later comparison was taken."""
+    """How an ordinary build left one workspace: the last comparison it wrote and the survey it compared, None when
+    none was written, and whether a look or a file's turn met rules the workspace's policy was not applied with, so
+    it owes its policy pass and no later comparison was written."""
 
-    last: SweepResult
+    last: SweepResult | None
+    survey: object | None
     policy_owed: bool
 
 
@@ -588,22 +610,46 @@ def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for:
     build: what is still due after the last round is left to a sweep the candidate records as owed, so it
     survives the generation switch, an interrupted publication and a publisher that exits before any worker runs.
     A failed read keeps its own retry time and needs no mark. Each round reads the ignore files again
-    (``ignore_rules_for``), so a file's turn that meets one other than the one the workspace's policy was applied
-    with stops the workspace there, owing its policy pass: no further file is read and no further comparison is
-    taken. ``history`` is the generation before the candidate, for a file the candidate holds no history of.
+    (``ignore_rules_for``), so a look or a file's turn that meets rules other than those the workspace's policy was
+    applied with stops the workspace there, owing its policy pass: no further file is read and no further
+    comparison is taken. ``history`` is the generation before the candidate, for a file the candidate holds no history of.
     """
-    result = sweep_workspace(conn, workspace_id, root, survey_for, sources=sources, now=now)
+    written: tuple[SweepResult, object] | None = None
+
+    def owes_policy() -> bool:
+        return file_ledger.read_workspace(conn, workspace_id).policy_owed is not None
+
+    def look() -> SweepResult:
+        nonlocal written
+        taken = []
+
+        def surveyed():
+            taken.append(survey_for())
+            return taken[0]
+
+        result = sweep_workspace(conn, workspace_id, root, surveyed, sources=sources, policy_sha256=policy_sha256,
+                                 now=now)
+        # A look under rules the policy was not applied with writes nothing: the rows stay as the last one left them.
+        if not owes_policy():
+            written = (result, taken[0])
+        return result
+
+    result = look()
     for _ in range(rounds):
-        if not result.due and not file_ledger.due_files(conn, workspace_id, ledger_rows.ledger_time(now)):
+        if owes_policy() or not result.due and not file_ledger.due_files(conn, workspace_id,
+                                                                          ledger_rows.ledger_time(now)):
             break
         drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
               ignore_rules=ignore_rules_for(), embed=embed, now=now, history=history)
-        if file_ledger.read_workspace(conn, workspace_id).policy_owed is not None:
-            return SettleResult(result, policy_owed=True)
-        result = sweep_workspace(conn, workspace_id, root, survey_for, sources=sources, now=now)
+        if owes_policy():
+            break
+        result = look()
+    last, survey = written or (None, None)
+    if owes_policy():
+        return SettleResult(last, survey, policy_owed=True)
     if result.due:
         owe_sweep(conn, workspace_id, 'files still due at publication', now)
-    return SettleResult(result, policy_owed=False)
+    return SettleResult(last, survey, policy_owed=False)
 
 
 def settle_approved(config, conn, workspace_id: str, root: Path, survey, roster: Collection[str], *,
@@ -624,8 +670,8 @@ def settle_approved(config, conn, workspace_id: str, root: Path, survey, roster:
                           now=now, release_held=True)
     if not passed.applied:
         return None
-    result = sweep_workspace(conn, workspace_id, root, lambda: approved, sources=sources, now=now,
-                             fingerprint_all=True)
+    result = sweep_workspace(conn, workspace_id, root, lambda: approved, sources=sources, policy_sha256=policy_sha256,
+                             now=now, fingerprint_all=True)
     drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256, ignore_rules=ignore_rules,
           embed=embed, now=now, history=history)
     owe_sweep(conn, workspace_id, 'files the approval did not list', now)

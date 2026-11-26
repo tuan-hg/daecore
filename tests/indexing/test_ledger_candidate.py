@@ -1349,6 +1349,30 @@ def test_an_empty_candidate_whose_ignore_file_changed_while_it_read_does_not_dro
             workspaces.candidate('ws-a')
 
 
+def test_an_empty_candidate_that_meets_new_rules_before_its_first_look_drops_nothing_it_never_saw(
+        tmp_path, monkeypatch):
+    from daecore.retrieval import sweep
+    from tests._authority_fixtures import sync_authority_with_registry
+    from tests._helpers.git import run_git
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md')}})
+    root = workspaces.roots['ws-a']
+    run_git(root, 'init', '-q')
+    sync_authority_with_registry({})
+    workspaces.full_build()
+    real = sweep.apply_policy
+
+    def applied_then_ignored(*args, **kwargs):
+        result = real(*args, **kwargs)
+        # Created after the build's policy pass read the rules, and before its first look.
+        (root / 'docs' / '.gitignore').write_bytes(b'b.md\n')
+        return result
+
+    monkeypatch.setattr(sweep, 'apply_policy', applied_then_ignored)
+    with pytest.raises(LossNotProven, match=re.escape('ws-a: docs/a.md (not seen under the rules the build applied)')):
+        workspaces.candidate('ws-a', cold=True)
+
+
 def test_a_root_ignore_file_edited_after_the_build_read_it_withdraws_nothing_under_rules_never_applied(
         tmp_path, monkeypatch):
     from daecore.retrieval import file_ingest

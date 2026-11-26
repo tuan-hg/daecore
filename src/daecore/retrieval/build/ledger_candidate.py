@@ -405,11 +405,12 @@ def _available(workspace: CandidateWorkspace) -> bool:
 
 @dataclass(frozen=True)
 class _Look:
-    """The last look a settled workspace's build took: what its rows are checked against before the seal, and
-    whether its files met an ignore file its policy was not applied with, so it owes its policy pass."""
+    """The last look a settled workspace's build wrote, what its rows are checked against before the seal, or None
+    when a look met rules its policy was not applied with before any was written; and whether its files met such
+    rules, so it owes its policy pass."""
 
-    survey: object
-    result: sweep.SweepResult
+    survey: object | None
+    result: sweep.SweepResult | None
     policy_owed: bool
 
 
@@ -433,17 +434,11 @@ def _policy_pass(conn, workspace: CandidateWorkspace, *, now: datetime) -> str:
 def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, history) -> _Look:
     """Bring one workspace's rows in the candidate up to its files and return its last look; ``history`` is the
     generation before the candidate, for a file the candidate holds no history of."""
-    surveys = []
-
-    def survey():
-        surveys[:] = [workspace.survey()]
-        return surveys[0]
-
     settled = sweep.settle_candidate(workspace.config, conn, workspace.workspace_id, workspace.root,
-                                     survey_for=survey, sources=sweep.workspace_sources(workspace.policy),
+                                     survey_for=workspace.survey, sources=sweep.workspace_sources(workspace.policy),
                                      policy_sha256=workspace.policy.policy_hash,
                                      ignore_rules_for=workspace.ignore_rules, embed=embed, now=now, history=history)
-    return _Look(surveys[0], settled.last, settled.policy_owed)
+    return _Look(settled.survey, settled.last, settled.policy_owed)
 
 
 def _settle_approved(conn, workspace: CandidateWorkspace, approval: Approval, survey, *, embed, now: datetime,
@@ -489,11 +484,13 @@ def _settled_faults(conn, workspace: CandidateWorkspace, look: _Look) -> list[st
     workspace_id, survey = workspace.workspace_id, look.survey
     faults = []
     record = file_ledger.read_workspace(conn, workspace_id)
-    # An ignore file the policy was not applied with, met while the files were read, leaves the policy pass owed and
-    # the rows as the last look left them.
+    # Rules the policy was not applied with, met while the files were read, leave the policy pass owed and the rows as
+    # the last look written left them; with none written, as the policy pass or the copy left them.
     owed = workspace.policy.policy_hash if look.policy_owed else None
     if record is None or record.policy_sha256 != workspace.policy.policy_hash or record.policy_owed != owed:
         faults.append(f'{workspace_id} does not record the policy the build applied')
+    if survey is None:
+        return faults
     rows = file_ledger.read_files(conn, workspace_id)
     for key, seen in survey.files.items():
         row = rows.get(key)
@@ -597,6 +594,12 @@ def _unproven_losses(conn, serving, workspaces: tuple[CandidateWorkspace, ...], 
             'SELECT DISTINCT source_path FROM chunks WHERE memory_id IS NULL AND workspace_id = ?', (workspace_id,))}
         # A file the build read and left out, such as one now empty, is proven to have no passages.
         held |= {key for key, row in file_ledger.read_files(conn, workspace_id).items() if row.verdict == 'left_out'}
+        if look.survey is None:
+            # No look under the rules the build applied was written, so nothing it does not hold is proven gone.
+            served = _served(serving, workspace_id, tuple(source.name for source in workspace.policy.sources))
+            lost += [f'{workspace_id}: {key} (not seen under the rules the build applied)'
+                     for key in sorted(served) if key not in held]
+            continue
         found = sweep.unproven_losses(serving, workspace_id, workspace.root, look.survey,
                                       _served(serving, workspace_id, look.survey.declarations), held)
         lost += [f'{workspace_id}: {key} ({why})' for key, why in sorted(found.items())]

@@ -118,8 +118,8 @@ class _Workspace:
 
     def sweep(self, now: datetime, **kwargs) -> sweep.SweepResult:
         with self.connect() as conn:
-            return sweep.sweep_workspace(conn, 'ws-a', self.root, self.survey, sources=self.sources(), now=now,
-                                         **kwargs)
+            return sweep.sweep_workspace(conn, 'ws-a', self.root, self.survey, sources=self.sources(),
+                                         policy_sha256=self.policy().policy_hash, now=now, **kwargs)
 
     def apply_policy(self, now: datetime) -> sweep.PolicyResult:
         with self.connect() as conn:
@@ -546,8 +546,8 @@ def test_nothing_is_withdrawn_when_the_workspace_root_is_missing(tmp_path):
     shutil.rmtree(workspace.root)
 
     with workspace.connect() as conn:
-        result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey, sources=sources, now=_T0,
-                                       release_held=True)
+        result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey, sources=sources,
+                                       policy_sha256=workspace.policy().policy_hash, now=_T0, release_held=True)
 
     assert (result.due, result.held, result.complete) == ({}, {}, False)
     assert set(result.unexamined) == {'docs/a.md'}
@@ -642,7 +642,8 @@ def test_a_row_the_ingestion_step_writes_while_the_sweep_compares_keeps_what_it_
 
     with workspace.connect() as conn:
         result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey,
-                                       sources=IngestDuringComparison(workspace.sources()), now=_T0)
+                                       sources=IngestDuringComparison(workspace.sources()),
+                                       policy_sha256=workspace.policy().policy_hash, now=_T0)
 
     # The sweep marked the file it compared as changed; the newer row keeps its own verdict and adds the mark.
     assert result.due == {'docs/a.md': 'changed'}
@@ -820,11 +821,10 @@ def test_a_policy_that_cannot_be_evaluated_everywhere_stays_owed(tmp_path, monke
 
 def test_an_ignore_file_edit_in_the_tree_leaves_out_exactly_the_files_it_names(tmp_path):
     workspace = _policy_workspace(tmp_path, git=True)
-    # A new ignore file below the root is read by the next walk, which marks what it leaves out. The file's turn
-    # meets an ignore file the workspace's policy was not applied with, so the policy pass withdraws it.
+    # A new ignore file below the root is read by the next walk, which the workspace's policy was not applied with:
+    # the walk changes nothing and owes the policy pass, which withdraws what the file leaves out.
     workspace.write('notes/.gitignore', b'sub/\n')
-    result = workspace.sweep(_T0)
-    assert result.due == {'notes/sub/c.md': 'ineligible'}
+    assert (workspace.sweep(_T0).due, workspace.workspace().policy_owed) == ({}, workspace.policy().policy_hash)
     assert workspace.drain(_T0) == {}
     assert workspace.row('notes/sub/c.md').verdict == 'indexed'
     with workspace.connect() as conn:
@@ -838,6 +838,33 @@ def test_an_ignore_file_edit_in_the_tree_leaves_out_exactly_the_files_it_names(t
     policy = workspace.apply_policy(_T0)
     assert (policy.applied, policy.withdrawn, policy.sweep.due) == (True, ('notes/b.md',), {})
     assert workspace.row('notes/a.md').verdict == 'indexed'
+
+
+@pytest.mark.parametrize('change', ['an ignore file', 'the stanza'])
+def test_a_sweep_under_rules_its_workspace_has_not_applied_changes_nothing_and_owes_the_policy_pass(tmp_path, change):
+    workspace = _policy_workspace(tmp_path, git=True)
+    with workspace.connect() as conn:
+        sweep.owe_sweep(conn, 'ws-a', 'lost events', _T0)
+        before = (file_ledger.read_files(conn, 'ws-a'), file_ledger.read_workspace(conn, 'ws-a'))
+    if change == 'an ignore file':
+        workspace.write('notes/.gitignore', b'sub/\n')
+    else:
+        workspace.declare(_DECLARED.format(name='docs') + _DISCOVERY + _IGNORE_SUB)
+    workspace.write('notes/new.md', _NOTE + b'new')
+
+    result = workspace.sweep(_T0 + timedelta(minutes=1))
+
+    # Nothing a worker could act on was written: no row added, marked or moved, and the request is still owed.
+    with workspace.connect() as conn:
+        assert file_ledger.read_files(conn, 'ws-a') == before[0]
+        assert not file_ledger.due_files(conn, 'ws-a', '9999-12-31T00:00:00Z')
+    record = workspace.workspace()
+    assert (result.due, result.complete) == ({}, False)
+    assert record == replace(before[1], policy_owed=workspace.policy().policy_hash)
+    assert record.sweep_covered < record.sweep_requested
+    policy = workspace.apply_policy(_T0 + timedelta(minutes=2))
+    assert (policy.applied, policy.withdrawn) == (True, ('notes/sub/c.md',))
+    assert workspace.workspace().sweep_covered == workspace.workspace().sweep_requested
 
 
 def test_turns_run_from_the_ledger_alone_and_touch_only_the_files_it_holds_due(tmp_path):
@@ -1049,7 +1076,8 @@ def test_a_sweep_answers_only_the_requests_made_before_it_began(tmp_path):
 
     with workspace.connect() as conn:
         assert sweep.sweep_workspace(conn, 'ws-a', workspace.root, survey_while_events_are_lost,
-                                     sources=workspace.sources(), now=_T0 + timedelta(minutes=4)).complete
+                                     sources=workspace.sources(), policy_sha256=workspace.policy().policy_hash,
+                                     now=_T0 + timedelta(minutes=4)).complete
     after = workspace.workspace()
     assert (after.sweep_requested, after.sweep_covered, after.sweep_owed_reason) == (3, 2, 'lost events')
     workspace.sweep(_T0 + timedelta(minutes=5))
@@ -1068,16 +1096,29 @@ def test_a_sweep_overtaken_while_it_walks_writes_nothing(tmp_path):
 
     with workspace.connect() as conn:
         late = sweep.sweep_workspace(conn, 'ws-a', workspace.root, survey_then_sweep_again,
-                                     sources=workspace.sources(), now=_T0 + timedelta(minutes=2))
+                                     sources=workspace.sources(), policy_sha256=workspace.policy().policy_hash,
+                                     now=_T0 + timedelta(minutes=2))
     # The sweep that finished first stands; the one it overtook reports itself incomplete.
     assert (late.due, late.complete) == ({}, False)
     assert datetime.fromisoformat(workspace.workspace().last_sweep_at) == _T0 + timedelta(minutes=1)
 
+    # Only a sweep under the rules the workspace applied can overtake a policy pass: one under the new rules marks
+    # nothing.
+    applied, sources = workspace.survey, workspace.sources()
+    applied_policy = workspace.policy().policy_hash
     workspace.declare(_DECLARED.format(name='docs') + _IGNORE_SUB)
     policy = workspace.policy().policy_hash
+
+    def survey_then_sweep_under_the_applied_rules():
+        surveyed = workspace.survey()
+        with workspace.connect() as conn:
+            assert sweep.sweep_workspace(conn, 'ws-a', workspace.root, applied, sources=sources,
+                                         policy_sha256=applied_policy, now=_T0 + timedelta(minutes=3)).complete
+        return surveyed
+
     with workspace.connect() as conn:
-        passed = sweep.apply_policy(conn, 'ws-a', workspace.root, survey_then_sweep_again, policy_sha256=policy,
-                                    sources=workspace.sources(), now=_T0 + timedelta(minutes=3))
+        passed = sweep.apply_policy(conn, 'ws-a', workspace.root, survey_then_sweep_under_the_applied_rules,
+                                    policy_sha256=policy, sources=workspace.sources(), now=_T0 + timedelta(minutes=4))
         assert not passed.applied and sweep.needs_policy_pass(conn, 'ws-a', policy)
 
 
@@ -1097,6 +1138,7 @@ def test_a_sweep_that_outlives_its_workspaces_removal_brings_back_nothing(tmp_pa
 
     with workspace.connect() as conn:
         result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, survey_then_remove, sources=workspace.sources(),
+                                       policy_sha256=workspace.policy().policy_hash,
                                        now=_T0 + timedelta(minutes=1))
         rows = file_ledger.read_files(conn, 'ws-a')
     assert (result.complete, rows, workspace.workspace()) == (False, {}, None)

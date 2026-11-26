@@ -315,7 +315,8 @@ def _served_takes(workspaces, change: str) -> None:
     with closing(connections.open_db(_served(workspaces))) as conn:
         if change == 'a sweep that finds nothing':
             assert not sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey,
-                                             sources=sweep.workspace_sources(workspace.policy), now=_NOW).due
+                                             sources=sweep.workspace_sources(workspace.policy),
+                                             policy_sha256=workspace.policy.policy_hash, now=_NOW).due
         elif change == 'an edit it read':
             workspaces.write('ws-a', 'a.md', _note('a.md') + b'edited while the build waited')
             assert file_ingest.ingest_file(workspace.config, source, path, conn=conn, embed=workspaces.embed,
@@ -343,7 +344,8 @@ def _settle_served(workspaces) -> None:
     workspace = workspaces.workspace('ws-a')
     sources = sweep.workspace_sources(workspace.policy)
     with closing(connections.open_db(_served(workspaces))) as conn:
-        while sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey, sources=sources, now=_NOW).due:
+        while sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey, sources=sources,
+                                    policy_sha256=workspace.policy.policy_hash, now=_NOW).due:
             sweep.drain(workspace.config, conn, 'ws-a', workspace.root, sources=sources,
                         policy_sha256=workspace.policy.policy_hash, ignore_rules=workspace.ignore_rules(),
                         embed=workspaces.embed, now=_NOW)
