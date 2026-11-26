@@ -122,70 +122,73 @@ def browse(
     ))] = None,
     ctx: Context | None = None,
 ) -> BrowsePacket:
-    """List saved memory and document passages that exactly match a query, 20
-    per page in date order; no relevance ranking. Use when the answer is the
-    records themselves: every record holding given words, a host's records,
-    memories with a broken citation. Use fetch_stats for a number or a split,
-    recall for the best few answers, and inspect for one item in full.
+    """List saved memory and document passages that exactly match a query,
+    without relevance ranking: every record holding given words, a host's
+    records, memories with a broken citation. Use `fetch_stats` for a number
+    or a split, `recall` for the best few answers, and `inspect` for one item
+    in full.
 
-    The schema names every key and value. Without a query it lists current
-    memory and the selected workspaces' passages, newest first. workspaces
-    selects whose documents and named files count; memory comes from every
-    workspace. Broaden it only for a reason in the task; an empty result
-    alone is not one.
+    With no query: current memory and the selected workspaces' passages,
+    newest first. Memory is global; `workspaces` scopes documents and named
+    files. Broaden it only for a reason in the task; an empty result alone
+    is not one.
 
     What the schema cannot say:
-    - Every key in where must hold; a kind of record that cannot carry a
-      key is left out.
-    - A whole document (doc_) is read only when id_prefix names it; contains
-      then searches its whole text.
-    - state is current unless given. lifecycle and tier belong to current
-      owned memory; dormant means outside the working set, not wrong or
-      erased. inapplicable selects the records such a field cannot describe.
-    - contains matches words in a record's own text or one note
-      (matched_note), ignoring case, accents and punctuation; a word with
-      _ . / or - matches only as that whole identifier. match is all
-      unless given.
-    - created_by is who recorded an owned memory; source_provider is the
-      tool an import came from. A client matches its stored name or that
-      name's first word, or with exact true that name alone; null matches
-      unknown attribution. The parts of contributed_by all match one retained
-      event, or for annotated one current note.
-    - recorded_from and recorded_to are inclusive local days, YYYY-MM-DD:
-      memory save time, imported text's write time or document date. dated
-      false selects undated passages and documents.
-    - size is a record's own text in characters; lineage_members counts the
-      memories sharing its correction history.
-    - links is a list of conditions, each met on its own by memory or a
-      whole document: links of a kind (any unless given) and direction
-      (both unless given), held target or not; an outside reference only
-      when resolution names it. status, resolution, target and target_in (a
-      doc_ id) describe links the record writes. items bounds the distinct
-      held items linked, occurrences the links; absent true means none.
-    - from links lists one row per link under each selected record it
+    - Records that cannot carry a `where` key are left out.
+    - A whole document (`doc_`) is read only when `id_prefix` names it;
+      `contains` then searches its whole text.
+    - `state` is `current` unless given. `lifecycle` and `tier` belong to
+      current owned memory; `dormant` means outside the working set, not
+      wrong or erased. `inapplicable` selects records a field cannot
+      describe.
+    - `contains` matches words in a record's own text or one note
+      (`matched_note`), ignoring case, accents and punctuation; a word with
+      `_`, `.`, `/` or `-` matches only as that whole identifier. `match` is
+      `all` unless given.
+    - `created_by` is who recorded an owned memory; `source_provider` is an
+      import's tool. A `client` matches its stored name or that name's first
+      word, or with `exact` true that name alone; null matches unknown
+      attribution. The parts of `contributed_by` all match one retained
+      event, or for `annotated` one current note.
+    - `recorded_from` and `recorded_to` are inclusive local days,
+      YYYY-MM-DD: memory save time, an import's write time or document
+      date. `dated` false selects undated passages and documents.
+    - `size` is a record's own text in characters; `lineage_members` counts
+      the memories sharing its correction history.
+    - Memory or whole documents meet each `links` condition on its own:
+      links of a `kind` (`any` unless given) and `direction` (`both` unless
+      given), held target or not; an outside reference only when
+      `resolution` names it. `status`, `resolution`, `target` and
+      `target_in` (a `doc_` id) describe links the record writes. `items`
+      bounds the distinct held items linked, `occurrences` the links;
+      `absent` true means none.
+    - `from` `links` lists one row per link under each selected record it
       joins: its ends, direction, owner, status or resolution, and text.
-    - named_file is a path or filename in the selected workspaces; a bare
+    - `named_file` is a path or filename in the selected workspaces; a bare
       name in a memory applies only to its own workspace and is never a
-      clear match. source_path is a file's exact path; format and heading
-      (an exact title) hold for whole documents only. code_references
-      flagged is health's code-name queue.
-    - order is by recorded_at, undated passages last either way; or by a
-      number, largest first unless desc is false, among the kinds of record
-      that carry it. Each item then shows that number.
-    - include: record_facts adds citation count, lifecycle and tier;
-      link_counts, each condition's items and occurrences; full_text gives
-      whole bodies, cut only past a page, and fewer items per page; totals sizes the listing
-      exactly before paging it, or says why it cannot.
+      `clear` match. `source_path` is a file's exact path; `format` and
+      `heading` (an exact title) hold for whole documents only.
+    - `order` is by `recorded_at`, undated passages last either way, or
+      `by` a number, largest first unless `desc` is false, among the kinds
+      of record that carry it. For how a decision changed, use
+      `oldest_first` with `state` `all`.
+    - `include`: `record_facts` adds citation count, lifecycle and tier;
+      `link_counts`, each condition's `items` and `occurrences`;
+      `full_text`, whole bodies and fewer items per page; `totals` sizes the
+      listing exactly, or says why it cannot; past about 60, narrow by date
+      or workspace.
 
-    Reading the reply: items carry id, a memory's memory_revision, a preview, and
-    recorded_at with its time_basis. A retired item shows state retired,
-    retired_at and replaced_by. inspect or full_text opens shortened text.
-    A cursor means more may remain, even after a short or empty page. No
-    cursor ends the listing; its notices name what it could not read, and
-    nothing outside the selection was searched.
+    Reading the reply: a record row carries `id`, `recorded_at`, `time_basis` and a preview; a
+    memory adds `memory_revision`, a retired one `state` `retired`,
+    `retired_at` and any `replaced_by`. With `full_text`, bodies come in
+    `full_text` by `id` instead of previews; one cut to fit is `shortened`,
+    and `inspect` reads it whole. A cursor means more may remain, even after
+    a short or empty page. No cursor ends the listing; its notices name what
+    it could not read, and nothing outside the selection was searched.
 
-    Refusals name the key, value or rule to fix. Restart a stale or mismatched
-    cursor without it.
+    Refusals: fix what `invalid_request` or `invalid_filter` names. Restart
+    without the cursor after `cursor_stale` or `invalid_cursor`; retry one
+    marked `retryable`.
     """
     from daecore.memory.filtering import FilterError
     from daecore.server.reads.browse import browse_projection, links_projection
@@ -247,64 +250,68 @@ def fetch_stats(
     ))] = None,
     ctx: Context | None = None,
 ) -> StatsPacket:
-    """Count saved memory and document passages exactly, optionally grouped by
-    up to two dimensions; it returns numbers, never the records. Use when the
-    answer is a number or a split: how many match, how they divide by author,
-    kind, state, workspace or link. Use browse with the same from, where and
-    workspaces to list what a count counted, and recall for relevant answers.
+    """Count saved memory and document passages exactly, optionally grouped
+    by up to two dimensions; it returns numbers, never the records. Use
+    `recall` for relevant answers.
 
-    query holds from, where, group, measure and reports; the schema names
-    every key and its allowed values. where means what it means in browse:
-    state is current unless given, so retired memory counts only under
-    retired or all. Without a query it counts current memory and the selected
-    workspaces' passages; whole documents (doc_) count only when id_prefix
-    names them. workspaces selects whose documents and named files
-    count; memory comes from every workspace. Broaden it only for a reason in
-    the task; an empty result alone is not one.
+    `where` means what it means in `browse`: `state` is `current` unless
+    given, so retired memory counts only under `retired` or `all`. Without a
+    query it counts current memory and the selected workspaces' passages;
+    whole documents (`doc_`) count only when `id_prefix` names them. Memory
+    is global; `workspaces` scopes documents and named files. Broaden it
+    only for a reason in the task; an empty result alone is not one.
+
+    Effective use: to list what a count counted, call `browse` with the same
+    `from`, `where` and `workspaces`; with a `measure`, add `order` `by` its
+    number, since only kinds carrying it count. For a bucket, also add
+    its value: a creator or contributor bucket in `created_by` or
+    `contributed_by` (`exact` true for a `client`); a `named_file` bucket
+    in `named_file`; a `document` bucket in `source_path` with `id_prefix`
+    [`corp_`]; a `week`, `month` or `year` bucket as the `recorded_from` and
+    `recorded_to` days spanning it, its null one as `dated` false; a
+    `recorded_within` bucket as itself. A link bucket is one `links`
+    condition of its values, or with `from` `links` the existing condition
+    refined; none is `absent` true, and a `link_items` 0 beside a link value
+    other than none adds `occurrences` min 1.
+    `size` and `lineage_members` bucket names work directly in `where`.
+    Filter `inapplicable` where a field allows it, else use `id_prefix` for
+    kinds lacking that field.
 
     What the schema cannot say:
-    - A record counts once per bucket. Buckets of named_file,
-      origin_workspace, recorded_within, contributor and link dimensions
+    - A record counts once per bucket. Buckets of `named_file`,
+      `origin_workspace`, `recorded_within`, contributor and link dimensions
       overlap, so they may sum above the total.
-    - week, month and year split by local date, a week named by its Monday;
-      undated records form a null bucket.
-    - size and lineage_members split into the buckets their where keys take,
-      so a bucket lists by its own name.
-    - Two link dimensions read one link; paired, link_items counts held
-      items within the other's value. status, resolution and target read
-      links a record writes, the others both directions.
-    - from links counts each link once in every bucket of its own and its
-      record's values.
-    - measure gives the sum, average, least or greatest of one number over
-      the kinds that carry it, overall and per bucket, largest value first.
-    - Contributor dimensions refer to one retained event or note. named_file
-      buckets count memory only, rank by clear matches and keep possible ones
-      apart. document splits passages by their file, format whole documents.
-    - Unknown attribution is a null bucket, and inapplicable means that kind
-      of record cannot carry the fact. Model names ignore case and
+    - `week`, `month` and `year` split by local date, a week named by its
+      Monday; undated records form a null bucket.
+    - Two link dimensions read one link; paired, `link_items` counts held
+      items within the other's value. `link_status`, `link_resolution` and
+      `link_target` read links a record writes, the others both directions.
+    - With `from` `links`, a link counts once in every bucket of its own and
+      its record's values, under each selected record it joins, so one link
+      can count at both ends.
+    - `measure` aggregates its number over the kinds that carry it, overall
+      and per bucket, largest value first.
+    - Contributor dimensions refer to one retained event or note.
+      `named_file` buckets count memory only, rank by `clear` matches and
+      keep `possible` ones apart. `document` splits passages by their file,
+      `format` whole documents.
+    - Unknown attribution is a null bucket, and `inapplicable` means that
+      kind of record cannot carry the fact. Model names ignore case and
       separators; the most frequent spelling is shown.
-    - To list a bucket, call browse with the same from, where and workspaces
-      plus the bucket's value: a creator or contributor bucket goes in created_by or
-      contributed_by with exact true, a named_file bucket in named_file with its
-      named_file_match, a document bucket in source_path, a date bucket in
-      recorded_from and recorded_to (the null one is dated false). A link
-      bucket is one links condition of its values, none being absent true; a
-      link_items 0 beside another value adds occurrences min 1. lifecycle, tier
-      and retired_how take inapplicable as a value; any other inapplicable
-      bucket is the kinds that cannot carry the fact, listed by id_prefix.
-    - reports: links counts citations by status and written links by
-      resolution; citations, the owned memories citing at least one source;
-      attribution, known, unknown and inapplicable creators;
-      snapshot, the revisions read. Each report states its population.
+    - `reports`: `links` counts citations by status and written links by
+      resolution; `citations`, the owned memories citing at least one
+      source; `attribution`, known, unknown and inapplicable creators;
+      `snapshot`, the revisions read. Each report states its population.
 
-    Reading the reply: totals counts records by kind. Group pages hold at
-    most 100 buckets, largest first, and a cursor reaches the rest. complete
-    false means the count could not finish, and no partial total is given. A
-    notice names a report left out.
+    Reading the reply: `totals` counts records by kind, or with `from`
+    `links` link occurrences. Group pages hold at most 100 buckets, largest
+    first, and a `cursor` reaches the rest. `complete` false means the count
+    could not finish, and no partial total is given. A notice names a report
+    left out.
 
-    Refusals name the key, value or rule to fix. Restart a stale or mismatched
-    cursor without it. If retrieval_changed remains after the built-in retry,
-    retry.
+    Refusals: fix what `invalid_request`, `invalid_filter` or
+    `invalid_group` names. Restart without the cursor after `cursor_stale`
+    or `invalid_cursor`; retry one marked `retryable`.
     """
     from daecore.memory.filtering import FilterError
     from daecore.server.reads.exact import compile_request

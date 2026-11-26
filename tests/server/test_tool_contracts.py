@@ -92,7 +92,7 @@ def test_fetch_stats_states_the_state_default_an_agent_needs_without_browse():
     """An agent can load fetch_stats alone, so its description must say what an omitted state counts."""
     tool = next(tool for tool in _served_tools() if tool.name == 'fetch_stats')
     description = ' '.join(tool.description.split())
-    assert 'state is current unless given' in description and 'only under retired or all' in description
+    assert '`state` is `current` unless given' in description and 'only under `retired` or `all`' in description
 
 
 def test_every_workspaces_argument_offers_the_same_choices():

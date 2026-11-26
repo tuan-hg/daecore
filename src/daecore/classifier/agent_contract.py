@@ -56,29 +56,25 @@ ARGUMENT_TEXT = {
 # Per tool description: (exact core clause, installed clause).
 TOOL_TEXT = {
     'browse': (
-        ('- created_by is who', "- label selects a facet; strict (default true) uses the current classifier's\n"
-                                '  cut, false the stored labels. scored selects whether this classifier\n'
-                                '  scored the record.\n'
-                                '- created_by is who'),
-        ('with its time_basis. A retired', 'with its time_basis. labels are strongest first: observation when none\n'
-                                          'clears the cut, null when unscored. A retired'),
-        ('record_facts adds citation count', 'record_facts adds classification, citation count'),
+        ('- `created_by` is who', "- `label` uses the classifier's cut, or stored labels with `strict`\n"
+                                  '  false; `scored` tests whether this classifier scored a record.\n'
+                                  '- `created_by` is who'),
+        ('With `full_text`, bodies', '`labels` run strongest first: `observation` if none clears the cut,\n'
+                                     'null if unscored. With `full_text`, bodies'),
+        ('`record_facts` adds citation count', '`record_facts` adds classification, citation count'),
     ),
     'fetch_stats': (
         ('- A record counts once per bucket.',
-         "- label selects a facet; strict (default true) uses the current classifier's\n"
-         '  cut, false the stored labels. label groups by stored labels and\n'
-         '  strict_label by that cut; a record with several labels counts in each.\n'
-         '  To list a label bucket, browse with that label and strict false; a\n'
-         '  strict_label bucket lists with the label alone, its null bucket with\n'
-         '  scored false.\n'
+         "- `label` uses the current classifier's cut unless `strict` is false,\n"
+         '  which uses stored labels. `label` groups by stored labels and\n'
+         '  `strict_label` by that cut, a record with several labels counting in\n'
+         '  each. To list a named `label` bucket, browse with that label and\n'
+         '  `strict` false; a `strict_label` bucket lists with the label alone, its\n'
+         '  unscored null bucket with `scored` false.\n'
          '- A record counts once per bucket.'),
-        ('Unknown attribution is a null bucket', 'Unknown attribution, or the strict_label of a record the classifier\n'
-                                                 '  never scored, is a null bucket'),
-        ('snapshot, the revisions read.',
-         'classification, labeled and unlabeled records; labels, loose and strict\n'
-         '  labels and unscored records, one record carrying several; snapshot, the\n'
-         '  revisions read.'),
+        ('`snapshot`, the revisions read.',
+         '`classification`, labeled and unlabeled records; `labels`, loose and\n'
+         '  strict labels and unscored records; `snapshot`, the revisions read.'),
     ),
     'inspect': (
         ('dates, citations', 'dates, labels, citations'),
