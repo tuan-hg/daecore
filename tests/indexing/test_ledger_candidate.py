@@ -34,6 +34,7 @@ from daecore.storage.index import (
 from daecore.storage.index.payloads import hydrate_text_rows
 from daecore.storage.index.schema import digest_column
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+from tests._helpers.held_files import held_open
 from tests.indexing.build.equivalence import assert_semantic_equivalent
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
@@ -498,7 +499,7 @@ def _unseen(tmp_path, case: str):
     if case == 'a folder it cannot list':
         unseen = _unlistable(root / 'docs' / 'private')
     elif case == 'a file it cannot read':
-        unseen = _held_open(root / 'docs' / 'private' / 'b.md')
+        unseen = held_open(root / 'docs' / 'private' / 'b.md')
     return workspaces, unseen
 
 
@@ -543,7 +544,7 @@ def test_an_empty_candidate_publishes_everything_else_around_a_new_file_it_canno
     # The generation before it never served this file, so leaving it unread drops nothing.
     workspaces.write('ws-a', 'new.md', _note('new.md'))
 
-    with _held_open(workspaces.roots['ws-a'] / 'docs' / 'new.md'):
+    with held_open(workspaces.roots['ws-a'] / 'docs' / 'new.md'):
         candidate, result = workspaces.candidate('ws-a', cold=True)
 
     assert result['dropped'] == []
@@ -774,23 +775,6 @@ def _damaged_after_settling(monkeypatch, damage) -> None:
     monkeypatch.setattr(sweep, 'settle_candidate', settle)
 
 
-@contextmanager
-def _held_open(path: Path):
-    """Every open of ``path`` fails as a file another program holds does."""
-    from daecore import source_capture
-
-    real = source_capture.open_checked_regular
-
-    def refuse(target, *args, **kwargs):
-        if Path(target).name == path.name:
-            raise PermissionError(13, 'The process cannot access the file', str(target))
-        return real(target, *args, **kwargs)
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(source_capture, 'open_checked_regular', refuse)
-        yield
-
-
 def test_a_candidate_missing_the_row_of_a_file_still_waiting_is_refused(tmp_path, monkeypatch):
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md')}})
     workspaces.write('ws-a', 'b.md', _note('b.md') + b'edited')
@@ -798,7 +782,7 @@ def test_a_candidate_missing_the_row_of_a_file_still_waiting_is_refused(tmp_path
     _damaged_after_settling(monkeypatch, lambda conn: conn.execute(
         "DELETE FROM ledger_files WHERE workspace_id = 'ws-a' AND source_path = 'docs/b.md' AND pending = 'read'"))
 
-    with _held_open(workspaces.roots['ws-a'] / 'docs' / 'b.md'), \
+    with held_open(workspaces.roots['ws-a'] / 'docs' / 'b.md'), \
             pytest.raises(BuildStateIntegrityError, match='docs/b.md is selected but has no row'):
         workspaces.candidate('ws-a')
 
@@ -1259,7 +1243,7 @@ def test_a_sealed_candidate_whose_counters_or_deadlines_changed_is_refused(tmp_p
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md')}})
     workspaces.write('ws-a', 'b.md', _note('b.md') + b'edited')
     # Held open, its read fails, so its row waits for a retry when the build seals.
-    with _held_open(workspaces.roots['ws-a'] / 'docs' / 'b.md'):
+    with held_open(workspaces.roots['ws-a'] / 'docs' / 'b.md'):
         candidate, _result = workspaces.candidate('ws-a')
 
     with closing(connections.open_db(candidate)) as conn:

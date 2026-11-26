@@ -18,11 +18,11 @@ from daecore.retrieval.build.ledger_publication import (
 )
 from daecore.retrieval.build.state import BuildStateIntegrityError
 from daecore.storage.index import connections, file_ledger
+from tests._helpers.held_files import held_open
 from tests.indexing.test_ledger_candidate import (
     _NOW,
     _forced_fresh,
     _handoff,
-    _held_open,
     _note,
     _passage_ids,
     _Stopped,
@@ -324,7 +324,7 @@ def _served_takes(workspaces, change: str) -> None:
             file_ledger.mark(conn, 'ws-a', {'docs/a.md': 'read'}, '2026-11-25T12:00:00Z')
         elif change == 'a read that failed':
             # Its file held open: only the failed read's record and its retry time change.
-            with _held_open(path):
+            with held_open(path):
                 assert file_ingest.ingest_file(workspace.config, source, path, conn=conn, embed=workspaces.embed,
                                                now=_NOW).action == 'attempt'
         elif change == 'a policy pass owed':

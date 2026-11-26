@@ -5,7 +5,8 @@ import pytest
 
 from daecore.retrieval.build.ledger_candidate import ProofIncomplete, sealed_document_texts
 from daecore.retrieval.build.state import BuildStateIntegrityError
-from tests.indexing.test_ledger_candidate import _held_open, _note, _texts, _unlistable, _Workspaces
+from tests._helpers.held_files import held_open
+from tests.indexing.test_ledger_candidate import _note, _texts, _unlistable, _Workspaces
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
 
@@ -52,7 +53,7 @@ def test_a_restore_proof_refuses_a_candidate_holding_a_file_it_could_not_read(tm
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md')}})
     workspaces.write('ws-a', 'b.md', _note('b.md') + b'edited')
 
-    with _held_open(workspaces.roots['ws-a'] / 'docs' / 'b.md'), pytest.raises(ProofIncomplete, match='docs/b.md'):
+    with held_open(workspaces.roots['ws-a'] / 'docs' / 'b.md'), pytest.raises(ProofIncomplete, match='docs/b.md'):
         workspaces.candidate('ws-a', documents_sealed=lambda conn: list(sealed_document_texts(conn)))
 
 

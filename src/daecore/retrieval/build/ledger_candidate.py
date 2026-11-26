@@ -38,7 +38,8 @@ class LossNotProven(ValueError):
 
 
 class ProofIncomplete(ValueError):
-    """A candidate's documents cannot prove a reference absent: a file it selected has no current read."""
+    """Documents cannot prove a reference absent: a file the proof needs has no current read, or a name that could
+    hold one could not be listed or examined."""
 
 
 class CannotContinue(ValueError):

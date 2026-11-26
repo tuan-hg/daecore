@@ -9,11 +9,11 @@ from daecore.retrieval.build.ledger_candidate import Approval, ApprovalStale, Lo
 from daecore.retrieval.build.ledger_publication import CannotPublish, publish_ledger_candidate
 from tests._authority_fixtures import sync_authority_with_registry
 from tests._helpers.git import run_git
+from tests._helpers.held_files import held_open
 from tests.indexing.test_ledger_candidate import (
     _DOCS,
     _NOW,
     _forced_fresh,
-    _held_open,
     _note,
     _passage_ids,
     _reads,
@@ -114,7 +114,7 @@ def test_an_empty_start_drops_what_an_approval_did_not_list_but_still_guards_an_
     workspaces.write('ws-a', 'b.md', _note('b.md') + b'edited')
 
     # An approved file the served index holds, which this build cannot read.
-    with _held_open(workspaces.roots['ws-a'] / 'docs' / 'b.md'), pytest.raises(LossNotProven) as refused:
+    with held_open(workspaces.roots['ws-a'] / 'docs' / 'b.md'), pytest.raises(LossNotProven) as refused:
         workspaces.candidate('ws-a', approvals={'ws-a': approval})
 
     assert 'docs/b.md' in str(refused.value) and 'docs/extra.md' not in str(refused.value)

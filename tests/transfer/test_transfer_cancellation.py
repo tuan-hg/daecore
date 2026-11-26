@@ -208,15 +208,73 @@ def test_a_document_found_relying_on_the_replacement_after_approval_refuses_as_a
     homes.prepare_destination()
     ledger = _undone_here(homes, exclusions)
     homes.source = old
+    exported, code = homes.export()
     # The search index holds no document, so the preview passes; the file itself relies on the replacement.
-    (homes.workspace / 'docs' / 'guide.md').write_text(f'# Deployment\n\nFollow {winner.id}.\n', encoding='utf-8')
+    guide = homes.workspace / 'docs' / 'guide.md'
+    guide.write_text(f'# Deployment\n\nFollow {winner.id}.\n', encoding='utf-8')
     approved = []
-    _exported, outcome = homes.move(approve=lambda _: approved.append(True) or True)
-    assert approved and outcome.refusal_code == 'sealed_undo_conflict', outcome.to_dict()
-    assert f'saved work relies on the replacement {winner.id}' in outcome.detail
+    refused = homes.import_file(exported.path, code, approve=lambda _: approved.append(True) or True)
+    assert approved and refused.refusal_code == 'sealed_undo_conflict', refused.to_dict()
+    assert f'saved work relies on the replacement {winner.id}' in refused.detail
     assert not homes.maintenance_status().active
     assert _ledger_here(homes) == ledger
     assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
+
+    # The proof reads the document as it is now: once nothing relies on the replacement, the same import is taken.
+    guide.write_text('# Deployment\n\nNothing here relies on a saved memory.\n', encoding='utf-8')
+    added = homes.import_file(exported.path, code)
+    assert added.ok, added.to_dict()
+
+
+def test_the_undo_proof_reads_each_document_once_and_indexes_none(homes, tmp_path):
+    from daecore.storage.index import connections
+    from tests._helpers.opens import counted_opens
+
+    _target, _removed, old, exclusions = _canceled_source(homes, tmp_path)
+    homes.prepare_destination()
+    _undone_here(homes, exclusions)
+    homes.source = old
+    guide = homes.workspace / 'docs' / 'guide.md'
+    with counted_opens(guide) as opens:
+        _exported, outcome = homes.move()
+    assert outcome.ok, outcome.to_dict()
+    assert opens[guide] == 1
+    with homes.as_destination(), closing(connections.open_db_readonly(load_config().index_path)) as conn:
+        assert conn.execute('SELECT count(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM documents WHERE origin = 'corpus'").fetchone()[0] == 0
+        assert conn.execute('SELECT count(*) FROM ledger_files').fetchone()[0] == 0
+
+
+def test_a_document_the_undo_proof_cannot_read_refuses_before_publication(homes, tmp_path):
+    from tests._helpers.held_files import held_open
+
+    _a, _removed, old, exclusions = _canceled_source(homes, tmp_path)
+    homes.prepare_destination()
+    ledger = _undone_here(homes, exclusions)
+    homes.source = old
+    exported, code = homes.export()
+    with held_open(homes.workspace / 'docs' / 'guide.md'):
+        refused = homes.import_file(exported.path, code)
+    assert not refused.ok and 'permission denied' in refused.detail, refused.to_dict()
+    assert not homes.maintenance_status().active
+    assert _ledger_here(homes) == ledger
+    assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
+
+    added = homes.import_file(exported.path, code)
+    assert added.ok, added.to_dict()
+
+
+def test_an_import_with_no_undone_correction_here_reads_no_document(homes, tmp_path):
+    from tests._helpers.opens import counted_opens
+
+    _a, _removed, old, _exclusions = _canceled_source(homes, tmp_path)
+    homes.prepare_destination()
+    homes.source = old
+    guide = homes.workspace / 'docs' / 'guide.md'
+    with counted_opens(guide) as opens:
+        _exported, outcome = homes.move()
+    assert outcome.ok, outcome.to_dict()
+    assert opens[guide] == 0
 
 
 def test_an_unfinished_undo_here_refuses_before_anything_changes(homes, tmp_path):

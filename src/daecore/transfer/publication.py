@@ -415,17 +415,16 @@ def _converged_candidate(config, home, state, master_key, erasure, validator, *,
 @contextmanager
 def prepare_publication(config, *, home, state, master_key, plan: PublicationPlan, pairs=()):
     """Validate the exact post-convergence stream before the store changes."""
-    from daecore.retrieval.build.source_selection import capture_sources
+    from daecore.retrieval.build.source_selection import live_sources
     from daecore.workspace.registry import load_registry
 
     source, erasure, arrival = plan.source, plan.erasure, plan.arrival
     validator = source.validator
-    # Only the sealed-undo proof needs to freeze source texts. Search publication never indexes them.
+    # Only the sealed-undo proof reads source files, each once as it is now. Search publication never indexes them.
     registry = load_registry() if erasure.exclusions.cancellations else None
-    sources_view = capture_sources(config, registry) if registry and registry.enabled_workspaces() else nullcontext()
-    with (sources_view as sources,
-          _converged_candidate(config, home, state, master_key, erasure, validator,
-                               sources=sources) as (candidate, work, converged)):
+    sources = live_sources(config, registry) if registry and registry.enabled_workspaces() else None
+    with _converged_candidate(config, home, state, master_key, erasure, validator,
+                              sources=sources) as (candidate, work, converged):
         # No pre-convergence arrival may become later work or grant attention to
         # the wrong revision. Validate the exact stream that will land instead.
         expected = PublishedMemories(record_ids=[], current_ids=[], counts={})

@@ -1,4 +1,5 @@
-"""Resolve and freeze the source population shared by builds and recovery proofs."""
+"""Resolve the source population shared by builds and recovery proofs: frozen for a build, or read live for a proof
+that builds nothing."""
 from __future__ import annotations
 
 import dataclasses
@@ -79,6 +80,75 @@ def capture_sources(config, registry, *, workspace_config_overrides=None, allow_
         yield CapturedSources(tuple(workspaces), selected, tuple(skipped), unavailable)
     finally:
         release_sources(resolved.values())
+
+
+@dataclasses.dataclass(frozen=True)
+class LiveSources:
+    """Enabled workspaces' eligible files as they are now, for a dependency proof that builds nothing."""
+
+    workspaces: tuple
+
+    def dependency_texts(self):
+        """Read every eligible file once through the checked reader, under the owner a ledger build reads it under,
+        and store nothing.
+
+        A proof cannot rest on a workspace it cannot see whole: one with a folder or a name it could not list or
+        examine raises ``ProofIncomplete``, and a file whose read fails raises that read's error.
+        """
+        from daecore.documents.record_units import document_dependency_texts
+        from daecore.retrieval import file_ingest, sweep
+        from daecore.retrieval.build.ledger_candidate import ProofIncomplete
+        from daecore.retrieval.corpus_date import GitState
+        from daecore.retrieval.document_projection import CorpusPass
+
+        corpus = CorpusPass.opened(None, at=time.time())
+        with closing(GitState()) as dates:
+            for workspace in self.workspaces:
+                survey = workspace.survey()
+                if not survey.complete:
+                    unseen = [*survey.unlisted, *survey.unexamined] or [survey.error]
+                    more = f' (and {len(unseen) - 5} more)' if len(unseen) > 5 else ''
+                    raise ProofIncomplete(f'{workspace.workspace_id}: names it could not list or examine: '
+                                          f'{", ".join(map(str, unseen[:5]))}{more}')
+                owners = sweep.workspace_sources(workspace.policy)
+                date_cache: dict = {}
+                for key in sorted(survey.files):
+                    document = file_ingest.read_document(
+                        workspace.config, owners[survey.files[key].source_name], workspace.root / key, corpus=corpus,
+                        git_state=dates, date_cache=date_cache)
+                    if document is not None:
+                        yield from document_dependency_texts(document)
+
+    def dependency_view(self):
+        from daecore.memory.correction_dependencies import source_view
+
+        return source_view(self.dependency_texts())
+
+
+def live_sources(config, registry) -> LiveSources:
+    """The registry's enabled workspaces as a ledger build would read them now, for a proof read from their files.
+
+    Their availability is observed without being recorded, as a fenced publication must, and a workspace found
+    unavailable is left out.
+    """
+    from pathlib import Path
+
+    from daecore.config import load_authority_document, resolve_workspace_policy
+    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+
+    unavailable = {}
+    if config.authority_geometry_hash is not None:
+        from daecore.workspace.availability import prepare_refresh
+
+        registry, unavailable = prepare_refresh(registry, persist=False)
+    document = load_authority_document()
+    # A read needs only the workspace's identity and root. Resolving its whole configuration would list and read its
+    # files a second time.
+    return LiveSources(tuple(
+        CandidateWorkspace(entry, dataclasses.replace(config, workspace_id=entry.workspace_id,
+                                                      repo_root=Path(entry.root_path)),
+                           resolve_workspace_policy(document, entry.workspace_id))
+        for entry in registry.enabled_workspaces() if entry.workspace_id not in unavailable))
 
 
 def release_sources(configs):

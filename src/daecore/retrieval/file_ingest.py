@@ -7,7 +7,8 @@ reader, lane and parser options is confirmed without being parsed. A file whose 
 passages are withdrawn. A failure of the moment (a deadline, the decoder's memory, a crash, a locked or changing
 file, an error nobody typed) records an attempt and keeps the last good passages; two crashes of fresh decoders
 on the same bytes leave the file out. A file that is gone, or is now a folder, is withdrawn. Passages, document,
-withdrawal handoff and ledger row change in one transaction.
+withdrawal handoff and ledger row change in one transaction. ``read_document`` reads a file the same way for a proof
+that needs its text now, and writes nothing.
 """
 from __future__ import annotations
 
@@ -118,6 +119,53 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
         logical = build_source.source_path_to_abs(config, step.key)
         with source_text_overrides({path: copy, logical: copy}):
             return _read_and_decide(step, source, path, geometry=geometry, embed=embed)
+
+
+class ReadFailed(Exception):
+    """A file's parse stopped for a reason of the moment without an error of its own: what the file says now is
+    unknown. ``cause`` names the reason."""
+
+    def __init__(self, cause: str):
+        super().__init__(f'the file could not be read now ({cause})')
+        self.cause = cause
+
+
+def read_document(config, source, path, *, corpus, git_state=None, date_cache=None):
+    """The document one eligible file gives as it is now, read once through the checked reader as the ingestion step
+    reads it, with nothing written; None when it gives none.
+
+    A file that is gone or is not a file gives none, as does one the step leaves out unread (its content is not on
+    this device, or it is over its format's limit) or leaves out for a property of its own bytes. A read that fails for
+    a reason of the moment raises the reader's own error, or ``ReadFailed`` when the parse names only a cause.
+    ``corpus`` projects the file; a caller reading many files shares it, ``git_state`` and ``date_cache``.
+    """
+    from daecore.parsers import source_text_overrides
+    from daecore.parsers.auto import input_limit
+
+    path = Path(path)
+    info = file_probe.path_stat(path)
+    if info is None or not stat.S_ISREG(info.st_mode) or content_locality(info) == 'nonlocal':
+        return None
+    limit = input_limit(path)
+    if limit is not None and info.st_size > limit:
+        return None
+    with _captured(path, config.repo_root) as (_capture, copy, failure):
+        if failure is not None:
+            raise failure
+        logical = build_source.source_path_to_abs(config, build_source.normalize_source_path(path, config.repo_root))
+        # The parser and the document's dates read the one copy, as the ingestion step's do.
+        with source_text_overrides({path: copy, logical: copy}):
+            outcome, chunks, failure = _read(source, path, config.repo_root)
+            if failure is not None:
+                raise failure
+            if outcome.disposition == 'unreadable' or is_moment(outcome.cause):
+                raise ReadFailed(outcome.cause or 'input_unreadable')
+            if outcome.disposition != 'parsed' or not chunks:
+                return None
+            workspace_id = str(config.workspace_id)
+            file_passages.project_source_chunks(config, source, chunks, corpus=corpus, workspace_id=workspace_id,
+                                                git_state=git_state, date_cache=date_cache)
+            return corpus.document(workspace_id=workspace_id, outcome=outcome, chunks=chunks)
 
 
 @contextmanager
@@ -373,5 +421,5 @@ def withdraw_file(conn, workspace_id: str, key: str) -> None:
     file_ledger.delete_file(conn, workspace_id, key)
 
 
-__all__ = ['CRASHES_TO_LEAVE_OUT', 'FIRST_RETRY', 'IngestResult', 'LONGEST_RETRY', 'MOMENT_CAUSES', 'ingest_file',
-           'is_moment', 'retry_wait', 'withdraw_file']
+__all__ = ['CRASHES_TO_LEAVE_OUT', 'FIRST_RETRY', 'IngestResult', 'LONGEST_RETRY', 'MOMENT_CAUSES', 'ReadFailed',
+           'ingest_file', 'is_moment', 'read_document', 'retry_wait', 'withdraw_file']
