@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 
 from daecore import exit_codes, term
+from daecore.retrieval.build.results import PublicationStatus
 
 from . import refresh_reporting as report
 
@@ -106,9 +107,8 @@ def _finish_publication(publication_recovery, config, flow, finish_flow):
 
 def _finish_build(result, config, connected, flow, finish_flow):
     assert result is not None
-    chunk_count = int(result.get('chunk_count', 0))
-    memory_projection_degraded = bool(result.get('memory_projection_degraded'))
-    publication_incomplete = result.get('publication_incomplete')
+    status = PublicationStatus.from_result(result)
+    code = report.refresh_exit(status)
     # The fence reopened cleanly, so the resource-heavy whole-index rebuild the
     # daemon deferred has now run under the exclusive path; clear the durable
     # residency-skip marker so doctor/status stop nagging. Any failure returned
@@ -117,23 +117,12 @@ def _finish_build(result, config, connected, flow, finish_flow):
     clear_daemon_residency_skip(config)
     # The fence has reopened and, when one was running before maintenance,
     # restored the daemon; render the verdict.
-    report.partial_warnings(
-        memory_projection_degraded=memory_projection_degraded,
-        publication_incomplete=publication_incomplete,
-        unavailable_workspaces=result.get('unavailable_workspaces'),
-    )
-    report.build_receipt(result)
+    report.partial_warnings(status)
+    chunk_count = report.build_receipt(result)
     if flow is not None:
         if finish_flow and not flow.finished:
             flow.finish(
-                (
-                    'ready'
-                    if chunk_count > 0
-                    and not memory_projection_degraded
-                    and not publication_incomplete
-                    and not result.get('unavailable_workspaces')
-                    else 'partial'
-                ),
+                'ready' if chunk_count > 0 and code == exit_codes.OK else 'partial',
                 detail=f'rebuilt {term.count(chunk_count, "chunk")} under exclusive maintenance',
             )
     elif not connected:
@@ -142,8 +131,4 @@ def _finish_build(result, config, connected, flow, finish_flow):
             ok=chunk_count > 0,
             stream=sys.stdout,
         )
-    if memory_projection_degraded or publication_incomplete:
-        return exit_codes.DRIFT
-    if result.get('unavailable_workspaces'):
-        return exit_codes.PARTIAL
-    return exit_codes.OK
+    return code

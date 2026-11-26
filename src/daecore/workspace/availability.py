@@ -103,6 +103,14 @@ def mark_caught_up(entry: WorkspaceEntry) -> bool:
     return load_registry().get(entry.workspace_id) == ready
 
 
+def finish_catchup(entry: WorkspaceEntry, result: dict) -> None:
+    """Open the published workspace, or report the newer registration that still needs catch-up."""
+    if not mark_caught_up(entry):
+        result.setdefault('unavailable_workspaces', {})[entry.workspace_id] = (
+            'availability changed after publication; catch-up remains pending'
+        )
+
+
 def prepare_refresh(registry, workspace_ids=None, *, persist: bool = True):
     """Probe only requested roots; publish exclusions before any source walk.
 

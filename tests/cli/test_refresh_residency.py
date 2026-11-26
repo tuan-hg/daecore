@@ -323,6 +323,36 @@ def test_offline_branch_withholds_success_when_publication_is_incomplete(
     assert "Publication did not complete" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize('offline', [False, True], ids=['live', 'maintenance'])
+@pytest.mark.parametrize(('facts', 'code'), [
+    ({'skipped': ['ws-b']}, exit_codes.OK),
+    ({'unavailable_workspaces': {'ws-b': 'missing'}}, exit_codes.PARTIAL),
+    ({'unavailable_workspaces': {'ws-b': 'missing'}, 'memory_projection_degraded': True}, exit_codes.DRIFT),
+    ({'publication_incomplete': 'config-revision-advanced', 'unavailable_workspaces': {'ws-b': 'missing'}},
+     exit_codes.DRIFT),
+])
+def test_refresh_reports_the_publication_under_either_execution_mode(
+    _offline_seam, tmp_path, monkeypatch, capsys, offline, facts, code,
+):
+    from tests.cli.test_cli_refresh import _global_refresh_config
+
+    _global_refresh_config(monkeypatch, tmp_path)
+    result = {'chunk_count': 9, 'workspace_chunks': {'ws-a': 4}, 'cached': 3, 'embedded': 1, **facts}
+    monkeypatch.setattr(rebuild, 'rebuild_index', lambda *args, **kwargs: result)
+    args = SimpleNamespace(rebuild_global=True, incremental=False, _skip_daemon_restart=True,
+                           _daecore_residency_decision=_offline_decision() if offline else None)
+    assert retrieval.cmd_refresh(args, connected=True) == code
+    rendered = capsys.readouterr()
+    assert '9 chunks' in rendered.out
+    assert ('ws-b: missing' in rendered.err) == ('unavailable_workspaces' in facts)
+    assert ('Memory left out' in rendered.err) == bool(facts.get('memory_projection_degraded'))
+    assert ('config-revision-advanced' in rendered.err) == ('publication_incomplete' in facts)
+    if offline:
+        evidence = _offline_seam['fence'].reopen_evidence
+        assert evidence['chunk_count'] == 9
+        assert evidence['publication_incomplete'] == facts.get('publication_incomplete')
+
+
 def test_offline_branch_renders_memory_projection_failure_consistently(
     _offline_seam, tmp_path, monkeypatch, capsys,
 ):

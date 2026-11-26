@@ -23,12 +23,14 @@ from tests.indexing.test_ledger_candidate import (
     _NOW,
     _assess_current,
     _build_id,
+    _change_policy,
     _forced_fresh,
     _handoff,
     _note,
     _passage_ids,
     _Stopped,
     _stopped,
+    _unlistable,
     _Workspaces,
 )
 
@@ -42,6 +44,65 @@ def _publish(workspaces: _Workspaces, *, built: str | None = None, quiet=(), can
 
 def _served(workspaces: _Workspaces):
     return global_build.resolve_rebuild_source(workspaces.config.index_path)[0]
+
+
+@pytest.mark.parametrize('withheld', [False, True], ids=['switched', 'withheld'])
+def test_ledger_switch_receipt_composes_with_the_candidates_build_facts(tmp_path, withheld):
+    from daecore.retrieval.build.results import publication_result
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    before = _served(workspaces)
+    _, build = workspaces.candidate('ws-a')
+    if withheld:
+        workspaces.add('ws-b', {'b.md': _note('b.md')})
+    switch = _publish(workspaces, built=build['build_id'])
+
+    combined = publication_result(build, **switch)
+
+    assert combined['chunk_count'] == 1
+    assert combined['workspace_chunks'] == {'ws-a': 1}
+    assert combined['memory_projection_degraded'] is False
+    assert combined == {**build, **switch, 'skipped': [], 'unavailable_workspaces': {}}
+    if withheld:
+        assert switch == {'publication_incomplete': 'config-revision-advanced'}
+        assert _served(workspaces) == before
+    else:
+        assert switch == {'generation': 2, 'owed': ['ws-a'], 'dropped': []}
+        assert _served(workspaces) == workspaces.target
+
+
+def test_a_ledger_publication_reports_the_unavailable_workspace_even_when_its_passages_are_carried(tmp_path):
+    from daecore.retrieval.build.results import publication_result
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+    prepared = (workspaces.workspace('ws-a'), workspaces.workspace('ws-b'))
+    workspaces.roots['ws-b'].rename(tmp_path / 'away')
+    _, build = workspaces.candidate(prepared=prepared)
+    switch = _publish(workspaces, built=build['build_id'])
+
+    combined = publication_result(build, **switch)
+
+    assert _served(workspaces) == workspaces.target
+    assert combined['workspace_chunks'] == {'ws-a': 1, 'ws-b': 1}
+    assert combined['skipped'] == []
+    assert combined['unavailable_workspaces'] == {'ws-b': 'unavailable'}
+
+
+def test_a_ledger_publication_skips_a_deferred_policy_but_keeps_its_workspace_available(tmp_path):
+    from daecore.retrieval.build.results import publication_result
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'private/a.md': _note('a.md')}})
+    _change_policy('ws-a')
+    with _unlistable(workspaces.roots['ws-a'] / 'docs' / 'private'):
+        _, build = workspaces.candidate('ws-a')
+    switch = _publish(workspaces, built=build['build_id'])
+
+    combined = publication_result(build, **switch)
+
+    assert _served(workspaces) == workspaces.target
+    assert combined['skipped'] == ['ws-a']
+    assert combined['unavailable_workspaces'] == {}
+    assert combined['owed'] == ['ws-a']
 
 
 def test_publication_withholds_a_sealed_candidate_after_registration_changes(tmp_path):

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from daecore import envconf, exit_codes, term
 from daecore.retrieval import rebuild
+from daecore.retrieval.build.results import PublicationStatus
 
 from . import refresh_offline as offline
 from . import refresh_reporting as report
@@ -369,18 +370,9 @@ class _RefreshExecution:
         return self._finish()
 
     def _finish(self):
-        self.chunk_count = int(self.result.get('chunk_count', 0) or 0)
-        # Publication continues past the pointer flip; a withheld completion leaves
-        # the fresher generation SERVED and only withholds the success claim, so it
-        # reports as a partial refresh rather than a failure.
-        self.publication_incomplete = self.result.get('publication_incomplete')
-        self.memory_projection_degraded = bool(self.result.get('memory_projection_degraded'))
-        report.partial_warnings(
-            memory_projection_degraded=self.memory_projection_degraded,
-            publication_incomplete=self.publication_incomplete,
-            unavailable_workspaces=self.result.get('unavailable_workspaces'),
-        )
-        report.build_receipt(self.result)
+        self.publication = PublicationStatus.from_result(self.result)
+        report.partial_warnings(self.publication)
+        self.chunk_count = report.build_receipt(self.result)
         self._report_empty_sources()
         self._prune_artifacts()
         self._restart_daemon()
@@ -496,9 +488,7 @@ class _RefreshExecution:
                 self.flow,
                 chunk_count=self.chunk_count,
                 restart_failed=self.restart_failed,
-                memory_projection_degraded=self.memory_projection_degraded,
-                publication_incomplete=self.publication_incomplete,
-                unavailable_workspaces=self.result.get('unavailable_workspaces'),
+                status=self.publication,
                 finish=self.finish_flow,
             )
         elif not self.connected:
@@ -508,13 +498,7 @@ class _RefreshExecution:
                 ok=self.chunk_count > 0,
                 stream=sys.stdout,
             )
-        if self.restart_failed:
-            return exit_codes.FAILED
-        if self.memory_projection_degraded or self.publication_incomplete:
-            return exit_codes.DRIFT
-        if self.result.get('unavailable_workspaces'):
-            return exit_codes.PARTIAL
-        return exit_codes.OK
+        return report.refresh_exit(self.publication, restart_failed=self.restart_failed)
 
 
 def _complete_interrupted_publication(config, registry):

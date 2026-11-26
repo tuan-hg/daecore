@@ -26,6 +26,7 @@ from daecore.retrieval.build import (
     identity,
     ledger_candidate,
     precommit,
+    results,
     state,
 )
 from daecore.retrieval.build.ledger_candidate import LossNotProven
@@ -109,12 +110,12 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
         semantic_contract=(receipt.semantic_contract_sha256, current_contract),
     )
     if withheld is not None:
-        return {'publication_incomplete': withheld}
+        return results.publication_result(publication_incomplete=withheld)
     pointer = generations.commit_generation(base, candidate_path, encryption_key=target_encryption_key)
     crashpoint('ledger-publication-switched')
     _complete(pointer.path, target_encryption_key)
     generations.prune_generations(base)
-    return {'generation': pointer.generation, 'owed': owed, 'dropped': list(handoff.dropped)}
+    return results.publication_result(generation=pointer.generation, owed=owed, dropped=handoff.dropped)
 
 
 def complete_ledger_publication(root_config: Config, *, target_encryption_key: bytes | None = None) -> bool:

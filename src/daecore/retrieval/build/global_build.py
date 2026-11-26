@@ -11,7 +11,7 @@ from daecore import envconf, file_probe, term
 from daecore.config import Config
 from daecore.inference import residency
 from daecore.retrieval import embedders, freshness
-from daecore.retrieval.build import discovery, precommit
+from daecore.retrieval.build import discovery, precommit, results
 from daecore.retrieval.build import publication as build_publication
 from daecore.retrieval.build import residency as build_residency
 from daecore.retrieval.build.source_selection import (
@@ -244,9 +244,8 @@ def build_global_index_leased(
                 reuse_inference_artifacts=not cold,
                 yield_to_manual_priority=yield_to_manual_priority,
             )
-            result['skipped'] = skipped
-            result['unavailable_workspaces'] = unavailable
-            result['mode'] = 'cold' if cold else 'full'
+            result = results.publication_result(result, skipped=skipped, unavailable_workspaces=unavailable,
+                                                mode='cold' if cold else 'full')
 
             _empty_rebuild_guard(result.get('chunk_count', 0))
 
@@ -296,8 +295,7 @@ def build_global_index_leased(
                     # interruption: its committed rows and vectors are the
                     # next build's reusable work, and that build resolves
                     # under the advanced configuration revision.
-                    result['publication_incomplete'] = config_withheld
-                    return result
+                    return results.publication_result(result, publication_incomplete=config_withheld)
             with build_metrics.measure("commit"):
                 pointer = gens.commit_generation(
                     src_path,
@@ -332,7 +330,7 @@ def build_global_index_leased(
                     checked_sources=checked_sources,
                 )
             if not publication.complete:
-                result['publication_incomplete'] = publication.reason
+                result = results.publication_result(result, publication_incomplete=publication.reason)
         finally:
             hint_session.close()
         with build_metrics.measure("prune"):
@@ -340,13 +338,10 @@ def build_global_index_leased(
         result['metrics'] = build_metrics.as_dict()
         if ('publication_incomplete' not in result and config.authority_geometry_hash is not None
                 and persist_workspace_availability):
-            from daecore.workspace.availability import mark_caught_up
+            from daecore.workspace.availability import finish_catchup
 
             for item in prepared:
-                if not mark_caught_up(item.entry):
-                    result.setdefault('unavailable_workspaces', {})[item.entry.workspace_id] = (
-                        'availability changed after publication; catch-up remains pending'
-                    )
+                finish_catchup(item.entry, result)
         return result
     finally:
         try:

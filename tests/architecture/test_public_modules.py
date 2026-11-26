@@ -295,6 +295,7 @@ PUBLIC_MODULES = {
         'daecore.retrieval.build.ledger_candidate',
         'daecore.retrieval.build.ledger_publication',
         'daecore.retrieval.build.precommit',
+        'daecore.retrieval.build.results',
         'daecore.retrieval.build.source',
         'daecore.retrieval.build.source_selection',
         'daecore.retrieval.source_snapshots',

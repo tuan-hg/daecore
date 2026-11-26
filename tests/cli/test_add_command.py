@@ -526,6 +526,37 @@ def test_add_withholds_ready_when_global_fallback_publication_is_incomplete(
     assert "Ready" not in rendered
 
 
+@pytest.mark.parametrize(('facts', 'pending'), [
+    ({'skipped': ['ws-other'], 'memory_projection_degraded': True}, None),
+    ({'unavailable_workspaces': {'ws-other': 'missing'}}, "{'ws-other': 'missing'}"),
+    ({'unavailable_workspaces': {'ws-other': 'missing'}, 'publication_incomplete': 'workspace-availability-changed'},
+     'workspace-availability-changed'),
+])
+def test_add_json_reports_the_workspace_publication(tmp_path, monkeypatch, capsys, facts, pending):
+    import json
+
+    root = tmp_path / 'docs-project'
+    _make_workspace(root, doc_name='guide.md', body='# Guide\n\nHow to use the workspace.\n')
+
+    def build(config, registry, *, workspace_id, **kwargs):
+        return {'chunk_count': 9, 'workspace_chunks': {workspace_id: 4}, **facts}
+
+    monkeypatch.setattr(rebuild, 'rebuild_index', build)
+    code = _add(root, json=True)
+    packet = json.loads(capsys.readouterr().out)
+
+    assert packet['registered'] is True
+    for field in ('ok', 'complete', 'publication_complete'):
+        assert packet[field] is (pending is None)
+    if pending is None:
+        assert code == exit_codes.OK
+        assert (packet['chunk_count'], packet['workspace_chunk_count']) == (9, 4)
+    else:
+        assert code == exit_codes.PARTIAL
+        assert packet['reason'] == pending
+        assert 'workspace_chunk_count' not in packet
+
+
 def test_add_emits_loading_states(tmp_path, capsys):
     root = tmp_path / "repo-a"
     _make_workspace(

@@ -731,6 +731,7 @@ def refresh():
     """`daecore refresh --all`: the index rebuilt and published, then Daecore restarted to serve it."""
     from daecore.cli.commands.restart import _report_verified
     from daecore.cli.commands.retrieval import refresh_reporting, refresh_targets
+    from daecore.retrieval.build.results import PublicationStatus
 
     with term.lifecycle(refresh_targets.title(SimpleNamespace(rebuild_global=True, cold=False)),
                         stream=sys.stdout) as flow:
@@ -743,8 +744,7 @@ def refresh():
         _restart_rows(child, running=True)
         _report_verified(child, was_running=True, lingering_pid=None, finish=False)
         refresh_reporting.verified_receipt(flow, chunk_count=986, restart_failed=False,
-                                           memory_projection_degraded=False, publication_incomplete=None,
-                                           unavailable_workspaces=None, finish=True)
+                                           status=PublicationStatus.from_result({}), finish=True)
 
 
 def _restart_rows(flow, *, running: bool) -> None:

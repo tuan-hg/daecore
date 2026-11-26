@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from daecore import exit_codes, term
 from daecore.retrieval import rebuild
+from daecore.retrieval.build.results import PublicationStatus
 from daecore.retrieval.rebuild import RebuildPreflightState
 
 
@@ -265,36 +266,41 @@ def _show_candidate(state, cold):
             )
 
 
-def partial_warnings(
-    *,
-    memory_projection_degraded: bool,
-    publication_incomplete,
-    unavailable_workspaces=None,
-) -> None:
+def refresh_exit(status: PublicationStatus, *, restart_failed: bool = False) -> int:
+    if restart_failed:
+        return exit_codes.FAILED
+    if status.incomplete or status.memory_degraded:
+        return exit_codes.DRIFT
+    if status.unavailable:
+        return exit_codes.PARTIAL
+    return exit_codes.OK
+
+
+def partial_warnings(status: PublicationStatus) -> None:
     """Render the shared partial-publication verdict for every refresh path."""
 
-    if publication_incomplete:
+    if status.incomplete:
         term.step(
             'warn',
             'Publication did not complete',
             detail=(
-                f'{publication_incomplete}; the published generation is being '
+                f'{status.incomplete}; the published generation is being '
                 'served and a rerun completes it'
             ),
             stream=sys.stderr,
         )
-    if memory_projection_degraded:
+    if status.memory_degraded:
         term.step(
             'warn',
             'Memory left out of the new index',
             detail='the workspace index was published without memory vectors',
             stream=sys.stderr,
         )
-    if publication_incomplete or memory_projection_degraded:
+    if status.incomplete or status.memory_degraded:
         term.fix_hint('daecore refresh --all', stream=sys.stderr)
-    if unavailable_workspaces:
+    if status.unavailable:
         term.step('warn', 'Some workspace corpus remains unavailable',
-                  detail='; '.join(f'{key}: {value}' for key, value in unavailable_workspaces.items()),
+                  detail='; '.join(f'{key}: {value}' for key, value in status.unavailable.items()),
                   stream=sys.stderr)
         term.fix_hint('daecore status', stream=sys.stderr)
 
@@ -345,9 +351,7 @@ def verified_receipt(
     *,
     chunk_count: int,
     restart_failed: bool,
-    memory_projection_degraded: bool,
-    publication_incomplete,
-    unavailable_workspaces,
+    status: PublicationStatus,
     finish: bool,
 ) -> None:
     """Report the published index as verified, and close the flow when the command owns it."""
@@ -360,11 +364,7 @@ def verified_receipt(
         flow.finish(
             (
                 'ready'
-                if chunk_count > 0
-                and not restart_failed
-                and not memory_projection_degraded
-                and not publication_incomplete
-                and not unavailable_workspaces
+                if chunk_count > 0 and refresh_exit(status, restart_failed=restart_failed) == exit_codes.OK
                 else 'partial'
             ),
             detail=(
@@ -372,12 +372,12 @@ def verified_receipt(
                 + ('; Daecore restart deferred' if restart_failed else '')
                 + (
                     '; memory left out of the index'
-                    if memory_projection_degraded
+                    if status.memory_degraded
                     else ''
                 )
                 + (
                     '; publication did not complete'
-                    if publication_incomplete
+                    if status.incomplete
                     else ''
                 )
             ),

@@ -10,7 +10,7 @@ from daecore import file_probe
 from daecore.config import Config
 from daecore.documents.identity import normalize_path
 from daecore.retrieval import embedders, freshness, ingest_governor, workspace_resolution
-from daecore.retrieval.build import discovery, global_build, ledger_rows, precommit
+from daecore.retrieval.build import discovery, global_build, ledger_rows, precommit, results
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import ingestion_report as build_report
 from daecore.retrieval.build import publication as build_publication
@@ -24,7 +24,6 @@ from daecore.storage.index import (
     file_ledger,
     ingestion_reports,
     metadata,
-    profiles,
     search_atoms,
     vector_encoding,
 )
@@ -103,12 +102,9 @@ def build_workspace_index_leased(
     gens.prune_generations(src_path)
     build_publication._clear_corpus_watcher_pause(scope=workspace.workspace_id)
     if config.authority_geometry_hash is not None:
-        from daecore.workspace.availability import mark_caught_up
+        from daecore.workspace.availability import finish_catchup
 
-        if not mark_caught_up(entry):
-            result.setdefault('unavailable_workspaces', {})[workspace.workspace_id] = (
-                'availability changed after publication; catch-up remains pending'
-            )
+        finish_catchup(entry, result)
     return result
 
 
@@ -166,8 +162,7 @@ def _publish_scoped_build(build: _ScopedBuild, target: Path, *, src_path: Path, 
             # stays reusable, the enclosing finally releases the snapshot,
             # and the next build resolves the advanced configuration
             # revision. The prior generation keeps serving.
-            result['publication_incomplete'] = config_withheld
-            return result, False
+            return results.publication_result(result, publication_incomplete=config_withheld), False
         gens.commit_generation(src_path, target)  # quick_check + atomic pointer flip
         return result, True
     except BaseException as exc:
@@ -267,14 +262,8 @@ def _build_workspace_rows_into(build: _ScopedBuild, target: Path) -> dict:
             governor = ingest_governor.IngestRamGovernor(embedders.EMBED_BATCH_SIZE, note_fn=ingest.set_note)
             embed_seconds = _embed_missing_vectors(embedder, governor, ingest, passages, needs, embed_progress_units)
             _commit_workspace_rows(conn, build, passages, documents, embedded=len(needs), embed_seconds=embed_seconds)
-        return {
-            'chunk_count': profiles.get_chunk_count(conn),
-            'workspace_chunks': profiles.get_workspace_chunk_counts(conn),
-            'workspace': build.workspace_id,
-            'embedded': len(needs),
-            'cached': len(passages.ids) - len(needs),
-            'scoped': True,
-        }
+        return results.build_result(conn, workspace=build.workspace_id, scoped=True,
+                                    embedded=len(needs), cached=len(passages.ids) - len(needs))
     finally:
         conn.close()
 

@@ -15,7 +15,7 @@ from daecore import envconf, exception_text, file_probe, term
 from daecore.config import Config
 from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
 from daecore.retrieval import embedders, ingest_governor, workspace_resolution
-from daecore.retrieval.build import discovery, ledger_rows
+from daecore.retrieval.build import discovery, ledger_rows, results
 from daecore.retrieval.build import ingestion_report as build_report
 from daecore.retrieval.build import residency as build_residency
 from daecore.retrieval.build.cancellation import defer_first_sigint
@@ -64,7 +64,6 @@ from daecore.storage.index import (
     file_ledger,
     ingestion_reports,
     metadata,
-    profiles,
 )
 from daecore.storage.index import connections as _connections
 from daecore.storage.index.generations import (
@@ -949,25 +948,17 @@ def _seal_candidate(
 
 def _candidate_result(run: _CandidateRun, *, memory: MemoryProjectionMetrics, embedded: _Embedded) -> dict:
     metrics = run.metrics
-    return {
-        "chunk_count": profiles.get_chunk_count(run.conn),
-        "workspace_chunks": profiles.get_workspace_chunk_counts(run.conn),
-        "workspaces": len(run.workspaces),
-        "memory_rows": memory.projected,
-        "memory_projection_degraded": memory.degraded,
-        "memory_projection_error_type": memory.error_type,
-        "embedded": embedded.count,
-        "cached": metrics.vectors_reused_candidate + metrics.vectors_reused_serving,
-        "skipped": 0,
-        "metrics": metrics.as_dict(),
+    return results.build_result(
+        run.conn, workspaces=len(run.workspaces), memory=memory, embedded=embedded.count,
+        cached=metrics.vectors_reused_candidate + metrics.vectors_reused_serving, skipped=0, metrics=metrics.as_dict(),
         # Per-chunk throughput this build actually measured — the residency
         # profile writer compares it against the pre-build baseline without
         # re-opening the committed (possibly encrypted) target.
-        "ingest_perf_last": {
+        ingest_perf_last={
             "embed_ms": embedded.ms_per_chunk,
             "embed_n": embedded.count,
         },
-    }
+    )
 
 
 def run_candidate_pipeline(

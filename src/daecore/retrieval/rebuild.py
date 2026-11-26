@@ -264,7 +264,7 @@ def build_workspace_index(
     with this out-of-process build.
     """
     from daecore.retrieval import workspace_resolution
-    from daecore.retrieval.build import discovery, global_build, workspace_build
+    from daecore.retrieval.build import discovery, global_build, results, workspace_build
     from daecore.storage.index import generations as gens
     from daecore.storage.index import metadata, model_policy
 
@@ -293,8 +293,9 @@ def build_workspace_index(
         workspace_config_override = workspace_config_overrides.get(workspace_id)
     if (workspace_config_overrides is not None and workspace_id in workspace_config_overrides
             and workspace_config_overrides[workspace_id] is None):
-        return {'mode': 'workspace', 'skipped': [workspace_id],
-                'publication_incomplete': 'workspace-unavailable-at-approval'}
+        return results.publication_result(
+            mode='workspace', skipped=[workspace_id], publication_incomplete='workspace-unavailable-at-approval',
+        )
     if workspace_build.workspace_refresh_requires_global(config, registry, workspace_id):
         return build_global_index(
             config, registry,
@@ -314,9 +315,10 @@ def build_workspace_index(
         if entry is None:
             raise ValueError('workspace is no longer registered')
         if unavailable:
-            return {'mode': 'workspace', 'skipped': [workspace_id],
-                    'unavailable_workspaces': unavailable,
-                    'publication_incomplete': 'workspace-unavailable'}
+            return results.publication_result(
+                mode='workspace', skipped=[workspace_id], unavailable_workspaces=unavailable,
+                publication_incomplete='workspace-unavailable',
+            )
 
     pcfg = workspace_config_override or workspace_resolution.resolve_workspace_config(
         entry, embedder_model=effective_embedder, freeze_inputs=True,

@@ -9,9 +9,9 @@ from pathlib import Path
 from daecore import envconf, file_probe, term
 from daecore.config import Config
 from daecore.retrieval import delta, workspace_resolution
-from daecore.retrieval.build import discovery
+from daecore.retrieval.build import discovery, results
 from daecore.retrieval.build import ingest as build_ingest
-from daecore.storage.index import connections, profiles
+from daecore.storage.index import connections
 
 
 def _memory_store_watermark(config: Config) -> dict:
@@ -220,8 +220,7 @@ def _reconcile_candidate_before_flip(
         finalize_build_state(conn)
         conn.commit()
         conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
-        result['chunk_count'] = profiles.get_chunk_count(conn)
-        result['workspace_chunks'] = profiles.get_workspace_chunk_counts(conn)
+        result.update(results.chunk_counts(conn))
         return outcome
     finally:
         conn.close()
@@ -337,8 +336,7 @@ def _complete_publication_after_flip(
             conn.commit()
             _report_drift(outcome.drift)
             if result is not None:
-                result['chunk_count'] = profiles.get_chunk_count(conn)
-                result['workspace_chunks'] = profiles.get_workspace_chunk_counts(conn)
+                result.update(results.chunk_counts(conn))
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 - a served generation is never unwound

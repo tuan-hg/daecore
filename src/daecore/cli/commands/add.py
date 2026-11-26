@@ -8,6 +8,7 @@ from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import machine
+from daecore.retrieval.build.results import PublicationStatus
 from daecore.workspace import intake
 
 
@@ -113,7 +114,7 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict]:
         return (exit_codes.FAILED if plan.is_update else exit_codes.PARTIAL,
                 'workspace registered; its files are not searchable yet',
                 {'registered': True, 'reason': term.reason(exc), 'fix': 'daecore refresh'})
-    pending = stats.get('publication_incomplete') or stats.get('corpus_pending') or stats.get('unavailable_workspaces')
+    pending = PublicationStatus.from_result(stats).pending_corpus_reason
     if pending:
         term.step('warn', 'Publication did not complete', detail=str(pending), stream=out)
         term.fix_hint('daecore refresh', stream=out)
@@ -155,7 +156,7 @@ def _apply_reattach(plan, flow, out) -> tuple[int, str, dict]:
         return (exit_codes.PARTIAL if moved else exit_codes.FAILED,
                 'workspace root moved; corpus rebuild pending' if moved else 'workspace root was not moved',
                 {'root_moved': moved, 'reason': str(exc)})
-    pending = stats.get('publication_incomplete') or stats.get('corpus_pending') or stats.get('unavailable_workspaces')
+    pending = PublicationStatus.from_result(stats).pending_corpus_reason
     if pending:
         return exit_codes.PARTIAL, 'workspace root moved; corpus catch-up is pending', {'root_moved': True, 'publication_complete': False}
     return exit_codes.OK, f"{plan.display_name} now lives at {plan.new_root} ({term.count(stats.get('chunk_count', 0), 'chunk')})", {

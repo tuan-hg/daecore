@@ -356,12 +356,9 @@ def run_reattach(plan: ReattachPlan, *, build_corpus=None) -> dict:
     stats = build_corpus(plan.workspace_id)
     if stats.get('publication_incomplete'):
         return stats
-    from daecore.workspace.availability import mark_caught_up
+    from daecore.workspace.availability import finish_catchup
 
-    if not mark_caught_up(postimage_entry):
-        stats.setdefault('unavailable_workspaces', {})[plan.workspace_id] = (
-            'availability changed after publication; catch-up remains pending'
-        )
+    finish_catchup(postimage_entry, stats)
     return stats
 
 
