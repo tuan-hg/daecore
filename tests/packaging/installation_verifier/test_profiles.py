@@ -145,7 +145,7 @@ def test_update_models_stay_publishable_when_the_mapping_check_raises(verify_ins
     monkeypatch.setattr(update_exercise, "exercise_update", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(memory_readback, "record_relevance_mapping", interrupted)
     args = SimpleNamespace(
-        baseline_manifest=Path("baseline.json"), candidate_source=Path("source"), update_crash_at=None,
+        expected_corpus_additions=None, baseline_manifest=Path("baseline.json"), candidate_source=Path("source"), update_crash_at=None,
         accelerator="metal", dependency_wheel=[], baseline_dependency_wheel=[],
     )
     result = verify_installation._ExerciseResult()
@@ -184,7 +184,7 @@ def test_a_failed_exercise_skips_the_removal_and_opens_its_claims(
     claims = []
     drive = SimpleNamespace(receipt=SimpleNamespace(open_claim=lambda **claim: claims.append(claim)))
     args = SimpleNamespace(
-        baseline_manifest=Path("baseline.json"), candidate_source=Path("source"), update_crash_at=None,
+        expected_corpus_additions=None, baseline_manifest=Path("baseline.json"), candidate_source=Path("source"), update_crash_at=None,
         after_crash=None, accelerator="cpu", dependency_wheel=[], baseline_dependency_wheel=[],
     )
 
@@ -236,7 +236,7 @@ def test_update_publishes_the_models_it_kept_before_the_purge(verify_installatio
     monkeypatch.setattr(removal, "exercise_full_removal", purge)
     monkeypatch.setattr(verify_installation.tooling, "ensure_installer", installer)
     args = SimpleNamespace(
-        baseline_manifest=Path("baseline.json"), candidate_source=Path("source"), update_crash_at=None,
+        expected_corpus_additions=None, baseline_manifest=Path("baseline.json"), candidate_source=Path("source"), update_crash_at=None,
         accelerator="cpu", dependency_wheel=[], baseline_dependency_wheel=[], installer="pipx", pipx_python=None,
     )
     result = verify_installation._ExerciseResult()

@@ -66,7 +66,6 @@ def test_generation_replacement_keeps_the_serving_reranker_warm(monkeypatch, tmp
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 3.0)
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '30')
-    monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
     monkeypatch.setattr(profile, 'active_profile', lambda *_a, **_k: profile.ActiveProfile(profile.FLOOR_PROFILE, 'record', None, None))
     monkeypatch.setattr(registry, 'embed_bundle', lambda _model: None)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)

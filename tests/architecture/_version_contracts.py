@@ -125,12 +125,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
-        test_owner='tests/server/test_watcher_recovery.py', rows={
-            'src/daecore/server/watch_queues.py:_GIVEN_UP_SCHEMA': 'watcher.given-up-paths',
-        },
-    ),
-    **_group(
-        kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/storage/test_janitor.py', rows={
             'src/daecore/storage/janitor/_audit.py:_AUDIT_SCHEMA_VERSION': 'storage.pending-prune-audit',
         },
@@ -574,7 +568,6 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/observability/semconv.py:LOG_SCHEMAS': 'schema registry',
     'src/daecore/observability/usage.py:_SCHEMA': 'SQL DDL',
     'src/daecore/retrieval/build/state.py:_BUILD_HANDOFF_SCHEMA': 'SQL DDL',
-    'src/daecore/retrieval/build/state.py:_BUILD_PUBLICATION_SCHEMA': 'SQL DDL',
     'src/daecore/retrieval/build/state.py:_SCHEMA': 'SQL DDL',
     'src/daecore/sentinel/ownership.py:_VERSION_FRAGMENT': 'validation regex fragment',
     'src/daecore/setup/merge/_json_patch_values.py:SETUP_VERSION_KEY': 'JSON field name',
@@ -692,7 +685,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/operations/contract.py:default:schema_version=1': 1,
         'src/daecore/operations/recovery_contracts.py:writer:schema_version=1': 2,
         'src/daecore/daemon/refresh_recovery.py:writer:schema_version=1': 2,
-        "src/daecore/retrieval/assurance_provider.py:default:provider_version='3'": 1,
+        "src/daecore/retrieval/assurance_provider.py:default:provider_version='4'": 1,
         "src/daecore/setup/assurance_provider.py:default:provider_version='1'": 1,
         "src/daecore/setup/assurance_provider.py:default:provider_version='8'": 1,
         "src/daecore/storage/assurance_provider.py:default:provider_version='2'": 1,

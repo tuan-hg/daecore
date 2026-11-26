@@ -1,9 +1,11 @@
 """Ingestion evidence produced by TOML-less absorb."""
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
-from daecore.storage.index import connections, ingestion_reports
+from daecore.storage.index import connections, file_ledger
 from daecore.workspace.registry import load_registry
 from tests.cli.test_add_command import _add
 
@@ -32,22 +34,13 @@ def test_toml_less_add_persists_discovery_and_parser_evidence(
     workspace_id = registry.workspaces[0].workspace_id
     conn = connections.open_db(str(tmp_path / "home" / "index.db"))
     try:
-        ingestion_reports.verify_ingestion_report(conn, workspace_id)
-        entries = ingestion_reports.read_ingestion_report_entries(
-            conn,
-            workspace_id=workspace_id,
-            source_path="docs/guide.md",
-        )
+        row = file_ledger.read_file(conn, workspace_id, 'docs/guide.md')
+        assert row.lane == 'discovered' and row.source_name is None
+        assert row.verdict == 'indexed' and row.stored_reader
+        assert row.stored_fingerprint == hashlib.sha256((docs / 'guide.md').read_bytes()).hexdigest()
+        assert row.passage_count == conn.execute(
+            'SELECT count(*) FROM chunks WHERE workspace_id=? AND source_path=?',
+            (workspace_id, row.source_path),
+        ).fetchone()[0] > 0
     finally:
         conn.close()
-
-    assert any(
-        entry.entry_kind == "admission"
-        and entry.origin == "discovered"
-        and entry.stage == "eligible"
-        for entry in entries
-    )
-    assert any(
-        entry.entry_kind == "parser" and entry.origin == "discovered"
-        for entry in entries
-    )

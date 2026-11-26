@@ -6,67 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.admission.discovery import DiscoveryContentSnapshotStore
 from daecore.retrieval.build import identity as build_identity
-from daecore.retrieval.build.identity import (
-    semantic_contract_for_build,
-    source_revision_from_configs,
-)
-
-
-def test_source_revision_uses_frozen_bytes_and_per_source_membership(
-    tmp_path: Path,
-) -> None:
-    first = tmp_path / "docs" / "first.md"
-    second = tmp_path / "rules.txt"
-    first.parent.mkdir()
-    first.write_text("first", encoding="utf-8")
-    second.write_text("second", encoding="utf-8")
-    store = DiscoveryContentSnapshotStore()
-    try:
-        store.freeze_source_plan(
-            tmp_path,
-            {"docs": (first,), "rules": (second,)},
-        )
-        config = SimpleNamespace(
-            workspace_id="ws-a",
-            discovery_content_snapshot_store=store,
-            sources=(SimpleNamespace(name="docs"), SimpleNamespace(name="rules")),
-        )
-
-        revision = source_revision_from_configs([config])
-
-        assert [(item.source_name, item.normalized_path) for item in revision.items] == [
-            ("docs", "docs/first.md"),
-            ("rules", "rules.txt"),
-        ]
-        assert revision.items[0].content_sha256 == hashlib.sha256(b"first").hexdigest()
-        assert revision.items[1].content_sha256 == hashlib.sha256(b"second").hexdigest()
-    finally:
-        store.close()
-
-
-def test_source_revision_includes_configured_auto_sources(
-    tmp_path: Path,
-) -> None:
-    source = tmp_path / "auto.md"
-    source.write_text("auto", encoding="utf-8")
-    store = DiscoveryContentSnapshotStore()
-    try:
-        store.freeze_source_plan(tmp_path, {"auto": (source,)})
-        config = SimpleNamespace(
-            workspace_id="ws-auto",
-            discovery_content_snapshot_store=store,
-            sources=(SimpleNamespace(name="auto", parser="auto"),),
-        )
-
-        revision = source_revision_from_configs([config])
-
-        assert [(item.source_name, item.normalized_path) for item in revision.items] == [
-            ("auto", "auto.md")
-        ]
-    finally:
-        store.close()
+from daecore.retrieval.build.identity import semantic_contract_for_build
 
 
 def test_semantic_contract_hashes_model_and_tokenizer_bytes(tmp_path: Path) -> None:

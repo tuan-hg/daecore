@@ -141,11 +141,6 @@ def _live_update_faults(payload: object) -> int:
             continue
         if blocked > 0:
             faults += 1
-        given_up = section.get("given_up_count", 0)
-        if (isinstance(given_up, int) and not isinstance(given_up, bool) and given_up > 0) or (
-            section.get("given_up_record_unreadable") is True
-        ):
-            faults += 1
         pending = depth + inflight
         if pending and section.get("worker_running") is not True:
             faults += 1

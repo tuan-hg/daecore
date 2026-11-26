@@ -58,70 +58,40 @@ def _catch_up_workspaces(refresh: Callable[[Any | None], int]) -> list[LaneResul
             repair='daecore refresh',
         )]
     entries = registry.enabled_workspaces()
-    stale = _workspaces_behind(config, entries)
-    behind = [entry for entry in entries if entry.workspace_id in stale]
-    outcome: int | Exception = exit_codes.OK
-    if behind:
-        # One workspace refreshes alone; several share one cache-aware global build.
-        try:
-            outcome = refresh(behind[0] if len(behind) == 1 else None)
-        except Exception as exc:  # noqa: BLE001 - native lanes still run after corpus failure
-            outcome = exc
-    lanes: list[LaneResult] = []
-    for entry in entries:
-        result = outcome if entry in behind else exit_codes.OK
-        failed = isinstance(result, Exception) or result != exit_codes.OK
-        lanes.append(LaneResult(
-            lane_id=entry.workspace_id,
-            family='corpus',
-            source_ref=entry.source_ref,
-            ok=not failed,
-            detail=(
-                str(result) if isinstance(result, Exception)
-                else f'refresh exited {result}' if failed
-                else 'current'
-            ),
-            repair='daecore refresh' if failed else None,
-        ))
-    return lanes
-
-
-def _workspaces_behind(config: Any, entries: list[Any]) -> set[str]:
-    """The workspaces whose files the served index does not match.
-
-    Anything that cannot be shown current counts as behind, so a failed check
-    costs a rebuild, never a missed change.
-    """
+    from contextlib import ExitStack
     from dataclasses import replace
+    from pathlib import Path
 
-    from daecore.retrieval.freshness import index_contracts_current, workspace_matches_index
-    from daecore.retrieval.workspace_resolution import resolve_workspace_config
-    from daecore.server.watch_queues import read_given_up
+    from daecore.retrieval.embedders import BuildEmbedderLease, embed_passages
+    from daecore.server.lifecycle import ServingContext
 
-    every = {entry.workspace_id for entry in entries}
-    try:
-        given_up = read_given_up()
-        if given_up is None or '*' in given_up or not index_contracts_current(config):
-            return every
-    except Exception:  # noqa: BLE001 - an index that cannot be read is behind
-        return every
-    # Paths the daemon gave up on can predate the index's latest change.
-    behind = {scope for scope, paths in given_up.items() if paths} & every
-    for entry in entries:
-        if entry.workspace_id in behind:
-            continue
-        try:
-            resolved = resolve_workspace_config(
-                entry, embedder_model=config.embedder_model,
-                manifest_index_path=config.index_path,
-            )
-            if resolved is None or not workspace_matches_index(
-                replace(resolved, index_path=config.index_path, is_global=True),
-            ):
-                behind.add(entry.workspace_id)
-        except Exception:  # noqa: BLE001 - a workspace that cannot be checked is behind
-            behind.add(entry.workspace_id)
-    return behind
+    lanes = []
+    with ExitStack() as stack:
+        serving = stack.enter_context(ServingContext(config))
+        model = BuildEmbedderLease(model_id=config.embedder_model)
+        stack.callback(model.release)
+        for entry in entries:
+            scope = entry.workspace_id
+            try:
+                if entry.availability == 'catchup':
+                    result = refresh(entry)
+                    detail = 'current' if result == exit_codes.OK else f'catch-up publication exited {result}'
+                elif entry.availability != 'available':
+                    detail = entry.availability
+                else:
+                    workspace = replace(config, repo_root=Path(entry.root_path), workspace_id=scope)
+                    checked = serving.file_turns.check_workspace(workspace, trigger='sync')
+                    detail = checked.end
+                    if detail in {'complete', 'held', 'incomplete'}:
+                        done = serving.file_turns.drain_ready(workspace, embed=lambda chunks: embed_passages(chunks, model))
+                        if detail == 'complete' or done.end in {'index-fault', 'contract'}:
+                            detail = 'current' if done.end == 'empty' else done.end
+            except Exception as exc:  # noqa: BLE001 - a failed workspace never suppresses its neighbors
+                detail = str(exc)
+            lanes.append(LaneResult(lane_id=scope, family='corpus', source_ref=entry.source_ref, ok=detail == 'current',
+                                    detail=detail, repair=None if detail == 'current' else
+                                    'daecore refresh --all' if detail in {'index-fault', 'contract'} else 'daecore sync'))
+    return lanes
 
 
 def _finished_disconnections() -> list[LaneResult]:

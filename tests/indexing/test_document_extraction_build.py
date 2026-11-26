@@ -11,15 +11,14 @@ from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.documents.locators import locate_citation
 from daecore.documents.resolution import LinkSource, resolve_link
 from daecore.memory.evidence_inspection import inspect_evidence
-from daecore.retrieval import delta
 from daecore.server.packets import inspection_result
 from daecore.server.rendering import ReplyView, render
-from daecore.storage.index import connections, document_writers, model_policy
-from daecore.storage.index.ingestion_reports import read_ingestion_report_anomalies
+from daecore.storage.index import connections, document_writers, file_ledger, model_policy
 from daecore.storage.index.link_view import IndexLinkView
 from daecore.storage.index.pointer import read_pointer
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 from tests._helpers import extracted_documents as fixtures
+from tests._helpers.watching import apply_file_turn
 from tests.indexing.test_source_documents import _build, _documents
 
 pytestmark = [pytest.mark.ci, pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')]
@@ -38,7 +37,8 @@ def document_workspace(tmp_path):
                                      root_path=str(root), added_at='2026-10-19T00:00:00Z'))
     from tests._authority_fixtures import sync_authority_with_registry
 
-    sync_authority_with_registry()
+    sync_authority_with_registry({'ws-documents': '[[workspace."ws-documents".sources]]\n'
+                                  'name = "docs"\npath = "docs"\nfiles = ["*"]\n'})
     return Config(repo_root=root, config_path=None, index_path=root / 'index.db',
                   memory_root=root / '.daecore' / 'memory', workspace_id='ws-documents',
                   embedder_model=model_policy.DEFAULT_EMBED_MODEL, reranker_model=model_policy.DEFAULT_RERANKER_MODEL,
@@ -79,8 +79,7 @@ def test_document_full_delta_cold_citations_and_removal(document_workspace, monk
             for include in (frozenset(), frozenset({'occurrence'})):
                 assert render(packet, ReplyView(include=include))['source_document'] == source_document
     with closing(connections.open_db(config.index_path)) as conn:
-        anomalies, _ = read_ingestion_report_anomalies(conn)
-        assert any(item.source_path == 'docs/guide.docx' and item.flagged for item in anomalies)
+        assert file_ledger.read_file(conn, 'ws-documents', 'docs/guide.docx').notes
         view = IndexLinkView(conn, ['ws-documents'])
         source = LinkSource('ws-documents', 'docs/guide.html')
         written = next(item for item in before[source.path][0].links if item.target == 'guide.pdf')
@@ -97,7 +96,7 @@ def test_document_full_delta_cold_citations_and_removal(document_workspace, monk
         # PDF's fixture default is bound when its helper is defined.
         if suffix == 'pdf':
             fixtures.pdf(path, (fixtures.TEXT,))
-        delta.delta_update_for_file(config, path)
+        apply_file_turn(config, path)
     changed = _documents(config)
     for suffix in ('pdf', 'html', 'docx', 'pptx'):
         assert fixtures.TEXT in changed[f'docs/guide.{suffix}'][1]
@@ -110,7 +109,7 @@ def test_document_full_delta_cold_citations_and_removal(document_workspace, monk
 
     path = config.repo_root / 'docs' / 'guide.docx'
     path.unlink()
-    delta.delta_update_for_file(config, path)
+    apply_file_turn(config, path)
     assert 'docs/guide.docx' not in _documents(config)
     assert not _passages(config, 'docs/guide.docx')
     with closing(connections.open_db(config.index_path)) as conn:
@@ -121,9 +120,12 @@ def test_document_full_delta_cold_citations_and_removal(document_workspace, monk
 
 
 def _attention_entry(config, source_path):
-    with closing(connections.open_db(config.index_path)) as conn:
-        anomalies, _ = read_ingestion_report_anomalies(conn)
-    return next(item for item in anomalies if item.source_path == source_path)
+    from daecore.workspace.registry import load_registry
+    from daecore.workspace.scope import workspace_at_root
+
+    with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as conn:
+        owner = workspace_at_root(load_registry(), config.repo_root)
+        return file_ledger.read_file(conn, owner.workspace_id, source_path)
 
 
 @pytest.mark.parametrize('limit', ['size', 'html', 'office'])
@@ -144,12 +146,12 @@ def test_a_document_over_its_limit_is_left_out_by_a_delta_update(document_worksp
     else:
         with zipfile.ZipFile(path, 'a') as package:
             package.writestr('deep.xml', '<node>' * 300 + 'Text' + '</node>' * 300)
-    delta.delta_update_for_file(config, path)
+    apply_file_turn(config, path)
     # The index matches the files: the document's older passages are gone.
     assert _documents(config) == expected
     assert not _passages(config, source_path)
     entry = _attention_entry(config, source_path)
-    assert entry.parser_disposition == 'unsupported' and entry.reason.startswith(reason)
+    assert entry.verdict == 'left_out' and entry.detail.startswith(reason)
 
 
 def test_document_failure_does_not_replace_the_published_generation(document_workspace, monkeypatch):
@@ -169,11 +171,11 @@ def test_document_failure_does_not_replace_the_published_generation(document_wor
     with monkeypatch.context() as fault:
         fault.setattr(document_writers, 'write_document', fail_after_write)
         with pytest.raises(OSError, match='interrupted document'):
-            delta.delta_update_for_file(config, path)
+            apply_file_turn(config, path)
     assert _documents(config) == before
     assert _passages(config) == passages
     assert read_pointer(config.index_path) == pointer
-    delta.delta_update_for_file(config, path)
+    apply_file_turn(config, path)
     assert _documents(config)['docs/guide.pdf'] != before['docs/guide.pdf']
 
 
@@ -212,10 +214,10 @@ def _origins(config, source_path):
 @pytest.mark.parametrize('fault', ['worker_exit', 'worker_io', 'worker_output'])
 def test_discovery_extraction_failure_preserves_the_full_published_index(tmp_path, monkeypatch, declared, fault):
     from daecore.document_extraction import session
-    from daecore.retrieval import rebuild, workspace_resolution
+    from daecore.retrieval import rebuild
     from daecore.workspace.registry import load_registry
 
-    entry, config, _path = _built_document_workspace(tmp_path, monkeypatch, _NOTES_SOURCE if declared else '')
+    entry, config, path = _built_document_workspace(tmp_path, monkeypatch, _NOTES_SOURCE if declared else '')
     before, passages, pointer = _documents(config), _passages(config), read_pointer(config.index_path)
     assert _origins(config, 'guide.pdf') == {'discovered'}
 
@@ -229,13 +231,15 @@ def test_discovery_extraction_failure_preserves_the_full_published_index(tmp_pat
         return python_command('raise SystemExit(1)')
 
     monkeypatch.setattr(session, 'python_module_command', failed_worker)
-    with pytest.raises(RuntimeError, match='document extraction'):
-        workspace_resolution.resolve_workspace_config(entry, embedder_model=config.embedder_model)
-    with pytest.raises(RuntimeError, match='document extraction'):
-        rebuild.build_global_index(config, load_registry())
+    fixtures.pdf(path, ('Edited text whose decoder fails on this attempt.',))
+    result = rebuild.build_global_index(config, load_registry())
+    assert 'publication_incomplete' not in result
     assert _documents(config) == before
     assert _passages(config) == passages
-    assert read_pointer(config.index_path) == pointer
+    assert read_pointer(config.index_path) != pointer
+    with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as conn:
+        row = file_ledger.read_file(conn, entry.workspace_id, 'guide.pdf')
+        assert row.verdict == 'indexed' and row.attempt_cause and row.next_attempt_at
 
 
 @pytest.mark.parametrize('origin', ['discovered', 'additive', 'declared'])
@@ -247,7 +251,7 @@ def test_an_oversized_document_is_left_out_of_a_full_build(tmp_path, monkeypatch
         'discovered': '',
         'additive': _NOTES_SOURCE,
         'declared': _NOTES_SOURCE + '[[workspace."ws-discovery".sources]]\nname = "guide"\npath = "guide.pdf"\n'
-                    '[workspace."ws-discovery".discovery]\ncascade = false\n',
+                    '[workspace."ws-discovery".discovery]\nenabled = false\n',
     }[origin]
     _entry, config, path = _built_document_workspace(tmp_path, monkeypatch, stanza)
     assert _origins(config, 'guide.pdf') == {'declared' if origin == 'declared' else 'discovered'}
@@ -255,20 +259,12 @@ def test_an_oversized_document_is_left_out_of_a_full_build(tmp_path, monkeypatch
         output.truncate(64 * 1024 * 1024 + 1)
     caplog.clear()
     rebuild.build_global_index(config, load_registry())
-    # A closing count points to the per-file detail.
-    warnings = [record for record in caplog.records if 'guide.pdf' in record.getMessage()]
-    assert [(record.live_aggregate, record.live_aggregate_hint) for record in warnings] == [(
-        'non-clean parser outcomes' if origin == 'declared' else 'documents left out at extraction',
-        'per-file detail via `daecore sources`')]
     # The index matches the files: the oversized document's older passages are gone.
     assert set(_documents(config)) == {'notes.md'}
     assert not _passages(config, 'guide.pdf')
     entry = _attention_entry(config, 'guide.pdf')
-    assert entry.reason == 'input byte limit exceeded (64 MiB)'
-    if origin == 'declared':
-        assert (entry.entry_kind, entry.parser_disposition) == ('parser', 'unsupported')
-    else:
-        assert (entry.entry_kind, entry.stage) == ('admission', 'extraction')
+    assert (entry.verdict, entry.detail) == ('left_out', 'input byte limit exceeded (64 MiB)')
+    assert entry.lane == ('declared' if origin == 'declared' else 'discovered')
 
 
 @pytest.mark.parametrize('build', ['scoped', 'full', 'cold'])
@@ -358,9 +354,9 @@ def test_sync_asks_for_no_rebuild_over_an_unchanged_document_without_text(tmp_pa
     rebuild.build_global_index(config, load_registry())
     assert set(_documents(config)) == {'notes.md', 'mixed.pdf'} and not _passages(config, 'scan.pdf')
     entry = _attention_entry(config, 'scan.pdf')
-    assert (entry.entry_kind, entry.stage, entry.reason) == ('admission', 'extraction', 'no_text_layer')
+    assert (entry.verdict, entry.detail) == ('left_out', 'no_text_layer')
     omitted = _attention_entry(config, 'mixed.pdf')
-    assert (omitted.entry_kind, omitted.parser_disposition, omitted.flagged) == ('parser', 'parsed', True)
+    assert omitted.verdict == 'indexed' and omitted.notes
     assert _passages(config, 'mixed.pdf')
 
     def refreshes():
@@ -374,4 +370,6 @@ def test_sync_asks_for_no_rebuild_over_an_unchanged_document_without_text(tmp_pa
     stamp = scan.stat().st_mtime
     fixtures.pdf(scan, ('', ''))
     os.utime(scan, (stamp + 5, stamp + 5))
-    assert refreshes() == ['ws-discovery']
+    assert refreshes() == []
+    reread = _attention_entry(config, 'scan.pdf')
+    assert reread.verdict_fingerprint != entry.verdict_fingerprint and reread.detail == 'no_text_layer'

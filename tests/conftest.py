@@ -780,17 +780,18 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture
-def native_text_searcher(tmp_path):
+def native_text_searcher(tmp_path, request):
     from daecore.retrieval.searcher import SemanticSearcher
     from daecore.storage.index import chunk_projection, connections
 
     path = tmp_path / 'index.db'
-    # Construct the real owner before installing the synthetic three-dimensional
-    # vector index. No model is loaded, and this fixture deliberately has no
-    # production embedding geometry to validate.
+    # Construct the real owner before installing the synthetic vector index,
+    # three dimensions wide unless a test asks for another width. No model is
+    # loaded, and this fixture deliberately has no production embedding
+    # geometry to validate.
     instance = SemanticSearcher(path)
     conn = connections.open_db(path)
-    chunk_projection.init_schema(conn, embed_dim=3)
+    chunk_projection.init_schema(conn, embed_dim=getattr(request, 'param', 3))
     instance.conn = conn
     yield instance
     instance.close()

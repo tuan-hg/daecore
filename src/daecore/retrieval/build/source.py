@@ -11,114 +11,8 @@ from daecore.classifier.inputs import input_digest, section_input
 from daecore.config import Config
 from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY
 from daecore.file_read import open_checked_regular
-from daecore.retrieval.build.discovery import paths_for_source
 from daecore.retrieval.corpus_date import GitState, parse_frontmatter, resolve_corpus_date
 from daecore.stage_timings import stage
-
-
-def logical_windows(chunks: list[dict], *, max_groups: int):
-    """Yield windows without splitting a logical multi-part section."""
-    if max_groups < 1:
-        raise ValueError("logical window size must be positive")
-
-    groups = group_logical_sections(chunks)
-    for offset in range(0, len(groups), max_groups):
-        yield [
-            chunk
-            for group in groups[offset : offset + max_groups]
-            for chunk in group
-        ]
-
-
-def _planned_paths(config, source):
-    snapshot_store = getattr(config, "discovery_content_snapshot_store", None)
-    if snapshot_store is not None:
-        return snapshot_store.planned_source_paths(config.repo_root, source.name)
-    return tuple(paths_for_source(config, source))
-
-
-def plan_workspace_source_files(config):
-    """Freeze source/path occurrences once for progress and parsing parity."""
-    return tuple(
-        (source, tuple(_planned_paths(config, source)))
-        for source in config.sources
-    )
-
-
-def count_planned_source_files(config, *, source_plan=None) -> int:
-    """Count the exact source occurrences the iterator will consume."""
-    plan = source_plan or plan_workspace_source_files(config)
-    return sum(len(paths) for _source, paths in plan)
-
-
-def iter_workspace_chunk_windows(
-    config,
-    *,
-    max_groups: int,
-    projector=None,
-    geometry=None,
-    git_state=None,
-    source_plan=None,
-    on_started=None,
-    on_parsed=None,
-    on_projected=None,
-    on_last_window=None,
-    on_completed=None,
-):
-    """Parse the frozen source plan one file at a time.
-
-    ``on_projected`` sees each file's canonical chunks after corpus projection,
-    before any of its windows is yielded. ``on_last_window`` is called just
-    before a file's last window is yielded, so its consumer can commit what the
-    finished file earns with that window.
-    """
-    from daecore.parsers import source_text_overrides
-
-    snapshot_store = getattr(config, "discovery_content_snapshot_store", None)
-    source_overrides = (
-        snapshot_store.source_mapping(config.repo_root)
-        if snapshot_store is not None
-        else None
-    )
-    plan = source_plan or plan_workspace_source_files(config)
-    date_cache: dict = {}
-    with (
-        closing(GitState()) if git_state is None else nullcontext(git_state)
-    ) as dates, source_text_overrides(
-        source_overrides, extraction_session=snapshot_store.extraction_session if snapshot_store is not None else None,
-    ):
-        for source, planned_paths in plan:
-            for path in planned_paths:
-                if on_started is not None:
-                    on_started(source, path)
-                chunks, outcome = parse_source_path(
-                    source, path, config.repo_root,
-                )
-                if on_parsed is not None:
-                    on_parsed(source, path, outcome, chunks)
-                if geometry is not None:
-                    chunks = geometry.canonicalize(chunks)
-                prepare_corpus_chunks(config, chunks, git_state=dates, date_cache=date_cache)
-                if projector is not None:
-                    workspace_id = str(getattr(config, "workspace_id", "") or "")
-                    if not workspace_id:
-                        raise ValueError("corpus projection requires a workspace id")
-                    for chunk in chunks:
-                        chunk["workspace_id"] = workspace_id
-                    projector.project_source(chunks, source)
-                if on_projected is not None:
-                    on_projected(source, path, outcome, chunks)
-                windows = logical_windows(chunks, max_groups=max_groups)
-                window = next(windows, None)
-                while window is not None:
-                    following = next(windows, None)
-                    if following is None and on_last_window is not None:
-                        on_last_window(source, path, outcome, chunks)
-                    yield window
-                    window = following
-                if on_completed is not None:
-                    on_completed(source, path, outcome, chunks)
-
 
 # Generated part labels provide ordering; the parser's identity distinguishes
 # separate records even when their headings and leading fragments are identical.
@@ -296,17 +190,11 @@ def doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tup
         from daecore.parsers import captured_source_path
 
         source = source_path_to_abs(config, source_path)
-        snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
         # The copy this parse pass captured, when there is one: the head comes from the bytes the parser read.
         captured = captured_source_path(source)
         if captured is not None:
             source = captured
-        elif snapshot_store is not None:
-            source = snapshot_store.snapshot_for(config.repo_root, source)
-            if source is None:
-                raise OSError('source is absent from the frozen input plan')
-        rooted = captured is None and snapshot_store is None
-        with open_checked_regular(source, root=config.repo_root if rooted else None) as fd:
+        with open_checked_regular(source, root=config.repo_root if captured is None else None) as fd:
             # Four bytes per UTF-8 character cover the former text prefix,
             # without rejecting large regular documents or following an alias.
             head = os.read(fd, min(os.fstat(fd).st_size, 4 * 4096)).decode('utf-8', errors='replace')
@@ -319,10 +207,6 @@ def doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tup
 
 
 __all__ = [
-    "count_planned_source_files",
-    "iter_workspace_chunk_windows",
-    "logical_windows",
-    "plan_workspace_source_files",
     "group_logical_sections",
     "logical_section_key",
     "normalize_source_path",

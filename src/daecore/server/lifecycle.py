@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
-from daecore import envconf, read_posture
+from daecore import read_posture
 from daecore.config import Config
 from daecore.inference.model_fallback import ModelFallback
 from daecore.relay_support.diagnostics import stderr_note
@@ -47,7 +47,27 @@ class ResidentDeltaEmbedderHandle:
         self._serving = serving
 
     def embed(self, texts, **kwargs):
-        return self._serving._resident_delta_embedder().embed(texts, **kwargs)
+        from daecore.inference.profile import (
+            ModelRole,
+            ResidencyRefused,
+            note_failure,
+            note_success,
+            placement,
+        )
+        from daecore.inference.role_health import ROLE_HEALTH
+
+        session = self._serving._resident_delta_embedder()
+        role = ModelRole.CORPUS_EMBEDDING
+        try:
+            vectors = list(session.embed(texts, **kwargs))
+        except ResidencyRefused:
+            raise
+        except Exception as exc:
+            note_failure(role, exc)
+            ROLE_HEALTH.failed(role, exc, provider=placement(role).provider_chain[0])
+            raise
+        note_success(role)
+        return vectors
 
 
 class ServingWarming(RuntimeError):
@@ -98,7 +118,8 @@ class ServingContext:
         self._outbox_drainer = None
         self._labeler = None
         self._rebuild_lock: threading.Lock = threading.Lock()
-        self.file_turns = FileTurnDispatcher(self.index_updates)
+        self.file_turns = FileTurnDispatcher(self.index_updates, withheld=self.document_write_withheld,
+                                             contract_fault=self._document_contract_fault)
         self._model_build_lock: threading.Lock = threading.Lock()
         self._work = ServingWork()
         self._closed = False
@@ -201,6 +222,31 @@ class ServingContext:
                             reranker_cold=None if reranker is None else reranker.status == 'cold',
                             rerank_degradation=self.rerank_degradation(),
                             rerank_fallback=self._rerank_fallback.serving_route())
+
+    def _document_contract_fault(self, exc):
+        from daecore.server import watch_events, watch_routing
+        from daecore.storage.index.errors import EmbeddingCompatibilityMismatchError
+
+        reason = ('embedding_compatibility_drift' if isinstance(exc, EmbeddingCompatibilityMismatchError)
+                  else 'passage_geometry_drift')
+        action = 'daecore refresh --all'
+        latched = watch_routing._latch_corpus_pause_guarded(scope='*', reason=reason, detail=str(exc), required_action=action)
+        if latched is None:
+            raise exc
+        if latched:
+            import os
+            watch_events.append_reindex_event({'kind': 'watcher_paused', 'scope': '*', 'reason': reason,
+                                              'detail': str(exc), 'required_action': action, 'pid': os.getpid()})
+
+    def document_write_withheld(self, scope):
+        if self.index_fault() is None:
+            return False
+        from daecore.relay_support.diagnostics import stderr_note
+        from daecore.server.watch_events import append_reindex_event
+
+        append_reindex_event({'kind': 'watcher_rebuild_skipped', 'scope': '*', 'reason': 'index-fault'})
+        stderr_note(f'daecore live-reindex: updates to {scope} withheld; the index needs `daecore refresh --all`')
+        return True
 
     def index_fault(self) -> str | None:
         """Why an unusable published index makes every content call refuse, or None."""
@@ -700,39 +746,11 @@ class ServingContext:
         return None
 
     def _warn_once_of_a_stale_index(self, config) -> None:
-        """Say once that the index is behind its sources, and start a rebuild only where that is opted into."""
-        if self._stale_check_done or not index_is_stale(config):
-            return
-        with self._rebuild_lock:
-            if not self._stale_check_done and index_is_stale(config):
-                if envconf.get('DAECORE_AUTO_REFRESH_ON_STALE'):
-                    stderr_note(
-                        "daecore: index stale; scheduling background rebuild "
-                        "because DAECORE_AUTO_REFRESH_ON_STALE=1 "
-                        "(serving existing snapshot until swap)...",
-                    )
-                    self._index_rebuilds.start_background_rebuild("stale_index_opt_in")
-                elif envconf.get('DAECORE_WARMUP_SKIP_REBUILD'):
-                    stderr_note(
-                        "daecore: WARNING — index is stale; serving as-is per "
-                        "DAECORE_WARMUP_SKIP_REBUILD=1. Run `daecore refresh` "
-                        "when ready — but if the drift is a dense "
-                        "sequence-budget/clamp change (embedder model id "
-                        "unchanged), run `daecore refresh` and Daecore will "
-                        "widen or reuse automatically.",
-                    )
-                else:
-                    stderr_note(
-                        "daecore: WARNING — index is stale; serving the "
-                        "existing snapshot. Live reindex handles edits while "
-                        "the daemon is running; otherwise run `daecore "
-                        "refresh` — but if the drift is a dense "
-                        "sequence-budget/clamp change (embedder model id "
-                        "unchanged), run `daecore refresh` and Daecore will "
-                        "widen or reuse automatically.",
-                    )
-            with self._singleton_lock:
-                self._stale_check_done = True
+        """Report pending work once. Startup and the file worker own convergence."""
+        if not self._stale_check_done:
+            if index_is_stale(config):
+                stderr_note('daecore: workspace files await synchronization')
+            self._stale_check_done = True
 
     def _open_published_generation(self, config) -> SemanticSearcher:
         """Open the generation the pointer names now, or record why this index cannot be served."""

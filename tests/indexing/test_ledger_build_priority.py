@@ -30,6 +30,27 @@ def _foreign_request():
         fence.unlink()
 
 
+def test_private_build_checkpoints_share_the_same_priority_probe(tmp_path, monkeypatch):
+    from daecore.retrieval.build import cancellation
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'seed.md': _note('seed')}})
+    for name in ('a', 'b', 'c'):
+        workspaces.write('ws-a', f'{name}.md', _note(name))
+    probes = []
+    monkeypatch.setattr(cancellation, "monotonic", lambda: 100.)
+
+    def probe():
+        probes.append(True)
+        return False
+
+    monkeypatch.setattr(generations, 'manual_build_priority_requested_by_other', probe)
+    build_ledger_candidate(workspaces.config, workspaces=(workspaces.workspace('ws-a'),),
+                           candidate_path=tmp_path / 'candidate.db', serving_path=workspaces.served_path(),
+                           embed=workspaces.embed, embedder=_Embedder(), target_encryption_key=None, now=_NOW,
+                           yield_to_manual_priority=True)
+    assert probes == [True]
+
+
 def _yielded(tmp_path, *, ending='ordinary'):
     workspaces = _Workspaces(tmp_path, {'ws-a': {'seed.md': _note('seed')}})
     for name in (('early',) if ending == 'later round' else ('a', 'b')):
@@ -37,7 +58,12 @@ def _yielded(tmp_path, *, ending='ordinary'):
     ws = workspaces.workspace('ws-a')
     config = workspaces.config
     served = workspaces.served_path()
+    from daecore.retrieval.build import cancellation
+
     with generations.generation_lease(config.index_path), ExitStack() as priority:
+        clock = [100.]
+        patch = priority.enter_context(pytest.MonkeyPatch.context())
+        patch.setattr(cancellation, 'monotonic', lambda: clock[0])
         target = generations.begin_generation(config.index_path)
         args = dict(workspaces=(ws,), serving_path=served, candidate_path=target, now=_NOW,
                     embedder=_Embedder(), target_encryption_key=None,
@@ -49,6 +75,7 @@ def _yielded(tmp_path, *, ending='ordinary'):
                 for name in ('a', 'b'):
                     workspaces.write('ws-a', f'{name}.md', _note(name))
             elif chunks[0]['source_path'] == 'docs/a.md':
+                clock[0] += 1  # The next boundary is due to poll the priority fence.
                 priority.enter_context(_foreign_request())
             return workspaces.embed(chunks)
 
@@ -120,10 +147,9 @@ def test_refresh_after_a_ledger_build_yields_preserves_it_until_full_refresh(tmp
     assert completed.value.code == 0
     assert 'Indexed 3 chunks' in capsys.readouterr().out
     assert workspaces.served_path() == args['candidate_path']
-    # Even a.md, committed in the interrupted ledger candidate, needs a new vector on this route.
-    # The seed vector, already served, is reused.
-    assert len(model.texts) == 2
-    assert all(any(f'The {name} note records a decision' in text for text in model.texts) for name in ('a', 'b'))
+    # The full refresh continues the committed file. Only the outstanding file needs embedding.
+    assert len(model.texts) == 1
+    assert 'The b note records a decision' in model.texts[0]
 
 
 def test_served_turns_leave_the_lease_free_while_a_manual_refresh_is_waiting(tmp_path):

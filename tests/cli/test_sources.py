@@ -1,4 +1,4 @@
-"""The public sources path over real registry and encrypted report producers."""
+"""The public sources path over real registry and encrypted file ledger."""
 from __future__ import annotations
 
 import hashlib
@@ -10,9 +10,15 @@ import pytest
 
 from daecore.cli.entry import main
 from daecore.status.sources import SourceSelectionError, build_sources_snapshot
-from daecore.storage.index import chunk_projection, connections, ingestion_reports
-from daecore.storage.index.ingestion_reports import IngestionReportEntry
+from daecore.storage.index import chunk_projection, connections, file_ledger
+from daecore.storage.index.file_ledger import LedgerFile, LedgerWorkspace
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+
+def _indexed(path):
+    return LedgerFile('ws-alpha', path, 'declared', 'docs', stored_lane='declared', stored_source_name='docs',
+                      stored_fingerprint='b' * 64, stored_reader='markdown', passage_count=1, verdict='indexed',
+                      reason='parsed', verdict_reader='markdown', verdict_fingerprint='b' * 64)
 
 
 @pytest.fixture
@@ -32,29 +38,8 @@ def source_home(tmp_path, monkeypatch):
     conn = connections.open_db(index)
     try:
         chunk_projection.init_schema(conn, embed_dim=3)
-        ingestion_reports.begin_ingestion_report(
-            conn, workspace_id='ws-alpha', admission_snapshot_sha256=None,
-            ignore_sha256=None, source_manifest_sha256='a' * 64,
-            enumeration_complete=True, enumeration_error=None,
-            directories_seen=1, files_seen=3,
-        )
-        parser = IngestionReportEntry(
-            workspace_id='ws-alpha', entry_kind='parser', source_name='docs', source_path='README.md',
-            reason='chunks_emitted', origin='declared', parser_name='markdown',
-            parser_disposition='parsed', input_content_sha256='b' * 64, chunk_count=1,
-        )
-        rows = []
-        for path in ('README.md', 'docs/README.md'):
-            rows.extend([
-                IngestionReportEntry(workspace_id='ws-alpha', entry_kind='admission', source_name='docs',
-                                     source_path=path, reason='declared source', origin='declared',
-                                     verdict='admit', stage='declared', input_content_sha256='b' * 64),
-                replace(parser, source_path=path),
-            ])
-        rows.append(IngestionReportEntry(workspace_id='ws-alpha', entry_kind='walker', source_name='',
-                                         source_path='ignored.log', reason='ignore rule', stage='walker'))
-        ingestion_reports.upsert_ingestion_entries(conn, rows)
-        ingestion_reports.finalize_ingestion_report(conn, 'ws-alpha')
+        file_ledger.write_workspace(conn, LedgerWorkspace('ws-alpha', 'a' * 64, '[]', True))
+        file_ledger.write_files(conn, [_indexed(path) for path in ('README.md', 'docs/README.md')])
         conn.commit()
     finally:
         conn.close()
@@ -72,7 +57,7 @@ def test_path_rules_use_cwd_or_explicit_root_without_requiring_file_existence(so
         assert result['complete']
         decisions = result['sources'][0]['decisions']
         assert {row['source_path'] for row in decisions['entries']} == {result['scope']['path']}
-        assert len(decisions['entries']) == 2
+        assert [row['source_name'] for row in decisions['entries']] == ['docs']
 
 
 @pytest.mark.parametrize('kwargs', [
@@ -108,7 +93,7 @@ def test_workspace_move_between_selection_and_observation_refuses_old_path(sourc
         build_sources_snapshot(workspace='Alpha', source_path='README.md')
 
 
-def test_default_exclusions_are_quiet_and_complete_listing_keeps_their_evidence(source_home):
+def test_ignored_files_have_no_stored_decision_and_their_live_eligibility_explains_why(source_home):
     _, root = source_home
     overview = build_sources_snapshot(cwd=root)
     assert overview['scope']['workspace_id'] is None
@@ -116,9 +101,10 @@ def test_default_exclusions_are_quiet_and_complete_listing_keeps_their_evidence(
     complete = build_sources_snapshot(workspace='Alpha', include_all=True)
     assert not complete['needs_action']
     assert not any(row['needs_attention'] for row in complete['sources'][0]['decisions']['entries'])
-    assert len(complete['sources'][0]['decisions']['entries']) == 5
-    assert next(row for row in complete['sources'][0]['decisions']['entries']
-                if row['source_path'] == 'ignored.log')['reason'] == 'ignore rule'
+    assert {item['source_path'] for item in complete['sources'][0]['decisions']['entries']} == {'README.md', 'docs/README.md'}
+    (root / 'private.md').write_text('ignored', encoding='utf-8')
+    ignored = build_sources_snapshot(workspace='Alpha', source_path='private.md')['sources'][0]
+    assert not ignored['decisions']['entries'] and 'ignore' in ignored['eligibility']['reason']
 
 
 def test_human_sources_preserves_the_saved_sync_policy(source_home, capsys):
@@ -218,7 +204,7 @@ def test_corrupt_source_authorities_keep_independent_evidence_and_recover(source
     broken = build_sources_snapshot()
     assert broken['complete'] is False and broken['sections'][section]['complete'] is False
     assert broken['sections']['workspaces']['complete']
-    assert broken['sources'][0]['decisions']['summary']['parser_files'] == 2
+    assert broken['sources'][0]['decisions']['summary']['walk_complete'] is True
     path.unlink()
     assert build_sources_snapshot()['complete']
 
@@ -269,21 +255,9 @@ def test_attention_is_bounded_and_full_listing_keeps_every_decision(source_home)
     home, _ = source_home
     conn = connections.open_db(home / 'index.db')
     try:
-        entries = [entry for n in range(55) for entry in (
-            IngestionReportEntry(
-                workspace_id='ws-alpha', entry_kind='admission', source_name='docs',
-                source_path=f'unreadable-{n:02d}.md', origin='declared', verdict='admit',
-                stage='declared', reason='declared source', input_content_sha256='c' * 64,
-            ),
-            IngestionReportEntry(
-                workspace_id='ws-alpha', entry_kind='parser', source_name='docs',
-                source_path=f'unreadable-{n:02d}.md', origin='declared', parser_name='markdown',
-                reason='unreadable', parser_disposition='unreadable', chunk_count=0,
-                input_content_sha256='c' * 64,
-            ),
-        )]
-        ingestion_reports.upsert_ingestion_entries(conn, entries)
-        ingestion_reports.finalize_ingestion_report(conn, 'ws-alpha')
+        file_ledger.write_files(conn, [LedgerFile('ws-alpha', f'unreadable-{n:02d}.md', 'declared', 'docs',
+                                                  attempt_cause='unreadable', attempt_count=1, attempted_at='2026-01-01')
+                                       for n in range(55)])
         conn.commit()
     finally:
         conn.close()
@@ -292,36 +266,98 @@ def test_attention_is_bounded_and_full_listing_keeps_every_decision(source_home)
     assert overview['needs_action'] and decisions['entries_truncated']
     assert len(decisions['entries']) == 50
     all_decisions = build_sources_snapshot(workspace='Alpha', include_all=True)['sources'][0]['decisions']
-    assert not all_decisions['entries_truncated'] and len(all_decisions['entries']) == 115
+    assert not all_decisions['entries_truncated'] and len(all_decisions['entries']) == 57
 
 
-@pytest.mark.parametrize('kind', ['unreadable', 'malformed', 'unsupported', 'malformed_records', 'empty'])
+@pytest.mark.parametrize('age_hours', [23, 25])
+@pytest.mark.parametrize('state', ['out_of_date', 'not_indexed_yet'])
+def test_files_out_of_date_or_not_yet_indexed_warn_only_after_a_day(source_home, age_hours, state, capsys):
+    from argparse import Namespace
+    from contextlib import closing
+    from datetime import UTC, datetime, timedelta
+
+    from daecore import exit_codes
+    from daecore.cli.commands.sources import cmd_sources
+
+    now = datetime.now(UTC)
+    queued = (now - timedelta(hours=age_hours)).isoformat()
+    with closing(connections.open_db(source_home[0] / 'index.db')) as conn:
+        # Enough fresh rows sort before this file to fill the default list.
+        recent = [replace(_indexed(f'a{n:02}.md'), pending='read', queued_at=now.isoformat()) for n in range(51)]
+        if state == 'out_of_date':
+            waiting = replace(_indexed('waiting.md'), attempt_cause='input_unreadable', attempt_count=2,
+                              attempted_at=now.isoformat())
+        else:
+            waiting = LedgerFile('ws-alpha', 'waiting.md', 'declared', 'docs')
+        file_ledger.write_files(conn, [*recent, replace(waiting, pending='read', queued_at=queued)])
+        conn.commit()
+
+    warn = age_hours > 24
+    expected = exit_codes.DRIFT if warn else exit_codes.OK
+    for mode in ({}, {'all': True}, {'path': 'waiting.md'}):
+        assert cmd_sources(Namespace(workspace='Alpha', json=True, **mode)) == expected
+        report = json.loads(capsys.readouterr().out)
+        assert report['needs_action'] is warn
+        entries = report['sources'][0]['decisions']['entries']
+        assert entries and any(item['needs_attention'] for item in entries) is warn
+    item, = build_sources_snapshot(workspace='Alpha', source_path='waiting.md')['sources'][0]['decisions']['entries']
+    assert (item['state'], item['queued_at'], item['since']) == (state, queued, queued)
+    assert item['passage_count'] == (1 if state == 'out_of_date' else None)
+
+
+def test_an_older_indexed_edit_with_no_failed_attempt_lists_without_warning(source_home, capsys):
+    from argparse import Namespace
+    from contextlib import closing
+    from datetime import UTC, datetime, timedelta
+
+    from daecore.cli.commands.sources import cmd_sources
+
+    queued = (datetime.now(UTC) - timedelta(hours=25)).replace(microsecond=0).isoformat()
+    with closing(connections.open_db(source_home[0] / 'index.db')) as conn:
+        file_ledger.write_files(conn, [replace(_indexed('edit.md'), pending='read', queued_at=queued)])
+        conn.commit()
+    assert cmd_sources(Namespace(workspace='Alpha', json=True)) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['complete'] and not report['needs_action']
+    item, = report['sources'][0]['decisions']['entries']
+    assert (item['source_path'], item['state'], item['needs_attention']) == ('edit.md', 'indexed', False)
+    assert datetime.fromisoformat(item['since']) == datetime.fromisoformat(queued)
+
+
+@pytest.mark.parametrize('kind', ['unreadable', 'malformed', 'unsupported', 'file_limit', 'not_local', 'decoder_crash',
+                                  'malformed_records', 'empty', 'queued_empty', 'new_refusal'])
 def test_file_attention_survives_listing_mode_and_clears_after_repair(source_home, capsys, kind):
     from argparse import Namespace
 
     from daecore.cli.commands.sources import cmd_sources
 
-    fields = {'workspace_id': 'ws-alpha', 'source_name': 'docs', 'source_path': 'sample.md',
-              'origin': 'declared', 'input_content_sha256': 'c' * 64}
-    admission = IngestionReportEntry(**fields, entry_kind='admission', verdict='admit',
-                                     stage='declared', reason='declared source')
-    parser = IngestionReportEntry(**fields, entry_kind='parser', parser_name='markdown', reason=kind,
-                                  parser_disposition=kind if kind in {'unreadable', 'malformed', 'unsupported', 'empty'} else 'parsed',
-                                  malformed_records=int(kind == 'malformed_records'), chunk_count=0)
+    parser = LedgerFile('ws-alpha', 'sample.md', 'declared', 'docs')
+    if kind == 'unreadable':
+        parser = replace(parser, attempt_cause=kind, attempt_count=1, attempted_at='2026-01-01')
+    elif kind == 'malformed_records':
+        parser = replace(_indexed('sample.md'), notes='{"malformed_records":1}')
+    elif kind == 'queued_empty':
+        parser = replace(parser, verdict='left_out', reason='empty', verdict_reader='markdown',
+                         pending='read', queued_at='2026-01-01T00:00:00Z')
+    else:
+        parser = replace(parser, verdict='left_out', reason=kind, verdict_reader='markdown')
     conn = connections.open_db(source_home[0] / 'index.db')
     try:
-        ingestion_reports.upsert_ingestion_entries(conn, [admission, parser])
-        ingestion_reports.finalize_ingestion_report(conn, 'ws-alpha')
+        file_ledger.write_files(conn, [parser])
         conn.commit()
     finally:
         conn.close()
-    expected = 0 if kind == 'empty' else 3
+    expected = 0 if kind in {'empty', 'queued_empty', 'malformed_records', 'new_refusal'} else 3
     for extra in ({}, {'all': True}, {'path': 'sample.md'}):
         assert cmd_sources(Namespace(workspace='Alpha', json=True, **extra)) == expected
         payload = json.loads(capsys.readouterr().out)
         assert payload['complete'] and payload['needs_action'] is (expected == 3)
         entries = payload['sources'][0]['decisions']['entries']
         assert any(item['needs_attention'] for item in entries) is (expected == 3)
+        if kind == 'malformed_records':
+            assert any(item['source_path'] == 'sample.md' and item['notes'] for item in entries)
+        if kind == 'new_refusal':
+            assert any((item['state'], item['reason']) == ('left_out', kind) for item in entries)
         assert cmd_sources(Namespace(workspace='Alpha', **extra)) == expected
         output = capsys.readouterr().out
         if expected == 3:
@@ -333,11 +369,7 @@ def test_file_attention_survives_listing_mode_and_clears_after_repair(source_hom
     capsys.readouterr()
     conn = connections.open_db(source_home[0] / 'index.db')
     try:
-        ingestion_reports.upsert_ingestion_entries(conn, [
-            admission,
-            replace(parser, parser_disposition='parsed', malformed_records=0, chunk_count=1),
-        ])
-        ingestion_reports.finalize_ingestion_report(conn, 'ws-alpha')
+        file_ledger.write_files(conn, [_indexed('sample.md')])
         conn.commit()
     finally:
         conn.close()
@@ -385,7 +417,7 @@ def test_sources_json_shows_its_times_in_local_time(monkeypatch, capsys):
     observed = {
         'complete': True, 'needs_action': False, 'generated_at': at,
         'sources': [{'last_reconciled_at': at, 'missing_folders': [{'leaves_at': 1792637520.0}],
-                     'decisions': {'summary': {'finalized_at': at}}}],
+                     'decisions': {'summary': {'last_sweep_at': at}}}],
         'watcher': {'corpus': {'index_rebuild': {'started_at': 1792637520.0}, 'pause': {'latched_at': at},
                                'pauses': [{'latched_at': at}]},
                     'workspace_lifecycle': {'workspaces': [{'missing_since': 1792637520.0,
@@ -398,7 +430,7 @@ def test_sources_json_shows_its_times_in_local_time(monkeypatch, capsys):
     shown = json.loads(capsys.readouterr().out)
     source, corpus = shown['sources'][0], shown['watcher']['corpus']
     assert {shown['generated_at'], source['last_reconciled_at'], source['missing_folders'][0]['leaves_at'],
-            source['decisions']['summary']['finalized_at'],
+            source['decisions']['summary']['last_sweep_at'],
             corpus['index_rebuild']['started_at'], corpus['pause']['latched_at'], corpus['pauses'][0]['latched_at'],
             *shown['watcher']['workspace_lifecycle']['workspaces'][0].values()} == {'2026-10-21T21:52:00-05:00'}
     # The observation keeps UTC.
@@ -420,7 +452,7 @@ def test_unreadable_consent_keeps_workspace_evidence_and_returns_partial(source_
     assert result['ok'] is False and 'schema_version' not in result
     assert result['sections']['consent']['complete'] is False
     assert result['sections']['workspaces']['complete'] is True
-    assert result['sources'][0]['decisions']['summary']['parser_files'] == 2
+    assert result['sources'][0]['decisions']['summary']['walk_complete'] is True
     after = {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
              for path in home.rglob('*') if path.is_file()}
     # SQLite can materialize coordination sidecars on the first WAL-mode
@@ -448,7 +480,7 @@ def test_missing_index_preserves_connections_and_unknown_counts(source_home):
     assert result['sections']['file_decisions']['error']
 
 
-def test_a_path_never_recorded_is_explained_and_a_tampered_row_is_not_success(source_home):
+def test_a_path_never_recorded_is_explained_and_an_unreadable_ledger_is_not_success(source_home):
     home, _ = source_home
     missing = build_sources_snapshot(workspace='Alpha', source_path='not-recorded.md')
     assert missing['complete']
@@ -458,47 +490,15 @@ def test_a_path_never_recorded_is_explained_and_a_tampered_row_is_not_success(so
                                   'also_declared_by': [], 'reason': 'no such file'}
     conn = connections.open_db(home / 'index.db')
     try:
-        conn.execute("UPDATE ingestion_report_entries SET reason='tampered' WHERE source_path='README.md'")
+        conn.execute('DROP TABLE ledger_files')
         conn.commit()
     finally:
         conn.close()
 
     damaged = build_sources_snapshot(workspace='Alpha', source_path='README.md')
     assert not damaged['complete']
-    assert 'row digest' in damaged['sources'][0]['decisions_error']
-    # Summary verification deliberately does not claim to scan all rows.
-    overview = build_sources_snapshot()
-    assert overview['sources'][0]['decisions']['verification'] == 'header'
-    conn = connections.open_db_readonly(home / 'index.db', allow_wal=True)
-    try:
-        with pytest.raises(ingestion_reports.IngestionReportIntegrityError):
-            ingestion_reports.verify_ingestion_report(conn, 'ws-alpha')
-    finally:
-        conn.close()
-
-
-@pytest.mark.parametrize(('given_up_count', 'record_unreadable', 'expected'), [
-    (0, False, 0), (3, False, 3), (0, True, 3),
-])
-def test_sources_names_the_files_the_daemon_gave_up_on(
-    source_home, monkeypatch, capsys, given_up_count, record_unreadable, expected,
-):
-    from argparse import Namespace
-
-    from daecore.cli.commands.sources import cmd_sources
-
-    monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {
-        'alive': True, 'live_updates': {'corpus': {
-            'state': 'active', 'queue_depth': 0, 'inflight': 0, 'dirty_scopes': 0, 'blocked_scopes': 0,
-            'worker_running': True,
-            'given_up_paths': ['C:/notes/broken.md'] if given_up_count else [], 'given_up_count': given_up_count,
-            'given_up_record_unreadable': record_unreadable,
-        }},
-    })
-    assert cmd_sources(Namespace(json=False)) == expected
-    output = capsys.readouterr().out
-    assert ('C:/notes/broken.md' in output, '2 more not shown' in output) == (bool(given_up_count),) * 2
-    assert ('record could not be read' in output) == record_unreadable
+    assert damaged['sources'][0]['decisions_error']
+    assert damaged['sources'][0]['eligibility'] is not None
 
 
 def test_sources_reports_searchable_counts_not_the_last_scan(source_home):
@@ -518,6 +518,49 @@ def test_sources_reports_searchable_counts_not_the_last_scan(source_home):
     # What status reports too, not the last scan's tally of 2; a passage in an
     # archive folder is searchable like any other.
     assert (row['indexed_count'], row['searchable_files']) == (4, 3)
+
+
+def test_searchable_counts_and_read_scope_follow_availability_while_passages_stay(source_home, capsys, request):
+    from argparse import Namespace
+    from contextlib import closing
+
+    from daecore.cli.commands.sources import cmd_sources
+    from daecore.server.scoping import resolve_workspace_selection
+    from daecore.status.snapshot import build_status_snapshot
+    from daecore.status.watch import observations
+    from daecore.workspace.registry import load_registry, save_registry
+    from tests._helpers.chunks import projected_chunk
+
+    home, root = source_home
+    register_workspace(WorkspaceEntry('ws-beta', 'Beta', str(root.parent / 'other')))
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        file_ledger.write_workspace(conn, LedgerWorkspace('ws-beta', 'a' * 64, '[]', True))
+        for scope in ('ws-alpha', 'ws-beta'):
+            chunk_projection.insert_chunk(conn, chunk=projected_chunk(scope, workspace_id=scope, source_path='README.md'),
+                                          embedding=[1.0, 0.0, 0.0], now_epoch=1)
+        conn.commit()
+
+    watch = observations()
+    request.addfinalizer(watch.close)
+    assert next(watch).inventory['corpus']['data']['files'] == 2
+    for availability in ('missing', 'catchup', 'available'):
+        registry = load_registry()
+        save_registry(replace(registry, workspaces=tuple(
+            replace(entry, availability=availability) if entry.workspace_id == 'ws-alpha' else entry
+            for entry in registry.workspaces)))
+        cmd_sources(Namespace(workspace='Alpha', json=True))
+        row, = json.loads(capsys.readouterr().out)['sources']
+        counts = build_status_snapshot(requested_root=root).inventory['corpus']['data']
+        serving = resolve_workspace_selection('all').workspace_ids
+        visible = availability == 'available'
+        assert (row['searchable_files'], row['indexed_count']) == (int(visible), int(visible))
+        assert {item['workspace_id'] for item in counts['workspaces']} == set(serving) == (
+            {'ws-alpha', 'ws-beta'} if visible else {'ws-beta'})
+        assert (counts['chunks'], counts['files']) == (1 + visible, 1 + visible)
+        assert next(watch).inventory['corpus']['data'] == counts
+        with closing(connections.open_db(home / 'index.db')) as conn:
+            assert file_ledger.read_file(conn, 'ws-alpha', 'README.md').verdict == 'indexed'
+            assert conn.execute("SELECT count(*) FROM chunks WHERE workspace_id='ws-alpha'").fetchone()[0] == 1
 
 
 def test_sources_keeps_its_decisions_when_the_searchable_count_fails(source_home, monkeypatch, capsys):

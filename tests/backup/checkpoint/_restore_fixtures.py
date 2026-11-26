@@ -54,17 +54,19 @@ def _project_with(monkeypatch, tmp_path, rebuild=None, *, workspaces: bool = Tru
     monkeypatch.setattr("daecore.workspace.registry.load_registry", lambda: registry)
 
     if not workspaces:
-        def rebuild_restored_memories(config, observed):
-            assert observed is registry
+        def rebuild_restored_memories(config, observed, *, restore, documents_sealed):
+            assert observed is registry and restore
+            documents_sealed(None)
             return {"chunk_count": rebuild(config) if rebuild is not None else 0}
 
         monkeypatch.setattr("daecore.retrieval.rebuild.rebuild_restored_memories", rebuild_restored_memories)
         return
 
-    def rebuild_index(config, observed, *, cold, persist_workspace_availability, checked_sources):
+    def rebuild_index(config, observed, *, cold, persist_workspace_availability, restore, documents_sealed):
         assert observed is registry
-        assert cold is True and persist_workspace_availability is False
-        checked_sources.validate(registry)
+        assert cold is True and persist_workspace_availability is False and restore
+        assert not any(root.iterdir())
+        documents_sealed(None)
         return {"chunk_count": rebuild(config) if rebuild is not None else 0}
 
     monkeypatch.setattr("daecore.retrieval.rebuild.rebuild_index", rebuild_index)

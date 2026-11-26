@@ -26,7 +26,6 @@ def source_name(row, dot) -> str:
 def render_watcher(watcher, *, pending_unknown, stream=None):
     stream = stream or sys.stdout
     _emit_status_pending(watcher, pending_unknown=pending_unknown, stream=stream)
-    _emit_status_corpus_unresolved(watcher, stream=stream)
     _emit_status_skipped(watcher, stream=stream)
 
 
@@ -72,30 +71,6 @@ def _emit_status_pending(
             'Pending work',
             detail='unknown until an admitted watcher is running',
             stream=stream,
-        )
-
-
-def _emit_status_corpus_unresolved(watcher: dict[str, Any] | None, *, stream) -> None:
-    """Name the files the running daemon gave up on."""
-    corpus = watcher.get('corpus') if isinstance(watcher, dict) else None
-    if not isinstance(corpus, dict):
-        return
-    shown = corpus.get('given_up_paths') if isinstance(corpus.get('given_up_paths'), list) else []
-    for path in shown:
-        term.step(
-            'warn', 'Corpus file not updated',
-            detail=f'{path} (failed repeatedly; its next change retries it)', stream=stream,
-        )
-    total = corpus.get('given_up_count')
-    if type(total) is int and total > len(shown):
-        term.step(
-            'warn', 'Corpus files not updated',
-            detail=f'{total - len(shown)} more not shown', stream=stream,
-        )
-    if corpus.get('given_up_record_unreadable') is True:
-        term.step(
-            'warn', 'Given-up corpus files unknown',
-            detail='their record could not be read; Daecore keeps retrying it', stream=stream,
         )
 
 

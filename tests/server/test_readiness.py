@@ -653,7 +653,6 @@ def test_warmed_posture_follows_the_real_reranker_outcome(monkeypatch, tmp_path,
         return Reranker()
 
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off' if outcome == 'off' else 'replace')
-    monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kwargs: Embedder())
     monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])

@@ -65,15 +65,8 @@ class Warmup:
         Strategy:
           - First-build path: build the first valid generation in the background;
             readiness waits for it while tools report that the index is building.
-          - Existing-index path: open the searcher against the existing (possibly
-            stale) index immediately, warm embedder + reranker ONNX in parallel
-            (independent loads). If stale, start a background rebuild that
-            writes to a temp file and atomic-swaps when complete; tool calls during
-            the rebuild are served from the existing snapshot, not blocked.
-
-          Stale index default: serve as-is until live reindex or explicit refresh.
-          ``DAECORE_AUTO_REFRESH_ON_STALE=1`` opts into background stale rebuild.
-          ``DAECORE_WARMUP_SKIP_REBUILD=1`` keeps the old debug opt-out explicit.
+          - Existing-index path: open the published searcher and warm its models.
+            The startup sweep and file worker settle pending document updates.
 
         ``searcher`` refuses schema or embedder drift and directs the
         operator to an explicit refresh; a read request never repairs the index.
@@ -227,25 +220,8 @@ class Warmup:
             # exposes the degradation on the response and diagnostic surfaces.
             stderr_note(f"daecore: reranker warmup failed ({rerank_err[0]})")
 
-        # Existing stale snapshots serve as-is by default. Operators who explicitly
-        # opt into AUTO_REFRESH get a temp-file rebuild + atomic swap; ordinary
-        # recall/read access does not start rebuild work.
         if is_stale and not is_first_build:
-            if envconf.get('DAECORE_AUTO_REFRESH_ON_STALE') and not skip:
-                stderr_note(
-                    "daecore: index stale; rebuilding in background because "
-                    "DAECORE_AUTO_REFRESH_ON_STALE=1 (serving existing snapshot "
-                    "until swap)...",
-                )
-                t = time.perf_counter()
-                self._serving.index_rebuilds.start_background_rebuild("warmup_stale_index_opt_in")
-                boot_profile.stage('background_rebuild_dispatch', (time.perf_counter() - t) * 1000)
-            else:
-                stderr_note(
-                    "daecore: WARNING — index is stale; serving as-is per "
-                    f"{'DAECORE_WARMUP_SKIP_REBUILD=1' if skip else 'default no-auto-refresh'}. "
-                    "Run `daecore refresh` when ready.",
-                )
+            stderr_note('daecore: workspace files await synchronization')
 
         self._search_warmed = True
         self._schedule_search_preload(searcher)

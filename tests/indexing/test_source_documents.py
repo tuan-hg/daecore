@@ -12,17 +12,18 @@ import time
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
-from unittest import mock
+from unittest.mock import patch
 
 import pytest
 
 from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.documents.outline import HeadingLocator, match_heading
-from daecore.retrieval import delta, rebuild, workspace_resolution
+from daecore.retrieval import rebuild
 from daecore.retrieval.build import source as build_source
-from daecore.storage.index import connections, document_writers, errors, metadata, model_policy
+from daecore.storage.index import connections, document_writers, metadata, model_policy
 from daecore.storage.index import document_reads as documents
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+from tests._helpers.watching import apply_file_turn
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
 
@@ -98,15 +99,23 @@ def workspace(tmp_path):
         workspace_id=_WSID, display_name=_WSID, root_path=str(repo),
         added_at='2026-09-23T00:00:00Z',
     ))
-    from tests._authority_fixtures import sync_authority_with_registry
-
-    sync_authority_with_registry()
+    _settings(_config(repo))
     return repo
 
 
+def _settings(config):
+    from json import dumps
+
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    stanza = ''.join(f'[[workspace."{_WSID}".sources]]\nname = {dumps(source.name)}\n'
+                    f'path = {dumps(source.path)}\nfiles = {dumps(list(source.files))}\n'
+                    for source in config.sources)
+    sync_authority_with_registry({_WSID: f'[workspace."{_WSID}".discovery]\nenabled = false\n' + stanza})
+
+
 def _build(cfg: Config, *, cold: bool = False) -> None:
-    with mock.patch.object(workspace_resolution, 'resolve_workspace_config', return_value=cfg):
-        rebuild.build_global_index(cfg, load_registry(), cold=cold)
+    rebuild.build_global_index(cfg, load_registry(), cold=cold)
 
 
 def _documents(cfg: Config) -> dict[str, tuple]:
@@ -121,7 +130,7 @@ def _documents(cfg: Config) -> dict[str, tuple]:
         conn.close()
 
 
-def test_per_file_full_and_cold_builds_record_identical_documents(workspace) -> None:
+def test_per_file_and_cold_builds_record_identical_documents(workspace) -> None:
     cfg = _config(workspace)
     _build(cfg)
     first = _documents(cfg)
@@ -151,16 +160,16 @@ def test_per_file_full_and_cold_builds_record_identical_documents(workspace) -> 
     )
     (workspace / 'docs' / 'added.md').write_text('# Added File\n\nFresh words.\n', encoding='utf-8')
     for path in (guide, workspace / 'docs' / 'named.md', workspace / 'docs' / 'added.md'):
-        delta.delta_update_for_file(cfg, path)
+        apply_file_turn(cfg, path)
     by_delta = _documents(cfg)
     assert by_delta['docs/guide.md'][0].input_sha256 != first['docs/guide.md'][0].input_sha256
     assert by_delta['docs/named.md'][0].declared_name == 'renamed-note'
     assert [link.target for link in by_delta['docs/named.md'][0].links if link.kind == 'wiki'] == ['windows']
     assert by_delta['docs/architecture.md'] == first['docs/architecture.md']
 
-    _build(cfg)
-    assert _documents(cfg) == by_delta
-    _build(cfg, cold=True)
+    with patch.object(build_source, 'parse_source_path', wraps=build_source.parse_source_path) as reads:
+        _build(cfg, cold=True)
+    assert {call.args[1].relative_to(workspace).as_posix() for call in reads.call_args_list} == set(by_delta)
     assert _documents(cfg) == by_delta
 
 
@@ -168,11 +177,12 @@ def test_a_file_in_two_sources_keeps_one_document_on_the_whole_and_scoped_paths(
     """Two sources listing one file still give it one document, whichever build indexes it."""
     cfg = _config(workspace)
     cfg = replace(cfg, sources=(*cfg.sources, SourceConfig(name='overlap', path='docs', files=('guide.md',), parser='auto')))
+    _settings(cfg)
     _build(cfg)
     whole = _documents(cfg)
     assert sum(path == 'docs/guide.md' for path in whole) == 1
 
-    scoped = rebuild.build_workspace_index(cfg, load_registry(), _WSID, workspace_config_override=cfg)
+    scoped = rebuild.build_workspace_index(cfg, load_registry(), _WSID)
 
     assert scoped.get('scoped') is True
     assert _documents(cfg) == whole
@@ -190,7 +200,7 @@ def test_whole_and_scoped_builds_stamp_the_same_identity(workspace) -> None:
 
     _build(cfg)
     whole = stamps()
-    rebuild.build_workspace_index(cfg, load_registry(), _WSID, workspace_config_override=cfg)
+    rebuild.build_workspace_index(cfg, load_registry(), _WSID)
     scoped = stamps()
 
     assert all(whole[key] for key in keys)
@@ -203,6 +213,7 @@ def test_the_freshness_watermark_predates_reading_the_sources(workspace, monkeyp
     """A file edited while a build runs must still read as newer than the index it produces."""
     cfg = _config(workspace)
     _build(cfg)
+    (workspace / 'docs' / 'guide.md').write_text('Updated before the build.\n', encoding='utf-8')
     first_read = []
     parse_source_path = build_source.parse_source_path
 
@@ -212,7 +223,7 @@ def test_the_freshness_watermark_predates_reading_the_sources(workspace, monkeyp
 
     monkeypatch.setattr(build_source, 'parse_source_path', noting_the_read)
     if scoped:
-        rebuild.build_workspace_index(cfg, load_registry(), _WSID, workspace_config_override=cfg)
+        rebuild.build_workspace_index(cfg, load_registry(), _WSID)
     else:
         _build(cfg)
 
@@ -226,11 +237,12 @@ def test_a_filename_with_leading_spaces_keeps_its_identity_on_every_build_path(w
     source = workspace / ' guide.md'
     source.write_text('# Guide\n\nOriginal evidence.\n', encoding='utf-8')
     cfg = replace(_config(workspace), sources=(SourceConfig(name='root', path='.', files=('/*.md',), parser='auto'),))
+    _settings(cfg)
     _build(cfg)
     first = _documents(cfg)
     assert set(first) == {' guide.md'}
     source.write_text('# Guide\n\nChanged evidence.\n', encoding='utf-8')
-    delta.delta_update_for_file(cfg, source)
+    apply_file_turn(cfg, source)
     changed = _documents(cfg)
     assert set(changed) == {' guide.md'}
     assert changed[' guide.md'][0].id == first[' guide.md'][0].id
@@ -249,7 +261,7 @@ def test_whole_file_clock_tracks_prose_the_parser_does_not_emit(workspace):
     with closing(connections.open_db(cfg.index_path)) as conn:
         passage_before = tuple(conn.execute("SELECT id, updated_at FROM chunks WHERE source_path='docs/dated.md'").fetchone())
     path.write_text('Replacement prose.' + body, encoding='utf-8')
-    delta.delta_update_for_file(cfg, path)
+    apply_file_turn(cfg, path)
     changed, text = _documents(cfg)['docs/dated.md']
     assert text.startswith('Replacement prose.')
     assert changed.input_sha256 != first.input_sha256
@@ -310,8 +322,10 @@ def test_changed_document_rules_require_a_whole_rebuild(workspace, contract_key,
         conn.close()
 
     assert not index_contracts_current(cfg)
-    with pytest.raises(errors.PassageGeometryMismatchError, match=contract_key):
-        delta.delta_update_for_file(cfg, workspace / 'docs' / 'guide.md')
+    from daecore.corpus_pause import read_corpus_pause
+
+    assert apply_file_turn(cfg, workspace / 'docs' / 'guide.md') == 'contract'
+    assert contract_key in read_corpus_pause().detail
     _build(cfg)
 
     assert _documents(cfg) == built
@@ -320,7 +334,6 @@ def test_changed_document_rules_require_a_whole_rebuild(workspace, contract_key,
 
 @pytest.mark.parametrize('mode', ['delta', 'full'])
 def test_a_document_write_failure_keeps_the_served_passages_and_document(workspace, monkeypatch, mode):
-    from daecore.retrieval.build import rows
     from daecore.storage.index.pointer import read_pointer
 
     cfg = _config(workspace)
@@ -336,7 +349,7 @@ def test_a_document_write_failure_keeps_the_served_passages_and_document(workspa
 
     def update():
         if mode == 'delta':
-            delta.delta_update_for_file(cfg, guide)
+            apply_file_turn(cfg, guide)
         else:
             _build(cfg)
 
@@ -348,7 +361,6 @@ def test_a_document_write_failure_keeps_the_served_passages_and_document(workspa
 
     with monkeypatch.context() as fault:
         fault.setattr(document_writers, 'write_document', fail_after_write)
-        fault.setattr(rows, 'write_document', fail_after_write)
         with pytest.raises(OSError, match='injected document write failure'):
             update()
         assert read_pointer(cfg.index_path) == pointer
@@ -419,9 +431,9 @@ def test_deleting_a_file_removes_only_its_document(workspace) -> None:
     notes = workspace / 'notes' / 'field-notes.txt'
     notes.unlink()
 
-    result = delta.delta_update_for_file(cfg, notes)
+    result = apply_file_turn(cfg, notes)
 
-    assert result['action'] == 'deleted'
+    assert result in {'withdrawn', 'confirm'}
     after = _documents(cfg)
     assert 'notes/field-notes.txt' not in after
     assert after == {path: value for path, value in before.items() if path != 'notes/field-notes.txt'}
@@ -440,7 +452,7 @@ def test_a_renamed_heading_is_found_again_by_the_words_beneath_it(workspace) -> 
     guide = workspace / 'docs' / 'guide.md'
     guide.write_text(GUIDE.replace('## Deep Dive {#deep}', '## Renamed Dive {#deep}'),
                      encoding='utf-8')
-    delta.delta_update_for_file(cfg, guide)
+    apply_file_turn(cfg, guide)
 
     after, text = _documents(cfg)['docs/guide.md']
     from daecore.documents.outline import outline_document

@@ -30,7 +30,6 @@ def test_health_distinguishes_open_resources_from_completed_recall_warmup(health
             return [0.5] * len(passages)
 
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
-    monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
     monkeypatch.setattr(profile, 'active_profile', lambda *_a, **_k: profile.ActiveProfile(profile.FLOOR_PROFILE, 'record', None, None))
     monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: True)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)

@@ -43,6 +43,10 @@ class ConfigRevision:
     policies: dict[str, str | None]
     entries: dict[str, str | None]
 
+    def includes_entry(self, entry) -> bool:
+        """Whether this is the exact registration (including availability) the build saw."""
+        return entry is not None and self.entries.get(entry.workspace_id) == _entry_digest(entry)
+
     @classmethod
     def capture(cls, root_config: Config, policies: dict[str, str | None], *, registry, entries=None) -> ConfigRevision:
         authority_pinned = root_config.authority_geometry_hash is not None

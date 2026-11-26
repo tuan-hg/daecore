@@ -5,6 +5,7 @@ import signal
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from time import monotonic
 
 
 @contextmanager
@@ -51,4 +52,28 @@ def defer_first_sigint() -> Iterator[Callable[[], bool]]:
         raise KeyboardInterrupt
 
 
-__all__ = ["defer_first_sigint"]
+def build_cancellation(sigint_requested: Callable[[], bool], *, yield_to_manual_priority: bool) -> Callable[[], bool]:
+    """Share one latched manual-priority observation across all of a build's durable checkpoints."""
+    if not yield_to_manual_priority:
+        return sigint_requested
+
+    from daecore.storage.index import generations
+
+    next_probe = float('-inf')
+    observed = False
+
+    def requested() -> bool:
+        nonlocal next_probe, observed
+        if sigint_requested() or observed:
+            return True
+        now = monotonic()
+        if now >= next_probe:
+            # Checking a foreign request reads the filesystem. Large runs check many files per second.
+            next_probe = now + .25
+            observed = generations.manual_build_priority_requested_by_other()
+        return observed
+
+    return requested
+
+
+__all__ = ["build_cancellation", "defer_first_sigint"]

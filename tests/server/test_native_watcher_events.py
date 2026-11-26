@@ -58,11 +58,11 @@ def test_native_observer_supervisor_does_not_block_snapshot_preparation(native_e
 
 
 def test_both_observers_route_native_content_only_to_its_consented_store_owner(native_events, monkeypatch):
-    from daecore.retrieval import delta
 
     harness, sources = native_events
     path = native_file(sources[0])
     calls = []
+    corpus_calls = []
 
     def imported(_config, group, **kwargs):
         context = current_operation_context()
@@ -73,14 +73,16 @@ def test_both_observers_route_native_content_only_to_its_consented_store_owner(n
                                                stage_ms={'read': 1.25}, unchanged_replays=1)
 
     def forbidden(*_args, **_kwargs):
-        raise AssertionError('native content entered corpus delta work')
+        corpus_calls.append((_args, _kwargs))
+        raise AssertionError('native content entered corpus indexing')
 
     monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
-    monkeypatch.setattr(delta, 'delta_update_for_file', forbidden)
-    monkeypatch.setattr(delta, 'delta_update_discovered_file', forbidden)
+    monkeypatch.setattr(harness.serving.file_turns, 'mark_edit', forbidden)
+    monkeypatch.setattr(harness.serving.file_turns, 'observe', forbidden)
     for observer in harness.observers:
         harness.emit(FileModifiedEvent(str(path)), observer=observer)
     wait_for(lambda: harness.receipts('native_memory_sync'))
+    assert corpus_calls == []
     assert len(calls) == 1
     group, kwargs = calls[0]
     assert len(group) == 1 and group[0].path == sources[0].path

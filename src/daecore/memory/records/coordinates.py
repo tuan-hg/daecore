@@ -30,7 +30,6 @@ class CorpusState(str, Enum):
     LIVE = "live"
 
 
-_DISCOVERED_SUBTYPES = frozenset({"cascade", "convention"})
 _OPEN_SUBTYPE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _RESERVED_OPEN_SUBTYPES = frozenset({"system"})
 
@@ -93,7 +92,7 @@ def normalize_origin_subtype(
         raise ValueError(f"{resolved.value} origin requires a subtype")
     normalized = str(subtype).strip().lower().replace(" ", "-")
     if resolved is Origin.DISCOVERED:
-        if normalized not in _DISCOVERED_SUBTYPES:
+        if normalized != "convention":
             raise ValueError(f"unknown discovered subtype: {normalized!r}")
         return normalized
     if not _OPEN_SUBTYPE_RE.fullmatch(normalized):

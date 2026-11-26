@@ -86,9 +86,11 @@ def project_file(config, source, canonical_chunks: list[dict], *, corpus, geomet
     project_source_chunks(config, source, canonical_chunks, corpus=corpus, workspace_id=workspace_id)
     if geometry is None:
         raise AssertionError("projected source has no passage geometry")
+    document = corpus.document(workspace_id=workspace_id, outcome=parse_outcome, chunks=canonical_chunks)
+    if not canonical_chunks:
+        return [], [], document
     with stage('packing'):
         projection = geometry.project(canonical_chunks)
-    document = corpus.document(workspace_id=workspace_id, outcome=parse_outcome, chunks=canonical_chunks)
     return projection.passages, projection.overflow_parents, document
 
 

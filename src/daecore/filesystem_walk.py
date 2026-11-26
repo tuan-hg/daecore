@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -118,6 +118,8 @@ class WalkRules:
     keep_file: Callable[[str], bool] | None = None
     cancelled: Callable[[], bool] | None = None
     preserve_aliases: bool = False
+    # A caller proving which names are absent needs just one complete directory listing, without any entry stats.
+    listed_names: Callable[[Iterable[str]], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -478,6 +480,11 @@ def walk_shared(
         entries = _listed(current_physical, current_rel, listing)
         if entries is None:
             continue
+        for walk in tuple(listing):
+            if walk.rules.listed_names is not None:
+                if walk.error is None:
+                    walk.call(walk.rules.listed_names, (entry.name for entry in entries))
+                del listing[walk]
 
         child_directories = []
         for entry in entries:

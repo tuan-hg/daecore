@@ -160,6 +160,7 @@ class CorpusProjector:
                 passage_content_hash=content_hash,
                 origin=source.origin,
                 origin_subtype=source.origin_subtype,
+                source='discovered' if source.origin == 'discovered' else source.name,
                 corpus_state="live",
                 correction_revision_identity=None,
                 updated_at=updated_at,

@@ -133,7 +133,7 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("fts_faults", "full-text mismatch", "full-text mismatches", False),
         ("payload_faults", "shared retrieval payload fault", "shared retrieval payload faults", False),
         ("authority_hash_faults", "authority mismatch", "authority mismatches", False),
-        ("report_faults", "report fault", "report faults", False),
+        ("workspace_ledger_faults", "missing workspace ledger row", "missing workspace ledger rows", False),
         ("source_coverage_faults", "source-coverage fault", "source-coverage faults", False),
         ("functional_probe_faults", "retrieval probe fault", "retrieval probe faults", False),
         ("publication_faults", "publication fault", "publication faults", False),

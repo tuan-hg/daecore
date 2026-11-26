@@ -1,44 +1,17 @@
-"""Builders must never delete a generation the pointer may already name.
-
-``commit_generation``'s rename is the commit point, but its post-replacement
-verification can still fail: the readback hits a transient I/O error, or the
-installed bytes do not match. Such a failure raises with ``committed=True`` —
-the pointer already (or possibly) names the freshly built generation. A builder
-that treats every commit exception as pre-commit and discards its target then
-unlinks the very file the pointer serves: the pointer dangles, generations are
-activated, legacy fallback is forbidden, and every read fails closed until a
-full rebuild.
-
-These tests drive the incremental workspace builder
-(``build_workspace_index``) through a commit that REALLY flips the pointer and
-then fails as a committed durability error, and assert the served generation
-survives, the pointer resolves, and a reader can open it. Before publication,
-the workspace builder discards its non-resumable target.
-
-Killing mutation: revert either call site to an unconditional
-``discard_generation(target)`` — the survival assertions fail because the
-generation the pointer names is gone and ``read_pointer`` raises
-``GenerationActivationError`` (dangling).
-
-The build cores are stubbed: the contract under test is the call-site
-exception arm around ``commit_generation``, not parsing or embedding.
-"""
+"""A failed pointer write keeps the served generation and the recoverable candidate."""
 from __future__ import annotations
 
-from dataclasses import replace
-from pathlib import Path
-from types import SimpleNamespace
+from contextlib import closing
 
 import pytest
 
-from daecore.config import load_config
-from daecore.retrieval import freshness, rebuild
-from daecore.retrieval.build import ingest as build_ingest
-from daecore.retrieval.build import precommit, workspace_build
-from daecore.storage.index import chunk_projection, connections, model_policy, pointer
+from daecore.retrieval import rebuild
+from daecore.storage.index import connections, pointer
 from daecore.storage.index import generations as gens
+from daecore.workspace.registry import load_registry
+from tests.indexing.test_ledger_candidate import _note, _Workspaces
 
-pytestmark = pytest.mark.usefixtures('generation_publication_authority')
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
 
 
 def _flip_then_fail_commit(monkeypatch):
@@ -72,84 +45,24 @@ def _fail_before_commit(monkeypatch):
 # build_workspace_index
 # ---------------------------------------------------------------------------
 
-def _workspace_harness(tmp_path, monkeypatch):
-    """A scoped workspace build that reaches ``commit_generation``."""
-    ws_root = tmp_path / 'repo-a'
-    ws_root.mkdir()
-    other_root = tmp_path / 'repo-b'
-    other_root.mkdir()
-    config = replace(
-        load_config(repo_root=ws_root),
-        index_path=tmp_path / 'index.db',
-        # This harness deliberately supplies an in-memory registry with no
-        # authority pair. Mark the cloned config synthetic so build-entry
-        # authority pinning stays outside the commit-containment boundary.
-        authority_geometry_hash=None,
-    )
-    base = Path(config.index_path)
-    conn = connections.open_db(str(base))
-    try:
-        chunk_projection.init_schema(conn, embed_dim=768)
-        conn.commit()
-    finally:
-        conn.close()
+@pytest.mark.parametrize('switched', [False, True], ids=['before-switch', 'after-switch'])
+def test_a_scoped_refresh_keeps_the_generation_each_side_of_the_switch(tmp_path, monkeypatch, switched):
+    work = _Workspaces(tmp_path, {'ws-a': {'guide.md': _note('Before')}})
+    base = work.config.index_path
+    before = pointer.read_pointer(base)
+    work.write('ws-a', 'guide.md', _note('After'))
+    if switched:
+        _flip_then_fail_commit(monkeypatch)
+        error = gens.PointerDurabilityError
+    else:
+        _fail_before_commit(monkeypatch)
+        error = gens.IndexIntegrityError
 
-    registry = SimpleNamespace(workspaces=[
-        SimpleNamespace(workspace_id='ws-a', root_path=str(ws_root), disabled=False),
-        SimpleNamespace(workspace_id='ws-b', root_path=str(other_root), disabled=False),
-    ])
+    with pytest.raises(error):
+        rebuild.rebuild_index(work.config, load_registry(), workspace_id='ws-a')
 
-    monkeypatch.setattr(
-        workspace_build, 'workspace_refresh_requires_global', lambda *_a, **_k: False,
-    )
-    monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _m: 768)
-    monkeypatch.setattr(build_ingest, 'collect_chunks', lambda _cfg, **_kwargs: [])
-    monkeypatch.setattr(
-        workspace_build, '_build_workspace_rows_into', lambda *_a, **_k: {'chunk_count': 1},
-    )
-    monkeypatch.setattr(freshness, 'publication_drift_notes', lambda *_a, **_k: [])
-    # This harness owns only the exception boundary around pointer commit.
-    # Authority-revision withholding has its own end-to-end suite; a synthetic
-    # in-memory registry has no on-disk authority pair for that gate to prove.
-    monkeypatch.setattr(precommit, 'check', lambda *_a, **_k: None)
-    from daecore.retrieval.build import identity
-    from tests._helpers.chunk_geometry import character_geometry
-
-    monkeypatch.setattr(identity, 'passage_geometry_for_config', lambda *_a, **_k: character_geometry())
-    pcfg = replace(config, workspace_id='ws-a')
-    return config, registry, base, pcfg
-
-
-def test_workspace_build_keeps_the_generation_when_commit_fails_after_the_replacement(
-    tmp_path, monkeypatch,
-):
-    config, registry, base, pcfg = _workspace_harness(tmp_path, monkeypatch)
-    _flip_then_fail_commit(monkeypatch)
-
-    with pytest.raises(gens.PointerDurabilityError):
-        rebuild.build_workspace_index(
-            config, registry, 'ws-a', workspace_config_override=pcfg,
-        )
-
-    built = pointer.generation_path(base, 1)
-    assert built.exists(), (
-        'the generation the pointer now names must survive the failed commit'
-    )
-    assert pointer.read_pointer(base).generation == 1
-    assert pointer.resolve_index_path(base) == built
-    connections.open_db_readonly(str(built)).close()
-
-
-def test_workspace_build_still_discards_the_target_on_a_pre_commit_failure(
-    tmp_path, monkeypatch,
-):
-    config, registry, base, pcfg = _workspace_harness(tmp_path, monkeypatch)
-    _fail_before_commit(monkeypatch)
-
-    with pytest.raises(gens.IndexIntegrityError):
-        rebuild.build_workspace_index(
-            config, registry, 'ws-a', workspace_config_override=pcfg,
-        )
-
-    assert not pointer.generation_path(base, 1).exists()
-    assert pointer.read_pointer(base) is None
+    served = pointer.read_pointer(base)
+    assert served.generation == before.generation + int(switched)
+    with closing(connections.open_db_readonly(served.path)) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM chunks WHERE workspace_id = ?', ('ws-a',)).fetchone()[0] == 1
+    assert pointer.generation_path(base, before.generation + 1).is_file()

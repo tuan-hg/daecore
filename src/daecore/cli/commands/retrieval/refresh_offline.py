@@ -17,6 +17,7 @@ def run(
     registry_override=None,
     workspace_config_overrides=None,
     attempt_publication_recovery: bool = False,
+    refresh_request=None,
     connected: bool = False,
     flow=None,
     finish_flow: bool = False,
@@ -46,7 +47,7 @@ def run(
         refreshed = refresh_offline(
             config, decision, cold=cold, registry_override=registry_override,
             workspace_config_overrides=workspace_config_overrides,
-            attempt_publication_recovery=attempt_publication_recovery,
+            attempt_publication_recovery=attempt_publication_recovery, refresh_request=refresh_request,
         )
     except Exception as exc:  # noqa: BLE001 - the offline surface renders neutrally
         from daecore._exclusive_lock import lock_fault

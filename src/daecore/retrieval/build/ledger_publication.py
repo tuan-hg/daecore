@@ -38,9 +38,32 @@ class CannotPublish(ValueError):
     """The candidate was built from a generation that is no longer the one served, so it is set aside."""
 
 
+def can_adopt(target, serving, *, finalized: bool) -> bool:
+    """A stopped build may reproject newer memories. A sealed one may no longer change its rows."""
+    handoff = state.read_ledger_handoff(target)
+    present = ledger_candidate.served_state(serving)
+    if handoff.fork['ledger'] != present['ledger']:
+        return False
+    if not finalized:
+        return True
+    if handoff.fork != present:
+        return False
+    # A file can return after an empty publication was withheld. Rebuild from that file instead of
+    # repeatedly presenting the same sealed empty candidate to the publication guard.
+    if not envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'):
+        if handoff.dropped:
+            return False
+        try:
+            _refuse_empty_publication(target, serving, scope=json.loads(handoff.basis_json)['scope'], emptied=handoff.emptied)
+        except discovery.EmptyRebuildError:
+            return False
+    return True
+
+
 def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, target_encryption_key: bytes | None,
                              now: datetime, built: str | None = None, watched_quiet: Iterable[str] = (),
                              precommit_validator: Callable[[Path], None] | None = None,
+                             after_switch: Callable[[dict, dict], None] | None = None,
                              approved: Iterable[tuple[ledger_candidate.CandidateWorkspace,
                                                       ledger_candidate.Approval]] = ()) -> dict:
     """Publish the sealed ledger candidate at ``candidate_path`` in place of the served generation. The caller holds
@@ -65,7 +88,7 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
     with ExitStack() as stack:
         target = stack.enter_context(closing(connections.open_db(candidate_path, encryption_key=target_encryption_key)))
         receipt = state.read_finalized_build_receipt(target)
-        if receipt is None or receipt.handoff_sha256 is None:
+        if receipt is None:
             raise ValueError('only a sealed ledger candidate is published')
         state.verify_finalized_build_receipt(target, receipt)
         handoff = state.read_ledger_handoff(target)
@@ -73,10 +96,9 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
         if basis['predecessor'] != (None if served is None else served.name):
             raise CannotPublish('the candidate was built from a generation that is no longer served')
         approved = tuple(approved)
-        if {workspace.workspace_id: approval.sha256 for workspace, approval in approved} != basis['approved']:
+        if ({workspace.workspace_id: approval.sha256 for workspace, approval in approved} != basis['approved']
+                or {ws.workspace_id: ws.approval_root for ws, _ in approved} != basis['approved_roots']):
             raise CannotPublish('the candidate was built from other approvals than the ones it is published by')
-        for workspace, approval in approved:
-            ledger_candidate.check_approval(workspace, approval)
         serving = None if served is None else stack.enter_context(closing(connections.open_db_readonly(
             served, allow_wal=True, metadata_only=True)))
         # What the served generation took in since the build began, even a file edit whose size and time did not
@@ -86,15 +108,21 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
         if handoff.dropped and not allow_loss:
             raise LossNotProven(f'publishing the candidate drops what its build could not see: '
                                 f'{", ".join(handoff.dropped)}')
-        if not allow_loss:
-            _refuse_empty_publication(target, serving)
+        # A checkpoint with no documents is authoritative for memory. It can legitimately restore zero
+        # memories over a memory-only generation, never over a generation that contains documents.
+        memory_restore = basis['restore'] is not None and not basis['workspaces'] and (
+            serving is None or not serving.execute('SELECT 1 FROM chunks WHERE memory_id IS NULL LIMIT 1').fetchone())
+        if not (allow_loss or memory_restore):
+            _refuse_empty_publication(target, serving, scope=basis['scope'], emptied=handoff.emptied)
         stopped = built != receipt.build_id or handoff.resumed
-        owed = _hand_over(target, serving, quiet=frozenset() if stopped else frozenset(watched_quiet), now=now)
+        owed = _hand_over(target, serving, scope=basis['scope'], quiet=frozenset() if stopped else frozenset(watched_quiet), now=now)
     from daecore.testing.crashpoints import crashpoint
 
     crashpoint('ledger-publication-handed-over')
 
     def current_contract():
+        for workspace, approval in approved:
+            ledger_candidate.check_approval(workspace, approval)
         bundle = identity.resolve_staged_embedder_bundle(root_config.embedder_model)
         if bundle is None:
             raise identity.BuildIdentityError('the staged embedder bundle is unavailable at publication')
@@ -113,12 +141,15 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
         return results.publication_result(publication_incomplete=withheld)
     pointer = generations.commit_generation(base, candidate_path, encryption_key=target_encryption_key)
     crashpoint('ledger-publication-switched')
-    _complete(pointer.path, target_encryption_key)
-    generations.prune_generations(base)
+    try:
+        _finish(base, pointer.path, target_encryption_key, after_switch, basis, handoff.outcomes)
+    except Exception as exc:  # noqa: BLE001 - the switch already happened; recovery finishes this generation
+        return results.publication_result(publication_incomplete=f'could not complete the served publication: {exc}')
     return results.publication_result(generation=pointer.generation, owed=owed, dropped=handoff.dropped)
 
 
-def complete_ledger_publication(root_config: Config, *, target_encryption_key: bytes | None = None) -> bool:
+def complete_ledger_publication(root_config: Config, *, target_encryption_key: bytes | None = None,
+                                after_switch: Callable[[dict, dict], None] | None = None) -> bool:
     """Complete a ledger publication that stopped after its switch, and return whether there was one. The caller
     holds the generation lease. A served generation switched to before its handoff, or whose handoff cannot be read
     or is gone while its receipt still binds one, raises ``BuildStateIntegrityError``: it is not taken for one with
@@ -126,20 +157,32 @@ def complete_ledger_publication(root_config: Config, *, target_encryption_key: b
     current = _pointer.read_pointer(Path(root_config.index_path))
     if current is None:
         return False
-    with closing(connections.open_db(current.path, encryption_key=target_encryption_key)) as conn:
+    with closing(connections.open_db_readonly(current.path, encryption_key=target_encryption_key,
+                                               allow_wal=True, metadata_only=True)) as conn:
         handoff = state.read_ledger_handoff(conn)
         if handoff is None:
             receipt = state.read_finalized_build_receipt(conn)
-            if receipt is not None and receipt.handoff_sha256 is not None:
+            if receipt is not None:
                 raise state.BuildStateIntegrityError('the served generation has lost the handoff its receipt binds')
             return False
         if handoff.phase == state.HANDOFF_COMPLETE:
             return False
-    _complete(current.path, target_encryption_key)
+        if handoff.phase != state.HANDOFF_HANDED_OVER:
+            raise state.BuildStateIntegrityError('only a handed-over generation completes its publication')
+        receipt = state.read_finalized_build_receipt(conn)
+        if receipt is None:
+            raise state.BuildStateIntegrityError('the served handoff has no publication receipt')
+        basis = json.loads(handoff.basis_json)
+        if basis['restore'] is not None:
+            raise state.BuildStateIntegrityError('the interrupted checkpoint restore must be recovered by its restore journal')
+    with closing(connections.open_db_readonly(current.path, encryption_key=target_encryption_key,
+                                               allow_wal=True)) as conn:
+        state.verify_finalized_build_receipt(conn, receipt)
+    _finish(Path(root_config.index_path), current.path, target_encryption_key, after_switch, basis, handoff.outcomes)
     return True
 
 
-def _hand_over(target, serving, *, quiet: frozenset[str], now: datetime) -> list[str]:
+def _hand_over(target, serving, *, scope, quiet: frozenset[str], now: datetime) -> list[str]:
     """In one candidate transaction: owe a sweep in each workspace outside ``quiet`` that owes none yet, carry the
     served generation's pending query-result withdrawals and journal the corpus results the switch withdraws.
     Repeating it after a stop before the switch owes nothing twice. Returns the workspaces newly owed a sweep."""
@@ -147,7 +190,8 @@ def _hand_over(target, serving, *, quiet: frozenset[str], now: datetime) -> list
     try:
         owed = []
         for (workspace_id,) in target.execute(
-                'SELECT workspace_id FROM ledger_workspaces ORDER BY workspace_id').fetchall():
+                'SELECT workspace_id FROM ledger_workspaces WHERE ? IS NULL OR workspace_id=? ORDER BY workspace_id',
+                (scope, scope)):
             record = file_ledger.read_workspace(target, workspace_id)
             # A sweep already owed starts after the switch, so it covers whatever changed before.
             if workspace_id in quiet or record.sweep_covered < record.sweep_requested:
@@ -165,20 +209,34 @@ def _hand_over(target, serving, *, quiet: frozenset[str], now: datetime) -> list
     return owed
 
 
-def _refuse_empty_publication(target, serving) -> None:
+def _refuse_empty_publication(target, serving, *, scope: str | None, emptied: tuple[str, ...]) -> None:
     """Refuse a candidate that holds nothing where the served generation holds passages or memories. A workspace
     whose files the build read and left out, such as a file over its size limit, may lose its passages."""
-    if serving is None or target.execute('SELECT 1 FROM chunks LIMIT 1').fetchone() is not None:
+    if serving is None:
+        return
+    if scope is not None:
+        corpus = 'SELECT 1 FROM chunks WHERE workspace_id = ? AND memory_id IS NULL LIMIT 1'
+        if scope not in emptied and serving.execute(corpus, (scope,)).fetchone() and not target.execute(
+                corpus, (scope,)).fetchone():
+            raise discovery.EmptyRebuildError(f'scoped re-index of workspace {scope!r} produced 0 chunks; refusing to wipe it; '
+                                             'set DAECORE_ALLOW_EMPTY_REBUILD=1 to publish it')
+        return
+    if target.execute('SELECT 1 FROM chunks LIMIT 1').fetchone() is not None:
         return
     owners = serving.execute('SELECT DISTINCT workspace_id, memory_id IS NOT NULL FROM chunks').fetchall()
-    left_out = {str(row[0]) for row in target.execute(
-        "SELECT DISTINCT workspace_id FROM ledger_files WHERE verdict = 'left_out'")}
-    if all(not memory and str(owner) in left_out for owner, memory in owners):
+    if all(not memory and str(owner) in emptied for owner, memory in owners):
         return
     raise discovery.EmptyRebuildError(
-        'the candidate holds nothing while the index it replaces is not empty, so it is not published. Check the '
+        'the candidate holds nothing while the index it replaces is not empty, refusing to wipe it. Check the '
         'registered workspace folders for moved or emptied repositories. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to '
         'publish it.')
+
+
+def _finish(base, path, encryption_key, after_switch, basis, outcomes):
+    generations.prune_generations(base)
+    if after_switch is not None:
+        after_switch(basis, outcomes)
+    _complete(path, encryption_key)
 
 
 def _complete(path: Path, encryption_key: bytes | None) -> None:
@@ -188,4 +246,4 @@ def _complete(path: Path, encryption_key: bytes | None) -> None:
         conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
 
 
-__all__ = ['CannotPublish', 'complete_ledger_publication', 'publish_ledger_candidate']
+__all__ = ['CannotPublish', 'can_adopt', 'complete_ledger_publication', 'publish_ledger_candidate']

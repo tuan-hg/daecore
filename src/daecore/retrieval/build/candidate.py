@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
+from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.state import (
     BuildStateIntegrityError,
     corpus_membership,
@@ -13,7 +13,6 @@ from daecore.retrieval.build.state import (
     read_completed_stages,
     read_finalized_build_receipt,
     read_ledger_build_record,
-    read_source_revision,
     vector_membership,
     verify_finalized_build_receipt,
     verify_stage_membership,
@@ -24,7 +23,6 @@ from daecore.storage.index import connections, errors, file_ledger
 
 class CandidateCompatibility(StrEnum):
     EXACT = "exact"
-    SOURCE_REBASE = "source-rebase"
     REJECT = "reject"
 
 
@@ -78,25 +76,6 @@ def verify_completed_stages(conn) -> None:
             )
 
 
-def assess_candidate(
-    path: str | Path,
-    *,
-    expected_contract: BuildSemanticContract,
-    expected_source_revision: SourceRevision,
-    encryption_key: bytes | None = None,
-) -> CandidateAssessment:
-    """Verify one unserved candidate against the current build identities.
-
-    Opening the candidate read-write is deliberate. A process crash can leave a
-    committed WAL tail; the exclusive generation lease makes replay safe, while
-    immutable/read-only serving rules would correctly refuse that uncheckpointed
-    state. Key-plane failures are not caught here and therefore cannot turn into
-    quarantine decisions.
-    """
-    return _assess(path, expected_contract=expected_contract, expected_revision_sha256=expected_source_revision.sha256,
-                   encryption_key=encryption_key, ledger=False)
-
-
 def assess_ledger_candidate(
     path: str | Path,
     *,
@@ -109,12 +88,6 @@ def assess_ledger_candidate(
     Such a candidate records no source rows, so its manifest's basis digest is compared directly. A candidate
     started from another basis is rejected, never rebased: its copy, its start or its policies no longer hold.
     """
-    return _assess(path, expected_contract=expected_contract, expected_revision_sha256=expected_basis_sha256,
-                   encryption_key=encryption_key, ledger=True)
-
-
-def _assess(path: str | Path, *, expected_contract: BuildSemanticContract, expected_revision_sha256: str,
-            encryption_key: bytes | None, ledger: bool) -> CandidateAssessment:
     try:
         conn = connections.open_db(path, encryption_key=encryption_key)
         try:
@@ -141,11 +114,8 @@ def _assess(path: str | Path, *, expected_contract: BuildSemanticContract, expec
                 finalized = True
             else:
                 manifest = read_build_manifest(conn)
-                if ledger:
-                    read_ledger_build_record(conn)
-                    stored_revision_sha256 = manifest.source_revision_sha256
-                else:
-                    stored_revision_sha256 = read_source_revision(conn).sha256
+                read_ledger_build_record(conn)
+                stored_revision_sha256 = manifest.source_revision_sha256
                 verify_completed_stages(conn)
                 stored_contract_sha256 = manifest.semantic_contract_sha256
                 finalized = False
@@ -169,16 +139,10 @@ def _assess(path: str | Path, *, expected_contract: BuildSemanticContract, expec
             CandidateCompatibility.REJECT,
             "candidate semantic contract does not match the current build",
         )
-    if stored_revision_sha256 != expected_revision_sha256 and ledger:
+    if stored_revision_sha256 != expected_basis_sha256:
         return CandidateAssessment(
             CandidateCompatibility.REJECT,
             "candidate was started from another ledger basis",
-        )
-    if stored_revision_sha256 != expected_revision_sha256:
-        return CandidateAssessment(
-            CandidateCompatibility.SOURCE_REBASE,
-            "candidate semantics match but the complete source revision changed",
-            finalized=finalized,
         )
     return CandidateAssessment(
         CandidateCompatibility.EXACT,
@@ -190,7 +154,6 @@ def _assess(path: str | Path, *, expected_contract: BuildSemanticContract, expec
 __all__ = [
     "CandidateAssessment",
     "CandidateCompatibility",
-    "assess_candidate",
     "assess_ledger_candidate",
     "verify_completed_stages",
 ]

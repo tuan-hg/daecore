@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 from contextlib import closing, contextmanager
 from dataclasses import replace
@@ -21,7 +20,7 @@ import pytest
 
 from daecore.config import load_config
 from daecore.inference.roles import classifier as classifier_role
-from daecore.retrieval import embedders, freshness, ingest_governor, rebuild, workspace_resolution
+from daecore.retrieval import embedders, freshness, ingest_governor, rebuild
 from daecore.retrieval.build import discovery as discovery_module
 from daecore.retrieval.build import global_build
 from daecore.storage.index import connections, metadata
@@ -140,11 +139,11 @@ def test_build_callers_enter_once_under_the_generation_lease(tmp_path, monkeypat
     leased_build = rebuild.rebuild_index_leased
     scopes = []
 
-    def build_under_lease(*args, workspace=None, **options):
+    def build_under_lease(*args, workspace_id=None, **options):
         with pytest.raises(generations.GenerationLeaseHeldError), real_lease(base):
             pytest.fail('the caller entered the build without its lease')
-        scopes.append(workspace.workspace_id if workspace is not None else None)
-        return leased_build(*args, workspace=workspace, **options)
+        scopes.append(workspace_id)
+        return leased_build(*args, workspace_id=workspace_id, **options)
 
     monkeypatch.setattr(rebuild, 'rebuild_index_leased', build_under_lease)
     before_publish = mock.Mock()
@@ -212,32 +211,25 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
             "daecore.candidate-build-metrics.v3"
         )
         assert build_metrics["candidate_adopted"] is False
-        # No private CHECKPOINT table survives publication. `build_publication`
-        # is deliberately exempt: it is publication-lifecycle state, kept out of
-        # finalize's drop list so a crash after the pointer flip is detectable
-        # from the served generation's own incomplete phase.
-        assert conn.execute(
-            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'build_%' "
-            "AND name != 'build_publication'"
-        ).fetchone()[0] == 0
-        assert metadata.get_meta(conn, "publication_evidence") is not None
+        from daecore.retrieval.build import state
+
+        assert state.read_ledger_handoff(conn).phase == state.HANDOFF_COMPLETE
+        assert {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                                               "AND name LIKE 'build_%'")} == {'build_handoff'}
     finally:
         conn.close()
-    assert freshness.index_is_stale(cfg) is False
+    # A build whose roots were not watched owes its handover sweep.
+    assert freshness.index_is_stale(cfg)
 
 
-def _sync_refreshes() -> list[tuple[bool, str | None]]:
-    """The refreshes one `daecore sync` catch-up asks for, without running them."""
+def _sync_without_build():
+    """Run the fingerprint check through sync; a covered, available root never needs a rebuild."""
     from daecore.sync.catchup import catch_up_all
 
-    refreshed = []
-    lanes = catch_up_all(
-        refresh=lambda entry: refreshed.append(
-            (entry is None, None if entry is None else entry.workspace_id),
-        ) or 0,
-    )
-    assert all(lane.ok for lane in lanes if lane.family == "corpus")
-    return refreshed
+    with mock.patch.object(embedders, 'make_embedder', return_value=_FakeEmbedder()), \
+         mock.patch('daecore.memory.native_import.discover_native_memory_sources', return_value=[]):
+        lanes = catch_up_all(refresh=lambda *_: pytest.fail('unexpected whole or scoped refresh'))
+    return {lane.lane_id: lane for lane in lanes if lane.family == 'corpus'}
 
 
 def test_sync_refreshes_only_the_workspace_edited_since_the_build(tmp_path):
@@ -249,17 +241,29 @@ def test_sync_refreshes_only_the_workspace_edited_since_the_build(tmp_path):
     _sync_stanzas()
     _build_global(load_config(repo_root=roots["ws-a"]), load_registry())
 
-    assert _sync_refreshes() == []
+    cfg = load_config(repo_root=roots["ws-a"])
+    pointer = read_pointer(cfg.index_path)
+    assert all(lane.ok for lane in _sync_without_build().values())
     edited = roots["ws-b"] / "docs" / "beta.md"
     edited.write_text("# beta\n\nEdited after the build.\n", encoding="utf-8")
     later = edited.stat().st_mtime + 5
     os.utime(edited, (later, later))
-    assert _sync_refreshes() == [(False, "ws-b")]
+    assert all(lane.ok for lane in _sync_without_build().values())
+    assert read_pointer(cfg.index_path) == pointer
+    from hashlib import sha256
+
+    from daecore.storage.index import file_ledger
+
+    with closing(connections.open_db_readonly(cfg.index_path)) as conn:
+        for wsid, name in (('ws-a', 'alpha'), ('ws-b', 'beta')):
+            key = 'docs/' + name + '.md'
+            row = file_ledger.read_file(conn, wsid, key)
+            assert row.verdict_fingerprint == sha256((roots[wsid] / key).read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("change", [
     "new-folder-document", "backdated-edit", "declared-only-edit", "parser-rules", "chunking-rules",
-    "source-settings", "stale-index",
+    "source-settings",
 ])
 def test_sync_notices_what_a_whole_build_would_change(tmp_path, monkeypatch, change):
     from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
@@ -270,12 +274,14 @@ def test_sync_notices_what_a_whole_build_would_change(tmp_path, monkeypatch, cha
     if change == "declared-only-edit":
         # Without discovery, the declared sources alone decide what is indexed.
         sync_authority_with_registry({
-            "ws-a": docs_source_stanza("ws-a") + '\n[workspace."ws-a".discovery]\ncascade = false\n',
+            "ws-a": docs_source_stanza("ws-a") + '\n[workspace."ws-a".discovery]\nenabled = false\n',
         })
     else:
         _sync_stanzas()
     _build_global(load_config(repo_root=repo), load_registry())
-    assert _sync_refreshes() == []
+    cfg = load_config(repo_root=repo)
+    pointer = read_pointer(cfg.index_path)
+    assert all(lane.ok for lane in _sync_without_build().values())
 
     edited = repo / "docs" / "a.md"
     if change in {"backdated-edit", "declared-only-edit"}:
@@ -284,8 +290,6 @@ def test_sync_notices_what_a_whole_build_would_change(tmp_path, monkeypatch, cha
         # A backdated edit keeps its old time; only its content shows the change.
         when = stamp if change == "backdated-edit" else stamp + 5
         os.utime(edited, (when, when))
-    elif change == "stale-index":
-        monkeypatch.setattr(freshness, "index_is_stale", lambda _config: True)
     elif change == "new-folder-document":
         # Outside every declared source; discovery admits it on a whole build.
         (repo / "design").mkdir()
@@ -304,7 +308,26 @@ def test_sync_notices_what_a_whole_build_would_change(tmp_path, monkeypatch, cha
     else:
         sync_authority_with_registry({"ws-a": docs_source_stanza("ws-a", name="renamed_documents")})
 
-    assert _sync_refreshes() == [(False, "ws-a")]
+    from hashlib import sha256
+
+    from daecore.config import load_authority_document, resolve_workspace_policy
+    from daecore.storage.index import file_ledger
+
+    lane, = _sync_without_build().values()
+    assert read_pointer(cfg.index_path) == pointer
+    if change == 'chunking-rules':
+        assert not lane.ok and lane.repair == 'daecore refresh --all'
+        return
+    assert lane.ok, lane
+    with closing(connections.open_db_readonly(cfg.index_path)) as conn:
+        key = 'design/new.md' if change == 'new-folder-document' else 'docs/a.md'
+        row = file_ledger.read_file(conn, 'ws-a', key)
+        assert row.stored_fingerprint == sha256((repo / key).read_bytes()).hexdigest()
+        if change in ('parser-rules', 'source-settings'):
+            owner, = resolve_workspace_policy(load_authority_document(), 'ws-a').sources
+            assert row.stored_source_name == owner.name
+            from daecore.parsers import PARSER_CONTRACT_VERSION
+            assert json.loads(row.verdict_reader)['contract'] == PARSER_CONTRACT_VERSION
 
 
 @BROKEN_STREAM_ERRORS
@@ -332,7 +355,8 @@ def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
     tmp_path, monkeypatch, declared, keep_guide, suffix,
 ):
     from daecore import document_formats, eligibility
-    from daecore.server.watch_routing import corpus_event_route
+    from daecore.config import load_authority_document, resolve_workspace_policy
+    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
     from tests._authority_fixtures import sync_authority_with_registry
 
     repo = tmp_path / "repo"
@@ -384,15 +408,15 @@ def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
     config = load_config(repo_root=repo)
     assert config.registry_signature != old_config.registry_signature
     assert freshness.index_is_stale(config) is True
-    resolved = workspace_resolution.resolve_workspace_config(
-        entry, embedder_model=config.embedder_model,
-        manifest_index_path=config.index_path,
-    )
-    assert resolved is not None
-    assert discovered.resolve() not in discovery_module.collect_source_files(resolved)
-    if declared:
-        assert configured.resolve() in discovery_module.collect_source_files(resolved)
-        assert corpus_event_route(resolved, configured) == "declared"
+    policy = resolve_workspace_policy(load_authority_document(), entry.workspace_id)
+    workspace = CandidateWorkspace.from_policy(config, entry, policy)
+
+    def lane(path):
+        return eligibility.decide_path(repo, path, declarations=policy.sources, discovers=True,
+                                       ignore_rules=workspace.ignore_rules()).lane
+
+    assert lane(discovered) is None
+    assert lane(configured) == ('declared' if declared else None)
 
     if not declared and not keep_guide:
         with pytest.raises(discovery_module.EmptyRebuildError, match="refusing to wipe it"):
@@ -407,13 +431,14 @@ def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
     )
     assert after == {key: value for key, value in before.items() if key[0] in retained_paths}
     assert discovered.is_file() and configured.is_file()
-    assert corpus_event_route(resolved, discovered) is None
-    assert freshness.index_is_stale(config) is False
+    assert lane(discovered) is None
+    assert read_pointer(config.index_path) is not None
     if declared:
+        from daecore.storage.index import file_ledger
         configured.unlink()
-        # After a deletion, the sealed parser receipt still routes the event
-        # even though this format no longer belongs to the discovery suffix set.
-        assert corpus_event_route(resolved, configured) == "declared"
+        with closing(connections.open_db_readonly(config.index_path)) as conn:
+            row = file_ledger.read_file(conn, entry.workspace_id, configured.name)
+            assert (row.lane, row.source_name) == ('declared', 'records')
 
 
 def test_duplicate_passages_count_model_work_once_and_preserve_every_source(tmp_path, monkeypatch, capsys):
@@ -437,7 +462,7 @@ def test_duplicate_passages_count_model_work_once_and_preserve_every_source(tmp_
     assert len(embedded) == 1
     assert first['metrics']['vectors_embedded'] == 1
     assert first['metrics']['vectors_reused_candidate'] == 0
-    assert '1 to embed' in capsys.readouterr().err
+    assert '1 passage text embedded' in capsys.readouterr().err
     conn = connections.open_db(cfg.index_path)
     try:
         assert conn.execute('SELECT count(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0] == 6
@@ -448,14 +473,15 @@ def test_duplicate_passages_count_model_work_once_and_preserve_every_source(tmp_
     second = rebuild.build_global_index(cfg, load_registry())
     assert len(embedded) == 1
     assert second['metrics']['vectors_embedded'] == 0
-    assert second['metrics']['vectors_reused_candidate'] + second['metrics']['vectors_reused_serving'] == 1
-    assert '0 to embed' in capsys.readouterr().err
+    assert second["start"] == "copy" and second["embedded"] == 0
+    assert _chunks_by_workspace(cfg.index_path) == {'ws-copies': 6}
 
 
 def test_global_build_projects_memory_with_zero_corpus_workspaces(tmp_path):
     """The global build core supports the memory-only installation state."""
     from daecore.memory.store import MemoryStore
 
+    _sync_stanzas()
     cfg = load_config()
     store = MemoryStore(cfg)
     record = store.remember("Durable memory before any corpus workspace is absorbed.").record
@@ -477,40 +503,20 @@ def test_global_build_projects_memory_with_zero_corpus_workspaces(tmp_path):
         conn.close()
 
 
-def test_global_build_refuses_incomplete_discovery_before_model_work(tmp_path):
-    from daecore.admission.discovery import DiscoveryInventory
+def test_a_cold_build_preserves_the_served_generation_if_a_workspace_is_unobservable(tmp_path):
+    from daecore.retrieval.build.ledger_candidate import LossNotProven
 
-    repo = tmp_path / "repo"
-    _make_workspace(
-        repo,
-        doc_name="guard.md",
-        body="# Guard\n\nAn incomplete admission snapshot must fail before inference.\n",
-    )
-    register_workspace(_entry("ws-guard", repo, "repo"))
-    _sync_stanzas()
-    cfg = load_config(repo_root=repo)
-    incomplete = replace(
-        cfg,
-        workspace_id="ws-guard",
-        discovery_inventory=DiscoveryInventory(
-            candidates=(),
-            ignore_sha256=None,
-            complete=False,
-            error="FileExistsError",
-        ),
-        discovery_snapshot_required=True,
-    )
-
-    with mock.patch.object(
-        workspace_resolution, "resolve_workspace_config", return_value=incomplete,
-    ), mock.patch.object(classifier_role, "load_default") as classifier:
-        with pytest.raises(
-            discovery_module.DiscoveryInputsChangedError,
-            match="FileExistsError",
-        ):
-            _build_global(cfg, load_registry())
-
-    classifier.assert_not_called()
+    config = _single_workspace(tmp_path, {'guard.md': '# Guard\n\nNever discard these passages.'})
+    _build_global(config, load_registry())
+    before = read_pointer(config.index_path)
+    rows = _chunks_by_workspace(config.index_path)
+    entry, = load_registry().workspaces
+    Path(entry.root_path).rename(tmp_path / 'unavailable')
+    with pytest.raises(LossNotProven), mock.patch.object(embedders, 'make_embedder') as model:
+        rebuild.build_global_index(config, load_registry(), cold=True)
+    assert read_pointer(config.index_path) == before
+    assert _chunks_by_workspace(config.index_path) == rows
+    model.assert_not_called()
 
 
 def test_global_build_excludes_unavailable_root_and_preserves_healthy_corpus(tmp_path):
@@ -541,7 +547,7 @@ def test_global_build_excludes_unavailable_root_and_preserves_healthy_corpus(tmp
     assert 'publication_incomplete' not in result
     assert 'ws-b' in result['unavailable_workspaces']
     assert read_pointer(cfg.index_path) != pointer_before
-    assert _chunks_by_workspace(cfg.index_path) == {'ws-a': before['ws-a']}
+    assert _chunks_by_workspace(cfg.index_path) == before
     assert load_registry().get('ws-b').availability != 'available'
 
 
@@ -727,9 +733,7 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
     assert result_same["embedded"] == 0, (
         "a same-geometry rebuild must not re-embed any unchanged chunk"
     )
-    assert result_same["cached"] >= 1, (
-        "a same-geometry rebuild must warm-reuse the existing vectors"
-    )
+    assert result_same["start"] == "copy"
     assert seen == [], "a same-geometry rebuild must never invoke the embedder"
 
     # --- The fix under test: a clamp-ONLY change (embedder model id + dim
@@ -837,7 +841,7 @@ def test_source_preparation_cancel_stops_at_durable_boundary_and_resumes(
     tmp_path,
     monkeypatch,
 ):
-    from daecore.retrieval.build import pipeline
+    from daecore.retrieval.build import cancellation
     from daecore.retrieval.build.vectors import BuildCancelled
 
     root = tmp_path / "repo-a"
@@ -849,136 +853,36 @@ def test_source_preparation_cancel_stops_at_durable_boundary_and_resumes(
     register_workspace(_entry("ws-a", root, "repo-a"))
     _sync_stanzas()
     cfg = load_config(repo_root=root)
-    real_guard = pipeline.defer_first_sigint
+    real_guard = cancellation.defer_first_sigint
 
     @contextmanager
     def _requested_guard():
         yield lambda: True
 
-    monkeypatch.setattr(pipeline, "defer_first_sigint", _requested_guard)
-    with pytest.raises(BuildCancelled, match="durable source batch"):
+    monkeypatch.setattr(cancellation, "defer_first_sigint", _requested_guard)
+    with pytest.raises(BuildCancelled, match="durable file boundary"):
         _build_global(cfg, load_registry())
 
     assert read_pointer(cfg.index_path) is None
     candidate = generation_path(cfg.index_path, 1)
     assert candidate.exists()
 
-    monkeypatch.setattr(pipeline, "defer_first_sigint", real_guard)
+    monkeypatch.setattr(cancellation, "defer_first_sigint", real_guard)
     resumed = _build_global(cfg, load_registry())
 
     assert resumed["metrics"]["candidate_adopted"] is True
     assert read_pointer(cfg.index_path) is not None
 
 
-def test_a_build_stopped_between_windows_leaves_no_frozen_input_plan_behind(tmp_path, monkeypatch):
-    """A walk suspended at a window still holds its plan, which refuses every other read in this process."""
-    from daecore import parsers
-    from daecore.retrieval.build import pipeline
-    from daecore.retrieval.build.vectors import BuildCancelled
-
-    root = tmp_path / "repo-a"
-    for name in ("a.md", "b.md", "c.md"):
-        _make_workspace(root, doc_name=name, body=f"# {name}\n\nDistinct words so {name} earns its own passage.\n")
-    register_workspace(_entry("ws-a", root, "repo-a"))
-    _sync_stanzas()
-    cfg = load_config(repo_root=root)
-    committed = []
-    stage_chunk_batch = pipeline.stage_chunk_batch
-
-    def stage_then_note(*args, **kwargs):
-        result = stage_chunk_batch(*args, **kwargs)
-        committed.append(True)
-        return result
-
-    @contextmanager
-    def stop_after_first_window():
-        yield lambda: bool(committed)
-
-    with monkeypatch.context() as stopping:
-        stopping.setattr(pipeline, "stage_chunk_batch", stage_then_note)
-        stopping.setattr(pipeline, "defer_first_sigint", stop_after_first_window)
-        # Holding the failure keeps the stopped frames alive, as a caller that logs it would.
-        with pytest.raises(BuildCancelled, match="durable source batch") as stopped:
-            _build_global(cfg, load_registry())
-
-    parsers.resolve_source_path(root / "docs" / "written-later.md")
-    resumed = _build_global(cfg, load_registry())
-
-    assert stopped.value is not None
-    assert resumed["metrics"]["candidate_adopted"] is True
-    assert _chunks_by_workspace(cfg.index_path) == {"ws-a": 3}
-
-
-def test_a_long_run_of_files_without_passages_keeps_its_evidence_bounded(tmp_path, monkeypatch):
-    """Files that yield no window never reach a chunk batch, so their report entries need their own flush."""
-    from daecore.retrieval.build import pipeline
-
-    cfg = _single_workspace(tmp_path, {
-        **{f"empty-{index}.md": "" for index in range(4)},
-        "real.md": "# Real\n\nOne passage keeps the workspace populated.\n",
-    })
-    flushed = []
-    stage_entries = pipeline.stage_ingestion_entry_batch
-
-    def counted(conn, entries, **options):
-        flushed.append(len(entries))
-        return stage_entries(conn, entries, **options)
-
-    monkeypatch.setattr(pipeline, "_INGESTION_ENTRY_BATCH", 2)
-    monkeypatch.setattr(pipeline, "stage_ingestion_entry_batch", counted)
-    _build_global(cfg, load_registry())
-
-    assert len(flushed) >= 4
-    assert max(flushed) <= 2
-
-
-def test_a_cancel_is_seen_as_soon_as_a_file_finishes(tmp_path, monkeypatch):
-    """A file with no passages has no window to stop at, so its own completion must stop the walk."""
-    from daecore.retrieval.build import pipeline
-    from daecore.retrieval.build import source as build_source
-    from daecore.retrieval.build.vectors import BuildCancelled
-
-    cfg = _single_workspace(tmp_path, {"a-empty.md": "", "b-empty.md": "", "c.md": "# C\n\nNever reached.\n"})
-    finished = []
-    parsed = []
-    walk = pipeline.iter_workspace_chunk_windows
-    parse = build_source.parse_source_path
-
-    def noting_completion(config, **options):
-        completed = options["on_completed"]
-
-        def note(*args):
-            finished.append(True)
-            completed(*args)
-
-        return walk(config, **{**options, "on_completed": note})
-
-    def noting_parse(source, path, repo_root):
-        parsed.append(Path(path).name)
-        return parse(source, path, repo_root)
-
-    @contextmanager
-    def stop_once_a_file_finishes():
-        yield lambda: bool(finished)
-
-    monkeypatch.setattr(pipeline, "iter_workspace_chunk_windows", noting_completion)
-    monkeypatch.setattr(build_source, "parse_source_path", noting_parse)
-    monkeypatch.setattr(pipeline, "defer_first_sigint", stop_once_a_file_finishes)
-    with pytest.raises(BuildCancelled, match="durable source batch"):
-        _build_global(cfg, load_registry())
-
-    assert parsed == ["a-empty.md"]
-
-
 def test_only_a_build_that_opted_in_steps_aside_for_a_manual_refresh(tmp_path, monkeypatch):
     """One operator command must never cancel another, while automatic work gives way to it."""
-    from daecore.retrieval.build import pipeline
     from daecore.retrieval.build.vectors import BuildCancelled
+    from daecore.storage.index import generations
 
     cfg = _single_workspace(tmp_path, {"a.md": "# A\n\nWords for an index.\n"})
-    monkeypatch.setattr(pipeline, "manual_build_priority_requested_by_other", lambda: True)
+    monkeypatch.setattr(generations, "manual_build_priority_requested_by_other", lambda: True)
 
-    with pytest.raises(BuildCancelled, match="durable source batch"):
+    with pytest.raises(BuildCancelled, match="manual priority"):
         _build_global(cfg, load_registry(), yield_to_manual_priority=True)
 
     assert _build_global(cfg, load_registry())["chunk_count"] == 1
@@ -996,29 +900,28 @@ def test_a_rebuild_with_nothing_to_embed_never_builds_an_embedder(tmp_path):
 
 
 def test_memory_projection_reuses_the_embedder_the_corpus_loaded(tmp_path, monkeypatch):
-    """One build loads its model once; a second load would hold two copies of it in memory."""
-    from daecore.retrieval.build import pipeline
+    from daecore.memory.store import MemoryStore
 
-    cfg = _single_workspace(tmp_path, {"a.md": "# A\n\nWords that need embedding.\n"})
-    corpus_embedders, memory_embedders = [], []
-    embed_missing_vectors = pipeline.embed_missing_vectors
-    project_memories = pipeline._project_memories
+    cfg = _single_workspace(tmp_path, {'a.md': '# A\n\nCorpus words that need embedding.'})
+    memory_text = 'Memory words that need embedding in the same build.'
+    store = MemoryStore(cfg)
+    try:
+        store.remember(memory_text)
+    finally:
+        store.close()
+    texts = []
 
-    def noting_the_corpus(conn, embedder, **options):
-        corpus_embedders.append(embedder)
-        return embed_missing_vectors(conn, embedder, **options)
+    class CountingEmbedder(_FakeEmbedder):
+        def embed(self, values, **kwargs):
+            values = list(values)
+            texts.extend(values)
+            return super().embed(values, **kwargs)
 
-    def noting_memory(conn, **options):
-        memory_embedders.append(options["embedder"])
-        return project_memories(conn, **options)
-
-    monkeypatch.setattr(pipeline, "embed_missing_vectors", noting_the_corpus)
-    monkeypatch.setattr(pipeline, "_project_memories", noting_memory)
-
-    _build_global(cfg, load_registry())
-
-    assert len(corpus_embedders) == 1
-    assert memory_embedders == corpus_embedders
+    factory = mock.Mock(return_value=CountingEmbedder())
+    _build_global(cfg, load_registry(), make_embedder=factory)
+    factory.assert_called_once()
+    assert memory_text in texts
+    assert any('Corpus words' in value for value in texts)
 
 
 def test_cold_global_rebuild_retires_a_resumable_candidate(tmp_path):
@@ -1067,7 +970,6 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
     monkeypatch,
     capsys,
 ):
-    from daecore.retrieval.build import pipeline
 
     root = tmp_path / "repo-a"
     _make_workspace(
@@ -1082,7 +984,6 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
     register_workspace(_entry("ws-a", root, "repo-a"))
     _sync_stanzas()
     cfg = load_config(repo_root=root)
-    monkeypatch.setattr(pipeline, "ROW_WINDOW_GROUPS", 1)
     governors = []
 
     class _Governor:
@@ -1099,7 +1000,7 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
     monkeypatch.setattr(ingest_governor, "IngestRamGovernor", _Governor)
     with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
          mock.patch.object(classifier_role, "load_default", side_effect=AssertionError("classifier loaded")):
-        rebuild.build_global_index(cfg, load_registry())
+        result = rebuild.build_global_index(cfg, load_registry())
 
     captured = capsys.readouterr().err.lower()
     assert len(governors) == 1
@@ -1107,14 +1008,9 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
     # A build never classifies; labeling happens later, in the background.
     assert "classif" not in captured
     assert "building candidate" not in captured
-    assert "opening candidate" in captured
-    assert "preparing source files" in captured
-    assert "matching reusable vectors" in captured
-    assert "2 corpus chunks" in captured
-    # The physical text count is shown; internal ETA weights must never
-    # become the user-facing count again.
-    assert re.search(r"embedding texts \S \d+\.\d+s \S 2 / 2\b", captured), captured
-    assert "embedding vectors" not in captured
+    assert result['embedded'] == result['metrics']['vectors_embedded'] == 2
+    assert result['chunk_count'] == 2
+    assert 'checking workspaces' in captured and '2 passage texts embedded' in captured
 
 
 def test_warm_build_does_not_construct_embedder_when_every_vector_is_reused(
@@ -1140,7 +1036,7 @@ def test_warm_build_does_not_construct_embedder_when_every_vector_is_reused(
         result = rebuild.build_global_index(cfg, load_registry())
 
     assert result["embedded"] == 0
-    assert result["cached"] >= 1
+    assert result["start"] == "copy"
 
 
 def test_build_global_zero_chunks_over_populated_raises_and_preserves(tmp_path):

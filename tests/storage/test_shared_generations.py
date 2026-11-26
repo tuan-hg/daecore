@@ -578,11 +578,16 @@ def test_reclamation_reports_committed_progress_through_metadata_failure(generat
         verify_payloads(conn)
 
 
-def test_vector_table_replacement_releases_old_vectors(generation):
+def test_replaced_vectors_release_their_old_payloads(generation):
+    from daecore.storage.index import vector_encoding
+    from daecore.storage.index.search_atoms import replace_chunk_vector
+
     path, catalog_path, _ = generation
     with closing(connections.open_db(path, encryption_key=KEY)) as conn:
         previous = {row[0] for row in conn.execute('SELECT embedding_ref FROM vec_chunks')}
-        chunk_projection.recreate_vec_chunks(conn, embed_dim=4)
+        rowids = [rowid for (rowid,) in conn.execute('SELECT rowid FROM chunks ORDER BY rowid')]
+        for rowid, vector in zip(rowids, [(0.0, 0.0, 1.0), (0.6, 0.8, 0.0)], strict=True):
+            replace_chunk_vector(conn, rowid, vector_encoding.pack_embedding(vector))
         conn.commit()
     with SharedObjects(catalog_path, KEY) as catalog:
         _drain(catalog)

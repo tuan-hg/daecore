@@ -24,15 +24,15 @@ class BackgroundRebuildEmptySwapGuardTests:
     def test_zero_chunks_against_populated_skips_swap(self):
         from unittest.mock import patch
         server, _ = configured_server(_BASIC_TOML)
-        from daecore.retrieval.build import global_build
+        from daecore.retrieval import rebuild
         from daecore.retrieval.build.discovery import EmptyRebuildError
         from daecore.storage.index import generations as index_generations
         with (
             # Model provisioning is outside this fake build's publication test.
             patch('daecore.inference.model.registry.register_embed_model'),
             patch.object(
-                global_build,
-                'build_global_index_leased',
+                rebuild,
+                'rebuild_while_leased',
                 side_effect=EmptyRebuildError('empty candidate'),
             ),
             # Patch the index publication primitive, not process-global
@@ -51,13 +51,13 @@ class BackgroundRebuildEmptySwapGuardTests:
         behavior (intentional clear). Mirrors the build core's empty-rebuild gate."""
         from unittest.mock import patch
         server, _ = configured_server(_BASIC_TOML)
-        from daecore.retrieval.build import global_build
+        from daecore.retrieval import rebuild
         os.environ['DAECORE_ALLOW_EMPTY_REBUILD'] = '1'
         try:
             with (
                 patch('daecore.inference.model.registry.register_embed_model'),
                 patch.object(
-                    global_build, 'build_global_index_leased',
+                    rebuild, 'rebuild_while_leased',
                     return_value={'chunk_count': 0},
                 ) as build,
             ):
@@ -74,7 +74,7 @@ class BackgroundRebuildKeyUnavailableTests:
         import contextlib
         import io
 
-        from daecore.retrieval.build import global_build
+        from daecore.retrieval import rebuild
         from daecore.storage.index.key import IndexKeyUnavailable
 
         server, _ = configured_server(_BASIC_TOML)
@@ -87,8 +87,8 @@ class BackgroundRebuildKeyUnavailableTests:
             with (
                 patch('daecore.inference.model.registry.register_embed_model'),
                 patch.object(
-                    global_build,
-                    'build_global_index_leased',
+                    rebuild,
+                    'rebuild_while_leased',
                     side_effect=IndexKeyUnavailable('keychain locked'),
                 ),
                 patch(

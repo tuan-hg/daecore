@@ -16,6 +16,7 @@ class ObserverPlan:
     specs: list
     handler: Callable
     empty: Callable | None = None
+    on_lost: Callable | None = None
 
 
 @dataclass(frozen=True)
@@ -145,7 +146,8 @@ class ObserverLifetime:
 
     def _start_plan(self, plan, published):
         try:
-            coverage = _WatchCoverage(file_watch.create_observer(), plan.handler(), {})
+            observer = file_watch.create_observer(plan.on_lost) if plan.on_lost else file_watch.create_observer()
+            coverage = _WatchCoverage(observer, plan.handler(), {})
         except Exception as exc:  # noqa: BLE001 - a later reconciliation retries
             self._report('construct', exc)
             return None

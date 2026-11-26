@@ -1,6 +1,9 @@
 """Read an installation's state through the update probe and compare it across an update."""
 from __future__ import annotations
 
+import argparse
+import json
+import re
 from pathlib import Path
 
 from installation_verifier import runner
@@ -12,11 +15,11 @@ _PROBE_SCHEMA = 5
 
 
 def update_pipeline_readback(
-    drive, *, python=None, probe_models=False, verify_vectors=True,
+    drive, *, python=None, probe_models=False, verify_vectors=True, expected_additions=None,
 ):
     script = _UPDATE_PROBE.read_text(encoding='utf-8') + (
         f'\nprint(json.dumps(snapshot(probe_models={probe_models!r}, '
-        f'verify_vectors={verify_vectors!r}), sort_keys=True))\n'
+        f'verify_vectors={verify_vectors!r}, expected_additions={expected_additions!r}), sort_keys=True))\n'
     )
     outcome = drive.probe_python(script, python=python, timeout=300)
     payload = runner.json_object(outcome) if outcome.ok else None
@@ -154,7 +157,39 @@ def _currency_problems(after):
     return problems
 
 
-def pipeline_problems(before, after, *, candidate):
+def load_expected_additions(path):
+    """Read passage and parent identifiers mapped to digests of their JSON-encoded text."""
+    try:
+        data = json.loads(Path(path).read_bytes())
+        if (isinstance(data, dict) and data.keys() == {'passages', 'parents'}
+                and all(isinstance(rows, dict) for rows in data.values())
+                and any(data.values()) and all(
+                    key and isinstance(digest, str) and re.fullmatch('[a-f0-9]{64}', digest)
+                    for rows in data.values() for key, digest in rows.items())):
+            return data
+    except (OSError, ValueError) as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+    raise argparse.ArgumentTypeError('expected passage and parent ids mapped to SHA-256 text digests')
+
+
+def _retained_corpus(before, after, expected):
+    check = after.get('addition_check')
+    if not isinstance(check, dict) or check.get('added') != expected:
+        return ['the observed additions differ from the expected passage or parent identities or text']
+    remaining = check.get('retained')
+    counts = {'corpus_chunks': len(expected['passages']), 'corpus_parents': len(expected['parents']),
+              'corpus_atoms': check.get('added_atoms')}
+    keys = (*counts, 'corpus_atoms_sha256', 'corpus_vectors_sha256', 'corpus_content_sha256')
+    if not isinstance(remaining, dict) or remaining.keys() != set(keys):
+        return ['the retained corpus readback is incomplete']
+    problems = [f'{key} changed in the retained corpus' for key in keys if before[key] != remaining[key]]
+    for key, added in counts.items():
+        if type(added) is not int or added < 0 or after[key] != before[key] + added:
+            problems.append(f'{key} does not account for the expected additions')
+    return problems
+
+
+def pipeline_problems(before, after, *, candidate, expected_additions=None):
     """Why *after* does not preserve *before*, as named problems; empty when it does.
 
     Canonical records and their events are compared field by field, event
@@ -175,8 +210,16 @@ def pipeline_problems(before, after, *, candidate):
     missing = [key for key in required if key not in before or key not in after]
     if missing:
         return [f'a pipeline readback lacks {missing}']
+    preserved = after
+    if expected_additions:
+        if not candidate:
+            return ['an exact rollback cannot include additions']
+        problems = _retained_corpus(before, after, expected_additions)
+        if problems:
+            return problems
+        preserved = {**after, **after['addition_check']['retained']}
     return (
-        _preservation_problems(before, after)
+        _preservation_problems(before, preserved)
         + _settling_problems(after)
         + (_currency_problems(after) if candidate else _restoration_problems(before, after))
     )

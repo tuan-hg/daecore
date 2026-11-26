@@ -503,12 +503,8 @@ def test_agent_memory_imports_warns_when_files_are_too_large_to_import(tmp_path)
     assert observe({'native_memory': {'skipped_count': True}}).verdict is ObservationVerdict.PASS
 
 
-@pytest.mark.parametrize(('given_up_count', 'record_unreadable', 'faults'), [
-    (0, False, 0), (2, False, 1), (0, True, 1),
-])
-def test_corpus_files_the_watcher_gave_up_on_are_a_live_update_fault(
-    tmp_path, monkeypatch, given_up_count, record_unreadable, faults,
-):
+@pytest.mark.parametrize(('blocked', 'faults'), [(0, 0), (2, 1)])
+def test_blocked_workspace_work_is_a_live_update_fault(tmp_path, monkeypatch, blocked, faults):
     from daecore.daemon.assurance_provider import LiveUpdatesProvider
 
     section = {
@@ -517,7 +513,7 @@ def test_corpus_files_the_watcher_gave_up_on_are_a_live_update_fault(
     }
     result, _requests = _observe_health(tmp_path, monkeypatch, LiveUpdatesProvider, 'background.live-updates.health',
                                         live_updates={
-        'corpus': {**section, 'given_up_count': given_up_count, 'given_up_record_unreadable': record_unreadable},
+        'corpus': {**section, 'blocked_scopes': blocked},
         'native_memory': section,
         'configuration': {'valid': True},
     })

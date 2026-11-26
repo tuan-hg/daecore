@@ -30,7 +30,6 @@ def test_queryless_searcher_does_not_schedule_or_check_build_debt(monkeypatch, t
     path = tmp_path / 'index.db'
     if index_exists:
         create_index(path)
-    monkeypatch.setenv('DAECORE_AUTO_REFRESH_ON_STALE', '1')
     monkeypatch.setattr(lifecycle, 'index_is_stale', lambda _cfg: pytest.fail('queryless read checked build debt'))
     monkeypatch.setattr(threading.Thread, 'start', _forbid_worker_start)
     with lifecycle.ServingContext(_config(path)) as serving:
@@ -49,7 +48,6 @@ def test_stale_index_is_served_without_rebuild_by_default(monkeypatch, tmp_path)
     checks = []
     monkeypatch.setattr(lifecycle, 'index_is_stale', lambda config: (checks.append(config), True)[1])
     monkeypatch.setattr(threading.Thread, 'start', _forbid_worker_start)
-    monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
     with lifecycle.ServingContext(_config(path)) as serving:
         reader = serving.searcher()
         observed = len(checks)
@@ -92,29 +90,14 @@ def test_real_drift_errors_are_preserved_without_rebuilding(monkeypatch, tmp_pat
             serving.searcher()
 
 
-def test_opted_in_background_rebuild_is_dispatched_once(monkeypatch, tmp_path):
+def test_pending_file_work_serves_the_same_index_without_scheduling_a_build(monkeypatch, tmp_path):
     path = tmp_path / 'index.db'
     create_index(path)
-    entered, release = threading.Event(), threading.Event()
-    starts = []
-
-    def rebuild():
-        starts.append(threading.current_thread().name)
-        entered.set()
-        assert release.wait(5)
-        return True
-
     monkeypatch.setattr(lifecycle, 'index_is_stale', lambda _cfg: True)
-    monkeypatch.setenv('DAECORE_AUTO_REFRESH_ON_STALE', '1')
+    monkeypatch.setattr(threading.Thread, 'start', _forbid_worker_start)
     with lifecycle.ServingContext(_config(path)) as serving:
-        monkeypatch.setattr(serving.index_rebuilds, 'rebuild', rebuild)
-        try:
-            first = serving.searcher()
-            assert entered.wait(5)
-            assert serving.searcher() is first
-            assert starts == ['daecore-rebuild']
-        finally:
-            release.set()
+        reader = serving.searcher()
+        assert reader is not None and serving.searcher() is reader
 
 
 @pytest.mark.parametrize('during_open', [True, False])

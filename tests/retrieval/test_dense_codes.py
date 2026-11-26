@@ -90,6 +90,7 @@ def test_coarse_head_ladder_grows_sublinearly_and_is_capped():
     assert dense.coarse_head(25_000_000) == dense.HEAD_MAX == 16384
 
 
+@pytest.mark.parametrize('native_text_searcher', [768], indirect=True)
 def test_production_head_retains_close_matches_across_all_768_dimensions(native_text_searcher):
     """A fixed production head must beat noisy and blended distractors.
 
@@ -98,7 +99,6 @@ def test_production_head_retains_close_matches_across_all_768_dimensions(native_
     """
     searcher = native_text_searcher
     dimensions, population, neighbors = 768, 4096, 50
-    chunk_projection.recreate_vec_chunks(searcher.conn, embed_dim=dimensions)
     rng = np.random.default_rng(8301)
     queries = rng.normal(size=(3, dimensions)).astype(np.float32)
     queries /= np.linalg.norm(queries, axis=1, keepdims=True)
@@ -152,14 +152,13 @@ def test_invalid_query_cannot_become_a_perfect_or_zero_similarity_hit(native_tex
     assert native_text_searcher._dense_retrieve(invalid, 1) == []
 
 
-def test_full_vector_replacement_is_owned_by_the_reader(native_text_searcher):
+def test_a_replaced_vector_is_what_the_next_search_reads(native_text_searcher):
     searcher = native_text_searcher
     rowid = _put(searcher, 'a.md', 'original vector')
     assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == 1.
     with searcher.read_snapshot():
         assert searcher.conn.execute('PRAGMA query_only').fetchone()[0] == 1
-    chunk_projection.recreate_vec_chunks(searcher.conn, embed_dim=3)
-    chunk_projection.insert_vector_batch(searcher.conn, [(rowid, vector_encoding.pack_embedding([-1., 0., 0.]))])
+    replace_chunk_vector(searcher.conn, rowid, vector_encoding.pack_embedding([-1., 0., 0.]))
     searcher.conn.commit()
     assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == -1.
     assert search_integrity_faults(searcher.conn) == []
@@ -726,8 +725,6 @@ def test_a_fitting_scan_clears_blocked_and_the_miss_stays_counted(native_text_se
 
 
 def test_code_retirement_looks_a_text_up_across_scopes_without_a_partition_scan(native_text_searcher):
-    from daecore.storage.index.chunk_projection import recreate_vec_chunks
-
     conn = native_text_searcher.conn
     _put(native_text_searcher, 'a.md', 'indexed retirement')
 
@@ -735,9 +732,6 @@ def test_code_retirement_looks_a_text_up_across_scopes_without_a_partition_scan(
         return ' ; '.join(str(row[3]) for row in conn.execute('EXPLAIN QUERY PLAN ' + sql, ('x',)))
 
     assert 'USING INDEX search_scope_code_atom' in plan('DELETE FROM search_scope_codes WHERE atom_id=?')
-    recreate_vec_chunks(conn, 3)
-    assert 'USING INDEX search_scope_code_atom' in plan('DELETE FROM search_scope_codes WHERE atom_id=?'), (
-        'a rebuilt code table keeps its retirement index')
 
 
 def test_a_shared_load_spends_only_its_waiters_deadline():

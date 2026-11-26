@@ -324,11 +324,6 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
 
     # === Server / MCP ===
-    'DAECORE_AUTO_REFRESH_ON_STALE': EnvVar(
-        'DAECORE_AUTO_REFRESH_ON_STALE', bool, False,
-        'Auto-trigger refresh when a read path detects a stale index',
-        OwnerCategory.SERVER,
-    ),
     'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC': EnvVar(
         'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', float, None,
         'Grace after an MCP tool or CLI retrieval deadline before the daemon '

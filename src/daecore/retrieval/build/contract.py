@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from daecore.chunk_identity import canonical_json, sha256_text
 from daecore.digests import is_sha256
 
-BUILD_STATE_VERSION = 10
+BUILD_STATE_VERSION = 11
 
 
 def embedding_semantic_sha256(
@@ -191,64 +191,9 @@ class BuildSemanticContract:
         )
 
 
-@dataclass(frozen=True, order=True)
-class SourceSnapshotItem:
-    """Current bytes for one stable source identity."""
-
-    workspace_id: str
-    source_name: str
-    normalized_path: str
-    content_sha256: str
-
-    def __post_init__(self) -> None:
-        if not self.workspace_id or not self.source_name or not self.normalized_path:
-            raise ValueError("source identity fields must not be empty")
-        if not is_sha256(self.content_sha256):
-            raise ValueError(
-                "source content sha256 must be 64 lowercase hexadecimal characters"
-            )
-
-    @property
-    def identity(self) -> tuple[str, str, str]:
-        return self.workspace_id, self.source_name, self.normalized_path
-
-
-@dataclass(frozen=True)
-class SourceRevision:
-    """Canonical complete source inventory for one build revision."""
-
-    items: tuple[SourceSnapshotItem, ...]
-
-    @classmethod
-    def from_items(
-        cls,
-        items: Iterable[SourceSnapshotItem],
-    ) -> SourceRevision:
-        by_identity: dict[tuple[str, str, str], SourceSnapshotItem] = {}
-        for item in items:
-            previous = by_identity.get(item.identity)
-            if previous is not None and previous.content_sha256 != item.content_sha256:
-                raise ValueError(
-                    "conflicting content hashes for source identity "
-                    f"{item.identity!r}"
-                )
-            by_identity[item.identity] = item
-        return cls(items=tuple(sorted(by_identity.values())))
-
-    @property
-    def canonical_json(self) -> str:
-        return canonical_json({"items": [asdict(item) for item in self.items]})
-
-    @property
-    def sha256(self) -> str:
-        return sha256_text(self.canonical_json)
-
-
 __all__ = [
     "ArtifactDigest",
     "BUILD_STATE_VERSION",
     "BuildSemanticContract",
-    "SourceRevision",
-    "SourceSnapshotItem",
     "embedding_semantic_sha256",
 ]

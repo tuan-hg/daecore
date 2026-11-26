@@ -7,13 +7,11 @@ import shutil
 from collections import Counter
 from contextlib import closing, contextmanager
 from types import SimpleNamespace
-from unittest import mock
 
-import numpy as np
 import pytest
 
 from daecore import filesystem_walk
-from daecore.config import load_authority_document, load_config, resolve_workspace_policy
+from daecore.config import load_authority_document, resolve_workspace_policy
 from daecore.eligibility import expand_paths, selected_by, survey_workspace, walk_discovered
 from daecore.filesystem_walk import (
     TraversalLimits,
@@ -22,9 +20,7 @@ from daecore.filesystem_walk import (
     physical_path,
 )
 from daecore.ignore_policy import WorkspaceIgnore
-from daecore.retrieval import embedders, rebuild
 from daecore.storage.index import connections, file_ledger
-from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 
 _NOTE = '# Note\n\nA decision and the reason for it, written for a person to read.\n'
 
@@ -69,41 +65,34 @@ def _listings(unlistable: pathlib.Path | None = None):
         yield listed
 
 
-class _Embedder:
-    def embed(self, texts, batch_size=None, parallel=None):
-        return [np.ones(768, dtype=np.float32) for _ in texts]
-
-    def close(self):
-        """No native model allocation to release."""
-
-
 @pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
 def test_the_survey_finds_each_file_a_build_keeps_a_row_for_with_its_owner(tmp_path):
     from tests._authority_fixtures import sync_authority_with_registry
+    from tests.indexing.test_ledger_candidate import _Workspaces
 
-    root = tmp_path / 'repo-a'
+    spaces = _Workspaces(tmp_path, {'ws-a': {}})
+    root = spaces.roots['ws-a']
     _notes(root, 'docs/guide.md', 'notes/plan.md', 'notes/build/output.md')
     (root / 'docs' / 'data.txt').write_text('a declared file of any suffix\n', encoding='utf-8')
     (root / 'docs' / 'empty.md').write_bytes(b'')
     (root / 'notes' / 'empty.md').write_bytes(b'')
     (root / '.gitignore').write_text('build/\n', encoding='utf-8')
-    register_workspace(WorkspaceEntry('ws-a', 'repo-a', str(root), added_at='2026-11-24T00:00:00Z'))
     sync_authority_with_registry({'ws-a': '[[workspace."ws-a".sources]]\nname = "docs"\npath = "docs"\nfiles = ["*"]\n'
                                           '[[workspace."ws-a".sources]]\nname = "again"\npath = "docs"\n'
-                                          'files = ["guide.md"]\n[workspace."ws-a".discovery]\ncascade = true\n'})
-    with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
-        rebuild.build_global_index(load_config(repo_root=root), load_registry())
-    with closing(connections.open_db(load_config(repo_root=root).index_path)) as conn:
+                                          'files = ["guide.md"]\n[workspace."ws-a".discovery]\nenabled = true\n'})
+    candidate, _ = spaces.candidate('ws-a')
+    with closing(connections.open_db(candidate)) as conn:
         rows = file_ledger.read_files(conn, 'ws-a')
 
     policy = resolve_workspace_policy(load_authority_document(), 'ws-a')
-    survey = survey_workspace(root, declarations=policy.sources, discovers=policy.cascade,
+    survey = survey_workspace(root, declarations=policy.sources, discovers=policy.discovery.enabled,
                               ignore_rules=WorkspaceIgnore(root, policy.ignore_patterns))
 
     # The same keys, lanes and owners as the rows a build wrote, and each file's metadata as it is now.
     assert {key: (seen.lane, seen.source_name) for key, seen in survey.files.items()} == {
         key: (row.lane, row.source_name) for key, row in rows.items()}
-    assert set(survey.files) == {'docs/data.txt', 'docs/empty.md', 'docs/guide.md', 'notes/plan.md'}
+    assert set(survey.files) == {'docs/data.txt', 'docs/guide.md', 'notes/plan.md'}
+    assert survey.selectors['docs/empty.md'] == ('docs',)
     info = (root / 'notes' / 'plan.md').stat()
     assert (survey.files['notes/plan.md'].size, survey.files['notes/plan.md'].mtime_ns) == (
         info.st_size, info.st_mtime_ns)
@@ -254,10 +243,12 @@ def test_a_folder_discovery_and_declarations_walk_is_listed_once(tmp_path):
     (root / 'docs' / 'sub' / 'table.csv').write_text('a,b\n', encoding='utf-8')
 
     with _listings() as listed:
-        survey = _survey(root, [_declared('tables', 'docs', ['*.csv']), _declared('all', 'docs', ['*'])])
+        survey = _survey(root, [_declared('tables', 'docs', ['*.csv']), _declared('all', 'docs', ['*']),
+                                _declared('missing', 'docs/absent/file.md'), _declared('other', 'docs/no.md')])
 
     assert set(listed.values()) == {1} and logical_path(physical_path(root / 'docs' / 'sub')) in listed
-    assert survey.declared_matches == {'tables': 1, 'all': 3}
+    assert survey.declared_matches == {'tables': 1, 'all': 3, 'missing': 0, 'other': 0}
+    assert survey.anchors['missing'] == ('docs/absent/file.md', 'missing')
 
 
 def test_a_survey_of_declarations_alone_never_lists_the_workspace_root(tmp_path):

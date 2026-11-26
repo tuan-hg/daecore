@@ -301,6 +301,7 @@ def test_source_link_crossing_canonical_sizing_still_blocks_undo(served, tmp_pat
     import json
     from contextlib import closing
     from copy import deepcopy
+    from pathlib import Path
 
     from daecore.config import Config, LiveReindexConfig, SourceConfig
     from daecore.documents.identity import document_id
@@ -310,14 +311,18 @@ def test_source_link_crossing_canonical_sizing_still_blocks_undo(served, tmp_pat
     from daecore.server.lifecycle import get_context
     from daecore.storage.index import connections
     from daecore.storage.index.document_reads import retained_document_texts
-    from daecore.workspace.registry import Registry, WorkspaceEntry
+    from daecore.workspace.registry import load_registry
+    from tests._authority_fixtures import sync_authority_with_registry
     from tests._helpers.chunk_geometry import character_geometry
     from tests._helpers.model_stubs import model_free_release_stack
 
     tools, base, store = served
     original, _replacement, _citing, _retired, _first, second = _return_to_retained(tools, store)
     geometry = character_geometry(1024)
-    path = tmp_path / ('record' + suffix)
+    registry = load_registry()
+    root = Path(registry.get('ws-test').root_path)
+    path = root / ('record' + suffix)
+    sync_authority_with_registry({'ws-test': f'[[workspace."ws-test".sources]]\nname = "records"\npath = "{path.name}"\n'})
 
     def names_target(rows):
         return any(original.id.startswith(link.target) for row in rows
@@ -334,7 +339,7 @@ def test_source_link_crossing_canonical_sizing_still_blocks_undo(served, tmp_pat
                 csv.writer(handle).writerows([['field'], [payload]])
         else:
             path.write_text(json.dumps({'field': payload}), encoding='utf-8')
-        outcome = get('auto')(path, 'records', {}, tmp_path)
+        outcome = get('auto')(path, 'records', {}, root)
         assert outcome.disposition == 'parsed' and names_target(outcome.chunks)
         bounded = geometry.canonicalize(deepcopy(outcome.chunks))
         if not names_target(bounded):
@@ -342,12 +347,11 @@ def test_source_link_crossing_canonical_sizing_still_blocks_undo(served, tmp_pat
     else:
         pytest.fail('the reference did not cross canonical sizing in the exercised parser output')
     served_config = get_context().config()
-    config = Config(repo_root=tmp_path, config_path=None, index_path=base,
+    config = Config(repo_root=root, config_path=None, index_path=base,
                     memory_root=served_config.memory_root, workspace_id='ws-test',
                     embedder_model=served_config.embedder_model, reranker_model=served_config.reranker_model,
                     live_reindex=LiveReindexConfig(),
                     sources=(SourceConfig(name='records', path=path.name, parser='auto'),))
-    registry = Registry(workspaces=(WorkspaceEntry(workspace_id='ws-test', display_name='test', root_path=str(tmp_path)),))
 
     class Embedder:
         def embed(self, texts, **_options):
@@ -359,7 +363,7 @@ def test_source_link_crossing_canonical_sizing_still_blocks_undo(served, tmp_pat
     from unittest.mock import patch
 
     with model_free_release_stack(geometry=geometry), patch('daecore.retrieval.embedders.make_embedder', return_value=Embedder()):
-        projected = build_global_index(config, registry, cold=True, workspace_config_overrides={'ws-test': config})
+        projected = build_global_index(config, registry, cold=True)
     assert 'publication_incomplete' not in projected, projected
     with closing(connections.open_db(base)) as connection:
         retained = [text for _unit, identity, _format, _digest, text in retained_document_texts(connection)

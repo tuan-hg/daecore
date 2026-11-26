@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS ledger_files (
     observed_at            TEXT,
     queued_at              TEXT,
     selected_as            TEXT,
+    selectors              TEXT NOT NULL DEFAULT '[]' CHECK (json_type(selectors) = 'array'),
     pending                TEXT CHECK (pending IS NULL OR pending IN ('read', 'confirm', 'withdraw', 'held')),
     mark_count             INTEGER NOT NULL DEFAULT 0 CHECK (mark_count >= 0),
     PRIMARY KEY (workspace_id, source_path),
@@ -97,6 +98,7 @@ CREATE TABLE IF NOT EXISTS ledger_workspaces (
     sweep_owed_reason   TEXT,
     policy_owed         TEXT CHECK ({_digest('policy_owed')}),
     membership_epoch    INTEGER NOT NULL DEFAULT 0 CHECK (membership_epoch >= 0),
+    declared_anchors    TEXT NOT NULL DEFAULT '{{}}' CHECK (json_type(declared_anchors) = 'object'),
     CHECK (sweep_covered >= 0 AND sweep_covered <= sweep_requested),
     CHECK ((sweep_owed_since IS NULL) = (sweep_owed_reason IS NULL)
            AND (sweep_owed_since IS NULL) = (sweep_covered = sweep_requested))
@@ -160,6 +162,7 @@ class LedgerFile:
     # A declared file's path below its owner's folder as the owner's last walk reached it, links included; empty when
     # the declaration names the file itself, and unknown until a walk records it.
     selected_as: str | None = None
+    selectors: str = '[]'
     # What the file is owed while it waits: ``read``, its turn with the ingestion step; ``withdraw``, a loss a
     # complete look proved; ``confirm``, a loss that needs such a look before it is applied; ``held``, a loss a
     # data-loss guard holds until sync.
@@ -195,6 +198,7 @@ class LedgerWorkspace:
     sweep_owed_reason: str | None = None
     policy_owed: str | None = None
     membership_epoch: int = 0
+    declared_anchors: str = '{}'
 
 
 _FILE_COLUMNS = tuple(field.name for field in fields(LedgerFile))
@@ -265,10 +269,11 @@ def wake(conn, workspace_id: str, source_paths, at: str) -> None:
 def move_files(conn, workspace_id: str, owners) -> None:
     """Give files their lane, owner and the path the owner's walk reached them by, inside the caller's transaction;
     what their stored passages were built under stays, so they keep serving until the ingestion step reads them
-    again. ``owners`` maps each path to ``(lane, owner, selected_as)``."""
+    again. Each path also keeps every declaration selecting it in stanza order."""
     conn.executemany(
-        'UPDATE ledger_files SET lane = ?, source_name = ?, selected_as = ? WHERE workspace_id = ? AND source_path = ?',
-        [(lane, name, spelling, workspace_id, path) for path, (lane, name, spelling) in owners.items()],
+        'UPDATE ledger_files SET lane = ?, source_name = ?, selected_as = ?, selectors = ? '
+        'WHERE workspace_id = ? AND source_path = ?',
+        [(*selection, workspace_id, path) for path, selection in owners.items()],
     )
 
 
@@ -376,6 +381,59 @@ def read_file(conn, workspace_id: str, source_path: str, *, due_at: str | None =
     return None if row is None else _file(row)
 
 
+def passage_faults(conn):
+    """Compare searchable passages with each file's stored owner and count in the same database snapshot."""
+    rows = conn.execute("""
+        WITH actual AS (
+            SELECT c.workspace_id, c.source_path, COUNT(*) AS n,
+                   MAX(c.origin IS NOT f.stored_lane
+                       OR c.source IS NOT COALESCE(f.stored_source_name, 'discovered')
+                       OR (c.origin = 'discovered' AND c.origin_subtype IS NOT 'convention')) AS wrong_owner
+            FROM chunks c LEFT JOIN ledger_files f USING (workspace_id, source_path)
+            WHERE c.memory_id IS NULL GROUP BY c.workspace_id, c.source_path
+        )
+        SELECT workspace_id, source_path, COALESCE(n, 0), COALESCE(passage_count, 0), wrong_owner
+        FROM actual FULL JOIN ledger_files USING (workspace_id, source_path)
+        WHERE COALESCE(n, 0) != COALESCE(passage_count, 0) OR wrong_owner
+    """)
+    for workspace_id, key, count, recorded, wrong_owner in rows:
+        if count != recorded:
+            yield f'{workspace_id}: {key} has {count} passages, its row records {recorded}'
+        elif wrong_owner:
+            yield f'{workspace_id}: {key} has passages built under another owner than its row records'
+
+
+def file_decisions(conn, workspace_id: str, *, source_path: str | None, attention_limit: int | None,
+                   fixable_reasons: tuple[str, ...], overdue_before: str) -> list[dict]:
+    """Read stored file states, putting warnings first when the caller bounds the list."""
+    query = """WITH decisions AS (
+        SELECT source_path, lane, source_name, verdict, reason, detail, notes, pending, attempt_cause,
+               passage_count, queued_at, COALESCE(queued_at, attempted_at, verdict_at, observed_at) AS since,
+               CASE WHEN verdict IS NULL THEN 'not_indexed_yet'
+                    WHEN verdict = 'indexed' AND attempt_cause IS NOT NULL THEN 'out_of_date'
+                    ELSE verdict END AS state
+        FROM ledger_files WHERE workspace_id=?"""
+    params = [workspace_id]
+    if source_path is not None:
+        query += ' AND source_path=?'
+        params.append(source_path)
+    query += """)
+        SELECT decisions.*,
+               ((state = 'left_out' AND reason IN (SELECT value FROM json_each(?)))
+                OR (state IN ('out_of_date', 'not_indexed_yet') AND julianday(since) < julianday(?))) AS needs_attention
+        FROM decisions"""
+    params.extend((json.dumps(fixable_reasons), overdue_before))
+    if attention_limit is not None:
+        # A capped list feeds the workspace warning too. Neutral rows must never hide its last warning.
+        query += """ WHERE pending IS NOT NULL OR attempt_cause IS NOT NULL OR verdict IS NULL
+                        OR (verdict IS 'left_out' AND reason IS NOT 'empty') OR notes IS NOT NULL
+                     ORDER BY needs_attention DESC, source_path LIMIT ?"""
+        params.append(attention_limit)
+    else:
+        query += ' ORDER BY source_path'
+    return [dict(row, needs_attention=bool(row['needs_attention'])) for row in conn.execute(query, params)]
+
+
 def read_workspace(conn, workspace_id: str) -> LedgerWorkspace | None:
     row = conn.execute(
         f"SELECT {', '.join(_WORKSPACE_COLUMNS)} FROM ledger_workspaces WHERE workspace_id = ?", (workspace_id,),
@@ -387,7 +445,7 @@ def read_workspace(conn, workspace_id: str) -> LedgerWorkspace | None:
 
 
 # What a file's row says the index holds and owes for it; attempts, observations, counters and times are left out.
-_MEMBERSHIP_FILE = ('lane', 'source_name', 'selected_as', 'stored_fingerprint', 'stored_reader', 'stored_lane',
+_MEMBERSHIP_FILE = ('lane', 'source_name', 'selected_as', 'selectors', 'stored_fingerprint', 'stored_reader', 'stored_lane',
                     'stored_source_name', 'stored_parser_options', 'passage_count', 'verdict', 'reason',
                     'verdict_fingerprint', 'verdict_reader', 'pending')
 
@@ -407,9 +465,9 @@ def membership(conn, workspace_id: str | None = None) -> Iterator[str]:
         values = tuple(row)
         yield f'file:{values[0]}\x00{values[1]}\x00{json.dumps(values[2:], ensure_ascii=False, separators=(",", ":"))}'
     for row in conn.execute('SELECT workspace_id, policy_sha256, policy_owed, ignore_files, walk_complete, '
-                            f'unlisted_folders FROM ledger_workspaces{where} ORDER BY workspace_id', bound):
+                            f'unlisted_folders, declared_anchors FROM ledger_workspaces{where} ORDER BY workspace_id', bound):
         values = tuple(row)
-        payload = [*values[1:4], bool(values[4]), sorted(json.loads(values[5]))]
+        payload = [*values[1:4], bool(values[4]), sorted(json.loads(values[5])), json.loads(values[6])]
         yield f'workspace:{values[0]}\x00{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}'
 
 
@@ -450,8 +508,10 @@ __all__ = [
     'holds_files',
     'init_file_ledger',
     'mark',
+    'file_decisions',
     'mark_counts',
     'membership',
+    'passage_faults',
     'move_files',
     'read_file',
     'read_files',

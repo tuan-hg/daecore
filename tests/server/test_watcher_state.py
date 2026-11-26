@@ -1,30 +1,26 @@
 """Corpus pause publication and watcher admission."""
-from types import SimpleNamespace
-from unittest.mock import patch
+import pytest
 
 from daecore.server import watch_routing
 
 
 def test_an_edit_waits_out_a_retired_registry_file_and_then_applies(watched_corpus, monkeypatch):
+    from hashlib import sha256
+
     from watchdog.events import FileModifiedEvent
 
     from daecore.paths import home
-    from daecore.retrieval import delta as delta_module
     from tests._helpers.watching import wait_for
 
-    applied = []
+    def stored():
+        row = watched_corpus.file('docs/note.md')
+        return row and row.verdict_fingerprint
 
-    def delta(_config, path, **_kwargs):
-        applied.append(path.read_text(encoding='utf-8'))
-        return {'action': 'modified', 'source_path': f'docs/{path.name}', 'inserted': 1, 'deleted': 0,
-                'unchanged': 0, 'chunk_count': 1}
-
-    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
     note = watched_corpus.root / 'docs' / 'note.md'
-    note.write_text('first', encoding='utf-8')
-    # Routing this edit remembers the registry it read.
+    note.write_bytes(b'first')
     watched_corpus.emit(FileModifiedEvent(str(note)))
-    wait_for(lambda: applied == ['first'])
+    wait_for(lambda: stored() == sha256(b'first').hexdigest())
+    wait_for(lambda: watched_corpus.serving.watchers.snapshot()['corpus']['inflight'] == 0)
     retired = home() / 'config.toml'
     retired.write_bytes(b'registry_version = 3\n')
     try:
@@ -32,71 +28,36 @@ def test_an_edit_waits_out_a_retired_registry_file_and_then_applies(watched_corp
         watched_corpus.emit(FileModifiedEvent(str(note)))
         # The remembered registry must not hide the refusal: nothing is queued or applied.
         queue = watched_corpus.serving.watchers.snapshot()['corpus']
-        assert (queue['queue_depth'], queue['inflight'], applied) == (0, 0, ['first'])
+        assert (queue['queue_depth'], queue['inflight']) == (0, 0)
+        assert stored() == sha256(b'first').hexdigest()
     finally:
         retired.unlink()
     # With the file gone, the daemon's maintenance ticks deliver the edit it kept; nothing is emitted again.
-    wait_for(lambda: watched_corpus.serving.watchers.reconcile_corpus() or applied == ['first', 'second'])
+    wait_for(lambda: watched_corpus.serving.watchers.reconcile_corpus() or stored() == sha256(b'second').hexdigest())
 
 
-def test_successful_full_build_clears_a_prior_corpus_pause(monkeypatch, tmp_path):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+@pytest.mark.parametrize('completed', [True, False], ids=['complete', 'withheld'])
+@pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
+def test_only_a_completed_full_refresh_clears_a_corpus_contract_pause(tmp_path, completed):
     from daecore.corpus_pause import latch_corpus_pause, read_corpus_pause
     from daecore.retrieval import rebuild
-    from daecore.retrieval.build import global_build
-    from daecore.storage.index import connections
+    from daecore.workspace.registry import load_registry
+    from tests.indexing.test_ledger_candidate import _note, _Workspaces
 
-    latch_corpus_pause(
-        scope='ws-a',
-        reason='passage_geometry_drift',
-        detail='old geometry',
-        required_action='daecore refresh --all',
-    )
-    registry = SimpleNamespace(workspaces=[object()])
-    config = SimpleNamespace(index_path=tmp_path / 'index.db')
-    with (
-        patch(
-            'daecore.storage.index.generations.generation_lease'
-        ) as generation_lease,
-        patch.object(
-            global_build, 'build_global_index_leased', return_value={'ok': True},
-        ),
-        patch.object(connections, 'open_db', side_effect=OSError('metadata unavailable')),
-    ):
-        generation_lease.return_value.__enter__.return_value = None
-        generation_lease.return_value.__exit__.return_value = False
-        result = rebuild.build_global_index(config, registry)
-
-    assert result['ok'] is True
-    assert read_corpus_pause() is None
-
-
-def test_incomplete_full_publication_keeps_corpus_pause(monkeypatch, tmp_path):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.corpus_pause import latch_corpus_pause, read_corpus_pause
-    from daecore.retrieval import rebuild
-    from daecore.retrieval.build import global_build
-
-    latch_corpus_pause(
-        scope='ws-a',
-        reason='passage_geometry_drift',
-        detail='old geometry',
-        required_action='daecore refresh --all',
-    )
-    config = SimpleNamespace(index_path=tmp_path / 'index.db')
-    with (
-        patch('daecore.storage.index.generations.generation_lease') as lease,
-        patch.object(
-            global_build,
-            'build_global_index_leased',
-            return_value={'publication_incomplete': 'sources did not settle'},
-        ),
-    ):
-        lease.return_value.__enter__.return_value = None
-        lease.return_value.__exit__.return_value = False
-        rebuild.build_global_index(config, SimpleNamespace(workspaces=[object()]))
-
-    assert read_corpus_pause(scope='ws-a') is not None
+    work = _Workspaces(tmp_path, {'ws-a': {'doc.md': _note('Before')}})
+    latch_corpus_pause(scope='*', reason='passage_geometry_drift', detail='old geometry',
+                       required_action='daecore refresh --all')
+    work.write('ws-a', 'doc.md', _note('After'))
+    def validate(_candidate):
+        if not completed:
+            raise ValueError('do not publish')
+    if completed:
+        result = rebuild.rebuild_index(work.config, load_registry(), precommit_validator=validate)
+        assert result['generation'] == 2
+    else:
+        with pytest.raises(ValueError, match='do not publish'):
+            rebuild.rebuild_index(work.config, load_registry(), precommit_validator=validate)
+    assert (read_corpus_pause(scope='*') is None) == completed
 
 
 def test_refused_admission_defers_unless_positively_disabled(monkeypatch):

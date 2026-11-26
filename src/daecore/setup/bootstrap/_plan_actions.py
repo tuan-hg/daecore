@@ -146,15 +146,8 @@ def apply_refresh(
         term.step('skip', 'Workspace repair', detail=plan.detail, stream=sys.stdout)
         return 0
     if plan.frozen_inputs is not None:
-        from daecore.retrieval.build.discovery import validated_source_snapshots
-
         try:
-            # The approved snapshot is indexed. Host files written into a
-            # workspace after planning are later changes for the next sync.
             plan.frozen_inputs.validate()
-            for _workspace_id, workspace_config in plan.workspace_configs:
-                if workspace_config is not None:
-                    validated_source_snapshots(workspace_config)
         except Exception as exc:  # noqa: BLE001 - uncertain approval inputs fail closed
             term.step(
                 'fail',

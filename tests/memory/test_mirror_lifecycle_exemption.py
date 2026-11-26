@@ -34,7 +34,7 @@ ANCIENT = NOW - timedelta(days=400)
 _SUBTYPE_FOR = {
     Origin.IMPORTED: 'native_import',
     Origin.DECLARED: None,
-    Origin.DISCOVERED: 'cascade',
+    Origin.DISCOVERED: 'convention',
     Origin.AUTHORED: 'agent',
 }
 _MIRRORED = (Origin.IMPORTED,)

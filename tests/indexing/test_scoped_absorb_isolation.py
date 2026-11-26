@@ -8,7 +8,7 @@ import pytest
 
 from daecore.documents.identity import document_id
 from daecore.retrieval.rebuild import build_workspace_index
-from daecore.storage.index import connections, ingestion_reports
+from daecore.storage.index import connections, file_ledger
 from daecore.storage.index.document_reads import read_document_by_id
 from daecore.workspace.registry import Registry
 from tests._helpers.chunk_geometry import character_geometry
@@ -23,7 +23,7 @@ from tests.indexing.test_scoped_absorb import (
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
 
 
-def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
+def test_scoped_update_leaves_other_workspace_bytes_and_ledger_unchanged(
     tmp_path,
     monkeypatch,
 ):
@@ -64,14 +64,8 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
                 "WHERE c.workspace_id = 'ws-b'"
             )
         }
-        ws_a_report = ingestion_reports.verify_ingestion_report(
-            before,
-            "ws-a",
-        ).report_sha256
-        ws_b_report = ingestion_reports.verify_ingestion_report(
-            before,
-            "ws-b",
-        ).report_sha256
+        ws_a_files = file_ledger.read_files(before, "ws-a")
+        ws_b_files = file_ledger.read_files(before, "ws-b")
     finally:
         before.close()
     assert ws_b_ids
@@ -118,14 +112,8 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
                 "WHERE c.workspace_id = 'ws-b'"
             )
         } == ws_b_vectors
-        assert ingestion_reports.verify_ingestion_report(
-            after,
-            "ws-a",
-        ).report_sha256 != ws_a_report
-        assert ingestion_reports.verify_ingestion_report(
-            after,
-            "ws-b",
-        ).report_sha256 == ws_b_report
+        assert file_ledger.read_files(after, "ws-a") != ws_a_files
+        assert file_ledger.read_files(after, "ws-b") == ws_b_files
     finally:
         after.close()
 

@@ -15,7 +15,6 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from daecore.retrieval.build import discovery
 from daecore.retrieval.build import residency as build_residency
 from daecore.retrieval.build.discovery import EmptyRebuildError
 from daecore.retrieval.rebuild import build_global_index, build_workspace_index
@@ -52,8 +51,11 @@ class _FakeEmbedder:
         self._seed = seed
 
     def embed(self, texts, batch_size=None, parallel=None):
-        rng = np.random.default_rng(self._seed)
-        for _ in texts:
+        from hashlib import sha256
+
+        for text in texts:
+            seed = int.from_bytes(sha256(text.encode()).digest()[:8]) ^ self._seed
+            rng = np.random.default_rng(seed)
             vec = rng.random(self._dim).astype(np.float32)
             # Normalise so cosine sim works
             vec /= np.linalg.norm(vec) + 1e-9
@@ -146,13 +148,6 @@ class TestFallbacksToFullRebuild:
     """build_workspace_index falls back to build_global_index when safe
     conditions for a scoped update are not met."""
 
-    def _sentinel_rebuild(self, called_flag):
-        """Return a function that sets called_flag[0]=True and returns a stub."""
-        def _fn(config, registry, **kwargs):
-            called_flag[0] = True
-            return {"chunk_count": 0, "workspaces": 0}
-        return _fn
-
     def test_default_full_rebuild_recovers_missing_shared_payloads(self, tmp_path, monkeypatch):
         from contextlib import closing
 
@@ -186,16 +181,11 @@ class TestFallbacksToFullRebuild:
         registry = Registry(workspaces=(entry_a, entry_b))
 
         index_path = tmp_path / "home" / "index.db"
-        # index_path does NOT exist yet
-        cfg = _load_config(root_a, index_path)
-
-        called = [False]
-        with mock.patch("daecore.retrieval.rebuild.build_global_index",
-                        side_effect=self._sentinel_rebuild(called)):
-            with _patch_embedder():
-                build_workspace_index(cfg, registry, "ws-a")
-
-        assert called[0], "should have fallen back to build_global_index"
+        _persist_registry_and_stanzas(registry)
+        with _patch_embedder():
+            result = build_workspace_index(_load_config(root_a, index_path), registry, 'ws-a')
+        assert result['mode'] == 'full'
+        assert result['workspace_chunks'] == {'ws-a': 1, 'ws-b': 1}
 
     def test_unpopulated_index_triggers_full_rebuild(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
@@ -211,13 +201,10 @@ class TestFallbacksToFullRebuild:
         registry = Registry(workspaces=(_make_entry("ws-a", root_a),))
         _persist_registry_and_stanzas(registry)
 
-        called = [False]
-        with mock.patch("daecore.retrieval.rebuild.build_global_index",
-                        side_effect=self._sentinel_rebuild(called)):
-            with _patch_embedder():
-                build_workspace_index(_load_config(root_a, index_path), registry, "ws-a")
-
-        assert called[0], "an index without rows should fall back to build_global_index"
+        with _patch_embedder():
+            result = build_workspace_index(_load_config(root_a, index_path), registry, 'ws-a')
+        assert result['workspace_chunks'] == {'ws-a': 1}
+        assert index_exists(index_path)
 
     def test_embedder_mismatch_triggers_full_rebuild(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
@@ -248,39 +235,23 @@ class TestFallbacksToFullRebuild:
             is_global=True,
         )
 
-        overrides = {"ws-a": cfg_mismatched}
         from daecore.retrieval.rebuild import rebuild_index
 
-        with mock.patch(
-            "daecore.retrieval.rebuild.build_global_index",
-            return_value={"status": "rebuilt"},
-        ) as rebuild:
-            with _patch_embedder():
-                rebuild_index(
-                    cfg_mismatched,
-                    registry,
-                    workspace_id="ws-a",
-                    workspace_config_overrides=overrides,
-                )
-
-        rebuild.assert_called_once_with(
-            cfg_mismatched,
-            registry,
-            workspace_config_overrides=overrides,
-            # Operator absorb stays non-preemptible through the fallback: a
-            # concurrent manual refresh must not silently cancel it.
-            yield_to_manual_priority=False,
-        )
+        with _patch_embedder():
+            result = rebuild_index(cfg_mismatched, registry, workspace_id='ws-a')
+        assert result['mode'] == 'full'
+        assert set(result['workspace_chunks']) == {'ws-a', 'ws-b'}
+        assert result['embedded'] >= 2
 
 
 # ---------------------------------------------------------------------------
 # Test 3: manifest written for toml-less targets
 # ---------------------------------------------------------------------------
 
-class TestManifestWritten:
-    """A toml-less workspace write workspace_source_manifest:<id> meta."""
+class TestDiscoveryEvidence:
+    """A scoped build keeps the decisions of a workspace that uses discovery alone."""
 
-    def test_toml_less_workspace_writes_manifest(self, tmp_path, monkeypatch):
+    def test_a_scoped_build_records_the_files_its_workspace_discovers(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
         monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
 
@@ -299,115 +270,29 @@ class TestManifestWritten:
             encoding="utf-8",
         )
 
-        index_path = tmp_path / "home" / "index.db"
-        index_path.parent.mkdir(parents=True, exist_ok=True)
+        from contextlib import closing
+        from hashlib import sha256
 
-        # Seed: build initial two-workspace index (anchor + source-less)
-        entry_anchor = _make_entry("ws-anchor", root_anchor)
-        entry_tl = _make_entry("ws-sourceless", root_toml_less)
-        registry = Registry(workspaces=(entry_anchor, entry_tl))
-        _persist_registry_and_stanzas(registry, {"ws-sourceless": ""})
-        cfg_anchor = _load_config(root_anchor, index_path)
+        from daecore.storage.index import file_ledger
 
-        with _patch_embedder(seed=1), mock.patch(
-            'daecore.retrieval.build.discovery.validated_discovery_inventory',
-            wraps=discovery.validated_discovery_inventory,
-        ) as global_validate:
-            with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-                build_global_index(cfg_anchor, registry)
-        assert global_validate.call_count == 2, (
-            'each discovery workspace is revalidated once, immediately before '
-            'the generation pointer flip; pure drift publishes with a note '
-            'instead of discarding, so the former mid-build re-check is gone'
-        )
+        index_path = tmp_path / 'home' / 'index.db'
+        registry = Registry(workspaces=(_make_entry('ws-anchor', root_anchor),
+                                        _make_entry('ws-sourceless', root_toml_less)))
+        _persist_registry_and_stanzas(registry, {'ws-sourceless': ''})
+        config = _load_config(root_anchor, index_path)
+        with _patch_embedder():
+            build_global_index(config, registry)
+            source = docs_tl / 'doc.md'
+            source.write_text('# Changed\n\nThe workspace still discovers this file.', encoding='utf8')
+            result = build_workspace_index(config, registry, 'ws-sourceless')
+        assert result.get('scoped') is True
+        with closing(connections.open_db_readonly(index_path)) as conn:
+            row = file_ledger.read_file(conn, 'ws-sourceless', 'docs/doc.md')
+            assert row.lane == row.stored_lane == 'discovered'
+            assert row.stored_fingerprint == sha256(source.read_bytes()).hexdigest()
+            assert file_ledger.read_workspace(conn, 'ws-sourceless').walk_complete
+            assert file_ledger.read_file(conn, 'ws-anchor', 'docs/main.md').lane == 'declared'
 
-        assert index_exists(index_path)
-
-        # Now do a scoped re-absorb of ws-sourceless via build_workspace_index
-        # We patch resolve_workspace_config to return a minimal autodetect config
-        # so we don't need the real admission cascade to run.
-        import dataclasses
-
-        from daecore.config import load_config as _lc
-
-        # Build a minimal config for the source-less workspace pointing at its docs
-        toml_less_cfg = _lc(repo_root=root_toml_less)
-        # Redirect sources path to the toml-less docs
-        from daecore.admission.receipt import receipt_for_workspace
-
-        admission_report = receipt_for_workspace(
-            root_toml_less,
-            capture_content_snapshot=True,
-        )
-        from daecore.retrieval.workspace_resolution import (
-            sources_from_admission_report,
-        )
-
-        toml_less_cfg = dataclasses.replace(
-            toml_less_cfg,
-            workspace_id="ws-sourceless",
-            repo_root=root_toml_less,
-            embedder_model=_MODEL,
-            is_global=False,
-            sources=sources_from_admission_report(admission_report),
-            discovery_inventory=admission_report.discovery_inventory,
-            admission_report=admission_report,
-            discovery_content_snapshot_store=admission_report.content_snapshot_store,
-        )
-        toml_less_cfg = discovery.freeze_build_source_plan(toml_less_cfg)
-
-        def _fake_resolve(entry, *, embedder_model, freeze_inputs=False,
-                          manifest_index_path=None):
-            if entry.workspace_id == "ws-sourceless":
-                return toml_less_cfg
-            return None
-
-        with mock.patch("daecore.retrieval.workspace_resolution.resolve_workspace_config",
-                        side_effect=_fake_resolve), mock.patch(
-            'daecore.retrieval.build.discovery.validated_discovery_inventory',
-            wraps=discovery.validated_discovery_inventory,
-        ) as scoped_validate:
-            with _patch_embedder(seed=2):
-                with mock.patch.dict(os.environ):
-                    os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-                    build_workspace_index(cfg_anchor, registry, "ws-sourceless")
-        assert scoped_validate.call_count == 1, (
-            'scoped publication revalidates once, immediately before its '
-            'pointer flip'
-        )
-
-        # The toml-less workspace should have written a manifest meta key
-        # (because root_toml_less has no daecore.toml)
-        conn_m = connections.open_db(str(index_path))
-        manifest_key = "workspace_source_manifest:ws-sourceless"
-        manifest_val = metadata.get_meta(conn_m, manifest_key)
-        inventory_key = "workspace_discovery_inventory:ws-sourceless"
-        inventory_val = metadata.get_meta(conn_m, inventory_key)
-        conn_m.close()
-
-        assert manifest_val is not None, (
-            f"expected manifest key '{manifest_key}' to be written to daecore_meta"
-        )
-        import json
-        parsed = json.loads(manifest_val)
-        assert set(parsed) == {"config", "admission_report", "payload_sha256"}
-        assert parsed["config"]["sources"]
-        assert parsed["admission_report"]["discovery_inventory"]["complete"] is True
-        assert inventory_val is not None, (
-            f"expected discovery inventory key '{inventory_key}' to be written"
-        )
-        inventory = json.loads(inventory_val)
-        assert inventory['complete'] is True
-        assert any(
-            item['path'] == 'docs/doc.md'
-            for item in inventory['candidates']
-        )
-
-
-# ---------------------------------------------------------------------------
-# Test 4: scoped absorb must NOT delete origin-memory rows
-# ---------------------------------------------------------------------------
 
 class TestScopedAbsorbPreservesMemoryRows:
     """build_workspace_index must not delete memory rows whose origin
@@ -592,9 +477,56 @@ def test_a_scoped_build_keeps_each_passage_its_own_vector(tmp_path, monkeypatch)
         result = build_workspace_index(_load_config(root, index_path), registry, "ws-a")
 
     assert result.get("scoped") is True
-    assert result["cached"] == 2
+    assert result['start'] == 'copy' and result['embedded'] == 0
     with closing(connections.open_db(index_path)) as conn:
         assert _vectors(conn) == before
+
+
+def test_a_scoped_build_gives_a_kept_passage_whose_text_changed_its_new_texts_vector(tmp_path, monkeypatch):
+    """An edit can change a kept passage's exact text without changing its identity, as when an added section makes
+    the parser cut a one-section note into sections. The passage must then take its new text's vector, or vector
+    search matches its old text until a full rebuild."""
+    from contextlib import closing
+
+    from daecore.storage.index import vector_encoding
+    from daecore.storage.index.payloads import hydrate_text_rows
+    from daecore.storage.index.search_atoms import chunk_vector_relation
+
+    def passages():
+        """Each passage of the note: its exact text, and the vector stored for it."""
+        with closing(connections.open_db(index_path)) as conn:
+            rows = hydrate_text_rows(conn, conn.execute(
+                f"SELECT c.id, c.content_ref, v.embedding_ref FROM chunks c "
+                f"LEFT JOIN {chunk_vector_relation(conn)} v ON v.rowid = c.rowid "
+                "WHERE c.memory_id IS NULL AND c.source_path = 'docs/main.md'").fetchall())
+            stored = iter(conn.payloads.read(row['embedding_ref'] for row in rows if row['embedding_ref'] is not None))
+            return {row['id']: (row['content'], None if row['embedding_ref'] is None else next(stored))
+                    for row in rows}
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
+    note = "# a.md\n\nThe a.md note records a decision and the reason for it, for a person to read.\n"
+    root = _make_ws_root(tmp_path, "ws-a", note)
+    index_path = tmp_path / "home" / "index.db"
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    registry = Registry(workspaces=(_make_entry("ws-a", root),))
+    _persist_registry_and_stanzas(registry)
+    # One embedder for both builds, so each text has one vector whichever build stored it.
+    with _patch_embedder():
+        build_global_index(_load_config(root, index_path), registry)
+    before = passages()
+    (root / "docs" / "main.md").write_text(note + "\n## Later\n\nA section added after the first build.\n",
+                                           encoding="utf-8")
+
+    with _patch_embedder():
+        build_workspace_index(_load_config(root, index_path), registry, "ws-a")
+
+    after = passages()
+    assert [chunk_id for chunk_id in before if chunk_id in after and before[chunk_id][0] != after[chunk_id][0]]
+    embedder = _FakeEmbedder()
+    assert {chunk_id: vector for chunk_id, (_text, vector) in after.items()} == {
+        chunk_id: vector_encoding.pack_embedding(next(embedder.embed([text])))
+        for chunk_id, (text, _vector) in after.items()}
 
 
 def test_a_scoped_build_reuses_a_text_another_workspace_holds_and_leaves_it_its_vector(tmp_path, monkeypatch):
@@ -626,7 +558,7 @@ def test_a_scoped_build_reuses_a_text_another_workspace_holds_and_leaves_it_its_
         result = build_workspace_index(_load_config(root_a, index_path), registry, "ws-a")
 
     # The text is embedded nowhere: it takes the vector the other workspace's passage holds.
-    assert (result["embedded"], result["cached"]) == (0, 2)
+    assert result['start'] == 'copy' and result['embedded'] == 0
     assert set(held("ws-a").values()) >= set(before.values())
 
     (root_a / "docs" / "shared.md").unlink()
@@ -660,27 +592,8 @@ def test_a_scoped_build_reuses_no_vector_the_index_stored_under_another_sequence
     with _patch_embedder(seed=2):
         result = build_workspace_index(_load_config(root, index_path), registry, "ws-a")
 
-    assert result.get("scoped") is True
+    assert result["mode"] == "full"
     assert (result["embedded"], result["cached"]) == (2, 0)
-
-
-def test_stored_vectors_are_reused_only_from_the_same_embedder_dim_and_sequence_budget(tmp_path, monkeypatch):
-    from daecore.retrieval import freshness
-
-    conn = connections.open_db(tmp_path / "index.db", encryption_key=b"v" * 32)
-    try:
-        chunk_projection.init_schema(conn, embed_dim=3)
-        for key, value in (("embedder_model", "model-a"), ("embedder_dim", "3"), ("embedder_max_seq", "512")):
-            metadata.set_meta(conn, key, value)
-        monkeypatch.setattr("daecore.config.effective_embedder_max_seq", lambda _model: 512)
-        assert freshness.stored_vectors_comparable(conn, embedder_model="model-a", embed_dim=3)
-        assert not freshness.stored_vectors_comparable(conn, embedder_model="model-b", embed_dim=3)
-        assert not freshness.stored_vectors_comparable(conn, embedder_model="model-a", embed_dim=4)
-        # A clamp change alters neither the model nor the dim.
-        monkeypatch.setattr("daecore.config.effective_embedder_max_seq", lambda _model: 1024)
-        assert not freshness.stored_vectors_comparable(conn, embedder_model="model-a", embed_dim=3)
-    finally:
-        conn.close()
 
 
 def test_a_discovery_only_workspace_that_empties_is_refused(tmp_path, monkeypatch):
@@ -749,7 +662,7 @@ def _repoint_to_zero_match(root: Path) -> None:
     resolves to no files). The workspace id is the root's directory name
     (this module's fixture convention).
 
-    `cascade = false`: under the two-lane hybrid discovery model, a declared
+    `enabled = false`: under the two-lane hybrid discovery model, a declared
     source matching zero files no longer means the WHOLE workspace yields
     zero chunks by default — the discovery lane would otherwise sweep the
     repo remainder and re-admit the workspace's real doc(s) via convention
@@ -770,7 +683,7 @@ def _repoint_to_zero_match(root: Path) -> None:
     }
     bodies.setdefault(wsid, "")
     bodies[wsid] = (
-        f'[workspace."{wsid}".discovery]\ncascade = false\n'
+        f'[workspace."{wsid}".discovery]\nenabled = false\n'
         + docs_source_stanza(wsid, files=("*.no-such-extension",))
     )
     write_stanzas(bodies)

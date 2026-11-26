@@ -61,7 +61,7 @@ CURRENT = {
     'setup.codex': ('approval_mode',),
     'workspace."ws-a"': ('sources', 'ignore', 'discovery'),
     'workspace."ws-a".ignore': ('patterns',),
-    'workspace."ws-a".discovery': ('cascade',),
+    'workspace."ws-a".discovery': ('enabled',),
     'workspace."ws-a".sources[0]': ('name', 'path', 'files', 'parser_options'),
     'workspace."ws-a".sources[0].parser_options': (
         'chunking', 'csv_rows_per_chunk', 'date_field', 'date_from_filename',
@@ -78,6 +78,7 @@ RETIRED = {
     'daemon': ('idle_timeout_sec',),
     'setup.daemon': ('bind_host',),
     'workspace."ws-a"': ('archive',),
+    'workspace."ws-a".discovery': ('cascade',),
     'workspace."ws-a".sources[0]': ('purpose', 'examples', 'embedding_eligible', 'parser',
                                     'reconstitute', 'origin', 'origin_subtype', 'sealed'),
 }
@@ -126,7 +127,7 @@ approval_mode = "approve"
 [workspace."ws-a".ignore]
 patterns = []
 [workspace."ws-a".discovery]
-cascade = true
+enabled = true
 [[workspace."ws-a".sources]]
 name = "docs"
 path = "docs"

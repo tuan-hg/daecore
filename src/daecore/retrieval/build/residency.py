@@ -146,14 +146,9 @@ def residency_gate(config: Config, build_class, *, embedder_providers=None):
     can exist, escalating to the offline maintenance path when a live build
     cannot fit its models.
 
-    Called ahead of workspace resolution on purpose: the admission Stage-3
-    embedder is the earliest session a build constructs, so the escalation check
-    has to fire before the first `resolve_workspace_config`, or a live build
-    could load a model it was about to be told it has no room for. Under an
-    already-offline-postured context the daemon is fenced and this build owns the
-    machine, but an offline verdict still refuses because the fence cannot
-    manufacture memory. DELTA/scoped builds are never gated (an incremental
-    update never escalates); see `build_workspace_index`."""
+    The global builder checks capacity before it creates its embedder lease.
+    Even with the daemon fenced, an offline verdict refuses the build if the
+    models cannot fit. Scoped builds and single-file updates do not escalate."""
     memory = capture_build_memory(
         getattr(config, 'embedder_model', None) or model_policy.EMBED_MODEL,
         embedder_providers=embedder_providers,

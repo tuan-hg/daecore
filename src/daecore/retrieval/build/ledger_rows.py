@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
 from daecore.chunk_identity import canonical_json
-from daecore.storage.index.file_ledger import LedgerFile, LedgerWorkspace
+from daecore.storage.index.file_ledger import LedgerFile
 
 # A file clock as coarse as two seconds can hide a same-size edit made just after a read this close to the
 # file's modified time, so such a read is fingerprinted once more by the next sweep.
@@ -123,46 +123,10 @@ def _decided_row(config, source, source_path: str, outcome, passage_count: int) 
     )
 
 
-def refusal_rows(config) -> list[LedgerFile]:
-    """Discovery's refusals, which no parser reads: a native document whose text could not be extracted.
-
-    They carry no fingerprint. The receipt names a document over its size limit by a hash of its size, not of
-    its bytes, and does not say which refusals read the bytes.
-    """
-    report = getattr(config, 'admission_report', None)
-    if report is None:
-        return []
-    workspace_id = str(config.workspace_id or '')
-    return [
-        LedgerFile(
-            workspace_id, verdict.rel_path, 'discovered', verdict='left_out', reason='refused',
-            detail=verdict.reason, verdict_reader=canonical_json({'discovery': verdict.stage}),
-        )
-        for verdict in report.rejected
-    ]
-
-
-def refusal_row(config, source_path: str) -> LedgerFile | None:
-    """One path's refusal, from the receipt a per-file update patched for it, or None when it is not refused."""
-    return next((row for row in refusal_rows(config) if row.source_path == source_path), None)
-
-
-def workspace_row(config) -> LedgerWorkspace:
-    """The policy a workspace's walk ran under, and the ignore files it read."""
-    report = getattr(config, 'admission_report', None)
-    inventory = getattr(config, 'discovery_inventory', None) or getattr(report, 'discovery_inventory', None)
-    if inventory is None:
-        return LedgerWorkspace(str(config.workspace_id or ''), getattr(config, 'policy_hash', None), '[]', True)
-    return LedgerWorkspace(
-        str(config.workspace_id or ''), inventory.ignore_sha256,
-        ignore_files_json(getattr(inventory, 'ignore_files', ())), bool(inventory.complete), inventory.error,
-    )
-
-
 def ignore_files_json(ignore_files) -> str:
     """How a workspace's record keeps the ignore files a walk read: path, in-tree flag and digest, in order."""
     return json.dumps([list(item) for item in sorted(ignore_files)], separators=(',', ':'))
 
 
 __all__ = ['built_under', 'file_row', 'ignore_files_json', 'lane_of', 'ledger_time', 'reader_identity',
-           'refusal_row', 'refusal_rows', 'stamped', 'workspace_row']
+           'stamped']

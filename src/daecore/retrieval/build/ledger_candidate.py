@@ -3,32 +3,42 @@
 The candidate starts as a copy of the served generation when that generation was cut and embedded under this
 build's contracts, and empty otherwise, or when the build is cold. Each workspace the build brings up to date is
 compared with its files by the sweep and read by the ingestion step, file by file; in a copy, every other workspace
-keeps what the copy holds. The candidate is then sealed with the build's receipt. Nothing here publishes: the
-routes that switch to this candidate arrive with the cutover.
+keeps what the copy holds. Publication uses the receipt sealed with the finished candidate.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import time
 from collections.abc import Callable, Mapping
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
 from uuid import uuid4
 
-from daecore import envconf, file_probe
+from daecore import envconf, file_probe, term
 from daecore.chunk_identity import canonical_json
 from daecore.config import Config
+from daecore.digests import is_sha256
 from daecore.eligibility import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval import embedders, freshness, sweep
-from daecore.retrieval.build import candidate, identity, pipeline, precommit, state, vectors
+from daecore.retrieval.build import (
+    candidate,
+    discovery,
+    identity,
+    pipeline,
+    precommit,
+    state,
+    vectors,
+)
 from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.metrics import BuildMetrics
-from daecore.retrieval.corpus_date import GitState
-from daecore.storage.index import chunk_projection, file_ledger, generations, metadata, search_atoms
+from daecore.schema_versions import INDEX_SCHEMA_VERSION
+from daecore.storage.index import chunk_projection, file_ledger, metadata, search_atoms
 from daecore.storage.index.document_reads import retained_document_texts
 
 
@@ -55,6 +65,15 @@ class CandidateWorkspace:
     entry: object
     config: Config | None
     policy: object
+    approved_identity: str | None = None
+
+    @classmethod
+    def from_policy(cls, installation: Config, entry, policy) -> CandidateWorkspace:
+        """Bind the installation's reader settings to this workspace, without opening or enumerating its files."""
+        config = replace(installation, repo_root=Path(entry.root_path), workspace_id=entry.workspace_id, is_global=False,
+                         sources=policy.sources, ignore_patterns=policy.ignore_patterns, policy_hash=policy.policy_hash,
+                         discovery=policy.discovery)
+        return cls(entry, config, policy)
 
     @property
     def workspace_id(self) -> str:
@@ -64,12 +83,16 @@ class CandidateWorkspace:
     def root(self) -> Path:
         return Path(self.entry.root_path)
 
+    @property
+    def approval_root(self) -> list[str | None]:
+        return [self.entry.root_path, self.approved_identity]
+
     def ignore_rules(self) -> WorkspaceIgnore:
         return WorkspaceIgnore(self.root, self.policy.ignore_patterns)
 
     def survey(self):
         return survey_workspace(self.root, declarations=self.policy.sources,
-                                discovers=not self.policy.sources or self.policy.cascade,
+                                discovers=self.policy.discovery.enabled,
                                 ignore_rules=self.ignore_rules())
 
 
@@ -92,6 +115,7 @@ class Approval:
     ignore_files: tuple[tuple[str, bool, str | None], ...]
     files: dict[str, tuple[str, str | None, str | None, tuple[str, ...]]]
     declared_matches: dict[str, int]
+    anchors: dict[str, tuple[str, str]]
 
     @classmethod
     def listed(cls, policy, survey) -> Approval:
@@ -99,11 +123,46 @@ class Approval:
         return cls(policy.policy_hash, tuple(sorted(tuple(item) for item in survey.ignore_files)),
                    {key: (seen.lane, seen.source_name, seen.spelling, survey.selectors.get(key, ()))
                     for key, seen in survey.files.items()},
-                   dict(survey.declared_matches))
+                   dict(survey.declared_matches), dict(survey.anchors))
+
+    def export(self) -> dict:
+        """The exact selection and rules that travel with the approval, without file contents."""
+        return asdict(self)
+
+    @classmethod
+    def from_export(cls, data: dict) -> Approval:
+        """Restore an approval from its JSON representation; missing evidence cannot grant approval."""
+        try:
+            if set(data) != {'policy_sha256', 'ignore_files', 'files', 'declared_matches', 'anchors'}:
+                raise ValueError('missing or unexpected fields')
+            if not is_sha256(data['policy_sha256']) or not isinstance(data['ignore_files'], list):
+                raise ValueError('invalid rule evidence')
+            ignores = tuple((path, local, digest) for path, local, digest in data['ignore_files'])
+            if any(not isinstance(path, str) or type(local) is not bool or digest is not None and not is_sha256(digest)
+                   for path, local, digest in ignores):
+                raise ValueError('invalid ignore file')
+            matches = data['declared_matches']
+            anchors = {name: (path, kind) for name, (path, kind) in data['anchors'].items()}
+            if any(type(n) is not int or n < 0 or name not in anchors for name, n in matches.items()) or any(
+                    not isinstance(path, str) or kind not in ('file', 'folder', 'missing', 'unlistable')
+                    for path, kind in anchors.values()):
+                raise ValueError('invalid declaration')
+            files = {}
+            for key, (lane, owner, spelling, selectors) in data['files'].items():
+                if not isinstance(selectors, list) or any(name not in matches for name in selectors):
+                    raise ValueError('invalid selecting declarations')
+                if (not key or Path(key).is_absolute() or '..' in Path(key).parts or
+                    not ((lane, owner, spelling, selectors) == ('discovered', None, None, []) or
+                         lane == 'declared' and selectors and selectors[0] == owner and isinstance(spelling, str))):
+                    raise ValueError('invalid file selection')
+                files[key] = lane, owner, spelling, tuple(selectors)
+            return cls(data['policy_sha256'], ignores, files, dict(matches), anchors)
+        except (AttributeError, TypeError, ValueError, KeyError) as exc:
+            raise ValueError(f'invalid workspace approval: {exc}') from exc
 
     @property
     def sha256(self) -> str:
-        return hashlib.sha256(canonical_json(asdict(self)).encode('utf-8')).hexdigest()
+        return hashlib.sha256(canonical_json(self.export()).encode('utf-8')).hexdigest()
 
 
 def sealed_document_texts(conn):
@@ -138,7 +197,8 @@ def check_approval(workspace: CandidateWorkspace, approval: Approval):
         faults.append('an ignore file changed')
     # A file another declaration now owns is built under its owner now, as any build would build it.
     faults += [f'declaration {name!r} selects no file now' for name, count in approval.declared_matches.items()
-               if count and not survey.declared_matches.get(name) and name not in survey.unlisted_declarations]
+               if count and not survey.declared_matches.get(name) and name not in survey.unlisted_declarations
+               and not survey.missing_file_anchor(name, approval.anchors)]
     if faults:
         more = f' (and {len(faults) - 5} more)' if len(faults) > 5 else ''
         raise ApprovalStale(f'the approval of {workspace.workspace_id} no longer describes it: '
@@ -149,18 +209,23 @@ def check_approval(workspace: CandidateWorkspace, approval: Approval):
 def ledger_basis(serving_path: Path | None, contract: BuildSemanticContract,
                  workspaces: tuple[CandidateWorkspace, ...], *, start: str,
                  revision: precommit.ConfigRevision,
-                 approvals: Mapping[str, Approval] | None = None, restore: str | None = None) -> dict:
+                 approvals: Mapping[str, Approval] | None = None, restore: str | None = None,
+                 scope: str | None = None, requested_workspace: str | None = None) -> dict:
     """What a ledger build starts from, all known before it walks a folder: the generation before it, how it
     starts (``copy``, ``fresh`` or ``cold``), the contract it builds under, each workspace it brings up to date
     with the policy it applies, the approval each approved workspace is published by, and the restore it builds
     for, if any. A candidate started from another basis cannot be continued."""
     return {
         'approved': {workspace_id: approval.sha256 for workspace_id, approval in sorted((approvals or {}).items())},
+        'approved_roots': {ws.workspace_id: ws.approval_root for ws in workspaces
+                           if ws.workspace_id in (approvals or {})},
         'contract': contract.sha256,
         'config_revision': asdict(revision),
         'resolved_config_sha256': contract.resolved_config_sha256,
         'predecessor': None if serving_path is None else Path(serving_path).name,
         'restore': restore,
+        'scope': scope,
+        'requested_workspace': requested_workspace or scope,
         'start': start,
         'workspaces': sorted([workspace.workspace_id, workspace.policy.policy_hash] for workspace in workspaces),
     }
@@ -186,7 +251,8 @@ class LedgerStart:
 
 def ledger_start(root_config: Config, *, workspaces: tuple[CandidateWorkspace, ...], serving_path: Path | None,
                  reuse_inference_artifacts: bool = True, target_encryption_key: bytes | None = None,
-                 approvals: Mapping[str, Approval] | None = None, restore: str | None = None) -> LedgerStart:
+                 approvals: Mapping[str, Approval] | None = None, restore: str | None = None,
+                 scope: str | None = None, requested_workspace: str | None = None) -> LedgerStart:
     """How ``build_ledger_candidate`` would start now with these arguments: what a candidate an earlier build left is
     assessed against before it is continued."""
     with ExitStack() as stack:
@@ -194,12 +260,14 @@ def ledger_start(root_config: Config, *, workspaces: tuple[CandidateWorkspace, .
                                                     connections=stack)
         return _start(root_config, workspaces, serving, serving_path,
                       reuse_inference_artifacts=reuse_inference_artifacts,
-                      target_encryption_key=target_encryption_key, approvals=approvals, restore=restore)
+                      target_encryption_key=target_encryption_key, approvals=approvals, restore=restore, scope=scope, requested_workspace=requested_workspace)
 
 
 def _start(root_config: Config, workspaces: tuple[CandidateWorkspace, ...], serving, serving_path: Path | None, *,
            reuse_inference_artifacts: bool, target_encryption_key: bytes | None,
-           approvals: Mapping[str, Approval] | None, restore: str | None) -> LedgerStart:
+           approvals: Mapping[str, Approval] | None, restore: str | None, scope: str | None, requested_workspace: str | None) -> LedgerStart:
+    if scope is not None and tuple(ws.workspace_id for ws in workspaces) != (scope,):
+        raise ValueError('a scoped build must take exactly the named workspace')
     bundle = identity.stage_embedder_bundle(root_config.embedder_model)
     geometry = identity.passage_geometry_for_config(root_config, embedder_bundle_path=bundle)
     contract = identity.semantic_contract_for_workspaces(
@@ -211,7 +279,7 @@ def _start(root_config: Config, workspaces: tuple[CandidateWorkspace, ...], serv
     revision = precommit.ConfigRevision.from_ledger_workspaces(root_config, workspaces)
     return LedgerStart(contract, geometry, bundle, start, reason,
                        ledger_basis(serving_path, contract, workspaces, start=start, revision=revision,
-                                    approvals=approvals, restore=restore))
+                                    approvals=approvals, restore=restore, scope=scope, requested_workspace=requested_workspace))
 
 
 def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWorkspace, ...], candidate_path: Path,
@@ -220,7 +288,8 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
                            reuse_inference_artifacts: bool = True, adopted: bool = False,
                            approvals: Mapping[str, Approval] | None = None, restore: str | None = None,
                            documents_sealed: Callable[[object], None] | None = None,
-                           yield_to_manual_priority: bool = False) -> dict:
+                           yield_to_manual_priority: bool = False, scope: str | None = None,
+                           requested_workspace: str | None = None, residency_decision=None, quarantined_files: int = 0) -> dict:
     """Build a private candidate that brings ``workspaces`` up to their files, then seal it unpublished.
 
     The candidate starts as a copy of the served generation when that generation was cut and embedded under this
@@ -263,26 +332,35 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         raise ValueError('a cold build starts new')
     if (restore is None) != (documents_sealed is None):
         raise ValueError('a restore build names its restore and gives its proof together')
-    requested = generations.manual_build_priority_requested_by_other if yield_to_manual_priority else None
-
-    def checkpoint():
-        if requested is not None and requested():
-            raise vectors.BuildCancelled('automatic build yielded to manual priority at a candidate checkpoint')
+    from daecore.retrieval import ingest_governor
+    from daecore.retrieval.build import cancellation
 
     with ExitStack() as stack:
-        git_state = stack.enter_context(closing(GitState()))
+        cancelled = stack.enter_context(cancellation.defer_first_sigint())
+
+        requested = cancellation.build_cancellation(cancelled, yield_to_manual_priority=yield_to_manual_priority)
+
+        def checkpoint():
+            if requested():
+                if cancelled():
+                    raise vectors.BuildCancelled('build cancelled at a durable file boundary')
+                raise vectors.BuildCancelled('automatic build yielded to manual priority at a candidate checkpoint')
+
         serving, reusable = pipeline._open_serving(serving_path, reuse_inference_artifacts=reuse_inference_artifacts,
                                                    connections=stack)
         approvals = dict(approvals or {})
         begun = _start(root_config, workspaces, serving, serving_path,
                        reuse_inference_artifacts=reuse_inference_artifacts,
-                       target_encryption_key=target_encryption_key, approvals=approvals, restore=restore)
-        contract, geometry, start, reason = begun.contract, begun.geometry, begun.start, begun.reason
+                       target_encryption_key=target_encryption_key, approvals=approvals, restore=restore, scope=scope, requested_workspace=requested_workspace)
+        contract, start, reason = begun.contract, begun.start, begun.reason
+        if scope is not None and start != 'copy':
+            raise CannotContinue(f'a scoped build requires a compatible serving generation: {reason or start}')
         basis = begun.basis
         # A warm build reuses the predecessor's vector for a text it holds, when that vector is the one this build's
         # model would give; a cold build embeds every text.
         lends = reusable and pipeline._serving_vectors_compatible(serving, contract, for_reuse=True)
-        embedded = _Counted(embed, lender=serving if lends else None)
+        governor = ingest_governor.IngestRamGovernor(embedders.EMBED_BATCH_SIZE)
+        embedded = _Counted(embed, lender=serving if lends else None, governor=governor)
         looked = {workspace.workspace_id: check_approval(workspace, approvals[workspace.workspace_id])
                   for workspace in workspaces if workspace.workspace_id in approvals}
         # An existing candidate is never copied over: a continued one opens as it stands.
@@ -292,30 +370,47 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
             record = _continued(conn, basis, serving)
             watermark = metadata.IndexWatermark(record.watermark_epoch, record.watermark_micro)
         else:
+            from daecore.testing.crashpoints import crashpoint
+
+            crashpoint('build-pre-manifest')
             watermark = _begun(conn, contract, basis, start=start, serving=serving)
         allow_loss = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
         # The policy passes list folders and read no file, so a refusal comes before any file is read.
         # An approved workspace takes its policy from its approval when it settles.
         outcomes = {}
+        first_surveys = {}
         for workspace in workspaces:
             checkpoint()
-            outcomes[workspace.workspace_id] = ('ready' if workspace.workspace_id in looked
-                                                else _policy_pass(conn, workspace, now=now))
+            key = workspace.workspace_id
+            if key in looked:
+                outcomes[key] = 'ready'
+            else:
+                outcome, first = _policy_pass(conn, workspace, now=now, release_held=allow_loss)
+                outcomes[key] = outcome
+                if first is not None:
+                    first_surveys[key] = first
         if adopted:
             _require_unchanged_since_it_began(conn, workspaces, outcomes, record.copied)
-        dropped = [] if start == 'copy' else sorted(
-            [f'{workspace_id} ({outcome})' for workspace_id, outcome in outcomes.items() if outcome != 'ready']
-            + [f'{workspace_id} (not in this build)' for workspace_id in _served_workspaces(serving) - set(outcomes)])
+        dropped = []
+        if start != 'copy':
+            dropped = sorted(f'{key} ({outcomes.get(key, "not in this build")})'
+                             for key in _served_workspaces(serving) if outcomes.get(key) != 'ready')
         if dropped and not allow_loss:
             raise LossNotProven(f'an empty candidate must read every workspace it serves: {", ".join(dropped)}')
         # A file the candidate holds no history for, as in an empty candidate, inherits the predecessor's, as a full
         # build's files do.
-        looks = {workspace.workspace_id: _settle_approved(conn, workspace, approvals[workspace.workspace_id],
-                                                          looked[workspace.workspace_id], embed=embedded, now=now,
-                                                          history=serving, checkpoint=checkpoint)
-                 if workspace.workspace_id in looked else
-                 _settle(conn, workspace, embed=embedded, now=now, history=serving, checkpoint=checkpoint)
-                 for workspace in workspaces if outcomes[workspace.workspace_id] == 'ready'}
+        ready = [workspace for workspace in workspaces if outcomes[workspace.workspace_id] == 'ready']
+        looks = {}
+        with term.Progress('Checking workspaces', len(ready), stream=sys.stderr) as progress:
+            for completed, workspace in enumerate(ready, 1):
+                key = workspace.workspace_id
+                if key in looked:
+                    looks[key] = _settle_approved(conn, workspace, approvals[key], looked[key], embed=embedded,
+                                                  now=now, history=serving, checkpoint=checkpoint)
+                else:
+                    looks[key] = _settle(conn, workspace, embed=embedded, now=now, history=serving,
+                                         checkpoint=checkpoint, release_held=allow_loss, first=first_surveys.pop(key, None))
+                progress.update(completed)
         checkpoint()
         outcomes.update({workspace_id: 'approved' if workspace_id in looked else 'settled' for workspace_id in looks})
         if start != 'copy':
@@ -326,6 +421,9 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
             dropped += lost
         _verify_ledger(conn, state.read_ledger_build_record(conn).copied if start == 'copy' else None, workspaces,
                        outcomes, looks)
+        for workspace_id, survey in {**first_surveys, **{k: look.survey for k, look in looks.items()}}.items():
+            if survey is not None:
+                dropped.extend(_guard_declarations(conn, serving, workspace_id, survey, allow_loss=allow_loss))
         # The rows and the file ledger are sealed together, so a resumed build checks both before it writes.
         completed_at = _utc_text()
         state.complete_stage(conn, stage='rows', item_ids=state.corpus_membership(conn), completed_at=completed_at,
@@ -333,36 +431,36 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         state.complete_stage(conn, stage='ledger', item_ids=file_ledger.membership(conn), completed_at=completed_at,
                              ordered_unique=True)
         # Publication asks for the operator's leave again before it drops what this run dropped.
-        state.record_ledger_dropped(conn, dropped)
+        state.record_ledger_dropped(conn, dropped, emptied=_emptied_workspaces(conn, serving, looks), outcomes=outcomes)
         conn.commit()
         # The copy can hold a passage without a vector, as an older update could leave one: it is embedded here as
         # in a full build, and the stage then requires one vector per passage.
         checkpoint()
         repaired = vectors.embed_missing_vectors(conn, embedder, batch_size=embedders.EMBED_BATCH_SIZE,
-                                                cancel_requested=requested)
+                                                cancel_requested=requested, governor=governor, verify_only=scope is not None)
         proved = None
         if documents_sealed is not None:
             proved = state.corpus_payload_sha256(conn)
             documents_sealed(conn)
         run = pipeline._CandidateRun(
             root_config=root_config,
-            # Only a workspace brought up to date changes the source metadata the copy holds for it.
-            workspaces=tuple(pipeline.PreparedWorkspace(workspace.entry, workspace.config) for workspace in workspaces
-                             if outcomes[workspace.workspace_id] in ('settled', 'approved')),
-            contract=contract, geometry=geometry, metrics=BuildMetrics(vectors_reused_serving=embedded.lent),
-            git_state=git_state, conn=conn,
-            serving=serving, watermark=watermark, reuse_inference_artifacts=reuse_inference_artifacts,
-            yield_to_manual_priority=yield_to_manual_priority,
+            workspace_count=sum(outcome in ('settled', 'approved') for outcome in outcomes.values()),
+            contract=contract, metrics=BuildMetrics(vectors_reused_serving=embedded.lent,
+                                                     vectors_embedded=embedded.count + repaired.embedded,
+                                                     candidate_adopted=adopted, quarantined_files=quarantined_files),
+            conn=conn, serving=serving, watermark=watermark, reuse_inference_artifacts=reuse_inference_artifacts,
         )
         checkpoint()
-        memory = pipeline._project_candidate_memories(run, embedder)
+        memory = None if scope is not None else pipeline._project_candidate_memories(run, embedder)
         checkpoint()
         result = pipeline._Embedded(embedder, embedded.count + repaired.embedded, embedded.seconds)
         if proved is not None and state.corpus_payload_sha256(conn) != proved:
             raise state.BuildStateIntegrityError("the candidate's documents changed after its proof read them")
         # A copy keeps the parser rules stamp the files it did not read still carry; an empty candidate read them all.
-        pipeline._seal_candidate(run, finalize=True, memory=memory, embedded=result, decision=None,
+        pipeline._seal_candidate(run, memory=memory, embedded=result, decision=residency_decision,
                                  parser_rules=start != 'copy')
+        term.step('ok', 'Corpus checked', detail=f'{term.count(result.count, "passage text")} embedded',
+                  stream=sys.stderr)
         return {**pipeline._candidate_result(run, memory=memory, embedded=result), 'outcomes': outcomes,
                 'start': start, 'start_reason': reason, 'dropped': dropped,
                 'build_id': state.read_finalized_build_receipt(conn).build_id}
@@ -373,12 +471,13 @@ def _begun(conn, contract: BuildSemanticContract, basis: dict, *, start: str, se
     # Taken before any file is read, so an edit made while the build runs is newer than the candidate.
     watermark = metadata.IndexWatermark.now()
     chunk_projection.init_schema(conn, embed_dim=contract.embedder_dim)
-    if start != 'copy':
-        # The ingestion step writes only into an index cut and embedded under its contracts. The parser rules are
-        # stamped by the seal, once every file has been read under them.
-        for key, value in contract.serving_meta().items():
-            if key != 'parser_contract_version':
-                metadata.set_meta(conn, key, value)
+    contracts = contract.serving_meta()
+    if start == 'copy':
+        contracts = freshness.first_passage_sizing(conn, contracts)
+    # The parser stamp advances at the seal after files have been read.
+    for key, value in contracts.items():
+        if key != 'parser_contract_version':
+            metadata.set_meta(conn, key, value)
     # The record keeps what the copy holds before the build writes to it: the served generation may change
     # meanwhile.
     state.initialize_ledger_build_state(
@@ -428,8 +527,8 @@ class _Counted:
     that text's vector, and the rest go to ``embed``. Only what ``embed`` is given counts as embedded, with the
     time it takes."""
 
-    def __init__(self, embed: Callable[[list[dict]], dict[str, bytes]], *, lender):
-        self.embed, self.lender = embed, lender
+    def __init__(self, embed: Callable[[list[dict]], dict[str, bytes]], *, lender, governor):
+        self.embed, self.lender, self.governor = embed, lender, governor
         self.count, self.seconds, self.lent = 0, 0.0, 0
 
     def __call__(self, chunks: list[dict]) -> dict[str, bytes]:
@@ -441,7 +540,12 @@ class _Counted:
         self.lent += len(chunks) - len(rest)
         if rest:
             started = time.perf_counter()
-            vectors.update(self.embed(rest))
+            offset = 0
+            while offset < len(rest):
+                size = max(1, min(embedders.EMBED_BATCH_SIZE, self.governor.before_batch()))
+                batch = rest[offset:offset + size]
+                vectors.update(self.embed(batch))
+                offset += len(batch)
             self.seconds += time.perf_counter() - started
             self.count += len(rest)
         return vectors
@@ -452,12 +556,13 @@ def _copy_refusal(serving, serving_path: Path, contract: BuildSemanticContract, 
     """Why a copy of the served generation cannot start this candidate, or None when it can."""
     if serving is None:
         return 'there is no served generation to copy'
+    if serving.payloads is None:
+        return 'the served generation lacks readable shared retrieval data'
     if not pipeline._serving_can_seed(serving, serving_path, encryption_key):
         return 'the served generation has another layout or key'
     if not pipeline._serving_vectors_compatible(serving, contract):
         return 'the served generation holds vectors from another embedding contract'
-    mismatched = sorted(key for key, value in freshness.build_contract_meta_values(geometry).items()
-                        if metadata.get_meta(serving, key) != value)
+    mismatched = sorted(freshness.copy_contract_mismatches(serving, geometry))
     if mismatched:
         return f'the served generation was cut under other passage or document rules: {", ".join(mismatched)}'
     return None
@@ -483,31 +588,41 @@ class _Look:
     policy_owed: bool
 
 
-def _policy_pass(conn, workspace: CandidateWorkspace, *, now: datetime) -> str:
+def _policy_pass(conn, workspace: CandidateWorkspace, *, now: datetime, release_held: bool):
     """Bring one workspace's rows under its policy, reading no file, and say whether its files can be brought up
     to date (``ready``) or why its rows are carried as the candidate holds them: ``unavailable`` or
     ``policy deferred``."""
     if not _available(workspace):
-        return 'unavailable'
+        return 'unavailable', None
     policy_sha256 = workspace.policy.policy_hash
-    if sweep.needs_policy_pass(conn, workspace.workspace_id, policy_sha256):
-        passed = sweep.apply_policy(conn, workspace.workspace_id, workspace.root, workspace.survey,
+    # Compare this root's current listing. Checking only the old absolute ignore paths misses a moved root.
+    first = workspace.survey()
+    if sweep.needs_policy_pass(conn, workspace.workspace_id, policy_sha256, survey=first):
+        passed = sweep.apply_policy(conn, workspace.workspace_id, workspace.root, lambda: first,
                                     policy_sha256=policy_sha256, sources=sweep.workspace_sources(workspace.policy),
-                                    now=now)
+                                    now=now, release_held=release_held)
         if not passed.applied:
             # Its files wait for a policy pass, and the ingestion step reads none of them before it.
-            return 'policy deferred'
-    return 'ready'
+            return 'policy deferred', first
+        return 'ready', None
+    return 'ready', first
 
 
-def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, history, checkpoint) -> _Look:
+def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, history, checkpoint, release_held, first) -> _Look:
     """Bring one workspace's rows in the candidate up to its files and return its last look; ``history`` is the
     generation before the candidate, for a file the candidate holds no history of."""
+    def survey():
+        nonlocal first
+        if first is None:
+            return workspace.survey()
+        current, first = first, None
+        return current
+
     settled = sweep.settle_candidate(workspace.config, conn, workspace.workspace_id, workspace.root,
-                                     survey_for=workspace.survey, sources=sweep.workspace_sources(workspace.policy),
+                                     survey_for=survey, sources=sweep.workspace_sources(workspace.policy),
                                      policy_sha256=workspace.policy.policy_hash,
                                      ignore_rules_for=workspace.ignore_rules, embed=embed, now=now, history=history,
-                                     checkpoint=checkpoint)
+                                     checkpoint=checkpoint, release_held=release_held)
     return _Look(settled.survey, settled.last, settled.policy_owed)
 
 
@@ -523,8 +638,50 @@ def _settle_approved(conn, workspace: CandidateWorkspace, approval: Approval, su
     if result is None:
         raise ApprovalStale(f'the approval of {workspace_id} cannot be applied: part of the workspace could not be '
                             f'listed, or a loss could not be proven')
-    return _Look(replace(survey, files={key: seen for key, seen in survey.files.items() if key in approval.files}),
+    return _Look(replace(survey, files={key: seen for key, seen in survey.files.items() if key in approval.files},
+                         empty_declared=survey.empty_declared.intersection(approval.files)),
                  result, False)
+
+
+def _guard_declarations(conn, serving, workspace_id, survey, *, allow_loss):
+    record = file_ledger.read_workspace(conn, workspace_id)
+    anchors = json.loads(record.declared_anchors) if record else {}
+    unmatched = {name for name, count in survey.declared_matches.items()
+                 if not count and name not in survey.unlisted_declarations
+                 and not survey.missing_file_anchor(name, anchors)}
+    if unmatched:
+        counts = dict(serving.execute(
+            "SELECT source, count(*) FROM chunks WHERE workspace_id=? AND origin='declared' "
+            "AND memory_id IS NULL GROUP BY source", (workspace_id,))) if serving is not None else {}
+        by_owner = conn.execute('SELECT origin, source, count(*) FROM chunks WHERE workspace_id=? '
+                                'AND memory_id IS NULL GROUP BY origin, source', (workspace_id,))
+        total = sum(n for lane, name, n in by_owner if lane != 'declared' or name not in unmatched)
+        collapsed = discovery.guard_unmatched_sources(unmatched, counts, workspace_id=workspace_id,
+                                                       allow_empty=allow_loss, other_chunk_count=total)
+        return [f'No files matched declaration {name!r} in {workspace_id}' for name in collapsed]
+    return []
+
+
+def _emptied_workspaces(conn, serving, looks: dict[str, _Look]):
+    """Bind an empty workspace only when every file it formerly served has evidence of its own."""
+    if serving is None:
+        return
+    for workspace_id, look in looks.items():
+        if look.survey is None or conn.execute(
+                'SELECT 1 FROM chunks WHERE workspace_id = ? AND memory_id IS NULL LIMIT 1', (workspace_id,)).fetchone():
+            continue
+        previous = serving.execute('SELECT DISTINCT source_path FROM chunks WHERE memory_id IS NULL '
+                                   'AND workspace_id = ?', (workspace_id,))
+        saw_file = False
+        for (key,) in previous:
+            saw_file = True
+            if key not in look.survey.empty_declared and not conn.execute(
+                    "SELECT 1 FROM ledger_files WHERE workspace_id = ? AND source_path = ? AND verdict = 'left_out'",
+                    (workspace_id, key)).fetchone():
+                break
+        else:
+            if saw_file:
+                yield workspace_id
 
 
 def _verify_ledger(conn, copied: dict[str, tuple[str, str | None]] | None, workspaces: tuple[CandidateWorkspace, ...],
@@ -543,7 +700,7 @@ def _verify_ledger(conn, copied: dict[str, tuple[str, str | None]] | None, works
     for workspace_id in sorted(kept):
         owed = by_id[workspace_id].policy.policy_hash if outcomes.get(workspace_id) == 'policy deferred' else None
         faults += _kept_faults(conn, copied.get(workspace_id, (_NO_ROWS, None)), workspace_id, owed)
-    faults += _passage_faults(conn)
+    faults.extend(islice(file_ledger.passage_faults(conn), 5))
     if faults:
         more = f' (and {len(faults) - 5} more)' if len(faults) > 5 else ''
         raise state.BuildStateIntegrityError(
@@ -561,6 +718,13 @@ def _settled_faults(conn, workspace: CandidateWorkspace, look: _Look) -> list[st
         faults.append(f'{workspace_id} does not record the policy the build applied')
     if survey is None:
         return faults
+    anchors = json.loads(record.declared_anchors) if record is not None else {}
+    for name, (path, kind) in survey.anchors.items():
+        previous = anchors.get(name)
+        if kind in ('folder', 'file') and previous != [path, kind]:
+            faults.append(f'{workspace_id}: declaration {name!r} has different anchor evidence from its survey')
+        if kind == 'missing' and previous == [path, 'folder']:
+            raise discovery.EmptyRebuildError(f'{workspace_id}: declared folder {path!r} of {name!r} disappeared')
     rows = file_ledger.read_files(conn, workspace_id)
     for key, seen in survey.files.items():
         row = rows.get(key)
@@ -572,6 +736,8 @@ def _settled_faults(conn, workspace: CandidateWorkspace, look: _Look) -> list[st
         chosen = held if survey.provisional(seen) else (seen.lane, seen.source_name, seen.spelling)
         if held != chosen:
             faults.append(f'{workspace_id}: {key} is owned by {held[1] or held[0]}, not {chosen[1] or chosen[0]}')
+        if not survey.provisional(seen) and tuple(json.loads(row.selectors)) != survey.selectors.get(key, ()):
+            faults.append(f'{workspace_id}: {key} has different selecting declarations from its survey')
     for key, row in rows.items():
         # A row the look did not select stays while a loss is owed for it, or where the look could not see.
         if key not in survey.files and row.pending not in file_ledger.LOSS_PENDING and key not in look.result.unexamined \
@@ -619,31 +785,6 @@ def _kept_faults(conn, copied: tuple[str, str | None], workspace_id: str, owed: 
     return faults
 
 
-def _passage_faults(conn) -> list[str]:
-    """Each file's passages against its row: as many as the row records, all built under the lane, and for a
-    declared file the declaration, that the row records them built under. A discovered passage's source name
-    differs between routes, so only its lane is compared."""
-    stored: dict[tuple[str, str], tuple[int, set]] = {}
-    for workspace_id, source_path, origin, source, count in conn.execute(
-            'SELECT workspace_id, source_path, origin, source, COUNT(*) FROM chunks WHERE memory_id IS NULL '
-            'GROUP BY workspace_id, source_path, origin, source'):
-        total, built = stored.setdefault((str(workspace_id), str(source_path)), (0, set()))
-        built.add((origin, str(source) if origin == 'declared' else None))
-        stored[(str(workspace_id), str(source_path))] = (total + int(count), built)
-    recorded = {(str(row[0]), str(row[1])): (int(row[2]), (row[3], row[4])) for row in conn.execute(
-        'SELECT workspace_id, source_path, passage_count, stored_lane, stored_source_name FROM ledger_files '
-        'WHERE passage_count > 0')}
-    faults = []
-    for key in sorted(stored.keys() | recorded.keys()):
-        count, built = stored.get(key, (0, set()))
-        records, owner = recorded.get(key, (0, None))
-        if count != records:
-            faults.append(f'{key[0]}: {key[1]} has {count} passages, its row records {records}')
-        elif built != {owner}:
-            faults.append(f'{key[0]}: {key[1]} has passages built under another owner than its row records')
-    return faults
-
-
 def _unproven_losses(conn, serving, workspaces: tuple[CandidateWorkspace, ...], looks: dict[str, _Look]) -> list[str]:
     """What an empty candidate would drop of the files the generation before it serves passages of, in the
     workspaces it read, without proof that they are gone, each as the workspace, the file and why. An approved
@@ -662,23 +803,25 @@ def _unproven_losses(conn, serving, workspaces: tuple[CandidateWorkspace, ...], 
         held |= {key for key, row in file_ledger.read_files(conn, workspace_id).items() if row.verdict == 'left_out'}
         if look.survey is None:
             # No look under the rules the build applied was written, so nothing it does not hold is proven gone.
-            served = _served(serving, workspace_id, tuple(source.name for source in workspace.policy.sources))
+            served = _served(serving, workspace_id)
             lost += [f'{workspace_id}: {key} (not seen under the rules the build applied)'
                      for key in sorted(served) if key not in held]
             continue
         found = sweep.unproven_losses(serving, workspace_id, workspace.root, look.survey,
-                                      _served(serving, workspace_id, look.survey.declarations), held)
+                                      _served(serving, workspace_id), held,
+                                      anchors=json.loads(file_ledger.read_workspace(conn, workspace_id).declared_anchors))
         lost += [f'{workspace_id}: {key} ({why})' for key, why in sorted(found.items())]
     return lost
 
 
-def _served(serving, workspace_id: str, declarations: tuple[str, ...]) -> dict[str, file_ledger.LedgerFile]:
+def _served(serving, workspace_id: str) -> dict[str, file_ledger.LedgerFile]:
     """The files a generation serves passages of in one workspace, each under a declaration that stored it, or
     discovered: its passages name the lane, in any layout, whether or not it holds a file ledger."""
     served: dict[str, file_ledger.LedgerFile] = {}
-    for path, source in serving.execute('SELECT DISTINCT source_path, source FROM chunks WHERE memory_id IS NULL '
-                                        'AND workspace_id = ? ORDER BY source_path, source', (workspace_id,)):
-        declared = source in declarations
+    for path, source, lane in serving.execute(
+            'SELECT DISTINCT source_path, source, origin FROM chunks WHERE memory_id IS NULL '
+            'AND workspace_id = ? ORDER BY source_path, source', (workspace_id,)):
+        declared = lane == 'declared'
         if path not in served or (declared and served[path].lane == 'discovered'):
             served[str(path)] = file_ledger.LedgerFile(workspace_id, str(path), 'declared' if declared else 'discovered',
                                                        source if declared else None)
@@ -707,14 +850,14 @@ def served_state(generation) -> dict:
 
 def _ledger_sha256(generation) -> str:
     digest = hashlib.sha256()
-    for item in (*file_ledger.membership(generation), *file_ledger.mark_counts(generation)):
-        digest.update(item.encode('utf-8') + b'\n')
+    for stream in (file_ledger.membership(generation), file_ledger.mark_counts(generation)):
+        for item in stream:
+            digest.update(item.encode('utf-8') + b'\n')
     return digest.hexdigest()
 
 
 def _holds_ledger(generation) -> bool:
-    return generation.execute("SELECT count(*) FROM sqlite_master WHERE type = 'table' "
-                              "AND name IN ('ledger_files', 'ledger_workspaces')").fetchone()[0] == 2
+    return metadata.get_meta(generation, 'schema_version') == str(INDEX_SCHEMA_VERSION)
 
 
 def _workspace_ids(conn) -> set[str]:

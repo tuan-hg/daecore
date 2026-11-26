@@ -1,59 +1,28 @@
-"""Missing-source authorization never authorizes unreadable-source deletion."""
-from __future__ import annotations
-
-import errno
-import os
-from pathlib import Path
-from types import SimpleNamespace
+"""A survey records the difference between an empty folder and one it could not inspect."""
 
 import pytest
 
-from daecore.retrieval.build.inventory import InventoryUnreadableError, capture_current_inventory
-from daecore.retrieval.delta import delta_update_for_file
+from daecore import filesystem_walk
+from daecore.eligibility import survey_workspace
+from daecore.ignore_policy import WorkspaceIgnore
 
 
-def _config(root):
-    source = SimpleNamespace(name='guide', path='guide.md', files=(), parser='markdown')
-    return SimpleNamespace(workspace_id='ws', repo_root=root, sources=(source,))
-
-
-@pytest.mark.parametrize('denied_part', ['root', 'anchor'])
-@pytest.mark.parametrize('allow_missing', [False, True])
-def test_access_error_never_becomes_an_authorized_deletion(tmp_path, monkeypatch, denied_part, allow_missing):
-    guide = tmp_path / 'guide.md'
-    guide.write_text('the retained source')
-    config = _config(tmp_path)
-    previous = capture_current_inventory([config])
-    denied = tmp_path if denied_part == 'root' else guide
-    original = os.stat
-
-    def inspect(path, *args, **kwargs):
-        if not isinstance(path, int) and Path(path) == denied:
-            raise PermissionError(errno.EACCES, 'cannot inspect source', str(denied))
-        return original(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, 'stat', inspect)
-    with pytest.raises(InventoryUnreadableError, match='cannot inspect source'):
-        capture_current_inventory([config], previous=previous, allow_missing_roots=allow_missing)
-
-
-def test_missing_override_does_not_accept_a_root_replaced_by_a_file(tmp_path):
+@pytest.mark.parametrize('state', ['empty', 'unlistable', 'replaced-by-file'])
+def test_an_unobservable_root_cannot_prove_an_empty_workspace(tmp_path, monkeypatch, state):
     root = tmp_path / 'root'
-    root.write_text('not a directory')
-    with pytest.raises(InventoryUnreadableError, match='workspace root'):
-        capture_current_inventory([_config(root)], allow_missing_roots=True)
-
-
-def test_delta_refuses_inaccessible_source_before_opening_a_writer(tmp_path, monkeypatch):
-    guide = tmp_path / 'guide.md'
-    guide.write_text('the retained source')
-    original = os.stat
-
-    def inspect(path, *args, **kwargs):
-        if not isinstance(path, int) and Path(path) == guide:
-            raise PermissionError(errno.EACCES, 'cannot inspect source', str(guide))
-        return original(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, 'stat', inspect)
-    with pytest.raises(PermissionError):
-        delta_update_for_file(_config(tmp_path), guide)
+    if state == 'replaced-by-file':
+        root.write_bytes(b'a file is not a workspace folder')
+    else:
+        root.mkdir()
+    if state == 'unlistable':
+        scandir = filesystem_walk.os.scandir
+        def list_directory(path):
+            if filesystem_walk.logical_path(path) == root.resolve():
+                raise PermissionError('cannot list root')
+            return scandir(path)
+        monkeypatch.setattr(filesystem_walk.os, 'scandir', list_directory)
+    survey = survey_workspace(root, discovers=True, ignore_rules=WorkspaceIgnore(root))
+    assert survey.files == {}
+    assert survey.complete == (state == 'empty')
+    if state != 'empty':
+        assert survey.error or survey.unlisted

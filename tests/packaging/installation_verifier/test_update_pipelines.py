@@ -7,6 +7,29 @@ import pytest
 from installation_verifier import update_pipeline
 
 
+def test_forward_update_checks_only_the_approved_additions_and_all_retained_vectors():
+    before = complete_pipeline()
+    additions = {"passages": {"new-passage": "1" * 64}, "parents": {}}
+    retained = {key: before[key] for key in (
+        "corpus_chunks", "corpus_parents", "corpus_atoms", "corpus_vectors_sha256",
+        "corpus_content_sha256", "corpus_atoms_sha256",
+    )}
+    after = {**before, "corpus_chunks": 4, "valid_corpus_vectors": 4, "corpus_atoms": 4,
+             "corpus_vectors_sha256": "4" * 64, "corpus_content_sha256": "5" * 64,
+             "corpus_atoms_sha256": "6" * 64, "embedding_identity": {"schema_version": "new"},
+             "addition_check": {"added": additions, "retained": retained, "added_atoms": 1}}
+    assert update_pipeline.pipeline_problems(before, after, candidate=True, expected_additions=additions) == []
+    for key in retained:
+        broken = dict(retained)
+        broken[key] = retained[key] + 1 if isinstance(retained[key], int) else "f" * 64
+        bad = {**after, "addition_check": {**after["addition_check"], "retained": broken}}
+        assert update_pipeline.pipeline_problems(before, bad, candidate=True, expected_additions=additions)
+    for listed in ({"passages": {"other": "1" * 64}, "parents": {}},
+                   {"passages": {"new-passage": "f" * 64}, "parents": {}}):
+        assert update_pipeline.pipeline_problems(before, after, candidate=True, expected_additions=listed)
+    assert update_pipeline.pipeline_problems(before, after, candidate=False)
+
+
 def complete_pipeline():
     return {
         "schema": 5,
@@ -320,6 +343,49 @@ def test_pipeline_probe_retries_only_generation_contention(monkeypatch):
     monkeypatch.setattr(update_probe, '_snapshot', busy)
     with pytest.raises(GenerationLeaseHeldError, match='still owned'):
         update_probe.snapshot()
+
+
+def test_the_probe_separates_added_passages_without_losing_a_retained_vector(tmp_path, monkeypatch):
+    import hashlib
+    from contextlib import closing
+
+    from installation_verifier import update_probe
+
+    from daecore.config import load_config
+    from daecore.storage.index import chunk_projection, connections, model_policy
+    from daecore.storage.index.payloads import payloads
+    from daecore.storage.index.vector_encoding import pack_embedding
+    from tests._authority_fixtures import write_authority
+    from tests._helpers.chunks import projected_chunk
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    write_authority(home)
+    cfg = load_config()
+    width = model_policy.infer_embed_dim(cfg.embedder_model)
+    previous = projected_chunk('unchanged text')
+    added = projected_chunk('additional text', source_path='new.md')
+    expected = {'passages': {chunk_projection.resolve_chunk_id(added): hashlib.sha256(b'"additional text"').hexdigest()}, 'parents': {}}
+    with closing(connections.open_db(cfg.index_path)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=width)
+        chunk_projection.insert_chunk(conn, chunk=previous, embedding=[0.25] * width, now_epoch=1)
+        conn.commit()
+        before = update_probe.snapshot()
+        chunk_projection.insert_chunk(conn, chunk=added, embedding=[0.75] * width, now_epoch=2)
+        conn.commit()
+        actual = update_probe.snapshot(expected_additions=expected)['addition_check']
+        assert actual['added'] == expected and actual['added_atoms'] == 1
+        assert actual['retained'] == {key: before[key] for key in actual['retained']}
+        # Change a retained vector to another valid vector of the right width.
+        ref = payloads(conn).stage(pack_embedding([0.5] * width))
+        conn.execute('UPDATE vec_chunks SET embedding_ref=? WHERE embedding_ref=?',
+                     (ref, payloads(conn).stage(pack_embedding([0.25] * width))))
+        assert conn.execute('SELECT changes()').fetchone()[0] == 1
+        conn.commit()
+        damaged = update_probe.snapshot(expected_additions=expected)
+        assert damaged['valid_corpus_vectors'] == 2
+        assert damaged['addition_check']['retained']['corpus_vectors_sha256'] != before['corpus_vectors_sha256']
 
 
 @pytest.mark.parametrize('layout', ['single', 'overflow_parent_only', 'overflow_with_passages'])

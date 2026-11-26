@@ -53,7 +53,6 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
 
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 3.0)
-    monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
     monkeypatch.setattr(profile, 'active_profile', lambda *_a, **_k: profile.ActiveProfile(profile.FLOOR_PROFILE, 'record', None, None))
     monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: True)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
@@ -191,7 +190,6 @@ def _gpu_dead_cpu_served(monkeypatch, *, cpu_entered=None, cpu_gate=None, cpu_ru
         def rerank(self, _query, passages, **_kwargs):
             return [0.5] * len(passages)
 
-    monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
     monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: True)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(model_residency, 'make_embedder', construct)

@@ -1,5 +1,4 @@
 {
-  "tests/admission/test_admission_cascade.py": 1217,
   "tests/cli/test_cli_refresh.py": 1380,
   "tests/cli/test_uninstall_bundle.py": 1553,
   "tests/memory/test_native_import.py": 1376,

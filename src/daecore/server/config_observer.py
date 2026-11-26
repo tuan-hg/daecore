@@ -5,29 +5,12 @@ only after it holds still for two observations and reads back consistently
 (:class:`~daecore.config.StableSaveDetector`), so ordinary
 editor saves land within one to two seconds and torn writes never apply.
 
-Each stable save is classified against the previously applied document
-(:func:`~daecore.config.classify_change`) and answered per the
-save-response contract:
-
-- byte-identical rewrite → nothing;
-- semantic no-op → recovery-copy refresh plus one audit receipt;
-- one workspace's corpus policy → that workspace's cache-aware generation
-  rebuild;
-- the global ignore layer or several workspaces → one full
-  cache-aware generation build with atomic publication;
-- process-stable / ``[setup.*]`` keys → staged for the explicit verb that
-  owns them (restart / ``setup``), surfaced by comparing the live file
-  against ``runtime-config-stamp.json`` and ``setup-config-stamp.json``;
-- while the served generation predates the release's geometry, corpus work
-  parks until ``refresh`` builds the current one;
-- invalid file → a wildcard corpus pause that the next valid save clears
-  automatically; the file itself is never rewritten;
-- active file stably absent → byte-exact restoration from the validated
-  recovery copy, or a fail-closed wildcard pause when both are gone.
-
-Generated-memory and native-mirror synchronization are outside the corpus
-pause and continue regardless. Receipts are content-free: revisions are
-content hashes and errors are exception class names.
+A valid save updates its recovery copy. A semantic no-op records a receipt.
+A workspace policy change schedules its comparison against the file ledger.
+An installation-wide policy change schedules that work for each enabled
+workspace. Process-stable settings wait for restart or setup. Invalid or
+unavailable settings are reported and no policy is applied. Only an index
+contract mismatch parks all corpus updates until a full refresh.
 """
 from __future__ import annotations
 
@@ -64,9 +47,6 @@ _REQUIRED_ACTION_MISSING = (
 )
 _REQUIRED_ACTION_CUSTODY = (
     'restore write access to ~/.daecore; a later lifecycle tick retries'
-)
-_REQUIRED_ACTION_REBUILD_FAILED = (
-    'run `daecore sync`; if the rebuild pauses again, run `daecore refresh`'
 )
 _CORPUS_REBUILD_UNIT = 'live-reindex-watcher'
 
@@ -215,11 +195,6 @@ class ConfigObserver:
             # A hand editor is not lock-aware and advanced during custody.
             # The backed-up payload remains valid; do not build or mark the
             # newer active revision as applied.
-            return False
-        if not self._clear_config_pause():
-            # Clearing a config-owned safety latch is part of applying the
-            # repaired save. Leave the revision unconsumed so a later tick
-            # retries this boundary before it can classify or rebuild.
             return False
         self._detector.mark_applied(final_stamp)
 
@@ -376,65 +351,11 @@ class ConfigObserver:
     def _pause(
         self, reason: str, exc: BaseException, required_action: str,
     ) -> bool:
-        """Ensure the wildcard corpus pause is durable.
+        """Report an invalid save. Its bytes stay pending until the stable-save check accepts them."""
+        from daecore.observability.event_log import append_reindex_event
 
-        ``False`` means persistence failed and the triggering file revision
-        must remain unconsumed. An already-existing wildcard pause is still a
-        durable success even though ``latch_corpus_pause`` returns ``False``.
-        """
-        from daecore.corpus_pause import latch_corpus_pause
-
-        try:
-            latched = latch_corpus_pause(
-                scope='*',
-                reason=reason,
-                detail=exception_text.reason(exc),
-                required_action=required_action,
-            )
-        except OSError as pause_exc:
-            stderr_note(
-                'daecore config-observer: could not persist the corpus pause '
-                f'({pause_exc})'
-            )
-            return False
-        if latched:
-            from daecore.observability.event_log import append_reindex_event
-
-            append_reindex_event(
-                'config_invalid', 'error',
-                action_hint=required_action,
-                error_class=exception_text.type_name(exc),
-            )
-        return True
-
-    def _clear_config_pause(self) -> bool:
-        """Clear a config-owned wildcard pause before applying a valid save."""
-        from daecore.corpus_pause import (
-            clear_corpus_pause,
-            read_corpus_pause,
-        )
-
-        try:
-            pause = read_corpus_pause(scope='*')
-        except OSError as exc:
-            stderr_note(
-                'daecore config-observer: could not read the corpus pause '
-                f'({exc})'
-            )
-            return False
-        if (
-            pause is not None
-            and pause.scope == '*'
-            and pause.reason in (REASON_INVALID, REASON_MISSING, REASON_CUSTODY)
-        ):
-            try:
-                clear_corpus_pause(scope='*')
-            except OSError as exc:
-                stderr_note(
-                    'daecore config-observer: could not clear the corpus '
-                    f'pause ({exc})'
-                )
-                return False
+        append_reindex_event('config_invalid', 'error', action_hint=required_action,
+                             error_class=exception_text.type_name(exc))
         return True
 
     # -- rebuild dispatch -------------------------------------------------------
@@ -448,43 +369,6 @@ class ConfigObserver:
         except OSError:
             return True
         return pause is not None
-
-    def _latch_rebuild_failure_pause(self, scope: str, attempts: int) -> bool:
-        from daecore.corpus_pause import (
-            latch_corpus_pause,
-            read_corpus_pause,
-        )
-        from daecore.server.scoping import workspace_label
-
-        whose = 'the index' if scope == '*' else f"{workspace_label(scope)}'s index"
-        detail = f'rebuilding {whose} after a settings change failed {attempts} times'
-        try:
-            latched = latch_corpus_pause(
-                scope='*',
-                reason=REASON_REBUILD_FAILED,
-                detail=detail,
-                required_action=_REQUIRED_ACTION_REBUILD_FAILED,
-            )
-            pause = read_corpus_pause(scope='*')
-        except OSError as exc:
-            stderr_note(
-                'daecore config-observer: could not persist the rebuild '
-                f'pause ({exc})'
-            )
-            return False
-        if pause is None or pause.reason != REASON_REBUILD_FAILED:
-            return False
-        if latched:
-            from daecore.observability.event_log import append_reindex_event
-
-            append_reindex_event(
-                'config_rebuild_paused',
-                'error',
-                scope=scope,
-                attempts=attempts,
-                action_hint=_REQUIRED_ACTION_REBUILD_FAILED,
-            )
-        return True
 
     def _sync_automatic(self) -> bool:
         from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
@@ -677,14 +561,6 @@ class ConfigObserver:
                 elif '*' not in self._pending_scopes:
                     self._pending_scopes.add(scope)
                 self._retry_attempts += 1
-                if self._retry_attempts >= self._max_rebuild_attempts:
-                    attempts = self._retry_attempts
-                    if self._latch_rebuild_failure_pause(scope, attempts):
-                        self._pending_scopes.clear()
-                        self._retry_attempts = 0
-                        self._retry_after = 0.0
-                        self._worker = None
-                        return
                 delay = min(
                     60.0,
                     self._retry_base_seconds

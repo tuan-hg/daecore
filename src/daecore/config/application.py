@@ -140,9 +140,24 @@ def _served_application_state(config) -> tuple[str | None, str | None, bool]:
 
 
 def corpus_revision_is_applied(config) -> bool:
-    """Whether the served generation carries the requested corpus identity."""
-    stored_config, _stored_geometry, exists = _served_application_state(config)
-    return bool(exists and stored_config == config.registry_signature)
+    """Whether each available workspace has applied the rules the authority asks for."""
+    from contextlib import closing
+
+    from daecore.config.authority import resolve_workspace_policy
+    from daecore.config.loader import load_authority
+    from daecore.storage.index import connections, file_ledger, generations
+    from daecore.workspace.registry import load_registry
+
+    if not generations.index_exists(config.index_path):
+        return False
+    doc = load_authority('ordinary')
+    with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as conn:
+        for entry in load_registry().serving_workspaces():
+            row = file_ledger.read_workspace(conn, entry.workspace_id)
+            if (row is None or row.policy_owed is not None
+                    or row.policy_sha256 != resolve_workspace_policy(doc, entry.workspace_id).policy_hash):
+                return False
+    return True
 
 
 def hard_refresh_required(config) -> bool:
@@ -245,7 +260,7 @@ def inspect_config_application(
         )
 
     try:
-        stored_config, stored_geometry, index_exists = (
+        _stored_config, stored_geometry, index_exists = (
             _served_application_state(config)
         )
         has_corpus = bool(registry.enabled_workspaces())
@@ -260,7 +275,7 @@ def inspect_config_application(
             has_corpus
             and (
                 not index_exists
-                or stored_config != config.registry_signature
+                or not corpus_revision_is_applied(config)
             )
         )
     except Exception as exc:  # noqa: BLE001 - distinguish config from index fault

@@ -83,7 +83,7 @@ def test_settings_examples_are_accepted_without_ignored_keys():
     payload = f'schema_version = {AUTHORITY_SCHEMA_VERSION}\n' + '\n'.join(blocks)
     document = parse_authority_document(payload.encode('utf-8'), source=None)
     assert document.unknown_keys == ()
-    assert document.stanzas['ws-example'].cascade is False
+    assert document.stanzas['ws-example'].discovery.enabled is False
     assert {source.name for source in document.stanzas['ws-example'].sources} == {
         'site_notes', 'build_records', 'handbook',
     }

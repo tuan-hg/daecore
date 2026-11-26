@@ -14,7 +14,7 @@ import pytest
 
 from daecore.config import load_authority_document, load_config, resolve_workspace_policy
 from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal
-from daecore.retrieval import embedders, rebuild, workspace_resolution
+from daecore.retrieval import embedders, rebuild
 from daecore.retrieval.build import global_build, state
 from daecore.retrieval.build.ledger_candidate import (
     CandidateWorkspace,
@@ -101,8 +101,7 @@ class _Workspaces:
     def workspace(self, workspace_id: str) -> CandidateWorkspace:
         config = self.config
         entry = load_registry().get(workspace_id)
-        resolved = workspace_resolution.resolve_workspace_config(entry, embedder_model=config.embedder_model)
-        return CandidateWorkspace(entry, resolved, resolve_workspace_policy(load_authority_document(), workspace_id))
+        return CandidateWorkspace.from_policy(config, entry, resolve_workspace_policy(load_authority_document(), workspace_id))
 
     def embed(self, chunks: list[dict]) -> dict[str, bytes]:
         self.embedded.extend(chunk['content'] for chunk in chunks)
@@ -111,7 +110,7 @@ class _Workspaces:
 
     def candidate(self, *workspace_ids: str, prepared: tuple[CandidateWorkspace, ...] = (),
                   cold: bool = False, approvals=None, restore=None, documents_sealed=None,
-                  root_config=None) -> tuple[Path, dict]:
+                  root_config=None, scope=None) -> tuple[Path, dict]:
         """Build a candidate for the named workspaces, resolved now, or for workspaces resolved earlier, and return
         a copy of it. ``memory_embedded`` then holds the texts it embedded for memories, and ``target`` the
         candidate itself, which a build that stops leaves in place.
@@ -122,7 +121,7 @@ class _Workspaces:
         self.target = generations.begin_generation(self.config.index_path)
         return self._build(prepared or tuple(self.workspace(workspace_id) for workspace_id in workspace_ids),
                            cold=cold, adopted=False, approvals=approvals, restore=restore,
-                           documents_sealed=documents_sealed, root_config=root_config)
+                           documents_sealed=documents_sealed, root_config=root_config, scope=scope)
 
     def resume(self, *workspace_ids: str, prepared: tuple[CandidateWorkspace, ...] = (),
                cold: bool = False, root_config=None) -> tuple[Path, dict]:
@@ -132,7 +131,7 @@ class _Workspaces:
                            cold=cold, adopted=True, root_config=root_config)
 
     def _build(self, workspaces: tuple[CandidateWorkspace, ...], *, cold: bool, adopted: bool,
-               approvals=None, restore=None, documents_sealed=None, root_config=None) -> tuple[Path, dict]:
+               approvals=None, restore=None, documents_sealed=None, root_config=None, scope=None) -> tuple[Path, dict]:
         memory_embedder = _Embedder()
         self.memory_embedded = memory_embedder.texts
         with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
@@ -141,7 +140,7 @@ class _Workspaces:
                 serving_path=self.served_path(), embed=self.embed, embedder=memory_embedder,
                 target_encryption_key=None, now=_NOW,
                 reuse_inference_artifacts=not cold, adopted=adopted, approvals=approvals, restore=restore,
-                documents_sealed=documents_sealed)
+                documents_sealed=documents_sealed, scope=scope)
         self.built += 1
         kept = self.tmp_path / f'candidate-{self.built}-{self.target.name}'
         connections.snapshot_index_copy(self.target, kept)
@@ -171,7 +170,6 @@ def _rows(path: Path, workspace_id: str) -> dict:
                 'SELECT * FROM chunks WHERE workspace_id = ? AND memory_id IS NULL', (workspace_id,))),
             'ledger': file_ledger.read_files(conn, workspace_id),
             'record': file_ledger.read_workspace(conn, workspace_id),
-            'sources': metadata.get_meta(conn, workspace_resolution.ws_source_manifest_key(workspace_id)),
         }
 
 
@@ -199,14 +197,11 @@ def test_a_ledger_candidate_holds_what_a_full_build_of_the_same_files_holds(tmp_
     candidate, result = workspaces.candidate('ws-a')
     workspaces.full_build()
 
-    # The full build reads every file again through the old route; the candidate read only what changed. The one
-    # difference is the discovered file's source: the old route gives it a generated name, the ledger route the
-    # name of its lane, which every route takes once generated names go with the cutover.
+    # A full reread and a candidate that read just the changes store the same source on the same passages.
     discovered = _passage_ids(candidate, 'ws-a', 'notes/plan.md')
     assert discovered and _sources(candidate, discovered) == {'discovered'}
-    assert 'discovered' not in _sources(workspaces.served_path(), discovered)
-    assert_semantic_equivalent(candidate, workspaces.served_path(), source_renamed=frozenset(discovered),
-                               exact_vector_ids=frozenset(_passage_ids(candidate, 'ws-a')))
+    assert _sources(workspaces.served_path(), discovered) == {'discovered'}
+    assert_semantic_equivalent(candidate, workspaces.served_path(), exact_vector_ids=frozenset(_passage_ids(candidate, 'ws-a')))
     assert result['embedded'] == len(workspaces.embedded) > 0
     assert all('b.md' not in text for text in workspaces.embedded)
 
@@ -422,7 +417,7 @@ def test_an_empty_candidate_does_not_drop_a_served_workspace_the_build_leaves_ou
 
 
 def test_an_empty_candidate_does_not_drop_a_served_workspace_that_holds_no_passages(tmp_path):
-    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'empty.md': b''}})
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'empty.md': b' \n'}})
     # The served generation holds only the record of a file it left out for this workspace.
     served = _rows(workspaces.served_path(), 'ws-b')
     assert not served['chunks'] and served['ledger']['docs/empty.md'].verdict == 'left_out'
@@ -435,6 +430,7 @@ def test_an_empty_candidate_finds_the_workspaces_a_generation_without_a_file_led
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
     with closing(connections.open_db(workspaces.served_path())) as conn:
         # As an index written before the file ledger existed holds them: by its passages alone.
+        metadata.set_meta(conn, 'schema_version', '1')
         conn.execute('DROP TABLE ledger_files')
         conn.execute('DROP TABLE ledger_workspaces')
         conn.commit()
@@ -607,22 +603,48 @@ def _passages_by_source(path: Path, source_path: str) -> dict[str, int]:
                                  'GROUP BY source', (source_path,)).fetchall())
 
 
-@pytest.mark.parametrize('cold', [False, True], ids=['a copy that reads the file again', 'an empty start'])
-def test_a_file_the_predecessor_stored_under_two_declarations_is_read_once_under_its_first(tmp_path, cold):
+@pytest.mark.parametrize('start', ['copy', 'cold', 'fresh'])
+def test_a_file_the_predecessor_stored_under_two_declarations_is_read_once_under_its_first(tmp_path, start):
+    from daecore.retrieval.build.identity import passage_geometry_for_config
+    from daecore.retrieval.build.source import parse_source_path
     from tests._authority_fixtures import sync_authority_with_registry
+    from tests._helpers.chunks import project_chunks
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'rows.csv': _ROWS}})
     sync_authority_with_registry({'ws-a': _TWO_CUTS})
-    # The old full build stores the file under both declarations, so it holds two revisions of one source.
     workspaces.full_build()
+    # Seed the other cut in the predecessor. A current build creates only the winning owner's cut.
+    workspace = workspaces.workspace('ws-a')
+    source = next(source for source in workspace.policy.sources if source.name == 'two')
+    path = workspace.root / 'docs/rows.csv'
+    chunks, _ = parse_source_path(source, path, workspace.root)
+    for chunk in chunks:
+        chunk["workspace_id"] = "ws-a"
+    project_chunks(chunks, source_name=source.name, source_path=source.path)
+    cuts = passage_geometry_for_config(workspace.config).project(chunks)
+    with closing(connections.open_db(workspaces.served_path())) as conn:
+        for parent in cuts.overflow_parents:
+            chunk_projection.stage_chunk_parent(conn, chunk=parent, now_epoch=int(_NOW.timestamp()))
+        for chunk in cuts.passages:
+            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=_vector(chunk['content']).tolist(),
+                                          now_epoch=int(_NOW.timestamp()))
+        conn.commit()
     assert _passages_by_source(workspaces.served_path(), 'docs/rows.csv') == {'one': 2, 'two': 1}
     inherited = _history(workspaces.served_path(), 'docs/a.md')
-    rows = _ROWS + (b'' if cold else b'gamma,a third row\n')
+    if start == 'fresh':
+        with closing(connections.open_db(workspaces.served_path())) as conn:
+            metadata.set_meta(conn, 'schema_version', '1')
+            conn.execute('DROP TABLE ledger_files')
+            conn.execute('DROP TABLE ledger_workspaces')
+            conn.commit()
+    rows = _ROWS + (b'gamma,a third row\n' if start == 'copy' else b'')
     workspaces.write('ws-a', 'rows.csv', rows)
 
-    candidate, result = workspaces.candidate('ws-a', cold=cold)
+    candidate, result = workspaces.candidate('ws-a', cold=start == 'cold')
 
-    assert result['start'] == ('cold' if cold else 'copy')
+    assert result['start'] == start
+    if start == 'fresh':
+        assert workspaces.embedded == []
     # Neither earlier revision is the file's history, so its passages start a new one.
     assert _passages_by_source(candidate, 'docs/rows.csv') == {'one': rows.count(b'\n') - 1}
     assert _history(candidate, 'docs/a.md') == inherited
@@ -697,8 +719,7 @@ def test_a_policy_change_that_cannot_be_applied_yet_leaves_the_workspace_as_it_w
 
     assert (result['outcomes'], workspaces.embedded) == ({'ws-a': 'policy deferred'}, [])
     rows = _rows(candidate, 'ws-a')
-    assert (rows['chunks'], rows['ledger'], rows['sources']) == (before['chunks'], before['ledger'],
-                                                                 before['sources'])
+    assert (rows['chunks'], rows['ledger']) == (before['chunks'], before['ledger'])
     assert (rows['record'].policy_sha256, rows['record'].policy_owed) == (before['record'].policy_sha256,
                                                                          policy.policy_hash)
 
@@ -996,14 +1017,13 @@ def test_a_stopped_candidate_is_assessed_against_the_start_a_build_would_take_no
     _stopped(workspaces, monkeypatch, 'ws-a')
 
     assert _assess_current(workspaces, 'ws-a') is CandidateCompatibility.EXACT
+    assert _assess_current(workspaces, 'ws-a', scope='ws-a') is CandidateCompatibility.REJECT
     # A cold build would start empty, so the copy this one began is not its to continue.
     assert _assess_current(workspaces, 'ws-a', reuse_inference_artifacts=False) is CandidateCompatibility.REJECT
 
 
 def test_a_stopped_ledger_candidate_continues_only_from_the_basis_it_started_from(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    from daecore.retrieval.build.candidate import CandidateCompatibility, assess_candidate
+    from daecore.retrieval.build.candidate import CandidateCompatibility
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     candidate = _stopped(workspaces, monkeypatch, 'ws-a')
@@ -1016,16 +1036,12 @@ def test_a_stopped_ledger_candidate_continues_only_from_the_basis_it_started_fro
     assert (exact.compatibility, exact.finalized) == (CandidateCompatibility.EXACT, False)
     # Another basis is a different build: it is rejected, never rebased onto this candidate's copy.
     assert _assess(candidate, basis_sha256='0' * 64).compatibility is CandidateCompatibility.REJECT
-    # A build that reads frozen copies cannot read this candidate's state.
-    old = assess_candidate(candidate, expected_contract=SimpleNamespace(sha256=manifest.semantic_contract_sha256),
-                           expected_source_revision=SimpleNamespace(sha256=manifest.source_revision_sha256))
-    assert old.compatibility is CandidateCompatibility.REJECT
 
 
 def test_a_stopped_candidate_whose_file_ledger_changed_after_it_was_sealed_cannot_continue(tmp_path, monkeypatch):
     from daecore.retrieval.build.candidate import CandidateCompatibility
 
-    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'empty.md': b''}})
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'empty.md': b' \n'}})
     candidate = _stopped(workspaces, monkeypatch, 'ws-a')
     with closing(connections.open_db(candidate)) as conn:
         # A file with no passages: only the ledger stage can notice its row going.
@@ -1039,7 +1055,7 @@ def test_a_stopped_candidate_whose_file_ledger_changed_after_it_was_sealed_canno
 def test_a_file_ledger_that_changes_after_it_was_sealed_with_the_rows_is_not_finalized(tmp_path, monkeypatch):
     from daecore.retrieval.build import vectors
 
-    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'empty.md': b''}})
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'empty.md': b' \n'}})
     real = vectors.embed_missing_vectors
 
     def embed_missing_vectors(conn, *args, **kwargs):

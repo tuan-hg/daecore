@@ -6,13 +6,43 @@ composes that policy again under the registry and authority writer locks.
 from __future__ import annotations
 
 import hashlib
-from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, replace
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from daecore import file_probe
+
+
+@dataclass(frozen=True)
+class WorkspaceApproval:
+    """An approved listing bound to the registration and directory that supplied it."""
+
+    workspace_id: str
+    root_path: str
+    root_identity: str
+    selection: Any
+
+    @classmethod
+    def listed(cls, workspace):
+        from daecore.retrieval.build.ledger_candidate import Approval, ApprovalStale
+        from daecore.workspace.filesystem import root_identity
+
+        identity = root_identity(workspace.root)
+        survey = workspace.survey()
+        if not survey.complete or not identity or root_identity(workspace.root) != identity:
+            raise ApprovalStale(f'{workspace.workspace_id}: cannot approve an incomplete or changing workspace')
+        return cls(workspace.workspace_id, workspace.entry.root_path, identity, Approval.listed(workspace.policy, survey))
+
+    def validate(self, entry):
+        from daecore.retrieval.build.ledger_candidate import ApprovalStale
+        from daecore.workspace.filesystem import root_identity
+        from daecore.workspace.identity import root_key
+
+        if (entry is None or self.workspace_id != entry.workspace_id or root_key(self.root_path) != root_key(entry.root_path)
+                or root_identity(Path(entry.root_path)) != self.root_identity):
+            raise ApprovalStale('approved workspace identity does not match its registry entry')
 
 
 @dataclass(frozen=True)
@@ -35,11 +65,12 @@ def prospective_workspace_policy(
     that stanza governs. Otherwise the policy is computed against the stanza
     intake is about to author: the plan's declared sources (discovered sources
     are runtime facts, never configuration) and the workspace's explicit
-    cascade choice, under the installation's global ignore layer.
+    discovery setting, under the installation's global ignore layer.
     """
     import dataclasses
 
     from daecore.config import (
+        DiscoveryConfig,
         WorkspaceStanza,
         resolve_workspace_policy,
     )
@@ -50,8 +81,7 @@ def prospective_workspace_policy(
         workspace_id=workspace_id,
         sources=tuple(s for s in sources if s.origin != 'discovered'),
         ignore_patterns=tuple(ignore_patterns),
-        cascade=bool(getattr(discovery, 'cascade', True)),
-        cascade_explicit=bool(getattr(discovery, 'cascade_explicit', False)),
+        discovery=discovery or DiscoveryConfig(),
     )
     prospective = dataclasses.replace(
         doc, stanzas={**doc.stanzas, workspace_id: stanza},
@@ -88,8 +118,8 @@ def _render_workspace_stanza(
     sources,
     *,
     selector_label,
-    cascade,
-    cascade_explicit,
+    enabled,
+    enabled_explicit,
     ignore_patterns=(),
 ) -> str:
     """Render one workspace stanza block, comment-labeled for the operator."""
@@ -111,11 +141,11 @@ def _render_workspace_stanza(
             f'[workspace."{workspace_id}".ignore]',
             f'patterns = {_toml_value(list(ignore_patterns))}',
         ]
-    if cascade_explicit:
+    if enabled_explicit:
         lines += [
             '',
             f'[workspace."{workspace_id}".discovery]',
-            f'cascade = {"true" if cascade else "false"}',
+            f'enabled = {"true" if enabled else "false"}',
         ]
     for source in sources:
         lines += ['', f'[[workspace."{workspace_id}".sources]]']
@@ -192,9 +222,9 @@ def preview_workspace_intake(
         entry,
         declared_sources,
         selector_label=selector_argument(entry, registry),
-        cascade=bool(getattr(discovery, 'cascade', True)),
-        cascade_explicit=bool(
-            getattr(discovery, 'cascade_explicit', False)
+        enabled=bool(getattr(discovery, 'enabled', True)),
+        enabled_explicit=bool(
+            getattr(discovery, 'enabled_explicit', False)
         ),
         ignore_patterns=ignore_patterns,
     )
@@ -283,6 +313,7 @@ class WorkspaceIntakePlan:
     document_count: int
     workspace_config: Any
     resolved_files: tuple[Path, ...]
+    approval: WorkspaceApproval
     authority_path: Path
     authority_exists: bool
     authority_hash: str | None
@@ -302,11 +333,9 @@ class WorkspaceIntakeDisabled(ValueError):
 
 @contextmanager
 def resolve_intake(path=None, *, reattach=None, preview=False):
-    """One resolver for preview and apply; captured source bytes live through approval."""
+    """Resolve the registration, file list and policy covered by one intake approval."""
     from daecore.config import authority_config_path, load_authority, load_config
-    from daecore.retrieval import workspace_resolution
-    from daecore.retrieval.build.discovery import collect_source_files
-    from daecore.retrieval.workspace_admission import AdmissionPass, WorkspaceAdmission
+    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
     from daecore.workspace.filesystem import root_identity
     from daecore.workspace.identity import (
         default_display_name,
@@ -381,39 +410,22 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
         authority_payload = authority_path.read_bytes()
     except FileNotFoundError:
         authority_payload = None
-    policy = None if registered else prospective_workspace_policy(load_authority('exact'), entry.workspace_id, (), None)
-    with ExitStack() as resources:
-        if registered:
-            cfg = workspace_resolution.resolve_workspace_config(
-                registered, embedder_model=root_config.embedder_model, freeze_inputs=not preview,
-                scope_label=root.name)
-        else:
-            cfg = workspace_resolution.autodetect_workspace_config(
-                WorkspaceAdmission.from_policy(root, policy),
-                admission_pass=AdmissionPass(freeze=not preview),
-                scope_label=root.name)
-        if cfg is None:
-            raise ValueError('workspace source resolution returned no configuration')
-        if cfg.discovery_content_snapshot_store is not None:
-            resources.callback(cfg.discovery_content_snapshot_store.close)
-        cfg = replace(cfg, index_path=root_config.index_path)
-        if policy is not None:
-            cfg = replace(cfg, ignore_patterns=policy.ignore_patterns, policy_hash=policy.policy_hash)
-        report = cfg.admission_report
-        if report is not None and report.discovery_inventory is not None and not report.discovery_inventory.complete:
-            raise ValueError('workspace enumeration is incomplete; no complete intake plan was produced')
-        files = tuple(sorted(collect_source_files(cfg)))
-        if registered and not files:
-            yield UnchangedIntake(entry, f'{entry.display_name} is already registered; there is still nothing to index')
-            return
-        yield WorkspaceIntakePlan(
-            entry=entry, target_index=Path(cfg.index_path), is_update=registered is not None,
-            source_count=len(cfg.sources) if files else 0, document_count=len(files), workspace_config=cfg,
-            resolved_files=files,
-            authority_path=authority_path, authority_exists=authority_payload is not None,
-            authority_hash=hashlib.sha256(authority_payload).hexdigest() if authority_payload is not None else None,
-            registry=registry,
-        )
+    document = load_authority('exact')
+    policy = prospective_workspace_policy(document, entry.workspace_id, (), None)
+    workspace = CandidateWorkspace.from_policy(root_config, entry, policy)
+    approval = WorkspaceApproval.listed(workspace)
+    files = tuple(sorted(root / key for key in approval.selection.files))
+    if registered and not files:
+        yield UnchangedIntake(entry, f'{entry.display_name} is already registered; there is still nothing to index')
+        return
+    yield WorkspaceIntakePlan(
+        entry=entry, target_index=Path(root_config.index_path), is_update=registered is not None,
+        source_count=len({(item[0], item[1]) for item in approval.selection.files.values()}),
+        document_count=len(files), workspace_config=workspace.config, approval=approval, resolved_files=files,
+        authority_path=authority_path, authority_exists=authority_payload is not None,
+        authority_hash=hashlib.sha256(authority_payload).hexdigest() if authority_payload is not None else None,
+        registry=registry,
+    )
 
 
 def workspace_has_published_manifest(entry: Any) -> bool:
@@ -428,15 +440,12 @@ def workspace_has_published_manifest(entry: Any) -> bool:
         return False
     try:
         from daecore.config import load_config
-        from daecore.retrieval.workspace_resolution import (
-            workspace_manifest_envelope,
-        )
+        from daecore.storage.index import connections, file_ledger
 
-        config = load_config()
-        return (
-            workspace_manifest_envelope(entry.workspace_id, config.index_path)
-            is not None
-        )
+        with closing(connections.open_db_readonly(load_config().index_path, require_current_schema=True,
+                                                  allow_wal=True, metadata_only=True)) as conn:
+            row = file_ledger.read_workspace(conn, entry.workspace_id)
+            return row is not None and row.policy_sha256 is not None
     except Exception:  # noqa: BLE001 - uncertainty must resume, never skip, repair
         return False
 
@@ -444,8 +453,7 @@ def workspace_has_published_manifest(entry: Any) -> bool:
 def validate_intake_plan(plan: WorkspaceIntakePlan) -> str | None:
     """Revalidate the identity, registry and config the approval covered.
 
-    The plan's snapshot is what gets indexed; files edited, added or removed
-    after approval are later changes that automatic sync picks up.
+    The approved list bounds this build. Its selected files are read at build time.
     """
     from daecore.config import authority_config_path
     from daecore.workspace.filesystem import root_identity

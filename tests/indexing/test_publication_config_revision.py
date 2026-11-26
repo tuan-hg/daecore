@@ -20,8 +20,7 @@ import pytest
 from daecore.config import load_config
 from daecore.paths import home
 from daecore.retrieval import embedders, rebuild
-from daecore.retrieval.build import discovery, precommit
-from daecore.retrieval.build import pipeline as pipeline_mod
+from daecore.retrieval.build import precommit
 from daecore.storage.index import connections, metadata
 from daecore.storage.index.pointer import read_pointer
 from daecore.workspace.registry import (
@@ -246,7 +245,7 @@ def test_scoped_refresh_opens_only_the_current_workspace_revision(
         assert 'ws-a' not in result.get('unavailable_workspaces', {})
 
 
-def test_missing_root_does_not_block_healthy_refresh_or_reappear_in_corpus(tmp_path):
+def test_a_missing_root_is_hidden_and_retained_while_a_healthy_workspace_refreshes(tmp_path):
     missing = _seed_workspace(tmp_path, 'ws-a')
     healthy = _seed_workspace(tmp_path, 'ws-b')
     sync_authority_with_registry({key: _docs_stanza(key) for key in ('ws-a', 'ws-b')})
@@ -260,22 +259,25 @@ def test_missing_root_does_not_block_healthy_refresh_or_reappear_in_corpus(tmp_p
     assert 'publication_incomplete' not in result
     conn = connections.open_db(load_config().index_path)
     try:
-        assert {row[0] for row in conn.execute('SELECT workspace_id FROM chunks')} == {'ws-b'}
+        assert {row[0] for row in conn.execute('SELECT workspace_id FROM chunks')} == {'ws-a', 'ws-b'}
+        assert {entry.workspace_id for entry in load_registry().serving_workspaces()} == {'ws-b'}
     finally:
         conn.close()
     assert load_registry().get('ws-a').availability == 'missing'
 
 
-def test_all_confirmed_missing_roots_can_withdraw_only_their_corpus(tmp_path):
+def test_an_unavailable_workspace_keeps_its_served_rows_and_stays_hidden(tmp_path):
     root = _seed_workspace(tmp_path)
     sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
-    _build(load_config())
+    before = _build(load_config())
+    assert before['chunk_count'] > 0
     (root / 'docs' / 'guide.md').unlink()
     (root / 'docs').rmdir()
     root.rmdir()
     result = _build(load_config())
     assert 'publication_incomplete' not in result
-    assert result['chunk_count'] == 0
+    assert result['chunk_count'] == before['chunk_count']
+    assert not load_registry().serving_workspaces()
     assert result['unavailable_workspaces'] == {'ws-a': 'missing'}
 
 
@@ -285,16 +287,12 @@ def test_outage_during_build_withholds_candidate_and_old_completion_cannot_reope
 
     _seed_workspace(tmp_path)
     sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
-    original = pipeline_mod.run_candidate_pipeline
 
-    def unavailable_after_inference(*args, **kwargs):
-        result = original(*args, **kwargs)
+    def unavailable_after_inference(_candidate):
         entry = load_registry().get('ws-a')
         record_observation(entry, RootObservation('inaccessible', entry.root_path), now=100)
-        return result
 
-    with mock.patch.object(pipeline_mod, 'run_candidate_pipeline', unavailable_after_inference):
-        result = _build(load_config())
+    result = _build(load_config(), precommit_validator=unavailable_after_inference)
     assert result['publication_incomplete'] == 'workspace-availability-changed'
     assert read_pointer(load_config().index_path) is None
     assert load_registry().get('ws-a').availability == 'inaccessible'
@@ -307,19 +305,13 @@ def test_policy_revision_advancing_mid_build_withholds_publication(tmp_path):
     _seed_workspace(tmp_path)
     sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
     config = load_config()
-    real_pipeline = pipeline_mod.run_candidate_pipeline
 
-    def pipeline_then_edit_config(*args, **kwargs):
-        result = real_pipeline(*args, **kwargs)
+    def edit_config(_candidate):
         sync_authority_with_registry({
             'ws-a': _docs_stanza('ws-a', ignore='drafts/'),
         })
-        return result
 
-    with mock.patch.object(
-        pipeline_mod, 'run_candidate_pipeline', pipeline_then_edit_config,
-    ):
-        result = _build(config)
+    result = _build(config, precommit_validator=edit_config)
 
     assert result.get('publication_incomplete') == 'config-revision-advanced'
     # The outdated candidate never flipped the pointer.
@@ -340,19 +332,13 @@ def test_invalid_authority_at_publication_withholds(tmp_path):
     # A usable recovery copy must not let publication follow it.
     (home() / 'daecore.toml.last-valid').write_bytes((home() / 'daecore.toml').read_bytes())
     config = load_config()
-    real_pipeline = pipeline_mod.run_candidate_pipeline
 
-    def pipeline_then_break_config(*args, **kwargs):
-        result = real_pipeline(*args, **kwargs)
+    def break_config(_candidate):
         (home() / 'daecore.toml').write_bytes(
             b'schema_version = 2\nthis is [not toml'
         )
-        return result
 
-    with mock.patch.object(
-        pipeline_mod, 'run_candidate_pipeline', pipeline_then_break_config,
-    ):
-        result = _build(config)
+    result = _build(config, precommit_validator=break_config)
 
     assert result.get('publication_incomplete') == 'global-config-invalid'
     assert read_pointer(config.index_path) is None
@@ -364,20 +350,14 @@ def test_loader_invalid_authority_at_publication_withholds(tmp_path):
     # A usable recovery copy must not let publication follow it.
     (home() / 'daecore.toml.last-valid').write_bytes((home() / 'daecore.toml').read_bytes())
     config = load_config()
-    real_pipeline = pipeline_mod.run_candidate_pipeline
 
-    def pipeline_then_break_config(*args, **kwargs):
-        result = real_pipeline(*args, **kwargs)
+    def break_config(_candidate):
         sync_authority_with_registry(
             {'ws-a': _docs_stanza('ws-a')},
             top_level='[daemon]\nkeep_runing = true',
         )
-        return result
 
-    with mock.patch.object(
-        pipeline_mod, 'run_candidate_pipeline', pipeline_then_break_config,
-    ):
-        result = _build(config)
+    result = _build(config, precommit_validator=break_config)
 
     assert result.get('publication_incomplete') == 'global-config-invalid'
     assert read_pointer(config.index_path) is None
@@ -387,20 +367,14 @@ def test_global_corpus_revision_advancing_mid_build_withholds(tmp_path):
     _seed_workspace(tmp_path)
     sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
     config = load_config()
-    real_pipeline = pipeline_mod.run_candidate_pipeline
 
-    def pipeline_then_edit_config(*args, **kwargs):
-        result = real_pipeline(*args, **kwargs)
+    def edit_config(_candidate):
         sync_authority_with_registry(
             {'ws-a': _docs_stanza('ws-a')},
             top_level='[ignore]\npatterns = ["build/"]',
         )
-        return result
 
-    with mock.patch.object(
-        pipeline_mod, 'run_candidate_pipeline', pipeline_then_edit_config,
-    ):
-        result = _build(config)
+    result = _build(config, precommit_validator=edit_config)
 
     assert result.get('publication_incomplete') == 'config-revision-advanced'
     assert read_pointer(config.index_path) is None
@@ -410,21 +384,15 @@ def test_registry_revision_advancing_mid_build_withholds(tmp_path):
     _seed_workspace(tmp_path, 'ws-a')
     sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
     config = load_config()
-    real_pipeline = pipeline_mod.run_candidate_pipeline
 
-    def pipeline_then_absorb_workspace(*args, **kwargs):
-        result = real_pipeline(*args, **kwargs)
+    def absorb_workspace(_candidate):
         _seed_workspace(tmp_path, 'ws-b')
         sync_authority_with_registry({
             'ws-a': _docs_stanza('ws-a'),
             'ws-b': _docs_stanza('ws-b'),
         })
-        return result
 
-    with mock.patch.object(
-        pipeline_mod, 'run_candidate_pipeline', pipeline_then_absorb_workspace,
-    ):
-        result = _build(config)
+    result = _build(config, precommit_validator=absorb_workspace)
 
     assert result.get('publication_incomplete') == 'config-revision-advanced'
     assert read_pointer(config.index_path) is None
@@ -498,23 +466,18 @@ def test_scoped_workspace_build_rechecks_the_revision(tmp_path):
     published = read_pointer(config.index_path)
     assert published is not None
 
-    real_validate = discovery.validated_source_snapshots
-
-    def validate_then_edit_config(config):
+    def edit_config(_candidate):
         sync_authority_with_registry({
             'ws-a': _docs_stanza('ws-a', ignore='drafts/'),
             'ws-b': _docs_stanza('ws-b'),
         })
-        return real_validate(config)
 
     with mock.patch.dict(os.environ), mock.patch.object(
         embedders, 'make_embedder', return_value=_FakeEmbedder(),
-    ), mock.patch.object(
-        discovery, 'validated_source_snapshots', validate_then_edit_config,
     ):
         os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
         result = rebuild.build_workspace_index(
-            load_config(), load_registry(), 'ws-a',
+            load_config(), load_registry(), 'ws-a', precommit_validator=edit_config,
         )
 
     assert result.get('publication_incomplete') == 'config-revision-advanced'

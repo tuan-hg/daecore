@@ -48,6 +48,8 @@ def test_handler_counts_file_events_without_reading_paths(repo, monkeypatch):
 
 
 def _config(workspace_id, repo_root):
+    from daecore.config import DiscoveryConfig
+
     return SimpleNamespace(
         workspace_id=workspace_id,
         repo_root=Path(repo_root),
@@ -59,7 +61,7 @@ def _config(workspace_id, repo_root):
                 parser="markdown",
             ),
         ),
-        discovery_content_snapshot_store=None,
+        discovery=DiscoveryConfig(enabled=False),
     )
 
 

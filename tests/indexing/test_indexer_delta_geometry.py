@@ -1,35 +1,37 @@
 from __future__ import annotations
 
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from daecore.retrieval import delta
-from daecore.storage.index import connections, errors
+from daecore.storage.index import connections
 from tests._helpers.chunk_geometry import character_geometry
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
-from tests.indexing.test_indexer_delta import (
-    _WSID,
-    BODY_A,
-    _make_config,
-    _seeded_index,
-)
+from tests._helpers.watching import apply_file_turn
+from tests.indexing.test_ledger_candidate import _note, _Workspaces
+
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
+_WSID = 'ws-a'
+BODY_A = 'A note with enough material for indexing.'
+
+
+def _workspace(repo):
+    work = _Workspaces(repo, {_WSID: {'notes.md': _note('Small')}})
+    return work.workspace(_WSID).config, work.roots[_WSID] / 'docs/notes.md'
+
 
 
 def test_delta_reconciles_overflow_parent_and_bounded_passages(
     tmp_path: Path,
     index_and_store_write_authority,
 ) -> None:
-    repo = tmp_path.resolve()
-    (repo / 'docs').mkdir()
-    source = repo / 'docs' / 'notes.md'
-    config = _make_config(repo)
-    _seeded_index(config, source, f'## Small\n\n{BODY_A}\n')
+    config, source = _workspace(tmp_path)
 
     source.write_text('## Large\n\n' + ('x' * 3000) + '\n', encoding='utf-8')
     with _stub_embedder():
-        delta.delta_update_for_file(config, source)
+        apply_file_turn(config, source)
 
     conn = connections.open_db(str(config.index_path))
     try:
@@ -58,7 +60,7 @@ def test_delta_reconciles_overflow_parent_and_bounded_passages(
 
     source.write_text(f'## Small\n\n{BODY_A}\n', encoding='utf-8')
     with _stub_embedder():
-        delta.delta_update_for_file(config, source)
+        apply_file_turn(config, source)
 
     conn = connections.open_db(str(config.index_path))
     try:
@@ -74,11 +76,7 @@ def test_delta_does_not_insert_parser_rows_removed_by_canonicalization(
     tmp_path: Path,
     index_and_store_write_authority,
 ) -> None:
-    repo = tmp_path.resolve()
-    (repo / "docs").mkdir()
-    source = repo / "docs" / "notes.md"
-    config = _make_config(repo)
-    _seeded_index(config, source, f"## Existing\n\n{BODY_A}\n")
+    config, source = _workspace(tmp_path)
     source.write_text(f"## Filtered\n\n{BODY_A} changed\n", encoding="utf-8")
     base = character_geometry()
 
@@ -101,7 +99,7 @@ def test_delta_does_not_insert_parser_rows_removed_by_canonicalization(
             return_value=_EmptyCanonicalGeometry(),
         ),
     ):
-        delta.delta_update_for_file(config, source)
+        apply_file_turn(config, source)
 
     conn = connections.open_db(str(config.index_path))
     try:
@@ -118,11 +116,7 @@ def test_delta_refuses_index_without_geometry_version_metadata(
     tmp_path: Path,
     index_and_store_write_authority,
 ) -> None:
-    repo = tmp_path.resolve()
-    (repo / "docs").mkdir()
-    source = repo / "docs" / "notes.md"
-    config = _make_config(repo)
-    _seeded_index(config, source, f"## Existing\n\n{BODY_A}\n")
+    config, source = _workspace(tmp_path)
     conn = connections.open_db(str(config.index_path))
     try:
         conn.execute("DELETE FROM daecore_meta WHERE key = 'geometry_version'")
@@ -131,22 +125,17 @@ def test_delta_refuses_index_without_geometry_version_metadata(
         conn.close()
     source.write_text("## Changed\n\nchanged body\n", encoding="utf-8")
 
-    with _stub_embedder(), pytest.raises(
-        errors.PassageGeometryMismatchError,
-        match="geometry_version",
-    ):
-        delta.delta_update_for_file(config, source)
+    with _stub_embedder():
+        assert apply_file_turn(config, source) == 'contract'
+    with closing(connections.open_db_readonly(config.index_path)) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM chunks WHERE workspace_id=?', (_WSID,)).fetchone()[0] == 1
 
 
 def test_deletion_delta_refuses_index_without_geometry_version_metadata(
     tmp_path: Path,
     index_and_store_write_authority,
 ) -> None:
-    repo = tmp_path.resolve()
-    (repo / "docs").mkdir()
-    source = repo / "docs" / "notes.md"
-    config = _make_config(repo)
-    _seeded_index(config, source, f"## Existing\n\n{BODY_A}\n")
+    config, source = _workspace(tmp_path)
     conn = connections.open_db(str(config.index_path))
     try:
         conn.execute("DELETE FROM daecore_meta WHERE key = 'geometry_version'")
@@ -155,8 +144,7 @@ def test_deletion_delta_refuses_index_without_geometry_version_metadata(
         conn.close()
     source.unlink()
 
-    with _stub_embedder(), pytest.raises(
-        errors.PassageGeometryMismatchError,
-        match="geometry_version",
-    ):
-        delta.delta_update_for_file(config, source)
+    with _stub_embedder():
+        assert apply_file_turn(config, source) == 'contract'
+    with closing(connections.open_db_readonly(config.index_path)) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM chunks WHERE workspace_id=?', (_WSID,)).fetchone()[0] == 1

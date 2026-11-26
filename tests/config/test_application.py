@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -57,46 +56,52 @@ def _boot_under_other_geometry(install_home):
     stamp.write_text(json.dumps(payload), encoding='utf-8')
 
 
-def _serve_generation(monkeypatch, config, config_hash, geometry_hash):
-    """Stand in for a served generation stamped with these identities."""
-    from daecore.storage.index import connections, metadata
+@pytest.fixture
+def publish(index_and_store_write_authority, model_free_release):
+    from daecore.retrieval.rebuild import rebuild_index
+    from daecore.workspace.registry import load_registry
 
-    served = Path(config.index_path)
-    served.parent.mkdir(parents=True, exist_ok=True)
-    served.write_bytes(b'')
-    meta = {'config_hash': config_hash, AUTHORITY_GEOMETRY_HASH_META: geometry_hash}
-    monkeypatch.setattr(
-        connections, 'open_db_readonly',
-        lambda *_args, **_kwargs: SimpleNamespace(close=lambda: None),
-    )
-    monkeypatch.setattr(metadata, 'get_meta', lambda _conn, key: meta.get(key))
+    def build():
+        config = load_config()
+        result = rebuild_index(config, load_registry())
+        assert result['generation']
+        return config
+
+    return build
 
 
-def test_a_moved_home_still_serves_the_index_it_published(monkeypatch, tmp_path):
+def test_a_moved_home_still_serves_the_index_it_published(monkeypatch, tmp_path, publish):
     """A relocation renames or copies the whole home, index included. If the identity the index
     was published under named the home's location, the service would refuse to start in the new
     folder until a full rebuild."""
     install_home = _install(tmp_path, monkeypatch)
     _stamp_runtime_and_setup()
-    published = load_config()
+    published = publish()
     moved = tmp_path / 'elsewhere' / 'daecore'
     moved.parent.mkdir()
     install_home.rename(moved)
     monkeypatch.setenv('DAECORE_HOME', str(moved))
 
     config = load_config()
-    _serve_generation(monkeypatch, config, published.registry_signature, published.authority_geometry_hash)
     assert Path(config.index_path).parent == moved
     assert config.authority_geometry_hash == published.authority_geometry_hash
     assert hard_refresh_required(config) is False
     assert startup_refresh_required(config) is False
 
 
-def test_hard_change_names_refresh_not_sync(monkeypatch, tmp_path):
-    _install(tmp_path, monkeypatch)
+def test_hard_change_names_refresh_not_sync(monkeypatch, tmp_path, publish):
+    from contextlib import closing
+
+    from daecore.storage.index import connections, metadata
+
+    install_home = _install(tmp_path, monkeypatch)
     _stamp_runtime_and_setup()
-    config = load_config()
-    _serve_generation(monkeypatch, config, 'old-config', 'old-geometry')
+    config = publish()
+    # Model an index published by another geometry, then change the workspace's requested policy.
+    with closing(connections.open_db(config.index_path)) as conn:
+        metadata.set_meta(conn, AUTHORITY_GEOMETRY_HASH_META, 'old-geometry')
+        conn.commit()
+    write_authority(install_home, workspace_ids=('ws-a',), global_ignore=('scratch/',))
 
     status = inspect_config_application(daemon_running=True)
 
@@ -146,7 +151,7 @@ def test_startup_distinguishes_initial_build_from_unapplied_geometry(monkeypatch
     '[resources]\ngpu_reserve_mb = 768',
 ])
 def test_process_change_requires_restart_only_while_daemon_is_running(
-    monkeypatch, tmp_path, setting,
+    monkeypatch, tmp_path, setting, publish,
 ):
     install_home = _install(tmp_path, monkeypatch)
     _stamp_runtime_and_setup()
@@ -155,10 +160,7 @@ def test_process_change_requires_restart_only_while_daemon_is_running(
         workspace_ids=('ws-a',),
         top_level=setting,
     )
-    current = load_config()
-    _serve_generation(
-        monkeypatch, current, current.registry_signature, current.authority_geometry_hash,
-    )
+    publish()
 
     running = inspect_config_application(daemon_running=True)
     stopped = inspect_config_application(daemon_running=False)
@@ -174,15 +176,12 @@ def test_process_change_requires_restart_only_while_daemon_is_running(
 
 
 def test_published_hard_change_still_requires_the_old_daemon_to_restart(
-    monkeypatch, tmp_path,
+    monkeypatch, tmp_path, publish,
 ):
     install_home = _install(tmp_path, monkeypatch)
     _stamp_runtime_and_setup()
     _boot_under_other_geometry(install_home)
-    current = load_config()
-    _serve_generation(
-        monkeypatch, current, current.registry_signature, current.authority_geometry_hash,
-    )
+    publish()
 
     running = inspect_config_application(daemon_running=True)
     stopped = inspect_config_application(daemon_running=False)
@@ -194,7 +193,7 @@ def test_published_hard_change_still_requires_the_old_daemon_to_restart(
     assert stopped.actions == ()
 
 
-def test_setup_change_uses_its_own_application_receipt(monkeypatch, tmp_path):
+def test_setup_change_uses_its_own_application_receipt(monkeypatch, tmp_path, publish):
     install_home = _install(tmp_path, monkeypatch)
     _stamp_runtime_and_setup()
     write_authority(
@@ -202,10 +201,7 @@ def test_setup_change_uses_its_own_application_receipt(monkeypatch, tmp_path):
         workspace_ids=('ws-a',),
         top_level='[setup.daemon]\nport = 8123',
     )
-    current = load_config()
-    _serve_generation(
-        monkeypatch, current, current.registry_signature, current.authority_geometry_hash,
-    )
+    publish()
 
     status = inspect_config_application(daemon_running=True)
 

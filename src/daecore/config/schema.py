@@ -72,20 +72,19 @@ class SourceConfig:
     parser_options: dict = field(default_factory=dict)
     # Resolved admission provenance. These fields are internal build facts,
     # not user-authored TOML knobs: an explicit ``[[sources]]`` entry is
-    # declared, while the two discovery paths stamp cascade or convention.
+    # declared. Files selected by discovery carry the convention subtype.
     origin: str = "declared"
     origin_subtype: str | None = None
 
     def __post_init__(self) -> None:
         valid = {
             ("declared", None),
-            ("discovered", "cascade"),
             ("discovered", "convention"),
         }
         if (self.origin, self.origin_subtype) not in valid:
             raise ValueError(
                 "source admission provenance must be declared, "
-                "discovered.cascade, or discovered.convention"
+                "or discovered.convention"
             )
         if not isinstance(self.files, tuple):
             raise ValueError("files must be a list of patterns")
@@ -180,41 +179,12 @@ class MemoryConfig:
 
 @dataclass(frozen=True)
 class DiscoveryConfig:
-    """`[discovery]` table — the switch of the discovery lane beside declared sources.
+    """Whether discovery takes eligible files outside declarations, even in a workspace without declarations.
 
-    A workspace authority stanza with ``[[sources]]`` keeps those sources
-    sovereign:
-    discovery never decides them (operator intent: facet
-    seeds, parser routing, authority). `cascade` controls
-    whether a SECOND discovery lane ALSO sweeps the remainder of the repo
-    (every path not already resolved by a declared source, minus the composed
-    authority ignore policy) the way a source-less stanza is swept,
-    merging the files it takes into the served source
-    list. Declared sources are never touched in identity -- the discovery
-    lane only ADDS paths the declared sources don't already resolve to.
-
-    Default True (install-everything): a declared-source stanza gets
-    full-repo coverage without hand-declaring every corpus dir.
-    Set False to fall back to declared-lane-only -- the pre-hybrid behavior,
-    and the operational kill switch if a real-world repo surfaces a
-    pathological discovery pattern post-ship.
-
-    `cascade_explicit` is True iff the operator explicitly set
-    ``discovery.cascade = true|false`` in the workspace stanza -- False when
-    the stanza's ``discovery`` table is
-    absent, or present without a `cascade` key, i.e. whenever `cascade` above
-    is standing on its class default rather than an operator choice. This
-    preserves whether configuration rendering may write an explicit choice
-    instead of treating the class default as operator intent. Deliberately EXCLUDED from
-    `index_signature` (unlike `cascade` itself, which IS hashed there) --
-    flipping this flag never changes what gets indexed, so it must never
-    force a re-embed.
+    The explicit flag preserves the operator's choice when rendering settings; only the value changes membership.
     """
-    cascade: bool = True
-    # Set by the loader from raw TOML key presence (`'cascade' in d`), never
-    # by the operator directly -- see the docstring above and
-    # `config.loader._parse_discovery`.
-    cascade_explicit: bool = False
+    enabled: bool = True
+    enabled_explicit: bool = False
 
 
 def effective_embedder_max_seq(embedder_model: str) -> int:
@@ -305,32 +275,6 @@ class Config:
     # (`authority.workspace_policy_hash`). None for the top-level
     # installation config and for hand-built sub-configs.
     policy_hash: str | None = None
-    # Build-transient snapshot from the exact convention-discovery admission
-    # pass. It is never parsed from TOML and never contributes to the config
-    # signature; index publication revalidates it before persisting metadata.
-    discovery_inventory: Any | None = field(
-        default=None,
-        repr=False,
-        compare=False,
-    )
-    # Full decision receipt paired with ``discovery_inventory``. This is
-    # build-transient evidence, never TOML input and never part of config
-    # identity. Indexing projects it into the generation-scoped report.
-    admission_report: Any | None = field(
-        default=None,
-        repr=False,
-        compare=False,
-    )
-    discovery_snapshot_required: bool = field(
-        default=False,
-        repr=False,
-        compare=False,
-    )
-    discovery_content_snapshot_store: Any | None = field(
-        default=None,
-        repr=False,
-        compare=False,
-    )
 
     def index_signature(self, *, full: bool = False) -> str:
         """Stable hash of the config fields that affect the index *contents*.
@@ -351,8 +295,8 @@ class Config:
         passage bytes with dense retrieval; its model and score semantics stay
         query-time-only. Unregistered rerankers remain query-time-only.
 
-        Included (kill-switch promptness): `discovery.cascade` AND the
-        carried `ignore_patterns` policy. Flipping `cascade=false` (the
+        Included (kill-switch promptness): `discovery.enabled` AND the
+        carried `ignore_patterns` policy. Flipping `enabled=false` (the
         operator kill switch) or editing the ignore layers changes what the
         corpus contains, so both are hashed directly — restart, explicit
         refresh, and automatic policy rebuilds all share the same
@@ -393,16 +337,16 @@ class Config:
             # `max_seq_len` clamps are different geometries even at the same
             # model id + dim (see docstring "embedding geometry").
             'embedder_max_seq': effective_embedder_max_seq(self.embedder_model),
-            # `[discovery] cascade` kill switch + the carried ignore policy
+            # `[discovery] enabled` kill switch + the carried ignore policy
             # are BOTH folded here so flipping either reads the index stale
             # promptly (see docstring "kill-switch promptness"). NOTE:
-            # `discovery.cascade_explicit` is deliberately NOT hashed here --
+            # `discovery.enabled_explicit` is deliberately NOT hashed here --
             # it is an observability-only flag (see `DiscoveryConfig`
             # docstring) that never changes indexing behavior, so folding it
             # in would force a spurious re-embed on every explicit-choice
-            # flip (e.g. an operator setting `cascade = true` to silence the
-            # doctor notice, with no actual change to `cascade`'s value).
-            'discovery_cascade': self.discovery.cascade,
+            # flip (e.g. an operator setting `enabled = true` to silence the
+            # doctor notice, with no actual change to `enabled`'s value).
+            'discovery_enabled': self.discovery.enabled,
             'ignore_patterns': list(self.ignore_patterns),
             'repo_root': str(self.repo_root.resolve()) if self.repo_root else '',
             'sources': [

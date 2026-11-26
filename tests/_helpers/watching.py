@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from watchdog.events import FileSystemEvent
@@ -46,11 +46,26 @@ def record_native_closes(monkeypatch):
     return closed
 
 
+def register_watch_root(root, *, name='ws-watched', declarations=1):
+    """Register the folder a daemon watcher should own, with its actual source settings."""
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
+
+    register_workspace(WorkspaceEntry(name, name, str(root)))
+    stanza = ''.join(docs_source_stanza(name, name=f'docs_{i}', path=f'docs/{i}') + '\n'
+                     for i in range(declarations))
+    sync_authority_with_registry({name: stanza})
+
+
 @dataclass
 class CorpusHarness:
     serving: object
     root: Path
     observers: list[PollingObserver]
+    index_path: Path = field(init=False)
+
+    def __post_init__(self):
+        self.index_path = self.serving.config().index_path
 
     def emit(self, *events: FileSystemEvent, observer=None) -> None:
         if observer is None:
@@ -72,6 +87,15 @@ class CorpusHarness:
         self.serving.watchers.start_corpus()
         assert self.observers[-1].is_alive()
 
+    def file(self, key):
+        """The last committed state visible to a reader while the watcher may be writing."""
+        from contextlib import closing
+
+        from daecore.storage.index import connections, file_ledger
+
+        with closing(connections.open_db_readonly(self.index_path, allow_wal=True)) as conn:
+            return file_ledger.read_file(conn, 'ws-test', key)
+
     def receipts(self, kind: str | None = None) -> list[dict]:
         path = query_log.reindex_log_path()
         rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
@@ -80,3 +104,20 @@ class CorpusHarness:
         for row in rows:
             assert not validate_event_record('reindex_events', row, file=path.name), row
         return rows if kind is None else [row for row in rows if row['kind'] == kind]
+
+
+def apply_file_turn(cfg, path):
+    """Deliver a single edit and complete any survey the serving dispatcher requested."""
+    from daecore.retrieval.embedders import embed_passages
+    from daecore.server.lifecycle import ServingContext
+    from tests._helpers.chunk_geometry import FakeEmbedder
+
+    with ServingContext(cfg) as serving:
+        def embed(chunks):
+            return embed_passages(chunks, FakeEmbedder())
+
+        action = serving.file_turns.observe(cfg, path.relative_to(cfg.repo_root).as_posix(), embed=embed)
+        if action in {'survey', 'policy', 'confirm'}:
+            serving.file_turns.check_workspace(cfg, trigger='sync')
+            serving.file_turns.drain_ready(cfg, embed=embed)
+        return action

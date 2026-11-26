@@ -1,4 +1,4 @@
-"""Process-independent source snapshots for approved install refreshes."""
+"""Process-independent file lists and rule evidence for approved install refreshes."""
 from __future__ import annotations
 
 import argparse
@@ -14,10 +14,10 @@ from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.operation_files import WorkArea
 from daecore.paths import home
-from daecore.retrieval.source_snapshots import (
-    export_workspace_snapshot,
-    load_workspace_snapshot,
-    root_exclusion,
+from daecore.retrieval.build.ledger_candidate import (
+    Approval,
+    CandidateWorkspace,
+    check_approval,
 )
 from daecore.subprocesses import python_module_command, run_captured
 
@@ -50,10 +50,9 @@ def _registry_from_payload(payload: dict[str, Any]):
 
 
 def _resolve_request(request_path: Path, output_root: Path) -> None:
-    """Child-process resolver: freeze model-gated membership and exact bytes."""
-    from daecore.retrieval.workspace_resolution import (
-        resolve_workspace_config,
-    )
+    """Export the approved membership without opening its documents."""
+    from daecore.config import config_from_authority, resolve_workspace_policy
+    from daecore.workspace.intake import WorkspaceApproval
 
     request = json.loads(request_path.read_text(encoding='utf-8'))
     registry = _registry_from_payload(request['registry'])
@@ -72,6 +71,7 @@ def _resolve_request(request_path: Path, output_root: Path) -> None:
     authority_doc = parse_authority_document(
         authority_text.encode('utf-8'), source=None,
     )
+    config = config_from_authority(authority_doc, registry=registry, validate_registry=False)
     workspaces = []
     observations = probe_workspaces(tuple(
         entry for entry in registry.workspaces if entry.workspace_id in requested
@@ -88,23 +88,9 @@ def _resolve_request(request_path: Path, output_root: Path) -> None:
                 'excluded': 'root-unavailable',
             })
             continue
-        config = resolve_workspace_config(
-            entry,
-            embedder_model=embedder_model,
-            freeze_inputs=True,
-            authority_doc=authority_doc,
-        )
-        if config is None:
-            raise RuntimeError(
-                f'could not freeze approved sources for {entry.workspace_id}'
-            )
-        store = config.discovery_content_snapshot_store
-        if store is None or not store.has_source_plan:
-            raise RuntimeError(
-                f'source snapshot is unavailable for {entry.workspace_id}'
-            )
-        workspaces.append(export_workspace_snapshot(config, output_root, entry=entry))
-        store.close()
+        workspace = CandidateWorkspace.from_policy(config, entry, resolve_workspace_policy(authority_doc, entry.workspace_id))
+        approval = WorkspaceApproval.listed(workspace)
+        workspaces.append(asdict(approval))
     if {item['workspace_id'] for item in workspaces} != requested:
         missing = sorted(requested - {item['workspace_id'] for item in workspaces})
         raise RuntimeError(f'approved workspace inputs are missing: {missing}')
@@ -151,16 +137,10 @@ class FrozenRefreshInputs:
         )
 
     def cleanup(self) -> None:
-        for config in self.workspace_configs.values():
-            if config is None:
-                continue
-            store = config.discovery_content_snapshot_store
-            if store is not None:
-                store.close()
         self._finalizer()
 
     def validate(self) -> None:
-        """Revalidate manifest, config preimages, and private source copies."""
+        """Revalidate the approved registration, policy and selection."""
         try:
             payload = self.manifest_path.read_bytes()
             if _sha256_bytes(payload) != self.manifest_sha256:
@@ -182,27 +162,22 @@ class FrozenRefreshInputs:
                 if not isinstance(item, dict):
                     raise ValueError('approved refresh workspace manifest is invalid')
                 workspace_id = str(item['workspace_id'])
+                if workspace_id in manifest_ids:
+                    raise ValueError("approved refresh repeats a workspace")
                 manifest_ids.add(workspace_id)
                 current_policy = workspace_policy_hash(authority_doc, workspace_id)
-                if current_policy != item.get('policy_hash'):
-                    raise ValueError(
-                        f'{workspace_id}: workspace config changed'
-                    )
-                config = self.workspace_configs.get(workspace_id)
-                if root_exclusion(item):
-                    if workspace_id not in self.workspace_configs or config is not None:
-                        raise ValueError('approved root exclusion changed')
-                    continue
-                if config is None:
-                    raise ValueError(
-                        f'approved refresh config is missing: {workspace_id}'
-                    )
-                store = config.discovery_content_snapshot_store
-                if store is None:
-                    raise ValueError(
-                        f'approved source snapshot is missing: {workspace_id}'
-                    )
-                store.validate_snapshots()
+                approved = self.workspace_configs[workspace_id]
+                policy = approved.selection.policy_sha256 if approved is not None else item['policy_hash']
+                if policy != current_policy:
+                    raise ValueError(f'{workspace_id}: workspace corpus policy changed after approval')
+                if approved is not None:
+                    from daecore.config import config_from_authority, resolve_workspace_policy
+
+                    entry = self.registry.get(workspace_id)
+                    approved.validate(entry)
+                    config = config_from_authority(authority_doc, registry=self.registry, validate_registry=False)
+                    policy = resolve_workspace_policy(authority_doc, workspace_id)
+                    check_approval(CandidateWorkspace.from_policy(config, entry, policy), approved.selection)
             if manifest_ids != set(self.workspace_configs):
                 raise ValueError('approved refresh workspace set changed')
         except (KeyError, OSError, TypeError, UnicodeError, json.JSONDecodeError) as exc:
@@ -230,6 +205,9 @@ def load_frozen_refresh_inputs(
         return _load_frozen_refresh_inputs(
             manifest_path, expected_sha256=expected_sha256, lifetime=lifetime,
         )
+    except (KeyError, AttributeError, TypeError) as exc:
+        lifetime.__exit__(None, None, None)
+        raise ValueError(f'invalid approved refresh manifest: {exc}') from exc
     except BaseException:
         lifetime.__exit__(None, None, None)
         raise
@@ -244,11 +222,14 @@ def _load_frozen_refresh_inputs(
     if _sha256_bytes(payload) != expected_sha256:
         raise ValueError('approved refresh manifest changed after approval')
     manifest = json.loads(payload.decode('utf-8'))
+    if not isinstance(manifest, dict) or not isinstance(manifest.get('workspaces'), list):
+        raise ValueError('invalid approved refresh workspace manifest')
     registry = _registry_from_payload(manifest['registry'])
     embedder_model = str(manifest['embedder_model'])
     root = manifest_path.parent
     configs: dict[str, Any] = {}
     from daecore.config import parse_authority_document
+    from daecore.workspace.intake import WorkspaceApproval
 
     authority_text = manifest.get('authority')
     if not isinstance(authority_text, str):
@@ -260,8 +241,25 @@ def _load_frozen_refresh_inputs(
         workspace_id = str(item['workspace_id'])
         if workspace_id in configs:
             raise ValueError('approved refresh workspace identity does not match its registry')
-        configs[workspace_id] = load_workspace_snapshot(item, root=root, registry=registry,
-                                                       authority_doc=authority_doc, embedder_model=embedder_model)
+        from daecore.config import workspace_policy_hash
+
+        entry = registry.get(workspace_id)
+        if entry is None or item.get('root_path') != entry.root_path:
+            raise ValueError('approved workspace identity does not match its registry entry')
+        policy = workspace_policy_hash(authority_doc, workspace_id)
+        if item.get('excluded') == 'root-unavailable':
+            if set(item) != {'workspace_id', 'root_path', 'policy_hash', 'excluded'} or item['policy_hash'] != policy:
+                raise ValueError('invalid approved workspace exclusion')
+            configs[workspace_id] = None
+        else:
+            if set(item) != {'workspace_id', 'root_path', 'root_identity', 'selection'}:
+                raise ValueError('invalid workspace approval fields')
+            selection = Approval.from_export(item['selection'])
+            if selection.policy_sha256 != policy:
+                raise ValueError('workspace corpus policy changed after approval')
+            approved = WorkspaceApproval(workspace_id, entry.root_path, item['root_identity'], selection)
+            approved.validate(entry)
+            configs[workspace_id] = approved
     return FrozenRefreshInputs(
         root=root,
         manifest_path=manifest_path,
@@ -283,7 +281,7 @@ def resolve_frozen_refresh_inputs(
 ) -> FrozenRefreshInputs:
     """Resolve approved snapshots in a child, isolated from this process.
 
-    The resolver walks and hashes every approved source. Doing that in a
+    The resolver lists the files selected by the approved policy. Doing that in a
     child keeps the parent's already-resolved install objects untouched by
     whatever the walk loads, and leaves the snapshot's own failure a return
     code rather than a half-populated parent.

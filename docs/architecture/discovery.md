@@ -33,27 +33,22 @@ Structured data such as CSV, JSON, JSONL and NDJSON needs a declared source, and
 so do plain `.txt` files, logs and HTML. [Document formats](../reference/document-formats.md)
 lists what discovery can read.
 
-## The one refusal after a file is read
+## After an eligible file is read
 
-A PDF, Word or PowerPoint file is read to extract its text. When that fails, for
-example because a PDF has no text layer or is protected by a password, the file
-is left out and the reason is stored with its fingerprint, so while the file is
-unchanged, `daecore sync` finds nothing to do for it.
-
-Every other eligible file is taken, including one that looks like machine
-output.
+The file ledger records the outcome. A PDF with no text layer is left out with
+the reader's reason. A temporary failure, such as a file changing during the
+read, records an attempt and a time to try again. An eligible Markdown file
+that looks like machine output goes through the same reader as any other
+Markdown file.
 
 ## Read a decision
 
 `daecore sources --path <file>` first says whether a source takes the file now,
-decided from its name and the rules without reading it, then shows the decision
-the last scan stored. The common stored decisions are:
-
-| Shown as | Meaning |
-|---|---|
-| `kept: eligible` | Discovery took the file |
-| `excluded: no_text_layer` | The document holds no text to extract |
-| `excluded: ignore policy excludes this file` | Your ignore rules cover this file, so it was never read |
+decided from its name and the rules without reading it. If the ledger holds a
+row, the command also shows the recorded state, reason and passage count. For
+example, an indexed file has searchable passages, and a file left out after
+extraction has the reader's reason. Ignore rules can explain the live decision
+even for a file that has never had a ledger row.
 
 To index a file discovery leaves out, declare it as a source; to drop a kept
 one, add an [ignore rule](../configuring.md#ignore-policy). The

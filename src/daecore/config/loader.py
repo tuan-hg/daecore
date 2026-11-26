@@ -67,39 +67,17 @@ def _parse_posture(data: dict) -> PostureConfig:
 
 
 def _parse_discovery(d: dict) -> DiscoveryConfig:
-    """Parse `[discovery]` -- the switch of the discovery lane beside declared sources.
-
-    ``cascade`` is DEFAULT-ON: a workspace-stanza author still gets
-    full-repo discovery coverage over paths their declared
-    ``[[sources]]`` do not reach; see `DiscoveryConfig`. A
-    quoted-string TOML value (e.g. ``cascade = "false"``) coerces truthy
-    under ``bool(...)`` and would silently leave the cascade running when
-    the operator meant to kill it -- reject any non-boolean rather than
-    guess.
-
-    ``cascade_explicit`` records WHETHER the operator made that choice at
-    all, independent of what the resolved value is: True only when the raw
-    ``[discovery]`` table actually carried a ``cascade`` key (an explicit
-    ``cascade = true`` counts the same as ``cascade = false`` -- either is
-    "the operator decided"). False when ``[discovery]`` is absent entirely,
-    or present without a ``cascade`` key (e.g. a future-only ``[discovery]``
-    knob with no ``cascade`` line), in which case ``cascade`` above is
-    resolving to its class default, not an operator choice. The early
-    ``if not d: return default`` branch below already yields the correct
-    ``cascade_explicit=False`` for the absent-table case via
-    ``DiscoveryConfig()``'s own field default, so it does not need a
-    separate branch here.
-    """
+    """Read the discovery switch and remember whether the operator set it."""
     default = DiscoveryConfig()
     if not d:
         return default
-    cascade = d.get("cascade", default.cascade)
-    if not isinstance(cascade, bool):
+    enabled = d.get("enabled", default.enabled)
+    if not isinstance(enabled, bool):
         raise ConfigError(
-            f"discovery.cascade must be a boolean (got {cascade!r})"
+            f"discovery.enabled must be a boolean (got {enabled!r})"
         )
-    cascade_explicit = isinstance(d, dict) and "cascade" in d
-    return DiscoveryConfig(cascade=cascade, cascade_explicit=cascade_explicit)
+    enabled_explicit = isinstance(d, dict) and "enabled" in d
+    return DiscoveryConfig(enabled=enabled, enabled_explicit=enabled_explicit)
 
 
 def _resolve_repo_root(config_path: Path | None, explicit_root: Path | None) -> Path:
@@ -351,7 +329,7 @@ def registry_signature(
       * the installation-wide global ignore layer, which feeds every composed
         workspace policy,
       * one canonical `workspace_policy_hash` per registered workspace in
-        `workspace_id` order: stanza sources + both ignore layers + cascade.
+        `workspace_id` order: sources, both ignore layers and the discovery setting.
 
     Disabled workspaces fold like enabled ones — availability is not a
     policy change and must not perturb identity. A root-gone workspace

@@ -292,7 +292,7 @@ def test_checkpoint_before_removal_restores_the_project_for_a_new_registration(t
 
 
 @pytest.mark.usefixtures('offline_restore_transport')
-def test_restore_offers_a_project_registered_since_the_checkpoint(tmp_path, monkeypatch):
+def test_restore_offers_a_project_registered_since_the_checkpoint(tmp_path, monkeypatch, model_free_release):
     import subprocess
 
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
@@ -329,17 +329,12 @@ def test_restore_offers_a_project_registered_since_the_checkpoint(tmp_path, monk
     new = register('New checkout', remote)
     private = register('Local checkout', 'example.org/team/atlas')
 
-    def rebuild(config, registry, **kwargs):
-        view = read_projects(registry, config=config)
-        assert view.descriptors[new.workspace_id].remote == 'example.org/team/atlas'
-        assert view.descriptors[private.workspace_id].remote is None
-        assert view.links == unchanged
-        return {'chunk_count': 0}
-
-    monkeypatch.setattr('daecore.retrieval.rebuild.rebuild_index', rebuild)
     engine.restore_explicit(load_config(), engine.plan_explicit_restore(checkpoint))
     registry = load_registry()
     view = read_projects(registry)
+    assert view.descriptors[new.workspace_id].remote == 'example.org/team/atlas'
+    assert view.descriptors[private.workspace_id].remote is None
+    assert view.links == unchanged
     target = view.descriptors[new.workspace_id]
     offers = view.offers(new, target.remote)
     assert offers == [(old.workspace_id, 'Old checkout (removed)', 'same Git remote')]

@@ -21,6 +21,7 @@ from daecore.config import (
     AuthorityMissingError,
     Config,
     load_authority,
+    load_authority_document,
     load_config,
     registry_signature,
 )
@@ -84,7 +85,6 @@ def test_model_selection_is_release_managed(_isolate_config_env, table) -> None:
 def test_workspace_authority_cache_is_scoped_to_the_home_path(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.retrieval import workspace_resolution
 
     first_home = tmp_path / 'first'
     second_home = tmp_path / 'other'
@@ -97,14 +97,12 @@ def test_workspace_authority_cache_is_scoped_to_the_home_path(
     os.utime(second, ns=(fixed_ns, fixed_ns))
     assert first.stat().st_size == second.stat().st_size
 
-    with workspace_resolution._AUTHORITY_MEMO_LOCK:
-        workspace_resolution._AUTHORITY_MEMO.update(identity=None, doc=None)
     monkeypatch.setenv('DAECORE_HOME', str(first_home))
-    assert workspace_resolution._cached_authority_document().global_ignore_patterns == (
+    assert load_authority_document().global_ignore_patterns == (
         'a/',
     )
     monkeypatch.setenv('DAECORE_HOME', str(second_home))
-    assert workspace_resolution._cached_authority_document().global_ignore_patterns == (
+    assert load_authority_document().global_ignore_patterns == (
         'b/',
     )
 
@@ -112,7 +110,6 @@ def test_workspace_authority_cache_is_scoped_to_the_home_path(
 def test_workspace_authority_cache_detects_same_size_timestamp_preserved_edit(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.retrieval import workspace_resolution
 
     config_home = tmp_path / 'home'
     config_home.mkdir()
@@ -121,10 +118,8 @@ def test_workspace_authority_cache_detects_same_size_timestamp_preserved_edit(
     os.utime(path, ns=(fixed_ns, fixed_ns))
     original_size = path.stat().st_size
     monkeypatch.setenv('DAECORE_HOME', str(config_home))
-    with workspace_resolution._AUTHORITY_MEMO_LOCK:
-        workspace_resolution._AUTHORITY_MEMO.update(identity=None, doc=None)
 
-    assert workspace_resolution._cached_authority_document().global_ignore_patterns == (
+    assert load_authority_document().global_ignore_patterns == (
         'a/',
     )
     payload = path.read_text(encoding='utf-8').replace('"a/"', '"b/"')
@@ -132,7 +127,7 @@ def test_workspace_authority_cache_detects_same_size_timestamp_preserved_edit(
     os.utime(path, ns=(fixed_ns, fixed_ns))
     assert path.stat().st_size == original_size
 
-    assert workspace_resolution._cached_authority_document().global_ignore_patterns == (
+    assert load_authority_document().global_ignore_patterns == (
         'b/',
     )
 
@@ -440,9 +435,11 @@ def test_registry_signature_never_resolves_workspaces(
     def _boom(*args, **kwargs):
         raise AssertionError('the staleness fold must not resolve workspaces')
 
-    monkeypatch.setattr(
-        'daecore.retrieval.workspace_resolution.resolve_workspace_config', _boom
-    )
+    from daecore import eligibility
+    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+
+    monkeypatch.setattr(CandidateWorkspace, 'from_policy', _boom)
+    monkeypatch.setattr(eligibility, 'survey_workspace', _boom)
     registry = load_registry()
     assert registry_signature(registry, 'embed-x', 'rerank-x')
 

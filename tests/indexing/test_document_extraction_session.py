@@ -237,22 +237,6 @@ def test_bytes_that_change_while_decoded_say_so(tmp_path):
     assert (changed.disposition, changed.reason, changed.cause) == ('malformed', 'source_changed', 'input_changed')
 
 
-def test_admission_inside_an_exception_handler_keeps_its_snapshots(tmp_path):
-    from daecore.admission.receipt import receipt_for_workspace
-
-    path = fixtures.pdf(tmp_path / 'guide.pdf')
-    try:
-        raise RuntimeError('an unrelated failure the caller is handling')
-    except RuntimeError:
-        report = receipt_for_workspace(tmp_path, capture_content_snapshot=True)
-    store = report.content_snapshot_store
-    try:
-        assert not store.closed
-        assert store.snapshot_for(tmp_path, path).is_file()
-    finally:
-        store.close()
-
-
 def test_parse_cleanup_failure_is_not_hidden_by_a_handled_exception(monkeypatch):
     session = extraction.ExtractionSession()
     monkeypatch.setattr(session, 'stop_worker', lambda: (_ for _ in ()).throw(
@@ -305,31 +289,6 @@ def test_failed_stop_keeps_the_worker_owned_for_cleanup_retry(tmp_path, monkeypa
     assert not session._root.exists()
 
 
-def test_snapshot_owner_retries_cleanup_before_releasing_raw_inputs(tmp_path, monkeypatch):
-    from daecore.admission.discovery import DiscoveryContentSnapshotStore
-
-    path = fixtures.html(tmp_path / 'guide.html')
-    store = DiscoveryContentSnapshotStore()
-    store.freeze_source_plan(tmp_path, {'docs': (path,)})
-    snapshot = store.snapshot_for(tmp_path, path)
-    session = store.extraction_session
-    session.extract(snapshot, suffix='.html', sha256=sha256_file(snapshot))
-    close = session._resources.worker.close
-    with monkeypatch.context() as fault:
-        fault.setattr(session._resources.worker, 'close', lambda: (_ for _ in ()).throw(
-            DocumentExtractionError('injected stop refusal')))
-        with pytest.raises(DocumentExtractionError, match='stop refusal'):
-            store.close()
-        assert not store.closed
-        assert snapshot.is_file()
-        assert session._root.is_dir()
-    close()
-    store.close()
-    assert store.closed
-    assert not snapshot.exists()
-    assert not session._root.exists()
-
-
 def test_failed_finalizer_keeps_leases_until_the_next_decoder_retries_stop(tmp_path, monkeypatch):
     path = fixtures.html(tmp_path / 'guide.html')
     session = extraction.ExtractionSession()
@@ -359,21 +318,35 @@ def test_failed_finalizer_keeps_leases_until_the_next_decoder_retries_stop(tmp_p
         worker.close()
 
 
+@pytest.mark.parametrize('entry', ['parser', 'live document'])
 @pytest.mark.parametrize('failed_stop', [False, True])
-def test_read_only_admission_keeps_raw_input_until_its_decoder_finishes(tmp_path, monkeypatch, failed_stop):
-    from daecore.admission.discovery import consider_discovery_file
-    from daecore.admission.receipt import receipt_for_workspace
+def test_a_checked_copy_is_kept_until_its_decoder_finishes(tmp_path, monkeypatch, entry, failed_stop):
+    from daecore.config import load_config
+    from daecore.retrieval.build.source_selection import live_sources
     from daecore.subprocesses import python_command
+    from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+    from tests._authority_fixtures import sync_authority_with_registry
 
-    path = fixtures.pdf(tmp_path / 'guide.pdf')
-    candidate, exclusion = consider_discovery_file(tmp_path, path)
-    assert candidate is not None and exclusion is None
-    raw = []
+    root = tmp_path / 'workspace'
+    root.mkdir()
+    path = fixtures.pdf(root / 'guide.pdf')
+    copies = []
+    sessions = []
     extract = extraction.ExtractionSession.extract
 
-    def observe(self, path, **kwargs):
-        raw.append(path)
-        return extract(self, path, **kwargs)
+    def observe(self, raw_path, **kwargs):
+        copies.append(raw_path)
+        sessions.append(self)
+        assert raw_path != path and raw_path.read_bytes() == path.read_bytes()
+        return extract(self, raw_path, **kwargs)
+
+    def read():
+        if entry == 'parser':
+            return parse_auto_outcome(path, 'docs', {}, root).input_text
+        register_workspace(WorkspaceEntry('ws-a', 'Workspace', str(root)))
+        sync_authority_with_registry()
+        proof = live_sources(load_config(repo_root=root), load_registry())
+        return '\n'.join(text for _, _, _, _, text in proof.dependency_texts())
 
     monkeypatch.setattr(extraction.ExtractionSession, 'extract', observe)
     try:
@@ -385,13 +358,61 @@ def test_read_only_admission_keeps_raw_input_until_its_decoder_finishes(tmp_path
                 fault.setattr(extraction, 'stop_process_tree',
                               lambda child, failure: failure.add_note('injected cleanup refusal'))
                 with pytest.raises(DocumentExtractionError, match='could not be stopped') as caught:
-                    receipt_for_workspace(tmp_path, capture_content_snapshot=False)
+                    read()
                 assert any('time limit' in note for note in caught.value.__notes__)
-                assert raw[0].is_file()
-                assert extraction._ACTIVE_RESOURCES.worker.child.poll() is None
+                assert len(copies) == 1 and copies[0].is_file()
             else:
-                receipt_for_workspace(tmp_path, capture_content_snapshot=False)
-                assert not raw[0].exists()
+                assert fixtures.TEXT in read()
+                assert len(copies) == 1 and not copies[0].exists()
     finally:
-        extraction._ACTIVE_RESOURCES.close()
-    assert not raw[0].exists()
+        for session in sessions:
+            session.close()
+    assert not copies[0].exists()
+
+
+def test_cleanup_reclaims_a_checked_parser_input_after_its_process_is_killed(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    from daecore.operation_files import WorkArea
+    from tests._helpers.watching import wait_for
+
+    home = tmp_path / 'home'
+    area = WorkArea(home)
+    guide = fixtures.pdf(tmp_path / 'guide.pdf')
+    ready = tmp_path / 'reading'
+    # Stop inside the native parser, after its input has been checked and before it starts a decoder.
+    script = """
+import sys
+from pathlib import Path
+from unittest.mock import patch
+from daecore.input_budget import CaptureBudget
+from daecore.parsers.auto import parse_auto_outcome
+
+guide, ready = map(Path, sys.argv[1:])
+check = CaptureBudget.check
+def reading(self, path, *, timed=True):
+    check(self, path, timed=timed)
+    if not timed and path.parent.name.startswith('parser-input-'):
+        assert path.read_bytes() == guide.read_bytes()
+        ready.touch()
+        sys.stdin.buffer.read(1)
+with patch.object(CaptureBudget, 'check', reading):
+    parse_auto_outcome(guide, 'docs', {}, guide.parent)
+"""
+    with subprocess.Popen([sys.executable, '-c', script, str(guide), str(ready)],
+                          env={**os.environ, 'DAECORE_HOME': str(home)}, stdin=subprocess.PIPE) as child:
+        try:
+            wait_for(lambda: ready.exists() or child.poll() is not None)
+            assert ready.exists() and child.poll() is None
+            [group] = area.root.glob('parser-input-*')
+            assert (group / 'payload').read_bytes() == guide.read_bytes()
+            assert {r.path: r.status for r in area.collect()}[group] == 'deferred'
+        finally:
+            child.kill()
+            child.wait(timeout=10)
+
+    assert (group / 'payload').is_file()
+    assert {r.path: r.status for r in WorkArea(home).collect()}[group] == 'removed'
+    assert not group.exists() and guide.is_file()

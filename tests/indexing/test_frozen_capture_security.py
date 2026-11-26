@@ -36,7 +36,7 @@ def test_missing_frozen_membership_cannot_fall_back_to_live_bytes(tmp_path):
     assert outcome.disposition == 'unreadable' and not outcome.chunks
 
 
-def test_frontmatter_refuses_outside_alias_and_keeps_frozen_authority(tmp_path):
+def test_frontmatter_refuses_paths_outside_the_workspace(tmp_path):
     from types import SimpleNamespace
 
     from daecore.retrieval.build.source import doc_frontmatter
@@ -52,10 +52,21 @@ def test_frontmatter_refuses_outside_alias_and_keeps_frozen_authority(tmp_path):
     config = SimpleNamespace(repo_root=root)
     assert doc_frontmatter(config, 'linked/note.md', {}) == ({}, '')
     assert doc_frontmatter(config, str(note), {}) == ({}, '')
-    config.discovery_content_snapshot_store = SimpleNamespace(snapshot_for=lambda *_: note)
-    assert doc_frontmatter(config, 'linked/note.md', {})[0]['date'] == '2020-01-02'
-    config.discovery_content_snapshot_store = SimpleNamespace(snapshot_for=lambda *_: None)
-    assert doc_frontmatter(config, 'linked/note.md', {}) == ({}, '')
+
+
+def test_frontmatter_comes_from_the_same_checked_copy_as_the_parser(tmp_path):
+    from types import SimpleNamespace
+
+    from daecore.retrieval.build.source import doc_frontmatter
+
+    note = tmp_path / 'note.md'
+    note.write_text('---\ndate: 2020-01-02\n---\nLive bytes.', encoding='utf-8')
+    captured = tmp_path / 'capture'
+    captured.write_text('---\ndate: 2025-03-04\n---\nChecked bytes.', encoding='utf-8')
+    config = SimpleNamespace(repo_root=tmp_path)
+    with source_text_overrides({note: captured}):
+        assert doc_frontmatter(config, 'note.md', {})[0]['date'] == '2025-03-04'
+    assert doc_frontmatter(config, 'note.md', {})[0]['date'] == '2020-01-02'
 
 
 def test_frontmatter_keeps_a_character_bounded_prefix_of_a_large_unicode_file(tmp_path):
@@ -70,65 +81,40 @@ def test_frontmatter_keeps_a_character_bounded_prefix_of_a_large_unicode_file(tm
     assert head == text[:4096]
 
 
-_DECISION = b'# Decision\n\nEvery build reads the frozen copy of the file discovery fingerprinted.\n'
-
-
 @pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
 @pytest.mark.parametrize('scope', ['all workspaces', 'one workspace'])
-def test_an_edit_undone_while_a_build_resolves_never_reaches_the_index(tmp_path, monkeypatch, scope):
-    """A build parses the bytes discovery fingerprinted, never the file read again while its plan is frozen.
-
-    An unfrozen build would copy the edit when it freezes its plan and then find the restored file
-    differs from that plan.
-    """
+def test_an_edit_undone_during_a_build_never_reaches_the_index(tmp_path, monkeypatch, scope):
     from contextlib import closing
 
-    import numpy as np
-
     from daecore.config import load_config
-    from daecore.retrieval import embedders, rebuild
-    from daecore.retrieval.build import discovery
-    from daecore.retrieval.rebuild import rebuild_index
-    from daecore.storage.index import connections
-    from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
-    from tests._authority_fixtures import sync_authority_with_registry
+    from daecore.retrieval import rebuild
+    from daecore.retrieval.build import source
+    from daecore.storage.index import connections, file_ledger
+    from daecore.workspace.registry import load_registry
+    from tests.indexing.test_file_ingest import _workspaces
 
-    class _Embedder:
-        def embed(self, texts, **_options):
-            return [np.ones(768, dtype=np.float32) for _ in texts]
-
-        def close(self):
-            """No native model allocation to release."""
-
-    monkeypatch.setattr(embedders, 'make_embedder', lambda *_args, **_kwargs: _Embedder())
-    root = tmp_path / 'repo'
-    note = root / 'notes' / 'decision.md'
-    note.parent.mkdir(parents=True)
-    note.write_bytes(_DECISION)
-    register_workspace(WorkspaceEntry(workspace_id='ws-frozen', display_name='Frozen', root_path=str(root),
-                                      added_at='2026-10-19T00:00:00Z'))
-    sync_authority_with_registry({'ws-frozen': ''})
+    root = _workspaces(tmp_path, **{'ws-a': {'decision.md': b'# Original\n\nFirst version.\n'}})['ws-a']
     config = load_config(repo_root=root)
-    rebuild.build_global_index(config, load_registry())
-    freeze = discovery.freeze_build_source_plan
-    frozen = []
+    note = root / 'docs' / 'decision.md'
+    revision = b'# Decision\n\nKeep the checked revision throughout the parse.\n'
+    note.write_bytes(revision)
+    parse = source.parse_source_path
+    parsed = []
 
-    def freeze_while_edited(config):
-        frozen.append(config.workspace_id)
-        note.write_bytes(b'# Decision\n\nAn edit that was undone before the build finished.\n')
+    def parse_during_edit(source, path, repo_root):
+        assert path == note
+        note.write_bytes(b'# Decision\n\nTransient revision.\n')
         try:
-            return freeze(config)
+            chunks, outcome = parse(source, path, repo_root)
+            parsed.append(outcome.input_text)
+            return chunks, outcome
         finally:
-            note.write_bytes(_DECISION)
+            note.write_bytes(revision)
 
-    monkeypatch.setattr(discovery, 'freeze_build_source_plan', freeze_while_edited)
-    if scope == 'all workspaces':
-        rebuild.build_global_index(config, load_registry())
-    else:
-        rebuild_index(config, load_registry(), workspace_id='ws-frozen')
-
+    monkeypatch.setattr(source, 'parse_source_path', parse_during_edit)
+    result = rebuild.rebuild_index(config, load_registry(), workspace_id=None if scope == 'all workspaces' else 'ws-a')
+    assert result['generation']
+    assert parsed == [revision.decode()]
     with closing(connections.open_db(config.index_path)) as conn:
-        parsed = [tuple(row) for row in conn.execute(
-            "SELECT input_content_sha256 FROM ingestion_report_entries "
-            "WHERE entry_kind = 'parser' AND source_path = 'notes/decision.md'")]
-    assert frozen and parsed == [(hashlib.sha256(_DECISION).hexdigest(),)]
+        row = file_ledger.read_file(conn, 'ws-a', 'docs/decision.md')
+    assert row.verdict == 'indexed' and row.stored_fingerprint == hashlib.sha256(revision).hexdigest()

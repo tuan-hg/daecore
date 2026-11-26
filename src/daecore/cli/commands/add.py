@@ -100,7 +100,7 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict]:
         pin_gpu_reserve_mb(root_config.resources.gpu_reserve_mb)
         with term.suspend_live_output(stream=out):
             stats = rebuild_index(root_config, registry, workspace_id=entry.workspace_id,
-                                  workspace_config_overrides={entry.workspace_id: plan.workspace_config})
+                                  workspace_config_overrides={entry.workspace_id: plan.approval})
     except ResidencyEscalationRequired as exc:
         term.step('fail', 'Index build requires exclusive maintenance', detail=str(exc), stream=out)
         term.fix_hint('daecore refresh', stream=out)
@@ -125,7 +125,7 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict]:
     term.step('info', 'Ingestion evidence', detail=f'daecore sources --workspace {selector_argument(entry, registry)}', stream=out)
     # The shared total also holds other workspaces and saved or imported memory.
     workspace_chunks = stats['workspace_chunks'].get(entry.workspace_id, 0)
-    detail = (f"{term.count(workspace_chunks, 'chunk')} in workspace '{entry.display_name}'" if plan.document_count
+    detail = (f"{term.count(workspace_chunks, 'chunk')} in workspace '{entry.display_name}'" if workspace_chunks
               else 'workspace registered; nothing to index yet')
     return exit_codes.OK, detail, {
         'registered': True, 'publication_complete': True, 'chunk_count': stats['chunk_count'],

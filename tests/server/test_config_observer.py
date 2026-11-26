@@ -21,10 +21,6 @@ from daecore.corpus_pause import read_corpus_pause
 from daecore.paths import home
 from daecore.server import watch_events, watch_routing
 from daecore.server.config_observer import (
-    REASON_CUSTODY,
-    REASON_INVALID,
-    REASON_MISSING,
-    REASON_REBUILD_FAILED,
     ConfigObserver,
     start_config_observer,
 )
@@ -466,7 +462,7 @@ def test_byte_identical_rewrite_is_silent():
     assert _kinds() == []
 
 
-def test_invalid_save_pauses_wildcard_and_valid_save_auto_resumes():
+def test_invalid_save_reports_its_repair_and_a_valid_save_applies():
     """Replacement pin for the retired repo-ignore pause: an invalid save of
     ``~/.daecore/daecore.toml`` pauses ALL corpus convergence with a
     required action naming the authority file, and the next valid save
@@ -479,20 +475,16 @@ def test_invalid_save_pauses_wildcard_and_valid_save_auto_resumes():
     (home() / 'daecore.toml').write_bytes(b'schema_version = 2\nthis is [not toml')
     _settle(observer)
 
-    pause = read_corpus_pause(scope='*')
-    assert pause is not None
-    assert pause.scope == '*'
-    assert pause.reason == REASON_INVALID
-    assert 'daecore.toml' in pause.required_action
-    assert 'resumes automatically' in pause.required_action
+    assert read_corpus_pause(scope='*') is None
     invalid = [r for r in _receipts() if r['kind'] == 'config_invalid']
     assert len(invalid) == 1
     assert invalid[0]['error_class'] == 'AuthorityConfigError'
     assert invalid[0]['level'] == 'error'
+    assert 'daecore.toml' in invalid[0]['action_hint']
+    assert 'resumes automatically' in invalid[0]['action_hint']
     assert recorder.scoped == [] and recorder.global_builds == 0
 
-    # Scoped corpus work stays deferred while the wildcard pause holds; the
-    # next valid save clears it and reconciles the semantic change in that save.
+    # Only the later, valid save can reconcile the changed policy.
     _authority_bytes(stanza_bodies={
         'ws-b': '[workspace."ws-b".ignore]\npatterns = ["*.bak"]',
     })
@@ -502,89 +494,8 @@ def test_invalid_save_pauses_wildcard_and_valid_save_auto_resumes():
     assert recorder.scoped == ['ws-b']
 
 
-def test_invalid_save_retries_when_pause_cannot_be_persisted(
-    monkeypatch,
-):
-    from daecore import corpus_pause
-
-    _register('ws-a')
-    _authority_bytes(workspace_ids=('ws-a',))
-    recorder = _Recorder()
-    observer = _observer(recorder)
-    real_latch = corpus_pause.latch_corpus_pause
-    attempts = 0
-
-    def flaky_latch(**kwargs):
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            raise OSError('state store unavailable')
-        return real_latch(**kwargs)
-
-    monkeypatch.setattr(corpus_pause, 'latch_corpus_pause', flaky_latch)
-    (home() / 'daecore.toml').write_bytes(
-        b'schema_version = 2\nthis is [not toml'
-    )
-
-    _settle(observer, ticks=2)
-    assert attempts == 1
-    assert read_corpus_pause(scope='*') is None
-
-    # The failed safety write must leave this revision unconsumed so the
-    # next lifecycle tick retries it without another editor save.
-    observer.poll()
-
-    assert attempts == 2
-    pause = read_corpus_pause(scope='*')
-    assert pause is not None and pause.reason == REASON_INVALID
-    assert recorder.scoped == [] and recorder.global_builds == 0
 
 
-def test_valid_repair_retries_when_pause_cannot_be_cleared(
-    monkeypatch,
-):
-    from daecore import corpus_pause
-
-    _register('ws-a')
-    _authority_bytes(workspace_ids=('ws-a',))
-    recorder = _Recorder()
-    observer = _observer(recorder)
-    (home() / 'daecore.toml').write_bytes(
-        b'schema_version = 2\nthis is [not toml'
-    )
-    _settle(observer)
-    assert read_corpus_pause(scope='*') is not None
-
-    real_clear = corpus_pause.clear_corpus_pause
-    attempts = 0
-
-    def flaky_clear(**kwargs):
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            raise OSError('state store unavailable')
-        return real_clear(**kwargs)
-
-    monkeypatch.setattr(corpus_pause, 'clear_corpus_pause', flaky_clear)
-    _authority_bytes(
-        workspace_ids=('ws-a',),
-        stanza_bodies={
-            'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.bak"]',
-        },
-    )
-
-    _settle(observer, ticks=2)
-    assert attempts == 1
-    assert read_corpus_pause(scope='*') is not None
-    assert recorder.scoped == [] and recorder.global_builds == 0
-
-    # Clearing the safety latch is part of applying the save. Retry that
-    # boundary first; classify and rebuild exactly once only after it holds.
-    observer.poll()
-
-    assert attempts == 2
-    assert read_corpus_pause(scope='*') is None
-    assert recorder.scoped == ['ws-a']
 
 
 def test_missing_stanza_save_is_invalid_not_applied():
@@ -596,8 +507,8 @@ def test_missing_stanza_save_is_invalid_not_applied():
     _authority_bytes(workspace_ids=('ws-a',))  # drops ws-b's stanza
     _settle(observer)
 
-    pause = read_corpus_pause(scope='*')
-    assert pause is not None and pause.reason == REASON_INVALID
+    assert read_corpus_pause(scope='*') is None
+    assert 'config_invalid' in _kinds()
     assert recorder.scoped == [] and recorder.global_builds == 0
 
 
@@ -610,8 +521,8 @@ def test_stanza_registry_transaction_window_revalidates_without_another_save():
     # This is the durable order used by intake: stanza, then registry row.
     _authority_bytes(workspace_ids=('ws-a', 'ws-b'))
     _settle(observer, ticks=2)
-    pause = read_corpus_pause(scope='*')
-    assert pause is not None and pause.reason == REASON_INVALID
+    assert read_corpus_pause(scope='*') is None
+    assert 'config_invalid' in _kinds()
 
     register_workspace(WorkspaceEntry(
         workspace_id='ws-b',
@@ -677,8 +588,8 @@ def test_loader_invalid_save_is_not_backed_up_or_applied():
     )
     _settle(observer)
 
-    pause = read_corpus_pause(scope='*')
-    assert pause is not None and pause.reason == REASON_INVALID
+    assert read_corpus_pause(scope='*') is None
+    assert 'config_invalid' in _kinds()
     assert not (home() / 'daecore.toml.last-valid').exists()
     assert recorder.scoped == [] and recorder.global_builds == 0
 
@@ -698,8 +609,8 @@ def test_invalid_file_at_startup_is_observed_from_empty_baseline():
 
     _settle(observer)
 
-    pause = read_corpus_pause(scope='*')
-    assert pause is not None and pause.reason == REASON_INVALID
+    assert read_corpus_pause(scope='*') is None
+    assert 'config_invalid' in _kinds()
 
 
 def test_daemon_start_on_an_invalid_file_keeps_the_copy_and_pauses_corpus_work(
@@ -723,8 +634,8 @@ def test_daemon_start_on_an_invalid_file_keeps_the_copy_and_pauses_corpus_work(
     observer.wait_idle()
 
     assert config.daemon.keep_running is True
-    pause = read_corpus_pause(scope='*')
-    assert pause is not None and pause.reason == REASON_INVALID
+    assert read_corpus_pause(scope='*') is None
+    assert 'config_invalid' in _kinds()
 
 
 def test_failed_rebuild_remains_pending_and_retries():
@@ -760,7 +671,7 @@ def test_failed_rebuild_remains_pending_and_retries():
     assert attempts == ['ws-a', 'ws-a']
 
 
-def test_failed_automatic_rebuild_stops_at_a_durable_manual_boundary():
+def test_failed_policy_work_retries_without_requiring_a_manual_build():
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))
     attempts: list[str] = []
@@ -786,12 +697,9 @@ def test_failed_automatic_rebuild_stops_at_a_durable_manual_boundary():
     observer.poll()
     observer.poll()
 
-    assert attempts == ['ws-a', 'ws-a', 'ws-a']
-    pause = read_corpus_pause(scope='*')
-    assert pause is not None
-    assert pause.reason == REASON_REBUILD_FAILED
-    assert 'daecore sync' in pause.required_action
-    assert 'config_rebuild_paused' in _kinds()
+    assert attempts == ['ws-a'] * 4
+    assert read_corpus_pause(scope='*') is None
+    assert 'config_rebuild_paused' not in _kinds()
 
 
 def test_sync_off_parks_a_failed_retry_until_automatic_sync_resumes():
@@ -952,9 +860,8 @@ def test_restore_write_failure_latches_custody_instead_of_escaping(
 
     _settle(observer)
 
-    pause = read_corpus_pause(scope='*')
-    assert pause is not None
-    assert pause.reason == REASON_CUSTODY
+    assert read_corpus_pause(scope='*') is None
+    assert 'config_invalid' in _kinds()
     assert not (home() / 'daecore.toml').exists()
 
 
@@ -967,9 +874,8 @@ def test_both_missing_fails_closed_without_recreating_defaults():
     (home() / 'daecore.toml').unlink()
     _settle(observer)
 
-    pause = read_corpus_pause(scope='*')
-    assert pause is not None
-    assert pause.reason == REASON_MISSING
+    assert read_corpus_pause(scope='*') is None
+    assert 'config_invalid' in _kinds()
     assert not (home() / 'daecore.toml').exists()
     assert recorder.scoped == [] and recorder.global_builds == 0
 
@@ -985,9 +891,8 @@ def test_unreadable_authority_pauses_without_restoring_over_it():
 
     _settle(observer)
 
-    pause = read_corpus_pause(scope='*')
-    assert pause is not None
-    assert pause.reason == REASON_CUSTODY
+    assert read_corpus_pause(scope='*') is None
+    assert 'config_invalid' in _kinds()
     assert active.is_dir()
     assert recorder.scoped == [] and recorder.global_builds == 0
 

@@ -12,7 +12,7 @@ from watchdog.observers.polling import PollingObserver
 from daecore.daemon import sync_policy
 from daecore.server.lifecycle import ServingContext
 from tests._helpers.serving_index import config_for_index
-from tests._helpers.watching import record_native_closes
+from tests._helpers.watching import record_native_closes, register_watch_root
 
 
 @pytest.mark.parametrize('cleanup_fails', [False, True])
@@ -46,6 +46,7 @@ def test_failed_observer_start_retires_emitters_or_retains_them_for_close(monkey
     monkeypatch.setattr(threading.Thread, 'start', start)
     monkeypatch.setattr(PollingObserver, 'stop', stop)
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+    register_watch_root(tmp_path)
     serving = ServingContext(config_for_index(tmp_path / 'index.db'))
     try:
         serving.watchers.start_corpus()
@@ -82,6 +83,7 @@ def test_shutdown_does_not_wait_past_its_deadline_for_observer_start(monkeypatch
     monkeypatch.setattr(watchdog.observers, 'Observer', PollingObserver)
     monkeypatch.setattr(PollingObserver, 'start', delayed)
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+    register_watch_root(tmp_path)
     serving = ServingContext(config_for_index(tmp_path / 'index.db'))
     serving.run_background('start-watcher', serving.watchers.start_corpus)
     with ThreadPoolExecutor(1) as closers:
@@ -96,20 +98,20 @@ def test_shutdown_does_not_wait_past_its_deadline_for_observer_start(monkeypatch
 
 
 def test_observer_stops_while_the_startup_sweep_is_still_owned(watched_corpus, monkeypatch):
-    from daecore.retrieval import freshness
+    from daecore.retrieval.file_turns import FileTurnDispatcher
     from daecore.server.lifecycle import close_serving, get_context
 
     entered, release = threading.Event(), threading.Event()
-    scan = freshness.files_changed_since_indexed
+    scan = FileTurnDispatcher.check_workspace
 
-    def delayed(config):
+    def delayed(dispatcher, config, **options):
         entered.set()
         assert release.wait(5)
-        return scan(config)
+        return scan(dispatcher, config, **options)
 
     close_serving()
     serving = get_context()
-    monkeypatch.setattr(freshness, 'files_changed_since_indexed', delayed)
+    monkeypatch.setattr(FileTurnDispatcher, 'check_workspace', delayed)
     serving.run_background('start-watcher', serving.watchers.start_corpus)
     try:
         assert entered.wait(5)
@@ -128,7 +130,7 @@ def test_observer_stops_while_the_startup_sweep_is_still_owned(watched_corpus, m
 def test_shutdown_retains_a_blocked_dispatcher_without_waiting_past_its_deadline(watched_corpus, monkeypatch, native):
     from watchdog.events import FileModifiedEvent
 
-    from daecore.retrieval.build import source as build_source
+    from daecore.server.corpus_mutation import CorpusMutation
 
     harness = watched_corpus
     closed_handles = []
@@ -140,8 +142,8 @@ def test_shutdown_retains_a_blocked_dispatcher_without_waiting_past_its_deadline
         closed_handles = record_native_closes(monkeypatch)
         create_observer = file_watch.create_observer
 
-        def observer_factory():
-            observer = create_observer()
+        def observer_factory(on_lost=None):
+            observer = create_observer(on_lost=on_lost)
             harness.observers.append(observer)
             return observer
 
@@ -150,14 +152,14 @@ def test_shutdown_retains_a_blocked_dispatcher_without_waiting_past_its_deadline
         harness.restart()
     observer = harness.observers[-1]
     entered, release = threading.Event(), threading.Event()
-    normalize = build_source.normalize_source_path
+    record = CorpusMutation.record_edit
 
     def delayed(*args, **kwargs):
         entered.set()
         assert release.wait(5)
-        return normalize(*args, **kwargs)
+        return record(*args, **kwargs)
 
-    monkeypatch.setattr(build_source, 'normalize_source_path', delayed)
+    monkeypatch.setattr(CorpusMutation, 'record_edit', delayed)
     path = harness.root / 'docs' / 'guide.md'
     path.write_text('# Guide\n', encoding='utf-8')
     watch = next(iter(observer.emitters)).watch

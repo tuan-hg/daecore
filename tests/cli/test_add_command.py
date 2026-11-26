@@ -113,8 +113,8 @@ def test_intake_preview_refuses_pending_recovery_without_repairing_it(tmp_path, 
     assert not load_registry().workspaces
 
 
-@pytest.mark.parametrize('cascade', [False, True])
-def test_intake_resumes_declared_sources_without_discovery_admits(tmp_path, capsys, cascade):
+@pytest.mark.parametrize('enabled', [False, True])
+def test_intake_resumes_declared_sources_without_discovery_admits(tmp_path, capsys, enabled):
     import json
 
     from daecore.paths import home
@@ -127,7 +127,7 @@ def test_intake_resumes_declared_sources_without_discovery_admits(tmp_path, caps
     entry = WorkspaceEntry('ws-' + 'a' * 26, 'Declared', str(root), root_identity=root_identity(root))
     save_registry(Registry(workspaces=(entry,)))
     stanza = docs_source_stanza(entry.workspace_id) + (
-        f'\n[workspace."{entry.workspace_id}".discovery]\ncascade = {str(cascade).lower()}\n')
+        f'\n[workspace."{entry.workspace_id}".discovery]\nenabled = {str(enabled).lower()}\n')
     write_authority(home(), workspace_ids=(entry.workspace_id,), stanza_bodies={entry.workspace_id: stanza})
     assert cmd_add(SimpleNamespace(path=str(root), dry_run=True, json=True, yes=False)) == exit_codes.OK
     preview = json.loads(capsys.readouterr().out)
@@ -135,46 +135,32 @@ def test_intake_resumes_declared_sources_without_discovery_admits(tmp_path, caps
     assert preview['change'] == 'resume' and preview['complete']
     # Applying the same supported configuration must actually publish its declared file.
     assert _add(root) == exit_codes.OK
-    from daecore.config import load_config
-    from daecore.retrieval.workspace_resolution import workspace_manifest_envelope
+    from contextlib import closing
 
-    assert workspace_manifest_envelope(entry.workspace_id, load_config().index_path) is not None
+    from daecore.config import load_config
+    from daecore.storage.index import connections, file_ledger
+
+    with closing(connections.open_db_readonly(load_config().index_path, allow_wal=True)) as conn:
+        row = file_ledger.read_file(conn, entry.workspace_id, 'docs/guide.md')
+        assert (row.lane, row.source_name, row.verdict) == ('declared', 'docs', 'indexed')
 
 
 @pytest.mark.parametrize('interrupted_at', ['approval', 'build'])
-def test_cancelled_intake_closes_captured_source_snapshot(
-    tmp_path, monkeypatch, interrupted_at,
-):
-    from daecore.retrieval import workspace_resolution
-
+def test_interrupted_intake_registers_only_after_approval(tmp_path, monkeypatch, interrupted_at):
     root = tmp_path / 'cancelled-intake'
-    _make_workspace(root, doc_name='guide.md', body='# Guide\n\nApproved source bytes.\n')
-    captured = []
-    resolve = workspace_resolution.autodetect_workspace_config
-
-    def capture(*args, **kwargs):
-        config = resolve(*args, **kwargs)
-        captured.append(config.discovery_content_snapshot_store)
-        return config
+    _make_workspace(root, doc_name='guide.md', body='# Guide\n\nApproved document.\n')
 
     def interrupt(*_args, **_kwargs):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(workspace_resolution, 'autodetect_workspace_config', capture)
     monkeypatch.setattr(
         'daecore.approval.approve_binary' if interrupted_at == 'approval'
         else 'daecore.retrieval.rebuild.rebuild_index', interrupt,
     )
-    try:
-        with pytest.raises(KeyboardInterrupt):
-            _add(root)
-        assert len(captured) == 1 and captured[0] is not None
-        assert captured[0].closed
-        assert len(load_registry().workspaces) == (interrupted_at == 'build')
-    finally:
-        for snapshot in captured:
-            if snapshot is not None:
-                snapshot.close()
+    with pytest.raises(KeyboardInterrupt):
+        _add(root)
+    assert len(load_registry().workspaces) == (interrupted_at == 'build')
+    assert not index_exists(tmp_path / 'home' / 'index.db')
 
 
 def test_add_recreated_root_adopts_it_through_catchup(tmp_path):
@@ -314,53 +300,7 @@ def test_repeat_absorb_uses_authority_and_never_reimports_repository_files(
     (entry,) = load_registry().workspaces
     stanza = load_authority_document().stanzas[entry.workspace_id]
     assert stanza.sources == ()
-    assert stanza.cascade is True
-
-
-@pytest.mark.parametrize('registered', [False, True], ids=['new', 'registered-unpublished'])
-def test_add_indexes_the_bytes_it_froze_while_an_edit_comes_and_goes(tmp_path, monkeypatch, registered):
-    """`add` builds the copies its approved plan froze, never the file read again while the plan freezes.
-
-    A registered workspace is planned again only while it has no publication, after a failed first build.
-    """
-    import hashlib
-
-    from daecore.retrieval.build import discovery
-    from daecore.storage.index import connections
-    from daecore.storage.index.pointer import resolve_index_path
-
-    root = tmp_path / 'repo'
-    body = b'# Guide\n\nEnough durable workspace knowledge to index this file.\n'
-    root.mkdir()
-    (root / 'docs').mkdir()
-    guide = root / 'docs' / 'guide.md'
-    guide.write_bytes(body)
-    if registered:
-        with mock.patch.object(rebuild, 'build_workspace_index',
-                               side_effect=RuntimeError('first build interrupted')):
-            assert _add(root) == exit_codes.PARTIAL
-    freeze = discovery.freeze_build_source_plan
-    frozen = []
-
-    def freeze_while_edited(config):
-        frozen.append(config.workspace_id)
-        guide.write_bytes(b'# Guide\n\nAn edit that was undone before the build finished.\n')
-        try:
-            return freeze(config)
-        finally:
-            guide.write_bytes(body)
-
-    monkeypatch.setattr(discovery, 'freeze_build_source_plan', freeze_while_edited)
-    assert _add(root) == exit_codes.OK
-
-    conn = connections.open_db_readonly(resolve_index_path(tmp_path / 'home' / 'index.db'), allow_wal=True)
-    try:
-        parsed = [tuple(row) for row in conn.execute(
-            "SELECT input_content_sha256 FROM ingestion_report_entries "
-            "WHERE entry_kind = 'parser' AND source_path = 'docs/guide.md'")]
-    finally:
-        conn.close()
-    assert frozen and parsed == [(hashlib.sha256(body).hexdigest(),)]
+    assert stanza.discovery.enabled is True
 
 
 def test_repeat_absorb_refuses_to_narrow_a_registered_workspace_root(
@@ -632,10 +572,16 @@ def _sync_asks() -> list:
 
 @pytest.mark.parametrize('content', ['empty', 'image-only PDF'])
 def test_add_records_a_folder_with_nothing_to_index(tmp_path, capsys, content):
+    from contextlib import closing
+    from dataclasses import replace
+
     from daecore.config import load_config
-    from daecore.retrieval import delta, workspace_resolution
+    from daecore.retrieval.embedders import embed_passages
+    from daecore.server.lifecycle import ServingContext
     from daecore.status.sources import build_sources_snapshot
+    from daecore.storage.index import connections, file_ledger, generations
     from tests._helpers import extracted_documents
+    from tests._helpers.chunk_geometry import FakeEmbedder
 
     _make_workspace(tmp_path / 'repo-indexed', doc_name='guide.md',
                     body='# Guide\n\nEnough durable workspace knowledge to index this file.\n')
@@ -647,24 +593,26 @@ def test_add_records_a_folder_with_nothing_to_index(tmp_path, capsys, content):
     capsys.readouterr()
 
     assert _add(root) == exit_codes.OK
-    assert 'nothing to index yet' in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert 'nothing to index yet' in output
     # The index records the folder, so sync finds nothing to build, twice.
     assert _sync_asks() == [] and _sync_asks() == []
     if content == 'image-only PDF':
         row = build_sources_snapshot(workspace='repo-empty', source_path='scan.pdf')['sources'][0]
-        assert [(item['entry_kind'], item['verdict']) for item in row['decisions']['entries']] == [
-            ('admission', 'reject')]
-    # A first document lands through the watcher's per-file update, with no build.
+        state, = row['decisions']['entries']
+        assert state['verdict'] == 'left_out' and state['detail'] == 'no_text_layer'
     entry = workspace_at_root(load_registry(), root)
-    config = load_config()
-    served = workspace_resolution.resolve_workspace_config(
-        entry, embedder_model=config.embedder_model, manifest_index_path=config.index_path, manifest_only=True)
+    config = replace(load_config(), workspace_id=entry.workspace_id, repo_root=root)
+    pointer = generations.generation_token(config.index_path)
     (root / 'docs').mkdir()
     note = root / 'docs' / 'note.md'
     note.write_text('# Note\n\nA decision and the reason for it, written down for later.\n', encoding='utf-8')
-    with model_free_release_stack():
-        result, _config = delta.delta_update_discovered_file(served, note)
-    assert result['action'] == 'created' and result['inserted'] >= 1
+    with model_free_release_stack(), ServingContext(config) as serving:
+        assert serving.file_turns.observe(config, 'docs/note.md',
+                                         embed=lambda chunks: embed_passages(chunks, FakeEmbedder())) == 'indexed'
+    with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as conn:
+        assert file_ledger.read_file(conn, entry.workspace_id, 'docs/note.md').passage_count >= 1
+    assert generations.generation_token(config.index_path) == pointer
 
 
 def test_add_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
@@ -862,7 +810,8 @@ def test_add_refuses_when_the_approved_configuration_changes(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize('mutation', ['source-membership', 'source-content'])
-def test_add_completes_when_files_change_during_approval(tmp_path, monkeypatch, capsys, mutation):
+@pytest.mark.parametrize('registered', [False, True], ids=['new', 'registered-unpublished'])
+def test_add_completes_when_files_change_during_approval(tmp_path, monkeypatch, mutation, registered):
     """File edits during the prompt never stop `add`: publication catches up an
     edited file, and a new file is left to the next sync."""
     import hashlib
@@ -870,11 +819,15 @@ def test_add_completes_when_files_change_during_approval(tmp_path, monkeypatch, 
 
     from daecore.approval import ApprovalDecision, ApprovalStatus
     from daecore.config import load_config
-    from daecore.storage.index import connections
+    from daecore.storage.index import connections, file_ledger
 
     root = tmp_path / 'repo-changing'
     _make_workspace(root, doc_name='guide.md', body='# Guide\n\nOriginal approved source content.\n')
     guide = root / 'docs' / 'guide.md'
+
+    if registered:
+        with mock.patch.object(rebuild, 'build_workspace_index', side_effect=RuntimeError('interrupted')):
+            assert _add(root) == exit_codes.PARTIAL
 
     def approve(**_kwargs):
         if mutation == 'source-membership':
@@ -889,11 +842,11 @@ def test_add_completes_when_files_change_during_approval(tmp_path, monkeypatch, 
     entry = workspace_at_root(load_registry(), root)
     assert entry is not None
     with closing(connections.open_db(load_config().index_path)) as conn:
-        indexed = dict(conn.execute(
-            "SELECT source_path, input_content_sha256 FROM ingestion_report_entries "
-            "WHERE workspace_id = ? AND entry_kind = 'parser'", (entry.workspace_id,)).fetchall())
-    assert indexed == {'docs/guide.md': hashlib.sha256(guide.read_bytes()).hexdigest()}
-    assert 'Workspace sources changed during indexing' in capsys.readouterr().err
+        indexed = file_ledger.read_files(conn, entry.workspace_id)
+        record = file_ledger.read_workspace(conn, entry.workspace_id)
+    assert {key: row.stored_fingerprint for key, row in indexed.items()} == {
+        'docs/guide.md': hashlib.sha256(guide.read_bytes()).hexdigest()}
+    assert record.sweep_requested > record.sweep_covered
 
 
 def test_add_refuses_a_config_change_that_lands_after_the_final_check(tmp_path, monkeypatch, capsys):

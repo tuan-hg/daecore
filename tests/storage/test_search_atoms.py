@@ -7,6 +7,7 @@ from daecore.config import SourceConfig
 from daecore.retrieval.projection import CorpusProjector
 from daecore.storage.index import chunk_projection, connections, vector_encoding
 from daecore.storage.index.payloads import payloads
+from daecore.storage.index.search_atoms import replace_chunk_vector
 
 pytestmark = pytest.mark.ci
 
@@ -158,8 +159,7 @@ def test_vector_replacement_and_rollback_preserve_shared_ownership(index):
     _put(index, 'docs/b.md', 'anchor text')
     index.commit()
     index.execute('BEGIN')
-    chunk_projection.recreate_vec_chunks(index, embed_dim=3)
-    chunk_projection.insert_vector_batch(index, [(first, vector_encoding.pack_embedding([0.0, 1.0, 0.0]))])
+    replace_chunk_vector(index, first, vector_encoding.pack_embedding([0.0, 1.0, 0.0]))
     assert _vectors(index, 'chunk_vectors') == [
         vector_encoding.pack_embedding([0.0, 1.0, 0.0]),
     ] * 2

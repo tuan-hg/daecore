@@ -122,6 +122,36 @@ def test_staleness_check_reads_the_config_hash_a_daemon_just_wrote(
     assert freshness.index_is_stale(config) is False
 
 
+def test_startup_reports_outstanding_work_in_serving_workspaces(served_index_with_live_wal):
+    from contextlib import closing
+    from dataclasses import replace
+
+    from daecore.storage.index import file_ledger
+    from daecore.workspace.registry import (
+        WorkspaceEntry,
+        load_registry,
+        register_workspace,
+        save_registry,
+    )
+
+    config = SimpleNamespace(index_path=served_index_with_live_wal)
+    entry = WorkspaceEntry('field', 'Field', str(served_index_with_live_wal.parent))
+    register_workspace(entry)
+    with closing(connections.open_db(config.index_path)) as conn:
+        file_ledger.write_workspace(conn, file_ledger.LedgerWorkspace(
+            'field', 'a' * 64, '[]', False, unlisted_folders='{"archive":"2026-11-26T12:00:00Z"}'))
+        conn.commit()
+        assert not freshness.index_is_stale(config)
+        file_ledger.write_files(conn, [file_ledger.LedgerFile('field', 'guide.md', 'discovered',
+                                                              pending='read', queued_at='2026-11-26T12:00:00Z')])
+        conn.commit()
+        assert freshness.index_is_stale(config)
+        registry = load_registry()
+        save_registry(replace(registry, workspaces=(replace(entry, availability='missing'),)))
+        assert not freshness.index_is_stale(config)
+        assert file_ledger.read_file(conn, 'field', 'guide.md').pending == 'read'
+
+
 def test_health_reads_the_last_index_duration_from_the_served_generation(
     monkeypatch,
     served_index_with_live_wal: Path,

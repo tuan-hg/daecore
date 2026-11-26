@@ -6,13 +6,13 @@ from datetime import UTC, datetime
 
 from daecore.retrieval.build.state import (
     BuildStateIntegrityError,
+    WalCheckpointCadence,
     complete_stage,
     read_stage,
     vector_membership,
     verify_stage_membership,
 )
 from daecore.storage.index import chunk_projection, vector_encoding
-from daecore.storage.index.search_atoms import chunk_vector_relation
 
 
 @dataclass(frozen=True)
@@ -28,79 +28,6 @@ class BuildCancelled(KeyboardInterrupt):
 
 def _now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
-
-
-def reuse_serving_vectors(
-    candidate,
-    serving,
-    *,
-    batch_size: int = 512,
-    checkpoint_cadence=None,
-) -> VectorStageMetrics:
-    """Reuse the registered embedder's vectors for byte-identical corpus text.
-
-    The caller proves the embedding fingerprint first. The current text
-    lookup also handles single-passage renames, without a full-corpus scan.
-    The exact text digest is the shared payload identity. Reuse verifies and
-    preserves packed vector bytes without re-reading the same text twice.
-    """
-    if batch_size < 1:
-        raise ValueError("vector-copy batch size must be positive")
-    chunk_vector_relation(serving, for_reuse=True)
-    copied = 0
-    bytes_reused = 0
-
-    def _commit(inserts) -> None:
-        nonlocal copied, bytes_reused
-        if not inserts:
-            return
-        candidate.execute("BEGIN")
-        try:
-            written = chunk_projection.insert_vector_batch(candidate, inserts)
-            candidate.commit()
-        except BaseException:
-            candidate.rollback()
-            raise
-        if checkpoint_cadence is not None:
-            checkpoint_cadence.after_batch(candidate)
-        copied += written
-        # The vector table enforces one encoded width. Duplicate
-        # occurrences share an entry and must not inflate copied-byte metrics.
-        bytes_reused += written * len(inserts[0][1])
-
-    last_atom = 0
-    while True:
-        pending = candidate.execute(
-            'SELECT a.atom_id, a.text_sha256_bytes, c.rowid FROM search_atoms a '
-            'JOIN chunks c ON c.id=('
-            'SELECT r.chunk_id FROM chunk_search_atoms r JOIN chunks occurrence ON occurrence.id=r.chunk_id '
-            'WHERE r.atom_id=a.atom_id AND occurrence.memory_id IS NULL ORDER BY r.chunk_id LIMIT 1) '
-            'LEFT JOIN vec_chunks v ON v.rowid=a.atom_id '
-            'WHERE a.atom_id>? AND v.rowid IS NULL ORDER BY a.atom_id LIMIT ?',
-            (last_atom, batch_size),
-        ).fetchall()
-        if not pending:
-            break
-        last_atom = int(pending[-1][0])
-        placeholders = ','.join('?' for _ in pending)
-        found = serving.execute(
-            'SELECT a.text_sha256_bytes, v.embedding_ref FROM search_atoms a '
-            'JOIN vec_chunks v ON v.rowid=a.atom_id '
-            f'WHERE a.text_sha256_bytes IN ({placeholders}) AND EXISTS ('
-            'SELECT 1 FROM chunk_search_atoms r JOIN chunks c ON c.id=r.chunk_id '
-            'WHERE r.atom_id=a.atom_id AND c.memory_id IS NULL)',
-            [row[1] for row in pending],
-        ).fetchall()
-        from daecore.storage.index.payloads import payloads
-
-        vectors = payloads(candidate).reuse(payloads(serving), (row[1] for row in found))
-        by_text = {row[0]: vector for row, vector in zip(found, vectors, strict=True)}
-        _commit([
-            (int(chunk_rowid), by_text[digest])
-            for _atom_id, digest, chunk_rowid in pending
-            if digest in by_text
-        ])
-    return VectorStageMetrics(reused=copied, bytes_reused=bytes_reused)
 
 
 _MISSING_VECTOR_ORDER_TABLE = "build_missing_vector_order"
@@ -268,8 +195,9 @@ def embed_missing_vectors(
     governor=None,
     on_progress=None,
     cancel_requested=None,
+    verify_only: bool = False,
 ) -> VectorStageMetrics:
-    """Embed candidate misses in bounded, independently durable windows."""
+    """Complete the vector stage. A scoped build verifies what it copied without embedding its neighbors."""
     if batch_size < 1:
         raise ValueError("embedding batch size must be positive")
     if read_stage(candidate, "embed") is not None:
@@ -281,7 +209,9 @@ def embed_missing_vectors(
         )
         return VectorStageMetrics()
 
-    metrics = embed_missing_texts(
+    if checkpoint_cadence is None:
+        checkpoint_cadence = WalCheckpointCadence()
+    metrics = VectorStageMetrics() if verify_only else embed_missing_texts(
         candidate, embedder, batch_size=batch_size,
         checkpoint_cadence=checkpoint_cadence, governor=governor,
         on_progress=on_progress, cancel_requested=cancel_requested,
@@ -300,6 +230,8 @@ def embed_missing_vectors(
         ).fetchone()[0]
     )
     if vector_count != chunk_count:
+        if verify_only:
+            raise BuildStateIntegrityError('the copied index has a missing passage vector; run daecore refresh --all to repair it')
         raise BuildStateIntegrityError(
             "embedding stage ended without one vector per candidate chunk"
         )
@@ -327,5 +259,4 @@ __all__ = [
     "_prepare_missing_vector_order",
     "embed_missing_vectors",
     "embed_missing_texts",
-    "reuse_serving_vectors",
 ]

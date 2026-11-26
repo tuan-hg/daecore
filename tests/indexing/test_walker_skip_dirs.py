@@ -15,11 +15,10 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.admission.discovery import (
-    DEFAULT_NOISE_IGNORE_PATTERNS,
-    discover_candidates_with_report,
-)
+from daecore.config import packaged_default_ignore_patterns
+from daecore.eligibility import walk_discovered
 from daecore.filesystem_walk import INTRINSIC_SKIP_DIRS
+from daecore.ignore_policy import WorkspaceIgnore
 
 
 @pytest.mark.parametrize('name', [
@@ -31,14 +30,14 @@ from daecore.filesystem_walk import INTRINSIC_SKIP_DIRS
     'dist', 'build', '.docusaurus', '.svelte-kit', 'storybook-static',
 ])
 def test_known_noise_directories_default_to_excluded(name):
-    assert f'{name}/' in DEFAULT_NOISE_IGNORE_PATTERNS
+    assert f'{name}/' in packaged_default_ignore_patterns()
 
 
 @pytest.mark.parametrize('name', ['.git', '.svn', '.hg', '.daecore'])
 def test_vcs_and_internal_state_are_intrinsic(name):
     assert name in INTRINSIC_SKIP_DIRS
     # Intrinsic boundaries are not ignore policy — they cannot be negated.
-    assert f'{name}/' not in DEFAULT_NOISE_IGNORE_PATTERNS
+    assert f'{name}/' not in packaged_default_ignore_patterns()
 
 
 @pytest.mark.parametrize('name', [
@@ -50,14 +49,14 @@ def test_vcs_and_internal_state_are_intrinsic(name):
 ])
 def test_knowledge_directory_names_are_not_skipped(name):
     assert name not in INTRINSIC_SKIP_DIRS
-    assert f'{name}/' not in DEFAULT_NOISE_IGNORE_PATTERNS
+    assert f'{name}/' not in packaged_default_ignore_patterns()
 
 
 @pytest.mark.parametrize('name', ['coverage', '_build', 'Pods', 'lcov-report'])
 def test_ambiguous_directory_name_is_not_assumed_to_be_generated_output(name):
     """A generic basename cannot prove that a directory is generated."""
     assert name not in INTRINSIC_SKIP_DIRS
-    assert f'{name}/' not in DEFAULT_NOISE_IGNORE_PATTERNS
+    assert f'{name}/' not in packaged_default_ignore_patterns()
 
 
 def test_a_repo_copy_inside_a_sandbox_never_reaches_admission(tmp_path):
@@ -74,7 +73,7 @@ def test_a_repo_copy_inside_a_sandbox_never_reaches_admission(tmp_path):
     sandbox.mkdir(parents=True)
     (sandbox / 'audit.md').write_text(body, encoding='utf-8')
 
-    candidates, _, _report = discover_candidates_with_report(tmp_path)
+    candidates, _, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
     paths = [c.rel_path.replace('\\', '/') for c in candidates]
 
     assert any(p.endswith('docs/audit.md') for p in paths)
@@ -96,7 +95,7 @@ def test_local_history_copies_do_not_multiply_a_document(tmp_path):
             '# Lessons\n\nReal content.\n' * 5, encoding='utf-8',
         )
 
-    candidates, _, _report = discover_candidates_with_report(tmp_path)
+    candidates, _, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
     paths = [c.rel_path.replace('\\', '/') for c in candidates]
 
     assert sum('lessons' in p for p in paths) == 1, paths

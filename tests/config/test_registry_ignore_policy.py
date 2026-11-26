@@ -78,6 +78,7 @@ def test_registry_identity_does_not_bind_query_only_rerankers():
 
 def test_toml_less_registry_fold_keeps_heavy_runtime_modules_unloaded(tmp_path):
     script = """
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -89,20 +90,26 @@ root.mkdir()
 registry = Registry((WorkspaceEntry('ws', 'workspace', str(root)),))
 registry_signature(registry, 'embedder', 'reranker')
 blocked = {
-    'daecore.admission.receipt',
-    'daecore.admission.snapshot',
     'daecore.retrieval.build.discovery',
     'daecore.retrieval.build.global_build',
-    'daecore.retrieval.build.ingest',
+    'daecore.retrieval.build.ledger_candidate',
+    'daecore.retrieval.build.ledger_publication',
     'daecore.retrieval.build.publication',
     'daecore.retrieval.build.residency',
+    'daecore.retrieval.build.source',
     'daecore.retrieval.build.workspace_build',
-    'daecore.retrieval.delta',
     'daecore.retrieval.embedders',
+    'daecore.retrieval.file_ingest',
+    'daecore.retrieval.file_turns',
     'daecore.retrieval.freshness',
+    'daecore.retrieval.rebuild',
+    'daecore.retrieval.sweep',
     'numpy',
 }
-print(json.dumps(sorted(blocked.intersection(sys.modules))))
+loaded = sorted(blocked.intersection(sys.modules))
+# Looking up a dotted module can import its parent. Check existence after measuring the fold.
+missing = sorted(name for name in blocked if importlib.util.find_spec(name) is None)
+print(json.dumps({'loaded': loaded, 'missing': missing}))
 """
 
     completed = subprocess.run(
@@ -112,4 +119,4 @@ print(json.dumps(sorted(blocked.intersection(sys.modules))))
         text=True,
     )
 
-    assert json.loads(completed.stdout) == []
+    assert json.loads(completed.stdout) == {'loaded': [], 'missing': []}

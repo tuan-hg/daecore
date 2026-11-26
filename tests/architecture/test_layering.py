@@ -58,7 +58,7 @@ LEAF_IMPORTABLE_LEAVES = {
 # relay consumers. Runtime admission is also stdlib-only and cannot import
 # its relay callers; its standalone control helpers are generated from them.
 LEAF_FOUNDATIONS = {
-    # The eligibility rules walk a workspace's folders and apply its ignore rules.
+    # The eligibility survey selects corpus files with the shared walker and the workspace's ignore rules.
     'eligibility': {'filesystem_walk', 'ignore_policy'},
     # Coverage proofs reuse the ignore matcher and name eligibility rules.
     'name_coverage': {'ignore_policy', 'name_presence'},
@@ -89,12 +89,7 @@ ALLOWED: dict[str, set[str]] = {
     "(root):source_build": {"_atomic_file", "package_build", "package_install", "subprocesses"},
     # Source-wheel provenance is shared by update and the evaluation freezer.
     "(root):package_build": {"_atomic_file"},
-    # The root package exposes version metadata and holds its runtime-use pin.
-    # Discovery walker + config schema feed classify_workspace/build_config_data.
-    # Admission fingerprints bind the registered model realization.
-    "admission": {"config"},
-    # Assurance owns the durable contract/ledger/repair control plane;
-    # admitted mutations bind the shared operation authority.
+    # Assurance binds admitted repairs to the shared operation authority.
     "assurance": {"operations"},
     # The built-in assembly composes the shipped features' declarations,
     # providers, census and repairs over the framework; its repair recipes
@@ -195,7 +190,6 @@ ALLOWED: dict[str, set[str]] = {
     # operations: resource posture rewrites a refresh that does not fit the
     # live lane to the offline operation type from the operation registry.
     "retrieval": {
-        "admission",  # Resolved source snapshots retain the admission evidence they checked.
         "assurance",
         "classifier",  # What the classifier reads, and what a label means.
         "config",

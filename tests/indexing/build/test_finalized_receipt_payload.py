@@ -6,18 +6,17 @@ from pathlib import Path
 import pytest
 
 from daecore.chunking.geometry import HybridChunkGeometry
-from daecore.retrieval.build.candidate import CandidateCompatibility, assess_candidate
-from daecore.retrieval.build.contract import SourceRevision, SourceSnapshotItem
+from daecore.retrieval.build.candidate import CandidateCompatibility, assess_ledger_candidate
 from daecore.retrieval.build.state import (
     complete_stage,
     corpus_membership,
     finalize_build_state,
-    initialize_build_state,
+    ledger_basis_sha256,
     read_finalized_build_receipt,
     vector_membership,
 )
 from daecore.storage.index import chunk_projection, connections, vector_encoding
-from tests._helpers.build_contract import make_build_semantic_contract
+from tests._helpers.build_contract import begin_candidate_checkpoint, make_build_semantic_contract
 from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
 
 
@@ -34,25 +33,13 @@ def _contract():
     return make_build_semantic_contract()
 
 
-def _revision() -> SourceRevision:
-    return SourceRevision.from_items([
-        SourceSnapshotItem(
-            workspace_id="ws",
-            source_name="docs",
-            normalized_path="docs/long.md",
-            content_sha256="5" * 64,
-        )
-    ])
-
-
 def _finalized_candidate(path: Path) -> tuple[str, int]:
     conn = connections.open_db(path)
     try:
         chunk_projection.init_schema(conn, embed_dim=3)
-        initialize_build_state(
+        begin_candidate_checkpoint(
             conn,
             contract=_contract(),
-            source_revision=_revision(),
             build_id="build-1",
             started_at="2026-08-05T00:00:00Z",
         )
@@ -93,13 +80,17 @@ def _finalized_candidate(path: Path) -> tuple[str, int]:
             completed_at="2026-08-05T00:02:00Z",
             ordered_unique=True,
         )
+        from daecore.storage.index import file_ledger
+
+        complete_stage(conn, stage="ledger", item_ids=file_ledger.membership(conn),
+                       completed_at="2026-08-05T00:02:00Z", ordered_unique=True)
         finalize_build_state(conn)
         conn.commit()
         receipt = read_finalized_build_receipt(conn)
         assert receipt is not None
         assert receipt.build_id == "build-1"
         assert conn.execute(
-            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'build_%'"
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'build_%' AND name != 'build_handoff'"
         ).fetchone()[0] == 0
         rowid = int(conn.execute("SELECT rowid FROM chunks ORDER BY id LIMIT 1").fetchone()[0])
         return str(retained["id"]), rowid
@@ -108,10 +99,10 @@ def _finalized_candidate(path: Path) -> tuple[str, int]:
 
 
 def _assessment(path: Path):
-    return assess_candidate(
+    return assess_ledger_candidate(
         path,
         expected_contract=_contract(),
-        expected_source_revision=_revision(),
+        expected_basis_sha256=ledger_basis_sha256({}),
     )
 
 

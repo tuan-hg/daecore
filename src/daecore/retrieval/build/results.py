@@ -60,6 +60,21 @@ def publication_result(
 
 
 @dataclass(frozen=True)
+class PublicationCompletion:
+    """The result of finishing the already-served generation's durable handoff."""
+
+    reason: str | None = None
+
+    @property
+    def complete(self) -> bool:
+        return self.reason is None
+
+    @property
+    def summary(self) -> str:
+        return self.reason or 'verified and completed the served generation'
+
+
+@dataclass(frozen=True)
 class PublicationStatus:
     """Reasons a caller may have more work after a build returns."""
 

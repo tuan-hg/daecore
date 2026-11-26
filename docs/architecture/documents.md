@@ -88,21 +88,19 @@ searchable material simply because a scan stopped before reaching it.
 ## Discovery takes every eligible file
 
 The [eligibility rules](https://github.com/tuan-hg/daecore/blob/main/src/daecore/eligibility.py)
-decide from a file's name, place and size, and
-[discovery](https://github.com/tuan-hg/daecore/blob/main/src/daecore/admission/receipt.py)
-takes every file they leave in. Nothing judges what a file says. The one file
-left out after being read is a PDF, Word or PowerPoint document whose text
-cannot be extracted; its reason is stored.
+select files by name, place and size. The
+[file reader](https://github.com/tuan-hg/daecore/blob/main/src/daecore/retrieval/file_ingest.py)
+records what happened to each eligible file. For example, a PDF with no text
+layer has a stored reason explaining why it has no searchable passages.
 [How discovery chooses files](discovery.md) lists the rules and how to read a decision.
 
-## The build reads the bytes it captured
+## The build reads each file once
 
-A build's discovery pass captures source bytes and binds them to a candidate
-inventory and the chosen policy. The [build discovery owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/retrieval/build/discovery.py)
-freezes per-source membership and validates those copies. Parsing then reads
-the captured inputs, not an unrelated later version fetched by filename. A
-changed or unverifiable copy refuses the build. A source plan is not safely
-reusable after its owned copies have been released.
+Every route reads a file the same way: a build, a single-file update and
+`daecore sync`. The [file reader](https://github.com/tuan-hg/daecore/blob/main/src/daecore/retrieval/file_ingest.py)
+copies the file to a private place while checking it, the parser reads that
+copy rather than a later version fetched by name, and the file's record keeps
+the fingerprint of the bytes that were parsed.
 
 PDF, HTML, DOCX and PPTX extraction shares one bounded decoder within a build.
 Capture and parsing reuse a disk-backed result only for matching source bytes
@@ -110,20 +108,22 @@ and format. Each document keeps its own 30-second deadline. The memory limit
 belongs to the decoder process, which is recycled after 32 inputs; a memory
 limit or failure in a reused decoder counts only after a fresh decoder repeats
 it. A document over its own limit stops only its decoder, and the next document
-starts a fresh one. Exported setup plans retain raw copies and rederive their
-projections in the receiving process.
+starts a fresh one.
 
 Files can still change while a build runs, and such edits never stop it. A file
-saved while it is captured is read once more; one still changing, or removed,
-is left out of the snapshot. Edits made after the snapshot, including during
-the approval prompt of `daecore add`, are drift: the build indexes its frozen
-bytes and notes the drift. Publication reconciliation compares identities,
-applies the later edits it can, and records unsettled work; successful pointer
-replacement alone must not claim every later edit was included. When the
-daemon starts watching a newly added workspace, it replays any edit made before
-that watch existed, as it does for every workspace when it starts.
-The [publication path](https://github.com/tuan-hg/daecore/blob/main/src/daecore/retrieval/build/publication.py)
-keeps completion evidence separate from merely finishing model computation.
+saved while it is read is read once more; one that keeps changing keeps its last
+good passages and waits for a later turn. An approval from `daecore add` or
+setup binds which files and rules the build takes, not their bytes, so a file
+edited after the approval is indexed as it is. Before it publishes, a build looks
+at the workspace again; what it could not settle, such as a file still
+changing, a file another program holds open or a folder it could not list, is
+recorded as work the published index owes, and a sweep settles it afterwards.
+When the daemon starts watching a newly added workspace, it replays any edit
+made before that watch existed, as it does for every workspace when it starts.
+The [publication path](https://github.com/tuan-hg/daecore/blob/main/src/daecore/retrieval/build/ledger_publication.py)
+refuses a build made from an index that is no longer served, and records each
+step of the hand-over, so an interrupted publication is completed instead of
+being taken for a finished one.
 
 ## Shape detection chooses an extractor
 
@@ -277,9 +277,9 @@ Suppose you edit a registered static-site project's publishing guide. The
 [watcher](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/watcher.py)
 routes the notification to its workspace, filters irrelevant events and queues
 the path. It rechecks that the workspace is still registered, enabled and
-available before applying work. A discovered file is judged against the policy
-used by the served index; it cannot inherit permission from an obsolete receipt
-merely because the watcher saw its previous version.
+available before applying work. A file is judged against the rules the served
+index applied; after a rules change, its update waits for those rules to be
+applied rather than running under rules the index does not hold yet.
 
 The [mutation owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/corpus_mutation.py)
 serializes the update against index publication. An unchanged content identity
@@ -302,9 +302,9 @@ source text.
 
 ## The file update commits together
 
-The [delta updater](https://github.com/tuan-hg/daecore/blob/main/src/daecore/retrieval/delta.py)
-applies passage changes, the stored document, filtering metadata, ingestion
-evidence and freshness updates within one database transaction. On an exception
+The [file updater](https://github.com/tuan-hg/daecore/blob/main/src/daecore/retrieval/file_ingest.py)
+writes passage changes, the stored document, filtering metadata and the file's
+ledger row within one database transaction. On an exception
 inside that transaction, rollback preserves the previous file's searchable
 state. For example, an error after writing the new document must not leave its
 outline describing new text while the old passages are still served. Cache
@@ -324,9 +324,10 @@ Watcher queues have bounded capacity, debounce repeated events and distinguish
 temporary contention from failures. Ordinary publication or resource pressure
 can defer a path without spending the same retry budget as a failed update.
 Repeated failures escalate to workspace recovery; paths that cannot settle are
-recorded across restarts. Startup reconciliation and later rebuilds provide
-catch-up beyond the live event stream. A running watcher is therefore not a
-promise that every notification has already become searchable.
+recorded across restarts. A look at each workspace at startup, and the sweep
+that lost events request, catch up beyond the live event stream, and
+`daecore sync` checks every file's fingerprint. A running watcher is therefore
+not a promise that every notification has already become searchable.
 
 The [queue owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/watch_queues.py)
 keeps blocked work visible rather than growing an unlimited in-memory backlog.
@@ -342,17 +343,18 @@ The [configuration observer](https://github.com/tuan-hg/daecore/blob/main/src/da
 waits for unchanged bytes, parses and validates them, and secures the accepted
 copy before queuing affected work. A valid intermediate save can still be
 accepted; atomic editor saves avoid exposing that intermediate document. Invalid
-settings do not become a new accepted configuration. Source or ignore changes
-can require workspace or whole-index reconciliation, while other settings wait
-for setup or daemon restart as the [settings page](../configuring.md) specifies.
+settings do not become a new accepted configuration. A source or ignore change
+is applied in place: each affected workspace's file records are brought to the
+new rules without rebuilding the index. Other settings wait for setup or daemon
+restart as the [settings page](../configuring.md) specifies.
 
 ## Reading completion and historical content
 
-The index stores discovery decisions, parser dispositions and publication
-evidence alongside search data. These answer different questions: a file can
-be eligible but unreadable, parsed but empty, or included in a checked snapshot
-that still owes catch-up. `daecore sources`, status and Doctor expose the relevant
-state. Compare that evidence with the selected workspace and live source before
+The index keeps one record per file alongside search data: whether the file was
+indexed or left out and why, and what it still waits for. These answer different
+questions: a file can be eligible but unreadable, parsed but empty, or indexed
+in an index that still owes a sweep. `daecore sources`, status and Doctor expose
+the relevant state. Compare that evidence with the selected workspace and live source before
 concluding that a missing result is a ranking failure.
 
 Every indexed document is current: to leave a document out of search, ignore

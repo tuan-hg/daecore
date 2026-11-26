@@ -1,21 +1,11 @@
-"""Walker discovery tests: skip rules, depth/size guards, multi-extension.
-
-The walker is the model-free filesystem substrate the corpus-admission cascade
-consumes (`daecore.admission`). These tests pin its contract directly -- skip
-dirs, repository ignore files, oversize-CHANGELOG / empty-file guards,
-root-level files, and the supported prose/data extension allow-list. The legacy
-parser-shape inference / naming / emitter tests were removed with that deleted
-code; this file preserves the still-live walker contract.
-"""
+"""Discovery membership, traversal boundaries and ignore precedence."""
 from __future__ import annotations
 
 import subprocess
 from pathlib import Path
 
-from daecore.admission.discovery import (
-    DEFAULT_NOISE_IGNORE_PATTERNS,
-    discover_candidates_with_report,
-)
+from daecore.config import packaged_default_ignore_patterns
+from daecore.eligibility import walk_discovered
 from daecore.filesystem_walk import INTRINSIC_SKIP_DIRS
 from daecore.ignore_policy import WorkspaceIgnore
 
@@ -33,7 +23,7 @@ def test_finds_md_files_under_docs(tmp_path):
         "docs/b.md": "# B",
         "docs/sub/c.md": "# C",
     })
-    cands, _, _report = discover_candidates_with_report(tmp_path)
+    cands, _, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
     assert {c.rel_path for c in cands} == {"docs/a.md", "docs/b.md", "docs/sub/c.md"}
 
 
@@ -42,7 +32,7 @@ def test_skips_node_modules(tmp_path):
         "docs/x.md": "# x",
         "node_modules/lodash/README.md": "# lodash",
     })
-    cands, excluded, _report = discover_candidates_with_report(tmp_path)
+    cands, excluded, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
     paths = {c.rel_path for c in cands}
     assert "docs/x.md" in paths
     assert "node_modules/lodash/README.md" not in paths
@@ -57,7 +47,7 @@ def test_skips_dot_git(tmp_path):
         "docs/y.md": "# y",
         ".git/HOOKS.md": "should not appear",
     })
-    cands, _, _report = discover_candidates_with_report(tmp_path)
+    cands, _, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
     assert ".git/HOOKS.md" not in {c.rel_path for c in cands}
     assert ".git" in INTRINSIC_SKIP_DIRS
 
@@ -83,7 +73,7 @@ def test_evaluation_folders_are_discovered_like_any_other_folder(tmp_path):
         "tests/data/decisions.md": "# fake decisions",
         "test/notes.md": "# fake notes",
     })
-    cands, _excluded, traversal = discover_candidates_with_report(tmp_path)
+    cands, _excluded, traversal = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
     paths = {c.rel_path for c in cands}
     assert {
         "docs/real.md",
@@ -113,7 +103,7 @@ def test_a_repository_gitignore_keeps_its_folders_out_of_discovery(tmp_path):
         "eval/private/labels.md": "# private labels",
         "eval/results/report.md": "# measured verdict",
     })
-    cands, excluded, _traversal = discover_candidates_with_report(tmp_path)
+    cands, excluded, _traversal = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
     assert {c.rel_path for c in cands} == {"eval/results/report.md"}
     assert any(
         e.rel_path == "eval/private" and "ignore policy" in e.reason
@@ -123,12 +113,10 @@ def test_a_repository_gitignore_keeps_its_folders_out_of_discovery(tmp_path):
 
 def test_the_shipped_defaults_leave_evaluation_folders_alone():
     assert "eval" not in INTRINSIC_SKIP_DIRS
-    assert "eval/" not in DEFAULT_NOISE_IGNORE_PATTERNS
-    # `archive` is intentionally NOT skipped: archived knowledge (compacted-out
-    # logs, historical docs) is recallable temporal memory, gated per-content by
-    # the admission cascade rather than dropped by a blunt dir-name skip.
-    assert "archive/" not in DEFAULT_NOISE_IGNORE_PATTERNS
-    assert "_archive/" not in DEFAULT_NOISE_IGNORE_PATTERNS
+    assert "eval/" not in packaged_default_ignore_patterns()
+    # Archived documents remain discoverable under the shipped defaults.
+    assert "archive/" not in packaged_default_ignore_patterns()
+    assert "_archive/" not in packaged_default_ignore_patterns()
 
 
 def test_generic_content_directory_names_are_not_globally_pruned(tmp_path):
@@ -142,14 +130,14 @@ def test_generic_content_directory_names_are_not_globally_pruned(tmp_path):
         },
     )
 
-    paths = {candidate.rel_path for candidate in discover_candidates_with_report(tmp_path)[0]}
+    paths = {candidate.rel_path for candidate in walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))[0]}
 
     assert paths == {
         f"docs/{name}/knowledge.md"
         for name in ambiguous
     }
     assert not (set(ambiguous) & INTRINSIC_SKIP_DIRS)
-    assert not ({f"{name}/" for name in ambiguous} & set(DEFAULT_NOISE_IGNORE_PATTERNS))
+    assert not ({f"{name}/" for name in ambiguous} & set(packaged_default_ignore_patterns()))
 
 
 def test_takes_a_large_changelog_like_any_document(tmp_path):
@@ -157,7 +145,7 @@ def test_takes_a_large_changelog_like_any_document(tmp_path):
         "CHANGELOG.md": "- A change and its reason.\n" * 5_000,
         "docs/notes.md": "# notes",
     })
-    cands, excluded, _report = discover_candidates_with_report(tmp_path)
+    cands, excluded, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
     assert {c.rel_path for c in cands} == {"CHANGELOG.md", "docs/notes.md"}
     assert not excluded
 
@@ -167,7 +155,7 @@ def test_excludes_empty_files(tmp_path):
         "docs/empty.md": "",
         "docs/full.md": "# content",
     })
-    cands, _, _report = discover_candidates_with_report(tmp_path)
+    cands, _, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
     assert {c.rel_path for c in cands} == {"docs/full.md"}
 
 
@@ -176,7 +164,7 @@ def test_keeps_root_level_md(tmp_path):
         "README.md": "# r",
         "CONTRIBUTING.md": "# c",
     })
-    paths = {c.rel_path for c in discover_candidates_with_report(tmp_path)[0]}
+    paths = {c.rel_path for c in walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))[0]}
     assert "README.md" in paths
     assert "CONTRIBUTING.md" in paths
 
@@ -196,7 +184,7 @@ def test_discovers_convention_safe_extensions_only(tmp_path):
         "docs/f.ndjson": '{"q": "declared-only stream"}\n',
         "docs/g.py": "print('not indexable')",
     })
-    paths = {c.rel_path for c in discover_candidates_with_report(tmp_path)[0]}
+    paths = {c.rel_path for c in walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))[0]}
     assert {"docs/a.md", "docs/h.rst"} == paths
     assert {
         "docs/b.txt",
@@ -225,7 +213,7 @@ def _repository(root: Path) -> Path:
 
 
 def _discovered(root: Path, patterns: tuple[str, ...] = ()) -> set[str]:
-    candidates, _, _report = discover_candidates_with_report(root, ignore_rules=WorkspaceIgnore(root, patterns))
+    candidates, _, _report = walk_discovered(root, ignore_rules=WorkspaceIgnore(root, patterns))
     return {candidate.rel_path for candidate in candidates}
 
 

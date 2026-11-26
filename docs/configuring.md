@@ -84,14 +84,14 @@ A declared source names one file, or one folder and the files it takes: the
 folder's `files` list reads as a `.gitignore` placed in that folder would, so
 the last matching line decides and a `!` line drops a path again.
 
-With declared sources, `discovery.cascade = true` also checks the undeclared
-remainder of the workspace; this is the default. Set it to `false` to index only
-declared sources. For example, adapt these tables under the workspace ID already
-present in your file:
+By default, discovery also takes eligible files outside the declared sources.
+Set `discovery.enabled = false` to index only declared files. With no
+declarations, that workspace then contributes no documents. Adapt these tables
+under the workspace ID already present in your file:
 
 ```toml
 [workspace."ws-example".discovery]
-cascade = false
+enabled = false
 
 [[workspace."ws-example".sources]]
 name = "site_notes"

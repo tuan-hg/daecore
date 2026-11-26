@@ -15,7 +15,7 @@ from daecore.memory.native_import import (
     import_native_memory_sources,
 )
 from daecore.memory.store import MemoryStore
-from daecore.retrieval import delta, rebuild, workspace_resolution
+from daecore.retrieval import rebuild
 from daecore.retrieval.build.source import group_logical_sections
 from daecore.storage.index import connections, model_policy
 from daecore.storage.index.payloads import hydrate_text_rows
@@ -25,7 +25,7 @@ from tests._helpers.classification import FakeClassifier, label_owed, use_classi
 from tests._helpers.memory_store import store_config
 from tests._helpers.native_import import _config, _grant_consent, _wire_home
 
-_WORKSPACE = 'ws-input-parity'
+_WORKSPACE = 'ws-parity'
 _GUIDE_PATH = 'docs/guide.md'
 
 # One document covering every grouping rule: a short section, one that overflows
@@ -62,23 +62,32 @@ def _workspace(tmp_path: Path, text: str) -> tuple[Config, Path]:
         reranker_model=model_policy.DEFAULT_RERANKER_MODEL,
         sources=(SourceConfig(name='docs', path='docs', files=('*.md',), parser='auto'),),
         live_reindex=LiveReindexConfig(),
-        discovery=DiscoveryConfig(cascade=False),
+        discovery=DiscoveryConfig(enabled=False),
         workspace_id=_WORKSPACE,
     )
     register_workspace(WorkspaceEntry(workspace_id=_WORKSPACE, display_name=_WORKSPACE,
                                       root_path=str(repo), added_at='2026-10-22T00:00:00Z'))
-    sync_authority_with_registry()
+    sync_authority_with_registry({_WORKSPACE: '[[workspace."ws-parity".sources]]\nname="docs"\npath="docs"\n'
+                                              'files=["*.md"]\n[workspace."ws-parity".discovery]\nenabled=false\n'})
     return config, document
 
 
 def _build(config: Config) -> None:
-    with mock.patch.object(workspace_resolution, 'resolve_workspace_config', return_value=config):
-        rebuild.build_global_index(config, load_registry())
+    rebuild.build_global_index(config, load_registry())
 
 
 def _update(config: Config, document: Path, text: str) -> None:
     document.write_bytes(text.replace('\n', '\r\n').encode('utf-8'))
-    assert delta.delta_update_for_file(config, document)['action'] == 'modified'
+    from daecore.retrieval.embedders import BuildEmbedderLease, embed_passages
+    from daecore.server.lifecycle import ServingContext
+
+    model = BuildEmbedderLease(model_id=config.embedder_model)
+    try:
+        with ServingContext(config) as serving:
+            action = serving.file_turns.observe(config, _GUIDE_PATH, embed=lambda chunks: embed_passages(chunks, model))
+            assert action == 'indexed'
+    finally:
+        model.release()
 
 
 def _stored_units(config: Config) -> list[dict]:

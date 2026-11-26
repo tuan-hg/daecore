@@ -5,7 +5,7 @@ Regression cover for two integration findings:
   * a dense clamp (`max_seq_len`) change must flip the index fingerprint
     even when the embedder model id + dim are unchanged, so the index reads
     stale instead of silently mixing two truncation geometries.
-  * flipping `[discovery] cascade` or the carried ignore layer must flip
+  * flipping `[discovery] enabled` or the carried ignore layer must flip
     the fingerprint, so the policy edit reads the index stale
     promptly (the registry fold resolves per-workspace with
     `skip_discovery_lane=True`, so neither reaches the fold via `sources`).
@@ -103,48 +103,41 @@ def test_registered_embedder_revision_change_flips_signature(tmp_path, monkeypat
     assert cfg.index_signature() != before
 
 
-# --- the discovery cascade kill switch is part of index identity ---
+# --- the discovery enabled kill switch is part of index identity ---
 
 def test_cascade_flip_flips_signature(tmp_path):
     root = tmp_path
     on = load_config(
-        config_path=_write(root, _BASE_TOML + '[discovery]\ncascade = true\n'),
+        config_path=_write(root, _BASE_TOML + '[discovery]\nenabled = true\n'),
         repo_root=root,
     )
     off = load_config(
-        config_path=_write(root, _BASE_TOML + '[discovery]\ncascade = false\n'),
+        config_path=_write(root, _BASE_TOML + '[discovery]\nenabled = false\n'),
         repo_root=root,
     )
-    assert on.discovery.cascade is True
-    assert off.discovery.cascade is False
+    assert on.discovery.enabled is True
+    assert off.discovery.enabled is False
     assert on.index_signature() != off.index_signature(), (
-        'flipping [discovery] cascade must flip the index signature'
+        'flipping [discovery] enabled must flip the index signature'
     )
 
 
-# --- cascade_explicit is observability-only: NOT part of index identity ---
+# --- enabled_explicit is observability-only: NOT part of index identity ---
 
-def test_cascade_explicit_does_not_flip_signature(tmp_path):
-    """`cascade_explicit` (see `DiscoveryConfig` docstring) exists purely so
-    the doctor cascade-broadened notice can self-silence once the operator
-    has made an explicit choice -- it never changes what gets indexed, so it
-    must be excluded from `index_signature` (unlike `cascade` itself, tested
-    above). An implicit-default `cascade=True` and an explicit
-    `cascade = true` resolve to the identical cascade VALUE but differ in
-    cascade_explicit; their signatures must be identical.
-    """
+def test_enabled_explicit_does_not_flip_signature(tmp_path):
+    """Writing the default discovery setting explicitly leaves the index signature unchanged."""
     root = tmp_path
     implicit = load_config(config_path=_write(root, _BASE_TOML), repo_root=root)
     explicit = load_config(
-        config_path=_write(root, _BASE_TOML + '[discovery]\ncascade = true\n'),
+        config_path=_write(root, _BASE_TOML + '[discovery]\nenabled = true\n'),
         repo_root=root,
     )
-    assert implicit.discovery.cascade is True
-    assert implicit.discovery.cascade_explicit is False
-    assert explicit.discovery.cascade is True
-    assert explicit.discovery.cascade_explicit is True
+    assert implicit.discovery.enabled is True
+    assert implicit.discovery.enabled_explicit is False
+    assert explicit.discovery.enabled is True
+    assert explicit.discovery.enabled_explicit is True
     assert implicit.index_signature() == explicit.index_signature(), (
-        'cascade_explicit must not enter index_signature -- it is observability-only'
+        'enabled_explicit must not enter index_signature -- it is observability-only'
     )
 
 

@@ -11,11 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from daecore.admission.discovery import (
-    DEFAULT_NOISE_IGNORE_PATTERNS,
-    consider_discovery_file,
-    discover_candidates_with_report,
-)
+from daecore.config import packaged_default_ignore_patterns
+from daecore.eligibility import DiscoveredFile, consider_discovered, walk_discovered
 from daecore.filesystem_walk import INTRINSIC_SKIP_DIRS
 from daecore.ignore_policy import WorkspaceIgnore
 
@@ -52,13 +49,13 @@ def test_intrinsic_set_is_vcs_and_daecore_state_only() -> None:
     assert INTRINSIC_SKIP_DIRS == frozenset(
         {'.git', '.svn', '.hg', '.bzr', '.jj', '.daecore'}
     )
-    assert 'node_modules/' in DEFAULT_NOISE_IGNORE_PATTERNS
+    assert 'node_modules/' in packaged_default_ignore_patterns()
 
 
 def test_reincluded_folder_comes_back_while_its_siblings_stay_pruned(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    rules = WorkspaceIgnore(root, (*DEFAULT_NOISE_IGNORE_PATTERNS, *_KEEP_OUR_DOCS))
-    candidates, excluded, report = discover_candidates_with_report(
+    rules = WorkspaceIgnore(root, (*packaged_default_ignore_patterns(), *_KEEP_OUR_DOCS))
+    candidates, excluded, report = walk_discovered(
         root, ignore_rules=rules
     )
     rels = _rel_paths(candidates)
@@ -74,8 +71,8 @@ def test_reincluded_folder_comes_back_while_its_siblings_stay_pruned(tmp_path: P
 
 def test_nothing_inside_an_excluded_folder_comes_back(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    rules = WorkspaceIgnore(root, (*DEFAULT_NOISE_IGNORE_PATTERNS, '!vendor/our-docs/'))
-    candidates, excluded, _report = discover_candidates_with_report(
+    rules = WorkspaceIgnore(root, (*packaged_default_ignore_patterns(), '!vendor/our-docs/'))
+    candidates, excluded, _report = walk_discovered(
         root, ignore_rules=rules
     )
     assert 'vendor/our-docs/keep.md' not in _rel_paths(candidates)
@@ -85,7 +82,7 @@ def test_nothing_inside_an_excluded_folder_comes_back(tmp_path: Path) -> None:
 def test_intrinsic_dirs_resist_negation(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     rules = WorkspaceIgnore(root, ['!.git/', '!.daecore/'])
-    candidates, _excluded, _report = discover_candidates_with_report(
+    candidates, _excluded, _report = walk_discovered(
         root, ignore_rules=rules
     )
     rels = _rel_paths(candidates)
@@ -95,7 +92,7 @@ def test_intrinsic_dirs_resist_negation(tmp_path: Path) -> None:
 
 def test_empty_rules_walk_everything_but_intrinsic(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    candidates, _excluded, _report = discover_candidates_with_report(
+    candidates, _excluded, _report = walk_discovered(
         root, ignore_rules=WorkspaceIgnore(root)
     )
     rels = _rel_paths(candidates)
@@ -107,7 +104,7 @@ def test_empty_rules_walk_everything_but_intrinsic(tmp_path: Path) -> None:
 
 def test_fallback_rules_preserve_noise_defaults(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    candidates, _excluded, _report = discover_candidates_with_report(root)
+    candidates, _excluded, _report = walk_discovered(root, ignore_rules=WorkspaceIgnore(root, packaged_default_ignore_patterns()))
     rels = _rel_paths(candidates)
     assert 'node_modules/pkg/readme.md' not in rels
     assert 'vendor/pkg/skip.md' not in rels
@@ -118,9 +115,9 @@ def test_fallback_rules_preserve_noise_defaults(tmp_path: Path) -> None:
 
 def test_single_file_path_agrees_with_the_walk(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    rules = WorkspaceIgnore(root, (*DEFAULT_NOISE_IGNORE_PATTERNS, *_KEEP_OUR_DOCS))
+    rules = WorkspaceIgnore(root, (*packaged_default_ignore_patterns(), *_KEEP_OUR_DOCS))
     walked = _rel_paths(
-        discover_candidates_with_report(root, ignore_rules=rules)[0]
+        walk_discovered(root, ignore_rules=rules)[0]
     )
     for rel in (
         'docs/readme.md',
@@ -130,7 +127,7 @@ def test_single_file_path_agrees_with_the_walk(tmp_path: Path) -> None:
         'node_modules/pkg/readme.md',
         '.daecore/state.md',
     ):
-        candidate, _excl = consider_discovery_file(
+        candidate = consider_discovered(
             root, root / rel, ignore_rules=rules
         )
-        assert (candidate is not None) == (rel in walked), rel
+        assert isinstance(candidate, DiscoveredFile) == (rel in walked), rel

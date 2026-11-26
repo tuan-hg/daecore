@@ -25,7 +25,6 @@ boolean to use its default. Empty values of other types are treated as unset.
 |---|---|---|---|
 | `DAECORE_ALLOW_EMPTY_REBUILD` | bool | `false` | Allow `daecore refresh` to produce an empty index |
 | `DAECORE_ARTIFACT_PRUNE_DISABLED` | bool | `false` | Emergency override that disables scheduled artifact hygiene, released-work retries and incremental database cleanup |
-| `DAECORE_AUTO_REFRESH_ON_STALE` | bool | `false` | Auto-trigger refresh when a read path detects a stale index |
 | `DAECORE_CLIENT_NAME` | str | _(unset)_ | Name the relay records for its host in place of the client's own; setup sets it where a client sends only its library name |
 | `DAECORE_DAEMON_MODE` | str | `auto` | Daemon mode: auto \| off \| force |
 | `DAECORE_DAEMON_PORT` | int | `7424` | Daemon HTTP port |

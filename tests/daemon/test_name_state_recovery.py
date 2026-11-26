@@ -8,7 +8,7 @@ from unittest.mock import ANY
 
 import pytest
 
-from daecore.config import SourceConfig, load_authority, resolve_workspace_policy
+from daecore.config import load_authority, resolve_workspace_policy
 from daecore.daemon_process.name_observation import observe_names
 from daecore.memory import name_state
 from daecore.memory.name_state import ABSENCE_SECONDS
@@ -22,12 +22,9 @@ from daecore.retrieval.name_history import (
     reconcile_name_history,
 )
 from daecore.storage.index.connections import open_db, open_db_readonly
-from daecore.storage.index.metadata import get_meta, set_meta
 from daecore.workspace.filesystem import root_identity
 from daecore.workspace.registry import Registry, WorkspaceEntry, load_registry, save_registry
-from tests._authority_fixtures import write_authority
 from tests._helpers.name_rounds import histories
-from tests.retrieval._workspace_manifest_support import persist_workspace_manifest
 
 pytest_plugins = ('tests.daemon.test_name_observation',)
 NOW = datetime(2026, 10, 20, tzinfo=UTC)
@@ -137,7 +134,7 @@ def test_a_returning_name_clears_the_warning(prepared_workspace, canonical_store
 
 def second_workspace(config, home, entry, tmp_path):
     """Register an unrelated second workspace beside the prepared one, and return its root."""
-    from daecore.retrieval.workspace_resolution import ws_source_manifest_key
+    from daecore.storage.index import file_ledger
 
     other = tmp_path / 'other-project'
     (other / 'docs').mkdir(parents=True)
@@ -149,13 +146,12 @@ def second_workspace(config, home, entry, tmp_path):
     second = WorkspaceEntry(workspace_id='ws-other', display_name='Other', root_path=str(other),
                             root_identity=root_identity(other))
     save_registry(Registry((entry, second)))
-    write_authority(home, workspace_ids=(entry.workspace_id, second.workspace_id))
+    # Keep the first workspace's already-applied policy when registering its neighbor.
+    with (home / 'daecore.toml').open('a', encoding='utf-8') as settings:
+        settings.write(f'\n[workspace."{second.workspace_id}"]\n')
     policy = resolve_workspace_policy(load_authority('ordinary'), second.workspace_id)
-    other_index = persist_workspace_manifest(other, second.workspace_id,
-        (SourceConfig(name='docs', path='docs', files=('*.md',)),), ignore_sha256=policy.policy_hash)
-    key = ws_source_manifest_key(second.workspace_id)
-    with closing(open_db(other_index)) as source, closing(open_db(config.index_path)) as target:
-        set_meta(target, key, get_meta(source, key))
+    with closing(open_db(config.index_path)) as target:
+        file_ledger.write_workspace(target, file_ledger.LedgerWorkspace(second.workspace_id, policy.policy_hash, '[]', True))
         target.commit()
     return other
 

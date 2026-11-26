@@ -166,7 +166,7 @@ def test_cascade_flip_changes_the_hash() -> None:
     flipped = _doc(
         BASE.replace(
             '[workspace."ws-beta"]',
-            '[workspace."ws-beta"]\n[workspace."ws-beta".discovery]\ncascade = false',
+            '[workspace."ws-beta"]\n[workspace."ws-beta".discovery]\nenabled = false',
         )
     )
     assert workspace_policy_hash(_doc(BASE), 'ws-beta') != workspace_policy_hash(
@@ -182,7 +182,7 @@ def test_empty_stanza_policy_uses_global_layer_only() -> None:
         '*.log',
         'build/',
     )
-    assert policy.cascade is True
+    assert policy.discovery.enabled is True
 
 
 def test_omitted_or_empty_global_ignore_keeps_the_packaged_noise_floor(tmp_path) -> None:

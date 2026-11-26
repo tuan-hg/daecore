@@ -1773,16 +1773,9 @@ def test_update_rebuilds_an_index_owing_new_stamps_without_losing_source_content
     _sync_stanzas()
     config = load_config()
     monkeypatch.setattr(embedders, "make_embedder", lambda **kwargs: _FakeEmbedder())
-    from daecore.retrieval.build import identity as build_identity
-    from tests._helpers.chunk_geometry import character_geometry
+    from tests._helpers.build_contract import install_controlled_embedder_assets
 
-    # Inference is controlled above; bind its artifact identity and geometry
-    # to local fixture bytes too. This test proves update/rebuild publication.
-    bundle = item.home / 'test-embedder'
-    bundle.mkdir()
-    (bundle / 'model.onnx').write_bytes(b'controlled update model')
-    monkeypatch.setattr(build_identity, 'stage_embedder_bundle', lambda _model: bundle)
-    monkeypatch.setattr(build_identity, 'passage_geometry_for_config', lambda *a, **kw: character_geometry())
+    install_controlled_embedder_assets(item.home, monkeypatch)
     with operation_scope("daecore.cli.refresh", initiator=Initiator.INTERNAL):
         rebuild.build_global_index(config, load_registry())
     conn = connections.open_db(config.index_path)

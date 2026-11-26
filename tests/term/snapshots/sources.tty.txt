@@ -10,7 +10,7 @@ Agent memory
     daecore sources -v for details
 
 Files in Atlas
-  ▲ notes/scan.pdf — unsupported: no extractable text
+  ▲ notes/scan.pdf — left out: no extractable text
 
 ▲ automatic sync on · 1 workspace · 2 agent memory sources · needs attention ·
   <t>

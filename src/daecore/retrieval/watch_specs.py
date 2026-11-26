@@ -40,7 +40,7 @@ def derive_watch_specs(configs: Iterable[object]) -> list[tuple[Path, bool]]:
         # authority, observed by the daemon's own config observer — never
         # via repository files.)
         specs.append((Path(cfg.repo_root).resolve(), False))
-        if getattr(cfg, "admission_report", None) is not None:
+        if cfg.discovery.enabled:
             # Discovery owns a workspace surface, not only the directories
             # that happened to contain admitted files at build time. This also
             # covers a declared-plus-discovery workspace before its first

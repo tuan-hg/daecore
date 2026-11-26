@@ -156,7 +156,7 @@ class _RefreshExecution:
                 cold=self.cold,
                 registry_override=self.registry_override or self.live_registry,
                 workspace_config_overrides=self.workspace_config_overrides,
-                attempt_publication_recovery=self.refresh_all and not self.cold,
+                attempt_publication_recovery=self.refresh_all and not self.cold, refresh_request=self.request,
                 connected=self.connected,
                 flow=self.flow,
                 finish_flow=self.finish_flow,
@@ -180,6 +180,7 @@ class _RefreshExecution:
             term.fix_hint('daecore refresh --all --cold', stream=sys.stderr)
             return exit_codes.USAGE
         requested_all = bool(getattr(self.args, 'rebuild_global', False))
+        self.request = rebuild.RefreshRequest(None if requested_all else targets.workspace_root(self.args), self.cold)
         # Resolve hard authority drift before the cwd gate. A plain refresh is
         # workspace-scoped only in the ordinary case; applying a model/index
         # geometry change is installation-wide and must work from any directory.
@@ -340,7 +341,7 @@ class _RefreshExecution:
                 self.config,
                 self.registry_override or self.live_registry,
                 workspace_id=None if self.refresh_all else self.scoped_entry.workspace_id,
-                cold=self.cold,
+                cold=self.cold, refresh_request=self.request,
                 workspace_config_overrides=self.workspace_config_overrides,
             )
 
@@ -506,14 +507,13 @@ def _complete_interrupted_publication(config, registry):
 
     Returns ``None`` when there is nothing to complete, so the caller runs the
     ordinary rebuild it was asked for. Otherwise ``(exit_code, note)``: the
-    served generation was reconciled against current sources, and the code
-    reports whether the publication now holds. A withheld completion is
+    code reports whether the served generation completed its handoff. A withheld completion is
     non-success WITHOUT any rollback — the generation keeps serving either way,
     and a rerun retries the completion.
     """
     from daecore.retrieval.rebuild import complete_interrupted_publication
 
     outcome = complete_interrupted_publication(config, registry)
-    if outcome is None or outcome.requires_rebuild:
+    if outcome is None:
         return None
     return report.publication_outcome(outcome.complete, outcome.summary)

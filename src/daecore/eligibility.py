@@ -10,6 +10,7 @@ holds those rules for the discovery walk, one path, and the expansion of one dec
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -122,6 +123,13 @@ def consider_discovered(
     return _consider_file(candidate_path, root)
 
 
+def file_exclusion(info: os.stat_result) -> str | None:
+    """A metadata refusal shared by both lanes, including a file's turn after it was selected."""
+    if not stat.S_ISREG(info.st_mode):
+        return 'not a regular file'
+    return 'empty file' if info.st_size == 0 else None
+
+
 def _consider_file(path: Path, root: Path) -> DiscoveredFile | ExcludedPath:
     """Decide one discovery-suffixed file from its metadata."""
     try:
@@ -141,9 +149,8 @@ def _consider_file(path: Path, root: Path) -> DiscoveredFile | ExcludedPath:
     except OSError as e:
         return ExcludedPath(rel_path=resolved_rel_path, reason=f'stat failed: {exception_text.error_kind(e)}',
                             examined=False)
-    # Empty files contribute nothing to retrieval. Quietly drop.
-    if info.st_size == 0:
-        return ExcludedPath(rel_path=resolved_rel_path, reason='empty file')
+    if reason := file_exclusion(info):
+        return ExcludedPath(rel_path=resolved_rel_path, reason=reason)
     return DiscoveredFile(path=usable_path(path), rel_path=resolved_rel_path, size_bytes=info.st_size, info=info)
 
 
@@ -474,15 +481,16 @@ def decide_path(
         rel_path = logical_relative_path(path, root)
     except (OSError, ValueError):
         return PathVerdict(str(path).replace('\\', '/'), reason='resolves outside repo_root (symlink/junction)')
-    if not file_probe.path_is_file(os.fspath(physical_path(path))):
+    info = file_probe.path_stat(os.fspath(physical_path(path)))
+    if info is None or not stat.S_ISREG(info.st_mode):
         return PathVerdict(rel_path, reason='no such file')
-    member = _member_identity(_ensure_within_repo(path, root))
-    selecting = [
-        item.name for item in declarations
-        if member in {_member_identity(found) for found in expand_paths(item.path, item.files, root)}
-    ]
+    declared = survey_workspace(root, declarations=declarations, discovers=False, ignore_rules=None, strict=True)
+    selecting = declared.selectors.get(rel_path)
     if selecting:
-        return PathVerdict(rel_path, 'declared', selecting[0], tuple(selecting[1:]))
+        if rel_path in declared.files:
+            return PathVerdict(rel_path, 'declared', selecting[0], tuple(selecting[1:]))
+        reason = 'empty file' if rel_path in declared.empty_declared else declared.unexamined.get(rel_path, 'not a regular file')
+        return PathVerdict(rel_path, reason=reason)
     if not discovers or ignore_rules is None:
         return PathVerdict(rel_path, reason='no declared source selects it and discovery is off')
     decision = consider_discovered(root, path, ignore_rules=ignore_rules)
@@ -550,6 +558,24 @@ class Survey:
     # Each declared file's selecting declarations in stanza order, its owner first, whether or not a later one
     # takes it.
     selectors: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # Original declaration path and the kind seen at that path, independent of who won a selected file.
+    anchors: dict[str, tuple[str, str]] = field(default_factory=dict)
+    empty_declared: frozenset[str] = frozenset()
+
+    def anchor_evidence(self, previous: dict) -> dict:
+        """Keep the last known kind for the same declaration path while it cannot be observed."""
+        if '.' in self.unlisted:
+            return previous
+        evidence = {}
+        for name, (path, kind) in self.anchors.items():
+            earlier = previous.get(name)
+            evidence[name] = earlier if kind not in ('file', 'folder') and earlier and earlier[0] == path else (path, kind)
+        return evidence
+
+    def missing_file_anchor(self, name: str, previous: dict) -> bool:
+        """A listed parent proved its entry absent and an earlier look established it was a file."""
+        current = self.anchors.get(name)
+        return bool(current and current[1] == 'missing' and tuple(previous.get(name, ())) == (current[0], 'file'))
 
     def provisional(self, seen: Observed) -> bool:
         """Whether a file's owner here rests on a declaration before it that could not be listed, which may select
@@ -577,6 +603,7 @@ class SurveyWalk:
         self.errors: list[str] = []
         self.matches: dict[str, int] = {}
         self.selectors: dict[str, list[str]] = {}
+        self.empty_declared: set[str] = set()
         self.unlisted_declarations: set[str] = set()
         self.rules: list[WalkRules] = []
         # Each declaration with its walk, and where the walk of its folder is in ``rules``.
@@ -592,19 +619,45 @@ class SurveyWalk:
             return
         if self.discovers:
             self.rules.append(_discovery_rules(ignore_rules, (), limits))
+        missing: dict[Path, dict[str, list[DeclaredWalk]]] = {}
         for declaration in declarations:
             walk = DeclaredWalk(declaration.path, declaration.files, self.root)
             self.declared.append((declaration, walk, len(self.rules) if walk.rules is not None else None))
             if walk.rules is not None:
                 self.rules.append(walk.rules)
+            elif walk.kind == 'missing':
+                # A failed stat alone cannot authorize a loss. Request just the names in the nearest existing
+                # parent, sharing its listing with other declarations and discovery. Until it succeeds, hold.
+                walk.kind = 'unlistable'
+                child = walk.anchor
+                try:
+                    while child != self.root and file_probe.path_stat(child.parent) is None:
+                        child = child.parent
+                    if child != self.root:
+                        missing.setdefault(child.parent, {}).setdefault(os.path.normcase(child.name), []).append(walk)
+                except OSError:
+                    pass  # The declaration remains unlistable.
+        for parent, requested in missing.items():
+            def listed(names, requested=requested):
+                absent = set(requested)
+                absent.difference_update(os.path.normcase(name) for name in names)
+                for name in absent:
+                    for walk in requested[name]:
+                        walk.kind = 'missing'
 
-    def _take_declared(self, declaration, walk: DeclaredWalk, outcome: WalkOutcome | None) -> None:
+            start = logical_relative_path(parent, self.root)
+            self.rules.append(WalkRules(start='' if start == '.' else start, recursive=False, listed_names=listed,
+                                        limits=limits))
+
+    def _take_declared(self, declaration, walk: DeclaredWalk, outcome: WalkOutcome | None, *, strict: bool) -> None:
         """Take the files one declaration selects, or record why it could not be listed."""
         failure, members = None, []
         try:
             walk.finish(outcome)
             members = _members(walk.members, self.root)
         except (OSError, ValueError) as exc:
+            if strict:
+                raise
             failure = exc
         if isinstance(failure, TraversalIncompleteError):
             self.errors.append(failure.report.error or 'TraversalIncomplete')
@@ -621,31 +674,36 @@ class SurveyWalk:
             for member, reached in members:
                 key = logical_relative_path(member, self.root)
                 self.selectors.setdefault(key, []).append(declaration.name)
-                if key in self.files or key in self.unexamined:
+                if key in self.files or key in self.unexamined or key in self.empty_declared:
                     continue  # The first declaration that selects a file owns it.
                 try:
                     info = os.stat(physical_path(member))
                 except OSError as exc:
                     self.unexamined[key] = f'stat failed: {exception_text.error_kind(exc)}'
                     continue
+                refusal = file_exclusion(info)
+                if refusal:
+                    if refusal == 'empty file':
+                        self.empty_declared.add(key)
+                    continue
                 spelling = reached.relative_to(walk.anchor).as_posix()
                 self.files[key] = _observed('declared', declaration.name, info, '' if spelling == '.' else spelling)
             return
         self.unlisted_declarations.add(declaration.name)
 
-    def finish(self, outcomes: Sequence[WalkOutcome]) -> Survey:
+    def finish(self, outcomes: Sequence[WalkOutcome], *, strict: bool = False) -> Survey:
         """The survey, from the outcomes of the walks in ``rules``, in the same order."""
         if self.root_unavailable:
             # A root that is missing or cannot be examined proves nothing about the files it held.
             return Survey({}, {}, self.unlisted, (), False, 'WorkspaceRootUnavailable')
         # Declarations first, in stanza order: the first that selects a file owns it, and discovery takes the rest.
         for declaration, walk, index in self.declared:
-            self._take_declared(declaration, walk, outcomes[index] if index is not None else None)
+            self._take_declared(declaration, walk, outcomes[index] if index is not None else None, strict=strict)
         pruned: list[str] = []
         if self.discovers:
             found, excluded, report = _discovered(self.root, outcomes[0].result(), self.ignore_rules, ())
             for item in found:
-                if item.rel_path not in self.files and item.rel_path not in self.unexamined:
+                if item.rel_path not in self.selectors and item.rel_path not in self.unexamined:
                     self.files[item.rel_path] = _observed('discovered', None, item.info)
             for item in excluded:
                 if not item.examined:
@@ -665,8 +723,9 @@ class SurveyWalk:
                       self.matches, frozenset(self.unlisted_declarations),
                       self.ignore_rules.ignore_files() if self.ignore_rules is not None else (),
                       tuple(declaration.name for declaration, _, _ in self.declared),
-                      {key: tuple(names) for key, names in self.selectors.items()
-                       if key in self.files and self.files[key].lane == 'declared'})
+                      {key: tuple(names) for key, names in self.selectors.items()},
+                      {d.name: (d.path, walk.kind or 'unlistable') for d, walk, _index in self.declared},
+                      frozenset(self.empty_declared))
 
 
 def _observed(lane: str, name: str | None, info: os.stat_result, spelling: str | None = None) -> Observed:
@@ -682,20 +741,22 @@ def survey_workspace(
     discovers: bool,
     ignore_rules: WorkspaceIgnore | None,
     limits: TraversalLimits | None = None,
+    strict: bool = False,
 ) -> Survey:
     """List a workspace's eligible files with their metadata, as a build would take them, without reading one.
 
     ``declarations`` are the stanza's declared sources in order, each with ``name``, ``path`` and ``files``; the
-    first that selects a file owns it, and discovery takes what none selects. A declared empty file is still
-    taken: the declared lane's non-empty rule arrives with the cutover.
+    first that selects a nonempty file owns it, and discovery takes what none selects. With ``strict`` a failed
+    declaration raises its own error, as a path query requires.
     """
     survey = SurveyWalk(root, declarations=declarations, discovers=discovers, ignore_rules=ignore_rules,
                         limits=limits)
-    return survey.finish(walk_shared(survey.root, survey.rules, containment_root=survey.root) if survey.rules else ())
+    outcomes = walk_shared(survey.root, survey.rules, containment_root=survey.root) if survey.rules else ()
+    return survey.finish(outcomes, strict=strict)
 
 
 __all__ = [
     'DeclaredWalk', 'DiscoveredFile', 'ExcludedPath', 'Observed', 'PathVerdict', 'Survey', 'SurveyWalk',
-    'consider_discovered', 'decide_path', 'discovery_check', 'discovery_suffix', 'expand_paths', 'selected_by',
+    'consider_discovered', 'decide_path', 'discovery_check', 'discovery_suffix', 'expand_paths', 'file_exclusion', 'selected_by',
     'survey_workspace', 'visit_source_files', 'walk_discovered', 'within_declaration',
 ]

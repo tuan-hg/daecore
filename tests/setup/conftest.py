@@ -259,7 +259,7 @@ def corpus(install_project):
     path = authority_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        'schema_version = 2\n[workspace."ws-install".discovery]\ncascade = false\n'
+        'schema_version = 2\n[workspace."ws-install".discovery]\nenabled = false\n'
         '[[workspace."ws-install".sources]]\nname = "docs"\npath = "docs"\nfiles = ["/*.md"]\n'
     )
     return install_project

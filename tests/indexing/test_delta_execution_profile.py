@@ -12,7 +12,7 @@ import pytest
 
 from daecore.inference import profile as execution_profile
 from daecore.inference.profile import ModelRole
-from daecore.retrieval import delta, embedders
+from daecore.retrieval import embedders
 from daecore.storage.index import metadata
 
 
@@ -101,76 +101,45 @@ class _RecordingEmbedder:
         return [[0.0, 1.0] for _ in texts]
 
 
-class TestBoundedDeltaBatches:
+def _passages(texts):
+    return [{'workspace_id': 'ws-test', 'source_path': 'guide.md', 'content': text} for text in texts]
+
+
+class TestBoundedPassageBatches:
     def test_resident_session_embeds_in_bounded_batches(self, monkeypatch):
         monkeypatch.setattr(embedders, 'EMBED_BATCH_SIZE', 4)
         embedder = _RecordingEmbedder()
-        out = delta._embed_delta_texts(
-            [f'chunk {i}' for i in range(10)],
-            document_embedder=embedder,
-            model_id='release/embedder',
-        )
+        out = embedders.embed_passages(_passages([f'chunk {i}' for i in range(10)]), embedder)
         assert embedder.batches == [4, 4, 2]
         assert len(out) == 10
 
-    def test_empty_texts_never_touch_a_session_or_the_breaker(
-        self, monkeypatch,
-    ):
-        # Deletions, renames, and unchanged-content events embed nothing:
-        # they must not resolve (or cold-construct) any session.
-        monkeypatch.setattr(
-            embedders, 'make_embedder',
-            lambda **_kw: pytest.fail('no session may be built for zero texts'),
-        )
-        out = delta._embed_delta_texts(
-            [], document_embedder=None, model_id='release/embedder',
-        )
-        assert out == []
+    def test_empty_texts_never_touch_a_session_or_the_breaker(self):
+        assert embedders.embed_passages([], None) == {}
         assert execution_profile.breaker_snapshots() == {}
 
-    def test_residency_refusal_passes_through_without_recounting(
-        self, monkeypatch,
-    ):
-        # The resident owner already fed the breaker (refusal or recorded
-        # construction failure); recounting here would let cooldown
-        # deferrals masquerade as fresh consecutive failures and latch a
-        # role without five real faults.
-        class _Refusing:
-            def embed(self, *_a, **_k):
-                raise execution_profile.ResidencyRefused('corpus embedding is cooling')
+    def test_resident_failure_and_success_feed_the_shared_breaker(self, monkeypatch, tmp_path):
+        from daecore.server import lifecycle, model_residency
+        from tests._helpers.serving_index import config_for_index
 
-        with pytest.raises(execution_profile.ResidencyRefused):
-            delta._embed_delta_texts(
-                ['chunk'],
-                document_embedder=_Refusing(),
-                model_id='release/embedder',
-            )
-        assert execution_profile.breaker_snapshot(ModelRole.CORPUS_EMBEDDING).consecutive_failures == 0
+        class Session(_RecordingEmbedder):
+            def embed(self, texts, **options):
+                if texts == ['fail']:
+                    raise RuntimeError('device removed')
+                return super().embed(texts, **options)
 
-    def test_resident_failure_and_success_feed_the_shared_breaker(
-        self, monkeypatch,
-    ):
-        monkeypatch.setattr(embedders, 'EMBED_BATCH_SIZE', 4)
+        monkeypatch.setattr(model_residency, 'make_embedder', lambda **kw: Session())
+        with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
+            with pytest.raises(RuntimeError, match='device removed'):
+                embedders.embed_passages(_passages(['fail']), serving.delta_embedder)
+            assert execution_profile.breaker_snapshot(ModelRole.CORPUS_EMBEDDING).consecutive_failures == 1
+            with pytest.raises(execution_profile.ResidencyRefused, match='cooling'):
+                embedders.embed_passages(_passages(['ok']), serving.delta_embedder)
+            import time
 
-        class _Exploding:
-            def embed(self, *_a, **_k):
-                raise RuntimeError('device removed')
-
-        with pytest.raises(RuntimeError, match='device removed'):
-            delta._embed_delta_texts(
-                ['chunk'],
-                document_embedder=_Exploding(),
-                model_id='release/embedder',
-            )
-        snapshot = execution_profile.breaker_snapshot(ModelRole.CORPUS_EMBEDDING)
-        assert snapshot.consecutive_failures == 1
-        delta._embed_delta_texts(
-            ['chunk'],
-            document_embedder=_RecordingEmbedder(),
-            model_id='release/embedder',
-        )
-        assert execution_profile.breaker_snapshot(ModelRole.CORPUS_EMBEDDING).state == 'closed'
-        assert execution_profile.breaker_snapshots() == {}
+            after_cooldown = time.monotonic() + 61
+            monkeypatch.setattr(time, 'monotonic', lambda: after_cooldown)
+            embedders.embed_passages(_passages(['ok']), serving.delta_embedder)
+            assert execution_profile.breaker_snapshots() == {}
 
 
 class TestResidentDeltaEmbedder:
@@ -241,10 +210,7 @@ class TestResidentDeltaEmbedder:
         # count this a second time.
         with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
             with pytest.raises(execution_profile.ResidencyRefused, match='no provider'):
-                delta._embed_delta_texts(
-                    ['a'], document_embedder=serving.delta_embedder,
-                    model_id=serving.config().embedder_model,
-                )
+                embedders.embed_passages(_passages(['a']), serving.delta_embedder)
         assert (
             execution_profile.breaker_snapshot(ModelRole.CORPUS_EMBEDDING).consecutive_failures
             == 1

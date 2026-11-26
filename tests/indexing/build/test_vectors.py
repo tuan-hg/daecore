@@ -5,22 +5,17 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from daecore.retrieval.build.contract import (
-    BuildSemanticContract,
-    SourceRevision,
-)
+from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.state import (
     WalCheckpointCadence,
-    initialize_build_state,
     read_stage,
 )
 from daecore.retrieval.build.vectors import (
     BuildCancelled,
     embed_missing_vectors,
-    reuse_serving_vectors,
 )
-from daecore.storage.index import chunk_projection, connections, vector_encoding
-from tests._helpers.build_contract import make_build_semantic_contract
+from daecore.storage.index import chunk_projection, connections, search_atoms, vector_encoding
+from tests._helpers.build_contract import begin_candidate_checkpoint, make_build_semantic_contract
 
 
 def _contract() -> BuildSemanticContract:
@@ -30,10 +25,9 @@ def _contract() -> BuildSemanticContract:
 def _open_candidate(path: Path):
     conn = connections.open_db(path)
     chunk_projection.init_schema(conn, embed_dim=3)
-    initialize_build_state(
+    begin_candidate_checkpoint(
         conn,
         contract=_contract(),
-        source_revision=SourceRevision.from_items([]),
         build_id="build-1",
         started_at="2026-07-18T12:00:00Z",
     )
@@ -94,168 +88,31 @@ def test_copied_occurrences_are_embedded_once_and_all_membership_is_sealed(tmp_p
         candidate.close()
 
 
-def test_warm_reuse_counts_shared_vectors_and_physical_bytes(tmp_path):
-    from tests._helpers.chunks import make_chunk, project_chunks
+def test_a_predecessor_lends_one_packed_vector_for_every_occurrence_of_the_exact_text(tmp_path):
+    from contextlib import closing
 
-    serving = connections.open_db(tmp_path / 'serving.db')
-    candidate = _open_candidate(tmp_path / 'candidate.db')
-    try:
-        chunk_projection.init_schema(serving, embed_dim=3)
-        for number in range(80):
-            chunk = project_chunks([make_chunk(
-                'one repeated passage', source='docs', source_path=f'{number}.md',
-                workspace_id='ws',
-            )], source_name='docs')[0]
-            chunk_projection.insert_chunk(serving, chunk=chunk, embedding=[1.0, 2.0, 3.0], now_epoch=1)
-            chunk_projection.stage_chunk(candidate, chunk=chunk, now_epoch=1)
-        serving.commit()
-        candidate.commit()
-
-        result = reuse_serving_vectors(candidate, serving, batch_size=7)
-        assert result.reused == 1
-        assert result.bytes_reused == 7
-        assert candidate.execute('SELECT count(*) FROM vec_chunks').fetchone()[0] == 1
-        assert candidate.execute('SELECT count(*) FROM chunk_vectors').fetchone()[0] == 80
-        assert reuse_serving_vectors(candidate, serving).reused == 0
-    finally:
-        serving.close()
-        candidate.close()
-
-
-def test_reuse_serving_vectors_copies_packed_blobs_without_decoding(tmp_path: Path) -> None:
-    serving = connections.open_db(tmp_path / "serving.db")
-    candidate = _open_candidate(tmp_path / "candidate.db")
-    try:
-        chunk_projection.init_schema(serving, embed_dim=3)
-        for text in ("same", "new"):
-            chunk_projection.stage_chunk(candidate, chunk=_chunk(text), now_epoch=1)
-        chunk_projection.insert_chunk(
-            serving,
-            chunk=_chunk("same"),
-            embedding=[1.0, 2.0, 3.0],
-            now_epoch=1,
-        )
-        serving.commit()
-        candidate.commit()
-
-        copied = reuse_serving_vectors(candidate, serving, batch_size=1)
-
-        assert copied.reused == 1
-        assert copied.bytes_reused == len(vector_encoding.pack_embedding([1.0, 2.0, 3.0]))
-        row = candidate.execute(
-            "SELECT embedding_ref FROM chunk_vectors "
-            "JOIN chunks ON chunks.rowid = chunk_vectors.rowid "
-            "WHERE chunks.content_ref = ?", (candidate.payloads.stage(b'same').hex(),),
-        ).fetchone()
-        assert candidate.payloads.read([row[0]]) == [vector_encoding.pack_embedding([1.0, 2.0, 3.0])]
-    finally:
-        serving.close()
-        candidate.close()
-
-
-def test_reuse_serving_vectors_matches_byte_identical_content_after_id_change(
-    tmp_path: Path,
-) -> None:
-    serving = connections.open_db(tmp_path / "serving.db")
-    candidate = _open_candidate(tmp_path / "candidate.db")
-    try:
-        chunk_projection.init_schema(serving, embed_dim=3)
-        old = _chunk("stable bytes")
-        from tests._helpers.chunks import make_chunk, project_chunks
-
-        new = project_chunks(
-            [
-                make_chunk(
-                    "stable bytes",
-                    source="docs",
-                    source_path="moved.md",
-                    section_path=None,
-                    workspace_id="ws",
-                )
-            ],
-            source_name="docs",
-        )[0]
-        chunk_projection.stage_chunk(candidate, chunk=new, now_epoch=2)
-        chunk_projection.insert_chunk(
-            serving,
-            chunk=old,
-            embedding=[1.0, 2.0, 3.0],
-            now_epoch=1,
-        )
-        serving.commit()
-        candidate.commit()
-        assert candidate.execute("SELECT id FROM chunks").fetchone()[0] != (
-            serving.execute("SELECT id FROM chunks").fetchone()[0]
-        )
-
-        copied = reuse_serving_vectors(candidate, serving, batch_size=1)
-
-        assert copied.reused == 1
-        assert candidate.execute("SELECT COUNT(*) FROM vec_chunks").fetchone()[0] == 1
-    finally:
-        serving.close()
-        candidate.close()
-
-
-def test_content_reuse_never_writes_through_serving_connection(
-    tmp_path: Path,
-) -> None:
-    serving = connections.open_db(tmp_path / "serving.db")
-    candidate = _open_candidate(tmp_path / "candidate.db")
-
-    try:
-        chunk_projection.init_schema(serving, embed_dim=3)
-        chunk_projection.stage_chunk(
-            candidate,
-            chunk=_chunk("same bytes at a new identity"),
-            now_epoch=2,
-        )
-        from tests._helpers.chunks import make_chunk, project_chunks
-
-        old = project_chunks(
-            [
-                make_chunk(
-                    "same bytes at a new identity",
-                    source="docs",
-                    source_path="old-location.md",
-                    section_path=None,
-                    workspace_id="ws",
-                )
-            ],
-            source_name="docs",
-        )[0]
-        chunk_projection.insert_chunk(
-            serving,
-            chunk=old,
-            embedding=[1.0, 2.0, 3.0],
-            now_epoch=1,
-        )
-        serving.commit()
-        candidate.commit()
-
-        reader = connections.open_db_readonly(tmp_path / 'serving.db', allow_wal=True)
-        try:
-            copied = reuse_serving_vectors(candidate, reader, batch_size=1)
-        finally:
-            reader.close()
-
-        assert copied.reused == 1
-    finally:
-        serving.close()
-        candidate.close()
+    path = tmp_path / 'serving.db'
+    text = 'A passage at its original location.'
+    with closing(connections.open_db(path)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
+        for occurrence in range(80):
+            chunk_projection.insert_chunk(conn, chunk=_chunk(text, path=f'{occurrence}.md'),
+                                          embedding=[1., 2., 3.], now_epoch=1)
+        conn.commit()
+    with closing(connections.open_db_readonly(path, allow_wal=True)) as reader:
+        found = search_atoms.vectors_for_texts(reader, [text, text, text.lower()], lending=True)
+        assert found == {text: vector_encoding.pack_embedding([1., 2., 3.])}
+        assert reader.execute('SELECT count(*) FROM vec_chunks').fetchone()[0] == 1
 
 
 def test_current_reuse_does_not_scan_the_serving_population(tmp_path):
     serving = connections.open_db(tmp_path / 'serving.db')
-    candidate = _open_candidate(tmp_path / 'candidate.db')
     try:
         chunk_projection.init_schema(serving, embed_dim=3)
         for number in range(2048):
             chunk_projection.insert_chunk(serving, chunk=_chunk(f'text {number}'),
                                  embedding=[1.0, 2.0, 3.0], now_epoch=1)
-        chunk_projection.stage_chunk(candidate, chunk=_chunk('text 1000', path='renamed.md'), now_epoch=1)
         serving.commit()
-        candidate.commit()
         steps = 0
 
         def progress():
@@ -264,42 +121,14 @@ def test_current_reuse_does_not_scan_the_serving_population(tmp_path):
             return 0
 
         serving.set_progress_handler(progress, 100)
-        result = reuse_serving_vectors(candidate, serving, batch_size=1)
+        result = search_atoms.vectors_for_texts(serving, ['text 1000'], lending=True)
         serving.set_progress_handler(None, 0)
-        assert result.reused == 1
+        assert result == {'text 1000': vector_encoding.pack_embedding([1., 2., 3.])}
         # Count native work, not wall time: a count/hash scan across the
         # serving population must not return to a one-text rename.
         assert steps < 2000
     finally:
         serving.close()
-        candidate.close()
-
-
-def test_current_reuse_resumes_after_a_committed_batch(tmp_path):
-    serving = connections.open_db(tmp_path / 'serving.db')
-    candidate = _open_candidate(tmp_path / 'candidate.db')
-    try:
-        chunk_projection.init_schema(serving, embed_dim=3)
-        for text in ('one', 'two', 'three'):
-            chunk_projection.insert_chunk(serving, chunk=_chunk(text), embedding=[1.0, 2.0, 3.0], now_epoch=1)
-            chunk_projection.stage_chunk(candidate, chunk=_chunk(text, path=f'moved/{text}.md'), now_epoch=1)
-        serving.commit()
-        candidate.commit()
-
-        class Interrupt:
-            def after_batch(self, connection):
-                assert not connection.in_transaction
-                raise RuntimeError('interrupted after vector commit')
-
-        with pytest.raises(RuntimeError, match='interrupted after vector commit'):
-            reuse_serving_vectors(candidate, serving, batch_size=1, checkpoint_cadence=Interrupt())
-        assert candidate.execute('SELECT count(*) FROM vec_chunks').fetchone()[0] == 1
-        assert reuse_serving_vectors(candidate, serving, batch_size=1).reused == 2
-        assert candidate.execute('SELECT count(*) FROM vec_chunks').fetchone()[0] == 3
-        assert reuse_serving_vectors(candidate, serving, batch_size=1).reused == 0
-    finally:
-        serving.close()
-        candidate.close()
 
 
 def test_embed_missing_vectors_commits_each_window_and_resumes(tmp_path: Path) -> None:

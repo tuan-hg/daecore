@@ -146,7 +146,7 @@ class _ResourceEscalatedRefreshRecoveryAdapter:
             ) from exc
         if outcome is not None and not outcome.complete:
             raise OperationRecoveryError(
-                "offline refresh publication still has unsettled source changes"
+                f"offline refresh publication is incomplete: {outcome.reason}"
             )
 
     @staticmethod

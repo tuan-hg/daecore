@@ -1,19 +1,32 @@
 """Foreground edits and background ledger work share the served index one file at a time."""
 from __future__ import annotations
 
+import hashlib
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 from contextvars import copy_context
 from dataclasses import replace
 from datetime import timedelta
 from threading import Event, get_ident, local
+from unittest import mock
 
 import pytest
 
 from daecore.server.lifecycle import ServingContext
 from daecore.storage.index import connections, file_ledger, generations
 from daecore.workspace.registry import load_registry, save_registry
-from tests.indexing.test_sweep import _DECLARED, _NOTE, _T0, _embed, _locked, _opens, _Workspace
+from tests.indexing.test_sweep import (
+    _DECLARED,
+    _DISCOVERY,
+    _NOTE,
+    _T0,
+    _embed,
+    _Embedder,
+    _locked,
+    _opens,
+    _Workspace,
+)
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
 
@@ -30,6 +43,367 @@ def _backlog(tmp_path, count=97):
 def _stored_files(workspace):
     with closing(connections.open_db(workspace.config.index_path)) as conn:
         return file_ledger.read_files(conn, 'ws-a')
+
+
+def test_folder_moves_before_one_tick_request_one_whole_workspace_comparison(tmp_path, monkeypatch):
+    from watchdog.events import DirMovedEvent
+    from watchdog.observers.api import BaseObserver, EventEmitter
+
+    from daecore import file_watch
+
+    class ManualEmitter(EventEmitter):
+        def queue_events(self, timeout):
+            self.stopped_event.wait()
+
+    observer = BaseObserver(ManualEmitter)
+    schedule = mock.Mock(wraps=observer.schedule)
+    monkeypatch.setattr(observer, 'schedule', schedule)
+    monkeypatch.setattr(file_watch, 'create_observer', lambda on_lost=None: observer)
+    monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
+    files = {f'old-{i}/a.md': _NOTE for i in range(20)}
+    work = _Workspace(tmp_path, {**files, 'anchor.md': _NOTE}, git=True, stanza=_DISCOVERY)
+    with ServingContext(work.config) as serving:
+        watchers = serving.watchers
+        watchers.start_corpus()
+        handler = schedule.call_args.args[0]
+        assert watchers.reconcile_documents('startup') == {'ws-a': 'complete'}
+        first = work.workspace()
+        for i in range(20):
+            old, new = work.root / f'old-{i}', work.root / f'new-{i}'
+            old.rename(new)
+            handler.dispatch(DirMovedEvent(str(old), str(new)))
+        batch = work.workspace()
+        assert batch.sweep_requested == first.sweep_requested + 40
+        assert batch.sweep_covered == first.sweep_covered
+        # Only a whole-workspace comparison can find this file. It received no event.
+        work.write('unrelated/new.md', _NOTE)
+        assert watchers.reconcile_documents('timer') == {'ws-a': 'complete'}
+        after = work.workspace()
+        assert after.sweep_covered == batch.sweep_requested
+        assert after.membership_epoch == first.membership_epoch + 1
+        rows = _stored_files(work)
+        assert set(rows) == {'anchor.md', 'unrelated/new.md', *(f'new-{i}/a.md' for i in range(20))}
+        assert all(row.verdict == 'indexed' and row.pending is None for row in rows.values())
+        assert watchers.reconcile_documents('timer') == {'ws-a': 'complete'}
+        assert work.workspace().membership_epoch == after.membership_epoch
+
+
+def test_an_index_fault_precedes_each_served_document_write(tmp_path, monkeypatch):
+    from daecore.server import watch_events
+
+    events = []
+    monkeypatch.setattr(watch_events, "append_reindex_event", events.append)
+    workspace, keys = _backlog(tmp_path, 2)
+    cfg = workspace.config
+    before = _stored_files(workspace), workspace.workspace()
+    with ServingContext(cfg) as serving:
+        serving.readiness.record_index_fault(generations.generation_token(cfg.index_path), 'damaged index')
+        assert serving.file_turns.foreground(cfg, keys[0], embed=_embed) is None
+        assert serving.file_turns.drain_pass(cfg, embed=_embed).end == 'index-fault'
+        assert serving.file_turns.observe(cfg, keys[1], embed=_embed) == 'index-fault'
+        assert serving.file_turns.request(cfg, 'lost events') == 'index-fault'
+        for trigger in ('startup', 'timer'):
+            assert serving.file_turns.check_workspace(cfg, trigger=trigger).end == 'index-fault'
+        faults = [e['scope'] for e in events if e.get('reason') == 'index-fault']
+        assert faults == ['*'] * 6
+        assert (_stored_files(workspace), workspace.workspace()) == before
+        with workspace.connect() as conn:
+            assert not any(conn.execute('SELECT 1 FROM chunks WHERE source_path = ?', (key,)).fetchone()
+                           for key in keys)
+
+
+@pytest.mark.parametrize(('field', 'reason'), [
+    ('passage_total_tokens', 'passage_geometry_drift'),
+    ('embed_compat_contract', 'embedding_compatibility_drift'),
+])
+def test_only_compatible_generations_accept_edits_and_a_repair_clears_the_pause(tmp_path, field, reason):
+    from daecore.config import load_config
+    from daecore.corpus_pause import read_corpus_pause
+    from daecore.retrieval.rebuild import rebuild_index
+    from daecore.storage.index import metadata
+
+    workspace = _Workspace(tmp_path, {'docs/seed.md': _NOTE})
+    key = 'docs/seed.md'
+    original = workspace.row(key)
+    with workspace.connect() as conn:
+        metadata.set_meta(conn, field, 'incompatible')
+        conn.commit()
+    with ServingContext(workspace.config) as serving:
+        assert serving.file_turns.observe(workspace.config, key, embed=_embed) == 'contract'
+        pause = read_corpus_pause(scope='*')
+        assert (pause.reason, pause.required_action) == (reason, 'daecore refresh --all')
+        assert workspace.row(key) == original
+        result = rebuild_index(load_config(repo_root=workspace.root), load_registry(), cold=True)
+        assert not result.get('publication_incomplete')
+        assert read_corpus_pause(scope='*') is None
+        workspace.write(key, _NOTE + b'after repair')
+        assert serving.file_turns.observe(workspace.config, key, embed=_embed) == 'indexed'
+
+
+def test_an_edit_is_durable_before_the_watchers_quiet_window_ends(tmp_path, monkeypatch):
+    import os
+
+    import watchdog.observers
+    from watchdog.events import FileModifiedEvent
+    from watchdog.observers.polling import PollingObserver
+
+    from daecore.config import LiveReindexConfig
+    from tests._helpers.watching import CorpusHarness
+    from tests.indexing.test_sweep import _Embedder
+
+    workspace = _Workspace(tmp_path, {'docs/seed.md': _NOTE})
+    cfg = replace(workspace.config, live_reindex=LiveReindexConfig(quiet_window_ms=60000, max_wait_ms=60000))
+    key = 'docs/seed.md'
+    path = workspace.root / key
+    original = workspace.row(key)
+    stamp = path.stat()
+    observers = []
+
+    def observer():
+        instance = PollingObserver(timeout=60)
+        observers.append(instance)
+        return instance
+
+    monkeypatch.setattr(watchdog.observers, 'Observer', observer)
+    monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
+    with ServingContext(cfg) as serving:
+        serving.watchers.start_corpus()
+        path.write_bytes(_NOTE[:-2] + b'x\n')
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        CorpusHarness(serving, workspace.root, observers).emit(FileModifiedEvent(str(path)))
+        marked = workspace.row(key)
+        assert marked.pending == 'read' and marked.stored_fingerprint == original.stored_fingerprint
+        # A fresh service opens the index before the original queue can run or drain on shutdown.
+        with ServingContext(cfg) as restarted:
+            restarted.watchers.start_corpus()
+        settled = workspace.row(key)
+        assert settled.pending is None and settled.stored_fingerprint != original.stored_fingerprint
+
+
+def _hold_generation(base, channel):
+    with channel, generations.generation_lease(base):
+        channel.send('held')
+        assert channel.recv() == 'release'
+
+
+@pytest.mark.parametrize('due', [False, True])
+def test_startup_retries_an_unreadable_file_only_after_its_deadline(tmp_path, monkeypatch, due):
+    from datetime import UTC, datetime
+
+    import watchdog.observers
+    from watchdog.observers.polling import PollingObserver
+
+    from tests.indexing.test_sweep import _Embedder
+
+    key = 'docs/guide.md'
+    workspace = _Workspace(tmp_path, {key: _NOTE})
+    workspace.write(key, _NOTE + b'text saved while the reader could not open the file')
+    attempt_at = datetime.now(UTC) - (timedelta(days=1) if due else timedelta())
+    with _locked('guide.md'):
+        assert workspace.settle(attempt_at) == {key: 'attempt'}
+    failed = workspace.row(key)
+    assert failed.attempt_cause and failed.next_attempt_at
+
+    monkeypatch.setattr(watchdog.observers, 'Observer', lambda: PollingObserver(timeout=60))
+    monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
+    with _opens() as opened, ServingContext(workspace.config) as serving:
+        serving.watchers.start_corpus()
+    row = workspace.row(key)
+    assert ('guide.md' in opened) is due
+    if due:
+        assert row.verdict == 'indexed' and row.attempt_cause is None
+        assert row.stored_fingerprint != failed.stored_fingerprint
+    else:
+        assert (row.attempt_count, row.next_attempt_at) == (failed.attempt_count, failed.next_attempt_at)
+
+
+def test_startup_keeps_byte_specific_parser_refusals_until_the_input_changes(tmp_path, monkeypatch):
+    import watchdog.observers
+    from watchdog.observers.polling import PollingObserver
+
+    from daecore.parsers import auto
+
+    monkeypatch.setattr(auto, 'JSON_MAX_INPUT_BYTES', 16)
+    bad, large = 'docs/bad.json', 'docs/large.json'
+    workspace = _Workspace(tmp_path, {bad: b'{not-json', large: b'{"long": "a value too big"}'})
+    for key, reason in ((bad, 'malformed'), (large, 'unsupported')):
+        row = workspace.row(key)
+        assert row.verdict == 'left_out' and row.reason == reason and row.next_attempt_at is None
+    monkeypatch.setattr(watchdog.observers, 'Observer', lambda: PollingObserver(timeout=60))
+    with _opens() as opened, ServingContext(workspace.config) as serving:
+        serving.watchers.start_corpus()
+    assert set(opened).isdisjoint({'bad.json', 'large.json'})
+
+
+def test_startup_settles_an_edit_that_could_not_be_marked_before_shutdown(tmp_path, monkeypatch):
+    import hashlib
+    import multiprocessing
+
+    import watchdog.observers
+    from watchdog.events import FileModifiedEvent
+    from watchdog.observers.polling import PollingObserver
+
+    from tests._helpers.watching import CorpusHarness
+    from tests.indexing.test_sweep import _Embedder
+
+    workspace = _Workspace(tmp_path, {'docs/seed.md': _NOTE})
+    key = 'docs/seed.md'
+    new_text = _NOTE + b'a change the startup walk can see'
+    observers = []
+
+    def observer():
+        observers.append(PollingObserver(timeout=60))
+        return observers[-1]
+
+    monkeypatch.setattr(watchdog.observers, 'Observer', observer)
+    monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
+    ctx = multiprocessing.get_context('spawn')
+    parent, child = ctx.Pipe()
+    holder = ctx.Process(target=_hold_generation, args=(workspace.config.index_path, child))
+    try:
+        with ServingContext(workspace.config) as serving:
+            serving.watchers.start_corpus()
+            before = workspace.row(key)
+            holder.start()
+            child.close()
+            assert parent.poll(30) and parent.recv() == 'held'
+            workspace.write(key, new_text)
+            CorpusHarness(serving, workspace.root, observers).emit(FileModifiedEvent(str(workspace.root / key)))
+        assert workspace.row(key) == before
+    finally:
+        if holder.pid is not None:
+            parent.send('release')
+            holder.join(30)
+            assert holder.exitcode == 0
+        parent.close()
+        child.close()
+    with ServingContext(workspace.config) as restarted:
+        restarted.watchers.start_corpus()
+    after = workspace.row(key)
+    assert after.mark_count > before.mark_count
+    assert (after.pending, after.verdict, after.stored_fingerprint) == (
+        None, 'indexed', hashlib.sha256(new_text).hexdigest())
+
+
+def test_the_live_observers_loss_wakes_a_sweep_before_its_deadline(tmp_path, monkeypatch):
+    from watchdog.observers.polling import PollingObserver
+
+    from daecore import file_watch
+    from tests.indexing.test_sweep import _Embedder
+
+    workspace = _Workspace(tmp_path, {'docs/seed.md': _NOTE})
+    callbacks = []
+
+    def observer(on_lost=None):
+        callbacks.append(on_lost)
+        return PollingObserver(timeout=60)
+
+    monkeypatch.setattr(file_watch, 'create_observer', observer)
+    with ServingContext(workspace.config) as serving:
+        monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
+        serving.watchers.start_corpus()
+        before = workspace.workspace()
+        workspace.write('docs/later.md', _NOTE)
+        callbacks[0](workspace.root)
+        assert workspace.workspace().sweep_requested == before.sweep_requested + 1
+        assert serving.watchers.reconcile_documents('timer') == {'ws-a': 'complete'}
+        assert workspace.row('docs/later.md').verdict == 'indexed'
+        after = workspace.workspace()
+        assert after.sweep_covered == after.sweep_requested
+
+
+def test_live_drain_revisits_a_mark_behind_its_cursor_without_a_sweep(tmp_path):
+    workspace, keys = _backlog(tmp_path, 34)
+    config = workspace.config
+    visited = []
+
+    def again(key, action):
+        visited.append(key)
+        if key == keys[-1]:
+            workspace.write(keys[0], b'# New text\n\nA file that changed again.')
+            with workspace.connect() as conn:
+                file_ledger.mark(conn, config.workspace_id, {keys[0]: 'read'}, _T0.isoformat())
+                conn.commit()
+
+    with ServingContext(config) as serving:
+        result = serving.file_turns.drain_ready(config, embed=_embed, on_turn=again)
+    assert result.end == 'empty'
+    assert visited == [*keys, keys[0]]
+    assert workspace.row(keys[0]).pending is None
+
+
+def test_turning_discovery_off_holds_a_whole_workspace_loss_until_sync(tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from daecore.cli.commands.sync import cmd_sync
+    from daecore.memory import native_import
+
+    monkeypatch.setattr(native_import, 'discover_native_memory_sources', lambda **_kwargs: [])
+    files = {f'docs/{n}.md': _NOTE for n in range(11)}
+    workspace = _Workspace(tmp_path, files, stanza='')
+    workspace.declare('[workspace."ws-a".discovery]\nenabled = false\n')
+    with ServingContext(workspace.config) as serving:
+        held = serving.file_turns.check_workspace(workspace.config, trigger='policy')
+        assert held.end == 'held'
+        assert set(_stored_files(workspace)) == set(files)
+        before = generations.generation_token(workspace.config.index_path)
+        assert cmd_sync(Namespace(sync_mode='manual')) == 0
+        assert generations.generation_token(workspace.config.index_path) == before
+        assert not _stored_files(workspace)
+
+
+def test_a_settings_save_updates_membership_in_the_served_generation(tmp_path, monkeypatch):
+    import json
+
+    from daecore.config import authority_config_path, load_authority_document
+    from daecore.server.config_observer import ConfigObserver
+    from tests.indexing.test_sweep import _Embedder
+
+    workspace = _Workspace(tmp_path, {'keep.md': _NOTE, 'hide.md': _NOTE}, stanza='')
+    initial = generations.generation_token(workspace.config.index_path)
+    with ServingContext(workspace.config) as serving:
+        monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
+        observer = ConfigObserver(serving=serving, baseline_doc=load_authority_document(),
+                                  rebuild_workspace=serving.watchers.rebuild_workspace,
+                                  rebuild_all=serving.watchers.rebuild_all, synchronous=True)
+        workspace.declare('[workspace."ws-a".ignore]\npatterns = ["hide.md"]\n')
+        for _ in range(3):
+            observer.poll()
+        assert set(_stored_files(workspace)) == {'keep.md'}
+        settings = authority_config_path()
+        with settings.open('ab') as writer:
+            writer.write(b'\n# A comment only.\n')
+        for _ in range(3):
+            observer.poll()
+        events = [json.loads(line) for line in (settings.parent / 'reindex_events.jsonl').read_text().splitlines()]
+        assert any(row['kind'] == 'config_rebuild_queued' and row['scope'] == 'ws-a' for row in events)
+        assert events[-1]['kind'] == 'config_noop'
+        assert generations.generation_token(workspace.config.index_path) == initial
+
+
+@pytest.mark.parametrize('change', ['settings', 'ignore'])
+def test_a_live_survey_overtaken_by_policy_cannot_mark_a_loss(tmp_path, monkeypatch, change):
+    from daecore import eligibility
+
+    workspace = _Workspace(tmp_path, {'keep.md': _NOTE, 'gone.md': _NOTE}, stanza='', git=True)
+    old = _stored_files(workspace)
+    previous = workspace.workspace()
+    (workspace.root / 'gone.md').unlink()
+    survey = eligibility.survey_workspace
+
+    def overtaken(*args, **kwargs):
+        result = survey(*args, **kwargs)
+        if change == 'settings':
+            workspace.declare('[workspace."ws-a".ignore]\npatterns = ["keep.md"]\n')
+        else:
+            (workspace.root / '.gitignore').write_text('keep.md\n', encoding='utf-8')
+        return result
+
+    monkeypatch.setattr(eligibility, 'survey_workspace', overtaken)
+    with ServingContext(workspace.config) as serving:
+        assert serving.file_turns.check_workspace(workspace.config, trigger='timer').end == 'policy'
+    assert _stored_files(workspace) == old
+    assert workspace.workspace().sweep_requested == previous.sweep_requested + 1
 
 
 def test_file_turns_wait_while_another_writer_holds_the_generation(tmp_path):
@@ -125,6 +499,8 @@ def test_a_foreground_turn_reads_just_its_key_and_preserves_the_backlog(tmp_path
 
 
 def test_a_foreground_retry_waits_for_its_deadline_and_the_current_policy(tmp_path):
+    from daecore.corpus_pause import read_corpus_pauses
+
     key = 'docs/a.md'
     workspace = _Workspace(tmp_path, {key: _NOTE})
     workspace.write(key, _NOTE + b'edit')
@@ -134,6 +510,7 @@ def test_a_foreground_retry_waits_for_its_deadline_and_the_current_policy(tmp_pa
         with _locked('a.md'):
             assert turn(workspace.config, key, embed=_embed, now=_T0) == 'attempt'
         waiting = workspace.row(key)
+        assert not read_corpus_pauses()
         ready = _T0 + timedelta(minutes=15)
         with _opens() as opened:
             assert turn(workspace.config, key, embed=_embed, now=ready - timedelta(seconds=1)) is None
@@ -215,3 +592,96 @@ def test_a_waiting_foreground_key_gets_the_writer_after_the_current_background_f
     assert all(after[key].verdict == 'indexed' and after[key].pending is None for key in runnable)
     assert {key for key, row in after.items() if row.pending} == held
     assert all(after[key] == before[key] for key in held)
+
+
+def _written_before(seconds: int = 60) -> int:
+    """A modified time far enough back that reading the file sets no recheck mark."""
+    return time.time_ns() - seconds * 1_000_000_000
+
+
+def test_a_file_below_folders_named_in_other_scripts_is_indexed_by_discovery_on_every_route(tmp_path):
+    from daecore.config import load_config
+    from daecore.eligibility import decide_path
+    from daecore.ignore_policy import WorkspaceIgnore
+    from daecore.retrieval import embedders, rebuild
+
+    key = 'Réunions/Ελληνικά/会议.md'
+    # A declared source beside discovery: a name discovery once generated for such a folder made the loader refuse
+    # the whole policy, so only the declared source was served.
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, key: _NOTE + b'meeting'},
+                           stanza=_DECLARED.format(name='docs') + _DISCOVERY)
+    row = workspace.row(key)
+    assert (row.lane, row.source_name, row.verdict) == ('discovered', None, 'indexed')
+    with workspace.connect() as conn:
+        assert {tuple(found) for found in conn.execute(
+            'SELECT DISTINCT source, origin FROM chunks WHERE source_path = ?', (key,))} == {('discovered', 'discovered')}
+
+    workspace.write(key, _NOTE + b'meeting edited', mtime_ns=_written_before())
+    with ServingContext(workspace.config) as serving:
+        assert serving.file_turns.observe(workspace.config, key, embed=_embed) == 'indexed'
+    assert workspace.row(key).stored_fingerprint == hashlib.sha256(_NOTE + b'meeting edited').hexdigest()
+
+    workspace.write(key, _NOTE + b'meeting edited again', mtime_ns=_written_before())
+    with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
+        rebuild.rebuild_index(load_config(repo_root=workspace.root), load_registry(), workspace_id='ws-a')
+    assert workspace.row(key).stored_fingerprint == hashlib.sha256(_NOTE + b'meeting edited again').hexdigest()
+
+    policy = workspace.policy()
+    verdict = decide_path(workspace.root, workspace.root / key, declarations=policy.sources, discovers=True,
+                          ignore_rules=WorkspaceIgnore(workspace.root, policy.ignore_patterns))
+    assert (verdict.lane, verdict.reason) == ('discovered', None)
+
+
+@pytest.mark.parametrize('lane', ['declared', 'discovered'])
+def test_a_one_file_edit_rewrites_its_own_row_and_nothing_else_the_workspace_holds(tmp_path, lane):
+    from daecore.storage.index import metadata
+
+    folder = 'docs' if lane == 'declared' else 'notes'
+    files = {f'{folder}/{number}.md': _NOTE + f'note {number}'.encode() for number in range(5)}
+    workspace = _Workspace(tmp_path, files, stanza=(_DECLARED.format(name='docs') if lane == 'declared' else '')
+                           + _DISCOVERY)
+    key = f'{folder}/2.md'
+    assert workspace.row(key).lane == lane
+
+    def state():
+        with workspace.connect() as conn:
+            return (file_ledger.read_files(conn, 'ws-a'), file_ledger.read_workspace(conn, 'ws-a'),
+                    int(metadata.get_meta(conn, 'search_revision') or 0))
+
+    rows, record, revision = state()
+    # Log every ledger write, so a rewrite that leaves a row's values unchanged still shows.
+    triggers = [f"CREATE TRIGGER logged_{table}_{event.lower()} AFTER {event} ON {table} "
+                f"BEGIN INSERT INTO ledger_writes VALUES ('{table}', {row}.{column}); END;"
+                for table, column in (('ledger_files', 'source_path'), ('ledger_workspaces', 'workspace_id'))
+                for event, row in (('INSERT', 'NEW'), ('UPDATE', 'OLD'), ('DELETE', 'OLD'))]
+    with workspace.connect() as conn:
+        conn.executescript('CREATE TABLE ledger_writes (target TEXT, key TEXT);' + ''.join(triggers))
+    workspace.write(key, _NOTE + b'note 2 edited', mtime_ns=_written_before())
+    with ServingContext(workspace.config) as serving:
+        assert serving.file_turns.observe(workspace.config, key, embed=_embed) == 'indexed'
+    after, record_after, revision_after = state()
+
+    # No membership, walk record or freshness list of the workspace is written for one file, nor any other row.
+    with workspace.connect() as conn:
+        assert {tuple(write) for write in conn.execute('SELECT target, key FROM ledger_writes')} == {
+            ('ledger_files', key)}
+    assert {path for path in rows.keys() | after.keys() if rows.get(path) != after.get(path)} == {key}
+    assert after[key].stored_fingerprint == hashlib.sha256(_NOTE + b'note 2 edited').hexdigest()
+    assert record_after == record
+    assert revision_after > revision
+
+
+def test_a_delete_hint_for_a_file_recreated_before_its_turn_reads_the_new_file(tmp_path):
+    from daecore.retrieval.file_turns import MarkedEdit
+
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/b.md': _NOTE + b'b'})
+    key = 'docs/b.md'
+    (workspace.root / key).unlink()
+    with ServingContext(workspace.config) as serving:
+        # The watcher records the deletion's key at once; the file's turn comes after the quiet window.
+        marked = serving.file_turns.mark_edit(workspace.config, key)
+        assert isinstance(marked, MarkedEdit)
+        workspace.write(key, _NOTE + b'b written again', mtime_ns=_written_before())
+        assert serving.file_turns.observe(workspace.config, key, embed=_embed, marked=marked) == 'indexed'
+    row = workspace.row(key)
+    assert (row.stored_fingerprint, row.pending) == (hashlib.sha256(_NOTE + b'b written again').hexdigest(), None)

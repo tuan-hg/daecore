@@ -27,6 +27,22 @@ def test_a_fresh_index_has_the_ledger_tables_this_runtime_expects(conn):
     assert file_ledger.file_ledger_faults(conn) == []
 
 
+def test_file_decisions_use_the_callers_fixable_reasons_and_strict_cutoff(conn):
+    queued = '2026-01-01T00:00:00Z'
+    file_ledger.write_files(conn, [
+        LedgerFile('ws-a', 'new.md', 'discovered', pending='read', queued_at=queued),
+        LedgerFile('ws-a', 'refused.md', 'discovered', verdict='left_out', verdict_reader='reader', reason='custom'),
+    ])
+
+    def warnings(reasons, cutoff):
+        rows = file_ledger.file_decisions(conn, 'ws-a', source_path=None, attention_limit=None,
+                                          fixable_reasons=reasons, overdue_before=cutoff)
+        return [row['source_path'] for row in rows if row['needs_attention']]
+
+    assert warnings(('custom',), queued) == ['refused.md']
+    assert warnings((), '2026-01-01T00:00:01Z') == ['new.md']
+
+
 def test_an_index_without_the_ledger_is_refused_and_not_repaired(conn):
     from daecore.storage.index.errors import SchemaMismatchError
     from daecore.storage.index.profiles import (

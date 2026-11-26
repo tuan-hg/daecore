@@ -49,7 +49,6 @@ def test_reader_retirement_keeps_the_serving_reranker_observable(tmp_path, monke
     index = tmp_path / 'index.db'
     create_index(index)
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
-    monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
     monkeypatch.setattr(resource_posture, 'decide_daemon_build_residency',
                         lambda _c: decision(ResidencyMode.SEQUENTIAL))
     monkeypatch.setattr(rebuild, 'rebuild_while_leased', lambda *_a, **_kw: {'chunk_count': 0})

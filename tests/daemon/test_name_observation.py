@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.config import SourceConfig, UpdatesConfig, load_authority, resolve_workspace_policy
+from daecore.config import UpdatesConfig, load_authority, load_config, resolve_workspace_policy
 from daecore.daemon_process import name_observation
 from daecore.memory.name_state import ABSENCE_SECONDS, assertion_basis, current_targets
 from daecore.memory.store import MemoryStore
@@ -21,14 +21,14 @@ from daecore.operations.runtime import operation_scope
 from daecore.storage.index.connections import open_db_readonly
 from daecore.storage.index.name_inventory import decode_tokens, inventory_files, read_scan
 from daecore.workspace.registry import Registry, WorkspaceEntry, register_workspace, save_registry
-from tests._authority_fixtures import write_authority
+from tests._authority_fixtures import docs_source_stanza, write_authority
 from tests._helpers.git import run_git
 from tests._helpers.name_rounds import flags, histories
-from tests.retrieval._workspace_manifest_support import persist_workspace_manifest
+from tests._helpers.serving_index import create_index
 
 
 @pytest.fixture
-def installed_workspace(tmp_path, monkeypatch, absorb_authority):
+def installed_workspace(tmp_path, monkeypatch, absorb_authority, model_free_release):
     home, root = tmp_path / 'home', tmp_path / 'workspace'
     home.mkdir()
     (root / 'docs').mkdir(parents=True)
@@ -37,12 +37,18 @@ def installed_workspace(tmp_path, monkeypatch, absorb_authority):
     monkeypatch.setenv('DAECORE_HOME', str(home))
     entry = WorkspaceEntry(workspace_id='ws-names', display_name='Names', root_path=str(root))
     register_workspace(entry)
-    write_authority(home, workspace_ids=(entry.workspace_id,))
+    from daecore.storage.index import connections, file_ledger
+
+    write_authority(home, workspace_ids=(entry.workspace_id,),
+                    stanza_bodies={entry.workspace_id: docs_source_stanza(entry.workspace_id,
+                        extra='[workspace."ws-names".discovery]\nenabled = true')})
     policy = resolve_workspace_policy(load_authority('ordinary'), entry.workspace_id)
-    index = persist_workspace_manifest(root, entry.workspace_id,
-                                       (SourceConfig(name='docs', path='docs', files=('*.md',)),),
-                                       ignore_sha256=policy.policy_hash)
-    yield SimpleNamespace(index_path=index, embedder_model='test', memory_root=home / 'memory', repo_root=root), home, entry
+    config = load_config(repo_root=root)
+    create_index(config.index_path)
+    with closing(connections.open_db(config.index_path)) as conn:
+        file_ledger.write_workspace(conn, file_ledger.LedgerWorkspace(entry.workspace_id, policy.policy_hash, '[]', True))
+        conn.commit()
+    yield config, home, entry
 
 
 def run(config, **options):
@@ -51,11 +57,11 @@ def run(config, **options):
 
 
 def test_scan_reuses_published_policy_below_document_eligibility(installed_workspace, monkeypatch):
-    from daecore.retrieval import workspace_resolution
+    from daecore.retrieval import file_ingest
 
     config, _, entry = installed_workspace
-    monkeypatch.setattr(workspace_resolution, 'autodetect_workspace_config',
-                        lambda *_a, **_k: pytest.fail('scan reran document admission'))
+    monkeypatch.setattr(file_ingest, 'read_document',
+                        lambda *_a, **_k: pytest.fail('name scan opened a corpus document for ingestion'))
     (scan,) = run(config)
     assert scan.complete and scan.files_read == 1
     conn = open_db_readonly(config.index_path, allow_wal=True, metadata_only=True)
@@ -66,6 +72,30 @@ def test_scan_reuses_published_policy_below_document_eligibility(installed_works
         assert decode_tokens(rows['docs/guide.md'].tokens) == ()
     finally:
         conn.close()
+
+
+def test_one_live_name_walk_also_marks_new_documents(installed_workspace, monkeypatch):
+    from daecore.retrieval import name_scan
+    from daecore.server.lifecycle import ServingContext
+    from daecore.storage.index import file_ledger
+
+    config, _, entry = installed_workspace
+    new_file = Path(entry.root_path) / 'docs' / 'another.md'
+    new_file.write_text('one new document', encoding='utf-8')
+    roots = []
+    walk = name_scan.walk_shared
+
+    def count_walk(root, *args, **kwargs):
+        roots.append(root)
+        return walk(root, *args, **kwargs)
+
+    monkeypatch.setattr(name_scan, 'walk_shared', count_walk)
+    with ServingContext(config) as serving:
+        (scan,) = run(config, file_turns=serving.file_turns)
+    assert roots == [Path(entry.root_path)]
+    assert scan.complete
+    with closing(open_db_readonly(config.index_path, allow_wal=True)) as conn:
+        assert file_ledger.read_file(conn, entry.workspace_id, 'docs/another.md').pending == 'read'
 
 
 def test_policy_change_waits_for_a_matching_publication(installed_workspace):
@@ -136,7 +166,10 @@ def test_a_round_without_memories_checks_each_project_with_no_names(installed_wo
     config, home, entry = installed_workspace
     register_workspace(WorkspaceEntry(workspace_id='ws-away', display_name='Away',
                                       root_path=str(tmp_path / 'away'), availability='missing'))
-    write_authority(home, workspace_ids=(entry.workspace_id, 'ws-away'))
+    from daecore.config import authority_config_path
+
+    with authority_config_path().open('a', encoding='utf-8') as authority:
+        authority.write('\n[workspace."ws-away"]\n')
     task = name_observation.name_observation_task(config)
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
         assert task() is None

@@ -57,6 +57,7 @@ from installation_verifier import (  # noqa: E402
     tooling,
     update_drills,
     update_exercise,
+    update_pipeline,
 )
 from installation_verifier.receipt import (  # noqa: E402
     STATUS_DEGRADED,
@@ -254,6 +255,8 @@ def _argument_parser() -> argparse.ArgumentParser:
         help='Explicit supported-baseline custody manifest. Required only '
              'for the update profile.',
     )
+    parser.add_argument('--expected-corpus-additions', type=update_pipeline.load_expected_additions,
+                        help='Forward update proof: JSON maps of expected passage and parent IDs to text digests.')
     parser.add_argument(
         '--candidate-source',
         type=Path,
@@ -715,6 +718,7 @@ def _exercise_update(
         drive,
         candidate_manifest=manifest,
         baseline_manifest=args.baseline_manifest,
+        expected_additions=args.expected_corpus_additions,
         candidate_version=str(payload['package']['version']),
         candidate_source=args.candidate_source,
         crash_at=args.update_crash_at,
@@ -749,6 +753,7 @@ def _exercise_published(
         candidate_manifest=manifest,
         crash_at=args.update_crash_at,
         after_crash=args.after_crash,
+        expected_additions=args.expected_corpus_additions,
         accelerator=args.accelerator,
     )
     if result.cacheable:

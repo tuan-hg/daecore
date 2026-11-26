@@ -181,10 +181,7 @@ def _watcher_needs_action(
         blocked = _watcher_counter(evidence, 'blocked_scopes') or 0
         # A given-up file stays stale until it changes again or its workspace is
         # rebuilt; an unread record of them may name more.
-        given_up = _watcher_counter(evidence, 'given_up_count') or 0
-        if evidence.get('given_up_record_unreadable') is True:
-            given_up += 1
-        if blocked > 0 or given_up > 0 or (
+        if blocked > 0 or (
             (queued > 0 or dirty > 0)
             and evidence.get('worker_running') is False
         ):

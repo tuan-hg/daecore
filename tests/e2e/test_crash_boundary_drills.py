@@ -170,6 +170,18 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
         from daecore.security import key_material
         key_material.bootstrap_master()
 
+    if len(sys.argv) > 2:
+        from daecore.cli.entry import main
+
+        sys.argv = ['daecore', 'refresh', '--all']
+        try:
+            main()
+        except SystemExit as done:
+            if done.code:
+                raise
+        print('PUBLISHED', flush=True)
+        raise SystemExit(0)
+
     with operation_scope(
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES['projection-outbox'],
         initiator=Initiator.SCHEDULER,
@@ -222,6 +234,7 @@ def _run_build(
     *,
     crash_at: str | None = None,
     timeout: float = 600.0,
+    refresh: bool = False,
 ) -> subprocess.CompletedProcess:
     """Publish one generation into *home* in a child, optionally armed to die."""
     # Start from a DAECORE-free environment: an operator variable inherited
@@ -249,7 +262,7 @@ def _run_build(
     if crash_at is not None:
         env['DAECORE_CRASHPOINT'] = f'drill:{crash_at}'
     return subprocess.run(
-        [sys.executable, '-c', PROCESS_START + _PUBLISH_ONE_GENERATION, str(session.repo)],
+        [sys.executable, '-c', PROCESS_START + _PUBLISH_ONE_GENERATION, str(session.repo), *(['refresh'] if refresh else [])],
         env=env,
         capture_output=True,
         text=True,
@@ -388,8 +401,8 @@ def unbuilt_home(
     'boundary',
     (
         'build-pre-manifest',
-        'build-row-window-committed',
-        'build-embed-batch-committed',
+        'ledger-file-before-commit',
+        'ledger-file-committed',
         'build-corpus-complete',
         'build-memory-projection-committed',
         'build-finalized',
@@ -415,18 +428,18 @@ def test_kernel_crash_keeps_the_old_generation_and_next_build_recovers(
     source = local_repo / 'docs' / next(iter(_CORPUS))
     original = source.read_text(encoding='utf-8')
     source.write_text(original + '\nA durability-drill revision.\n', encoding='utf-8')
-    crashed = _run_build(served_home, local_session, crash_at=boundary)
+    crashed = _run_build(served_home, local_session, crash_at=boundary, refresh=True)
     assert_crashed(crashed, boundary)
     _assert_serving_survived(served_home / 'index.db', expected_generation=1)
 
-    recovered = _run_build(served_home, local_session)
+    recovered = _run_build(served_home, local_session, refresh=True)
     _assert_published(recovered)
     assert (_pointer_generation(served_home / 'index.db') or 0) > 1
 
 
 @pytest.mark.parametrize(
     'boundary',
-    ('post-flip-before-reconcile', 'post-flip-reconcile-settled'),
+    ('ledger-publication-switched',),
 )
 def test_post_flip_crash_keeps_the_new_generation_and_completion_is_resumable(
     boundary: str,
@@ -434,12 +447,12 @@ def test_post_flip_crash_keeps_the_new_generation_and_completion_is_resumable(
     drill_session: DrillSession,
 ) -> None:
     """Once the pointer moves, recovery completes forward without rollback."""
-    crashed = _run_build(served_home, drill_session, crash_at=boundary)
+    crashed = _run_build(served_home, drill_session, crash_at=boundary, refresh=True)
     assert_crashed(crashed, boundary)
     assert (_pointer_generation(served_home / 'index.db') or 0) > 1
     assert _query_served_index(served_home / 'index.db') > 0
 
-    recovered = _run_build(served_home, drill_session)
+    recovered = _run_build(served_home, drill_session, refresh=True)
     _assert_published(recovered)
     assert _query_served_index(served_home / 'index.db') > 0
 
@@ -516,7 +529,7 @@ def test_rebuild_heals_an_installation_stranded_before_the_pointer(
     state and is unit-tested doing so, so the gap only appears when a whole
     build runs against a home in that condition.
     Killing mutation: drop the ``except GenerationActivationError`` guard on
-    the serving-path resolution in ``build_global_index_leased`` — the child
+    the serving-path resolution in ``global_build.resolve_rebuild_source`` — the child
     build dies with that error instead of publishing, and the healed-pointer
     assertions fail.
     """

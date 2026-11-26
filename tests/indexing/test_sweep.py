@@ -24,7 +24,7 @@ from daecore.config import (
 )
 from daecore.eligibility import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
-from daecore.retrieval import embedders, file_ingest, rebuild, sweep, workspace_resolution
+from daecore.retrieval import embedders, file_ingest, rebuild, sweep
 from daecore.storage.index import chunk_projection, connections, file_ledger, vector_encoding
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 
@@ -37,10 +37,10 @@ _CLOUD = _NOTE + b'kept in the cloud until it is opened'
 _T0 = datetime(2026, 11, 24, 12, 0, tzinfo=UTC)
 _VECTOR = np.ones(768, dtype=np.float32)
 _DECLARED = '[[workspace."ws-a".sources]]\nname = "{name}"\npath = "{name}"\nfiles = ["*"]\n'
-_DISCOVERY = '[workspace."ws-a".discovery]\ncascade = true\n'
+_DISCOVERY = '[workspace."ws-a".discovery]\nenabled = true\n'
 _IGNORE_SUB = '[workspace."ws-a".ignore]\npatterns = ["notes/sub/"]\n'
 # What reads a discovered file in these tests.
-_DISCOVERED = SourceConfig('discovered', '.', origin='discovered', origin_subtype='cascade')
+_DISCOVERED = SourceConfig('discovered', '.', origin='discovered', origin_subtype='convention')
 
 
 class _Embedder:
@@ -102,14 +102,13 @@ class _Workspace:
 
     def _served(self):
         config = load_config(repo_root=self.root)
-        served = workspace_resolution.resolve_workspace_config(
-            load_registry().get('ws-a'), embedder_model=config.embedder_model,
-            manifest_index_path=config.index_path, manifest_only=True)
-        return replace(served, index_path=config.index_path, is_global=True)
+        from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+
+        return CandidateWorkspace.from_policy(config, load_registry().get('ws-a'), self.policy()).config
 
     def survey(self):
         policy = self.policy()
-        return survey_workspace(self.root, declarations=policy.sources, discovers=not policy.sources or policy.cascade,
+        return survey_workspace(self.root, declarations=policy.sources, discovers=policy.discovery.enabled,
                                 ignore_rules=WorkspaceIgnore(self.root, policy.ignore_patterns))
 
     def connect(self):
@@ -724,13 +723,14 @@ def test_an_ignore_edit_withdraws_exactly_the_files_it_now_excludes(tmp_path):
 
 def test_a_policy_pass_that_applies_answers_the_sweeps_owed_before_it(tmp_path):
     workspace = _policy_workspace(tmp_path)
+    before = workspace.workspace().sweep_requested
     with workspace.connect() as conn:
         sweep.owe_sweep(conn, 'ws-a', 'lost events', _T0)
     workspace.declare(_DECLARED.format(name='docs') + _DISCOVERY + _IGNORE_SUB)
 
     # It compared the whole workspace under the new policy, as a sweep does.
     assert workspace.apply_policy(_T0 + timedelta(minutes=1)).applied
-    assert (workspace.workspace().sweep_covered, workspace.workspace().sweep_owed_reason) == (1, None)
+    assert (workspace.workspace().sweep_covered, workspace.workspace().sweep_owed_reason) == (before + 1, None)
 
 
 def test_a_parser_option_edit_marks_exactly_its_declarations_files_due(tmp_path):
@@ -1124,10 +1124,12 @@ def test_a_file_a_declaration_names_is_withdrawn_only_once_a_complete_look_prove
     # Gone from the folder its declaration takes it from, a file is proven gone. A file a declaration names is its
     # own anchor, so its absence alone proves nothing.
     assert workspace.drain(_T0) == {'docs/a.md': 'withdrawn', 'real/x.md': 'confirm'}
-    assert workspace.sweep(_T0 + timedelta(minutes=1)).held == {
-        'real/x.md': "declaration 'second' held passages and now matches nothing"}
-    assert workspace.sweep(_T0 + timedelta(minutes=2), release_held=True).due == {'real/x.md': 'gone'}
-    assert workspace.drain(_T0 + timedelta(minutes=2)) == {'real/x.md': 'withdrawn'}
+    # Listing its parent establishes the named file's absence and releases it without a manual sync.
+    later = _T0 + timedelta(minutes=1)
+    result = workspace.sweep(later)
+    assert (result.held, result.due) == ({}, {'real/x.md': 'gone'})
+    assert workspace.drain(later) == {'real/x.md': 'withdrawn'}
+    assert workspace.row('real/x.md') is None
 
 
 def test_a_discovered_files_turn_reads_it_under_the_ignore_files_the_build_recorded(tmp_path):
@@ -1166,12 +1168,14 @@ def test_a_turn_that_meets_an_edited_ignore_file_stops_until_the_policy_pass(tmp
 
 def test_a_sweep_answers_only_the_requests_made_before_it_began(tmp_path):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    workspace.sweep(_T0)
+    before = workspace.workspace().sweep_requested
     with workspace.connect() as conn:
         sweep.owe_sweep(conn, 'ws-a', 'lost events', _T0 + timedelta(minutes=1))
         sweep.owe_sweep(conn, 'ws-a', 'lost events again', _T0 + timedelta(minutes=3))
     owed = workspace.workspace()
     # The cause and time that began the wait stand while any request is unanswered.
-    assert (owed.sweep_requested, owed.sweep_covered, owed.sweep_owed_reason) == (2, 0, 'lost events')
+    assert (owed.sweep_requested, owed.sweep_covered, owed.sweep_owed_reason) == (before + 2, before, 'lost events')
     assert datetime.fromisoformat(owed.sweep_owed_since) == _T0 + timedelta(minutes=1)
 
     def survey_while_events_are_lost():
@@ -1187,10 +1191,10 @@ def test_a_sweep_answers_only_the_requests_made_before_it_began(tmp_path):
                                      sources=workspace.sources(), policy_sha256=workspace.policy().policy_hash,
                                      now=_T0 + timedelta(minutes=4)).complete
     after = workspace.workspace()
-    assert (after.sweep_requested, after.sweep_covered, after.sweep_owed_reason) == (3, 2, 'lost events')
+    assert (after.sweep_requested, after.sweep_covered, after.sweep_owed_reason) == (before + 3, before + 2, 'lost events')
     workspace.sweep(_T0 + timedelta(minutes=5))
     answered = workspace.workspace()
-    assert (answered.sweep_covered, answered.sweep_owed_since, answered.sweep_owed_reason) == (3, None, None)
+    assert (answered.sweep_covered, answered.sweep_owed_since, answered.sweep_owed_reason) == (before + 3, None, None)
 
 
 def test_a_sweep_overtaken_while_it_walks_writes_nothing(tmp_path):
@@ -1346,6 +1350,24 @@ def _unlistable(workspace: _Workspace, folder: str):
         yield
 
 
+@contextmanager
+def _held_open(path: Path):
+    with path.open('r+b') as holder:
+        if os.name == 'nt':
+            import msvcrt
+
+            # Deny reads of the first byte while leaving metadata visible to the survey.
+            msvcrt.locking(holder.fileno(), msvcrt.LK_NBLCK, 1)
+            try:
+                yield
+            finally:
+                msvcrt.locking(holder.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            # POSIX file locks are advisory. Inject the same read refusal at the checked open.
+            with _locked(path.name):
+                yield
+
+
 def test_an_ordinary_build_reads_a_file_already_waiting_that_its_own_survey_finds_unchanged(tmp_path):
     archive = {f'archive/{number}.md': _NOTE for number in range(33)}
     workspace = _Workspace(tmp_path, {**archive, 'docs/a.md': _NOTE})
@@ -1371,58 +1393,119 @@ def test_an_ordinary_build_reads_a_file_already_waiting_that_its_own_survey_find
 
 
 @pytest.mark.parametrize('interrupted', ['before the switch', 'after the switch'])
-def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, interrupted):
+def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, monkeypatch, interrupted):
+    from daecore.retrieval import file_turns
+    from daecore.retrieval.build import source
+    from daecore.server.lifecycle import ServingContext
+    from daecore.storage.index import generations
+    from daecore.storage.index.pointer import read_pointer
+    from daecore.testing import crashpoints
+    from tests.indexing.test_ledger_candidate import _texts
+
     workspace = _Workspace(tmp_path, _BUILT, stanza=_DECLARED.format(name='docs') + _DISCOVERY)
-    sources = workspace.sources()
-    edits = [0]
+    config = load_config(repo_root=workspace.root)
+    before = read_pointer(config.index_path)
+    locked, hidden, restless = 'docs/locked.md', 'notes/private/hidden.md', 'docs/restless.md'
+    old_texts = {key: _texts(before.path, key) for key in (locked, hidden)}
+    hidden_row = workspace.row(hidden)
+    changed = {locked, hidden, restless, 'docs/sibling.md', 'docs/new.md'}
+    for key in changed:
+        workspace.write(key, _NOTE + key.encode() + b' edited')
+    (workspace.root / 'docs/gone.md').unlink()
 
-    def restless(chunks: list[dict]) -> dict[str, bytes]:
-        # Saved again each time it is read, so it never settles while the build runs.
-        if any(chunk.get('source_path') == 'docs/restless.md' for chunk in chunks):
-            edits[0] += 1
-            workspace.write('docs/restless.md', _NOTE + f'restless {edits[0]}'.encode())
-        return _embed(chunks)
+    parse = source.parse_source_path
+    revisions = []
+    looks = []
+    check = sweep.sweep_workspace
 
-    # While the build runs: a sibling is edited, a file is deleted, another is edited and held open by another
-    # program, a file is added, and a subtree stops being listable.
-    workspace.write('docs/sibling.md', _NOTE + b'sibling edited')
-    workspace.write('docs/locked.md', _NOTE + b'locked edited')
-    workspace.write('docs/new.md', _NOTE + b'new')
-    workspace.write('docs/restless.md', _NOTE + b'restless 0')
-    (workspace.root / 'docs' / 'gone.md').unlink()
-    with _candidate(workspace) as (target, conn), _locked('locked.md'), _unlistable(workspace, 'notes/private'):
-        settled = sweep.settle_candidate(
-            workspace.config, conn, 'ws-a', workspace.root, survey_for=workspace.survey, sources=sources,
-            policy_sha256=workspace.policy().policy_hash,
-            ignore_rules_for=lambda: WorkspaceIgnore(workspace.root, workspace.policy().ignore_patterns),
-            embed=restless, now=_T0)
-        result = settled.last
-        rows = file_ledger.read_files(conn, 'ws-a')
-        owed = file_ledger.read_workspace(conn, 'ws-a')
+    def save_during_parse(reader, path, root):
+        if path == root / restless:
+            revisions.append(path.read_bytes())
+            workspace.write(restless, revisions[-1] + b' again')
+        return parse(reader, path, root)
 
-    assert result.due == {'docs/restless.md': 'changed'} and owed.sweep_owed_reason == 'files still due at publication'
-    assert (rows['docs/sibling.md'].verdict, rows['docs/new.md'].verdict, 'docs/gone.md' in rows) == (
-        'indexed', 'indexed', False)
-    # Held open: out of date, its last good passages kept, and its own retry time instead of a mark.
-    assert (rows['docs/locked.md'].verdict, rows['docs/locked.md'].attempt_cause) == ('indexed', 'input_unreadable')
-    # Not listable: its file keeps its row, and nothing is concluded about it.
-    assert rows['notes/private/hidden.md'].verdict == 'indexed' and 'notes/private/hidden.md' in result.unexamined
+    def record_look(*args, **kwargs):
+        found = check(*args, **kwargs)
+        looks.append(found)
+        return found
 
-    if interrupted == 'after the switch':
-        _switch(workspace, target)
-        # The publisher stops before any worker runs; the published generation still owes its sweep, and the
-        # held-open file's wait has run out by then.
-        assert workspace.workspace().sweep_owed_reason == 'files still due at publication'
-        expected = {'docs/restless.md': 'changed', 'docs/locked.md': 'retry'}
+    monkeypatch.setattr(sweep, 'sweep_workspace', record_look)
+
+    after_switch = interrupted == 'after the switch'
+    boundary = 'ledger-publication-switched' if after_switch else 'ledger-publication-handed-over'
+
+    class Stopped(BaseException):
+        pass
+
+    def interrupt(point):
+        if point == boundary:
+            raise Stopped()
+
+    with monkeypatch.context() as patch, _held_open(workspace.root / locked), _unlistable(workspace, 'notes/private'):
+        patch.setattr(source, 'parse_source_path', save_during_parse)
+        patch.setattr(embedders, 'make_embedder', lambda **kw: _Embedder())
+        patch.setattr(crashpoints, 'crashpoint', interrupt)
+        with pytest.raises(Stopped):
+            rebuild.rebuild_index(config, load_registry())
+    assert len(revisions) > 1
+    assert looks[-1].due == {restless: 'changed'} and hidden in looks[-1].unexamined
+    pointer = read_pointer(config.index_path)
+    if after_switch:
+        assert pointer.generation == before.generation + 1
+        built = pointer.path
+        assert rebuild.complete_interrupted_publication(config, load_registry()).complete
     else:
-        # The candidate is never published: the served generation still finds everything that changed.
-        expected = {'docs/sibling.md': 'changed', 'docs/locked.md': 'changed', 'docs/new.md': 'new',
-                    'docs/restless.md': 'changed', 'docs/gone.md': 'gone'}
-    later = _T0 + timedelta(hours=1)
-    result = workspace.sweep(later)
-    assert result.due == expected
-    assert set(workspace.drain(later).values()) <= {'indexed', 'withdrawn'}
+        assert pointer == before
+        built = generations.next_generation_candidate(config.index_path)
+
+    with closing(connections.open_db_readonly(built, allow_wal=True)) as conn:
+        rows = file_ledger.read_files(conn, 'ws-a')
+        record = file_ledger.read_workspace(conn, 'ws-a')
+    assert record.sweep_owed_reason == 'files still due at publication'
+    assert record.sweep_requested > record.sweep_covered and not record.walk_complete
+    assert set(rows) == set(_BUILT) - {'docs/gone.md'} | {'docs/new.md'}
+    assert {key: row.pending for key, row in rows.items() if row.pending} == {restless: 'read', locked: 'read'}
+    assert rows[restless].stored_fingerprint == hashlib.sha256(revisions[-1]).hexdigest()
+    assert {key: row.attempt_cause for key, row in rows.items() if row.attempt_cause} == {locked: 'input_unreadable'}
+    assert rows[locked].verdict == 'indexed'
+    assert rows[hidden] == hidden_row and rows[hidden].verdict == 'indexed'
+    for key in (locked, hidden):
+        assert _texts(built, key) == old_texts[key] and old_texts[key]
+    for key in ('docs/sibling.md', 'docs/new.md'):
+        assert rows[key].stored_fingerprint == hashlib.sha256((workspace.root / key).read_bytes()).hexdigest()
+
+    # The pre-switch stop leaves the predecessor's whole change set outstanding. The post-switch
+    # stop leaves only the locked, unlisted and continually edited files behind.
+    expected = {locked: 'retry', hidden: 'changed', restless: 'changed'} if after_switch else {
+        **dict.fromkeys(changed, 'changed'), 'docs/new.md': 'new', 'docs/gone.md': 'gone'}
+    later = datetime.fromisoformat(rows[locked].next_attempt_at) + timedelta(seconds=1)
+
+    class AfterRetry(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return later.astimezone(tz)
+
+    looks.clear()
+    monkeypatch.setattr(file_turns, 'datetime', AfterRetry)
+    settled = {}
+    with ServingContext(workspace.config) as serving:
+        assert serving.file_turns.check_workspace(workspace.config, trigger='startup').end == 'complete'
+        assert [look.due for look in looks] == [expected]
+        result = serving.file_turns.drain_ready(workspace.config, embed=_embed, on_turn=settled.__setitem__)
+        assert result.end == 'empty'
+        assert serving.file_turns.check_workspace(workspace.config, trigger='timer').end == 'complete'
+        assert looks[-1].due == {}
+    assert settled == {key: 'withdrawn' if key == 'docs/gone.md' else 'indexed' for key in expected}
     assert workspace.workspace().sweep_owed_since is None
+    with workspace.connect() as conn:
+        rows = file_ledger.read_files(conn, 'ws-a')
+    assert set(rows) == set(_BUILT) - {'docs/gone.md'} | {'docs/new.md'}
+    for key, row in rows.items():
+        assert row.pending is None and row.attempt_cause is None
+        contents = (workspace.root / key).read_bytes()
+        assert row.stored_fingerprint == hashlib.sha256(contents).hexdigest()
+        assert contents.decode().split('\n\n')[-1].strip() in '\n'.join(_texts(pointer.path, key))
+
 
 
 def test_an_approved_list_publishes_exactly_its_files_and_the_rest_arrives_afterwards(tmp_path):

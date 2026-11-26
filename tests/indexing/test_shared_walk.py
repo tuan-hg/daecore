@@ -86,7 +86,9 @@ def _seen(result) -> tuple:
 
 def _alone(root: Path, rules: WalkRules) -> tuple:
     """What a walk of a caller's own, from its start, sees."""
-    options = {field.name: getattr(rules, field.name) for field in dataclasses.fields(rules) if field.name != 'start'}
+    assert rules.listed_names is None  # This independent walk compares file decisions and coverage.
+    options = {field.name: getattr(rules, field.name) for field in dataclasses.fields(rules)
+               if field.name not in {'start', 'listed_names'}}
     return _seen(walk_files(root / rules.start, containment_root=root, **options))
 
 
@@ -105,6 +107,25 @@ def test_each_caller_gets_what_its_own_walk_gives(tree):
     assert {'0-alias/skip/five.md', '1-pruned/seven.md', 'b/skip/five.md', 'z-alias/two.py'} <= kept
     assert not any(key.startswith(('a/deep/up/', 'z-alias/deep/up/')) for key in kept)
     assert ('a/deep/up', 'cycle') in {(issue.rel_path, issue.kind) for issue in names.report.issues}
+
+
+def test_callers_observe_the_same_single_listing_with_their_own_file_rules(tmp_path):
+    root = tmp_path / 'project'
+    docs = root / 'docs'
+    docs.mkdir(parents=True)
+    for name in ('note.md', 'code.py'):
+        (docs / name).write_text('text', encoding='utf-8')
+    names = []
+    rules = (_documents(), _names(start='docs'),
+             WalkRules(start='docs', recursive=False, listed_names=lambda entries: names.append(sorted(entries))))
+    with _listings() as listed:
+        documents, inventory, names_only = walk_shared(root, rules)
+
+    assert listed == {_folder(root): 1, _folder(docs): 1}
+    assert names == [['code.py', 'note.md']]
+    assert names_only.result().report.complete and not names_only.result().files
+    assert [f.rel_path for f in documents.result().files] == ['docs/note.md']
+    assert [f.rel_path for f in inventory.result().files] == ['code.py', 'note.md']
 
 
 def test_each_folder_is_listed_once_for_every_caller(tree):

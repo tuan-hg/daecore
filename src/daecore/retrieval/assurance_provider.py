@@ -32,8 +32,8 @@ class RetrievalInspection:
     fts_faults: int | None = None
     payload_faults: int | None = None
     authority_hash_faults: int = 0
-    report_faults: int | None = None
-    report_count: int | None = None
+    workspace_ledger_faults: int | None = None
+    ledger_workspaces: int | None = None
     source_coverage_faults: int | None = None
     functional_probe_faults: int | None = None
     publication_faults: int | None = None
@@ -51,7 +51,7 @@ class RetrievalInspection:
                 self.fts_faults,
                 self.payload_faults,
                 self.authority_hash_faults,
-                self.report_faults,
+                self.workspace_ledger_faults,
                 self.source_coverage_faults,
                 self.functional_probe_faults,
                 self.publication_faults,
@@ -125,36 +125,10 @@ def inspect_retrieval_generation(
 
 
 def _source_coverage_faults(connection: Any) -> int:
-    """Count source/report identities that have no matching opposite side."""
-    parser_without_chunks = int(
-        connection.execute(
-            "SELECT COUNT(*) FROM ingestion_report_entries p "
-            "WHERE p.entry_kind='parser' AND COALESCE(p.chunk_count, 0) > 0 "
-            "AND NOT EXISTS ("
-            "  SELECT 1 FROM chunks c WHERE c.memory_id IS NULL "
-            "  AND COALESCE(c.workspace_id, '')=p.workspace_id "
-            "  AND c.source=p.source_name "
-            "  AND COALESCE(c.source_path, '')=p.source_path"
-            ")"
-        ).fetchone()[0]
-    )
-    chunks_without_parser = int(
-        connection.execute(
-            "SELECT COUNT(*) FROM ("
-            "  SELECT DISTINCT COALESCE(c.workspace_id, '') AS workspace_id, "
-            "         c.source, COALESCE(c.source_path, '') AS source_path "
-            "  FROM chunks c WHERE c.memory_id IS NULL "
-            "  AND NOT EXISTS ("
-            "    SELECT 1 FROM ingestion_report_entries p "
-            "    WHERE p.entry_kind='parser' AND COALESCE(p.chunk_count, 0) > 0 "
-            "    AND p.workspace_id=COALESCE(c.workspace_id, '') "
-            "    AND p.source_name=c.source "
-            "    AND p.source_path=COALESCE(c.source_path, '')"
-            "  )"
-            ")"
-        ).fetchone()[0]
-    )
-    return parser_without_chunks + chunks_without_parser
+    """Each file whose searchable passages disagree with its ledger row counts once."""
+    from daecore.storage.index.file_ledger import passage_faults
+
+    return sum(1 for _ in passage_faults(connection))
 
 
 _PROBE_TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
@@ -240,17 +214,12 @@ def inspect_retrieval_generation_full(
     master_key: bytes,
 ) -> RetrievalInspection:
     """Seal publication, source coverage, and both retrieval execution lanes."""
-    from daecore.retrieval.build.reconcile import PUBLICATION_COMPLETE
-    from daecore.retrieval.build.state import (
-        read_publication_inventory_json,
-        read_publication_state,
-    )
+    from daecore.retrieval.build import state
     from daecore.retrieval.searcher import index_fault
     from daecore.security.key_material import derive_index_key
     from daecore.sqlite_identity import require_database_integrity
     from daecore.storage.index import connections, errors, model_policy, profiles
     from daecore.storage.index.generations import capture_generation_snapshot
-    from daecore.storage.index.ingestion_reports import read_ingestion_report_summaries
 
     snapshot = capture_generation_snapshot(config.index_path)
     if not file_probe.path_is_file(snapshot.path):
@@ -315,33 +284,25 @@ def inspect_retrieval_generation_full(
             authority_hash_faults = int(
                 _read_meta(connection, AUTHORITY_GEOMETRY_HASH_META) != authority_hash
             )
-        report_faults = 0
-        try:
-            reports = read_ingestion_report_summaries(connection, verify=True)
-        except Exception:  # noqa: BLE001 - any report failure counts as a report fault
-            reports = []
-            report_faults = 1
+        ledger_workspaces = connection.execute("SELECT COUNT(*) FROM ledger_workspaces").fetchone()[0]
+        workspace_ledger_faults = connection.execute(
+            "SELECT COUNT(DISTINCT f.workspace_id) FROM ledger_files f "
+            "LEFT JOIN ledger_workspaces w USING (workspace_id) WHERE w.workspace_id IS NULL"
+        ).fetchone()[0]
         source_faults = _source_coverage_faults(connection)
         functional_probes, functional_faults = _functional_retrieval_probe(connection)
 
-        publication_faults = 0
-        if snapshot.generation is None:
-            publication_faults = 1
-        else:
-            state = read_publication_state(connection)
-            # Publication state is copied with the database by scoped builds.
-            # A missing row, or one bound to the predecessor, makes no claim
-            # about this generation and is therefore not crash evidence. Only
-            # a row earned by the served generation can prove either a clean
-            # completion or an interrupted publication.
-            if state is not None and state.generation == snapshot.generation:
-                publication_faults += int(
-                    state.phase != PUBLICATION_COMPLETE
-                    or state.completed_at is None
-                )
-                publication_faults += int(
-                    read_publication_inventory_json(connection) is None
-                )
+        publication_faults = int(snapshot.generation is None)
+        try:
+            handoff = state.read_ledger_handoff(connection)
+            receipt = state.read_finalized_build_receipt(connection)
+            if handoff is not None:
+                publication_faults += int(handoff.phase != state.HANDOFF_COMPLETE
+                                          or receipt is not None)
+            elif receipt is not None and receipt.handoff_sha256 is not None:
+                publication_faults += 1
+        except state.BuildStateIntegrityError:
+            publication_faults += 1
 
         return RetrievalInspection(
             present=True,
@@ -352,8 +313,8 @@ def inspect_retrieval_generation_full(
             fts_faults=fts_faults,
             payload_faults=payload_faults,
             authority_hash_faults=authority_hash_faults,
-            report_faults=report_faults,
-            report_count=len(reports),
+            workspace_ledger_faults=workspace_ledger_faults,
+            ledger_workspaces=ledger_workspaces,
             source_coverage_faults=source_faults,
             functional_probe_faults=functional_faults,
             publication_faults=publication_faults,
@@ -365,8 +326,7 @@ def inspect_retrieval_generation_full(
 
 class RetrievalProvider:
     provider_id = "index.retrieval.provider"
-    # 3: chunk, source and report totals are measures, not observation facts.
-    provider_version = "3"
+    provider_version = "4"
 
     def __init__(
         self,
@@ -434,7 +394,7 @@ class RetrievalProvider:
             "fts_faults": inspection.fts_faults,
             "payload_faults": inspection.payload_faults,
             "authority_hash_faults": inspection.authority_hash_faults,
-            "report_faults": inspection.report_faults,
+            "workspace_ledger_faults": inspection.workspace_ledger_faults,
             "functional_probe_faults": inspection.functional_probe_faults,
             "publication_faults": inspection.publication_faults,
             "source_coverage_faults": inspection.source_coverage_faults,
@@ -454,7 +414,7 @@ class RetrievalProvider:
             name: value
             for name, value in (
                 ("chunks", inspection.chunk_count),
-                ("reports", inspection.report_count),
+                ("ledger_workspaces", inspection.ledger_workspaces),
                 ("sources", inspection.source_count),
             )
             if value is not None

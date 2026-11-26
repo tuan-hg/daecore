@@ -92,6 +92,15 @@ def test_a_ledger_publication_skips_a_deferred_policy_but_keeps_its_workspace_av
     from daecore.retrieval.build.results import publication_result
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'private/a.md': _note('a.md')}})
+    # Start with the predecessor caught up. This publication must create a new request when the policy is deferred.
+    from daecore.retrieval import sweep
+
+    workspace = workspaces.workspace('ws-a')
+    with closing(connections.open_db(_served(workspaces))) as conn:
+        assert sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey, sources=sweep.workspace_sources(workspace.policy),
+                                     policy_sha256=workspace.policy.policy_hash, now=_NOW).complete
+    requested, covered, _ = _owes(_served(workspaces), 'ws-a')
+    assert requested == covered
     _change_policy('ws-a')
     with _unlistable(workspaces.roots['ws-a'] / 'docs' / 'private'):
         _, build = workspaces.candidate('ws-a')

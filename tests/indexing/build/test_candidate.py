@@ -6,21 +6,19 @@ import pytest
 
 from daecore.retrieval.build.candidate import (
     CandidateCompatibility,
-    assess_candidate,
+    assess_ledger_candidate,
 )
 from daecore.retrieval.build.contract import (
     ArtifactDigest,
     BuildSemanticContract,
-    SourceRevision,
-    SourceSnapshotItem,
 )
 from daecore.retrieval.build.state import (
     complete_stage,
     corpus_membership,
-    initialize_build_state,
+    ledger_basis_sha256,
 )
 from daecore.storage.index import chunk_projection, connections
-from tests._helpers.build_contract import make_build_semantic_contract
+from tests._helpers.build_contract import begin_candidate_checkpoint, make_build_semantic_contract
 
 
 def _contract(*, parser_version: int = 1) -> BuildSemanticContract:
@@ -31,27 +29,13 @@ def _contract(*, parser_version: int = 1) -> BuildSemanticContract:
     )
 
 
-def _revision(content_hash: str = "5" * 64) -> SourceRevision:
-    return SourceRevision.from_items(
-        [
-            SourceSnapshotItem(
-                workspace_id="ws",
-                source_name="docs",
-                normalized_path="c:/repo/readme.md",
-                content_sha256=content_hash,
-            )
-        ]
-    )
-
-
 def _candidate(path: Path) -> None:
     conn = connections.open_db(path)
     try:
         chunk_projection.init_schema(conn, embed_dim=3)
-        initialize_build_state(
+        begin_candidate_checkpoint(
             conn,
             contract=_contract(),
-            source_revision=_revision(),
             build_id="build-1",
             started_at="2026-07-18T12:00:00Z",
         )
@@ -78,10 +62,10 @@ def test_candidate_assessment_accepts_exact_contract_and_revision(tmp_path: Path
     path = tmp_path / "index.db.gen-0001"
     _candidate(path)
 
-    assessment = assess_candidate(
+    assessment = assess_ledger_candidate(
         path,
         expected_contract=_contract(),
-        expected_source_revision=_revision(),
+        expected_basis_sha256=ledger_basis_sha256({}),
     )
 
     assert assessment.compatibility is CandidateCompatibility.EXACT
@@ -97,34 +81,34 @@ def test_candidate_contention_cannot_reject_usable_work(tmp_path):
     key = key_for_open(logical_base=path, resolved_path=path)
     with exclusive_database(path, key):
         with pytest.raises(DB_OPERATIONAL_ERRORS, match='locked|busy'):
-            assess_candidate(path, expected_contract=_contract(), expected_source_revision=_revision())
-    assessment = assess_candidate(path, expected_contract=_contract(), expected_source_revision=_revision())
+            assess_ledger_candidate(path, expected_contract=_contract(), expected_basis_sha256=ledger_basis_sha256({}))
+    assessment = assess_ledger_candidate(path, expected_contract=_contract(), expected_basis_sha256=ledger_basis_sha256({}))
     assert assessment.compatibility is CandidateCompatibility.EXACT
 
 
-def test_candidate_assessment_allows_source_rebase_under_same_semantics(
+def test_candidate_assessment_rejects_another_basis_under_same_semantics(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "index.db.gen-0001"
     _candidate(path)
 
-    assessment = assess_candidate(
+    assessment = assess_ledger_candidate(
         path,
         expected_contract=_contract(),
-        expected_source_revision=_revision("6" * 64),
+        expected_basis_sha256=ledger_basis_sha256({"scope": "different"}),
     )
 
-    assert assessment.compatibility is CandidateCompatibility.SOURCE_REBASE
+    assert assessment.compatibility is CandidateCompatibility.REJECT
 
 
 def test_candidate_assessment_rejects_semantic_contract_drift(tmp_path: Path) -> None:
     path = tmp_path / "index.db.gen-0001"
     _candidate(path)
 
-    assessment = assess_candidate(
+    assessment = assess_ledger_candidate(
         path,
         expected_contract=_contract(parser_version=2),
-        expected_source_revision=_revision(),
+        expected_basis_sha256=ledger_basis_sha256({}),
     )
 
     assert assessment.compatibility is CandidateCompatibility.REJECT
@@ -143,10 +127,10 @@ def test_candidate_assessment_rejects_corrupt_checkpoint_state(tmp_path: Path) -
     finally:
         conn.close()
 
-    assessment = assess_candidate(
+    assessment = assess_ledger_candidate(
         path,
         expected_contract=_contract(),
-        expected_source_revision=_revision(),
+        expected_basis_sha256=ledger_basis_sha256({}),
     )
 
     assert assessment.compatibility is CandidateCompatibility.REJECT
@@ -173,10 +157,10 @@ def test_candidate_assessment_rejects_completed_row_stage_with_missing_row(
     finally:
         conn.close()
 
-    assessment = assess_candidate(
+    assessment = assess_ledger_candidate(
         path,
         expected_contract=_contract(),
-        expected_source_revision=_revision(),
+        expected_basis_sha256=ledger_basis_sha256({}),
     )
 
     assert assessment.compatibility is CandidateCompatibility.REJECT
@@ -204,10 +188,10 @@ def test_candidate_assessment_rejects_completed_rows_with_missing_keyword_entry(
     finally:
         conn.close()
 
-    assessment = assess_candidate(
+    assessment = assess_ledger_candidate(
         path,
         expected_contract=_contract(),
-        expected_source_revision=_revision(),
+        expected_basis_sha256=ledger_basis_sha256({}),
     )
 
     assert assessment.compatibility is CandidateCompatibility.REJECT
@@ -230,10 +214,10 @@ def test_candidate_assessment_rejects_sqlcipher_driver_corruption(
 
     monkeypatch.setattr(connections, "open_db", lambda *args, **kwargs: _CorruptConnection())
 
-    assessment = assess_candidate(
+    assessment = assess_ledger_candidate(
         tmp_path / "index.db.gen-0001",
         expected_contract=_contract(),
-        expected_source_revision=_revision(),
+        expected_basis_sha256=ledger_basis_sha256({}),
         encryption_key=b"k" * 32,
     )
 

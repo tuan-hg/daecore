@@ -23,7 +23,7 @@ from daecore.server import boot as server_boot
 from daecore.server import health as server_health
 from daecore.server import lifecycle, transport
 from tests._helpers.boot import isolated_content_plane
-from tests._helpers.serving_index import config_for_index, create_index
+from tests._helpers.serving_index import config_for_index
 
 
 def _run_http(**kwargs):
@@ -415,7 +415,7 @@ def _workspaces(tmp_path, names):
         roots.append(root)
         register_workspace(WorkspaceEntry(workspace_id=f'ws-{name}', display_name=name, root_path=str(root)))
         stanzas.extend([f'[[workspace."ws-{name}".sources]]', 'name = "docs"', 'path = "docs"',
-                        'files = ["*"]', f'[workspace."ws-{name}".discovery]', 'cascade = false'])
+                        'files = ["*"]', f'[workspace."ws-{name}".discovery]', 'enabled = false'])
     (home / 'daecore.toml').write_text('\n'.join(stanzas), encoding='utf-8')
     return roots
 
@@ -477,36 +477,19 @@ def test_watch_start_waits_for_root_proof_and_adds_each_verified_workspace(monke
         assert not any(row['kind'] == 'watcher_failed' for row in _events())
 
 
-def test_a_pending_index_rebuild_defers_watching_once_and_then_starts(monkeypatch, tmp_path):
-    # A served index older than the current policy keeps routing empty on
-    # purpose: each coverage pass waits quietly instead of failing.
+def test_a_pending_file_policy_does_not_delay_watching_its_registered_root(monkeypatch, tmp_path):
     from daecore import config as configuration
-    from daecore.server.workspace_lifecycle import WorkspaceLifecycle
-    from daecore.storage.index import generations
 
     _workspaces(tmp_path, ['docs'])
-    applied = [False]
     monkeypatch.setattr(observers, 'Observer', PollingObserver)
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
-    monkeypatch.setattr(WorkspaceLifecycle, 'verified_for_watching', lambda _self, _entry: True)
-    monkeypatch.setattr(generations, 'index_exists', lambda _path: True)
-    monkeypatch.setattr(configuration, 'corpus_revision_is_applied', lambda _cfg: applied[0])
+    monkeypatch.setattr(configuration, 'corpus_revision_is_applied', lambda _config: False)
     config = replace(config_for_index(tmp_path / 'index.db'), is_global=True)
     with lifecycle.ServingContext(config) as serving:
-        service = serving.watchers
-        service.start_corpus()
-        service.start_corpus()
-        assert [(row['reason'], row['workspace_count']) for row in _events()
-                if row['kind'] == 'watcher_deferred'] == [('index_rebuild', 1)]
-        assert not any(row['kind'] == 'watcher_failed' for row in _events())
-        corpus = service.snapshot()['corpus']
-        assert corpus['state'] == 'waiting' and corpus['waiting_for'] == 'index_rebuild'
-
-        applied[0] = True
-        service.start_corpus()
+        serving.watchers.start_corpus()
+        assert serving.watchers.snapshot()['corpus']['watch_count'] == 1
         assert _event('watcher_started')['watch_count'] == 1
-        corpus = service.snapshot()['corpus']
-        assert corpus['state'] == 'active' and corpus['waiting_for'] is None
+        assert not any(r['kind'] == 'watcher_deferred' and r.get('reason') == 'index_rebuild' for r in _events())
 
 
 def test_a_rebuild_in_progress_reports_its_latest_stage_until_it_ends(monkeypatch, tmp_path):
@@ -579,41 +562,29 @@ def test_root_verification_finishing_during_start_does_not_cache_an_empty_watch_
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
-def test_startup_replays_an_offline_edit_and_publishes_its_real_counts(monkeypatch, tmp_path):
-    from daecore.config import LiveReindexConfig
-    from daecore.retrieval import delta as delta_module
+def test_startup_applies_an_offline_edit_and_publishes_its_real_counts(watched_corpus):
+    from hashlib import sha256
 
-    root, = _workspaces(tmp_path, ['watched'])
-    (root / 'docs').mkdir()
-    document = root / 'docs' / 'offline.md'
-    document.write_text('# Offline edit\nEvidence changed while the daemon was stopped.', encoding='utf-8')
-    index = tmp_path / 'index.db'
-    create_index(index)
-    applied = []
+    from daecore.server.lifecycle import close_serving
+    from tests._helpers.watching import wait_for
 
-    def delta(config, path, **_kwargs):
-        applied.append((config.workspace_id, path))
-        return {'action': 'created', 'source_path': 'docs/offline.md', 'inserted': 1,
-                'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
-
-    monkeypatch.setattr(observers, 'Observer', PollingObserver)
-    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
-    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
-    config = replace(config_for_index(index), live_reindex=LiveReindexConfig(quiet_window_ms=10, max_wait_ms=20))
-    with lifecycle.ServingContext(config) as serving:
-        serving.watchers.start_corpus()
-        replay = _event('created')
-        assert replay['replay'] is True
-        assert replay['source_path'] == 'docs/offline.md'
-        assert applied == [('ws-watched', document)]
-        sweep = _event('watcher_sweep')
-        assert sweep['workspace_count'] == sweep['enumerated'] == sweep['replay_count'] == 1
-        assert sweep['skipped'] == sweep['degraded'] == 0
-        assert set(sweep['substages']) == {'enumeration_ms', 'stat_ms', 'compare_ms', 'enqueue_ms'}
-        assert all(value >= 0 for value in sweep['substages'].values())
+    harness = watched_corpus
+    close_serving()
+    path = harness.root / 'docs/anchor.md'
+    path.write_bytes(b'# Offline edit\n\nSaved while the watcher was closed.')
+    harness.restart()
+    expected = sha256(path.read_bytes()).hexdigest()
+    wait_for(lambda: harness.file('docs/anchor.md').stored_fingerprint == expected)
+    sweep = harness.receipts('watcher_sweep')[-1]
+    assert (sweep['workspace_count'], sweep['enumerated'], sweep['replay_count']) == (1, 1, 1)
+    assert sweep['skipped'] == sweep['degraded'] == 0
+    assert sweep['substages']['total_ms'] >= 0
 
 
 def test_dead_dispatcher_reports_failure_and_retires_its_emitters(monkeypatch, tmp_path):
+    from tests._helpers.watching import register_watch_root
+
+    register_watch_root(tmp_path)
     created = []
 
     class DeadObserver(PollingObserver):

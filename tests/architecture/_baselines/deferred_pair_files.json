@@ -96,11 +96,8 @@
   "reconcile.py"
  ],
  "retrieval->workspace": [
-  "retrieval/build/global_build.py",
   "retrieval/build/precommit.py",
-  "retrieval/build/publication.py",
   "retrieval/build/source_selection.py",
-  "retrieval/build/workspace_build.py",
   "retrieval/name_history.py",
   "retrieval/name_scan.py",
   "retrieval/rebuild.py",
@@ -109,9 +106,6 @@
  ],
  "security->storage": [
   "security/key_material/__init__.py"
- ],
- "server->admission": [
-  "server/watch_routing.py"
  ],
  "server->setup": [
   "server/health.py"

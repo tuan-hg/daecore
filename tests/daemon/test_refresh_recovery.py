@@ -53,7 +53,7 @@ def test_adapter_finishes_and_reobserves_a_published_generation(
         descriptor=SimpleNamespace(operation_type=REFRESH_OFFLINE_OPERATION_TYPE)
     )
     monkeypatch.setattr(
-        "daecore.retrieval.build.publication.complete_interrupted_publication",
+        "daecore.retrieval.rebuild.complete_interrupted_publication",
         lambda _config, _registry: SimpleNamespace(complete=True),
     )
     monkeypatch.setattr(rr, "load_registry", lambda: object())
@@ -94,16 +94,16 @@ def test_adapter_rolls_back_when_the_served_identity_never_changed(
     assert plan.verification_mode == "preselected"
 
 
-def test_offline_recovery_cannot_attest_a_publication_that_requires_rebuild(monkeypatch):
+def test_offline_recovery_cannot_attest_an_unverifiable_publication(monkeypatch):
     from daecore.operations.recovery_contracts import OperationRecoveryError
-    from daecore.retrieval.build.reconcile import PublicationOutcome
+    from daecore.retrieval.build.results import PublicationCompletion
 
     monkeypatch.setattr(rr, 'load_registry', lambda: object())
-    monkeypatch.setattr('daecore.retrieval.build.publication.complete_interrupted_publication',
-                        lambda *_: PublicationOutcome(complete=False, requires_rebuild=True, reason='root unavailable'))
+    monkeypatch.setattr('daecore.retrieval.rebuild.complete_interrupted_publication',
+                        lambda *_: PublicationCompletion('the served handoff cannot be verified'))
     descriptor = SimpleNamespace(operation_type=REFRESH_OFFLINE_OPERATION_TYPE)
     plan = SimpleNamespace(request=descriptor, disposition='roll_forward')
-    with pytest.raises(OperationRecoveryError, match='unsettled source changes'):
+    with pytest.raises(OperationRecoveryError, match='the served handoff cannot be verified'):
         rr.RESOURCE_ESCALATED_REFRESH_RECOVERY_ADAPTER.apply(
             SimpleNamespace(), plan, operation_context=SimpleNamespace(descriptor=descriptor),
             recovery_fence=object(),

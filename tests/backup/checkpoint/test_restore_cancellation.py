@@ -43,6 +43,43 @@ def installation(tmp_path):
     return config, CanonicalCheckpointEngine(config.memory_root.parent, master), source
 
 
+@pytest.mark.parametrize('boundary', ['ledger-publication-handed-over', 'ledger-publication-switched'])
+def test_restore_rolls_back_both_memory_and_the_pointer_if_publication_stops(
+        installation, tmp_path, monkeypatch, boundary):
+    from daecore.retrieval import rebuild
+    from daecore.storage.index.pointer import read_pointer
+    from daecore.testing import crashpoints
+    from daecore.workspace.registry import load_registry
+
+    config, engine, _source = installation
+    checkpoint = tmp_path / 'checkpoint'
+    with _canonical_mutation(), closing(MemoryStore(config)) as store:
+        store.remember('A memory in the checkpoint.')
+        engine.create_explicit(checkpoint)
+        later = store.remember('A second memory written after the checkpoint.').record
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import REFRESH_OPERATION_TYPE
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(REFRESH_OPERATION_TYPE, initiator=Initiator.CLI):
+        rebuild.rebuild_index(config, load_registry())
+    serving = read_pointer(config.index_path)
+    observed = []
+
+    def stop(point):
+        if point == boundary:
+            observed.append(read_pointer(config.index_path).generation)
+            raise RuntimeError('interrupted checkpoint publication')
+
+    monkeypatch.setattr(crashpoints, 'crashpoint', stop)
+    with pytest.raises(CheckpointError, match='interrupted checkpoint publication'):
+        _restore(engine, config, checkpoint)
+    assert observed == [serving.generation + (boundary == 'ledger-publication-switched')]
+    assert read_pointer(config.index_path) == serving
+    with closing(MemoryStore(config)) as store:
+        assert store.get(later.id).is_current
+
+
 def _checkpointed_accident(config, engine, checkpoint, disposition):
     at = utc_now() - timedelta(minutes=2)
     with _canonical_mutation(), closing(MemoryStore(config)) as store:

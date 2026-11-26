@@ -36,7 +36,7 @@ patterns = ["node_modules/", "*.tmp"]
 [workspace."ws-alpha"]
 
 [workspace."ws-alpha".discovery]
-cascade = true
+enabled = true
 
 [workspace."ws-alpha".ignore]
 patterns = ["docs/archive/", "!docs/archive/INDEX.md"]
@@ -69,15 +69,15 @@ def test_valid_document_parses() -> None:
     assert doc.global_ignore_patterns == ("node_modules/", "*.tmp")
     assert set(doc.stanzas) == {"ws-alpha", "ws-beta"}
     alpha = doc.stanzas["ws-alpha"]
-    assert alpha.cascade is True
-    assert alpha.cascade_explicit is True
+    assert alpha.discovery.enabled is True
+    assert alpha.discovery.enabled_explicit is True
     assert alpha.ignore_patterns == ("docs/archive/", "!docs/archive/INDEX.md")
     assert [s.name for s in alpha.sources] == ["notes"]
     beta = doc.stanzas["ws-beta"]
     assert beta.sources == ()
     assert beta.ignore_patterns == ()
-    assert beta.cascade is True
-    assert beta.cascade_explicit is False
+    assert beta.discovery.enabled is True
+    assert beta.discovery.enabled_explicit is False
 
 
 def test_content_sha256_is_over_exact_bytes() -> None:
@@ -131,12 +131,12 @@ def test_stanza_ignore_patterns_must_be_strings() -> None:
         parse_authority_document(payload, source=None)
 
 
-def test_stanza_discovery_cascade_must_be_a_boolean() -> None:
+def test_stanza_discovery_enabled_must_be_a_boolean() -> None:
     payload = (
         b'schema_version = 2\n'
-        b'[workspace."ws-alpha".discovery]\ncascade = "yes"\n'
+        b'[workspace."ws-alpha".discovery]\nenabled = "yes"\n'
     )
-    with pytest.raises(AuthorityConfigError, match="cascade"):
+    with pytest.raises(AuthorityConfigError, match="enabled"):
         parse_authority_document(payload, source=None)
 
 

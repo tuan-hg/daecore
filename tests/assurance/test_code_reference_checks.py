@@ -333,19 +333,19 @@ def test_doctor_reads_what_the_hourly_check_writes(installed_workspace, tmp_path
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
-    from tests._authority_fixtures import write_authority
 
-    config, home, entry = installed_workspace
+    config, home, _entry = installed_workspace
     register_workspace(WorkspaceEntry(workspace_id='ws-away', display_name='Away',
                                       root_path=str(tmp_path / 'away'), availability='missing'))
-    write_authority(home, workspace_ids=(entry.workspace_id, 'ws-away'))
+    # Adding the offline scope leaves the checked workspace's applied policy current.
+    with (home / 'daecore.toml').open('a', encoding='utf-8') as settings:
+        settings.write('\n[workspace."ws-away"]\n')
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
         assert name_observation.name_observation_task(config)() is None
     (record,) = read_round_records(home)
     assert (record.finished, dict(record.workspaces), record.unchecked, record.miscounted) == (
         True, {'ws-names': {'eligible': 0}}, {'ws-away': ('workspace_unavailable', None)}, False)
-    enabled = {entry.workspace_id: 'Names', 'ws-away': 'Away'}
-    assert summarize_round_records(read_round_records(home), enabled)[0] == CURRENT
+    assert CodeReferenceChecksProvider(home).observe(health_contract()).reason_code == CURRENT
 
 
 def test_the_provider_reads_the_records_the_daemon_log_holds():

@@ -37,7 +37,7 @@ def discovered_index(corpus, monkeypatch):
     from tests._helpers.model_stubs import model_free_release_stack
 
     authority = authority_config_path()
-    authority.write_text(authority.read_text().replace("cascade = false", "cascade = true"))
+    authority.write_text(authority.read_text().replace("enabled = false", "enabled = true"))
     (corpus / "README.md").write_text(
         "# Readme\n\nThis project keeps useful documentation about its behavior.\n"
     )
@@ -57,24 +57,32 @@ def discovered_index(corpus, monkeypatch):
         yield corpus, config
 
 
-def test_currentness_uses_the_published_discovery_manifest_without_walking_the_workspace(
-    discovered_index, install_commands, monkeypatch
-):
+def test_currentness_checks_live_bytes_without_parsing(discovered_index, install_commands, monkeypatch):
+    from daecore.retrieval import file_ingest, sweep
+
     project, _config = discovered_index
-    monkeypatch.setattr(
-        "daecore.admission.receipt.receipt_for_workspace",
-        lambda *_a, **_kw: pytest.fail("currentness ran a live discovery pass"),
-    )
+    seen = []
+    capture = sweep.capture_source
+
+    def record(path, **kwargs):
+        seen.append(path.relative_to(project).as_posix())
+        return capture(path, **kwargs)
+
+    monkeypatch.setattr(sweep, "capture_source", record)
+    monkeypatch.setattr(file_ingest, "read_document", lambda *a, **kw: pytest.fail("currentness parsed a file"))
     plan = prepare(project)
     try:
         assert plan.refresh.action == "skip-current"
         assert plan.refresh.frozen_inputs is None
+        assert {"README.md", "events.md", "docs/guide.md"} <= set(seen)
     finally:
         plan.close()
 
 
-def test_a_published_hybrid_manifest_routes_live_edits_to_both_owners(discovered_index, monkeypatch):
+def test_watched_edits_are_stored_under_their_current_owners(discovered_index, monkeypatch):
+    from contextlib import closing
     from dataclasses import replace
+    from hashlib import sha256
     from types import SimpleNamespace
 
     import watchdog.observers
@@ -82,50 +90,41 @@ def test_a_published_hybrid_manifest_routes_live_edits_to_both_owners(discovered
     from watchdog.observers.polling import PollingObserver
 
     from daecore.daemon import sync_policy
-    from daecore.retrieval import delta as delta_module
     from daecore.server.lifecycle import ServingContext
+    from daecore.storage.index import connections, file_ledger
+    from tests._helpers.chunk_geometry import FakeEmbedder
     from tests._helpers.watching import wait_for
 
     project, config = discovered_index
     config = replace(config, live_reindex=replace(config.live_reindex, quiet_window_ms=50, max_wait_ms=50))
-    observers, routed = [], []
+    observers = []
+    monkeypatch.setattr(ServingContext, 'delta_embedder', FakeEmbedder())
 
     def observer_factory():
         observer = PollingObserver(timeout=60)
         observers.append(observer)
         return observer
 
-    def delta(owner, changed, **_kwargs):
-        routed.append(('declared', changed.relative_to(project).as_posix(), owner))
-        return {'action': 'modified', 'source_path': changed.name, 'inserted': 0,
-                'deleted': 0, 'unchanged': 1, 'chunk_count': 1}
-
-    def discovered(owner, changed, **kwargs):
-        result = delta(owner, changed, **kwargs)
-        routed[-1] = ('discovered', *routed[-1][1:])
-        return result, owner
-
     monkeypatch.setattr(watchdog.observers, 'Observer', observer_factory)
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
-    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
-    monkeypatch.setattr(delta_module, 'delta_update_discovered_file', discovered)
     with ServingContext(config) as serving:
         serving.watchers.start_corpus()
         assert observers and observers[0].is_alive()
-        for relative in ('docs/guide.md', 'README.md'):
+        for relative, lane, owner in [('docs/guide.md', 'declared', 'docs'), ('README.md', 'discovered', None)]:
             path = project / relative
             path.write_text(path.read_text() + '\nNew live evidence.\n')
+            digest = sha256(path.read_bytes()).hexdigest()
             watch = next(emitter.watch for emitter in observers[0].emitters
                          if path.is_relative_to(emitter.watch.path))
             observers[0].event_queue.put((FileModifiedEvent(str(path)), watch))
-        wait_for(lambda: len(routed) >= 2)
-        assert {(route, path) for route, path, _ in routed} == {
-            ('declared', 'docs/guide.md'), ('discovered', 'README.md'),
-        }
-        assert all(owner.workspace_id == 'ws-install' and owner.admission_report is not None
-                   for _, _, owner in routed)
-        assert all({'declared', 'discovered'} <= {source.origin for source in owner.sources}
-                   for _, _, owner in routed)
+
+            def applied(relative=relative, digest=digest, lane=lane, owner=owner):
+                with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as conn:
+                    row = file_ledger.read_file(conn, 'ws-install', relative)
+                    return (row is not None and (row.stored_fingerprint, row.lane, row.source_name)
+                            == (digest, lane, owner) and row.pending is None)
+
+            wait_for(applied)
 
 
 @pytest.mark.parametrize("change", ["added-old-mtime", "changed-content"])

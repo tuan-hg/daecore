@@ -25,6 +25,7 @@ from ._source import (
     extract_source_document,
     held_source_text,
     open_source_text,
+    parser_input_copy,
     read_source_text,
     relpath,
     resolve_source_path,
@@ -45,6 +46,6 @@ __all__ = [
     'ChunkDict', 'ParseDisposition', 'Parser', 'captured_source_path', 'source_text_overrides',
     'extract_source_document',
     'ExtractionOutcome', 'resolve_source_path', 'held_source_text', 'read_source_text',
-    'open_source_text', 'relpath', 'register', 'get', 'names', 'PARSER_CONTRACT_VERSION',
+    'open_source_text', 'parser_input_copy', 'relpath', 'register', 'get', 'names', 'PARSER_CONTRACT_VERSION',
     'auto', 'builtin',
 ]

@@ -2,21 +2,28 @@
 from __future__ import annotations
 
 import time
-from dataclasses import asdict, replace
+from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 from daecore.status.inventory import corpus_counts
 from daecore.status.snapshot import LIVE_UPDATE_TIMES
 from daecore.sync.snapshot import load_source_snapshot
+from daecore.time_utils import utc_now
 
 # The instants ``sources --json`` shows in local time.
 SOURCES_TIMES = (
     ('generated_at',), ('sources', '[]', 'last_reconciled_at'),
     ('sources', '[]', 'missing_folders', '[]', 'leaves_at'),
-    ('sources', '[]', 'decisions', 'summary', 'finalized_at'),
+    ('sources', '[]', 'decisions', 'summary', 'last_sweep_at'),
+    ('sources', '[]', 'decisions', 'summary', 'last_full_check_at'),
+    ('sources', '[]', 'decisions', 'entries', '[]', 'queued_at'),
+    ('sources', '[]', 'decisions', 'entries', '[]', 'since'),
     *(('watcher', *path) for path in LIVE_UPDATE_TIMES),
 )
 ATTENTION_LIMIT = 50
+FIXABLE_REFUSAL_REASONS = ('unsupported', 'malformed', 'file_limit', 'not_local', 'decoder_crash')
+FILE_WARNING_AGE = timedelta(hours=24)
 
 
 class SourceSelectionError(ValueError):
@@ -58,7 +65,7 @@ def _selection(workspace, source_path, include_all, cwd):
 
 
 def _decisions(rows, *, source_path, include_all):
-    from daecore.storage.index import connections, ingestion_reports
+    from daecore.storage.index import connections, file_ledger
     from daecore.storage.index.generations import capture_generation_snapshot, observed_index_base
 
     corpus = [row for row in rows if row['kind'] == 'corpus']
@@ -70,32 +77,30 @@ def _decisions(rows, *, source_path, include_all):
         deadline = time.monotonic() + 2.0
         conn = connections.open_db_readonly(snapshot.path, allow_wal=True, require_current_schema=True, metadata_only=True, deadline=deadline)
         conn.execute('BEGIN')
+        overdue_before = (utc_now() - FILE_WARNING_AGE).isoformat()
         for row in corpus:
             try:
                 workspace_id = row['workspace_id']
-                summary = ingestion_reports.verify_ingestion_report_summary(conn, workspace_id)
-                if source_path is not None or include_all:
-                    # A path the last build never recorded is explained by its eligibility instead.
-                    entries = ingestion_reports.read_ingestion_report_entries(
-                        conn, workspace_id=workspace_id, source_path=source_path,
-                    )
-                    truncated = False
-                else:
-                    entries, truncated = ingestion_reports.read_ingestion_report_anomalies(
-                        conn, workspace_id=workspace_id, limit=ATTENTION_LIMIT,
-                    )
+                summary = file_ledger.read_workspace(conn, workspace_id)
+                if summary is None:
+                    row['decisions_error'] = 'no workspace survey has been recorded'
+                    continue
+                limit = None if source_path or include_all else ATTENTION_LIMIT
+                entries = file_ledger.file_decisions(conn, workspace_id, source_path=source_path,
+                                                     attention_limit=None if limit is None else limit + 1,
+                                                     fixable_reasons=FIXABLE_REFUSAL_REASONS, overdue_before=overdue_before)
+                truncated = limit is not None and len(entries) > limit
                 row['decisions'] = {
                     'generation': snapshot.generation,
-                    'verification': 'header',
-                    'summary': asdict(summary),
-                    'entries': [{**asdict(entry), 'needs_attention': entry.needs_attention}
-                                for entry in entries],
+                    'summary': {'walk_complete': summary.walk_complete, 'last_sweep_at': summary.last_sweep_at,
+                                'last_full_check_at': summary.last_full_check_at, 'policy_owed': summary.policy_owed},
+                    'entries': entries[:limit] if truncated else entries,
                     'entries_truncated': truncated,
                     'entry_scope': 'path' if source_path is not None else 'all' if include_all else 'attention',
                 }
-                row['last_reconciled_at'] = summary.finalized_at
-                if not summary.enumeration_complete:
-                    row['decisions_error'] = summary.enumeration_error or 'file enumeration was incomplete'
+                row['last_reconciled_at'] = summary.last_sweep_at
+                if not summary.walk_complete:
+                    row['decisions_error'] = summary.walk_error or 'file enumeration was incomplete'
             except Exception as exc:  # noqa: BLE001 - another workspace may still be readable
                 row['decisions_error'] = str(exc)
         # The searchable numbers status reports, not the last scan's tally. A
@@ -126,7 +131,7 @@ def _eligibility(entry, relative: str) -> dict:
     root = Path(entry.root_path)
     policy = resolve_workspace_policy(load_authority_document(), entry.workspace_id)
     verdict = decide_path(
-        root, root / relative, declarations=policy.sources, discovers=not policy.sources or policy.cascade,
+        root, root / relative, declarations=policy.sources, discovers=policy.discovery.enabled,
         ignore_rules=WorkspaceIgnore(root, policy.ignore_patterns),
     )
     return {'path': verdict.rel_path, 'lane': verdict.lane, 'declared_by': verdict.owner,

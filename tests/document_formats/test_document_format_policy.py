@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.admission.discovery import consider_discovery_file
 from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
+from daecore.eligibility import DiscoveredFile, ExcludedPath, consider_discovered, walk_discovered
+from daecore.ignore_policy import WorkspaceIgnore
 from daecore.parsers.auto import detect_shape
 
 
@@ -13,10 +14,9 @@ def test_document_formats_are_discoverable_and_parseable(tmp_path, suffix):
     path.parent.mkdir(parents=True)
     path.write_text("# Guide\n\nUseful operating guidance.\n", encoding="utf-8")
 
-    candidate, exclusion = consider_discovery_file(tmp_path, path)
+    decision = consider_discovered(tmp_path, path, ignore_rules=WorkspaceIgnore(tmp_path))
 
-    assert exclusion is None
-    assert candidate is not None
+    assert isinstance(decision, DiscoveredFile)
     assert suffix in PARSER_DOCUMENT_SUFFIXES
 
 
@@ -24,8 +24,6 @@ def test_document_formats_are_discoverable_and_parseable(tmp_path, suffix):
                                     ".txt", ".TXT", ".log"])
 @pytest.mark.parametrize("folder", ["docs", "eval/reports"])
 def test_declaration_only_formats_are_never_discovered(tmp_path, suffix, folder):
-    from daecore.admission.receipt import receipt_for_workspace
-
     path = tmp_path / folder / f"records{suffix}"
     path.parent.mkdir(parents=True)
     content = ('<html><body><h1>Release</h1><p>Retain the rollback package.</p></body></html>'
@@ -33,15 +31,14 @@ def test_declaration_only_formats_are_never_discovered(tmp_path, suffix, folder)
                else '{"decision": "Retain the rollback package."}\n')
     path.write_text(content, encoding="utf-8")
 
-    candidate, exclusion = consider_discovery_file(tmp_path, path)
+    decision = consider_discovered(tmp_path, path, ignore_rules=WorkspaceIgnore(tmp_path))
 
-    assert candidate is None
-    assert exclusion.reason == f"unsupported discovery suffix {suffix.lower()!r}"
+    assert isinstance(decision, ExcludedPath)
+    assert decision.reason == f"unsupported discovery suffix {suffix.lower()!r}"
     assert suffix.lower() in PARSER_DOCUMENT_SUFFIXES
 
-    report = receipt_for_workspace(tmp_path)
-    assert report.admitted == ()
-    assert report.discovery_inventory.candidates == ()
+    selected, _, coverage = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path))
+    assert coverage.complete and selected == []
 
 
 @pytest.mark.parametrize("suffix", [".adoc", ".org", ".rst"])

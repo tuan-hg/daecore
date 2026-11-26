@@ -47,23 +47,16 @@ def test_the_walk_and_one_path_leave_out_a_file_an_ignore_line_names(tmp_path, g
 
 
 @_LAYERS
-def test_discovery_never_reads_a_file_an_ignore_line_names(tmp_path, monkeypatch, gitignore, patterns):
-    from daecore import source_capture
-    from daecore.admission.receipt import receipt_for_workspace
+def test_discovery_never_reads_a_file_an_ignore_line_names(tmp_path, gitignore, patterns):
+    from daecore.eligibility import survey_workspace
+    from tests._helpers.opens import counted_opens
 
     root = _workspace(tmp_path / 'ws', gitignore=gitignore)
-    read: list[str] = []
-    capture = source_capture.capture_source
-
-    def recording_capture(path, **options):
-        read.append(Path(path).name)
-        return capture(path, **options)
-
-    monkeypatch.setattr(source_capture, 'capture_source', recording_capture)
-    report = receipt_for_workspace(root, ignore_rules=WorkspaceIgnore(root, patterns))
-    assert [verdict.rel_path for verdict in report.admitted] == ['docs/keep.md']
-    assert 'docs/secret.md' not in {verdict.rel_path for verdict in report.rejected}
-    assert read == ['keep.md']
+    secret, keep = root / 'docs/secret.md', root / 'docs/keep.md'
+    with counted_opens(secret, keep) as opens:
+        survey = survey_workspace(root, discovers=True, ignore_rules=WorkspaceIgnore(root, patterns))
+    assert set(survey.files) == {'docs/keep.md'}
+    assert opens[secret] == opens[keep] == 0
 
 
 @pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
@@ -75,7 +68,7 @@ def test_sync_never_reads_a_discovered_file_an_ignore_line_now_names(tmp_path, m
     import numpy as np
 
     from daecore.config import load_config
-    from daecore.retrieval import embedders, freshness, rebuild, workspace_resolution
+    from daecore.retrieval import embedders, rebuild
     from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
     from tests._authority_fixtures import sync_authority_with_registry
     from tests._helpers.opens import counted_opens
@@ -86,7 +79,7 @@ def test_sync_never_reads_a_discovered_file_an_ignore_line_now_names(tmp_path, m
     entry = WorkspaceEntry(workspace_id='ws-a', display_name='ws', root_path=str(root),
                            added_at='2026-11-24T00:00:00Z')
     register_workspace(entry)
-    sync_authority_with_registry({'ws-a': '[workspace."ws-a".discovery]\ncascade = true\n'})
+    sync_authority_with_registry({'ws-a': '[workspace."ws-a".discovery]\nenabled = true\n'})
     config = load_config(repo_root=root)
     monkeypatch.delenv('DAECORE_CLASSIFIER_DIR', raising=False)
     monkeypatch.setattr(embedders, 'make_embedder', lambda *_args, **_kwargs: embedder)
@@ -94,40 +87,22 @@ def test_sync_never_reads_a_discovered_file_an_ignore_line_now_names(tmp_path, m
     (root / '.gitignore').write_text('secret.md\n', encoding='utf-8')
     secret, keep = root / 'docs' / 'secret.md', root / 'docs' / 'keep.md'
     with counted_opens(secret, keep) as opens:
-        served = workspace_resolution.resolve_workspace_config(
-            entry, embedder_model=config.embedder_model, manifest_index_path=config.index_path,
-        )
-        assert freshness.files_changed_since_indexed(served).paths == (secret.resolve(),)
+        from contextlib import closing
+        from dataclasses import replace
+
+        from daecore.server.lifecycle import ServingContext
+        from daecore.storage.index import connections, file_ledger
+
+        with ServingContext(config) as serving:
+            result = serving.file_turns.check_workspace(replace(config, workspace_id=entry.workspace_id), trigger='sync')
+            assert result.end == 'complete'
+        with closing(connections.open_db_readonly(config.index_path)) as conn:
+            assert file_ledger.read_file(conn, entry.workspace_id, 'docs/secret.md') is None
     # The file discovery still takes is hashed, which shows the count sees the check's reads.
     assert opens[secret] == 0 and opens[keep] > 0
 
 
-def test_an_edit_event_never_reads_a_discovered_file_an_ignore_line_now_names(tmp_path):
-    """The receipt admitted the file before the ignore line existed. The event's
-    unchanged-file check must not open it to compare its bytes."""
-    from daecore.admission.report import AdmissionReport, FileVerdict
-    from daecore.config import Config
-    from daecore.retrieval import delta
-    from daecore.retrieval.workspace_resolution import sources_from_admission_report
-    from tests._helpers.opens import counted_opens
 
-    root = _workspace(tmp_path / 'ws')
-    report = AdmissionReport(
-        root=root,
-        admitted=tuple(FileVerdict(f'docs/{name}', 'admit', 'eligible', 'x') for name in ('keep.md', 'secret.md')),
-        rejected=(), walker_excluded=(),
-    )
-    config = Config(
-        repo_root=root, config_path=None, index_path=tmp_path / 'index.db', embedder_model='test',
-        reranker_model='test', sources=sources_from_admission_report(report), admission_report=report,
-        ignore_patterns=('docs/secret.md',),
-    )
-    secret, keep = root / 'docs' / 'secret.md', root / 'docs' / 'keep.md'
-    with counted_opens(secret, keep) as opens:
-        assert delta.unchanged_source_projection(config, secret) is None
-        assert delta.unchanged_source_projection(config, keep) is None
-    # The file discovery still takes is hashed, which shows the count sees the reader's opens.
-    assert opens[secret] == 0 and opens[keep] > 0
 
 
 @pytest.mark.parametrize(('declared', 'path', 'within'), [

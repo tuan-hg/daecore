@@ -1,4 +1,4 @@
-"""Filesystem traversal boundaries shared by admission and declared sources."""
+"""Filesystem traversal boundaries shared by discovery and declared sources."""
 from __future__ import annotations
 
 import os
@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from daecore.admission.discovery import discover_candidates_with_report
+from daecore.config import packaged_default_ignore_patterns
+from daecore.eligibility import walk_discovered
+from daecore.ignore_policy import WorkspaceIgnore
 
 
 def test_discovers_documents_beyond_six_directory_levels(tmp_path):
@@ -20,7 +22,7 @@ def test_discovers_documents_beyond_six_directory_levels(tmp_path):
     directory.mkdir(parents=True)
     (directory / "note.md").write_text("# Deep knowledge", encoding="utf-8")
 
-    candidates, excluded, _report = discover_candidates_with_report(tmp_path)
+    candidates, excluded, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
 
     assert [candidate.rel_path for candidate in candidates] == [
         "/".join([*parts, "note.md"])
@@ -40,7 +42,7 @@ def test_long_path_is_discovered_with_a_logical_relative_identity(tmp_path):
         reachable_path.parent.mkdir(parents=True)
         reachable_path.write_text("# Long-path knowledge", encoding="utf-8")
 
-        candidates, _excluded, _report = discover_candidates_with_report(tmp_path)
+        candidates, _excluded, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
 
         assert [candidate.rel_path for candidate in candidates] == [
             f"docs/{long_directory.name}/knowledge.md"
@@ -70,7 +72,7 @@ def test_directory_alias_cycle_is_deduplicated(tmp_path):
     (docs / "note.md").write_text("# One document", encoding="utf-8")
     _directory_symlink_or_skip(tmp_path, docs / "cycle")
 
-    candidates, _excluded, _report = discover_candidates_with_report(tmp_path)
+    candidates, _excluded, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
 
     assert [candidate.rel_path for candidate in candidates] == ["docs/note.md"]
 
@@ -84,14 +86,14 @@ def test_directory_alias_outside_workspace_is_reported_logically(tmp_path):
     (outside / "outside.md").write_text("# Outside", encoding="utf-8")
     _directory_symlink_or_skip(outside, workspace / "external")
 
-    candidates, excluded, _report = discover_candidates_with_report(workspace)
+    candidates, excluded, _report = walk_discovered(workspace, ignore_rules=WorkspaceIgnore(workspace, packaged_default_ignore_patterns()))
 
     assert [candidate.rel_path for candidate in candidates] == ["inside.md"]
-    outside_receipt = next(
+    exclusion = next(
         item for item in excluded if "outside traversal boundary" in item.reason
     )
-    assert outside_receipt.rel_path == "external"
-    assert "\\\\?\\" not in outside_receipt.rel_path
+    assert exclusion.rel_path == "external"
+    assert "\\\\?\\" not in exclusion.rel_path
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows filesystems ignore case")
@@ -107,7 +109,7 @@ def test_noise_exclusion_outside_a_repository_ignores_case_on_windows(tmp_path):
     (copy / "README.md").write_text("# Renamed copy", encoding="utf-8")
     (tmp_path / "knowledge.md").write_text("# Workspace knowledge", encoding="utf-8")
 
-    candidates, excluded, _report = discover_candidates_with_report(tmp_path)
+    candidates, excluded, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
 
     rels = {candidate.rel_path for candidate in candidates}
     assert "knowledge.md" in rels

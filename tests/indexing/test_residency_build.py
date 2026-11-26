@@ -265,26 +265,28 @@ def _build_recording_events(cfg, monkeypatch, *, snapshot, release_error=False):
     return events
 
 
-def test_build_releases_source_snapshots_when_model_release_fails(tmp_path, monkeypatch):
-    from daecore.retrieval.build import discovery
+def test_build_releases_checked_inputs_when_model_release_fails(tmp_path, monkeypatch):
+    from daecore.parsers import captured_source_path
+    from daecore.retrieval.build import source
+    from daecore.storage.index import generations
 
     cfg = _register_one(tmp_path)
-    cleaned = []
-    release = discovery.release_discovery_content_snapshot
+    parse = source.parse_source_path
+    copies = []
 
-    def observed(config):
-        result = release(config)
-        cleaned.append(config)
-        return result
+    def observe(owner, path, root):
+        checked = captured_source_path(path)
+        assert checked is not None and checked != path and checked.read_bytes() == path.read_bytes()
+        copies.append(checked)
+        return parse(owner, path, root)
 
-    monkeypatch.setattr(discovery, 'release_discovery_content_snapshot', observed)
+    monkeypatch.setattr(source, 'parse_source_path', observe)
     with pytest.raises(RuntimeError, match='embedding release failed'):
         _build_recording_events(cfg, monkeypatch, snapshot=_ROOMY, release_error=True)
-    assert len(cleaned) == 1
-
-
-
-
+    assert copies and all(not path.exists() for path in copies)
+    # A retry can take the writer's lease. The failed release did not publish the candidate.
+    with generations.generation_lease(cfg.index_path):
+        assert not generations.index_exists(cfg.index_path)
 
 
 # --------------------------------------------------------------------------

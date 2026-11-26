@@ -16,7 +16,14 @@ pytestmark = pytest.mark.usefixtures('isolated_daecore_home')
 
 
 def _config(tmp_path):
-    return SimpleNamespace(index_path=tmp_path / "index.db", sources=(), resources=configuration.ResourcesConfig())
+    from dataclasses import replace
+
+    from daecore.paths import home
+    from tests._authority_fixtures import write_authority
+
+    home().mkdir(exist_ok=True)
+    write_authority(home())
+    return replace(configuration.load_config(), index_path=tmp_path / 'index.db')
 
 
 def test_refresh_all_rebuilds_an_existing_memory_only_index(
@@ -41,12 +48,12 @@ def test_refresh_all_rebuilds_an_existing_memory_only_index(
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice", lambda: None,
     )
-    calls: list[str] = []
+    calls = []
     from daecore.retrieval import rebuild
 
     monkeypatch.setattr(
         rebuild, "build_global_index",
-        lambda _cfg, _registry: calls.append("global")
+        lambda _cfg, _registry, *, cold, **options: calls.append(("global", cold))
         or {"chunk_count": 0, "memory_rows": 1},
     )
 
@@ -55,7 +62,7 @@ def test_refresh_all_rebuilds_an_existing_memory_only_index(
     ))
 
     assert rc == 0
-    assert calls == ["global"]
+    assert calls == [("global", False)]
 
 
 @pytest.mark.parametrize('population', ['chunk', 'overflow_parent', 'file_without_passages'])

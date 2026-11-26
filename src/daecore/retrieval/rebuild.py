@@ -8,10 +8,8 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from daecore import envconf, exception_text, file_probe
 from daecore.retrieval.index_state import (
@@ -19,9 +17,13 @@ from daecore.retrieval.index_state import (
 )
 from daecore.retrieval.index_state import memory_only_index_exists as memory_only_index_exists
 
-if TYPE_CHECKING:
-    from daecore.config import Config
-    from daecore.retrieval.build.source_selection import CapturedSources
+
+@dataclass(frozen=True)
+class RefreshRequest:
+    """The operator's selection before preflight estimates the work and memory it will need."""
+
+    root: Path | None
+    cold: bool
 
 
 @dataclass(frozen=True)
@@ -148,220 +150,306 @@ def wait_for_manual_build(run_build, *, on_wait=None):
             time.sleep(min(2.0, remaining))
 
 
-def rebuild_index(
-    config, registry, *, workspace_id=None, cold=False,
-    workspace_config_overrides=None, precommit_validator=None,
-    yield_to_manual_priority=False,
-    persist_workspace_availability=True,
-    checked_sources=None,
-):
-    """Select one full or scoped rebuild of the same kernel.
-
-    This is an execution boundary, not operation admission. The caller has
-    already resolved its allowed sources and owns any outer recovery fence.
-    A fenced restore can observe roots without changing configuration; every
-    ordinary refresh also publishes those observations to the registry.
-    """
+def rebuild_index(config, registry, *, workspace_id=None, cold=False, workspace_config_overrides=None,
+                  precommit_validator=None, yield_to_manual_priority=False, persist_workspace_availability=True,
+                  restore=None, documents_sealed=None, refresh_request: RefreshRequest | None = None):
+    """Dispatch a build request. All authoritative decisions are made under the generation lease."""
+    options = dict(workspace_config_overrides=workspace_config_overrides, precommit_validator=precommit_validator,
+                   yield_to_manual_priority=yield_to_manual_priority)
+    if refresh_request is not None:
+        options['refresh_request'] = refresh_request
     if workspace_id is not None:
-        if not persist_workspace_availability:
-            raise ValueError('read-only workspace observations require a fenced whole-index rebuild')
-        if cold or precommit_validator is not None or checked_sources is not None:
-            raise ValueError('workspace rebuild received whole-index publication options')
-        options = {}
-        if workspace_config_overrides is not None:
-            options['workspace_config_overrides'] = workspace_config_overrides
-        if yield_to_manual_priority:
-            options['yield_to_manual_priority'] = True
+        if cold or restore or not persist_workspace_availability:
+            raise ValueError('a cold build or restore requires a whole-index request')
         return build_workspace_index(config, registry, workspace_id, **options)
-    options = {}
-    for name, value in (
-        ('workspace_config_overrides', workspace_config_overrides),
-        ('precommit_validator', precommit_validator),
-        ('checked_sources', checked_sources),
-    ):
-        if value is not None:
-            options[name] = value
-    if cold:
-        options['cold'] = True
-    if yield_to_manual_priority:
-        options['yield_to_manual_priority'] = True
-    if not persist_workspace_availability:
-        options['persist_workspace_availability'] = False
-    return build_global_index(config, registry, **options)
+    return build_global_index(config, registry, cold=cold, persist_workspace_availability=persist_workspace_availability,
+                              restore=restore, documents_sealed=documents_sealed, **options)
 
 
-def build_global_index(
-    config: Config,
-    registry,
-    *,
-    cold: bool = False,
-    persist_workspace_availability: bool = True,
-    workspace_config_overrides: dict[str, Config | None] | None = None,
-    precommit_validator: Callable[[Path], None] | None = None,
-    target_encryption_key: bytes | None = None,
-    yield_to_manual_priority: bool = False,
-    checked_sources: CapturedSources | None = None,
-    restore_memory_only: bool = False,
-) -> dict:
-    """Pin the corpus policy and build a full generation under the lease.
+def build_global_index(config, registry, **options) -> dict:
+    """Acquire the generation lease once and record the elapsed time of a completed global publication."""
+    from daecore.retrieval.build import global_build
+    from daecore.storage.index import generations
 
-    A completed publication records the elapsed time for reports after the
-    lease is released. A withheld publication keeps the prior duration.
-    """
-    from daecore.retrieval.build import discovery, global_build
-    from daecore.storage.index import generations as gens
-
-    config = discovery._pin_build_authority_revision(config, registry)
     started = time.perf_counter()
-    with gens.generation_lease(config.index_path):
-        result = rebuild_index_leased(
-            config,
-            registry,
-            cold=cold,
-            persist_workspace_availability=persist_workspace_availability,
-            workspace_config_overrides=workspace_config_overrides,
-            precommit_validator=precommit_validator,
-            target_encryption_key=target_encryption_key,
-            yield_to_manual_priority=yield_to_manual_priority,
-            checked_sources=checked_sources,
-            restore_memory_only=restore_memory_only,
-        )
-    global_build.finish_global_build(config, result, started=started)
+    with generations.generation_lease(config.index_path):
+        result = rebuild_index_leased(config, registry, **options)
+        global_build.finish_global_build(config, result, started=started)
     return result
 
 
-def build_workspace_index(
-    config: Config,
-    registry,
-    workspace_id: str,
-    *,
-    workspace_config_override: Config | None = None,
-    workspace_config_overrides: dict[str, Config | None] | None = None,
-    yield_to_manual_priority: bool = False,
-) -> dict:
-    """Incrementally (re)index ONLY `workspace_id` into the shared global index,
-    surgically replacing that workspace's rows in one transaction and leaving
-    every OTHER workspace + the memory store untouched. `daecore add <dir>`
-    uses this so adding/updating one repo is O(that repo), not O(all registered
-    workspaces) -- no re-walk / re-admit / re-embed of the others.
+def build_workspace_index(config, registry, workspace_id, *, workspace_config_override=None,
+                          workspace_config_overrides=None, **options) -> dict:
+    """Acquire the lease before resolving the serving generation or choosing a scoped or full build."""
+    from daecore.storage.index import generations
 
-    Falls back to the trusted full `build_global_index` whenever a scoped update
-    is not provably safe: the index is absent or empty (nothing to merge into),
-    or the on-disk embedder differs from the configured one (every stored
-    vector would be a stale / dim-mismatched cache miss). An index holding only
-    memory still takes the scoped path for its first workspace; document writes
-    judge memory citations again in the same transaction.
+    if workspace_config_override is not None:
+        if workspace_config_overrides is not None:
+            raise ValueError('two approvals were supplied for one workspace')
+        workspace_config_overrides = {workspace_id: workspace_config_override}
+    with generations.generation_lease(config.index_path):
+        return rebuild_index_leased(config, registry, workspace_id=workspace_id,
+                                    workspace_config_overrides=workspace_config_overrides, **options)
 
-    Embeddings are computed BEFORE the write transaction (ONNX inference is slow);
-    the delete+insert+meta then commit atomically, so a mid-embed failure leaves
-    the live index untouched and a tx error rolls back cleanly.
 
-    The surgical replacement runs against a fresh GENERATION copy of the
-    serving index (``VACUUM INTO`` — consistent under a concurrent WAL
-    writer), installed by atomic pointer flip only after the transaction
-    commits and the artifact passes quick_check. The serving generation is
-    never written, so a live daemon's own index writers cannot interleave
-    with this out-of-process build.
-    """
-    from daecore.retrieval import workspace_resolution
-    from daecore.retrieval.build import discovery, global_build, results, workspace_build
-    from daecore.storage.index import generations as gens
-    from daecore.storage.index import metadata, model_policy
+def _finish_publication(basis: dict, outcomes: dict, unavailable: dict) -> None:
+    from daecore.retrieval.build import precommit
+    from daecore.retrieval.build.publication import _clear_corpus_watcher_pause
+    from daecore.workspace.availability import finish_catchup
+    from daecore.workspace.registry import load_registry
 
-    # Intentionally NOT residency-gated: a scoped/delta update is BuildClass.DELTA,
-    # which never escalates to the offline path (it degrades to the least
-    # restrictive non-offline mode instead), so there is nothing for a gate to
-    # decide here. The full-build fallback below re-enters `build_global_index`,
-    # which gates as FULL/COLD.
-    src_path = Path(config.index_path)
-    serving, _pointer_repair_required = global_build.resolve_rebuild_source(src_path)
-    entry = next(
-        (e for e in registry.workspaces if e.workspace_id == workspace_id), None,
+    _clear_corpus_watcher_pause(scope=basis['scope'])
+    if basis['restore'] is not None:
+        return
+    registry = load_registry()
+    revision = precommit.ConfigRevision(**basis['config_revision'])
+    for key, outcome in outcomes.items():
+        if outcome not in ('settled', 'approved'):
+            continue
+        entry = registry.get(key)
+        if revision.includes_entry(entry):
+            finish_catchup(entry, {'unavailable_workspaces': unavailable})
+        else:
+            unavailable[key] = 'availability changed after publication; catch-up remains pending'
+
+
+def _complete_served(config, *, encryption_key=None):
+    """Finish a served handoff before starting another build. The caller holds the generation lease."""
+    from contextlib import closing
+
+    from daecore.retrieval.build import global_build, ledger_publication
+    from daecore.retrieval.build.results import PublicationCompletion
+    from daecore.schema_versions import INDEX_SCHEMA_VERSION
+    from daecore.storage.index import connections, metadata
+
+    path, broken = global_build.resolve_rebuild_source(config.index_path)
+    if broken or not file_probe.path_exists(path):
+        return None
+    try:
+        with closing(connections.open_db_readonly(path, encryption_key=encryption_key, allow_wal=True,
+                                                  metadata_only=True)) as conn:
+            if metadata.get_meta(conn, 'schema_version') != str(INDEX_SCHEMA_VERSION):
+                return None
+        if ledger_publication.complete_ledger_publication(
+                config, target_encryption_key=encryption_key, after_switch=lambda basis, outcomes: _finish_publication(basis, outcomes, {})):
+            return PublicationCompletion()
+    except Exception as exc:  # noqa: BLE001 - report the served handoff that cannot finish; never replace it
+        return PublicationCompletion(reason=f'could not complete the served publication: {exc}')
+    return None
+
+
+def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, workspace_config_overrides=None,
+                         precommit_validator=None, target_encryption_key=None, yield_to_manual_priority=False,
+                         persist_workspace_availability=True, restore=None, documents_sealed=None, restore_memory_only=False,
+                         refresh_request: RefreshRequest | None = None):
+    """Resolve, build and publish this request under the generation lease its caller already holds."""
+    import sys
+    from contextlib import closing, nullcontext
+    from dataclasses import replace
+    from datetime import UTC, datetime
+
+    from daecore import term
+    from daecore.config import load_authority_document, resolve_workspace_policy
+    from daecore.memory.store import ensure_master_key_provisioned
+    from daecore.retrieval import embedders
+    from daecore.retrieval.build import (
+        candidate,
+        discovery,
+        global_build,
+        ledger_candidate,
+        ledger_publication,
+        results,
+        state,
     )
-    if entry is not None and entry.disabled:
-        raise ValueError(
-            f"workspace {entry.display_name!r} is disabled and cannot be "
-            f"rebuilt — enable it with `daecore enable {entry.display_name}` "
-            "first"
-        )
-    if workspace_config_overrides is None:
-        workspace_config_overrides = (
-            {workspace_id: workspace_config_override}
-            if workspace_config_override is not None else None
-        )
-    elif workspace_config_override is None:
-        workspace_config_override = workspace_config_overrides.get(workspace_id)
-    if (workspace_config_overrides is not None and workspace_id in workspace_config_overrides
-            and workspace_config_overrides[workspace_id] is None):
-        return results.publication_result(
-            mode='workspace', skipped=[workspace_id], publication_incomplete='workspace-unavailable-at-approval',
-        )
-    if workspace_build.workspace_refresh_requires_global(config, registry, workspace_id):
-        return build_global_index(
-            config, registry,
-            workspace_config_overrides=workspace_config_overrides,
-            yield_to_manual_priority=yield_to_manual_priority,
-        )
+    from daecore.storage.index import connections, generations, metadata
+    from daecore.workspace.availability import prepare_refresh
+    from daecore.workspace.intake import WorkspaceApproval
+    from daecore.workspace.registry import load_registry
 
-    config = discovery._pin_build_authority_revision(config, registry)
-    effective_embedder = config.embedder_model
-    effective_dim = model_policy.infer_embed_dim(effective_embedder)
-
+    ensure_master_key_provisioned(config)
+    recovered = _complete_served(config, encryption_key=target_encryption_key)
+    if recovered is not None and not recovered.complete:
+        return results.publication_result(publication_incomplete=recovered.reason)
     if config.authority_geometry_hash is not None:
-        from daecore.workspace.availability import prepare_refresh
+        live = load_registry()
+        if workspace_config_overrides is not None and not live.same_registrations(registry):
+            raise ValueError('workspace registration changed after approval')
+        registry = live
+    config = discovery._pin_build_authority_revision(config, registry)
+    base = Path(config.index_path)
+    hard_refresh = False
+    if refresh_request is not None:
+        from daecore.config import hard_refresh_required
+        from daecore.workspace.scope import workspace_owning_path
 
-        registry, unavailable = prepare_refresh(registry, {workspace_id})
+        hard_refresh = workspace_config_overrides is None and hard_refresh_required(config)
+        waiting = generations.next_generation_candidate(base) if hard_refresh else None
+        if refresh_request.root is not None:
+            selected = workspace_owning_path(registry, refresh_request.root)
+            if selected is None and waiting:
+                generations.refuse_next_generation_candidate(base)
+            selected_id = None if selected is None else selected.workspace_id
+            if (workspace_id is not None and workspace_id != selected_id) or (selected is None and not hard_refresh):
+                raise ValueError('the requested workspace is no longer registered at this path')
+            workspace_id = selected_id
+        # A missing or incompatible predecessor can still have a compatible unfinished first build.
+        # Only an explicit cold request discards that work without first assessing it.
+        cold = refresh_request.cold or (hard_refresh and waiting is None)
+    enabled = registry.enabled_workspaces()
+    if workspace_id is not None:
         entry = registry.get(workspace_id)
         if entry is None:
-            raise ValueError('workspace is no longer registered')
-        if unavailable:
-            return results.publication_result(
-                mode='workspace', skipped=[workspace_id], unavailable_workspaces=unavailable,
-                publication_incomplete='workspace-unavailable',
-            )
+            raise ValueError(f'workspace {workspace_id!r} is no longer registered')
+        if entry.disabled:
+            raise ValueError(f'workspace {entry.display_name!r} is disabled; run daecore enable {entry.display_name}')
+    if not enabled:
+        if registry.workspaces and not restore_memory_only:
+            raise discovery.EmptyRebuildError('every registered workspace is disabled; run daecore enable <workspace>')
+        if derived_index_artifacts_exist(config) and not memory_only_index_exists(config):
+            raise discovery.EmptyRebuildError('no workspace is enabled and the existing index may contain documents')
+    elif restore_memory_only:
+        raise ValueError('a memory-only restore requires no enabled workspaces')
 
-    pcfg = workspace_config_override or workspace_resolution.resolve_workspace_config(
-        entry, embedder_model=effective_embedder, freeze_inputs=True,
-    )
-    if pcfg is None:
-        return build_global_index(config, registry, yield_to_manual_priority=yield_to_manual_priority)
-    if pcfg.workspace_id != workspace_id:
-        pcfg = replace(pcfg, workspace_id=workspace_id)
-    # Lets an operator force a populated→empty scoped wipe past the fail-closed
-    # guards when the rows are replaced.
-    allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
-    watermark = metadata.IndexWatermark.now()
-    with gens.generation_lease(src_path):
-        return rebuild_index_leased(
-            config, registry, workspace=pcfg, entry=entry, serving=serving,
-            embedder_dim=effective_dim, allow_empty=allow_empty, watermark=watermark,
-        )
+    serving, broken = global_build.resolve_rebuild_source(base)
+    predecessor = serving if file_probe.path_exists(serving) else None
+    scope = workspace_id if predecessor is not None and not (broken or cold or hard_refresh) else None
+    overrides = workspace_config_overrides or {}
+    if overrides.keys() - {entry.workspace_id for entry in enabled}:
+        raise ValueError('approved workspace identity does not match its registry entry')
+    document = load_authority_document()
+    while True:
+        entries = enabled if scope is None else [registry.get(scope)]
+        registry, unavailable = prepare_refresh(registry, {e.workspace_id for e in entries}, persist=persist_workspace_availability)
+        workspaces = []
+        approvals = {}
+        for original in entries:
+            key = original.workspace_id
+            entry = registry.get(key)
+            workspace = ledger_candidate.CandidateWorkspace.from_policy(config, entry, resolve_workspace_policy(document, key))
+            if key in overrides and overrides[key] is not None:
+                approved = overrides[key]
+                if not isinstance(approved, WorkspaceApproval):
+                    raise ValueError('approved workspace identity does not match its registry entry')
+                approved.validate(entry)
+                approvals[key] = approved.selection
+                workspace = replace(workspace, approved_identity=approved.root_identity)
+            elif workspace_config_overrides is not None:
+                unavailable[key] = 'unavailable when sources were approved'
+            if key in unavailable:
+                workspace = replace(workspace, config=None)
+            workspaces.append(workspace)
+        if scope is not None and scope in unavailable:
+            return results.publication_result(mode='workspace', skipped=[scope], unavailable_workspaces=unavailable,
+                                              publication_incomplete='workspace-unavailable')
+        inputs = dict(workspaces=tuple(workspaces), serving_path=predecessor, target_encryption_key=target_encryption_key,
+                      approvals=approvals, restore=restore, scope=scope, reuse_inference_artifacts=not cold,
+                      requested_workspace=workspace_id)
+        start = ledger_candidate.ledger_start(config, **inputs)
+        if scope is None or start.start == 'copy':
+            break
+        # A new layout cannot copy the other workspaces. Recompute the whole population; retain the request
+        # in the basis so another workspace's refresh cannot adopt this build.
+        scope = None
+    if unavailable:
+        term.step('skip', 'Unavailable workspace roots excluded',
+                  detail='; '.join(f'{key} ({registry.get(key).root_path}): {reason}'
+                                   for key, reason in unavailable.items()), stream=sys.stderr)
+    assessment = None
+
+    def may_adopt(path):
+        nonlocal assessment
+        if cold:
+            return False
+        assessment = candidate.assess_ledger_candidate(path, expected_contract=start.contract,
+                                                       expected_basis_sha256=start.basis_sha256,
+                                                       encryption_key=target_encryption_key)
+        if not assessment.resumable:
+            if workspace_id is not None:
+                # A scoped refresh cannot retire a whole-index candidate or another workspace's work.
+                # Only retire its own candidate, when this request now requires another basis.
+                with closing(connections.open_db_readonly(path, encryption_key=target_encryption_key,
+                                                          metadata_only=True, allow_wal=True)) as stopped:
+                    from daecore.schema_versions import INDEX_SCHEMA_VERSION
+
+                    if metadata.get_meta(stopped, 'schema_version') != str(INDEX_SCHEMA_VERSION):
+                        generations.refuse_next_generation_candidate(base)
+                    handoff = state.read_ledger_handoff(stopped)
+                    if handoff is None:
+                        generations.refuse_next_generation_candidate(base)
+                    basis = handoff.basis_json or state.read_ledger_build_record(stopped).basis_json
+                    if json.loads(basis)['requested_workspace'] != workspace_id:
+                        generations.refuse_next_generation_candidate(base)
+            return False
+        with (closing(connections.open_db_readonly(path, encryption_key=target_encryption_key,
+                                                   metadata_only=True, allow_wal=True)) as stopped,
+              closing(connections.open_db_readonly(predecessor, metadata_only=True, allow_wal=True))
+              if predecessor else nullcontext() as previous):
+            return ledger_publication.can_adopt(stopped, previous, finalized=assessment.finalized)
+
+    acquired = generations.adopt_or_begin_generation(base, adopt_probe=may_adopt)
+    if acquired.quarantined:
+        term.step('warn', 'Previous candidate kept aside', detail=', '.join(map(str, acquired.quarantined)),
+                  stream=sys.stderr)
+    if hard_refresh and not acquired.adopted:
+        cold = True
+        inputs['reuse_inference_artifacts'] = False
+    now = datetime.now(UTC)
+    target = acquired.target
+    if acquired.adopted and assessment.finalized:
+        with closing(connections.open_db_readonly(target, encryption_key=target_encryption_key, allow_wal=True,
+                                                  metadata_only=True)) as conn:
+            built = results.build_result(conn, embedded=0, cached=conn.execute(
+                'SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0], start=start.start,
+                start_reason=start.reason, build_id=state.read_finalized_build_receipt(conn).build_id,
+                outcomes=state.read_ledger_handoff(conn).outcomes)
+            if scope is None:
+                projection = json.loads(metadata.get_meta(conn, 'memory_projection_status') or '{}')
+                built.update(memory_projection_degraded=projection.get('status') == 'degraded',
+                             memory_rows=projection.get('projected', 0), memory_projection_error_type=projection.get('error_type'))
+    else:
+        if scope is None:
+            decision, lease = global_build._plan_build_residency(config, serving, cold=cold)
+        else:
+            decision = None
+            lease = embedders.BuildEmbedderLease(model_id=config.embedder_model)
+        try:
+            from daecore.retrieval.embedders import embed_passages
+
+            built = ledger_candidate.build_ledger_candidate(
+                config, **inputs, candidate_path=target, now=now, adopted=acquired.adopted,
+                embed=lambda passages: embed_passages(passages, lease), embedder=lease,
+                documents_sealed=documents_sealed, yield_to_manual_priority=yield_to_manual_priority,
+                residency_decision=decision, quarantined_files=len(acquired.quarantined))
+        finally:
+            lease.release()
+    if restore is not None and built.get('memory_projection_degraded'):
+        raise ValueError('restored memory projection is degraded')
+
+    def before_switch(path):
+        if precommit_validator is not None:
+            precommit_validator(path)
+        for ws in workspaces:
+            if ws.workspace_id in approvals:
+                overrides[ws.workspace_id].validate(ws.entry)
+
+    switch = ledger_publication.publish_ledger_candidate(
+        config, candidate_path=target, target_encryption_key=target_encryption_key, now=now,
+        built=None if acquired.adopted else built['build_id'],
+        approved=[(ws, approvals[ws.workspace_id]) for ws in workspaces if ws.workspace_id in approvals],
+        precommit_validator=before_switch, after_switch=lambda basis, outcomes: _finish_publication(basis, outcomes, unavailable))
+    result = results.publication_result({**built, **switch}, mode='workspace' if scope else 'cold' if cold else 'full',
+                                         unavailable_workspaces=unavailable)
+    if scope is not None:
+        result.update(scoped=True, workspace=scope)
+    return result
 
 
-def rebuild_index_leased(config, registry, *, workspace=None, **options):
-    """Build the selected scope while the caller holds the generation lease.
-
-    A scoped caller supplies the workspace it resolved during preflight,
-    including any approved inputs. A scoped request that fell back to a
-    full build enters here with the full build's options.
-    """
-    if workspace is not None:
-        from daecore.retrieval.build.workspace_build import build_workspace_index_leased
-
-        return build_workspace_index_leased(config, registry, workspace, **options)
-    from daecore.retrieval.build.global_build import build_global_index_leased
-
-    return build_global_index_leased(config, registry, **options)
-
-
-def rebuild_restored_memories(config, registry):
+def rebuild_restored_memories(config, registry, **options):
     """Publish restored memory when no workspace is enabled."""
     from daecore.workspace.registry import Registry
 
-    return build_global_index(
-        config, registry if registry is not None else Registry(), cold=True,
-        persist_workspace_availability=False, restore_memory_only=True,
-    )
+    return build_global_index(config, registry if registry is not None else Registry(), cold=True,
+                              persist_workspace_availability=False, restore_memory_only=True, **options)
 
 
 def addition_index_target(base):
@@ -466,22 +554,20 @@ def rebuild_while_leased(config, registry):
     daemon may have started on older settings, so the build takes the corpus
     policy saved in the settings file, as an operator refresh does.
     """
-    from daecore.retrieval.build import discovery
-
-    config = discovery._pin_build_authority_revision(config, registry)
     return rebuild_index_leased(config, registry, yield_to_manual_priority=True)
 
 
 def complete_interrupted_publication(config, registry):
     """Finish the already-selected generation; never replace it on failure."""
-    from daecore.retrieval.build import publication as build_publication
+    from daecore.storage.index import generations
 
-    return build_publication.complete_interrupted_publication(config, registry)
+    with generations.generation_lease(config.index_path):
+        return _complete_served(config)
 
 
 def rebuild_in_maintenance(
     config, *, before_publish, cold=False,
-    registry_override=None, workspace_config_overrides=None,
+    registry_override=None, workspace_config_overrides=None, refresh_request=None,
 ):
     """Rebuild inside the caller's existing transaction and publication gate.
 
@@ -496,5 +582,5 @@ def rebuild_in_maintenance(
     return rebuild_index(
         config, registry, cold=cold,
         workspace_config_overrides=workspace_config_overrides,
-        precommit_validator=before_publish,
+        precommit_validator=before_publish, refresh_request=refresh_request,
     )

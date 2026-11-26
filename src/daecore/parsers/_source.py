@@ -4,7 +4,7 @@ from __future__ import annotations
 import io
 import os
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,8 +39,23 @@ _EXTRACTION_SESSION: ContextVar = ContextVar('daecore_extraction_session', defau
 
 
 @contextmanager
+def parser_input_copy():
+    """Keep the input until this parse and any decoder reading it have finished."""
+    from daecore.document_extraction.session import ExtractionSession
+
+    inherited = _EXTRACTION_SESSION.get()
+    session = inherited or ExtractionSession()
+    with session.source_snapshot() as copy, (session if inherited is None else nullcontext()):
+        token = _EXTRACTION_SESSION.set(session)
+        try:
+            yield copy
+        finally:
+            _EXTRACTION_SESSION.reset(token)
+
+
+@contextmanager
 def source_text_overrides(mapping: Mapping[Path, Path | OverLimitInput] | None, *, extraction_session=None):
-    """Make disk-backed discovery copies authoritative for one parse pass."""
+    """Make the supplied copies authoritative for this parse pass."""
     from daecore.document_extraction.session import ExtractionSession
 
     inherited = _EXTRACTION_SESSION.get() if extraction_session is None else None
@@ -136,7 +151,7 @@ def held_source_text(filepath: Path, data: bytes):
 
 
 def read_source_text(filepath: Path) -> str:
-    """Read parser input, preferring an admission-frozen content snapshot."""
+    """Read the bytes held or captured for this parser input."""
     held = _HELD_SOURCE_TEXT.get()
     if held is not None and held[0] == lexical_path(filepath):
         return held[1]

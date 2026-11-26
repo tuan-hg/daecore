@@ -28,13 +28,13 @@ def test_source_validation_errors_are_stable(sources, message):
 def test_internal_provenance_is_opt_in_and_parser_options_are_copied():
     options = {'labels': ['TRAP']}
     raw = {'name': 'docs', 'path': 'docs', 'parser_options': options,
-           'origin': 'discovered', 'origin_subtype': 'cascade'}
+           'origin': 'discovered', 'origin_subtype': 'convention'}
     with pytest.raises(ConfigError, match='not configurable fields'):
         parse_sources([raw])
 
     [source] = parse_sources([raw], allow_internal_provenance=True)
 
-    assert (source.origin, source.origin_subtype) == ('discovered', 'cascade')
+    assert (source.origin, source.origin_subtype) == ('discovered', 'convention')
     assert source.parser == 'auto'
     assert source.parser_options == options
     assert source.parser_options is not options

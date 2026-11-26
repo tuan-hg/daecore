@@ -56,7 +56,7 @@ def _classifier_installed():
     return record.is_file() and json.loads(record.read_text(encoding='utf-8'))['installed'] is True
 
 
-def snapshot(*, probe_models=False, verify_vectors=True):
+def snapshot(*, probe_models=False, verify_vectors=True, expected_additions=None):
     from daecore.storage.index.generations import GenerationLeaseHeldError
 
     # Update starts the daemon before returning. Its initial maintenance can
@@ -64,14 +64,14 @@ def snapshot(*, probe_models=False, verify_vectors=True):
     deadline = time.monotonic() + 30
     while True:
         try:
-            return _snapshot(probe_models=probe_models, verify_vectors=verify_vectors)
+            return _snapshot(probe_models=probe_models, verify_vectors=verify_vectors, expected_additions=expected_additions)
         except GenerationLeaseHeldError:
             if time.monotonic() >= deadline:
                 raise
             time.sleep(0.2)
 
 
-def _snapshot(*, probe_models, verify_vectors):
+def _snapshot(*, probe_models, verify_vectors, expected_additions=None):
     from daecore.config import load_config
     from daecore.daemon.maintenance.status import read_maintenance_status
     from daecore.daemon.update.state import read_pending_update_state, read_update_state
@@ -125,6 +125,9 @@ def _snapshot(*, probe_models, verify_vectors):
         corpus_parent_rows = []
         parent_rows = []
         corpus_atoms = []
+        added_atoms = []
+        added = {"passages": {}, "parents": {}}
+        expected = expected_additions or added
         valid_corpus_vectors = 0 if verify_vectors else None
         memory_rows = {}
         memory_links = {}
@@ -183,7 +186,12 @@ def _snapshot(*, probe_models, verify_vectors):
                                     and np.isfinite(unpack_embedding(vector)).all()
                                 )
                             if row["parent_id"] is None or row["parent_id"] == row["id"]:
-                                corpus_atoms.append([row["source_uid"], _digest(row["content"])])
+                                atom = [row["source_uid"], _digest(row["content"])]
+                                corpus_atoms.append(atom)
+                                if row["id"] in expected["passages"]:
+                                    added_atoms.append(atom)
+                            if row["id"] in expected["passages"]:
+                                added["passages"][row["id"]] = _digest(row["content"])
                             # Every column: workspace, path, and metadata too.
                             corpus_rows.append(
                                 [row["id"], _row_digest({k: v for k, v in row.items() if k != "_embedding"})]
@@ -198,9 +206,12 @@ def _snapshot(*, probe_models, verify_vectors):
                 parent_rows = list(hydrate(conn.execute(
                     "SELECT * FROM chunk_parents WHERE memory_id IS NULL"
                 )))
-                corpus_atoms.extend(
-                    [row["source_uid"], _digest(row["content"])] for row in parent_rows
-                )
+                for row in parent_rows:
+                    atom = [row["source_uid"], _digest(row["content"])]
+                    corpus_atoms.append(atom)
+                    if row["id"] in expected["parents"]:
+                        added["parents"][row["id"]] = atom[1]
+                        added_atoms.append(atom)
                 corpus_parent_rows = sorted(_row_digest(row) for row in parent_rows)
                 # From the table, not a module: this probe also runs under the predecessor,
                 # whose modules are laid out as that release left them.
@@ -306,6 +317,21 @@ def _snapshot(*, probe_models, verify_vectors):
                 )
                 instance.release()
             result["classifier_placements"] = placements
+        if expected_additions:
+            from collections import Counter
+
+            retained = [row for row in corpus if row[0] not in added["passages"]]
+            # Identical source atoms can occur more than once. Subtract occurrences, not a set of hashes.
+            atoms = Counter(map(tuple, corpus_atoms)) - Counter(map(tuple, added_atoms))
+            result["addition_check"] = {
+                "added": added, "added_atoms": len(added_atoms),
+                "retained": {
+                    "corpus_chunks": len(retained), "corpus_parents": len(parent_rows) - len(added["parents"]),
+                    "corpus_atoms": atoms.total(), "corpus_atoms_sha256": _digest(sorted(atoms.elements())),
+                    "corpus_content_sha256": _digest(sorted(row[:2] for row in retained)),
+                    "corpus_vectors_sha256": _digest(sorted(retained)),
+                },
+            }
         return result
     finally:
         if store is not None:

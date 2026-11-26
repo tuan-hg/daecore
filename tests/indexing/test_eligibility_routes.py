@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from daecore.config import load_config
-from daecore.retrieval import embedders, freshness, rebuild
+from daecore.retrieval import embedders, rebuild
 from daecore.storage.index import connections
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 from tests._authority_fixtures import sync_authority_with_registry
@@ -39,7 +39,7 @@ _STANZA = '''[workspace."ws-a".ignore]
 patterns = ["build/", "docs/secret.md"]
 
 [workspace."ws-a".discovery]
-cascade = true
+enabled = true
 
 [[workspace."ws-a".sources]]
 name = "first"
@@ -82,30 +82,10 @@ def _directory_link(path, target) -> None:
         path.symlink_to(target, target_is_directory=True)
 
 
-def _stored_owners(index_path) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
-    """Each stored path with the sources its passages name, and the sources its parser records name."""
-    conn = connections.open_db(index_path)
-    try:
-        passages: dict[str, set[str]] = {}
-        parsers: dict[str, set[str]] = {}
-        for source, path in conn.execute('SELECT source, source_path FROM chunks WHERE memory_id IS NULL'):
-            passages.setdefault(path, set()).add(source)
-        for source, path in conn.execute(
-                "SELECT source_name, source_path FROM ingestion_report_entries WHERE entry_kind = 'parser'"):
-            parsers.setdefault(path, set()).add(source)
-        return passages, parsers
-    finally:
-        conn.close()
-
-
 def test_every_route_names_the_same_owner_for_every_file(tmp_path, monkeypatch):
     from daecore.config import load_authority_document, resolve_workspace_policy
     from daecore.eligibility import decide_path
     from daecore.ignore_policy import WorkspaceIgnore
-    from daecore.retrieval import workspace_resolution
-    from daecore.retrieval.build.inventory import capture_current_inventory
-    from daecore.retrieval.delta import matching_source
-    from daecore.server.watch_routing import corpus_event_route
 
     root = tmp_path / 'repo'
     for rel, body in _FILES.items():
@@ -122,37 +102,32 @@ def test_every_route_names_the_same_owner_for_every_file(tmp_path, monkeypatch):
         os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
         rebuild.build_global_index(config, load_registry())
 
-    passages, parsers = _stored_owners(config.index_path)
-    served = workspace_resolution.resolve_workspace_config(
-        entry, embedder_model=config.embedder_model, manifest_index_path=config.index_path,
-    )
-    # The publication check captures the same members, under the same sources, as the build's parser records.
-    captured: dict[str, set[str]] = {}
-    for item in capture_current_inventory([served]).items:
-        captured.setdefault(item.normalized_path, set()).add(item.source_name)
-    assert captured == parsers
-    policy = resolve_workspace_policy(load_authority_document(), 'ws-a')
+    from contextlib import closing
+
+    from daecore.eligibility import survey_workspace
+    from daecore.storage.index import file_ledger
+
+    policy = resolve_workspace_policy(load_authority_document(), entry.workspace_id)
+    ignore = WorkspaceIgnore(root, policy.ignore_patterns)
+    survey = survey_workspace(root, declarations=policy.sources, discovers=True, ignore_rules=ignore)
+    assert survey.complete
+    with closing(connections.open_db_readonly(config.index_path)) as conn:
+        rows = file_ledger.read_files(conn, entry.workspace_id)
+        passages = {p[0]: (p[1], p[2]) for p in conn.execute(
+            'SELECT DISTINCT source_path,origin,source FROM chunks WHERE memory_id IS NULL')}
+    assert rows.keys() == survey.files.keys()
     answers = {}
     for rel in (*_FILES, _LINKED):
-        path = root / rel
-        verdict = decide_path(root, path, declarations=policy.sources, discovers=True,
-                              ignore_rules=WorkspaceIgnore(root, policy.ignore_patterns))
-        match = matching_source(served, path)
-        answers[rel] = (verdict.lane, verdict.owner, verdict.also)
+        verdict = decide_path(root, root / rel, declarations=policy.sources, discovers=True, ignore_rules=ignore)
+        answers[rel] = verdict.lane, verdict.owner, verdict.also
         if verdict.lane is None:
-            assert match is None and rel not in passages and rel not in parsers, rel
+            assert rel not in rows and rel not in passages
             continue
-        owner = match[0]
-        assert corpus_event_route(served, path) == verdict.lane, rel
-        # With the same parser options, a build stores a file's passages once, under the first source that selects it.
-        assert passages[verdict.rel_path] == {owner.name}, rel
-        if verdict.lane == 'declared':
-            assert owner.name == verdict.owner, rel
-            # Each declaration that selects a file still keeps its own parser record.
-            assert parsers[verdict.rel_path] == {verdict.owner, *verdict.also}, rel
-        else:
-            assert owner.origin == 'discovered' and parsers[verdict.rel_path] == {owner.name}, rel
-    assert corpus_event_route(served, root / 'docs' / 'secret.md') is None
+        key = verdict.rel_path
+        row = rows[key]
+        assert (row.lane, row.source_name) == (verdict.lane, verdict.owner)
+        assert passages[key] == (verdict.lane, verdict.owner or 'discovered')
+        assert tuple(survey.selectors.get(key, ())) == ((verdict.owner, *verdict.also) if verdict.owner else ())
     assert answers == {
         'docs/guide.md': ('discovered', None, ()), 'docs/secret.md': (None, None, ()),
         'CHANGELOG.md': ('discovered', None, ()), 'notes/empty.md': (None, None, ()),
@@ -161,5 +136,3 @@ def test_every_route_names_the_same_owner_for_every_file(tmp_path, monkeypatch):
         'pyproject.toml': ('declared', 'project', ()), 'real/x.md': ('declared', 'first', ('named',)),
         _LINKED: ('declared', 'first', ('named',)),
     }
-    # Sync finds nothing to catch up right after the build.
-    assert freshness.workspace_matches_index(served)

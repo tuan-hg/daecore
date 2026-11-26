@@ -16,10 +16,11 @@ from threading import Lock
 
 STAGES = ('worker_wait', 'reader_wait', 'model_queue_wait', 'query_embedding',
           'search', 'reranking', 'reply', 'other')
-# One file update, in the order the work happens. `admission` decides whether
-# discovery takes a discovered file; waiting for the embedder is separate from
-# embedding.
-FILE_UPDATE_STAGES = ('lookup', 'admission', 'read', 'decode', 'structure', 'packing',
+# One file update, in the order the work happens. `open` opens the served index
+# and checks it can hold the file's passages; `write` is the transaction that
+# stores the file's passages and record; waiting for the embedder is separate
+# from embedding.
+FILE_UPDATE_STAGES = ('open', 'read', 'decode', 'structure', 'packing',
                       'model_queue_wait', 'embedding', 'write', 'other')
 _DECLARED = frozenset(STAGES) | frozenset(FILE_UPDATE_STAGES)
 

@@ -39,11 +39,11 @@ def test_terminal_titles_do_not_echo_the_typed_command() -> None:
 def test_refresh_build_paths_do_not_write_around_terminal_renderer() -> None:
     """Raw prints corrupt the lifecycle flow and leave frozen progress rows."""
     root = Path(__file__).resolve().parents[2]
+    retrieval = root / 'src' / 'daecore' / 'retrieval'
     paths = [
-        root / 'src' / 'daecore' / 'retrieval' / 'delta.py',
-        root / 'src' / 'daecore' / 'retrieval' / 'embedders.py',
-        root / 'src' / 'daecore' / 'retrieval' / 'freshness.py',
-        *(root / 'src' / 'daecore' / 'retrieval' / 'build').glob('*.py'),
+        *(retrieval / name for name in ('rebuild.py', 'file_ingest.py', 'file_passages.py', 'file_turns.py',
+                                        'sweep.py', 'embedders.py', 'freshness.py')),
+        *(retrieval / 'build').glob('*.py'),
     ]
     offenders: list[str] = []
     for path in paths:

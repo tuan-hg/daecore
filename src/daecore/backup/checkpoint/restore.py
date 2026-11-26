@@ -6,7 +6,7 @@ import os
 import shutil
 import uuid
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -594,7 +594,7 @@ def _bind_restored_custody(
 
 
 def _enforce_erasure_authority(
-    config: Any, home: Path, master_key: bytes | None, *, generation_floor: int, checked_sources,
+    config: Any, home: Path, master_key: bytes | None, *, generation_floor: int, texts,
 ) -> int:
     """Converge the unpublished restored state against permanent decisions.
 
@@ -605,6 +605,7 @@ def _enforce_erasure_authority(
     from contextlib import nullcontext
 
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, erasure_admission
+    from daecore.memory.correction_dependencies import source_view
     from daecore.memory.exclusion_recovery import converge_exclusions
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.security.key_material import derive_memory_key
@@ -621,7 +622,7 @@ def _enforce_erasure_authority(
                                      master_key=master_key)
         if snapshot.generation == 0:
             return 0
-        proof = (checked_sources.dependency_view() if checked_sources is not None
+        proof = (source_view(texts) if texts is not None
                  else nullcontext((lambda _identity: set(), None)))
         with proof as (references, deadline), ErasureAuthority.open(home, master_key=master_key) as authority:
             counts = converge_exclusions(store, snapshot.exclusions, source_references=references,
@@ -630,20 +631,6 @@ def _enforce_erasure_authority(
         return counts.records_deleted
     finally:
         store.close()
-
-
-@contextmanager
-def _capture_restore_sources(config):
-    from daecore.retrieval.build.source_selection import capture_sources
-    from daecore.workspace.registry import load_registry
-
-    registry = load_registry()
-    if registry is None or not registry.enabled_workspaces():
-        # A memory-only restore has no workspace source snapshots to retain.
-        yield None
-    else:
-        with capture_sources(config, registry) as sources:
-            yield sources
 
 
 def _prepare_restored_memory(config: Any, master_key: bytes | None) -> None:
@@ -681,7 +668,7 @@ def _prepare_restored_memory(config: Any, master_key: bytes | None) -> None:
         store.close()
 
 
-def _rebuild_derived_index(config: Any, *, required: bool, checked_sources) -> int | None:
+def _rebuild_derived_index(config: Any, *, required: bool, restore: str, documents_sealed) -> int | None:
     """Build one clean derived generation from restored canonical state."""
     from daecore.retrieval.rebuild import rebuild_index, rebuild_restored_memories
     from daecore.storage.index.generations import manual_build_priority
@@ -690,13 +677,14 @@ def _rebuild_derived_index(config: Any, *, required: bool, checked_sources) -> i
     registry = load_registry()
     memory_only = registry is None or not registry.enabled_workspaces()
     if memory_only and not required:
+        documents_sealed(None)
         return None
     with manual_build_priority("checkpoint restore"):
         if memory_only:
-            result = rebuild_restored_memories(config, registry)
+            result = rebuild_restored_memories(config, registry, restore=restore, documents_sealed=documents_sealed)
         else:
             result = rebuild_index(config, registry, cold=True, persist_workspace_availability=False,
-                                   checked_sources=checked_sources)
+                                   restore=restore, documents_sealed=documents_sealed)
     incomplete = result.get("publication_incomplete")
     if incomplete:
         raise CheckpointError(
@@ -825,7 +813,6 @@ def _restore_checkpoint_owned(
 
         with (
             exclusive_publication(),
-            ExitStack() as resources,
             backup_core.RESTORE_ROLLBACK_FAMILY.allocate(home, journal_id) as rollback_work,
             WorkArea(home).allocate('restore-stage', work_id=journal_id, reason='restore stage is no longer in use') as stage_work,
         ):
@@ -860,19 +847,28 @@ def _restore_checkpoint_owned(
                     if plan.custody_binding_required:
                         _bind_restored_custody(config, home, master_key)
                     record_count = _verify_live_state(home, manifest, master_key)
-                    sources = resources.enter_context(_capture_restore_sources(config))
-                    erasure_refused_count = _enforce_erasure_authority(
-                        config, home, master_key, generation_floor=plan.erasure_generation, checked_sources=sources,
-                    )
-                    record_count -= erasure_refused_count
-                    crashpoint('restore-converged-pre-index')
-                    _prepare_restored_memory(config, master_key)
+                    erasure_refused_count = 0
+
+                    def prove_documents(connection):
+                        from contextlib import nullcontext
+
+                        from daecore.retrieval.build.ledger_candidate import sealed_document_texts
+
+                        nonlocal erasure_refused_count
+                        documents = closing(sealed_document_texts(connection)) if connection is not None else nullcontext()
+                        with documents as texts:
+                            erasure_refused_count = _enforce_erasure_authority(
+                                config, home, master_key, generation_floor=plan.erasure_generation, texts=texts)
+                        crashpoint('restore-converged-pre-index')
+                        _prepare_restored_memory(config, master_key)
+
                     index_chunk_count = _rebuild_derived_index(
-                        config, checked_sources=sources,
+                        config, restore=journal_id, documents_sealed=prove_documents,
                         required=(
                             record_count > 0 or derived_index_artifacts_exist(config)
                         ),
                     )
+                    record_count -= erasure_refused_count
                     # After every verification, so a failure rolls back to the
                     # damaged state instead of losing it, and before the breach
                     # gate is cleared, which a rollback would not restore.

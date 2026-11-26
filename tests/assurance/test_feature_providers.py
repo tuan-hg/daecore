@@ -312,7 +312,7 @@ def test_retrieval_provider_names_generation_consistency_faults() -> None:
     # it stays a stored fact; corpus totals are measures.
     assert result.counts["generation"] == 29
     assert dict(result.measures) == {"chunks": 17_441, "sources": 304}
-    assert not result.counts.keys() & {"chunks", "sources", "reports"}
+    assert not result.counts.keys() & {"chunks", "sources", "ledger_workspaces"}
 
 
 def test_retrieval_campaign_identity_ignores_empty_sqlite_wal_creation(
@@ -665,42 +665,30 @@ def test_owned_hosts_is_a_marker_fact_shared_by_doctor_and_the_daemon(monkeypatc
     assert assurance_provider.managed_host_sandboxes() == ()
 
 
-def test_retrieval_source_coverage_requires_a_report_on_both_sides() -> None:
-    from daecore.retrieval.assurance_provider import _source_coverage_faults
+def test_retrieval_source_coverage_requires_a_file_row_for_the_same_passages_and_owner() -> None:
+    from contextlib import closing
 
-    connection = sqlite3.connect(":memory:")
-    connection.executescript(
-        """
-        CREATE TABLE chunks (
-            id TEXT,
-            memory_id TEXT,
-            workspace_id TEXT,
-            source TEXT,
-            source_path TEXT
-        );
-        CREATE TABLE ingestion_report_entries (
-            workspace_id TEXT,
-            entry_kind TEXT,
-            source_name TEXT,
-            source_path TEXT,
-            chunk_count INTEGER
-        );
-        INSERT INTO chunks VALUES ('c1', NULL, 'w1', 'docs', 'a.md');
-        INSERT INTO ingestion_report_entries
-        VALUES ('w1', 'parser', 'docs', 'a.md', 1);
-        """
+    from daecore.storage.index.file_ledger import (
+        LedgerFile,
+        init_file_ledger,
+        passage_faults,
+        write_files,
     )
-    assert _source_coverage_faults(connection) == 0
 
-    connection.execute("DELETE FROM ingestion_report_entries")
-    assert _source_coverage_faults(connection) == 1
-
-    connection.execute("DELETE FROM chunks")
-    connection.execute(
-        "INSERT INTO ingestion_report_entries VALUES ('w1', 'parser', 'docs', 'a.md', 1)"
-    )
-    assert _source_coverage_faults(connection) == 1
-    connection.close()
+    with closing(sqlite3.connect(':memory:')) as conn:
+        conn.execute('CREATE TABLE chunks (workspace_id, source_path, memory_id, origin, source, origin_subtype)')
+        conn.execute("INSERT INTO chunks VALUES ('w1', 'a.md', NULL, 'declared', 'docs', NULL)")
+        init_file_ledger(conn)
+        row = LedgerFile('w1', 'a.md', 'declared', 'docs', stored_lane='declared', stored_source_name='docs',
+                         stored_fingerprint='a' * 64, stored_reader='reader', passage_count=1, verdict='indexed',
+                         reason='parsed', verdict_fingerprint='a' * 64, verdict_reader='reader')
+        assert list(passage_faults(conn)) == ['w1: a.md has 1 passages, its row records 0']
+        write_files(conn, [row])
+        assert not list(passage_faults(conn))
+        conn.execute("UPDATE chunks SET source='other'")
+        assert list(passage_faults(conn)) == ['w1: a.md has passages built under another owner than its row records']
+        conn.execute('DELETE FROM chunks')
+        assert list(passage_faults(conn)) == ['w1: a.md has 0 passages, its row records 1']
 
 
 def test_retrieval_functional_probe_executes_keyword_and_uncached_dense_lanes(native_text_searcher) -> None:

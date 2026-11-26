@@ -57,19 +57,15 @@ def test_index_observers_bound_open_and_recover(tmp_path, monkeypatch, isolated_
     from daecore.retrieval.workspace_withdrawal import removal_inventory
     from daecore.status.snapshot import build_status_snapshot
     from daecore.status.sources import build_sources_snapshot
-    from daecore.storage.index import chunk_projection, connections, ingestion_reports
+    from daecore.storage.index import chunk_projection, connections, file_ledger
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
     index, workspace = home() / 'index.db', 'ws-abcdefgh'
     register_workspace(WorkspaceEntry(workspace_id=workspace, display_name='Fixture', root_path=str(tmp_path / 'workspace')))
     with closing(connections.open_db(index, encryption_key=KEY)) as writer:
         chunk_projection.init_schema(writer, embed_dim=3)
-        ingestion_reports.begin_ingestion_report(
-            writer, workspace_id=workspace, admission_snapshot_sha256=None, ignore_sha256=None,
-            source_manifest_sha256='a' * 64, enumeration_complete=True, enumeration_error=None,
-            directories_seen=1, files_seen=0,
-        )
-        ingestion_reports.finalize_ingestion_report(writer, workspace)
+        file_ledger.write_workspace(writer, file_ledger.LedgerWorkspace(
+            workspace, policy_sha256='a' * 64, ignore_files='[]', walk_complete=True))
         writer.commit()
         catalog = writer.payloads.catalog.path
     # Supply only this fixture's key; the opener, database, lock and clock are real.

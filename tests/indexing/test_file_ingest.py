@@ -8,7 +8,6 @@ from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -16,7 +15,7 @@ import pytest
 
 from daecore import source_capture
 from daecore.config import load_config
-from daecore.retrieval import delta, embedders, file_ingest, rebuild, workspace_resolution
+from daecore.retrieval import embedders, file_ingest, rebuild
 from daecore.retrieval.build import source as build_source
 from daecore.storage.index import (
     chunk_projection,
@@ -69,10 +68,11 @@ def _build(root: Path) -> None:
 def _served(root: Path, workspace_id: str = 'ws-a'):
     """The workspace's configuration as the watcher resolves it from the published index."""
     config = load_config(repo_root=root)
-    served = workspace_resolution.resolve_workspace_config(
-        load_registry().get(workspace_id), embedder_model=config.embedder_model,
-        manifest_index_path=config.index_path, manifest_only=True)
-    return replace(served, index_path=config.index_path, is_global=True)
+    from daecore.config import load_authority_document, resolve_workspace_policy
+    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+
+    entry = load_registry().get(workspace_id)
+    return CandidateWorkspace.from_policy(config, entry, resolve_workspace_policy(load_authority_document(), workspace_id)).config
 
 
 def _embed(chunks: list[dict]) -> dict[str, bytes]:
@@ -143,9 +143,11 @@ def test_the_step_stores_what_the_per_file_update_stores(tmp_path, monkeypatch, 
         path.unlink()
     # A new revision is identified with the moment it was first seen, so both routes see it at one moment.
     moment = datetime.now(UTC)
-    monkeypatch.setattr(delta, 'time', SimpleNamespace(time=moment.timestamp))
+    from daecore.server.lifecycle import ServingContext
 
-    delta.delta_update_for_file(_served(root), path, document_embedder=_Embedder())
+    served_config = _served(root)
+    with ServingContext(served_config) as serving:
+        serving.file_turns.observe(served_config, path.relative_to(root).as_posix(), embed=_embed, now=moment)
     result = _ingest(root, 'guide.md', db=candidate, now=moment)
 
     served, stepped = _stored(root, 'guide.md'), _stored(root, 'guide.md', db=candidate)
@@ -155,19 +157,75 @@ def test_the_step_stores_what_the_per_file_update_stores(tmp_path, monkeypatch, 
     if change == 'edit':
         assert result.action == 'indexed' and stepped['chunks'] != before['chunks']
         settled = {'verdict_at': None, 'observed_at': None, 'recheck': False}
-        assert replace(stepped['ledger'], **settled) == replace(served['ledger'], **settled)
+        # Accepting a watch hint adds exactly one durable mark before the shared turn.
+        assert served['ledger'].mark_count == stepped['ledger'].mark_count + 1
+        assert replace(stepped['ledger'], mark_count=served['ledger'].mark_count, **settled) == replace(served['ledger'], **settled)
     else:
         assert (result.action, stepped['chunks'], stepped['documents'], stepped['ledger']) == (
             'withdrawn', [], [], None)
         assert served['ledger'] is None
 
 
+@pytest.mark.parametrize('persistent', [False, True])
+def test_a_declared_file_saved_during_capture_is_retried_once(tmp_path, monkeypatch, persistent):
+    from daecore.file_read import FileChangedError
+
+    root = _workspaces(tmp_path, **{'ws-a': {'changing.md': _NOTE, 'stable.md': _NOTE}})['ws-a']
+    path = root / 'docs' / 'changing.md'
+    stable = _stored(root, 'stable.md')
+    old = _stored(root, path.name)
+    path.write_bytes(_LATER)
+    capture = file_ingest.capture_source
+    reads = []
+
+    def changing(target, **kwargs):
+        reads.append(target)
+        if persistent or len(reads) == 1:
+            raise FileChangedError('input changed while it was read')
+        return capture(target, **kwargs)
+
+    monkeypatch.setattr(file_ingest, 'capture_source', changing)
+    result = _ingest(root, path.name)
+    assert reads == [path, path]
+    stored = _stored(root, path.name)
+    if persistent:
+        assert (result.action, stored['ledger'].attempt_cause) == ('attempt', 'input_changed')
+        assert stored['chunks'] == old['chunks']
+        assert stored['ledger'].stored_fingerprint == old['ledger'].stored_fingerprint
+        assert stored['ledger'].next_attempt_at is not None
+    else:
+        assert result.action == 'indexed' and stored['chunks'] != old['chunks']
+        assert stored['ledger'].stored_fingerprint == hashlib.sha256(_LATER).hexdigest()
+    assert _stored(root, 'stable.md') == stable
+
+
+def test_a_marked_over_limit_file_that_disappears_is_withdrawn_without_a_read(tmp_path, monkeypatch):
+    from daecore.parsers import auto
+    from daecore.server.lifecycle import ServingContext
+
+    root = _workspaces(tmp_path, **{'ws-a': {'large.json': b'{"title":"Guide","body":"Evidence."}',
+                                             'stable.md': _NOTE}})['ws-a']
+    key = 'docs/large.json'
+    config = _served(root)
+    monkeypatch.setattr(auto, 'input_limit', lambda path: 8)
+    with ServingContext(config) as serving:
+        (root / key).write_bytes(b'{"title":"Expanded guide","body":"More evidence."}')
+        assert serving.file_turns.observe(config, key, embed=_embed) == 'left_out'
+        refusal = _stored(root, 'large.json')['ledger']
+        assert refusal.reason == 'unsupported' and 'input byte limit exceeded' in refusal.detail
+        serving.file_turns.mark_edit(config, key)
+        assert _stored(root, 'large.json')['ledger'].pending == 'read'
+        (root / key).unlink()
+        with mock.patch.object(file_ingest, 'capture_source', side_effect=AssertionError('read deleted file')):
+            assert serving.file_turns.foreground(config, key, embed=_embed) == 'withdrawn'
+    assert _stored(root, 'large.json')['ledger'] is None
+    assert _stored(root, 'stable.md')['chunks']
+
+
 @pytest.mark.parametrize(('content', 'verdict'), [(_NOTE, 'indexed'), (b'   \n\n', 'left_out')], ids=['indexed', 'empty'])
 def test_equal_bytes_are_confirmed_without_a_parse(tmp_path, monkeypatch, content, verdict):
     root = _workspaces(tmp_path, **{'ws-a': {'guide.md': content, 'other.md': _NOTE}})['ws-a']
     path = root / 'docs' / 'guide.md'
-    # The step records the reader its outcome rests on; the build's own route does not yet.
-    _ingest(root, 'guide.md')
     with _locked(path):
         assert _ingest(root, 'guide.md').action == 'attempt'
     before = _stored(root, 'guide.md')
@@ -185,19 +243,24 @@ def test_equal_bytes_are_confirmed_without_a_parse(tmp_path, monkeypatch, conten
     assert _stored(root, 'guide.md')['chunks'] == before['chunks']
 
 
-def test_a_confirmed_refusal_takes_its_new_owner(tmp_path):
-    root = _workspaces(tmp_path, **{'ws-a': {'blank.md': b'   \n', 'other.md': _NOTE}})['ws-a']
-    original = _ingest(root, 'blank.md').row
-    assert (original.verdict, original.lane, original.source_name) == ('left_out', 'declared', 'docs')
-    config = _served(root)
-    docs = next(source for source in config.sources if source.name == 'docs')
+def test_a_confirmed_refusal_takes_its_new_owner_before_the_walk_supplies_its_selection(tmp_path):
+    from tests.indexing.test_sweep import _DISCOVERY, _Workspace
+
+    key = 'notes/blank.md'
+    work = _Workspace(tmp_path, {key: b'   \n', 'other.md': _NOTE}, stanza=_DISCOVERY)
+    original = work.row(key)
+    assert (original.verdict, original.lane, original.source_name) == ('left_out', 'discovered', None)
     for owner in ('first', 'replacement'):
-        with closing(connections.open_db(config.index_path)) as conn:
-            result = file_ingest.ingest_file(config, replace(docs, name=owner), root / 'docs' / 'blank.md', conn=conn,
-                                             embed=_embed, now=_NOW)
-        row = _stored(root, 'blank.md')['ledger']
+        work.declare(_DISCOVERY + f'[[workspace."ws-a".sources]]\nname="{owner}"\npath="notes"\nfiles=["*"]\n')
+        with work.connect() as conn:
+            result = file_ingest.ingest_file(work.config, work.sources()[owner], work.root / key, conn=conn, embed=_embed)
+        row = work.row(key)
         assert (result.action, row.verdict, row.verdict_fingerprint) == ('reused', 'left_out', original.verdict_fingerprint)
-        assert (row.lane, row.source_name, row.selected_as) == ('declared', owner, None)
+        assert (row.lane, row.source_name, row.selected_as, row.selectors) == ('declared', owner, None, '[]')
+        # Only the policy walk knows which spelling and declarations reached it.
+        assert work.apply_policy(_NOW).applied
+        row = work.row(key)
+        assert (row.source_name, row.selected_as, row.selectors) == (owner, 'blank.md', f'["{owner}"]')
 
 
 def test_a_locked_file_keeps_its_last_good_passages_and_waits_longer_each_time(tmp_path):
@@ -241,6 +304,7 @@ def test_a_left_out_file_that_changes_and_is_then_locked_waits_its_turn(tmp_path
 
 def test_two_fresh_decoder_crashes_on_the_same_bytes_leave_a_document_out(tmp_path, monkeypatch):
     from daecore.document_extraction import providers
+    from daecore.server.lifecycle import ServingContext
 
     root = tmp_path / 'ws-a'
     (root / 'docs').mkdir(parents=True)
@@ -268,17 +332,20 @@ def test_two_fresh_decoder_crashes_on_the_same_bytes_leave_a_document_out(tmp_pa
     assert calls.read_text().splitlines() == modes
 
     extracted_documents.answer_with(monkeypatch, 'ok', calls=calls)
-    reused = _ingest(root, 'guide.pdf', now=_NOW + timedelta(hours=3))
-    assert calls.read_text().splitlines() == modes
-    assert reused.action == 'reused'
-    held = _stored(root, 'guide.pdf')['ledger']
-    assert (held.verdict, held.reason, held.verdict_reader, held.verdict_fingerprint) == (
-        'left_out', 'decoder_crash', left_out.verdict_reader, left_out.verdict_fingerprint)
+    key = 'docs/guide.pdf'
+    config = _served(root)
+    with ServingContext(config) as serving:
+        action = serving.file_turns.observe(config, key, embed=_embed)
+        assert calls.read_text().splitlines() == modes
+        assert action == 'reused'
+        held = _stored(root, 'guide.pdf')['ledger']
+        assert (held.verdict, held.reason, held.verdict_reader, held.verdict_fingerprint, held.pending) == (
+            'left_out', 'decoder_crash', left_out.verdict_reader, left_out.verdict_fingerprint, None)
 
-    reader = providers.decoder_identity('pdf')
-    changed_reader = {**reader, 'contract': reader['contract'] + 1}
-    monkeypatch.setattr(providers, 'decoder_identity', lambda format: changed_reader)
-    assert _ingest(root, 'guide.pdf', now=_NOW + timedelta(hours=4)).action == 'indexed'
+        reader = providers.decoder_identity('pdf')
+        changed_reader = {**reader, 'contract': reader['contract'] + 1}
+        monkeypatch.setattr(providers, 'decoder_identity', lambda format: changed_reader)
+        assert serving.file_turns.observe(config, key, embed=_embed) == 'indexed'
     assert calls.read_text().splitlines() == [*modes, 'ok']
     after = _stored(root, 'guide.pdf')
     assert after['chunks'] and after['ledger'].verdict_reader != held.verdict_reader
@@ -307,6 +374,34 @@ def test_a_limit_while_projecting_one_file_is_classified_by_its_cause(tmp_path, 
         assert (result.action, result.row.reason, result.row.verdict_fingerprint) == ('left_out', 'file_limit', digest)
     else:
         assert (result.action, result.row.attempt_cause, result.row.attempt_fingerprint) == ('attempt', limit, digest)
+
+
+def test_a_build_publishes_every_other_file_past_a_locked_file_and_a_crashing_decoder(tmp_path, monkeypatch):
+    root = tmp_path / 'ws-a'
+    (root / 'docs').mkdir(parents=True)
+    extracted_documents.pdf(root / 'docs' / 'guide.pdf')
+    _workspaces(tmp_path, **{'ws-a': {'locked.md': _NOTE, 'sibling.md': _NOTE}})
+    before = {name: _stored(root, name) for name in ('guide.pdf', 'locked.md')}
+    assert all(stored['ledger'].verdict == 'indexed' and stored['chunks'] for stored in before.values())
+    extracted_documents.pdf(root / 'docs' / 'guide.pdf', ('The replacement keeps the previous deployment.',))
+    for name in ('locked.md', 'sibling.md', 'new.md'):
+        (root / 'docs' / name).write_bytes(_LATER)
+    extracted_documents.answer_with(monkeypatch, 'crash')
+
+    with _locked(root / 'docs' / 'locked.md'), mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
+        result = rebuild.build_global_index(load_config(repo_root=root), load_registry())
+
+    assert 'publication_incomplete' not in result
+    # Each failed read keeps the passages of its last good read and waits for another attempt.
+    for name, cause in (('guide.pdf', 'decoder_crash'), ('locked.md', 'input_unreadable')):
+        stored = _stored(root, name)
+        assert (stored['ledger'].verdict, stored['ledger'].attempt_cause, stored['ledger'].pending) == (
+            'indexed', cause, 'read')
+        assert stored['chunks'] == before[name]['chunks']
+    for name in ('sibling.md', 'new.md'):
+        row = _stored(root, name)['ledger']
+        assert (row.verdict, row.verdict_fingerprint, row.pending) == (
+            'indexed', hashlib.sha256(_LATER).hexdigest(), None)
 
 
 @contextmanager

@@ -25,15 +25,9 @@ def warm_context(tmp_path, monkeypatch):
         yield serving
 
 
-@pytest.mark.parametrize(('skip', 'auto', 'expected'), [
-    (None, None, False), ('1', '1', False), ('0', '1', True),
-])
-def test_stale_index_rebuild_requires_explicit_opt_in(warm_context, monkeypatch, skip, auto, expected):
-    for name, value in [('DAECORE_WARMUP_SKIP_REBUILD', skip), ('DAECORE_AUTO_REFRESH_ON_STALE', auto)]:
-        if value is None:
-            monkeypatch.delenv(name, raising=False)
-        else:
-            monkeypatch.setenv(name, value)
+@pytest.mark.parametrize('skip', ['0', '1'])
+def test_warmup_serves_pending_documents_without_dispatching_a_build(warm_context, monkeypatch, skip):
+    monkeypatch.setenv('DAECORE_WARMUP_SKIP_REBUILD', skip)
     # Staleness and native model work are independent cost boundaries here.
     monkeypatch.setattr(warmup, 'index_is_stale', lambda _c: True)
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(
@@ -43,10 +37,7 @@ def test_stale_index_rebuild_requires_explicit_opt_in(warm_context, monkeypatch,
     monkeypatch.setattr(warm_context.index_rebuilds, 'rebuild', lambda: built.set())
     warm_context.warm()
     assert warm_context.cold_component() is None
-    if expected:
-        assert built.wait(5)
-    else:
-        assert not built.is_set()
+    assert not built.is_set()
 
 
 def test_reranker_executes_after_embedder_execution_finishes(warm_context, monkeypatch):

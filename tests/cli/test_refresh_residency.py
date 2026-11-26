@@ -164,7 +164,7 @@ def test_offline_branch_enters_fence_with_journal_kind_and_marks_cutover(
 def test_offline_branch_completes_interrupted_publication_inside_fence(
     _offline_seam, tmp_path, monkeypatch,
 ):
-    from daecore.retrieval.build.reconcile import PublicationOutcome
+    from daecore.retrieval.build.results import PublicationCompletion
 
     seen = []
     registry = object()
@@ -173,7 +173,7 @@ def test_offline_branch_completes_interrupted_publication_inside_fence(
         'complete_interrupted_publication',
         lambda config, supplied_registry: (
             seen.append((config, supplied_registry)),
-            PublicationOutcome(complete=True, rounds=1),
+            PublicationCompletion(),
         )[1],
     )
     monkeypatch.setattr(

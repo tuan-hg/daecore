@@ -469,7 +469,7 @@ class OrchestratorTests:
 def _install_docs_stanza(workspace_id: str) -> str:
     """Stanza mirroring the legacy repo toml these tests stage (docs/. *.md)."""
     return (
-        f'[workspace."{workspace_id}".discovery]\ncascade = false\n\n'
+        f'[workspace."{workspace_id}".discovery]\nenabled = false\n\n'
         f'[[workspace."{workspace_id}".sources]]\n'
         'name = "docs"\npath = "."\nfiles = ["/*.md"]\n'
     )
@@ -478,7 +478,7 @@ def _install_docs_stanza(workspace_id: str) -> str:
 class InstallPlanApprovalTests:
     """The install mutation boundary consumes one unchanged resolved intent."""
 
-    def test_frozen_refresh_bundle_detects_config_and_private_copy_tampering(
+    def test_refresh_approval_detects_changes_to_its_manifest_or_policy(
         self,
         tmp_path,
     ):
@@ -490,7 +490,7 @@ class InstallPlanApprovalTests:
         config_path = tmp_path / "daecore.toml"
         config_text = (
             '[[sources]]\nname = "docs"\npath = "."\nfiles = ["/*.md"]\n'
-            "\n[discovery]\ncascade = false\n"
+            "\n[discovery]\nenabled = false\n"
         )
         config_path.write_text(config_text, encoding="utf-8")
         identity = _register_root(tmp_path)
@@ -504,15 +504,11 @@ class InstallPlanApprovalTests:
             embedder_model="test-embedder",
         )
         try:
-            store = frozen.workspace_configs[identity.workspace_id].discovery_content_snapshot_store
-            private_copy = store.snapshot_for(tmp_path, source)
-            assert private_copy is not None
-            approved_copy = private_copy.read_bytes()
-            private_copy.write_bytes(b"tampered")
-            with pytest.raises(ValueError, match="approved source snapshot changed"):
+            original = frozen.manifest_path.read_bytes()
+            frozen.manifest_path.write_bytes(b"tampered")
+            with pytest.raises(ValueError, match="approved refresh manifest changed"):
                 frozen.validate()
-
-            private_copy.write_bytes(approved_copy)
+            frozen.manifest_path.write_bytes(original)
             # Repository-local daecore.toml is inert configuration: tampering
             # it cannot invalidate the approved plan.
             config_path.write_text(config_text + "# changed\n", encoding="utf-8")
@@ -525,17 +521,17 @@ class InstallPlanApprovalTests:
             authority = home() / "daecore.toml"
             authority.write_text(
                 authority.read_text(encoding="utf-8").replace(
-                    "cascade = false",
-                    "cascade = true",
+                    "enabled = false",
+                    "enabled = true",
                 ),
                 encoding="utf-8",
             )
-            with pytest.raises(ValueError, match="workspace config changed"):
+            with pytest.raises(ValueError, match="workspace corpus policy changed"):
                 frozen.validate()
         finally:
             frozen.cleanup()
 
-    def test_frozen_refresh_bundle_keeps_absolute_source_paths_across_cwd(
+    def test_refresh_approval_keeps_its_source_root_across_cwd(
         self,
         tmp_path,
         monkeypatch,
@@ -550,7 +546,7 @@ class InstallPlanApprovalTests:
         source.write_text("# approved content\n", encoding="utf-8")
         (workspace / "daecore.toml").write_text(
             '[[sources]]\nname = "docs"\npath = "."\nfiles = ["/*.md"]\n'
-            "\n[discovery]\ncascade = false\n",
+            "\n[discovery]\nenabled = false\n",
             encoding="utf-8",
         )
         identity = _register_root(workspace)
@@ -567,11 +563,9 @@ class InstallPlanApprovalTests:
             elsewhere = tmp_path / "elsewhere"
             elsewhere.mkdir()
             monkeypatch.chdir(elsewhere)
-            config = frozen.workspace_configs[identity.workspace_id]
-            store = config.discovery_content_snapshot_store
-
-            assert store.planned_source_paths(workspace, "docs") == (source.resolve(),)
-            assert source.resolve() in store.source_mapping(workspace)
+            approval = frozen.workspace_configs[identity.workspace_id]
+            assert [Path(approval.root_path) / key for key in approval.selection.files] == [source.resolve()]
+            frozen.validate()
         finally:
             frozen.cleanup()
 

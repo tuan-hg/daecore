@@ -46,20 +46,19 @@ def _serving_model_posture(_daecore_env_isolation, _reset_loaded_daemon_process_
 
 
 @pytest.fixture
-def watched_corpus(monkeypatch, request):
-    from contextlib import closing
+def watched_corpus(monkeypatch, request, index_and_store_write_authority, model_free_release):
     from pathlib import Path
     from types import SimpleNamespace
 
     import watchdog.observers
     from watchdog.observers.polling import PollingObserver
 
-    from daecore.config import LiveReindexConfig
+    from daecore.config import LiveReindexConfig, load_config
     from daecore.daemon import sync_policy
-    from daecore.server.lifecycle import close_serving, get_context
-    from daecore.storage.index import connections, metadata
+    from daecore.retrieval.rebuild import rebuild_index
+    from daecore.server.lifecycle import ServingContext, close_serving, get_context
     from daecore.workspace.registry import load_registry
-    from tests._helpers.serving_index import create_index
+    from tests._helpers.chunk_geometry import FakeEmbedder
     from tests._helpers.watching import CorpusHarness, wait_for
     from tests._server_test_helpers import configured_server
 
@@ -68,7 +67,7 @@ def watched_corpus(monkeypatch, request):
         'schema_version = 2\n'
         '[[workspace."ws-test".sources]]\n'
         'name = "docs"\npath = "docs"\nfiles = ["/*", "!/drafts/"]\n'
-        '[workspace."ws-test".discovery]\ncascade = false\n',
+        '[workspace."ws-test".discovery]\nenabled = false\n',
         live_reindex=LiveReindexConfig(quiet_window_ms=quiet, max_wait_ms=quiet),
     )
     root = Path(load_registry().get('ws-test').root_path)
@@ -84,13 +83,10 @@ def watched_corpus(monkeypatch, request):
 
     monkeypatch.setattr(watchdog.observers, 'Observer', observer)
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+    (root / 'docs/anchor.md').write_text('# Anchor\n\nA searchable sibling for the watched files.', encoding='utf-8')
+    rebuild_index(load_config(repo_root=root), load_registry())
+    monkeypatch.setattr(ServingContext, 'delta_embedder', FakeEmbedder())
     serving = get_context()
-    base = serving.config().index_path
-    create_index(base)
-    with closing(connections.open_db(base)) as conn:
-        metadata.set_meta(conn, 'config_hash', serving.config().registry_signature)
-        metadata.set_meta(conn, 'authority_geometry_hash', serving.config().authority_geometry_hash)
-        conn.commit()
     serving.watchers.start_corpus()
     assert len(observers) == 1 and observers[0].is_alive()
     yield CorpusHarness(serving, root, observers)

@@ -615,7 +615,7 @@ def test_refresh_rebuild_global_bypasses_cwd_gate_when_registry_nonempty(
     monkeypatch.setattr(
         rebuild,
         "build_global_index",
-        lambda _cfg, _reg: calls.append("global")
+        lambda _cfg, _reg, **_options: calls.append("global")
         or {"chunk_count": 1, "cached": 0, "embedded": 1, "workspaces": 1},
         raising=False,
     )
@@ -718,8 +718,8 @@ def test_refresh_all_completes_an_interrupted_publication_instead_of_rebuilding(
     # generation is already fresher than the one it replaced, so refresh
     # FINISHES its publication rather than paying for a whole new build.
     from daecore import exit_codes
-    from daecore.retrieval.build import publication as build_publication
-    from daecore.retrieval.build.reconcile import PublicationOutcome
+    from daecore.retrieval import rebuild
+    from daecore.retrieval.build.results import PublicationCompletion
 
     config = _global_refresh_config(monkeypatch, tmp_path)
     _refuse_build(monkeypatch)
@@ -727,9 +727,9 @@ def test_refresh_all_completes_an_interrupted_publication_instead_of_rebuilding(
 
     def _complete(cfg, registry):
         seen.append((cfg, registry))
-        return PublicationOutcome(complete=True, rounds=2, applied_created=1)
+        return PublicationCompletion()
 
-    monkeypatch.setattr(build_publication, "complete_interrupted_publication", _complete)
+    monkeypatch.setattr(rebuild, "complete_interrupted_publication", _complete)
 
     rc = retrieval.cmd_refresh(
         SimpleNamespace(
@@ -755,17 +755,15 @@ def test_refresh_all_is_non_success_when_the_publication_cannot_be_completed(
     # Recovery that does not converge still leaves the generation SERVED; the
     # only thing withheld is the success claim.
     from daecore import exit_codes
-    from daecore.retrieval.build import publication as build_publication
-    from daecore.retrieval.build.reconcile import PublicationOutcome
+    from daecore.retrieval import rebuild
+    from daecore.retrieval.build.results import PublicationCompletion
 
     _global_refresh_config(monkeypatch, tmp_path)
     _refuse_build(monkeypatch)
     monkeypatch.setattr(
-        build_publication,
+        rebuild,
         "complete_interrupted_publication",
-        lambda *_a, **_k: PublicationOutcome(
-            complete=False, reason="the source inventory could not be captured",
-        ),
+        lambda *_a, **_k: PublicationCompletion("the served handoff could not be verified"),
     )
 
     rc = retrieval.cmd_refresh(
@@ -778,7 +776,7 @@ def test_refresh_all_is_non_success_when_the_publication_cannot_be_completed(
     assert rc == exit_codes.DRIFT
     err = capsys.readouterr().err
     assert "Interrupted publication not completed" in err
-    assert "could not be captured" in err
+    assert "could not be verified" in err
 
 
 def test_refresh_all_rebuilds_normally_when_no_publication_was_interrupted(
@@ -788,12 +786,11 @@ def test_refresh_all_rebuilds_normally_when_no_publication_was_interrupted(
     # the rebuild it asked for.
     from daecore import exit_codes
     from daecore.retrieval import rebuild
-    from daecore.retrieval.build import publication as build_publication
 
     _global_refresh_config(monkeypatch, tmp_path)
     calls: list[str] = []
     monkeypatch.setattr(
-        build_publication, "complete_interrupted_publication", lambda *_a, **_k: None,
+        rebuild, "complete_interrupted_publication", lambda *_a, **_k: None,
     )
     monkeypatch.setattr(
         rebuild,
@@ -817,12 +814,11 @@ def test_refresh_all_cold_skips_publication_resume_and_forwards_cold(
 ):
     from daecore import exit_codes
     from daecore.retrieval import rebuild
-    from daecore.retrieval.build import publication as build_publication
 
     _global_refresh_config(monkeypatch, tmp_path)
     calls: list[bool] = []
     monkeypatch.setattr(
-        build_publication,
+        rebuild,
         "complete_interrupted_publication",
         lambda *_a, **_k: pytest.fail(
             "an explicit cold rebuild must not return through warm recovery"
@@ -860,11 +856,10 @@ def test_refresh_reports_non_success_when_publication_did_not_complete(
     # attested current when nothing proved it.
     from daecore import exit_codes
     from daecore.retrieval import rebuild
-    from daecore.retrieval.build import publication as build_publication
 
     _global_refresh_config(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        build_publication, "complete_interrupted_publication", lambda *_a, **_k: None,
+        rebuild, "complete_interrupted_publication", lambda *_a, **_k: None,
     )
     monkeypatch.setattr(
         rebuild,
@@ -890,20 +885,18 @@ def test_refresh_reports_non_success_when_publication_did_not_complete(
     assert "post-flip" in err
 
 
-def test_scoped_refresh_never_probes_for_an_interrupted_publication(
+def test_scoped_refresh_dispatches_its_request_without_returning_through_global_recovery(
     monkeypatch, tmp_path,
 ):
-    # The recovery path belongs to the whole-index build alone: scoped and
-    # delta updates never attest a publication, so probing there would attach
-    # completion semantics to a build that cannot earn them.
+    # A scoped request enters its own leased build even if a previous publication needs completion.
     from daecore import exit_codes
     from daecore.retrieval import rebuild
-    from daecore.retrieval.build import publication as build_publication
 
     repo = tmp_path / "registered-repo"
     repo.mkdir()
     monkeypatch.chdir(repo)
     _register_cwd(repo)
+    monkeypatch.setattr(configuration, "hard_refresh_required", lambda _cfg: False)
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice", lambda: None,
     )
@@ -917,12 +910,11 @@ def test_scoped_refresh_never_probes_for_an_interrupted_publication(
     def _boom(*_a, **_k):
         raise AssertionError("the scoped path probed for a crashed publication")
 
-    monkeypatch.setattr(build_publication, "complete_interrupted_publication", _boom)
+    monkeypatch.setattr(rebuild, "complete_interrupted_publication", _boom)
     monkeypatch.setattr(
         rebuild,
-        "build_global_index",
+        "build_workspace_index",
         lambda *_a, **_k: {"chunk_count": 3, "cached": 0, "embedded": 3},
-        raising=False,
     )
 
     rc = retrieval.cmd_refresh(
@@ -968,7 +960,7 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
     # routed to a now-deleted incremental builder. The live per-chunk delta is
     # owned by the watcher, not a refresh mode.
     calls: list[str] = []
-    cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=(), resources=configuration.ResourcesConfig())
+    cfg = SimpleNamespace(is_global=False, repo_root=tmp_path, workspace_id="ws-test", index_path=tmp_path / "index.db", sources=(), resources=configuration.ResourcesConfig())
     # Even if a caller passes the old flag, it must not change behavior.
     args = SimpleNamespace(incremental=True)
 
@@ -990,7 +982,7 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
     monkeypatch.setattr(
         rebuild,
         "build_workspace_index",
-        lambda _cfg, _reg, _ws: calls.append("full")
+        lambda _cfg, _reg, _ws, **_options: calls.append("full")
         or {"chunk_count": 0, "cached": 0, "embedded": 0},
         raising=False,
     )
@@ -1036,12 +1028,12 @@ def test_refresh_scopes_to_cwd_workspace_when_multiple_registered(monkeypatch, t
     from daecore.retrieval import rebuild
     monkeypatch.setattr(
         rebuild, "build_workspace_index",
-        lambda _c, _reg, ws: calls.append(("scoped", ws)) or {"chunk_count": 2, "cached": 0, "embedded": 2},
+        lambda _c, _reg, ws, **_options: calls.append(("scoped", ws)) or {"chunk_count": 2, "cached": 0, "embedded": 2},
         raising=False,
     )
     monkeypatch.setattr(
         rebuild, "build_global_index",
-        lambda _c, _reg: calls.append(("global", None)) or {"chunk_count": 9},
+        lambda _c, _reg, **_options: calls.append(("global", None)) or {"chunk_count": 9},
         raising=False,
     )
     assert retrieval.cmd_refresh(SimpleNamespace(incremental=False)) == 0
@@ -1060,9 +1052,9 @@ def test_refresh_all_rebuilds_every_workspace(monkeypatch, tmp_path):
     calls: list[str] = []
     from daecore.retrieval import rebuild
     monkeypatch.setattr(rebuild, "build_global_index",
-                        lambda _c, _reg: calls.append("global") or {"chunk_count": 9}, raising=False)
+                        lambda _c, _reg, **_options: calls.append("global") or {"chunk_count": 9}, raising=False)
     monkeypatch.setattr(rebuild, "build_workspace_index",
-                        lambda _c, _reg, _ws: calls.append("scoped") or {"chunk_count": 2}, raising=False)
+                        lambda _c, _reg, _ws, **_options: calls.append("scoped") or {"chunk_count": 2}, raising=False)
     rc = retrieval.cmd_refresh(
         SimpleNamespace(incremental=False, rebuild_global=True)
     )
@@ -1169,9 +1161,9 @@ def _patch_build_global(monkeypatch, result=None):
     monkeypatch.setattr(
         "daecore.workspace.registry.load_registry", lambda: object(), raising=False
     )
-    monkeypatch.setattr(rebuild, "build_global_index", lambda _c, _reg: result, raising=False)
+    monkeypatch.setattr(rebuild, "build_global_index", lambda _c, _reg, **_options: result, raising=False)
     monkeypatch.setattr(
-        rebuild, "build_workspace_index", lambda _c, _reg, _ws: result, raising=False
+        rebuild, "build_workspace_index", lambda _c, _reg, _ws, **_options: result, raising=False
     )
 
 

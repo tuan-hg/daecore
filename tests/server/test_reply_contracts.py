@@ -60,9 +60,9 @@ def test_public_names_rename_server_fields_and_leave_stored_data_exact():
                                                    {'origin': 'imported', 'source_provider': 'codex'}],
         'metadata': stored}
     # A passage's own `source` survives beside how its file was discovered.
-    occurrence = {'origin': 'discovered', 'origin_subtype': 'cascade', 'source': 'docs'}
+    occurrence = {'origin': 'discovered', 'origin_subtype': 'convention', 'source': 'docs'}
     assert public_names({'occurrence': occurrence}, 'inspect') == {
-        'occurrence': {'origin': 'discovered', 'discovered_by': 'cascade', 'source': 'docs'}}
+        'occurrence': {'origin': 'discovered', 'discovered_by': 'convention', 'source': 'docs'}}
     # Inspect's provenance section is built by the server; the stored provenance
     # and metadata inside it are not.
     section = {'origin': 'authored', 'origin_subtype': 'cli', 'provenance': deepcopy(stored), 'metadata': deepcopy(stored)}

@@ -39,12 +39,11 @@ def _state(row) -> str:
 
 def _decision(item) -> tuple[str, str]:
     """One stored file decision: its state and the reason in plain words."""
-    if item['entry_kind'] == 'admission':
-        return ('kept' if item['verdict'] == 'admit' else 'excluded'), item['reason']
-    reason = item['reason'].replace('_', ' ')
-    if item['entry_kind'] == 'walker':
-        return 'excluded', reason
-    return (item['parser_disposition'] or 'recorded'), reason
+    state = item['pending'] or ('waiting' if item['attempt_cause'] else item['verdict']) or 'waiting'
+    reason = item['attempt_cause'] or item['detail'] or item['reason'] or 'awaiting a file check'
+    if item['notes']:
+        reason += f" ({item['notes']})"
+    return state.replace('_', ' '), reason
 
 
 def _unrecognized(row) -> str | None:
@@ -133,8 +132,8 @@ def _render_decisions(row, dot) -> None:
     for item in decisions['entries'] if decisions else ():
         state, phrase = _decision(item)
         detail = f'{state}: {phrase}'
-        if item['chunk_count'] is not None:
-            detail += f" {dot} {term.count(item['chunk_count'], 'chunk')}"
+        if item['passage_count'] is not None:
+            detail += f" {dot} {term.count(item['passage_count'], 'chunk')}"
         term.step('warn' if item['needs_attention'] else 'info',
                   item['source_path'], detail=detail, stream=sys.stdout)
     if decisions and decisions['entries_truncated']:

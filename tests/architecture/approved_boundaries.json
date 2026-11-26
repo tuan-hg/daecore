@@ -163,7 +163,6 @@
     },
     "server": {
       "targets": [
-        "admission",
         "setup",
         "sync"
       ],

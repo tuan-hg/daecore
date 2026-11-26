@@ -138,7 +138,7 @@ def _print_install_plan(plan: InstallPlan) -> None:
         else {}
     )
     source_ceiling = sum(
-        len(config.sources) for config in frozen_workspace_configs.values()
+        len(config.selection.files) for config in frozen_workspace_configs.values()
         if config is not None
     )
     rows: list[tuple[str, str]] = [
@@ -150,7 +150,7 @@ def _print_install_plan(plan: InstallPlan) -> None:
         ),
         (
             'source ceiling',
-            term.count(source_ceiling, 'approved workspace source'),
+            term.count(source_ceiling, 'approved file'),
         ),
         ('hosts', ', '.join(plan.setup_hosts) if plan.setup_hosts else '(none)'),
         (
@@ -416,7 +416,7 @@ def _refresh_install_plan_currentness(
 
     The proof is deliberately conservative: the serving generation must exist,
     its document contracts must match, and the workspace's current source bytes
-    must match their stored parser hashes and admission inventory. Any
+    must match the file ledger under the current workspace policy. Any
     read or schema error resolves to a refresh, never to a false no-op.
     Only a proved current result also establishes whether sources are present.
     """
@@ -424,12 +424,14 @@ def _refresh_install_plan_currentness(
     if config is None:
         return False, 'runtime config is unavailable', None
     try:
-        from daecore.retrieval.freshness import (
-            files_changed_since_indexed,
-            index_contracts_current,
-            workspace_matches_index,
-        )
-        from daecore.retrieval.workspace_resolution import resolve_workspace_config
+        from contextlib import closing
+        from datetime import UTC, datetime
+
+        from daecore.config import load_authority, resolve_workspace_policy
+        from daecore.retrieval import sweep
+        from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+        from daecore.retrieval.freshness import index_contracts_current
+        from daecore.storage.index.connections import open_db_readonly
         from daecore.storage.index.pointer import resolve_index_path
         from daecore.workspace.registry import load_registry
 
@@ -442,18 +444,16 @@ def _refresh_install_plan_currentness(
         if registry != plan.registry:
             return False, 'workspace registration changed', None
         indexable = False
-        for entry in registry.enabled_workspaces():
-            workspace_config = resolve_workspace_config(
-                entry, embedder_model=config.embedder_model,
-                manifest_index_path=serving,
-            )
-            if workspace_config is None:
-                return False, f'{entry.display_name}: sources could not be resolved', None
-            workspace_config = replace(workspace_config, index_path=config.index_path, is_global=True)
-            sweep = files_changed_since_indexed(workspace_config)
-            if sweep.paths or sweep.degraded or not workspace_matches_index(workspace_config, sweep=sweep):
-                return False, f'{entry.display_name}: sources changed or could not be verified', None
-            indexable = indexable or bool(sweep.enumerated)
+        authority = load_authority('exact')
+        with closing(open_db_readonly(serving, allow_wal=True, require_current_schema=True)) as conn:
+            for entry in registry.enabled_workspaces():
+                policy = resolve_workspace_policy(authority, entry.workspace_id)
+                workspace = CandidateWorkspace.from_policy(config, entry, policy)
+                survey = workspace.survey()
+                if (entry.availability != 'available' or
+                        not sweep.matches_survey(conn, workspace.workspace_id, workspace.root, policy, survey, datetime.now(UTC))):
+                    return False, f'{entry.display_name}: sources changed or could not be verified', None
+                indexable = indexable or bool(survey.files)
         return True, 'registered workspace indexes already match their sources and config', indexable
     except Exception as exc:  # noqa: BLE001 - uncertainty requires refresh
         return False, f'index currentness could not be proven: {term.reason(exc)}', None
@@ -670,11 +670,7 @@ def _resolve_refresh_plan(runtime_config, registry):
     try:
         missing = [registry.get(key).display_name for key, config in frozen.workspace_configs.items()
                    if config is None]
-        stores = [config.discovery_content_snapshot_store for config in frozen.workspace_configs.values()
-                  if config is not None]
-        if any(store is None or not store.has_source_plan for store in stores):
-            raise RuntimeError('approved workspace source snapshot is incomplete')
-        indexable = any(store.source_inventory for store in stores)
+        indexable = any(approved.selection.files for approved in frozen.workspace_configs.values() if approved is not None)
         action = 'refresh'
         if missing:
             action = 'unavailable'

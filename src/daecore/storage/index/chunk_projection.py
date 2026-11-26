@@ -18,9 +18,6 @@ from daecore.storage.index.name_inventory import init_name_inventory, name_inven
 from daecore.storage.index.schema import (
     CHUNK_COLUMNS,
     CHUNK_DIGEST_COLUMNS,
-    INGESTION_REPORT_ENTRIES_DDL,
-    INGESTION_REPORT_PATH_INDEX_DDL,
-    INGESTION_REPORTS_DDL,
     SCHEMA_VERSION,
     chunk_column_diff,
     chunks_ddl,
@@ -32,7 +29,6 @@ from daecore.storage.index.search_atoms import (
     code_schema_matches,
     code_table_ddl,
     init_search_schema,
-    init_vector_view,
     insert_chunk_vectors,
     replace_chunk_vector,
     search_schema_faults,
@@ -167,9 +163,6 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
 
     cur.execute(chunks_ddl())
     cur.execute(chunks_ddl("chunk_parents"))
-    cur.execute(INGESTION_REPORTS_DDL)
-    cur.execute(INGESTION_REPORT_ENTRIES_DDL)
-    cur.execute(INGESTION_REPORT_PATH_INDEX_DDL)
     cur.executescript("""
     CREATE INDEX IF NOT EXISTS idx_chunks_memory_id ON chunks(memory_id)
         WHERE memory_id IS NOT NULL;
@@ -211,38 +204,6 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
     # set_meta's INSERT opens an implicit tx (Python sqlite3 default mode);
     # close it so callers can open their own explicit BEGIN later.
     conn.commit()
-
-
-def recreate_vec_chunks(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
-    """DROP + CREATE the dense-vector and sign-code tables at ``embed_dim``,
-    leaving chunks / FTS / references untouched.
-
-    Recreating the tables also replaces their width constraints. Callers insert
-    through the chunk-to-text mapping using ``chunks.rowid``. Does not commit;
-    the caller owns the transaction and any resumable replacement boundary.
-    """
-    cur = conn.cursor()
-    if cur.execute("SELECT 1 FROM sqlite_master WHERE name='vec_chunks'").fetchone():
-        # DROP TABLE does not run row-delete triggers. Retire its payload
-        # references in this same transaction before replacing the geometry.
-        cur.execute('INSERT OR IGNORE INTO payload_withdrawals '
-                    'SELECT lower(hex(embedding_ref)) FROM vec_chunks')
-    cur.execute('DROP VIEW IF EXISTS chunk_vectors')
-    cur.execute('DROP TABLE IF EXISTS search_scope_codes')
-    cur.execute('DROP TABLE IF EXISTS vec_codes')
-    cur.execute('DROP TABLE IF EXISTS vec_chunks')
-    cur.execute(_vec_chunks_ddl())
-    for statement in code_table_ddl(embed_dim):
-        cur.execute(statement)
-    init_vector_view(conn)
-    from daecore.storage.index.payloads import initialize_retention
-
-    initialize_retention(conn)
-    from daecore.storage.index import metadata
-    from daecore.storage.index.search_atoms import advance_search_revision
-
-    metadata.set_meta(conn, 'embedder_dim', str(embed_dim))
-    advance_search_revision(conn)
 
 
 def insert_vector_batch(

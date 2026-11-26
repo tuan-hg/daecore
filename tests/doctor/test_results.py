@@ -165,7 +165,7 @@ def test_retrieval_failure_detail_names_the_broken_invariant() -> None:
             "config_hash_faults": 1,
             "fts_faults": 0,
             "authority_hash_faults": 0,
-            "report_faults": 0,
+            "workspace_ledger_faults": 0,
             "source_coverage_faults": 0,
             "functional_probe_faults": 0,
             "publication_faults": 0,

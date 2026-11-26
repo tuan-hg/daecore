@@ -68,7 +68,8 @@
 # Each declared file's row keeps the path its owner's walk reached it by, and each
 # waiting file's row what it is owed and how many times it was marked; an index
 # finds the waiting files.
-INDEX_SCHEMA_VERSION = 42
+# Index schema 43 records every selecting declaration and the last known kind of each anchor.
+INDEX_SCHEMA_VERSION = 43
 MEMORY_SCHEMA_VERSION = 23
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

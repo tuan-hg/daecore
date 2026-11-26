@@ -134,120 +134,6 @@ CHUNK_COLUMNS = (
 assert set(CHUNK_DIGEST_STORAGE) <= set(CHUNK_COLUMNS)
 CURRENT_CHUNK_COLUMNS = frozenset((*CHUNK_COLUMNS, *CHUNK_DIGEST_COLUMNS))
 
-INGESTION_REPORTS_DDL = """
-CREATE TABLE IF NOT EXISTS ingestion_reports (
-    workspace_id                  TEXT PRIMARY KEY,
-    admission_snapshot_sha256     TEXT CHECK (
-        admission_snapshot_sha256 IS NULL OR (
-            length(admission_snapshot_sha256) = 64
-            AND admission_snapshot_sha256 NOT GLOB '*[^0-9a-f]*'
-        )
-    ),
-    source_snapshot_sha256        TEXT CHECK (
-        source_snapshot_sha256 IS NULL OR (
-            length(source_snapshot_sha256) = 64
-            AND source_snapshot_sha256 NOT GLOB '*[^0-9a-f]*'
-        )
-    ),
-    ignore_sha256                 TEXT CHECK (
-        ignore_sha256 IS NULL OR (
-            length(ignore_sha256) = 64
-            AND ignore_sha256 NOT GLOB '*[^0-9a-f]*'
-        )
-    ),
-    source_manifest_sha256        TEXT NOT NULL CHECK (
-        length(source_manifest_sha256) = 64
-        AND source_manifest_sha256 NOT GLOB '*[^0-9a-f]*'
-    ),
-    enumeration_complete          INTEGER NOT NULL CHECK (enumeration_complete IN (0, 1)),
-    enumeration_error             TEXT,
-    directories_seen              INTEGER NOT NULL CHECK (directories_seen >= 0),
-    files_seen                    INTEGER NOT NULL CHECK (files_seen >= 0),
-    -- The three fingerprints and flagged_files are no longer written.
-    prototype_fingerprint         TEXT,
-    embedder_fingerprint          TEXT,
-    student_fingerprint           TEXT,
-    entry_accumulator             TEXT NOT NULL CHECK (
-        length(entry_accumulator) = 768
-        AND entry_accumulator NOT GLOB '*[^0-9a-f]*'
-    ),
-    source_accumulator            TEXT NOT NULL CHECK (
-        length(source_accumulator) = 768
-        AND source_accumulator NOT GLOB '*[^0-9a-f]*'
-    ),
-    admission_candidates          INTEGER NOT NULL DEFAULT 0 CHECK (admission_candidates >= 0),
-    admitted_files                INTEGER NOT NULL DEFAULT 0 CHECK (admitted_files >= 0),
-    rejected_files                INTEGER NOT NULL DEFAULT 0 CHECK (rejected_files >= 0),
-    flagged_files                 INTEGER NOT NULL DEFAULT 0 CHECK (flagged_files >= 0),
-    walker_excluded               INTEGER NOT NULL DEFAULT 0 CHECK (walker_excluded >= 0),
-    parser_files                  INTEGER NOT NULL DEFAULT 0 CHECK (parser_files >= 0),
-    nonparsed_files               INTEGER NOT NULL DEFAULT 0 CHECK (nonparsed_files >= 0),
-    zero_chunk_files              INTEGER NOT NULL DEFAULT 0 CHECK (zero_chunk_files >= 0),
-    emitted_chunks                INTEGER NOT NULL DEFAULT 0 CHECK (emitted_chunks >= 0),
-    complete                      INTEGER NOT NULL DEFAULT 0 CHECK (complete IN (0, 1)),
-    report_sha256                 TEXT CHECK (
-        report_sha256 IS NULL OR (
-            length(report_sha256) = 64
-            AND report_sha256 NOT GLOB '*[^0-9a-f]*'
-        )
-    ),
-    finalized_at                  TEXT
-)
-"""
-
-
-INGESTION_REPORT_ENTRIES_DDL = """
-CREATE TABLE IF NOT EXISTS ingestion_report_entries (
-    workspace_id                  TEXT NOT NULL,
-    entry_kind                    TEXT NOT NULL CHECK (
-        entry_kind IN ('admission', 'walker', 'parser')
-    ),
-    source_name                   TEXT NOT NULL DEFAULT '',
-    source_path                   TEXT NOT NULL,
-    origin                        TEXT CHECK (origin IN ('declared', 'discovered')),
-    origin_subtype                TEXT CHECK (
-        origin_subtype IS NULL OR origin_subtype IN ('cascade', 'convention')
-    ),
-    verdict                       TEXT CHECK (verdict IS NULL OR verdict IN ('admit', 'reject')),
-    stage                         TEXT,
-    reason                        TEXT NOT NULL,
-    flagged                       INTEGER NOT NULL DEFAULT 0 CHECK (flagged IN (0, 1)),
-    margin                        REAL,  -- no longer written
-    parser_name                   TEXT,
-    parser_shape                  TEXT,
-    parser_band                   TEXT,
-    parser_disposition            TEXT CHECK (
-        parser_disposition IS NULL OR parser_disposition IN (
-            'parsed', 'empty', 'unreadable', 'malformed', 'unsupported'
-        )
-    ),
-    input_content_sha256          TEXT CHECK (
-        input_content_sha256 IS NULL OR (
-            length(input_content_sha256) = 64
-            AND input_content_sha256 NOT GLOB '*[^0-9a-f]*'
-        )
-    ),
-    input_bytes                   INTEGER CHECK (input_bytes IS NULL OR input_bytes >= 0),
-    records_seen                  INTEGER NOT NULL DEFAULT 0 CHECK (records_seen >= 0),
-    records_emitted               INTEGER NOT NULL DEFAULT 0 CHECK (records_emitted >= 0),
-    skipped_records               INTEGER NOT NULL DEFAULT 0 CHECK (skipped_records >= 0),
-    malformed_records             INTEGER NOT NULL DEFAULT 0 CHECK (malformed_records >= 0),
-    chunk_count                   INTEGER CHECK (chunk_count IS NULL OR chunk_count >= 0),
-    entry_sha256                  TEXT NOT NULL CHECK (
-        length(entry_sha256) = 64
-        AND entry_sha256 NOT GLOB '*[^0-9a-f]*'
-    ),
-    PRIMARY KEY (workspace_id, entry_kind, source_name, source_path),
-    FOREIGN KEY (workspace_id) REFERENCES ingestion_reports(workspace_id) ON DELETE CASCADE
-)
-"""
-
-INGESTION_REPORT_PATH_INDEX_DDL = """
-CREATE INDEX IF NOT EXISTS idx_ingestion_report_path_workspace
-ON ingestion_report_entries(source_path, workspace_id)
-"""
-
-
 def chunks_ddl(table: str = "chunks", *, if_not_exists: bool = True) -> str:
     """Render the checked current chunks table for a validated SQL identifier."""
 
@@ -320,7 +206,7 @@ CREATE TABLE {existence}{table} (
     written_at                   INTEGER NOT NULL,
     CHECK (
         (origin = 'declared' AND origin_subtype IS NULL)
-        OR (origin = 'discovered' AND origin_subtype IN ('cascade', 'convention'))
+        OR (origin = 'discovered' AND origin_subtype IS 'convention')
         OR (
             origin IN ('authored', 'imported')
             AND origin_subtype IS NOT NULL
@@ -486,9 +372,6 @@ __all__ = [
     "CHUNK_DIGEST_STORAGE",
     "CURRENT_CHUNK_COLUMNS",
     "CorpusRevisionIdentity",
-    "INGESTION_REPORT_ENTRIES_DDL",
-    "INGESTION_REPORT_PATH_INDEX_DDL",
-    "INGESTION_REPORTS_DDL",
     "MemoryProjectionIdentity",
     "PROJECTION_IDENTITY_SCHEMA",
     "SCHEMA_VERSION",

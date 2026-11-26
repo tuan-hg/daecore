@@ -203,3 +203,19 @@ class BuildEmbedderLease:
             # Builds release now; retain the owner if close needs a retry.
             self._session.close()
             self._session = None
+
+
+def embed_passages(chunks, embedder):
+    """Embed the new passage texts in bounded batches under the build's embedder lease."""
+    from itertools import batched
+
+    from daecore.storage.index import chunk_projection
+    from daecore.storage.index.vector_encoding import pack_embedding
+
+    vectors = {}
+    for batch in batched(chunks, EMBED_BATCH_SIZE):
+        outputs = embedder.embed([c['content'] for c in batch], batch_size=len(batch), parallel=None)
+        for chunk, vector in zip(batch, outputs, strict=True):
+            chunk_id = chunk_projection.resolve_chunk_id(chunk, workspace_id=chunk['workspace_id'])
+            vectors[chunk_id] = pack_embedding(vector)
+    return vectors

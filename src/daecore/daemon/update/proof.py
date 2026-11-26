@@ -179,7 +179,6 @@ def _fingerprint(config) -> tuple:
 def _start(directory: Path, errors) -> subprocess.Popen:
     env = child_environment()
     # A background rebuild would write under the fence, and this process only reads.
-    env.pop('DAECORE_AUTO_REFRESH_ON_STALE', None)
     return runtime_popen(
         [sys.executable, '-I', '-c', _RUN, str(Path(daecore.__file__).resolve().parents[1]), str(directory)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, env=env, **no_window_kwargs(),

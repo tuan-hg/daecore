@@ -117,7 +117,7 @@ entries from reviving retired memory.
 One base module owns content-free stage timings. Storage reader acquisition,
 retrieval stages and model admission share its collector for a tool call, and the
 tool guard carries that collector into its worker. Each file update has a collector
-of its own for its stages, from finding the file's owner to writing its passages.
+of its own for its stages, from opening the index to writing the file's passages.
 Health reports the bounded process windows. Timings do not change storage, ranking
 or execution admission.
 

@@ -134,7 +134,7 @@ def test_declared_origin_with_subtype_raises() -> None:
 def test_corpus_origins_never_enter_the_canonical_memory_store() -> None:
     for origin, subtype in (
         (Origin.DECLARED, None),
-        (Origin.DISCOVERED, 'cascade'),
+        (Origin.DISCOVERED, 'convention'),
     ):
         rec = _base()
         rec.origin = origin

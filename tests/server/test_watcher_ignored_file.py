@@ -32,7 +32,7 @@ def test_an_edit_to_a_discovered_file_an_ignore_line_now_names_never_opens_it(mo
 
     from daecore.config import LiveReindexConfig, load_config
     from daecore.daemon import sync_policy
-    from daecore.retrieval import embedders, freshness, rebuild, workspace_resolution
+    from daecore.retrieval import embedders, rebuild
     from daecore.server.lifecycle import close_serving, get_context
     from daecore.workspace.registry import load_registry
     from tests._helpers.watching import CorpusHarness
@@ -42,7 +42,7 @@ def test_an_edit_to_a_discovered_file_an_ignore_line_now_names_never_opens_it(mo
         'schema_version = 2\n'
         '[[workspace."ws-test".sources]]\n'
         'name = "docs"\npath = "docs"\nfiles = ["*"]\n'
-        '[workspace."ws-test".discovery]\ncascade = true\n',
+        '[workspace."ws-test".discovery]\nenabled = true\n',
         live_reindex=LiveReindexConfig(quiet_window_ms=50, max_wait_ms=50),
     )
     root = Path(load_registry().get('ws-test').root_path)
@@ -69,13 +69,16 @@ def test_an_edit_to_a_discovered_file_an_ignore_line_now_names_never_opens_it(mo
 
     monkeypatch.setattr(watchdog.observers, 'Observer', observer)
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
-    def changed_for_sync():
-        config = load_config(repo_root=root)
-        served = workspace_resolution.resolve_workspace_config(
-            load_registry().get('ws-test'), embedder_model=config.embedder_model,
-            manifest_index_path=config.index_path,
-        )
-        return freshness.files_changed_since_indexed(served).paths
+    def stored():
+        from contextlib import closing
+
+        from daecore.storage.index import connections, file_ledger
+
+        with closing(connections.open_db(load_config(repo_root=root).index_path)) as conn:
+            row = file_ledger.read_file(conn, 'ws-test', 'notes/guide.md')
+            passages = conn.execute("SELECT COUNT(*) FROM chunks WHERE workspace_id='ws-test' "
+                                    "AND source_path='notes/guide.md'").fetchone()[0]
+            return row, passages
 
     serving = get_context()
     try:
@@ -83,8 +86,7 @@ def test_an_edit_to_a_discovered_file_an_ignore_line_now_names_never_opens_it(mo
         harness = CorpusHarness(serving, root, observers)
         (root / '.gitignore').write_text('notes/guide.md\n', encoding='utf-8')
         guide.write_text(_NOTE.format(title='edited guide'), encoding='utf-8')
-        # Sync now finds the workspace behind on this file.
-        assert changed_for_sync() == (guide.resolve(),)
+        assert stored()[1] == 1
         with counted_opens(guide) as opens:
             harness.emit(FileModifiedEvent(str(guide)))
 
@@ -95,9 +97,9 @@ def test_an_edit_to_a_discovered_file_an_ignore_line_now_names_never_opens_it(mo
 
             rows = wait_for(settled, timeout=20)
         # The stale passage is withdrawn, and nothing read, decoded or embedded the file.
-        assert [(row['kind'], row['inserted'], row['deleted']) for row in rows] == [('no_chunks', 0, 1)]
+        assert [row['kind'] for row in rows] == ['file_turn']
         assert opens[guide] == 0 and models == []
         # The withdrawal is published: sync then finds the workspace current, so it never refreshes it.
-        assert changed_for_sync() == ()
+        assert stored() == (None, 0)
     finally:
         close_serving()

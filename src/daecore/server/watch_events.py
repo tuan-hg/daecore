@@ -229,7 +229,7 @@ def _on_native_queue_overflow(scope: str, dropped: int) -> None:
     })
 
 
-def make_handler(*, accept, enqueue, accept_deleted=None):
+def make_handler(*, accept, enqueue, accept_deleted=None, folder_changed=None):
     """Keep platform event ordering and repeated-modification filtering in one handler."""
     from watchdog.events import FileSystemEventHandler
 
@@ -241,13 +241,19 @@ def make_handler(*, accept, enqueue, accept_deleted=None):
             self._accept_deleted = accept if accept_deleted is None else accept_deleted
 
         def on_created(self, event):
-            if event.is_directory or not self._accept(event.src_path):
+            if event.is_directory:
+                if folder_changed:
+                    folder_changed(event.src_path)
+                return
+            if not self._accept(event.src_path):
                 return
             self._gate.observable(Path(event.src_path))
             enqueue(event.src_path)
 
         def on_modified(self, event):
-            if event.is_directory or not self._accept(event.src_path):
+            if event.is_directory:
+                return
+            if not self._accept(event.src_path):
                 return
             if self._gate.observable(Path(event.src_path)):
                 enqueue(event.src_path)
@@ -255,6 +261,8 @@ def make_handler(*, accept, enqueue, accept_deleted=None):
         def on_deleted(self, event):
             if event.is_directory:
                 self._gate.forget_tree(Path(event.src_path))
+                if folder_changed:
+                    folder_changed(event.src_path)
                 return
             self._gate.forget(Path(event.src_path))
             if self._accept_deleted(event.src_path):
@@ -263,6 +271,10 @@ def make_handler(*, accept, enqueue, accept_deleted=None):
         def on_moved(self, event):
             if event.is_directory:
                 self._gate.forget_tree(Path(event.src_path))
+                if folder_changed:
+                    folder_changed(event.src_path)
+                    if getattr(event, 'dest_path', None):
+                        folder_changed(event.dest_path)
                 return
             self._gate.forget(Path(event.src_path))
             if self._accept_deleted(event.src_path):

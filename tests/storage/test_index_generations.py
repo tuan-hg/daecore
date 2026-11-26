@@ -862,22 +862,29 @@ def test_scheduled_cleanup_retries_a_numeric_generation_without_another_build(tm
     assert any(item.path == old and item.status == 'removed' for item in result['outcomes'])
 
 
-def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch):
+@pytest.fixture
+def publication_config(tmp_path, isolated_daecore_home, model_free_release):
     from daecore.config import load_config
-    from daecore.retrieval.build import global_build
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from tests._authority_fixtures import write_authority
 
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    config = load_config(repo_root=tmp_path)
-    config = replace(
-        config,
-        index_path=tmp_path / 'index.db',
-    )
-    from daecore.workspace.registry import Registry
+    root = tmp_path / 'docs'
+    root.mkdir()
+    register_workspace(WorkspaceEntry('ws-a', 'Docs', str(root)))
+    write_authority(isolated_daecore_home, workspace_ids=('ws-a',))
+    return replace(load_config(repo_root=tmp_path), index_path=tmp_path / 'index.db')
 
-    registry = Registry()
+
+def test_global_build_validator_runs_before_pointer_commit(tmp_path, publication_config):
+    from daecore.retrieval import rebuild
+    from daecore.retrieval.build.state import read_finalized_build_receipt
+    from daecore.workspace.registry import load_registry
+
+    config = publication_config
+    registry = load_registry()
 
     with pytest.raises(RuntimeError, match='semantic proof failed'):
-        global_build.build_global_index_leased(
+        rebuild.build_global_index(
             config,
             registry,
             precommit_validator=lambda _path: (_ for _ in ()).throw(
@@ -888,8 +895,6 @@ def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch
     assert not pointer_path(config.index_path).exists()
     candidates = list(tmp_path.glob('index.db.gen-*'))
     assert len(candidates) == 1
-    from daecore.retrieval.build.state import read_finalized_build_receipt
-
     conn = connections.open_db(candidates[0])
     try:
         assert read_finalized_build_receipt(conn) is not None
@@ -897,33 +902,27 @@ def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch
         conn.close()
 
 
-def test_global_build_retains_generation_on_key_unavailable(tmp_path, monkeypatch):
+def test_global_build_retains_generation_on_key_unavailable(tmp_path, monkeypatch, publication_config):
     """An environmental publication failure preserves resumable work."""
-    from daecore.config import load_config
-    from daecore.retrieval.build import global_build
+    from daecore.retrieval import rebuild
     from daecore.storage.index.key import IndexKeyUnavailable
+    from daecore.workspace.registry import load_registry
 
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    config = load_config(repo_root=tmp_path)
-    config = replace(
-        config,
-        index_path=tmp_path / 'index.db',
-    )
-    from daecore.workspace.registry import Registry
-
-    registry = Registry()
+    config = publication_config
+    registry = load_registry()
 
     def fake_commit(_base, _target, **_kwargs):
         raise IndexKeyUnavailable('keychain locked')
 
-    monkeypatch.setattr(ig, 'commit_generation', fake_commit)
-
-    with pytest.raises(IndexKeyUnavailable):
-        global_build.build_global_index_leased(config, registry)
+    with monkeypatch.context() as locked, pytest.raises(IndexKeyUnavailable):
+        locked.setattr(ig, 'commit_generation', fake_commit)
+        rebuild.build_global_index(config, registry)
 
     assert not pointer_path(config.index_path).exists()
     candidates = list(tmp_path.glob('index.db.gen-*'))
     assert len(candidates) == 1
+    rebuild.build_global_index(config, registry)
+    assert read_pointer(config.index_path).path == candidates[0]
 
 
 def test_manual_build_priority_fence_lifecycle(monkeypatch, tmp_path):

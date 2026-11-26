@@ -408,7 +408,7 @@ def test_a_declared_folder_walk_cancelled_once_still_ends_its_round(workspace):
 def test_a_declared_folder_walk_cancelled_after_an_outside_link_still_ends_its_round(workspace, monkeypatch):
     import os
 
-    from tests.admission.test_walker_traversal import _directory_symlink_or_skip
+    from tests.eligibility.test_walker_traversal import _directory_symlink_or_skip
 
     root, conn = workspace
     outside = root.parent / 'outside'

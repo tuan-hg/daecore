@@ -91,11 +91,13 @@ def sources():
                      'imported_count': count, 'decisions_error': None,
                      'repair': f'daecore sync connect {ref}' if consent == 'unconsented' else None,
                      'indexed_count': 986 if kind == 'corpus' else count, 'searchable_files': 124,
-                     'decisions': {'summary': {'parser_files': 124, 'emitted_chunks': 986},
-                                   'entries': [{'entry_kind': 'parser', 'source_path': 'notes/scan.pdf',
-                                                'verdict': None, 'stage': None, 'reason': 'no_extractable_text',
-                                                'parser_disposition': 'unsupported', 'flagged': False,
-                                                'chunk_count': None, 'margin': None, 'needs_attention': True}],
+                     'decisions': {'summary': {'walk_complete': True, 'last_sweep_at': None,
+                                                'last_full_check_at': None, 'policy_owed': None},
+                                   'entries': [{'source_path': 'notes/scan.pdf', 'lane': 'discovered',
+                                                'source_name': None, 'verdict': 'left_out', 'pending': None,
+                                                'attempt_cause': None, 'reason': 'unsupported',
+                                                'detail': 'no extractable text', 'notes': None,
+                                                'passage_count': None, 'needs_attention': True}],
                                    'entries_truncated': False} if kind == 'corpus' else None})
     render_sources({'policy': {'automatic': True}, 'sources': rows, 'sections': {},
                     'scope': {'workspace_id': None}, 'watcher': None, 'pending_unknown': False,
@@ -456,12 +458,9 @@ def _installed(title: str) -> None:
 def update():
     from daecore.cli.update_receipt import UpdateReceipt, render_receipt
 
-    # Online, disabled, online with the index rebuild a new policy needs, and
-    # that rebuild held by a durable pause.
-    from daecore.server.config_observer import _REQUIRED_ACTION_REBUILD_FAILED
-
-    paused = ('paused', {'detail': 'rebuilding the index after a settings change failed 3 times',
-                         'required_action': _REQUIRED_ACTION_REBUILD_FAILED})
+    # Show a pause that requires the operator to repair the shared index.
+    paused = ('paused', {'detail': 'the index uses a different passage geometry',
+                         'required_action': 'daecore refresh --all'})
     for disabled, rebuild in ((False, None), (True, None), (False, ('background', None)), (False, paused)):
         _installed(r'Updating from C:\Users\person\daecore')
         with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:

@@ -205,7 +205,10 @@ def test_old_timestamp_content_changes_invalidate_sync_and_install_noops(
     stamp = source.stat()
 
     def edit():
-        source.write_text('# Changed guide\n\n' + 'An old timestamp cannot hide these changed bytes.\n' * 20)
+        previous = source.read_bytes()
+        changed = previous.replace(b'guide', b'GUIDE', 1)
+        assert len(changed) == len(previous) and changed != previous
+        source.write_bytes(changed)
         os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
 
     with term.lifecycle('install test', stream=io.StringIO()) as flow:
@@ -216,15 +219,22 @@ def test_old_timestamp_content_changes_invalidate_sync_and_install_noops(
             assert plan.refresh.action == ('skip-current' if after_approval else 'refresh')
             if after_approval:
                 edit()
-            lanes = catch_up_all(refresh=refused_refresh)
-            assert any(lane.lane_id == 'ws-install' and not lane.ok for lane in lanes)
-            assert len(refreshes) == 1
-            assert refreshes[0].workspace_id == 'ws-install'
             result = install.apply_install(plan, flow=flow)
         finally:
             plan.close()
     assert result.exit_code == (1 if after_approval else 0)
     assert ('refresh' in [call[0] for call in install_commands['calls']]) is not after_approval
+    # Sync must still find the edit after a refused approval or a stubbed setup refresh.
+    from contextlib import closing
+    from hashlib import sha256
+
+    from daecore.storage.index import connections, file_ledger
+
+    lanes = catch_up_all(refresh=refused_refresh)
+    assert [(lane.lane_id, lane.ok) for lane in lanes if lane.family == 'corpus'] == [('ws-install', True)]
+    assert not refreshes
+    with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as conn:
+        assert file_ledger.read_file(conn, 'ws-install', 'docs/guide.md').stored_fingerprint == sha256(source.read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("change", ["old-mtime-added", "removed"])
@@ -397,35 +407,28 @@ def test_success_runs_public_verification_in_order_and_accounts_for_every_node(
 
 
 @pytest.mark.parametrize("change", ["contents", "membership", "snapshot"])
-def test_approved_source_copies_are_checked_before_refresh_and_released(
+def test_setup_checks_its_approved_file_list_before_refresh_and_releases_it(
     corpus,
     install_commands,
     change,
 ):
     source = corpus / "docs" / "guide.md"
-    original = source.read_bytes()
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
         plan = install.prepare_install(intent(corpus, install_commands["commands"]), flow=flow)
         try:
             frozen = plan.refresh.frozen_inputs
-            store = dict(plan.refresh.workspace_configs)[
-                "ws-install"
-            ].discovery_content_snapshot_store
-            copy = store.snapshot_for(corpus, source)
-            assert copy is not None
-            # The public snapshot exports a path-independent source view.
-            assert store.source_mapping(corpus)[source.resolve()].read_bytes() == original
+            approved = dict(plan.refresh.workspace_configs)["ws-install"]
+            assert "docs/guide.md" in approved.selection.files
             if change == "contents":
                 source.write_text("# Changed after approval\n")
             elif change == "membership":
                 (source.parent / "new.md").write_text("# Added after approval\n")
             else:
-                store.source_mapping(corpus)[source.resolve()].write_bytes(b"changed private copy")
+                frozen.manifest_path.write_bytes(b"changed approved file list")
             result = install.apply_install(plan, flow=flow)
         finally:
             plan.close()
-    # Edits after approval are later changes for the next sync; only a
-    # changed private copy fails the approved snapshot.
+    # Live files may change. Changing the approved list invalidates the authorization.
     refused = change == "snapshot"
     assert result.exit_code == (1 if refused else 0)
     assert ("refresh" in [call[0] for call in install_commands["calls"]]) is not refused

@@ -9,8 +9,6 @@ from daecore.documents.text import RESOLVER_CONTRACT_VERSION
 from daecore.retrieval.build.contract import (
     ArtifactDigest,
     BuildSemanticContract,
-    SourceRevision,
-    SourceSnapshotItem,
 )
 from daecore.retrieval.freshness import build_contract_meta_values
 from daecore.storage.index import schema
@@ -102,49 +100,6 @@ def test_each_semantic_field_changes_the_contract_digest() -> None:
     )
 
     assert all(candidate.sha256 != contract.sha256 for candidate in changed)
-
-
-def test_source_revision_is_order_independent_but_content_sensitive() -> None:
-    first = SourceSnapshotItem(
-        workspace_id="ws-a",
-        source_name="docs",
-        normalized_path="c:/repo/a.md",
-        content_sha256="b" * 64,
-    )
-    second = SourceSnapshotItem(
-        workspace_id="ws-a",
-        source_name="docs",
-        normalized_path="c:/repo/b.md",
-        content_sha256="c" * 64,
-    )
-
-    left = SourceRevision.from_items([first, second])
-    right = SourceRevision.from_items([second, first])
-    edited = SourceRevision.from_items(
-        [first, replace(second, content_sha256="d" * 64)]
-    )
-
-    assert left.items == right.items
-    assert left.sha256 == right.sha256
-    assert edited.sha256 != left.sha256
-
-
-def test_duplicate_source_identity_with_conflicting_hash_is_rejected() -> None:
-    item = SourceSnapshotItem(
-        workspace_id="ws-a",
-        source_name="docs",
-        normalized_path="c:/repo/a.md",
-        content_sha256="e" * 64,
-    )
-
-    try:
-        SourceRevision.from_items(
-            [item, replace(item, content_sha256="f" * 64)]
-        )
-    except ValueError as exc:
-        assert "conflicting content hashes" in str(exc)
-    else:  # pragma: no cover - the assertion above is the contract
-        raise AssertionError("conflicting source identities must be rejected")
 
 
 def test_corpus_realization_changes_vector_reuse_identity() -> None:

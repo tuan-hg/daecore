@@ -31,7 +31,11 @@ def name_observation_task(config, *, stop_event=None):
             cancelled = _cancellation_probe(stop_event)
             capture = store.capture_name_targets(cancelled=cancelled) if store is not None else None
             registry = load_registry()
-            results = observe_names(config, boot_id=boot_id, registry=registry, cancelled=cancelled)
+            from daecore.daemon.sync_policy import read_sync_policy
+            from daecore.server.lifecycle import get_context
+
+            turns = get_context().file_turns if read_sync_policy().automatic else None
+            results = observe_names(config, boot_id=boot_id, registry=registry, cancelled=cancelled, file_turns=turns)
             if results is None:
                 _record(CheckRecord.unfinished(UnfinishedReason.INDEX_UNAVAILABLE))
                 return 300.0
@@ -105,14 +109,18 @@ def _cancellation_probe(stop_event):
     return cancelled
 
 
-def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cancelled=None, clock=time.time):
+def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cancelled=None, clock=time.time, file_turns=None):
     """Observe registered coverage under its last published discovery policy."""
     from daecore.config import load_authority, resolve_workspace_policy
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
-    from daecore.retrieval.name_scan import scan_workspace, unavailable_workspace
-    from daecore.retrieval.workspace_resolution import resolve_workspace_config
-    from daecore.storage.index import generations
+    from daecore.retrieval.name_scan import (
+        NameScanWalk,
+        scan_with_survey,
+        scan_workspace,
+        unavailable_workspace,
+    )
+    from daecore.storage.index import file_ledger, generations
     from daecore.storage.index.connections import open_db
     from daecore.storage.index.name_inventory import (
         name_inventory_faults,
@@ -157,9 +165,8 @@ def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cance
                 if entry.disabled or entry.availability != 'available':
                     raise OSError('workspace unavailable')
                 policy = resolve_workspace_policy(authority, entry.workspace_id)
-                applied = resolve_workspace_config(entry, embedder_model=config.embedder_model,
-                                                   manifest_index_path=base, manifest_only=True, authority_doc=authority)
-                if applied is None:
+                applied = file_ledger.read_workspace(conn, entry.workspace_id)
+                if applied is None or applied.policy_sha256 != policy.policy_hash or applied.policy_owed is not None:
                     raise ValueError('published workspace policy unavailable')
             except (OSError, ValueError) as exc:
                 results.append(unavailable_workspace(conn, workspace_id=entry.workspace_id,
@@ -174,14 +181,31 @@ def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cance
                         and resolve_index_path(base) == opened_path
                         and resolve_workspace_policy(load_authority('ordinary'), entry.workspace_id).policy_hash == policy.policy_hash)
 
-            results.append(scan_workspace(
-                conn, root=Path(entry.root_path), workspace_id=entry.workspace_id,
+            options = dict(
+                root=Path(entry.root_path), workspace_id=entry.workspace_id,
                 policy_hash=policy.policy_hash, boot_id=boot_id,
-                declared_sources=tuple(source for source in applied.sources if source.origin == 'declared'),
-                ignore_patterns=applied.ignore_patterns,
-                discovery_enabled=not policy.sources or policy.cascade,
+                declared_sources=tuple(source for source in policy.sources if source.origin == 'declared'),
+                ignore_patterns=policy.ignore_patterns,
+                discovery_enabled=policy.discovery.enabled,
                 expected_root_identity=entry.root_identity, cancelled=cancelled, verify_current=current, clock=clock,
-            ))
+            )
+            if file_turns is None:
+                results.append(scan_workspace(conn, **options))
+            else:
+                from dataclasses import replace
+
+                def shared(walk, options=options, current=current):
+                    if not current():
+                        raise InterruptedError('workspace changed before its name scan')
+                    names, surveyed = scan_with_survey(NameScanWalk(conn, **options), walk)
+                    results.append(names)
+                    return surveyed
+
+                result = file_turns.check_workspace(
+                    replace(config, repo_root=Path(entry.root_path), workspace_id=entry.workspace_id),
+                    trigger='names', survey_with=shared)
+                if result.end not in {'complete', 'held', 'incomplete'}:
+                    raise InterruptedError('the serving generation is unavailable for the name scan')
     return tuple(results)
 
 

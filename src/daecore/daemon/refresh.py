@@ -17,7 +17,7 @@ class OfflineRefreshResult:
 
 def refresh_offline(
     config, decision, *, cold=False, registry_override=None,
-    workspace_config_overrides=None, attempt_publication_recovery=False,
+    workspace_config_overrides=None, attempt_publication_recovery=False, refresh_request=None,
 ) -> OfflineRefreshResult:
     """Rebuild or complete publication under the admitted offline operation.
 
@@ -55,8 +55,6 @@ def refresh_offline(
                     publication_recovery = rebuild.complete_interrupted_publication(
                         config, registry_override,
                     )
-                    if publication_recovery is not None and publication_recovery.requires_rebuild:
-                        publication_recovery = None
                     if publication_recovery is None:
                         recovery_was_entered = False
                 if publication_recovery is None:
@@ -66,6 +64,7 @@ def refresh_offline(
                         cold=cold,
                         registry_override=registry_override,
                         workspace_config_overrides=workspace_config_overrides,
+                        refresh_request=refresh_request,
                     )
             except BaseException as exc:
                 # A failure before cutover (or during rollback) reopens on

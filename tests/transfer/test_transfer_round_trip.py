@@ -215,10 +215,13 @@ def test_no_source_owned_reference_survives_on_the_destination(homes) -> None:
         assert record.id.startswith('mem_')
     for event in destination['event_list']:
         assert 'imp_' not in json.dumps(event.to_dict()), event.event_id
+    projected = homes.index_memory_ids(homes.destination, DESTINATION_USER)
+    assert projected and projected <= destination['records'].keys()
     for source_id in seeded['imported_ids']:
+        assert source_id not in projected
         assert source_id not in destination['records']
-    # The destination home never held an imported identity at all.
-    assert homes.files_containing(b'imp_', under=homes.destination) == []
+        # Binary payloads can contain any four-byte prefix. Check the complete identity.
+        assert homes.files_containing(source_id.encode(), under=homes.destination) == []
 
 
 def test_source_user_and_destination_user_hold_different_masters(homes) -> None:

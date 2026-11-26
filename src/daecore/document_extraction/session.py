@@ -131,8 +131,7 @@ class ExtractionSession:
     belongs to the decoder process, so a limit, a failure or a damaged-file result
     in a reused decoder is retried once in a fresh one before it counts. A document over its own limit
     stops only its decoder, and the session serves the next document; any other
-    failure closes the session. Exports keep raw snapshots and rederive results
-    in the receiving process.
+    failure closes the session.
     """
 
     def __init__(self, *, budget=None, on_close=None):
@@ -148,7 +147,7 @@ class ExtractionSession:
         """Release a temporary input after decoding, or after a failed stop retries."""
         with ExitStack() as temporary:
             work = temporary.enter_context(WorkArea(home()).allocate(
-                'document-admission', reason='document admission input is no longer in use'))
+                'parser-input', reason='parser input copy is no longer in use'))
             try:
                 yield work.payload
             finally:

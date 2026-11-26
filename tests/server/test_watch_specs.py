@@ -20,7 +20,7 @@ def _src(path):
 
 
 def _cfg(repo_root, sources):
-    return SimpleNamespace(repo_root=Path(repo_root), sources=tuple(sources))
+    return SimpleNamespace(repo_root=Path(repo_root), sources=tuple(sources), discovery=SimpleNamespace(enabled=False))
 
 
 def test_derive_file_source_watches_parent_non_recursive(tmp_path):
@@ -96,12 +96,10 @@ def _publish_config(config):
 
 @pytest.mark.parametrize('source_count', [1, 512])
 def test_corpus_watch_count_depends_on_workspace_roots_not_source_count(tmp_path, monkeypatch, source_count):
-    from dataclasses import replace
 
     import watchdog.observers
     from watchdog.observers.polling import PollingObserver
 
-    from daecore.config import SourceConfig
     from daecore.daemon import sync_policy
     from daecore.server.lifecycle import ServingContext
     from tests._helpers.serving_index import config_for_index
@@ -114,10 +112,10 @@ def test_corpus_watch_count_depends_on_workspace_roots_not_source_count(tmp_path
 
     monkeypatch.setattr(watchdog.observers, 'Observer', observer)
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
-    config = replace(config_for_index(tmp_path / 'index.db'), sources=tuple(
-        SourceConfig(name=f'docs-{i}', path=f'docs/{i}', files=('*',))
-        for i in range(source_count)
-    ))
+    from tests._helpers.watching import register_watch_root
+
+    register_watch_root(tmp_path, declarations=source_count)
+    config = config_for_index(tmp_path / 'index.db')
     with ServingContext(config) as serving:
         serving.watchers.start_corpus()
         assert len(observers) == 1
@@ -148,200 +146,64 @@ def test_missing_workspace_or_empty_global_registry_never_watches_the_installati
         assert snapshot['watch_count'] == snapshot['requested_watch_count'] == 0
 
 
-@pytest.mark.usefixtures('generation_publication_authority')
-def test_pending_corpus_revision_stays_unwatched_until_publication_on_a_later_tick(watched_corpus):
-    from daecore.config import authority_config_path, pin_daemon_config
-    from daecore.server.lifecycle import close_serving, get_context
+@pytest.mark.parametrize('nested', [False, True], ids=['separate-root', 'nested-root'])
+@pytest.mark.parametrize('fail_first', [False, True])
+def test_new_watch_coverage_settles_files_already_present_and_retries_an_incomplete_look(
+    watched_corpus, monkeypatch, nested, fail_first,
+):
+    from contextlib import closing
+    from hashlib import sha256
 
-    harness = watched_corpus
-    close_serving()
-    path = authority_config_path()
-    original = path.read_text(encoding='utf-8')
-    value = original.replace('!/drafts/', '!/private/')
-    assert value != original
-    path.write_text(value, encoding='utf-8')
-    # A restarted daemon resolves the edited authority afresh.
-    pin_daemon_config(None)
-    harness.serving = get_context()
-    harness.serving.watchers.start_corpus()
-    harness.serving.watchers.reconcile_corpus()
-    assert len(harness.observers) == 1 and not harness.observers[0].is_alive()
-    assert harness.serving.watchers.snapshot()['corpus']['watch_count'] == 0
-    _publish_config(harness.serving.config())
+    from daecore.retrieval.file_turns import FileTurnDispatcher
+    from daecore.storage.index import connections, file_ledger
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
     from tests._helpers.watching import wait_for
 
-    def started():
+    harness = watched_corpus
+    root = harness.root / 'docs' / 'nested' if nested else harness.root.with_name('another')
+    folder = root / 'docs'
+    folder.mkdir(parents=True)
+    path = folder / 'offline.md'
+    path.write_bytes(b'# Offline\n\nPresent before the watcher acquired this root.')
+    register_workspace(WorkspaceEntry('ws-added', 'added', str(root)))
+    sync_authority_with_registry({ws: docs_source_stanza(ws) for ws in ('ws-added', 'ws-test')})
+    check = FileTurnDispatcher.check_workspace
+    attempts = []
+    def check_workspace(dispatcher, config, **options):
+        if config.workspace_id == 'ws-added':
+            attempts.append(config.workspace_id)
+            if fail_first and len(attempts) == 1:
+                raise OSError('index briefly unreadable')
+        return check(dispatcher, config, **options)
+    monkeypatch.setattr(FileTurnDispatcher, 'check_workspace', check_workspace)
+
+    def settled():
         harness.serving.watchers.reconcile_corpus()
-        return len(harness.observers) == 2 and harness.observers[-1].is_alive()
+        with closing(connections.open_db_readonly(harness.serving.config().index_path, allow_wal=True)) as conn:
+            row = file_ledger.read_file(conn, 'ws-added', 'docs/offline.md')
+            return row and row.stored_fingerprint == sha256(path.read_bytes()).hexdigest()
 
-    wait_for(started, timeout=8)
-    assert len(harness.observers) == 2 and harness.observers[-1].is_alive()
-    assert harness.serving.watchers.snapshot()['corpus']['watch_count'] == 1
-
-
-@pytest.mark.usefixtures('generation_publication_authority')
-@pytest.mark.parametrize('unreadable_sweep', [True, False])
-def test_published_nested_workspace_extends_coverage_and_keeps_scope_and_replay_separate(watched_corpus, monkeypatch, unreadable_sweep):
-    from watchdog.events import FileModifiedEvent
-
-    from daecore.config import authority_config_path
-    from daecore.retrieval import delta as delta_module
-    from daecore.retrieval import freshness, rebuild
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
-    from tests._helpers.watching import wait_for
-
-    harness = watched_corpus
-    nested = harness.root / 'docs' / 'nested'
-    (nested / 'docs').mkdir(parents=True)
-    register_workspace(WorkspaceEntry(workspace_id='ws-nested', display_name='nested', root_path=str(nested)))
-    authority = authority_config_path()
-    with authority.open('a', encoding='utf-8') as handle:
-        handle.write('\n[[workspace."ws-nested".sources]]\nname = "docs"\npath = "docs"\nfiles = ["*"]\n[workspace."ws-nested".discovery]\ncascade = false\n')
-    def build(config, _registry, **_kwargs):
-        _publish_config(config)
-        return {'chunk_count': 0}
-    monkeypatch.setattr(rebuild, 'rebuild_index', build)
-    assert harness.serving.watchers.rebuild_all()
-    assert len(harness.observers) == 1
-    assert {emitter.watch.path for emitter in harness.observers[0].emitters} == {str(harness.root), str(nested)}
-    calls = []
-    def delta(config, path, **_kwargs):
-        calls.append((config.workspace_id, path))
-        return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
-                'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
-    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
-    outer_file = harness.root / 'docs' / 'outer.md'
-    nested_file = nested / 'docs' / 'inner.md'
-    for path in (outer_file, nested_file):
-        path.write_text('# Guide\n', encoding='utf-8')
-    harness.emit(FileModifiedEvent(str(outer_file)), FileModifiedEvent(str(nested_file)))
-    wait_for(lambda: len(harness.receipts('modified')) == 2)
-    assert calls == [('ws-test', outer_file), ('ws-nested', nested_file)]
-    calls.clear()
-    if unreadable_sweep:
-        original_sweep = freshness.files_changed_since_indexed
-        def partial(config):
-            if config.workspace_id == 'ws-nested':
-                raise OSError('nested workspace inventory unreadable')
-            return original_sweep(config)
-        monkeypatch.setattr(freshness, 'files_changed_since_indexed', partial)
-    harness.restart()
-    wait_for(lambda: len(calls) == 2)
-    sweep = harness.receipts('watcher_sweep')[-1]
-    assert sweep['workspace_count'] == 2
-    assert sweep['skipped'] == int(unreadable_sweep)
-    # The outer declared tree includes the nested file in its sweep, but live
-    # routing still sends it to its longest matching workspace exactly once.
-    assert {scope for scope, _path in calls} == ({'ws-test', 'ws-nested'})
-    assert len(calls) == 2
-    assert all(row.get('replay') is True for row in harness.receipts('modified')[2:])
+    wait_for(settled)
+    assert len(attempts) >= 1 + int(fail_first)
+    assert harness.serving.watchers.snapshot()['corpus']['watch_count'] == 2
 
 
-@pytest.mark.usefixtures('generation_publication_authority')
-def test_a_newly_watched_workspace_replays_edits_made_before_its_watch(watched_corpus, monkeypatch):
-    """An edit made while a workspace was being added, before its watch existed, syncs without a restart."""
-    from daecore.config import authority_config_path
-    from daecore.retrieval import delta as delta_module
-    from daecore.retrieval import rebuild
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
-    from tests._helpers.watching import wait_for
-
-    harness = watched_corpus
-    added = harness.root.with_name('added-workspace')
-    (added / 'docs').mkdir(parents=True)
-    register_workspace(WorkspaceEntry(workspace_id='ws-added', display_name='added', root_path=str(added)))
-    with authority_config_path().open('a', encoding='utf-8') as handle:
-        handle.write('\n[[workspace."ws-added".sources]]\nname = "docs"\npath = "docs"\nfiles = ["*"]\n'
-                     '[workspace."ws-added".discovery]\ncascade = false\n')
-
-    def build(config, _registry, **_kwargs):
-        _publish_config(config)
-        return {'chunk_count': 0}
-
-    calls = []
-
-    def delta(config, path, **_kwargs):
-        calls.append((config.workspace_id, path))
-        return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
-                'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
-
-    monkeypatch.setattr(rebuild, 'rebuild_index', build)
-    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
-    edited = added / 'docs' / 'guide.md'
-    edited.write_text('# Guide\n\nWritten after the snapshot.\n', encoding='utf-8')
-    sweeps = len(harness.receipts('watcher_sweep'))
-    assert harness.serving.watchers.rebuild_all()
-    # The receipt is written after the apply returns, so wait for it, not for the call.
-    receipts = wait_for(lambda: harness.receipts('modified'))
-    assert calls == [('ws-added', edited)]
-    assert receipts[-1].get('replay') is True
-    assert [(row['workspace_count'], row['replay_count'])
-            for row in harness.receipts('watcher_sweep')[sweeps:]] == [(1, 1)]
-
-
-@pytest.mark.usefixtures('generation_publication_authority')
-def test_a_failed_sweep_of_a_newly_watched_workspace_is_retried(watched_corpus, monkeypatch):
-    """A newly watched root whose catch-up sweep fails once is swept again without a restart."""
-    from daecore.config import authority_config_path
-    from daecore.retrieval import delta as delta_module
-    from daecore.retrieval import freshness, rebuild
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
-    from tests._helpers.watching import wait_for
-
-    harness = watched_corpus
-    added = harness.root.with_name('added-workspace')
-    (added / 'docs').mkdir(parents=True)
-    register_workspace(WorkspaceEntry(workspace_id='ws-added', display_name='added', root_path=str(added)))
-    with authority_config_path().open('a', encoding='utf-8') as handle:
-        handle.write('\n[[workspace."ws-added".sources]]\nname = "docs"\npath = "docs"\nfiles = ["*"]\n'
-                     '[workspace."ws-added".discovery]\ncascade = false\n')
-
-    def build(config, _registry, **_kwargs):
-        _publish_config(config)
-        return {'chunk_count': 0}
-
-    calls = []
-
-    def delta(config, path, **_kwargs):
-        calls.append((config.workspace_id, path))
-        return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
-                'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
-
-    failures = []
-    original_sweep = freshness.files_changed_since_indexed
-
-    def unreadable_once(config):
-        if config.workspace_id == 'ws-added' and not failures:
-            failures.append(config.workspace_id)
-            raise OSError('index briefly unreadable')
-        return original_sweep(config)
-
-    monkeypatch.setattr(rebuild, 'rebuild_index', build)
-    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
-    monkeypatch.setattr(freshness, 'files_changed_since_indexed', unreadable_once)
-    edited = added / 'docs' / 'guide.md'
-    edited.write_text('# Guide\n\nWritten after the snapshot.\n', encoding='utf-8')
-    sweeps = len(harness.receipts('watcher_sweep'))
-    assert harness.serving.watchers.rebuild_all()
-    assert failures == ['ws-added'] and not calls
-
-    def retried():
-        harness.serving.watchers.reconcile_corpus()  # the maintenance tick that drives coverage
-        return calls
-
-    wait_for(retried, timeout=15)
-    assert calls == [('ws-added', edited)]
-    assert [(row['skipped'], row['replay_count'])
-            for row in harness.receipts('watcher_sweep')[sweeps:]] == [(1, 0), (0, 1)]
-
-
-def test_workspace_root_return_is_detected_without_an_existing_observer(watched_corpus):
+def test_workspace_root_return_is_detected_without_an_existing_observer(watched_corpus, monkeypatch):
     from daecore.server.lifecycle import close_serving, get_context
+    from daecore.workspace.filesystem import RootObservation, inspect_root
+    from daecore.workspace.probes import RootProbePool
     from daecore.workspace.registry import load_registry
     from tests._helpers.watching import wait_for
 
     harness = watched_corpus
     close_serving()
+    def probe(_pool, entries, **kwargs):
+        # A disconnected volume cannot be followed to a drive-local rename.
+        return [(entry, inspect_root(entry.root_path, entry.root_identity) if harness.root.exists()
+                 else RootObservation('missing', entry.root_path)) for entry in entries]
+
+    monkeypatch.setattr(RootProbePool, 'poll', probe)
     offline = harness.root.with_name('offline-workspace')
     harness.root.rename(offline)
     try:
@@ -349,7 +211,7 @@ def test_workspace_root_return_is_detected_without_an_existing_observer(watched_
         harness.serving.watchers.start_corpus()
         def unavailable():
             harness.serving.watchers.reconcile_corpus()
-            return load_registry().get('ws-test').availability == 'inaccessible'
+            return load_registry().get('ws-test').availability == 'missing'
 
         wait_for(unavailable)
         assert not harness.observers[0].is_alive()

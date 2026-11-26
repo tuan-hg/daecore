@@ -277,6 +277,7 @@ def exercise_published_update(
     crash_at: str | None = None,
     after_crash: str | None = None,
     accelerator: str = 'cpu',
+    expected_additions=None,
 ) -> bool:
     """Update the installed floor release to the newest one on the index, as a user would."""
     before = _establish_floor(drive, accelerator)
@@ -303,8 +304,8 @@ def exercise_published_update(
     active = _update_reaches_candidate(drive, candidate_manifest)
     if active is None:
         return False
-    _outcome, after = update_pipeline.update_pipeline_readback(drive, python=active)
-    problems = update_pipeline.pipeline_problems(before, after, candidate=True)
+    _outcome, after = update_pipeline.update_pipeline_readback(drive, python=active, expected_additions=expected_additions)
+    problems = update_pipeline.pipeline_problems(before, after, candidate=True, expected_additions=expected_additions)
     runner.check(
         drive, 'published_pipeline_convergence', not problems,
         passed='memory, index and vectors survived the update and are current',

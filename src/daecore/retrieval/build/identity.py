@@ -13,8 +13,6 @@ from daecore.retrieval.build.contract import (
     BUILD_STATE_VERSION,
     ArtifactDigest,
     BuildSemanticContract,
-    SourceRevision,
-    SourceSnapshotItem,
     embedding_semantic_sha256,
 )
 from daecore.storage.index import metadata, model_policy, schema
@@ -22,36 +20,6 @@ from daecore.storage.index import metadata, model_policy, schema
 
 class BuildIdentityError(ValueError):
     """Raised when one candidate would mix incompatible build identities."""
-
-
-def source_revision_from_configs(configs: Iterable[object]) -> SourceRevision:
-    """Derive exact source membership from admission-frozen content bytes."""
-    items: list[SourceSnapshotItem] = []
-    for config in configs:
-        workspace_id = str(getattr(config, "workspace_id", "") or "")
-        if not workspace_id:
-            raise ValueError("resolved build config has no workspace id")
-        store = getattr(config, "discovery_content_snapshot_store", None)
-        if store is None:
-            raise ValueError(
-                f"workspace {workspace_id!r} has no frozen source snapshot"
-            )
-        for source in getattr(config, "sources", ()):
-            source_name = str(getattr(source, "name", "") or "")
-            if not source_name:
-                raise ValueError(
-                    f"workspace {workspace_id!r} has a source without a name"
-                )
-            for fingerprint in store.source_inventory_for(source_name):
-                items.append(
-                    SourceSnapshotItem(
-                        workspace_id=workspace_id,
-                        source_name=source_name,
-                        normalized_path=str(fingerprint.rel_path).replace("\\", "/"),
-                        content_sha256=str(fingerprint.sha256),
-                    )
-                )
-    return SourceRevision.from_items(items)
 
 
 def resolved_config_sha256_from_configs(configs: Iterable[object]) -> str:
@@ -420,7 +388,6 @@ __all__ = [
     "resolved_config_sha256_from_configs",
     "semantic_contract_for_build",
     "semantic_contract_for_workspaces",
-    "source_revision_from_configs",
     "stage_embedder_bundle",
     "stage_passage_tokenizer",
     "stamp_index_identity",

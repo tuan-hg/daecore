@@ -28,6 +28,7 @@ from pathlib import Path
 
 from daecore.config.schema import (
     ConfigError,
+    DiscoveryConfig,
     SourceConfig,
     pattern_problem,
 )
@@ -90,10 +91,7 @@ class WorkspaceStanza:
     workspace_id: str
     sources: tuple[SourceConfig, ...] = ()
     ignore_patterns: tuple[str, ...] = ()
-    cascade: bool = True
-    # True iff the operator explicitly wrote `cascade =` in the stanza —
-    # mirrors DiscoveryConfig.cascade_explicit (observability only).
-    cascade_explicit: bool = False
+    discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
 
 
 @dataclass(frozen=True)
@@ -239,22 +237,22 @@ def _parse_stanza(
             ignore_table.get('patterns', []), where=f'{where}.ignore', source=source
         )
 
-    cascade = True
-    cascade_explicit = False
+    enabled = True
+    enabled_explicit = False
     discovery_table = table.get('discovery')
     if discovery_table is not None:
         if not isinstance(discovery_table, dict):
             raise _fail(source, f'{where}.discovery must be a table')
         _drop_unknown(
-            discovery_table, {'cascade'}, where=f'{where}.discovery',
+            discovery_table, {'enabled'}, where=f'{where}.discovery',
             source=source, unknown=unknown,
         )
-        if 'cascade' in discovery_table:
-            raw_cascade = discovery_table['cascade']
-            if not isinstance(raw_cascade, bool):
-                raise _fail(source, f'{where}.discovery.cascade must be a boolean')
-            cascade = raw_cascade
-            cascade_explicit = True
+        if 'enabled' in discovery_table:
+            raw_enabled = discovery_table['enabled']
+            if not isinstance(raw_enabled, bool):
+                raise _fail(source, f'{where}.discovery.enabled must be a boolean')
+            enabled = raw_enabled
+            enabled_explicit = True
 
     sources: tuple[SourceConfig, ...] = ()
     raw_sources = table.get('sources')
@@ -287,8 +285,7 @@ def _parse_stanza(
         workspace_id=workspace_id,
         sources=sources,
         ignore_patterns=ignore_patterns,
-        cascade=cascade,
-        cascade_explicit=cascade_explicit,
+        discovery=DiscoveryConfig(enabled=enabled, enabled_explicit=enabled_explicit),
     )
 
 
@@ -447,8 +444,7 @@ class WorkspacePolicy:
     workspace_id: str
     sources: tuple[SourceConfig, ...]
     ignore_patterns: tuple[str, ...]
-    cascade: bool
-    cascade_explicit: bool
+    discovery: DiscoveryConfig
     policy_hash: str
 
 
@@ -505,7 +501,7 @@ def resolve_workspace_policy(
         'global_corpus': _global_corpus_policy_payload(doc),
         'global_ignore': list(global_patterns),
         'workspace_ignore': list(stanza.ignore_patterns),
-        'cascade': stanza.cascade,
+        'discovery_enabled': stanza.discovery.enabled,
         'sources': [_source_policy_payload(s) for s in stanza.sources],
     }
     canonical = json.dumps(
@@ -517,8 +513,7 @@ def resolve_workspace_policy(
         workspace_id=workspace_id,
         sources=stanza.sources,
         ignore_patterns=composed_patterns,
-        cascade=stanza.cascade,
-        cascade_explicit=stanza.cascade_explicit,
+        discovery=stanza.discovery,
         policy_hash=digest,
     )
 

@@ -8,19 +8,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.admission.discovery import (
-    DiscoveryContentSnapshotStore,
-    discover_candidates_with_report,
-)
-from daecore.admission.receipt import receipt_for_workspace
-from daecore.eligibility import expand_paths
+from daecore.eligibility import expand_paths, survey_workspace, walk_discovered
 from daecore.filesystem_walk import (
     TraversalIncompleteError,
     TraversalLimits,
     logical_path,
     walk_files,
 )
-from daecore.retrieval.build import discovery
+from daecore.ignore_policy import WorkspaceIgnore
 
 
 def _write_documents(root, count: int) -> None:
@@ -34,8 +29,8 @@ def _write_documents(root, count: int) -> None:
 def test_convention_file_limit_returns_an_incomplete_counted_receipt(tmp_path):
     _write_documents(tmp_path, 2)
 
-    candidates, excluded, traversal = discover_candidates_with_report(
-        tmp_path,
+    candidates, excluded, traversal = walk_discovered(
+        tmp_path, ignore_rules=WorkspaceIgnore(tmp_path),
         limits=TraversalLimits(files=1, directories=10),
     )
 
@@ -83,8 +78,8 @@ def test_convention_directory_limit_is_not_reported_as_a_complete_empty_tree(tmp
     nested.mkdir(parents=True)
     (nested / 'knowledge.md').write_text('# Knowledge', encoding='utf-8')
 
-    candidates, _excluded, traversal = discover_candidates_with_report(
-        tmp_path,
+    candidates, _excluded, traversal = walk_discovered(
+        tmp_path, ignore_rules=WorkspaceIgnore(tmp_path),
         limits=TraversalLimits(files=10, directories=1),
     )
 
@@ -94,63 +89,15 @@ def test_convention_directory_limit_is_not_reported_as_a_complete_empty_tree(tmp
     assert traversal.directories_seen == 2
 
 
-def test_incomplete_admission_inventory_blocks_authoritative_publication(
-    tmp_path, monkeypatch,
-):
-    from daecore import filesystem_walk
-
-    _write_documents(tmp_path, 2)
-    monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_FILES', 1)
-
-    report = receipt_for_workspace(tmp_path)
-
-    assert report.discovery_inventory is not None
-    assert report.discovery_inventory.complete is False
-    assert report.discovery_inventory.error == 'TraversalFileLimitExceeded'
-    assert report.discovery_inventory.files_seen == 2
-    config = SimpleNamespace(
-        discovery_inventory=report.discovery_inventory,
-        discovery_snapshot_required=True,
-    )
-    with pytest.raises(
-        discovery.DiscoveryInputsChangedError,
-        match='admission snapshot is incomplete',
-    ):
-        discovery.require_complete_discovery_snapshot(config)
 
 
-def test_a_file_that_cannot_be_read_blocks_authoritative_publication(tmp_path, monkeypatch):
-    """A failed read leaves the capture incomplete under its own error; the build refuses that plan."""
-    from daecore import source_capture
-
-    _write_documents(tmp_path, 2)
-    unreadable = tmp_path / 'document-0.md'
-    original = source_capture.open_checked_regular
-
-    def failing_open(path, **kwargs):
-        if Path(path) == unreadable:
-            raise OSError('read refused')
-        return original(path, **kwargs)
-
-    monkeypatch.setattr(source_capture, 'open_checked_regular', failing_open)
-
-    report = receipt_for_workspace(tmp_path, capture_content_snapshot=True)
-    try:
-        inventory = report.discovery_inventory
-        assert (inventory.complete, inventory.error) == (False, 'OSError')
-        assert [item.rel_path for item in inventory.candidates] == ['document-1.md']
-        config = SimpleNamespace(discovery_inventory=inventory, discovery_snapshot_required=True)
-        with pytest.raises(discovery.DiscoveryInputsChangedError, match='admission snapshot is incomplete'):
-            discovery.require_complete_discovery_snapshot(config)
-    finally:
-        report.content_snapshot_store.close()
 
 
 def test_invalid_utf8_repo_ignore_file_is_inert(tmp_path):
     # Repository-local `.daecoreignore` is never read under the single
     # configuration authority: invalid bytes there no longer abort
     # admission. (The authority-side invalid-document analog is pinned in
-    # tests/admission/test_ignore_policy_io.py.)
+    # tests/ignore_policy/test_ignore_policy_io.py.)
     (tmp_path / ".daecoreignore").write_bytes(b"docs/**\n\xff")
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "guide.md").write_text(
@@ -158,8 +105,8 @@ def test_invalid_utf8_repo_ignore_file_is_inert(tmp_path):
         encoding="utf-8",
     )
 
-    report = receipt_for_workspace(tmp_path)
-    assert "docs/guide.md" in {v.rel_path for v in report.admitted}
+    survey = survey_workspace(tmp_path, discovers=True, ignore_rules=WorkspaceIgnore(tmp_path))
+    assert "docs/guide.md" in survey.files
 
 
 def test_declared_recursive_limit_raises_instead_of_returning_partial_files(
@@ -281,7 +228,7 @@ def test_distinct_hardlink_paths_are_both_returned(tmp_path):
     assert result.report.complete is True
 
 
-def test_long_source_snapshot_manifest_keeps_prefix_free_logical_paths(tmp_path):
+def test_a_survey_of_a_long_path_keeps_its_prefix_free_logical_key(tmp_path):
     long_dir = tmp_path / 'docs' / ('long-segment-' + 'x' * 180)
     logical_source = long_dir / 'knowledge.md'
     physical_source = (
@@ -289,54 +236,12 @@ def test_long_source_snapshot_manifest_keeps_prefix_free_logical_paths(tmp_path)
         if os.name == 'nt'
         else logical_source
     )
-    store = DiscoveryContentSnapshotStore()
     try:
         physical_source.parent.mkdir(parents=True)
         physical_source.write_text('# Knowledge', encoding='utf-8')
-        sources = tuple(expand_paths('docs', ('*.md',), tmp_path))
-
-        store.freeze_source_plan(tmp_path, {'knowledge': sources})
-        exported = store.export_to(tmp_path / 'exported')
-
-        expected = f'docs/{long_dir.name}/knowledge.md'
-        assert store.source_inventory[0].rel_path == expected
-        assert exported['files'][0]['original_path'].endswith(
-            expected.replace('/', os.sep)
-        )
-        assert '\\\\?\\' not in exported['files'][0]['original_path']
+        result = survey_workspace(tmp_path, discovers=True, ignore_rules=WorkspaceIgnore(tmp_path))
+        assert result.complete
+        assert set(result.files) == {f'docs/{long_dir.name}/knowledge.md'}
     finally:
-        store.close()
         if os.name == 'nt':
             shutil.rmtree(Path(f'\\\\?\\{tmp_path}'), ignore_errors=True)
-
-
-@pytest.mark.parametrize('persistent', [False, True])
-def test_a_document_changing_while_it_is_read_never_stops_admission(tmp_path, monkeypatch, persistent):
-    """One more read follows a change; a file still changing is left to the next sync."""
-    from daecore import source_capture
-    from daecore.file_read import FileChangedError
-
-    _write_documents(tmp_path, 2)
-    capture = source_capture.capture_source
-    reads = []
-
-    def changing(path, **kwargs):
-        if Path(path).name == 'document-0.md':
-            reads.append(path)
-            if persistent or len(reads) == 1:
-                raise FileChangedError('input changed while it was read')
-        return capture(path, **kwargs)
-
-    monkeypatch.setattr(source_capture, 'capture_source', changing)
-    report = receipt_for_workspace(tmp_path, capture_content_snapshot=True)
-    store = report.content_snapshot_store
-    try:
-        inventory = report.discovery_inventory
-        assert inventory.complete and inventory.error is None
-        assert len(reads) == 2
-        expected = {'document-1.md'} if persistent else {'document-0.md', 'document-1.md'}
-        assert {item.rel_path for item in inventory.candidates} == expected
-        assert set(report.admitted_paths) == expected
-        assert (store.snapshot_for(tmp_path, tmp_path / 'document-0.md') is None) is persistent
-    finally:
-        store.close()

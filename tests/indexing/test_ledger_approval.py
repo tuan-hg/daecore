@@ -144,3 +144,11 @@ def test_publishing_an_approved_candidate_checks_its_approval_again(tmp_path, ho
     # Watched quiet or not, the files the approval did not list are owed a sweep.
     requested, covered, reason = _owes(_served(workspaces), 'ws-a')
     assert requested > covered and reason == 'files the approval did not list'
+
+
+@pytest.mark.parametrize('payload', [{}, {'files': []}, {'policy_sha256': 'x' * 64}])
+def test_a_malformed_export_is_refused_as_an_invalid_approval(payload):
+    from daecore.retrieval.build.ledger_candidate import Approval
+
+    with pytest.raises(ValueError, match='invalid workspace approval'):
+        Approval.from_export(payload)

@@ -50,3 +50,12 @@ def make_build_semantic_contract(**overrides: Any) -> BuildSemanticContract:
     }
     values.update(overrides)
     return BuildSemanticContract(**values)
+
+
+def begin_candidate_checkpoint(conn, *, contract, build_id, started_at, basis=None):
+    from daecore.retrieval.build.state import initialize_ledger_build_state
+
+    initialize_ledger_build_state(
+        conn, contract=contract, basis={} if basis is None else basis, build_id=build_id, started_at=started_at,
+        watermark_epoch=1, watermark_micro=1.0, copied={}, fork={},
+    )

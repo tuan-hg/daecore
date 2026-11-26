@@ -174,14 +174,13 @@ def _captured(path: Path, root: Path):
 
     A file that changes while it is read is read once more.
     """
-    from daecore.operation_files import WorkArea
-    from daecore.paths import home
+    from daecore.parsers import parser_input_copy
 
-    with WorkArea(home()).allocate('parser-input', reason='parser input copy is no longer in use') as work:
+    with parser_input_copy() as copy:
         capture = failure = None
         for mode in ('xb', 'wb'):
             try:
-                with work.payload.open(mode) as target:
+                with copy.open(mode) as target:
                     capture = capture_source(path, root=root, destination=target)
                 failure = None
                 break
@@ -192,7 +191,7 @@ def _captured(path: Path, root: Path):
             except OSError as exc:
                 failure = exc
                 break
-        yield capture, work.payload, failure
+        yield capture, copy, failure
 
 
 def _read_and_decide(step: _Step, source, path: Path, *, geometry, embed: Embed) -> IngestResult:
@@ -261,7 +260,7 @@ class _Step:
         lane, name = ledger_rows.lane_of(self.source)
         row = replace(self.row, **self.observed, **_NO_ATTEMPT, queued_at=None)
         if (row.lane, row.source_name) != (lane, name):
-            row = replace(row, lane=lane, source_name=name, selected_as=None)
+            row = replace(row, lane=lane, source_name=name, selected_as=None, selectors='[]')
         row = ledger_rows.stamped(row, capture.stamp)
         self._write(row)
         return IngestResult('reused', row)
@@ -338,13 +337,14 @@ class _Step:
 
     def withdraw(self) -> IngestResult:
         """A file that is gone, or is now a folder: its row and its passages leave together."""
-        self.conn.execute('BEGIN')
-        try:
-            withdraw_file(self.conn, self.workspace_id, self.key)
-            self.conn.commit()
-        except BaseException:
-            self.conn.rollback()
-            raise
+        with stage('write'):
+            self.conn.execute('BEGIN')
+            try:
+                withdraw_file(self.conn, self.workspace_id, self.key)
+                self.conn.commit()
+            except BaseException:
+                self.conn.rollback()
+                raise
         return IngestResult('withdrawn', None)
 
     def _withdrawal(self) -> file_passages.PassageChange:
@@ -380,18 +380,23 @@ class _Step:
         unless it was marked again while this step read it.
         """
         if self.row is not None and (self.row.lane, self.row.source_name) == (row.lane, row.source_name):
-            row = replace(row, selected_as=self.row.selected_as)
+            row = replace(row, selected_as=self.row.selected_as, selectors=self.row.selectors)
         row = replace(row, pending='read' if row.queued_at is not None else None)
-        self.conn.execute('BEGIN IMMEDIATE')
-        try:
-            row = self._keeping_later_mark(row)
-            if change is not None:
-                file_passages.apply_change(self.conn, self.conn.cursor(), change)
-            file_ledger.write_files(self.conn, [row])
-            self.conn.commit()
-        except BaseException:
-            self.conn.rollback()
-            raise
+        with stage('write'):
+            self.conn.execute('BEGIN IMMEDIATE')
+            try:
+                row = self._keeping_later_mark(row)
+                if change is not None:
+                    file_passages.apply_change(self.conn, self.conn.cursor(), change)
+                file_ledger.write_files(self.conn, [row])
+                from daecore.testing.crashpoints import crashpoint
+
+                crashpoint('ledger-file-before-commit')
+                self.conn.commit()
+                crashpoint('ledger-file-committed')
+            except BaseException:
+                self.conn.rollback()
+                raise
 
 
 _NO_ATTEMPT = {'attempt_cause': None, 'attempt_fingerprint': None, 'attempt_reader': None, 'attempt_count': None,

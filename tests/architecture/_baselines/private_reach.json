@@ -121,31 +121,16 @@
   "_windows_process_in_job"
  ],
  "daecore.retrieval.assurance_provider": [
-  "_functional_retrieval_probe",
-  "_source_coverage_faults"
+  "_functional_retrieval_probe"
  ],
  "daecore.retrieval.build.pipeline": [
-  "_compose_preemption",
   "_erasure_admitted_batches",
   "_open_serving_cache",
   "_project_memories",
   "_serving_vectors_compatible"
  ],
- "daecore.retrieval.build.publication": [
-  "_apply_inventory_delta",
-  "_post_flip_delta_applier"
- ],
- "daecore.retrieval.build.reconcile": [
-  "_run_reconcile_rounds"
- ],
  "daecore.retrieval.build.state": [
   "_verify_search_integrity"
- ],
- "daecore.retrieval.build.workspace_build": [
-  "_build_workspace_rows_into"
- ],
- "daecore.retrieval.delta": [
-  "_embed_delta_texts"
  ],
  "daecore.retrieval.dense": [
   "_directory",
@@ -157,11 +142,6 @@
  ],
  "daecore.retrieval.searcher": [
   "_DenseCacheOwner"
- ],
- "daecore.retrieval.workspace_resolution": [
-  "_cached_authority_document",
-  "_discovery_lane_report",
-  "_workspace_config_from_manifest"
  ],
  "daecore.scripts.mcp_launcher": [
   "_RelayTelemetry",

@@ -36,6 +36,7 @@ from ._source import (
     ChunkDict,
     ParseDisposition,
     held_source_text,
+    parser_input_copy,
     resolve_source_path,
     source_text_overrides,
 )
@@ -196,13 +197,10 @@ def _input_snapshot(filepath: Path, repo_root: Path):
         yield _inspect_input(filepath, retain=retain,
                              root=repo_root if resolve_source_path(filepath) == logical else None)
         return
-    from daecore.operation_files import WorkArea
-    from daecore.paths import home
-
-    with WorkArea(home()).allocate('parser-input', reason='parser input copy is no longer in use') as work:
-        with work.payload.open('xb') as target:
+    with parser_input_copy() as copy:
+        with copy.open('xb') as target:
             inspection = _inspect_input(filepath, retain=False, copy_to=target, root=repo_root)
-        with source_text_overrides({logical: work.payload}):
+        with source_text_overrides({logical: copy}):
             yield inspection
 
 # Signal patterns. Bullet patterns are indent-tolerant (`^\s*-`) so nested /

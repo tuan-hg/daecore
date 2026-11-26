@@ -79,9 +79,7 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
                                  expected_inventory: RemovalInventory | None = None):
     """Keep a copied generation unserved until membership preimages are rechecked."""
     from daecore.memory.projection_outbox import enqueue_query_result_withdrawals
-    from daecore.retrieval.build.discovery import ws_discovery_inventory_key
     from daecore.retrieval.build.global_build import discard_generation
-    from daecore.retrieval.workspace_resolution import ws_source_manifest_key
 
     base = Path(config.index_path)
     with generations.generation_lease(base):
@@ -111,10 +109,7 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
                 conn.execute('DELETE FROM chunk_parents WHERE workspace_id = ?', (workspace_id,))
                 replace_workspace_documents(conn, workspace_id, ())
                 remove_workspace_inventory(conn, workspace_id)
-                conn.execute('DELETE FROM ingestion_reports WHERE workspace_id = ?', (workspace_id,))
                 file_ledger.clear_workspace(conn, workspace_id)
-                metadata.delete_meta(conn, ws_source_manifest_key(workspace_id))
-                metadata.delete_meta(conn, ws_discovery_inventory_key(workspace_id))
                 # Only membership changed in this copy. A pending policy edit
                 # on another workspace must remain pending after withdrawal.
                 if metadata.get_meta(conn, 'config_hash') == expected_config_hash:

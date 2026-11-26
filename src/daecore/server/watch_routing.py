@@ -6,7 +6,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import exception_text, file_probe
+from daecore import exception_text
 from daecore.config import Config
 from daecore.filesystem_walk import logical_relative_path
 from daecore.ignore_policy import WorkspaceIgnore
@@ -70,58 +70,6 @@ class _CorpusRecoveryRequest:
     retried: tuple[Path, ...] = ()
 
 
-def _report_discovery_owns_path(config: Config, rel_path: str) -> bool:
-    """Return whether the current discovery receipt owns an existing path."""
-
-    report = getattr(config, "admission_report", None)
-    if report is None:
-        return False
-    if any(
-        getattr(item, "rel_path", None) == rel_path
-        for item in (*report.admitted, *report.rejected)
-    ):
-        return True
-    return any(
-        getattr(item, "rel_path", None) == rel_path
-        and getattr(item, "reason", "") != "covered by declared source"
-        for item in report.walker_excluded
-    )
-
-
-def _stored_corpus_route(config: Config, rel_path: str) -> str | None:
-    """Recover ownership for a deleted path from the sealed ingestion report."""
-
-    workspace_id = str(getattr(config, "workspace_id", "") or "")
-    if not workspace_id:
-        return None
-    from daecore.storage.index import connections, ingestion_reports
-    from daecore.storage.index.generations import index_exists
-
-    if not index_exists(Path(config.index_path)):
-        return None
-
-    conn = None
-    try:
-        conn = connections.open_db_readonly(config.index_path, allow_wal=True, require_current_schema=True)
-        entries = ingestion_reports.read_ingestion_report_entries(
-            conn,
-            workspace_id=workspace_id,
-            entry_kind="parser",
-            source_path=rel_path,
-        )
-    except Exception:  # noqa: BLE001 - delete routing falls back to policy evidence
-        return None
-    finally:
-        if conn is not None:
-            conn.close()
-    origins = {entry.origin for entry in entries}
-    if "declared" in origins:
-        return "declared"
-    if "discovered" in origins:
-        return "discovered"
-    return None
-
-
 def _config_ignore_rules(config: Config) -> WorkspaceIgnore:
     """The served config's ignore rules: repository ignore files, then its patterns.
 
@@ -176,57 +124,6 @@ def ignore_file_matters(config: Config, path: Path) -> bool:
 
 def _root_key(root) -> str:
     return os.path.normcase(os.path.abspath(os.fspath(root)))
-
-
-def corpus_event_route(config: Config, abs_path: Path) -> str | None:
-    """Choose declared or discovery ownership for one filesystem event.
-
-    Declared ownership is checked before ignore policy: declared sources
-    are authoritative allowlists and index THROUGH ignore patterns; the
-    policy governs only discovery candidacy.
-    """
-
-    from daecore.retrieval.build.source import normalize_source_path
-    from daecore.retrieval.delta import matching_source
-
-    try:
-        rel_path = normalize_source_path(abs_path, Path(config.repo_root))
-    except (OSError, ValueError):
-        return None
-
-    if file_probe.path_is_file(abs_path):
-        match = matching_source(config, abs_path)
-        if match is not None:
-            source, _source_path = match
-            return "discovered" if source.origin == "discovered" else "declared"
-
-    ignore_rules = _config_ignore_rules(config)
-    if ignore_rules.is_ignored(rel_path):
-        return None
-    if _report_discovery_owns_path(config, rel_path):
-        return "discovered"
-    stored_route = _stored_corpus_route(config, rel_path)
-    if stored_route is not None:
-        return stored_route
-    if getattr(config, "admission_report", None) is None or not file_probe.path_is_file(abs_path):
-        return None
-
-    from daecore.admission.discovery import consider_discovery_file
-
-    candidate, _exclusion = consider_discovery_file(
-        Path(config.repo_root), abs_path, ignore_rules=ignore_rules,
-    )
-    return "discovered" if candidate is not None else None
-
-
-def _corpus_event_is_ignored(config: Config, abs_path: Path) -> bool:
-    """True when a deleted path matches ignore rules, so no delete is routed for it."""
-
-    try:
-        rel_path = logical_relative_path(abs_path, config.repo_root)
-    except (OSError, ValueError):
-        return False
-    return _config_ignore_rules(config).is_ignored(rel_path)
 
 
 def _latch_corpus_pause_guarded(
@@ -359,38 +256,6 @@ def refused_queue_outcome():
     return QueueOutcome.DROP if state == 'disabled' else QueueOutcome.DEFER
 
 
-def _workspace_inventory_paths(config: Config) -> list[Path]:
-    """Current and formerly-indexed source paths for one registered workspace."""
-    from daecore.retrieval.build.source import source_path_to_abs
-    from daecore.retrieval.freshness import current_source_file_map
-    from daecore.storage.index import connections
-
-    current = current_source_file_map(config)
-    # The index read is authoritative for deletions: files that vanished from
-    # disk are found only here. A read failure must therefore fail the whole
-    # recovery pass (the queue converts the raise into a bounded RETRY) —
-    # swallowing it would narrow the rescan to surviving files and publish a
-    # false `watcher_recovered` receipt while deleted chunks keep serving.
-    conn = connections.open_db_readonly(config.index_path, allow_wal=True, require_current_schema=True)
-    try:
-        workspace_id = str(config.workspace_id or '')
-        if not workspace_id:
-            raise ValueError("corpus inventory requires a workspace id")
-        rows = conn.execute(
-            'SELECT DISTINCT source_path FROM chunks '
-            'WHERE memory_id IS NULL AND workspace_id = ? '
-            "AND source_path IS NOT NULL AND source_path <> ''",
-            (workspace_id,),
-        ).fetchall()
-        indexed = {str(row['source_path']) for row in rows}
-    finally:
-        conn.close()
-    paths = dict(current)
-    for source_path in indexed - set(current):
-        paths[source_path] = source_path_to_abs(config, source_path)
-    return [paths[key] for key in sorted(paths)]
-
-
 def is_corpus_event_candidate(path: Path) -> bool:
     """Cheap parser-surface filter before workspace, ignore, or index reads."""
 
@@ -419,21 +284,3 @@ def _lexically_within_or_equal(path: str | Path, root: str | Path) -> bool:
     path_text = os.path.normcase(os.path.abspath(os.fspath(path)))
     root_text = os.path.normcase(os.path.abspath(os.fspath(root)))
     return path_text == root_text or path_text.startswith(root_text + os.sep)
-
-
-@dataclass(frozen=True)
-class _StartupSweep:
-    """One boot's synthetic change sweep across every watched workspace.
-
-    ``skipped`` counts workspaces whose index could not be read
-    at all, so nothing replayed for them; ``degraded`` counts workspaces whose
-    watermark or inventory could not be read, so only part of the sweep ran.
-    """
-
-    paths: tuple[Path, ...]
-    workspace_count: int
-    enumerated: int
-    substages: dict[str, float]
-    skipped: int = 0
-    degraded: int = 0
-

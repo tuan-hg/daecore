@@ -1,334 +1,37 @@
-"""Whether the published index is current: staleness, the changed-file sweep, compatibility
-and drift checks, and readers of existing embeddings."""
+"""Whether the published index is current: work its ledger still owes, and the document rules and passage
+contracts it was built under."""
 from __future__ import annotations
 
-import dataclasses
-import os
-import stat
-import sys
-import time
-from collections.abc import Iterator
+import json
 from pathlib import Path
 
-from daecore import file_probe, term
+from daecore import file_probe
 from daecore.config import Config
-from daecore.file_hash import sha256_file
-from daecore.retrieval.build import discovery
-from daecore.retrieval.build import source as build_source
 from daecore.storage.database import DB_ERRORS
 from daecore.storage.index import connections, metadata
 from daecore.storage.index.errors import SchemaMismatchError
 
 
-def publication_drift_notes(
-    config: Config,
-    *,
-    inventory: bool = True,
-) -> list[str]:
-    """Publication-time census revalidation that treats pure drift as a note.
-
-    The built generation was parsed only from the frozen admission snapshot,
-    so drifted disk state never taints it; discarding here would keep serving
-    a generation even further behind disk, and on a long build over active
-    workspaces some file always changes. Drift therefore publishes with a
-    note — the changed files belong to the next sync. Integrity failures
-    (snapshot unavailable, incomplete, or unrevalidatable) still raise, and
-    the caller discards the candidate generation.
-    """
-    notes: list[str] = []
-    try:
-        discovery.validated_build_source_plan(config)
-    except discovery.DiscoveryInputsDriftedError as exc:
-        notes.append(str(exc))
-    if inventory:
-        try:
-            discovery.validated_discovery_inventory(config)
-        except discovery.DiscoveryInputsDriftedError as exc:
-            notes.append(str(exc))
-    return notes
-
-
-def _report_publication_drift(notes: list[str]) -> None:
-    if not notes:
-        return
-    term.step(
-        'warn',
-        'Workspace sources changed during indexing',
-        detail=(
-            f'{term.count(len(notes), "source change")}; publishing the admitted snapshot; '
-            'changed files are picked up by the next sync'
-        ),
-        stream=sys.stderr,
-    )
-
-
-def indexed_at_threshold(conn) -> float | None:
-    """Return the most precise indexed-at timestamp available."""
-
-    indexed_at_micro = metadata.get_meta(conn, 'indexed_at_micro')
-    indexed_at = metadata.get_meta(conn, 'indexed_at')
-    for raw in (indexed_at_micro, indexed_at):
-        if not raw:
-            continue
-        try:
-            return float(raw)
-        except ValueError:
-            continue
-    return None
-
-
 def index_is_stale(config: Config) -> bool:
-    """Cheap config and modification-time hints for serving resource decisions.
+    """Whether the served ledger records work outstanding. A missing index has its own first-build path."""
+    from contextlib import closing
 
-    False is not proof that source bytes match. Startup replay, sync and install
-    use the per-file content sweep; ordinary serving never hashes every source.
+    from daecore.retrieval.workspace_resolution import serving_workspace_ids
+    from daecore.storage.index import generations
 
-    Two notions of staleness:
-      1. Source file mtime newer than `indexed_at` → re-embed those.
-      2. `Config.index_signature()` differs from the stored
-         `daecore_meta.config_hash` → the index was built under a
-         different config (different embedder, different sources,
-         different parser_options) and is now structurally wrong.
-
-    Returns False when the index file is missing — the caller (CLI or
-    server) should treat that as a separate "first-build" case rather
-    than a stale rebuild. Returns True conservatively on any read error
-    so a corrupt index can't masquerade as fresh.
-
-    A live WAL is not a read error. The served generation carries one for as
-    long as a daemon runs, so the read takes the committed WAL snapshot; the
-    forensic default would refuse it and every healthy index would report
-    stale until the daemon stopped.
-    """
-    from daecore.storage.index.pointer import resolve_index_path
-
-    p = resolve_index_path(Path(config.index_path))
-    # Wrap the connection lifecycle in try/finally so an exception
-    # between `open_db` and the `close` call doesn't leak the SQLite
-    # handle. On Windows a leaked handle blocks the next index rebuild
-    # because the file stays locked.
-    conn = None
+    if not generations.index_exists(config.index_path):
+        return False
     try:
-        if not file_probe.path_exists(p):
-            return False
-        conn = connections.open_db_readonly(str(config.index_path), allow_wal=True, require_current_schema=True)
-        index_epoch = indexed_at_threshold(conn)
-        stored_config_hash = metadata.get_meta(conn, 'config_hash')
-    except Exception:  # noqa: BLE001 - an unreadable index is stale; the rebuild reports why
+        with closing(connections.open_db_readonly(config.index_path, allow_wal=True, require_current_schema=True)) as conn:
+            scopes = (json.dumps(serving_workspace_ids()),)
+            if conn.execute('SELECT 1 FROM ledger_workspaces WHERE workspace_id IN (SELECT value FROM json_each(?)) '
+                            'AND (sweep_requested > sweep_covered OR policy_owed IS NOT NULL) LIMIT 1', scopes).fetchone():
+                return True
+            return conn.execute('SELECT 1 FROM ledger_files INDEXED BY ledger_files_pending '
+                                'WHERE pending IS NOT NULL AND workspace_id IN (SELECT value FROM json_each(?)) '
+                                'LIMIT 1', scopes).fetchone() is not None
+    except (OSError, ValueError, SchemaMismatchError, *DB_ERRORS):
         return True
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:  # noqa: BLE001 - the answer is known; a failed close of a read-only handle cannot change it
-                pass
-    if index_epoch is None:
-        return True
-    # Global multi-workspace indexes are keyed by the registry signature
-    # (membership + embedder); single-repo indexes by the per-repo
-    # index_signature(). The single-repo branch is unchanged.
-    expected_hash = (
-        config.registry_signature if config.is_global
-        else config.index_signature()
-    )
-    if stored_config_hash != expected_hash:
-        # Either an older index that pre-dates the config-hash field, or
-        # genuine drift. Either way, rebuild — the cache layer reuses
-        # embeddings for unchanged chunks, so the cost is bounded.
-        if stored_config_hash is not None:
-            term.step(
-                'info',
-                'Index configuration changed',
-                detail=(
-                    f'{stored_config_hash} -> {expected_hash}; index marked stale'
-                ),
-                stream=sys.stderr,
-            )
-        return True
-    for source in config.sources:
-        for src in discovery.paths_for_source(config, source):
-            try:
-                if file_probe.path_is_file(src) and src.stat().st_mtime > index_epoch:
-                    return True
-            except OSError:
-                continue
-    return False
-
-
-def _walk_source_files(
-    config: Config,
-    *,
-    timings: dict[str, float] | None = None,
-) -> Iterator[tuple[str, Path, os.stat_result]]:
-    """Yield ``(source name, path as enumerated, stat)`` in source priority order.
-
-    One walk owns enumeration for the startup sweep and the setup planner, so
-    they cannot disagree about which files exist.
-    Identity (resolving the path and normalizing it to the stored
-    ``source_path`` form) is the consumer's step, so a caller that only needs
-    the files newer than a watermark pays it for those files alone. When
-    ``timings`` is given, the wall time spent in ``stat`` accumulates under
-    ``stat_ms`` so a sweep can tell enumeration cost from per-file stat cost.
-    """
-    for source in config.sources:
-        for src in discovery.paths_for_source(config, source):
-            try:
-                if timings is None:
-                    observed = src.stat()
-                else:
-                    t_stat = time.perf_counter()
-                    observed = src.stat()
-                    timings['stat_ms'] = (
-                        timings.get('stat_ms', 0.0)
-                        + (time.perf_counter() - t_stat) * 1000.0
-                    )
-            except OSError:
-                continue
-            if stat.S_ISREG(observed.st_mode):
-                yield source.name, src, observed
-
-
-def _source_identity(src: Path, repo_root: Path | str) -> tuple[str, Path] | None:
-    """``(stored source_path, resolved path)`` for one enumerated file, or None."""
-    try:
-        resolved = src.resolve()
-        return build_source.normalize_source_path(resolved, repo_root), resolved
-    except OSError:
-        return None
-
-
-@dataclasses.dataclass(frozen=True)
-class SweepReport:
-    """What one startup change sweep found and what each substage cost.
-
-    ``enumerated`` counts the current source files the walk saw; ``substages``
-    carries ``enumeration_ms`` (walking the source globs), ``stat_ms`` (per-file
-    stat), and ``compare_ms`` (reading the inventory and comparing file bytes).
-    ``degraded`` names the index reads that failed (``watermark``,
-    ``inventory``, ``content``), so a sweep that could only run part of its comparison is
-    never mistaken for a sweep that found nothing changed.
-    """
-
-    paths: tuple[Path, ...]
-    enumerated: int
-    substages: dict[str, float]
-    degraded: tuple[str, ...] = ()
-
-    @classmethod
-    def empty(cls) -> SweepReport:
-        return cls(
-            paths=(),
-            enumerated=0,
-            substages={'enumeration_ms': 0.0, 'stat_ms': 0.0, 'compare_ms': 0.0},
-        )
-
-
-def files_changed_since_indexed(config: Config) -> SweepReport:
-    """Source paths changed, added, or deleted since the served index was built.
-
-    Watchdog cannot replay events emitted while the daemon was stopped for a
-    managed runtime replacement. Each file's parser hash owns content freshness;
-    a sibling delta or workspace publication cannot advance that evidence.
-    Files the index has never seen are new; paths the
-    index still knows but which are gone from disk recover deletions. The
-    index knows a path when it holds chunks for it or a parser entry for it:
-    a file that parses to zero chunks is remembered through its ingestion
-    entry, so it is not re-detected as new and re-parsed at every start.
-    Returned deleted paths need not exist — the delta engine uses their stored
-    workspace-relative identity to remove the old rows and entries. A
-    discovered file the discovery rules no longer take is returned without
-    being read.
-    """
-    from daecore.storage.index.pointer import resolve_index_path
-
-    if not file_probe.path_exists(resolve_index_path(Path(config.index_path))):
-        return SweepReport.empty()
-    # Read the index inventory before touching the filesystem. The layers
-    # degrade separately: an index that cannot be opened costs no walk and
-    # raises to the caller, which skips this workspace visibly; an unreadable
-    # watermark degrades to "no mtime replay" while new-file and deletion
-    # recovery still run; an unreadable inventory (an index generation whose
-    # schema predates the parser-entry table, a locked read) leaves the known
-    # set UNKNOWN, so mtime replay still runs while the two set-comparison
-    # branches are skipped. Unknown is not empty: an empty set would call
-    # every current file new and re-parse the whole workspace.
-    t_compare = time.perf_counter()
-    # A command beside a serving daemon reads too, so read the committed WAL snapshot.
-    conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)
-    indexed: dict[str, dict[str, str | None]] | None
-    degraded: list[str] = []
-    try:
-        conn.execute('BEGIN')
-        try:
-            threshold = indexed_at_threshold(conn)
-        except Exception:  # noqa: BLE001 - a missing watermark is not a missing inventory
-            threshold = None
-            degraded.append('watermark')
-        try:
-            indexed = _indexed_source_fingerprints(conn, workspace_id=config.workspace_id)
-        except Exception:  # noqa: BLE001 - an unreadable inventory leaves it unknown
-            indexed = None
-            degraded.append('inventory')
-    finally:
-        try:
-            conn.close()
-        except DB_ERRORS:
-            pass
-    compare_ms = (time.perf_counter() - t_compare) * 1000.0
-
-    timings: dict[str, float] = {'stat_ms': 0.0}
-    t_walk = time.perf_counter()
-    current = _current_source_identities(config, timings=timings)
-    walk_ms = (time.perf_counter() - t_walk) * 1000.0
-
-    t_compare = time.perf_counter()
-    changed: dict[str, Path] = {}
-    discovered = {source.name for source in config.sources if getattr(source, 'origin', 'declared') == 'discovered'}
-    if discovered:
-        from daecore.eligibility import discovery_check
-
-        discovery_takes = discovery_check(Path(config.repo_root), getattr(config, 'ignore_patterns', ()))
-    for source_path, (path, observed, owner) in current.items():
-        if owner in discovered and not discovery_takes(path):
-            # The receipt can predate an ignore rule that now names the file:
-            # the update withdraws it without anything reading it here.
-            changed.setdefault(os.path.normcase(str(path)), path)
-            continue
-        if indexed is not None and config.workspace_id is not None:
-            expected = indexed.get(source_path, {}).get(owner)
-            if expected is not None:
-                try:
-                    digest = sha256_file(path)
-                    after = path.stat()
-                    stable = all(getattr(observed, field) == getattr(after, field) for field in (
-                        'st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns'))
-                    if stable and digest == expected:
-                        continue
-                except OSError:
-                    if 'content' not in degraded:
-                        degraded.append('content')
-            changed.setdefault(os.path.normcase(str(path)), path)
-        elif threshold is not None and observed.st_mtime > threshold:
-            changed.setdefault(os.path.normcase(str(path)), path)
-    root = Path(config.repo_root).resolve()
-    for source_path in (indexed or {}).keys() - current.keys():
-        candidate = root.joinpath(*source_path.split('/')).resolve()
-        try:
-            candidate.relative_to(root)
-        except ValueError:
-            continue
-        changed.setdefault(os.path.normcase(str(candidate)), candidate)
-    compare_ms += (time.perf_counter() - t_compare) * 1000.0
-    return SweepReport(
-        paths=tuple(changed.values()),
-        enumerated=len(current),
-        substages={
-            'enumeration_ms': round(max(0.0, walk_ms - timings['stat_ms']), 3),
-            'stat_ms': round(timings['stat_ms'], 3),
-            'compare_ms': round(compare_ms, 3),
-        },
-        degraded=tuple(degraded),
-    )
 
 
 def index_contracts_current(config: Config) -> bool:
@@ -343,7 +46,7 @@ def index_contracts_current(config: Config) -> bool:
     from daecore.parsers import PARSER_CONTRACT_VERSION
     from daecore.storage.index.pointer import resolve_index_path
 
-    if not file_probe.path_exists(resolve_index_path(Path(config.index_path))) or index_is_stale(config):
+    if not file_probe.path_exists(resolve_index_path(Path(config.index_path))):
         return False
     expected = {
         'chunking_contract_version': str(CHUNKING_CONTRACT_VERSION),
@@ -355,96 +58,6 @@ def index_contracts_current(config: Config) -> bool:
         return all(metadata.get_meta(conn, key) == value for key, value in expected.items())
     finally:
         conn.close()
-
-
-def workspace_matches_index(config: Config, *, sweep: SweepReport | None = None) -> bool:
-    """Whether one workspace's current files are exactly what the served index holds.
-
-    ``config`` is the workspace's configuration pinned to the served index. Its
-    source files must show no change since indexing, and its discovery
-    candidates must match the inventory the index stored, by content.
-    """
-    # Installation also needs the census count; reuse its sweep instead of
-    # walking and hashing every file twice.
-    if config.workspace_id is None:
-        return False
-    if sweep is None:
-        sweep = files_changed_since_indexed(config)
-    if sweep.paths or sweep.degraded:
-        return False
-    try:
-        conn = connections.open_db_readonly(str(config.index_path), allow_wal=True, require_current_schema=True)
-    except SchemaMismatchError:
-        return False  # An index another layout wrote matches nothing until it is rebuilt.
-    try:
-        stored = metadata.get_meta(conn, discovery.ws_discovery_inventory_key(str(config.workspace_id)))
-    finally:
-        conn.close()
-    return discovery.discovery_inventory_drift(config, stored) is None
-
-
-def _current_source_identities(
-    config: Config, *, timings: dict[str, float] | None = None,
-) -> dict[str, tuple[Path, os.stat_result, str]]:
-    """Current source files keyed by stored ``source_path`` form.
-
-    Each value is the file, its stat observation and owning source name. Overlapping sources keep
-    first-source-wins identity, exactly as indexing resolves them.
-    """
-    current: dict[str, tuple[Path, os.stat_result, str]] = {}
-    for owner, src, observed in _walk_source_files(config, timings=timings):
-        identity = _source_identity(src, config.repo_root)
-        if identity is not None:
-            current.setdefault(identity[0], (identity[1], observed, owner))
-    return current
-
-
-def current_source_file_map(config: Config) -> dict[str, Path]:
-    """Return current indexed source files keyed by stored source_path form."""
-    return {
-        source_path: path
-        for source_path, (path, _observed, _owner) in _current_source_identities(config).items()
-    }
-
-
-def _indexed_source_fingerprints(conn, *, workspace_id: str | None) -> dict[str, dict[str, str | None]]:
-    """Read every known file and its settled parser hash in one workspace batch.
-
-    Chunk-bearing corpus paths and parser entries count, including zero-chunk
-    files. An unreadable, malformed, or unsupported parse has no settled hash:
-    a lock or a truncated
-    write can clear without the file's mtime moving, and an unsupported
-    verdict can be a property of the installation (a size limit, an optional
-    parser extra) rather than of the file, so the next start re-attempts it.
-    Missing or unsettled hashes within the owning source require replay.
-    Other overlapping source receipts do not override first-source ownership.
-    ``None`` means no trustworthy workspace
-    scope and returns no paths. Memory rows are excluded: their provenance is
-    not a file.
-    """
-    if workspace_id is None:
-        return {}
-    params = (str(workspace_id),)
-    sql = (
-        "SELECT DISTINCT source_path FROM chunks "
-        "WHERE memory_id IS NULL AND source_path IS NOT NULL "
-        "AND source_path <> '' AND COALESCE(workspace_id, '') = ?"
-    )
-    paths: dict[str, dict[str, str | None]] = {
-        str(row['source_path']): {} for row in conn.execute(sql, params).fetchall()}
-    # `workspace_id` is NOT NULL and leads the primary key here, so the plain
-    # equality is a key range rather than the expression scan the nullable
-    # chunks column needs above.
-    sql = (
-        "SELECT source_path, source_name, input_content_sha256, parser_disposition FROM ingestion_report_entries "
-        "WHERE entry_kind = 'parser' "
-        "AND workspace_id = ?"
-    )
-    for row in conn.execute(sql, params).fetchall():
-        digest = row['input_content_sha256'] if row['parser_disposition'] in {'parsed', 'empty'} else None
-        # The primary key permits one parser receipt per workspace/source/path.
-        paths.setdefault(str(row['source_path']), {})[str(row['source_name'])] = digest
-    return paths
 
 
 def build_contract_meta_values(geometry) -> dict[str, str]:
@@ -474,37 +87,18 @@ def _build_contract_meta_mismatches(conn, geometry) -> dict[str, tuple[str | Non
     }
 
 
-def stored_vectors_comparable(conn, *, embedder_model: str, embed_dim: int) -> bool:
-    """Whether the index's stored vectors came from this embedder, at this dim and dense sequence budget.
+def first_passage_sizing(conn, expected) -> dict[str, str]:
+    """A generation holding memory alone can adopt the size of its first corpus passages."""
+    if conn.execute('SELECT 1 FROM ledger_files LIMIT 1').fetchone() or conn.execute(
+        'SELECT 1 FROM chunks WHERE memory_id IS NULL LIMIT 1'
+    ).fetchone():
+        return {}
+    return {key: expected[key] for key in ('passage_total_tokens', 'passage_counter_sha256')}
 
-    A build reuses a stored vector for identical text only when they did: vectors from another model, dim or
-    sequence-budget geometry (`embedder_max_seq`) are not comparable. A clamp change (e.g.
-    `RETRIEVAL_PASSAGE_TOTAL_TOKENS` 512->1024) alters neither model id nor dim, so the geometry check is what
-    catches it; a missing `embedder_max_seq` (an index built before this field existed) counts as a mismatch, so
-    the next warm rebuild re-embeds instead of reusing 512-truncated vectors forever. An unreadable index, or one
-    whose vector storage is not current, reuses nothing.
-    """
-    from daecore.config import effective_embedder_max_seq
-    from daecore.storage.index.search_atoms import chunk_vector_relation
 
-    max_seq = effective_embedder_max_seq(embedder_model)
-    try:
-        old_model = metadata.get_meta(conn, 'embedder_model')
-        old_dim = metadata.get_meta(conn, 'embedder_dim')
-        old_max_seq = metadata.get_meta(conn, 'embedder_max_seq')
-    except DB_ERRORS:
-        return False
-    if (old_model, old_dim, old_max_seq) != (embedder_model, str(embed_dim), str(max_seq)):
-        if old_model is not None:
-            term.step(
-                'info',
-                'Vector cache invalidated',
-                detail=f'{old_model}/{old_dim}/{old_max_seq} -> {embedder_model}/{embed_dim}/{max_seq}',
-                stream=sys.stderr,
-            )
-        return False
-    try:
-        chunk_vector_relation(conn)
-    except (SchemaMismatchError, *DB_ERRORS):
-        return False
-    return True
+def copy_contract_mismatches(conn, geometry) -> set[str]:
+    """Contracts a copy cannot change without re-reading what the generation already serves."""
+    mismatches = _build_contract_meta_mismatches(conn, geometry)
+    if not mismatches:
+        return set()
+    return set(mismatches) - first_passage_sizing(conn, build_contract_meta_values(geometry)).keys()

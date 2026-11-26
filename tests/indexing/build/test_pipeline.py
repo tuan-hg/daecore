@@ -41,55 +41,66 @@ def test_serving_cache_reader_includes_committed_live_wal_rows(tmp_path: Path) -
         live.close()
 
 
-def test_seed_snapshot_failure_releases_the_serving_root(tmp_path, monkeypatch):
+@pytest.fixture
+def seed_workspace(tmp_path, model_free_release, index_and_store_write_authority):
+    from tests.indexing.test_ledger_candidate import _note, _Workspaces
+
+    return _Workspaces(tmp_path, {'ws-a': {'seed.md': _note('seed')}})
+
+
+def test_seed_snapshot_failure_releases_the_serving_root(tmp_path, monkeypatch, seed_workspace):
+    from daecore.retrieval.build.ledger_candidate import build_ledger_candidate
     from daecore.storage.index.payloads import payloads
+    from daecore.storage.index.shared_generations import protect_index_removal
+    from tests.indexing.test_ledger_candidate import _NOW, _Embedder
 
-    path = tmp_path / 'serving.db'
-    writer = connections.open_db(path)
-    chunk_projection.init_schema(writer, embed_dim=3)
-    writer.commit()
-    writer.close()
-    reader = pipeline._open_serving_cache(path)
-    catalog = payloads(reader).catalog
-    monkeypatch.setattr(pipeline, '_open_serving_cache', lambda *a, **kw: reader)
+    workspace = seed_workspace
+    serving = workspace.served_path()
+    candidate = tmp_path / 'candidate.db'
+    captures = []
+    open_read = connections.open_db_readonly
 
-    def failed_copy(*args):
+    def observe(path, **options):
+        conn = open_read(path, **options)
+        if path == serving and conn.payloads is not None:
+            root = conn.execute('SELECT root FROM shared_payloads').fetchone()[0]
+            catalog = payloads(conn).catalog
+            assert root in catalog.roots_protecting(serving)
+            captures.append((catalog, root))
+        return conn
+
+    def failed_copy(source, target, **options):
+        assert (source, target) == (serving, candidate)
         raise OSError('snapshot disk full')
 
+    monkeypatch.setattr(connections, 'open_db_readonly', observe)
     monkeypatch.setattr(connections, 'snapshot_index_copy', failed_copy)
     with pytest.raises(OSError, match='snapshot disk full'):
-        pipeline.run_candidate_pipeline(
-            SimpleNamespace(), workspaces=(), candidate_path=tmp_path / 'candidate.db',
-            serving_path=path, contract=_contract(), source_revision=None,
-            compatibility=None, target_encryption_key=None, embedder=None, geometry=None,
-        )
-    assert catalog._closed
-    assert catalog._leases == 0
+        build_ledger_candidate(workspace.config, workspaces=(workspace.workspace('ws-a'),), candidate_path=candidate,
+                               serving_path=serving, embed=workspace.embed, embedder=_Embedder(),
+                               target_encryption_key=None, now=_NOW)
+    (catalog, root), = captures
+    with pytest.raises(RuntimeError, match='catalog is closed'), catalog.root(root):
+        pytest.fail('the serving catalog remained open')
+    with protect_index_removal(workspace.config.index_path, serving):
+        pass  # The failed copy also released the predecessor root's lease.
 
 
-def test_a_serving_index_under_another_key_never_seeds_the_candidate(tmp_path, monkeypatch):
-    """A copy keeps the serving key, which the candidate's own key could never open."""
-    path = tmp_path / 'serving.db'
-    writer = connections.open_db(path)
-    chunk_projection.init_schema(writer, embed_dim=3)
-    writer.commit()
-    writer.close()
-    copied = []
+def test_a_serving_index_under_another_key_never_seeds_the_candidate(tmp_path, monkeypatch, seed_workspace):
+    from daecore.retrieval.build.ledger_candidate import build_ledger_candidate
+    from tests.indexing.test_ledger_candidate import _NOW, _Embedder, _texts
 
-    def stop_after_the_decision(*_args, **_kwargs):
-        raise OSError('the seeding decision is made')
-
-    monkeypatch.setattr(connections, 'snapshot_index_copy', lambda *args: copied.append(args))
-    monkeypatch.setattr(connections, 'open_db', stop_after_the_decision)
-
-    with pytest.raises(OSError, match='the seeding decision is made'):
-        pipeline.run_candidate_pipeline(
-            SimpleNamespace(), workspaces=(), candidate_path=tmp_path / 'candidate.db',
-            serving_path=path, contract=_contract(), source_revision=None,
-            compatibility=None, target_encryption_key=b'k' * 32, embedder=None, geometry=None,
-        )
-
-    assert copied == []
+    workspace = seed_workspace
+    candidate = tmp_path / 'candidate.db'
+    new_key = b'k' * 32
+    monkeypatch.setattr(connections, 'snapshot_index_copy', lambda *a, **kw: pytest.fail('copied a different key'))
+    result = build_ledger_candidate(workspace.config, workspaces=(workspace.workspace('ws-a'),),
+                                    candidate_path=candidate, serving_path=workspace.served_path(),
+                                    embed=workspace.embed, embedder=_Embedder(), target_encryption_key=new_key, now=_NOW)
+    assert result['start'] == 'fresh' and 'key' in result['start_reason']
+    with closing(connections.open_db_readonly(candidate, encryption_key=new_key, allow_wal=True)) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM chunks WHERE source_path=?', ('docs/seed.md',)).fetchone()[0] == 1
+    assert _texts(workspace.served_path(), 'docs/seed.md')
 
 
 def _memory_record(content: str) -> MemoryRecord:

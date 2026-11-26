@@ -128,16 +128,10 @@ class CorpusPass:
     previous_dates: Mapping[tuple[str, str], PreviousDocumentDate]
 
     @classmethod
-    def opened(cls, predecessor, *, at: float) -> CorpusPass:
-        """Start a pass at ``at``, in epoch seconds, over a connection; None means no predecessor."""
+    def without_history(cls, *, at: float) -> CorpusPass:
+        """Project documents for a live dependency proof without consulting an index."""
         observed_at = format_time(datetime.fromtimestamp(at, tz=UTC))
-        if predecessor is None:
-            return cls(observed_at, CorpusProjector(updated_at=observed_at), {})
-        return cls(
-            observed_at,
-            CorpusProjector(updated_at=observed_at, previous_revisions=read_previous_source_revisions(predecessor)),
-            read_previous_document_dates(predecessor),
-        )
+        return cls(observed_at, CorpusProjector(updated_at=observed_at), {})
 
     @classmethod
     def for_file(cls, conn, *, workspace_id: str, source_path: str, at: float, earlier=None) -> CorpusPass:

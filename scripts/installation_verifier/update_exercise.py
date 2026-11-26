@@ -324,6 +324,7 @@ def exercise_update(
     candidate_source: Path,
     crash_at: str | None = None,
     accelerator: str = 'cpu',
+    expected_additions=None,
     candidate_dependency_wheels: list[Path] | None = None,
 ) -> bool:
     """Promote one explicit supported baseline and prove state continuity."""
@@ -366,7 +367,7 @@ def exercise_update(
             if not _exercise_forward_update(
                 drive, source=source, predecessor=predecessor,
                 candidate_manifest=candidate_manifest, candidate_version=candidate_version,
-                before_state=before_state, crash_at=crash_at, accelerator=accelerator,
+                before_state=before_state, crash_at=crash_at, accelerator=accelerator, expected_additions=expected_additions,
             ):
                 return False
             return storage_rehearsal.exercise(
@@ -408,9 +409,9 @@ def _promote_candidate(drive, source, candidate_manifest) -> Path | None:
     return active_python if active_python is not None and payload_matches else None
 
 
-def _candidate_pipelines_match(drive, active_python: Path, before_state: dict, accelerator: str) -> bool:
-    after_probe, after_state = update_pipeline.update_pipeline_readback(drive, python=active_python, probe_models=True)
-    convergence_problems = update_pipeline.pipeline_problems(before_state, after_state, candidate=True)
+def _candidate_pipelines_match(drive, active_python: Path, before_state: dict, accelerator: str, *, expected_additions=None) -> bool:
+    after_probe, after_state = update_pipeline.update_pipeline_readback(drive, python=active_python, probe_models=True, expected_additions=expected_additions)
+    convergence_problems = update_pipeline.pipeline_problems(before_state, after_state, candidate=True, expected_additions=expected_additions)
     if after_state is not None and after_state.get('profile_mode') != accelerator:
         convergence_problems.append(f"profile mode is {after_state.get('profile_mode')}, not {accelerator}")
     pipelines_match = not convergence_problems
@@ -569,7 +570,7 @@ def _candidate_memory_and_doctor(drive) -> bool:
 
 def _exercise_forward_update(
     drive, *, source, predecessor, candidate_manifest, candidate_version,
-    before_state, crash_at, accelerator,
+    before_state, crash_at, accelerator, expected_additions=None,
 ) -> bool:
     """The forward proof runs while a predecessor process still owns its pin."""
     if crash_at is not None and not update_drills.record_interruption(drive, crash_at, source=source):
@@ -577,7 +578,7 @@ def _exercise_forward_update(
     active_python = _promote_candidate(drive, source, candidate_manifest)
     if active_python is None:
         return False
-    if not _candidate_pipelines_match(drive, active_python, before_state, accelerator):
+    if not _candidate_pipelines_match(drive, active_python, before_state, accelerator, expected_additions=expected_additions):
         return False
     relay_current, relay_evidence = daemon_readiness.stable_relay_readback(drive, active_python)
     runner.check(

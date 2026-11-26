@@ -1,192 +1,35 @@
-from __future__ import annotations
+"""Equal long sections keep independent parents and all their passage positions."""
+from contextlib import closing
 
-from dataclasses import dataclass
-from pathlib import Path
-from types import SimpleNamespace
+import pytest
 
-from daecore.chunking.geometry import HybridChunkGeometry
-from daecore.retrieval.build import source as build_source
-from daecore.retrieval.build.candidate import CandidateCompatibility, assess_candidate
-from daecore.retrieval.build.contract import SourceRevision
-from daecore.retrieval.build.rows import (
-    begin_row_staging,
-    finalize_row_staging,
-    stage_chunk_batch,
-)
-from daecore.retrieval.build.state import initialize_build_state, read_stage
-from daecore.storage.index import chunk_projection, connections
-from tests._helpers.build_contract import make_build_semantic_contract
-from tests._helpers.chunks import make_chunk, project_chunks
+from daecore.storage.index import connections
+from tests._helpers.watching import apply_file_turn
+from tests.indexing.test_ledger_candidate import _note, _Workspaces
+
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
 
 
-@dataclass(frozen=True)
-class _CharacterCounter:
-    identity: str = "character-counter-v1"
+def test_repeated_overflow_sections_retain_every_position_on_edit_and_rebuild(tmp_path):
+    work = _Workspaces(tmp_path, {'ws-a': {'guide.md': _note('Before')}})
+    section = b'## Details\n\n' + b'each position matters ' * 110 + b'\n\n'
+    work.write('ws-a', 'guide.md', section * 2)
+    cfg = work.workspace('ws-a').config
+    apply_file_turn(cfg, work.roots['ws-a'] / 'docs/guide.md')
 
-    def count_total(self, text: str) -> int:
-        return len(text)
+    def rows():
+        with closing(connections.open_db_readonly(work.served_path())) as conn:
+            parents = list(map(tuple, conn.execute('SELECT id, content_ref FROM chunk_parents ORDER BY id')))
+            children = list(map(tuple, conn.execute('SELECT id, parent_id, passage_ordinal, passage_count FROM chunks '
+                                                     'ORDER BY parent_id, passage_ordinal')))
+        return parents, children
 
-
-def _candidate(path: Path):
-    conn = connections.open_db(path)
-    chunk_projection.init_schema(conn, embed_dim=3)
-    initialize_build_state(
-        conn,
-        contract=make_build_semantic_contract(),
-        source_revision=SourceRevision.from_items([]),
-        build_id="build-1",
-        started_at="2026-08-05T00:00:00Z",
-    )
-    return conn
-
-
-def _project(content: str):
-    canonical = project_chunks(
-        [
-            make_chunk(
-                content,
-                source="docs",
-                source_path="guide.md",
-                workspace_id="ws",
-            )
-        ],
-        source_name="docs",
-    )
-    return HybridChunkGeometry(
-        counter=_CharacterCounter(),
-        max_total_tokens=8,
-    ).project(canonical)
-
-
-def test_row_stage_seals_and_reconciles_overflow_parents_with_passages(
-    tmp_path: Path,
-) -> None:
-    """Leaving parents outside row membership would permit orphaned child rows."""
-
-    path = tmp_path / "candidate.db"
-    conn = _candidate(path)
-    try:
-        overflow = _project("abcdefghijk")
-        begin_row_staging(conn)
-        stage_chunk_batch(
-            conn,
-            overflow.passages,
-            overflow_parents=overflow.overflow_parents,
-            now_epoch=1,
-        )
-        finalize_row_staging(conn)
-
-        assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 2
-        assert conn.execute("SELECT COUNT(*) FROM chunk_parents").fetchone()[0] == 1
-        assert read_stage(conn, "rows").item_count == 3
-        assessment = assess_candidate(
-            path,
-            expected_contract=make_build_semantic_contract(),
-            expected_source_revision=SourceRevision.from_items([]),
-        )
-        assert assessment.compatibility is CandidateCompatibility.EXACT
-
-        conn.execute("DELETE FROM build_stages WHERE stage = 'rows'")
-        conn.commit()
-        fitting = _project("short")
-        begin_row_staging(conn)
-        stage_chunk_batch(
-            conn,
-            fitting.passages,
-            overflow_parents=fitting.overflow_parents,
-            now_epoch=2,
-        )
-        finalize_row_staging(conn)
-
-        assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 1
-        assert conn.execute("SELECT COUNT(*) FROM chunk_parents").fetchone()[0] == 0
-        assert read_stage(conn, "rows").item_count == 1
-    finally:
-        conn.close()
-
-
-def test_workspace_windows_apply_canonical_geometry_after_parser_evidence(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    source_file = tmp_path / "notes.txt"
-    source_file.write_text("abcdefghijk", encoding="utf-8")
-    source = SimpleNamespace(name="notes", parser="auto")
-    config = SimpleNamespace(
-        repo_root=tmp_path,
-        sources=(source,),
-        discovery_content_snapshot_store=None,
-        workspace_id="ws-test",
-    )
-    parsed = []
-    projected = []
-
-    class _Projector:
-        @staticmethod
-        def project_source(chunks, _source):
-            projected.extend(dict(chunk) for chunk in chunks)
-
-    monkeypatch.setattr(
-        "daecore.retrieval.build.source.parse_source_path",
-        lambda *_args: (
-            [{"content": "abcdefghijk", "source_path": "notes.txt"}],
-            SimpleNamespace(),
-        ),
-    )
-    windows = list(
-        build_source.iter_workspace_chunk_windows(
-            config,
-            source_plan=((source, (source_file,)),),
-            max_groups=10,
-            projector=_Projector(),
-            geometry=HybridChunkGeometry(
-                counter=_CharacterCounter(),
-                max_total_tokens=8,
-            ),
-            on_parsed=lambda _source, _path, _outcome, chunks: parsed.extend(
-                dict(chunk) for chunk in chunks
-            ),
-        )
-    )
-
-    assert [chunk["content"] for chunk in parsed] == ["abcdefghijk"]
-    assert [chunk["content"] for chunk in projected] == ["abcdefgh", "ijk"]
-    assert [chunk["content"] for window in windows for chunk in window] == [
-        "abcdefgh",
-        "ijk",
-    ]
-
-
-def test_row_stage_retains_equal_overflow_atoms_at_distinct_positions(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "candidate.db"
-    conn = _candidate(path)
-    try:
-        content = "same passage material " * 30
-        canonical = project_chunks(
-            [
-                make_chunk(content, source="docs", source_path="events.md"),
-                make_chunk(content, source="docs", source_path="events.md"),
-            ],
-            source_name="docs",
-        )
-        projection = HybridChunkGeometry(
-            counter=_CharacterCounter(),
-            max_total_tokens=100,
-        ).project(canonical)
-
-        begin_row_staging(conn)
-        stage_chunk_batch(
-            conn,
-            projection.passages,
-            overflow_parents=projection.overflow_parents,
-            now_epoch=1,
-        )
-
-        assert conn.execute("SELECT COUNT(*) FROM chunk_parents").fetchone()[0] == 2
-        assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == len(
-            projection.passages
-        )
-    finally:
-        conn.close()
+    parents, children = rows()
+    assert len(parents) == 2 and parents[0][0] != parents[1][0]
+    assert len({child[0] for child in children}) == len(children)
+    for parent, _ in parents:
+        group = [child for child in children if child[1] == parent]
+        assert len(group) > 1
+        assert [(c[2], c[3]) for c in group] == [(i, len(group)) for i in range(len(group))]
+    work.full_build(cold=True)
+    assert rows() == (parents, children)
