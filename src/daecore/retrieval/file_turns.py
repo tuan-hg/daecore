@@ -11,9 +11,8 @@ from threading import Condition
 from daecore import eligibility
 from daecore.config import Config
 from daecore.ignore_policy import WorkspaceIgnore, ignore_file_digest
-from daecore.retrieval import sweep, workspace_resolution
+from daecore.retrieval import file_ingest, sweep, workspace_resolution
 from daecore.retrieval.build.ledger_rows import ledger_time
-from daecore.retrieval.corpus_date import GitState
 from daecore.stage_timings import stage
 from daecore.storage.index import connections, errors, file_ledger, generations
 
@@ -105,7 +104,7 @@ class FileTurnDispatcher:
             action = sweep.mark_observed(conn, config, key, policy, datetime.now(UTC))
             return MarkedEdit(config, key, generations.generation_token(config.index_path), action)
 
-    def _turn(self, config, key, *, foreground, embed, now, observe=False, marked=None, git_state=None):
+    def _turn(self, config, key, *, foreground, embed, now, observe=False, marked=None, run=None):
         with self._connection(config, foreground=foreground) as conn:
             if isinstance(conn, str):
                 return conn
@@ -123,7 +122,7 @@ class FileTurnDispatcher:
             turns = sweep.workspace_turns(config, conn, config.workspace_id, config.repo_root,
                                           sources=sweep.workspace_sources(policy), policy_sha256=policy.policy_hash,
                                           ignore_rules=WorkspaceIgnore(config.repo_root, policy.ignore_patterns),
-                                          embed=embed, now=now or datetime.now(UTC), git_state=git_state)
+                                          embed=embed, now=now or datetime.now(UTC), run=run)
             return turns.take(key) if turns is not None else 'policy'
 
     def foreground(self, config, key: str, *, embed, now: datetime | None = None) -> str | None:
@@ -197,13 +196,13 @@ class FileTurnDispatcher:
             return PassResult(end, {'examined': len(surveyed.files)})
 
     def drain_pass(self, config, *, embed, now=None, on_turn=None):
-        """Seek through pending keys once, reporting contention separately from exhaustion. The pass reads each
-        repository its files live in once, for all of their dates."""
+        """Seek through pending keys once, reporting contention separately from exhaustion. The pass is one run of
+        file reads (``file_ingest.FileRun``)."""
         done = Counter()
         after = ''
         unexamined = False
         pending = False
-        with closing(GitState()) as git_state:
+        with closing(file_ingest.FileRun()) as run:
             while after is not None:
                 with self._connection(config, foreground=False) as conn:
                     if isinstance(conn, str):
@@ -215,7 +214,7 @@ class FileTurnDispatcher:
                 pending = True
                 keys, after = page
                 for key in keys:
-                    action = self._turn(config, key, foreground=False, embed=embed, now=now, git_state=git_state)
+                    action = self._turn(config, key, foreground=False, embed=embed, now=now, run=run)
                     if action in {'deferred', 'policy', 'index-fault', 'no-index', 'contract'}:
                         return PassResult(action, dict(done))
                     if action is not None:

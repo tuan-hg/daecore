@@ -1369,9 +1369,10 @@ def _held_open(path: Path):
 
 
 @pytest.mark.parametrize('route', ['build', 'sweep', 'served'])
-def test_reading_more_files_starts_no_more_git_processes(tmp_path, monkeypatch, route):
+def test_reading_more_files_starts_no_more_git_processes_or_copies(tmp_path, monkeypatch, route):
     import subprocess
 
+    from daecore.operation_files import WorkArea
     from daecore.server.lifecycle import ServingContext
     from tests._helpers.git import run_git
 
@@ -1379,18 +1380,25 @@ def test_reading_more_files_starts_no_more_git_processes(tmp_path, monkeypatch, 
     workspace = _Workspace(tmp_path, {key: _NOTE + key.encode() for key in keys}, git=True)
     run_git(workspace.root, 'add', '-A')
     run_git(workspace.root, 'commit', '-q', '-m', 'notes')
-    gits = []
-    run = subprocess.run
+    gits, copies = [], []
+    run, allocate = subprocess.run, WorkArea.allocate
 
     def counted(command, *args, **kwargs):
         if Path(str(command[0])).stem.lower() == 'git':
             gits.append(command)
         return run(command, *args, **kwargs)
 
-    monkeypatch.setattr(subprocess, 'run', counted)
+    def allocated(self, kind, **kwargs):
+        if kind == 'parser-input':
+            copies.append(kind)
+        return allocate(self, kind, **kwargs)
 
-    def gits_to_take(changed: list[str], revision: bytes, now: datetime) -> int:
+    monkeypatch.setattr(subprocess, 'run', counted)
+    monkeypatch.setattr(WorkArea, 'allocate', allocated)
+
+    def costs_to_take(changed: list[str], revision: bytes, now: datetime) -> tuple[int, int]:
         gits.clear()
+        copies.clear()
         for key in changed:
             workspace.write(key, _NOTE + key.encode() + revision)
         if route == 'build':
@@ -1404,14 +1412,15 @@ def test_reading_more_files_starts_no_more_git_processes(tmp_path, monkeypatch, 
                 serving.file_turns.drain_ready(workspace.config, embed=_embed)
         assert {key: workspace.row(key).stored_fingerprint for key in changed} == {
             key: hashlib.sha256(_NOTE + key.encode() + revision).hexdigest() for key in changed}
-        return len(gits)
+        return len(gits), len(copies)
 
     # The first run after a commit also lists the files at it, which later runs reuse.
-    gits_to_take(keys[-1:], b' first', _T0 + timedelta(minutes=1))
-    # One drain reads each repository its files live in once, for their dates, however many files it reads, as the
-    # build before the per-file route did.
-    assert gits_to_take(keys[:1], b' one', _T0 + timedelta(minutes=2)) == gits_to_take(
-        keys, b' all', _T0 + timedelta(minutes=3)) >= 1
+    costs_to_take(keys[-1:], b' first', _T0 + timedelta(minutes=1))
+    # One run of reads reads each repository its files live in once, for their dates, and copies its text files
+    # into one private file in turn, however many files it reads, as the build before the per-file route did.
+    one, every = costs_to_take(keys[:1], b' one', _T0 + timedelta(minutes=2)), costs_to_take(
+        keys, b' all', _T0 + timedelta(minutes=3))
+    assert one == every and min(every) >= 1
 
 
 @pytest.mark.parametrize('checkout_eol', ['lf', 'crlf'])

@@ -302,6 +302,36 @@ def test_a_left_out_file_that_changes_and_is_then_locked_waits_its_turn(tmp_path
     assert _ingest(root, 'blank.md').row.verdict == 'indexed'
 
 
+def test_a_run_copies_its_text_files_into_one_file_and_gives_a_document_its_own(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from daecore.operation_files import WorkArea
+
+    root = tmp_path / 'ws-a'
+    (root / 'docs').mkdir(parents=True)
+    extracted_documents.pdf(root / 'docs' / 'guide.pdf')
+    _workspaces(tmp_path, **{'ws-a': {'a.md': _NOTE, 'b.md': _NOTE}})
+    extracted_documents.pdf(root / 'docs' / 'guide.pdf', ('The replacement keeps the previous deployment.',))
+    for name in ('a.md', 'b.md'):
+        (root / 'docs' / name).write_bytes(_LATER + name.encode())
+    copies = []
+    allocate = WorkArea.allocate
+
+    def allocated(self, kind, **kwargs):
+        if kind == 'parser-input':
+            copies.append(kind)
+        return allocate(self, kind, **kwargs)
+
+    monkeypatch.setattr(WorkArea, 'allocate', allocated)
+    with closing(file_ingest.FileRun()) as run:
+        actions = [_ingest(root, name, run=run).action for name in ('a.md', 'guide.pdf', 'b.md')]
+
+    # The decoder reads the document's own copy; the two text files take the run's one copy in turn.
+    assert (actions, len(copies)) == (['indexed', 'indexed', 'indexed'], 2)
+    assert [_stored(root, name)['ledger'].stored_fingerprint for name in ('a.md', 'b.md')] == [
+        hashlib.sha256(_LATER + name.encode()).hexdigest() for name in ('a.md', 'b.md')]
+
+
 def test_a_file_stores_its_passage_texts_in_batches_however_many_it_has(tmp_path, monkeypatch):
     from daecore.storage.index.payloads import IndexPayloads
 

@@ -14,19 +14,21 @@ from __future__ import annotations
 
 import stat
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from daecore import file_probe
 from daecore.document_extraction.result import DecoderCrashed
+from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
 from daecore.exception_text import type_name
 from daecore.file_read import FileChangedError
 from daecore.input_budget import DocumentLimitExceeded, InputBudgetExceeded
 from daecore.retrieval import file_passages
 from daecore.retrieval.build import ledger_rows
 from daecore.retrieval.build import source as build_source
+from daecore.retrieval.corpus_date import GitState
 from daecore.retrieval.document_projection import CorpusPass
 from daecore.source_capture import capture_source, content_locality, file_identity
 from daecore.stage_timings import stage
@@ -69,16 +71,41 @@ def retry_wait(count: int) -> timedelta:
     return min(FIRST_RETRY * 2 ** min(count - 1, 16), LONGEST_RETRY)
 
 
+class FileRun:
+    """What one run of file reads shares, such as a build's or a sweep's: one read of each repository its files
+    live in, for their dates, and one private copy that its text files take in turn. A document a decoder reads
+    keeps a copy of its own, held until its decoder stops. Close the run after its last file."""
+
+    def __init__(self):
+        self._resources = ExitStack()
+        self.git_state = self._resources.enter_context(closing(GitState()))
+        self._text_copy: Path | None = None
+
+    def text_copy(self) -> Path:
+        """The private file this run's text files are copied into, one file at a time."""
+        if self._text_copy is None:
+            from daecore.operation_files import WorkArea
+            from daecore.paths import home
+
+            work = self._resources.enter_context(WorkArea(home()).allocate(
+                'parser-input', reason='parser input copy is no longer in use'))
+            self._text_copy = work.payload
+        return self._text_copy
+
+    def close(self) -> None:
+        self._resources.close()
+
+
 def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | None = None,
-                history=None, git_state=None) -> IngestResult:
+                history=None, run: FileRun | None = None) -> IngestResult:
     """Bring one file's ledger row and passages up to the file as it is now.
 
     ``source`` is the declaration or discovered source that owns the file, or None when no lane takes it any
     more, and its row and passages are withdrawn. ``conn`` is an open connection to the index being written,
     and ``embed`` turns new passages into vectors by passage id. ``history``, a connection to the generation
     before it, gives the file's first-seen revisions and dates when ``conn`` holds none for the file, as in a
-    build that started empty. ``git_state`` holds the repository reads of a caller reading many files; without
-    it the file's dating reads its repository itself. The caller serializes work on one path; the
+    build that started empty. ``run`` is what a caller reading many files shares across them; without it the
+    file reads its repository and makes its copy itself. The caller serializes work on one path; the
     step observes the present, so a late delete hint for a file that has since been recreated ingests the new
     file. A budget the whole operation shares, the disk reserve and a failed index write stop the operation;
     every other failure is the file's.
@@ -93,7 +120,7 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     geometry = passage_geometry_for_config(config)
     file_passages.check_index_contracts(conn, geometry)
     step = _Step(conn, config, source, build_source.normalize_source_path(path, config.repo_root),
-                 now or datetime.now(UTC), history=history, git_state=git_state)
+                 now or datetime.now(UTC), history=history, git_state=run.git_state if run is not None else None)
     if source is None:
         return step.withdraw()
     try:
@@ -110,7 +137,7 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     if limit is not None and info.st_size > limit:
         # Over its format's limit: the reader refuses it without opening it.
         return _read_and_decide(step, source, path, geometry=geometry, embed=embed)
-    with _captured(path, config.repo_root) as (capture, copy, failure):
+    with _captured(path, config.repo_root, run) as (capture, copy, failure):
         if failure is not None:
             return step.attempt('input_changed' if isinstance(failure, FileChangedError) else 'input_unreadable')
         if step.reusable(capture):
@@ -170,16 +197,18 @@ def read_document(config, source, path, *, corpus, git_state=None, date_cache=No
 
 
 @contextmanager
-def _captured(path: Path, root: Path):
+def _captured(path: Path, root: Path, run: FileRun | None = None):
     """The file read once into a private copy: that read's capture and the copy, or the failure that stopped it.
 
-    A file that changes while it is read is read once more.
+    A file that changes while it is read is read once more. A text file in a run takes the run's copy in turn,
+    since no decoder outlives its parse; a document a decoder reads gets a copy of its own.
     """
     from daecore.parsers import parser_input_copy
 
-    with parser_input_copy() as copy:
+    shared = run is not None and path.suffix.lower() not in DOCUMENT_EXTRACTION_SUFFIXES
+    with nullcontext(run.text_copy()) if shared else parser_input_copy() as copy:
         capture = failure = None
-        for mode in ('xb', 'wb'):
+        for mode in ('wb', 'wb') if shared else ('xb', 'wb'):
             try:
                 with copy.open(mode) as target:
                     capture = capture_source(path, root=root, destination=target)

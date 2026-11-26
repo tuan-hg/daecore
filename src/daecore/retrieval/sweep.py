@@ -34,7 +34,6 @@ from daecore.config import SourceConfig
 from daecore.input_budget import InputBudgetExceeded
 from daecore.retrieval import file_ingest
 from daecore.retrieval.build import ledger_rows
-from daecore.retrieval.corpus_date import GitState
 from daecore.source_capture import capture_source
 from daecore.storage.index import file_ledger
 from daecore.storage.index.file_ledger import LedgerFile, LedgerWorkspace
@@ -551,12 +550,12 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
     its pass; a changed ignore file stops the turns and owes that pass. ``sources`` maps each declaration's name,
     and None for discovery, to the source that reads its files; ``ignore_rules`` are the workspace's.
     ``history`` is the generation before the one ``conn`` writes, for a file ``conn`` holds no history of. The
-    drain reads each repository its files live in once, for all of their dates.
+    drain is one run of file reads (``file_ingest.FileRun``).
     """
     checkpoint()
-    with closing(GitState()) as git_state:
+    with closing(file_ingest.FileRun()) as run:
         turns = workspace_turns(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
-                                ignore_rules=ignore_rules, embed=embed, now=now, history=history, git_state=git_state)
+                                ignore_rules=ignore_rules, embed=embed, now=now, history=history, run=run)
         if turns is None:
             return {}
         done: Counter[str] = Counter()
@@ -630,10 +629,10 @@ def mark_observed(conn, config, key: str, policy, now: datetime) -> str | None:
 
 def workspace_turns(config, conn, workspace_id: str, root: Path, *, sources: Mapping, policy_sha256: str,
                     ignore_rules, embed: file_ingest.Embed, now: datetime, history=None,
-                    git_state=None) -> _Turns | None:
+                    run: file_ingest.FileRun | None = None) -> _Turns | None:
     """Prepare keyed turns while the caller owns the writer. An unavailable root or an unapplied policy waits.
 
-    A caller giving several files their turns shares ``git_state`` across them."""
+    A caller giving several files their turns shares ``run`` across them."""
     recorded = file_ledger.read_workspace(conn, workspace_id)
     if recorded is None or recorded.policy_sha256 != policy_sha256 or recorded.policy_owed is not None:
         return None
@@ -643,7 +642,7 @@ def workspace_turns(config, conn, workspace_id: str, root: Path, *, sources: Map
     except OSError:
         return None
     return _Turns(config, conn, workspace_id, Path(root), recorded, sources=sources, ignore_rules=ignore_rules,
-                  embed=embed, now=now, history=history, git_state=git_state)
+                  embed=embed, now=now, history=history, run=run)
 
 
 _UNRECORDED = object()
@@ -653,10 +652,11 @@ class _Turns:
     """The turns of one workspace's due files."""
 
     def __init__(self, config, conn, workspace_id: str, root: Path, recorded: LedgerWorkspace, *, sources: Mapping,
-                 ignore_rules, embed: file_ingest.Embed, now: datetime, history=None, git_state=None):
+                 ignore_rules, embed: file_ingest.Embed, now: datetime, history=None,
+                 run: file_ingest.FileRun | None = None):
         self.config, self.conn, self.workspace_id, self.root = config, conn, workspace_id, root
         self.sources, self.ignore_rules, self.embed, self.now = sources, ignore_rules, embed, now
-        self.history, self.git_state = history, git_state
+        self.history, self.run = history, run
         self.policy_sha256 = recorded.policy_sha256
         self.confirmation_owed = False
         self.recorded_ignore = {path: digest for path, _in_tree, digest in json.loads(recorded.ignore_files)}
@@ -756,7 +756,7 @@ class _Turns:
         """Read the file under ``source``, or withdraw it when there is none."""
         return file_ingest.ingest_file(self.config, source, self.root / row.source_path, conn=self.conn,
                                        embed=self.embed, now=self.now, history=self.history,
-                                       git_state=self.git_state).action
+                                       run=self.run).action
 
 
 @dataclass(frozen=True)
