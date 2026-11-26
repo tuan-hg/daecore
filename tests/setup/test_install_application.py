@@ -145,6 +145,41 @@ def test_an_approved_noop_cannot_expand_to_a_build_after_sources_change(
     assert "refresh" not in [call[0] for call in install_commands["calls"]]
 
 
+def test_a_root_returning_after_setup_approval_cannot_expand_the_approved_repair(
+    indexed_corpus, install_commands, tmp_path, capsys,
+):
+    from daecore.cli.commands.retrieval.refresh import cmd_refresh
+    from daecore.config import authority_config_path
+    from daecore.storage.index.pointer import read_pointer
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    project, config = indexed_corpus
+    other = tmp_path / 'returning'
+    other.mkdir()
+    (other / 'private.md').write_text('# Returning\n\nThis file was unavailable during approval.')
+    register_workspace(WorkspaceEntry('ws-returning', 'Returning project', str(other)))
+    with authority_config_path().open('a', encoding='utf-8') as authority:
+        authority.write('\n[workspace."ws-returning"]\n')
+    (project / 'docs' / 'new.md').write_text('# Changed\n\nThere is also real repair work in the available root.')
+    before = read_pointer(config.index_path)
+    assert before
+    offline = other.rename(tmp_path / 'offline')
+    commands = replace(install_commands['commands'], refresh=cmd_refresh)
+    with term.lifecycle('install test', stream=io.StringIO()) as flow:
+        plan = install.prepare_install(intent(project, commands), flow=flow)
+        try:
+            assert plan.refresh.action == 'unavailable'
+            assert 'Returning project' in plan.refresh.detail
+            offline.rename(other)
+            capsys.readouterr()
+            result = install.apply_install(plan, flow=flow)
+        finally:
+            plan.close()
+    assert result.exit_code == 1
+    assert 'Returning project' in capsys.readouterr().err
+    assert read_pointer(config.index_path) == before
+
+
 @pytest.mark.parametrize('after_approval', [False, True])
 def test_old_timestamp_content_changes_invalidate_sync_and_install_noops(
     indexed_corpus, install_commands, after_approval, monkeypatch,

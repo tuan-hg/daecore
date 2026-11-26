@@ -90,6 +90,31 @@ def _build(config, **options):
         return rebuild.build_global_index(config, load_registry(), **options)
 
 
+def test_a_build_refuses_another_registrations_workspace_inputs(tmp_path, controlled_embedder):
+    from contextlib import closing
+    from dataclasses import replace
+
+    first = _seed_workspace(tmp_path, 'ws-a')
+    second = _seed_workspace(tmp_path, 'ws-b')
+    sync_authority_with_registry()
+    config = load_config(repo_root=first)
+    rebuild.rebuild_index(config, load_registry())
+    before = read_pointer(config.index_path)
+
+    def owners():
+        with closing(connections.open_db(config.index_path)) as conn:
+            return set(tuple(row) for row in conn.execute(
+                'SELECT workspace_id, source_path, id FROM chunks WHERE memory_id IS NULL'))
+
+    original = owners()
+    assert before and {row[0] for row in original} == {'ws-a', 'ws-b'}
+    foreign = replace(load_config(repo_root=second), workspace_id='ws-b')
+    with pytest.raises(ValueError, match='identity does not match'):
+        rebuild.rebuild_index(config, load_registry(), workspace_config_overrides={'ws-a': foreign})
+    assert read_pointer(config.index_path) == before
+    assert owners() == original
+
+
 def test_full_build_rechecks_model_bytes_after_the_caller_accepts(tmp_path, controlled_embedder_assets):
     from daecore.retrieval.build.identity import BuildIdentityError
 
