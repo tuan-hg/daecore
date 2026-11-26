@@ -1,7 +1,9 @@
 # Settings
 
-Daecore has one settings file. This page covers where it is, the tables that apply to the whole
+Daecore has one settings file. This guide covers where it is, the tables that apply to the whole
 installation, which files each workspace includes, and ignore rules.
+
+**On this page:** [Edit settings](#editing-the-file) · [Installation](#installation-wide-tables) · [Sources](#workspace-sources-and-discovery) · [Ignore rules](#ignore-policy) · [After a save](#what-happens-after-a-save)
 
 Edit the installation's `daecore.toml` in Daecore's folder, normally
 `~/.daecore/daecore.toml`. Setup or `daecore relocate` may have recorded another
@@ -15,12 +17,13 @@ workspaces. There is no `--config` flag. Repository-local `daecore.toml` and
 `.daecoreignore` files have no effect; setup and `add` do not import them.
 
 `workspaces.toml` is a separate, machine-written registry. Do not put settings
-in it. A leftover `<home>/config.toml` is refused even beside `workspaces.toml`.
-With the daemon stopped, rename the old registry to `workspaces.toml`; if both
-exist, preserve them and resolve the duplicate first. The rename does not
-rebuild indexes.
+in it. A leftover `<home>/config.toml` is refused even beside `workspaces.toml`:
 
-**On this page:** [Edit settings](#editing-the-file) · [Installation](#installation-wide-tables) · [Sources](#workspace-sources-and-discovery) · [Ignore rules](#ignore-policy)
+1. Stop the daemon.
+2. Rename the old registry to `workspaces.toml`. If both exist, keep them and
+   resolve the duplicate first.
+
+The rename does not rebuild indexes.
 
 ## Editing the file
 
@@ -202,14 +205,18 @@ folder; the rules around it decide whether that folder is entered at all. If
 the repository that holds a workspace ignores the workspace's own folder,
 Daecore treats the workspace as outside that repository.
 
-When automatic sync is on, editing a `.gitignore` file or `.git/info/exclude`
-inside a workspace rescans that workspace in the background, as a
-`daecore.toml` edit does; a `.gitignore` inside a folder discovery skips
-changes nothing. Edits Daecore does not see while it runs, because it was
-stopped or because they touched your global excludes file, are applied at its
-next start when they change an ignore file the last scan read. A new
-`.gitignore` in a folder that had none, or a change to your git configuration,
-is applied by the next `daecore sync` or rebuild of that workspace.
+When an ignore rule changes:
+
+- **With automatic sync on,** editing a `.gitignore` file or `.git/info/exclude`
+  inside a workspace rescans that workspace in the background, as a
+  `daecore.toml` edit does. A `.gitignore` inside a folder discovery skips
+  changes nothing.
+- **Edits Daecore does not see while it runs,** because it was stopped or
+  because they touched your global excludes file, are applied at its next start
+  when they change an ignore file the last scan read.
+- **A new `.gitignore` in a folder that had none, or a change to your git
+  configuration,** is applied by the next `daecore sync` or rebuild of that
+  workspace.
 
 These rules affect discovery and the undeclared remainder, not declared
 sources.
@@ -242,29 +249,41 @@ intermediate edits. `daecore status` reports staged settings and pending work.
 | A setting in the catalogue above | The timing shown in its Takes effect column. |
 
 Automatic builds reuse compatible work and keep serving the last published
-index until a replacement has passed verification. A later save during a build
-is retained for the next catch-up. If repeated attempts fail, automatic rebuilding
-pauses with a reported reason; fix it and run `daecore sync` to retry.
+index until a replacement has passed verification.
 
-Edits made while the daemon is stopped are checked at the next start. An
-unavailable workspace stays pending until it returns. If automatic sync is off,
-valid settings are still accepted and backed up, while document-index work waits
-for `daecore sync`.
+- A later save during a build is kept for the next catch-up.
+- If repeated attempts fail, automatic rebuilding pauses with a reported reason;
+  fix it and run `daecore sync` to retry.
+- Edits made while the daemon is stopped are checked at the next start, and an
+  unavailable workspace stays pending until it returns.
+- With automatic sync off, valid settings are still accepted and backed up,
+  while document-index work waits for `daecore sync`.
 
-An invalid file is left untouched. Ordinary reads keep using the last accepted
-settings from `daecore.toml.last-valid`; they do not substitute defaults that
-could reverse a choice. Status and Doctor report the file, key and reason.
-Setup, update, `add` and document builds require a valid file and refuse until
-it is fixed. Saved-memory processing and sync for connected agent memory
-continue without changing the original host files.
+### An invalid file
 
-Fixing and saving the file clears the settings pause and lets queued document
-work proceed under the repaired policy. If the file was deleted, Daecore can
-restore the accepted copy without replacing a file an editor recreated in the
-meantime. Without a valid file or accepted copy, commands that need settings fail.
-Existing authored settings are not rewritten when a release improves its starting
-template; new settings remain optional.
+An invalid file is left untouched, and status and Doctor report its file, key
+and reason.
 
-Use [synchronization](usage.md#synchronization) for routine catch-up, and follow
-[repair guidance](troubleshooting.md#when-to-use-daecore-sync-refresh-and---cold)
-when a rebuild is required.
+- Ordinary reads keep using the last accepted settings, from
+  `daecore.toml.last-valid`; they never substitute defaults that could reverse a
+  choice.
+- Setup, update, `add` and document builds need a valid file and refuse until it
+  is fixed.
+- Saved-memory processing and sync of connected agent memory continue, without
+  changing the original host files.
+
+Fixing and saving the file clears the settings pause, and queued document work
+proceeds under the repaired policy. If the file was deleted, Daecore can restore
+the accepted copy without replacing a file an editor recreated in the meantime.
+Without a valid file or an accepted copy, commands that need settings fail.
+
+A release that improves the starting template never rewrites settings you wrote;
+new settings stay optional.
+
+## Next steps
+
+- [Synchronization](usage.md#synchronization): routine catch-up.
+- [Rebuild guidance](troubleshooting.md#when-to-use-daecore-sync-refresh-and---cold):
+  when a rebuild is required.
+- [Environment variables](reference/environment.md): temporary troubleshooting
+  and process controls.
