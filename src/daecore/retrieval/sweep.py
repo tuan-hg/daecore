@@ -521,33 +521,36 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
     and None for discovery, to the source that reads its files; ``ignore_rules`` are the workspace's.
     ``history`` is the generation before the one ``conn`` writes, for a file ``conn`` holds no history of.
     """
-    recorded = file_ledger.read_workspace(conn, workspace_id)
-    if recorded is None or recorded.policy_sha256 != policy_sha256 or recorded.policy_owed is not None:
+    turns = workspace_turns(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
+                            ignore_rules=ignore_rules, embed=embed, now=now, history=history)
+    if turns is None:
         return {}
-    try:
-        if not file_probe.path_is_dir(Path(root)):
-            return {}
-    except OSError:
-        return {}
-    turns = _Turns(config, conn, workspace_id, Path(root), recorded, sources=sources, ignore_rules=ignore_rules,
-                   embed=embed, now=now, history=history)
     done: Counter[str] = Counter()
-    at = ledger_rows.ledger_time(now)
-    for key in chain.from_iterable(file_ledger.due_files(conn, workspace_id, at)):
-        row = file_ledger.read_file(conn, workspace_id, key, due_at=at)
-        if row is None:
-            continue
-        outcome = turns.take(row)
+    for key in chain.from_iterable(file_ledger.due_files(conn, workspace_id, ledger_rows.ledger_time(now))):
+        outcome = turns.take(key)
         if outcome == 'policy':
-            _commit(conn, lambda: file_ledger.write_workspace(conn, replace(
-                file_ledger.read_workspace(conn, workspace_id), policy_owed=policy_sha256)))
             break
+        if outcome is None:
+            continue
         done[outcome] += 1
         if on_turn is not None:
             on_turn(key, outcome)
-    if 'confirm' in done:
-        owe_sweep(conn, workspace_id, 'losses that need a complete look', now)
     return dict(done)
+
+
+def workspace_turns(config, conn, workspace_id: str, root: Path, *, sources: Mapping, policy_sha256: str,
+                    ignore_rules, embed: file_ingest.Embed, now: datetime, history=None) -> _Turns | None:
+    """Prepare keyed turns while the caller owns the writer. An unavailable root or an unapplied policy waits."""
+    recorded = file_ledger.read_workspace(conn, workspace_id)
+    if recorded is None or recorded.policy_sha256 != policy_sha256 or recorded.policy_owed is not None:
+        return None
+    try:
+        if not file_probe.path_is_dir(Path(root)):
+            return None
+    except OSError:
+        return None
+    return _Turns(config, conn, workspace_id, Path(root), recorded, sources=sources, ignore_rules=ignore_rules,
+                  embed=embed, now=now, history=history)
 
 
 _UNRECORDED = object()
@@ -561,9 +564,15 @@ class _Turns:
         self.config, self.conn, self.workspace_id, self.root = config, conn, workspace_id, root
         self.sources, self.ignore_rules, self.embed, self.now = sources, ignore_rules, embed, now
         self.history = history
+        self.policy_sha256 = recorded.policy_sha256
+        self.confirmation_owed = False
         self.recorded_ignore = {path: digest for path, _in_tree, digest in json.loads(recorded.ignore_files)}
 
-    def take(self, row: LedgerFile) -> str:
+    def take(self, key: str) -> str | None:
+        """Run just this file if its mark is runnable now. A changed ignore policy stops this workspace."""
+        row = file_ledger.read_file(self.conn, self.workspace_id, key, due_at=ledger_rows.ledger_time(self.now))
+        if row is None:
+            return None
         path = self.root / row.source_path
         try:
             info = file_probe.path_stat(path)
@@ -587,7 +596,9 @@ class _Turns:
         decision = eligibility.consider_discovered(self.root, path, ignore_rules=self.ignore_rules)
         if any(self.recorded_ignore.get(read, _UNRECORDED) != digest
                for read, _in_tree, digest in self.ignore_rules.ignore_files()):
-            return 'policy'  # An ignore file changed since the workspace's policy was applied.
+            _commit(self.conn, lambda: file_ledger.write_workspace(self.conn, replace(
+                file_ledger.read_workspace(self.conn, self.workspace_id), policy_owed=self.policy_sha256)))
+            return 'policy'
         if isinstance(decision, eligibility.DiscoveredFile):
             return self._apply(row, self.sources[None])
         return self._apply(row, None) if decision.examined else 'unexamined'
@@ -637,8 +648,13 @@ class _Turns:
         return False
 
     def _confirm(self, row: LedgerFile) -> str:
-        at = ledger_rows.ledger_time(self.now)
-        _commit(self.conn, lambda: file_ledger.mark(self.conn, self.workspace_id, {row.source_path: 'confirm'}, at))
+        def mark_and_request():
+            file_ledger.mark(self.conn, self.workspace_id, {row.source_path: 'confirm'}, ledger_rows.ledger_time(self.now))
+            if not self.confirmation_owed:
+                record_sweep_owed(self.conn, self.workspace_id, 'losses that need a complete look', self.now)
+
+        _commit(self.conn, mark_and_request)
+        self.confirmation_owed = True
         return 'confirm'
 
     def _apply(self, row: LedgerFile, source) -> str:
@@ -744,4 +760,5 @@ def _time(text: str) -> datetime:
 
 __all__ = ['MASS_LOSS_FILES', 'SETTLE_ROUNDS', 'SWEEP_INTERVAL', 'PolicyResult', 'SettleResult', 'SweepResult',
            'apply_policy', 'drain', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep', 'record_sweep_owed',
-           'settle_approved', 'settle_candidate', 'sweep_workspace', 'unproven_losses', 'within', 'workspace_sources']
+           'settle_approved', 'settle_candidate', 'sweep_workspace', 'unproven_losses', 'within', 'workspace_sources',
+           'workspace_turns']

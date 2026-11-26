@@ -796,6 +796,19 @@ class _SourceResolution:
         )
 
 
+def available_workspace_policy(config: Config):
+    """Read the current corpus policy only while this registration still serves the caller's root."""
+    from daecore.config import load_authority_document, resolve_workspace_policy
+    from daecore.workspace.identity import root_key
+    from daecore.workspace.registry import load_registry
+
+    entry = load_registry().get(config.workspace_id)
+    if (entry is None or entry.disabled or entry.availability != 'available'
+            or root_key(entry.root_path) != root_key(config.repo_root)):
+        return None
+    return resolve_workspace_policy(load_authority_document(), entry.workspace_id)
+
+
 def resolve_workspace_config(
     entry, *, embedder_model: str, freeze_inputs: bool = False,
     manifest_index_path=None, scope_label: str | None = None,

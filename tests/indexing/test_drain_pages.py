@@ -10,7 +10,7 @@ from daecore import file_probe
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval import sweep
 from daecore.storage.index import file_ledger
-from tests.indexing.test_sweep import _NOTE, _T0, _embed, _opens, _Workspace
+from tests.indexing.test_sweep import _NOTE, _T0, _embed, _marked, _opens, _Workspace
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
 
@@ -82,3 +82,30 @@ def test_a_drain_leaves_a_new_mark_behind_its_cursor_and_skips_a_later_key_now_h
     assert actions == [(keys[0], 'indexed'), (keys[2], 'indexed')]
     assert counts == {'indexed': 2}
     assert [rows[key].pending for key in keys] == ['read', 'held', None]
+
+
+def test_an_interrupted_drain_preserves_the_first_confirmation_and_its_sweep_request(tmp_path):
+    first, second = 'docs/a.md', 'notes/b.md'
+    workspace = _Workspace(tmp_path, {first: _NOTE, second: _NOTE})
+    # Each declaration lost its last file, so neither turn alone can prove the loss.
+    for key in (first, second):
+        (workspace.root / key).unlink()
+    _marked(workspace, first, second)
+    requested = workspace.workspace().sweep_requested
+
+    def stop(key, action):
+        assert (key, action) == (first, 'confirm')
+        raise InterruptedError('stop after the first confirmation')
+
+    with workspace.connect() as conn, pytest.raises(InterruptedError, match='stop after the first confirmation'):
+        sweep.drain(workspace.config, conn, 'ws-a', workspace.root, sources=workspace.sources(),
+                    policy_sha256=workspace.policy().policy_hash, ignore_rules=WorkspaceIgnore(workspace.root),
+                    embed=_embed, now=_T0, on_turn=stop)
+
+    with workspace.connect() as reopened:
+        rows = file_ledger.read_files(reopened, 'ws-a')
+        state = file_ledger.read_workspace(reopened, 'ws-a')
+    assert rows[first].pending == 'confirm'
+    assert rows[second].pending == 'read'
+    assert state.sweep_requested == requested + 1
+    assert state.sweep_covered < state.sweep_requested

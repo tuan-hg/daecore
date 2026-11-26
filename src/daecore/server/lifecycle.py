@@ -15,6 +15,7 @@ from daecore import envconf, read_posture
 from daecore.config import Config
 from daecore.inference.model_fallback import ModelFallback
 from daecore.relay_support.diagnostics import stderr_note
+from daecore.retrieval.file_turns import FileTurnDispatcher
 from daecore.retrieval.freshness import index_is_stale
 from daecore.retrieval.reranking import (
     RerankerLifetime,
@@ -97,6 +98,7 @@ class ServingContext:
         self._outbox_drainer = None
         self._labeler = None
         self._rebuild_lock: threading.Lock = threading.Lock()
+        self.file_turns = FileTurnDispatcher(self.index_updates)
         self._model_build_lock: threading.Lock = threading.Lock()
         self._work = ServingWork()
         self._closed = False

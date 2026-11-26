@@ -347,18 +347,23 @@ def due_files(conn, workspace_id: str, now: str) -> Iterator[list[str]]:
     even if it kept its mark. Finish the query before giving a caller the page so file commits can run.
     """
     after = ''
-    while True:
-        rows = conn.execute(
-            f"SELECT source_path, {_DUE} FROM ledger_files INDEXED BY ledger_files_pending "
-            "WHERE workspace_id = ? AND source_path > ? AND pending IS NOT NULL ORDER BY source_path LIMIT ?",
-            (now, workspace_id, after, _PAGE_SIZE),
-        ).fetchall()
-        if not rows:
+    while (page := due_page(conn, workspace_id, now, after=after)) is not None:
+        keys, after = page
+        yield keys
+        if after is None:
             return
-        after = rows[-1][0]
-        yield [key for key, runnable in rows if runnable]
-        if len(rows) < _PAGE_SIZE:
-            return
+
+
+def due_page(conn, workspace_id: str, now: str, *, after: str) -> tuple[list[str], str | None] | None:
+    """Read one page without retaining the connection. The cursor is the last examined path on a full page."""
+    rows = conn.execute(
+        f"SELECT source_path, {_DUE} FROM ledger_files INDEXED BY ledger_files_pending "
+        "WHERE workspace_id = ? AND source_path > ? AND pending IS NOT NULL ORDER BY source_path LIMIT ?",
+        (now, workspace_id, after, _PAGE_SIZE),
+    ).fetchall()
+    if not rows:
+        return None
+    return [key for key, runnable in rows if runnable], rows[-1][0] if len(rows) == _PAGE_SIZE else None
 
 
 def read_file(conn, workspace_id: str, source_path: str, *, due_at: str | None = None) -> LedgerFile | None:
@@ -440,6 +445,7 @@ __all__ = [
     'count_files',
     'delete_file',
     'due_files',
+    'due_page',
     'file_ledger_faults',
     'holds_files',
     'init_file_ledger',
