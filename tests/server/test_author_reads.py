@@ -10,6 +10,7 @@ from daecore.memory.filter_request import compile_filters
 from daecore.memory.filtering import FilterError
 from daecore.memory.records.contracts import ANNOTATIONS_KEY, MemoryEventType
 from daecore.server.reads.browse import browse_projection
+from daecore.server.reads.bucket_listing import group_listing
 from daecore.server.reads.exact import (
     compile_request,
     continuation_for,
@@ -152,6 +153,9 @@ def test_a_bare_client_name_beside_a_longer_one_lists_its_own_bucket_exactly(exa
     bare, long = {name for name in clients if name.startswith('bare')}, {name for name in clients if name.startswith('long')}
     counted = _buckets(deps, {'group': ['creator_client']}, 'creator_client')
     assert counted == {'codex': 2, 'codex-mcp-client': 3}
+    for client, members in (('codex', bare), ('codex-mcp-client', long)):
+        listing, _notes = group_listing({'group': ['creator_client']}, {'creator_client': client})
+        assert _listed(deps, names, listing['where'])[0] == members, listing
     # The first word finds both names; exact finds the stored name alone, so each bucket lists back.
     assert _listed(deps, names, {'created_by': {'client': 'codex'}})[0] == bare | long
     assert _listed(deps, names, {'created_by': {'client': 'codex', 'exact': True}})[0] == bare

@@ -19,7 +19,7 @@ from tests._helpers.labels import CONTRACT, OLD_CONTRACT, label, put_label, reme
 from tests._helpers.memory_revisions import correction_arguments, tool_revision_arguments
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
-from tests._helpers.replies import shown_packet
+from tests._helpers.replies import rendered, shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server, text_of
 
 
@@ -1186,3 +1186,94 @@ def test_running_service_observes_project_links_changed_in_another_process(popul
             else:
                 result = rendered(browse(query={'where': {**where, 'origin_workspace': old.workspace_id}}, workspaces='all'))
                 assert 'removed' in next(item for item in result['items'] if item['id'] == shown(direct.id))['workspace']
+
+
+# Every grouping a count of memory takes without the document index, which link splits read: the link
+# census covers those. A census lists each group back alone and in every pair.
+MEMORY_DIMENSIONS = [
+    'id_prefix', 'state', 'retired_how', 'recorded_within', 'week', 'month', 'year', 'creator_client',
+    'creator_model', 'contributor_client', 'contributor_model', 'contributor_action', 'source_provider', 'lifecycle',
+    'tier', 'origin_workspace', 'size', 'lineage_members', 'label', 'strict_label',
+]
+
+
+def test_every_memory_group_alone_and_in_pairs_lists_back_exactly_what_it_counted(population):
+    from itertools import combinations
+
+    from daecore.server.reads.bucket_listing import group_listing
+
+    browse, stats = population.tools['browse'], population.tools['fetch_stats']
+    remember_labeled(population.store, 'the deploy window is Tuesday', content_types=['decision'])
+    where = {**MEMORY_ONLY, 'state': 'all'}
+    wrong, listed_groups = [], 0
+    for group in [[dimension] for dimension in MEMORY_DIMENSIONS] + list(map(list, combinations(MEMORY_DIMENSIONS, 2))):
+        packet = _call(stats, query={'where': where, 'group': group}, workspaces='all')
+        assert packet['ok'] and packet['groups']['buckets'], (group, packet)
+        for bucket in packet['groups']['buckets']:
+            key = bucket['key']
+            found = group_listing({'where': where, 'group': group}, key)
+            if found is None:
+                # Nothing selects a record with no label, workspace or contribution, or a label of each cut.
+                nulls = {dimension for dimension, value in key.items() if value is None}
+                if not ({'label', 'origin_workspace', 'contributor_action'} & nulls
+                        or key.get('strict_label', None) is not None and 'label' in key):
+                    wrong.append((group, key, 'no listing'))
+                continue
+            listed = _call(browse, query={**found[0], 'include': ['totals']}, workspaces='all')
+            if not listed['ok']:
+                wrong.append((group, key, found[0], listed['code']))
+                continue
+            total = listed['totals']['records']
+            contributors = {value for dimension, value in key.items() if dimension.startswith('contributor_')}
+            # The fixture installs its import without the event sync writes, so no contribution selects it.
+            missing_import = contributors == {None} and population.e not in _ids(listed)
+            if total != bucket['records'] and not (missing_import and total == bucket['records'] - 1):
+                wrong.append((group, key, found[0], listed['totals']['records'], bucket['records']))
+            listed_groups += 1
+    assert not wrong, wrong[:5]
+    assert listed_groups > 500, listed_groups
+
+
+def test_a_measured_count_offers_the_listing_of_what_it_measured(population):
+    browse, stats = population.tools['browse'], population.tools['fetch_stats']
+    # Every selected kind carries a size, so copying the where already lists what was measured.
+    sized = rendered(stats(query={'where': MEMORY_ONLY, 'measure': {'op': 'sum', 'of': 'size'}}, workspaces='all'))
+    assert 'next' not in sized, sized
+    # Only owned memory cites, so the listing orders by citations to leave the import out.
+    measure, where = {'op': 'max', 'of': 'citations'}, MEMORY_ONLY
+    packet = rendered(stats(query={'where': where, 'measure': measure}, workspaces='all'))
+    call, = packet['next']
+    assert call['tool'] == 'browse' and call['arguments']['query']['order'] == {'by': measure['of']}, call
+    listed = _call(browse, query={**call['arguments']['query'], 'include': ['totals']},
+                   workspaces=call['arguments']['workspaces'])
+    assert listed['totals']['records'] == packet['measure']['records'], (call, listed)
+
+
+def test_a_grouped_count_offers_a_listing_only_where_copying_a_key_would_not_list_its_group(population):
+    from daecore.server.packets import stats_packet
+    from daecore.server.reads.bucket_listing import count_next, group_listing
+
+    browse, stats = population.tools['browse'], population.tools['fetch_stats']
+    where = {**MEMORY_ONLY, 'state': 'all'}
+    # A state names itself in where, so no call is offered.
+    assert 'next' not in rendered(stats(query={'where': where, 'group': ['state']}, workspaces='all'))
+    packet = rendered(stats(query={'where': where, 'group': ['creator_client']}, workspaces='all'))
+    call, = packet['next']
+    first = packet['groups']['buckets'][0]
+    assert call['arguments'] == {'query': group_listing({'where': where, 'group': ['creator_client']},
+                                                        first['key'])[0], 'workspaces': 'all'}
+    if first['key']['creator_client'] not in (None, 'inapplicable'):
+        assert '`exact` true' in call['reason'], call
+    listed = _call(browse, query={**call['arguments']['query'], 'include': ['totals']}, workspaces='all')
+    assert listed['totals']['records'] == first['records'], (call, listed)
+    # A page cut to fit keeps every group it would show without the call, which is left out once groups fill it.
+    def counted(listing):
+        return stats_packet({'complete': True, 'totals': {'records': 300}, '_group_page': {
+            'request': 'r', 'state': 's', 'now': 'n', 'offset': 0, 'total': 300}, 'groups': {
+            'dimensions': ['creator_client'], 'overlapping': False,
+            'buckets': [{'key': {'creator_client': f'client-{index:03d}-' + 'x' * 80}, 'records': 1}
+                        for index in range(300)]}}, duration_ms=0, listing=listing)
+
+    many, plain = counted(partial(count_next, {'group': ['creator_client']}, 'all')), counted(None)
+    assert 0 < len(many['groups']['buckets']) == len(plain['groups']['buckets']) < 300
+    assert 'next' not in many, many['next']

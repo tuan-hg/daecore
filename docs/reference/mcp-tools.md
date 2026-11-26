@@ -819,7 +819,7 @@ Count saved memory and document passages exactly, optionally grouped by up to tw
 
 `where` means what it means in `browse`: `state` is `current` unless given, so retired memory counts only under `retired` or `all`. Without a query it counts current memory and the selected workspaces' passages; whole documents (`doc_`) count only when `id_prefix` names them. Memory is global; `workspaces` scopes documents and named files. Broaden it only for a reason in the task; an empty result alone is not one.
 
-Effective use: to list what a count counted, call `browse` with the same `from`, `where` and `workspaces`; with a `measure`, add `order` `by` its number, since only kinds carrying it count. For a bucket, also add its value: a creator or contributor bucket in `created_by` or `contributed_by` (`exact` true for a `client`); a `named_file` bucket in `named_file`; a `document` bucket in `source_path` with `id_prefix` [`corp_`]; a `week`, `month` or `year` bucket as the `recorded_from` and `recorded_to` days spanning it, its null one as `dated` false; a `recorded_within` bucket as itself. A link bucket is one `links` condition of its values, or with `from` `links` the existing condition refined; none is `absent` true, and a `link_items` 0 beside a link value other than none adds `occurrences` min 1. `size` and `lineage_members` bucket names work directly in `where`. Filter `inapplicable` where a field allows it, else use `id_prefix` for kinds lacking that field.
+Effective use: to list what a count counted, call `browse` with the same `from`, `where` and `workspaces`, adding a bucket's values; a bucket of a field `where` already sets must meet both. Where copying would list other records and `browse` can express the bucket, the reply's `next` gives its query and how to write the others.
 
 What the schema cannot say:
 - A record counts once per bucket. Buckets of `named_file`, `origin_workspace`, `recorded_within`, contributor and link dimensions overlap, so they may sum above the total.
@@ -831,7 +831,7 @@ What the schema cannot say:
 - Unknown attribution is a null bucket, and `inapplicable` means that kind of record cannot carry the fact. Model names ignore case and separators; the most frequent spelling is shown.
 - `reports`: `links` counts citations by status and written links by resolution; `citations`, the owned memories citing at least one source; `attribution`, known, unknown and inapplicable creators; `snapshot`, the revisions read. Each report states its population.
 
-Reading the reply: `totals` counts records by kind, or with `from` `links` link occurrences. Group pages hold at most 100 buckets, largest first, and a `cursor` reaches the rest. `complete` false means the count could not finish, and no partial total is given. A notice names a report left out.
+Reading the reply: `totals` counts records by kind, or with `from` `links` link occurrences. Group pages hold at most 100 buckets, largest first (without a `measure`, `named_file` puts most `clear` matches first), and a `cursor` reaches the rest. `complete` false means the count could not finish, and no partial total is given. A notice names a report left out.
 
 Refusals: fix what `invalid_request`, `invalid_filter` or `invalid_group` names. Restart without the cursor after `cursor_stale` or `invalid_cursor`; retry one marked `retryable`.
 

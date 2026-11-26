@@ -3,6 +3,7 @@ from collections.abc import Callable
 
 from daecore.documents.excerpts import bounded_prefix
 from daecore.memory.read_facts import show_note_time
+from daecore.server.next_calls import NextCall
 from daecore.server.notices import tool_notice, tool_notices
 from daecore.server.reads.pagination import group_cursor, longest_fitting_prefix
 from daecore.server.rendering import ReplyView
@@ -129,9 +130,21 @@ def _shorten_full_text(packet: BrowsePacket, view: ReplyView) -> None:
         entry['content'] = _rendered_prefix(entry['content'], _rendered_text_bytes(entry['content']) - excess)
 
 
+def _with_listing(packet: dict, listing: Callable[[list], NextCall | None] | None, view: ReplyView | None) -> dict:
+    """``packet`` with the call that lists one of the groups it shows, when it still fits: the call is optional
+    help and never displaces a group or a report."""
+    if listing is None or not packet.get('ok') or not packet.get('complete', True):
+        return packet
+    call = listing((packet.get('groups') or {}).get('buckets') or [])
+    offered = {**packet, 'next': [call]} if call else packet
+    return offered if _metadata_packet_fits(offered, 16_000, view) else packet
+
+
 def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = None,
                  error: str | None = None, retryable: bool = False, field: str | None = None,
-                 view: ReplyView | None = None) -> StatsPacket:
+                 view: ReplyView | None = None,
+                 listing: Callable[[list], NextCall | None] | None = None) -> StatsPacket:
+    """The count reply. ``listing`` gives the call that lists one of the groups a page shows."""
     result = dict(result or {})
     if code is not None:
         outcome = failure_outcome(code)
@@ -197,7 +210,7 @@ def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = 
                        duration_ms=duration_ms),
             'complete': False,
         }
-    return packet
+    return _with_listing(packet, listing, view)
 
 
 def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,

@@ -4,9 +4,11 @@ from __future__ import annotations
 import hashlib
 from contextlib import closing
 from datetime import UTC, datetime, timedelta, timezone
+from itertools import combinations
 
 import pytest
 
+from daecore.server.reads.bucket_listing import group_listing
 from daecore.server.reads.exact import (
     compile_request,
     continuation_for,
@@ -113,21 +115,24 @@ def test_calendar_splits_follow_the_local_day_and_keep_undated_records_apart(exa
                   None: {undated}},
         'year': {'2026': {sunday.id, monday.id, day_only, new_year.id}, '2025': {old_year.id}, None: {undated}},
     }
-    last_day = {'week': lambda first: first + timedelta(days=6),
-                'month': lambda first: (first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1),
-                'year': lambda first: first.replace(month=12, day=31)}
     for dimension, buckets in expected.items():
         groups, counted = _buckets(BOTH, dimension, deps, local)
         assert groups['overlapping'] is False
         assert counted == {key: len(members) for key, members in buckets.items()}
         for key, members in buckets.items():
-            if key is None:
-                where = {**BOTH, 'dated': False}
-            else:
-                first = datetime.fromisoformat({'week': key, 'month': key + '-01', 'year': key + '-01-01'}[dimension])
-                where = {**BOTH, 'recorded_from': first.date().isoformat(),
-                         'recorded_to': last_day[dimension](first).date().isoformat()}
-            assert _ids(where, deps, local) == members, (dimension, key)
+            listing, _notes = group_listing({'where': BOTH, 'group': [dimension]}, {dimension: key})
+            assert _ids(listing['where'], deps, local) == members, (dimension, key, listing)
+    # Two calendar splits: each group holds what both name, and its listing lists exactly those records.
+    for first, second in combinations(expected, 2):
+        query = {'where': BOTH, 'group': [first, second]}
+        result = fetch_stats(_request('fetch_stats', query, local), **deps)
+        assert result['complete'] and result['groups']['buckets'], result
+        for bucket in result['groups']['buckets']:
+            key = bucket['key']
+            members = expected[first][key[first]] & expected[second][key[second]]
+            listing, _notes = group_listing(query, key)
+            assert bucket['records'] == len(members) and _ids(listing['where'], deps, local) == members, (
+                key, listing)
 
 
 def test_dated_separates_records_with_a_date_of_their_own(exact_population, at_noon):

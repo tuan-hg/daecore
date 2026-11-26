@@ -68,9 +68,7 @@ TOOL_TEXT = {
          "- `label` uses the current classifier's cut unless `strict` is false,\n"
          '  which uses stored labels. `label` groups by stored labels and\n'
          '  `strict_label` by that cut, a record with several labels counting in\n'
-         '  each. To list a named `label` bucket, browse with that label and\n'
-         '  `strict` false; a `strict_label` bucket lists with the label alone, its\n'
-         '  unscored null bucket with `scored` false.\n'
+         '  each; unscored records form its null bucket.\n'
          '- A record counts once per bucket.'),
         ('`snapshot`, the revisions read.',
          '`classification`, labeled and unlabeled records; `labels`, loose and\n'

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from daecore.server.reads.bucket_listing import group_listing
 from tests._helpers.evidence_ids import shown
 from tests._helpers.replies import rendered
 from tests.server._link_fixture import (
@@ -142,28 +143,25 @@ def test_a_count_of_links_is_the_sum_of_the_records_occurrences_and_lists_back(s
         assert len(listed['items']) == listed['totals']['links'] == occurrences, condition
 
 
-# The link condition key each link split is named for, and the record dimension's where key.
-SPLIT_KEYS = {'link_kind': 'kind', 'link_status': 'status', 'link_resolution': 'resolution',
-              'link_target': 'target', 'link_owner': 'owner'}
-LISTED_SPLITS = ('link_status', 'link_resolution', 'link_owner')
-
-
 @pytest.mark.parametrize('group', [
     ['link_kind'], ['link_owner'], ['link_status'], ['link_resolution'], ['link_target'],
     ['id_prefix', 'link_kind'], ['link_owner', 'link_kind'], ['state', 'link_owner'],
 ])
-def test_every_bucket_of_links_lists_back_exactly_the_links_it_counts(served, noted, group):
-    counted = _counted(served, {**EVERY_LINKED, 'links': [{}]}, group=group)
+@pytest.mark.parametrize('direction', [None, 'both'])
+def test_every_bucket_of_links_lists_back_exactly_the_links_it_counts(served, noted, group, direction):
+    where = {**EVERY_LINKED, 'links': [{'direction': direction} if direction else {}]}
+    counted = _counted(served, where, group=group)
     assert counted['groups']['buckets'], counted
     for bucket in counted['groups']['buckets']:
-        condition, where = {}, {**EVERY_LINKED}
-        for dimension, value in bucket['key'].items():
-            if dimension in SPLIT_KEYS:
-                condition[SPLIT_KEYS[dimension]] = [value] if dimension in LISTED_SPLITS else value
-            else:
-                where[dimension] = [value] if dimension == 'id_prefix' else value
-        listed = _listed(served, {**where, 'links': [condition]}, include=['totals'])
-        assert listed['totals']['links'] == len(listed['items']) == bucket['links'], (bucket, condition)
+        listing, _notes = group_listing({'from': 'links', 'where': where, 'group': group}, bucket['key'])
+        assert listing['from'] == 'links', listing
+        listed = _listed(served, listing['where'], include=['totals'])
+        assert listed['totals']['links'] == len(listed['items']) == bucket['links'], (bucket, listing)
+    # The reply's own call, as an agent receives it, lists its first group: no link key names a where field.
+    call, = counted['next']
+    listed = _listed(served, call['arguments']['query']['where'], include=['totals'],
+                     workspaces=call['arguments']['workspaces'])
+    assert listed['totals']['links'] == counted['groups']['buckets'][0]['links'], (call, listed)
 
 
 def _small_pages(monkeypatch, **limits):

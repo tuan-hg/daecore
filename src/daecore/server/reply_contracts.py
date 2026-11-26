@@ -514,6 +514,7 @@ class BrowseView(TypedDict, total=False):
 
 class StatsView(TypedDict, total=False):
     cursor: str
+    next: list[NextCall]
     totals: dict[str, Any]
     measure: dict[str, Any]
     groups: dict[str, Any]

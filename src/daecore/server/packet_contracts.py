@@ -233,6 +233,7 @@ class BrowsePacket(ToolPacket):
 
 class StatsPacket(ToolPacket):
     cursor: NotRequired[str]
+    next: NotRequired[list[NextCall]]
     unit: NotRequired[str]
     snapshot: NotRequired[dict[str, Any]]
     complete: NotRequired[bool]

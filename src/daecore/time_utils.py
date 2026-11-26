@@ -39,7 +39,7 @@ def format_seconds(value: datetime) -> str:
 
 # The dates a filter accepts, on every system: the widest range whose local days Windows, converting from
 # 1601, can bound exactly, as a day's bounds need the day either side.
-_FIRST_FILTER_DATE, _LAST_FILTER_DATE = date(1601, 1, 3), date(9999, 12, 28)
+FIRST_FILTER_DATE, LAST_FILTER_DATE = date(1601, 1, 3), date(9999, 12, 28)
 
 
 def civil_date(value: str | None) -> date | None:
@@ -52,8 +52,8 @@ def civil_date(value: str | None) -> date | None:
         day = date.fromisoformat(value)
     except ValueError as exc:
         raise ValueError('date bounds must be valid calendar dates') from exc
-    if not _FIRST_FILTER_DATE <= day <= _LAST_FILTER_DATE:
-        raise ValueError(f'date bounds must be from {_FIRST_FILTER_DATE} through {_LAST_FILTER_DATE}')
+    if not FIRST_FILTER_DATE <= day <= LAST_FILTER_DATE:
+        raise ValueError(f'date bounds must be from {FIRST_FILTER_DATE} through {LAST_FILTER_DATE}')
     return day
 
 
@@ -424,6 +424,7 @@ def sortable_time(value: str | None) -> str | None:
         return None
 
 
-__all__ = ['Calendar', 'DateSelection', 'LocalCalendar', 'UTC_CALENDAR', 'calendar', 'civil_date', 'epoch_instant',
+__all__ = ['FIRST_FILTER_DATE', 'LAST_FILTER_DATE', 'Calendar', 'DateSelection', 'LocalCalendar', 'UTC_CALENDAR',
+           'calendar', 'civil_date', 'epoch_instant',
            'format_seconds', 'format_time', 'leading_instant', 'parse_time', 'shown_epoch', 'shown_times',
            'sortable_time', 'utc_instant', 'utc_now']

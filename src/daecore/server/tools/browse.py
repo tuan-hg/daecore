@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import time
+from functools import partial
 from typing import Annotated
 
 from mcp.server.mcpserver import Context
@@ -262,20 +263,10 @@ def fetch_stats(
     only for a reason in the task; an empty result alone is not one.
 
     Effective use: to list what a count counted, call `browse` with the same
-    `from`, `where` and `workspaces`; with a `measure`, add `order` `by` its
-    number, since only kinds carrying it count. For a bucket, also add
-    its value: a creator or contributor bucket in `created_by` or
-    `contributed_by` (`exact` true for a `client`); a `named_file` bucket
-    in `named_file`; a `document` bucket in `source_path` with `id_prefix`
-    [`corp_`]; a `week`, `month` or `year` bucket as the `recorded_from` and
-    `recorded_to` days spanning it, its null one as `dated` false; a
-    `recorded_within` bucket as itself. A link bucket is one `links`
-    condition of its values, or with `from` `links` the existing condition
-    refined; none is `absent` true, and a `link_items` 0 beside a link value
-    other than none adds `occurrences` min 1.
-    `size` and `lineage_members` bucket names work directly in `where`.
-    Filter `inapplicable` where a field allows it, else use `id_prefix` for
-    kinds lacking that field.
+    `from`, `where` and `workspaces`, adding a bucket's values; a bucket of a
+    field `where` already sets must meet both. Where copying would list other
+    records and `browse` can express the bucket, the reply's `next` gives its
+    query and how to write the others.
 
     What the schema cannot say:
     - A record counts once per bucket. Buckets of `named_file`,
@@ -305,7 +296,8 @@ def fetch_stats(
 
     Reading the reply: `totals` counts records by kind, or with `from`
     `links` link occurrences. Group pages hold at most 100 buckets, largest
-    first, and a `cursor` reaches the rest. `complete` false means the count
+    first (without a `measure`, `named_file` puts most `clear` matches
+    first), and a `cursor` reaches the rest. `complete` false means the count
     could not finish, and no partial total is given. A notice names a report
     left out.
 
@@ -314,6 +306,7 @@ def fetch_stats(
     or `invalid_cursor`; retry one marked `retryable`.
     """
     from daecore.memory.filtering import FilterError
+    from daecore.server.reads.bucket_listing import count_next
     from daecore.server.reads.exact import compile_request
     from daecore.server.reads.exact import fetch_stats as _fetch_stats
     from daecore.server.reads.pagination import PageError
@@ -349,7 +342,8 @@ def fetch_stats(
         if not read_posture.active():
             logger.exception('fetch_stats metadata read failed')
         return failed('metadata_unavailable', 'metadata could not be read; run daecore doctor')
-    return PendingToolResult(stats_packet(result, duration_ms=(time.perf_counter() - started) * 1000, view=view),
+    return PendingToolResult(stats_packet(result, duration_ms=(time.perf_counter() - started) * 1000, view=view,
+                                          listing=partial(count_next, query, workspaces)),
                              audit={'records_read': _rows_read(result.get('totals') or {})}, view=view)
 
 

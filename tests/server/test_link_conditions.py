@@ -8,8 +8,11 @@ so link conditions leave passages out.
 """
 from __future__ import annotations
 
+from itertools import combinations
+
 import pytest
 
+from daecore.server.reads.bucket_listing import count_next, group_listing
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.replies import rendered
 from tests.server._link_fixture import (
@@ -200,23 +203,7 @@ def test_a_link_condition_on_passages_alone_is_refused(served):
     assert (packet['ok'], packet['code']) == (False, 'invalid_filter'), packet
 
 
-# The link condition key each link split is named for, which lists its buckets back.
-SPLIT_KEYS = {'link_kind': 'kind', 'link_status': 'status', 'link_resolution': 'resolution',
-              'link_items': 'items', 'link_target': 'target', 'link_owner': 'owner'}
-# The splits whose condition key takes a list of values.
-LISTED_SPLITS = ('link_status', 'link_resolution', 'link_owner')
 EVERY_LINKED = {'id_prefix': ['mem_', 'imp_', 'doc_'], 'state': 'all'}
-
-
-def _listed_back(key: dict) -> dict:
-    """The one link condition that lists a bucket of link splits, as the fetch_stats description says."""
-    if key.get('link_kind') == 'none':
-        return {'absent': True}
-    condition = {SPLIT_KEYS[split]: [value] if split in LISTED_SPLITS else value for split, value in key.items()}
-    # Beside another link value, no held item still means at least one such link.
-    if condition.get('items') == '0' and len(key) > 1:
-        condition['occurrences'] = {'min': 1}
-    return condition
 
 
 def _buckets(served, group, where=EVERY_LINKED, workspaces='all'):
@@ -225,21 +212,37 @@ def _buckets(served, group, where=EVERY_LINKED, workspaces='all'):
     return packet['groups']
 
 
-@pytest.mark.parametrize('group', [
-    ['link_kind'], ['link_items'], ['link_status'], ['link_resolution'], ['link_target'], ['link_owner'],
-    ['link_kind', 'link_items'], ['link_kind', 'link_target'], ['link_status', 'link_items'],
-    ['link_resolution', 'link_kind'], ['link_target', 'link_items'], ['link_owner', 'link_kind'],
-    ['link_owner', 'link_items'], ['link_status', 'link_owner'],
-])
+LINK_SPLITS = ['link_kind', 'link_items', 'link_status', 'link_resolution', 'link_target', 'link_owner']
+# A citation's status and a written link's resolution describe different links, so the count refuses the pair.
+LINK_GROUPS = [[split] for split in LINK_SPLITS] + [
+    list(pair) for pair in combinations(LINK_SPLITS, 2) if set(pair) != {'link_status', 'link_resolution'}] + [
+    [split, record] for split in LINK_SPLITS for record in ('id_prefix', 'state', 'creator_client', 'origin_workspace')]
+
+
+@pytest.mark.parametrize('group', LINK_GROUPS, ids=['+'.join(group) for group in LINK_GROUPS])
 def test_every_link_bucket_lists_back_exactly_the_records_it_counts(served, noted, group):
+    query = {'where': EVERY_LINKED, 'group': group}
     groups = _buckets(served, group)
     assert groups['buckets']
     for bucket in groups['buckets']:
-        if 'inapplicable' in bucket['key'].values():
+        found = group_listing(query, bucket['key'])
+        if found is None:
+            # A record saved outside any workspace is in no group a condition selects.
+            assert bucket['key'].get('origin_workspace', '') is None, bucket
             continue
-        where = {**EVERY_LINKED, 'links': [_listed_back(bucket['key'])]}
-        listed = rendered(served.browse(query={'where': where, 'include': ['totals']}, workspaces='all'))
-        assert listed['totals']['records'] == bucket['records'], (bucket, listed['totals'])
+        listed = rendered(served.browse(query={**found[0], 'include': ['totals']}, workspaces='all'))
+        assert listed['totals']['records'] == bucket['records'], (bucket, found[0], listed['totals'])
+    # The reply's own call, ids as the reply shows them, lists the group the same rules pick from what it shows.
+    reply = rendered(served.stats(query=query, workspaces='all'))
+    expected = count_next(query, 'all', groups['buckets'])
+    if expected is None:
+        assert 'next' not in reply, reply
+        return
+    call, shown = reply['next'][0], expected['arguments']['query']
+    named = next(bucket for bucket in groups['buckets'] if (group_listing(query, bucket['key']) or [None])[0] == shown)
+    listed = rendered(served.browse(query={**call['arguments']['query'], 'include': ['totals']},
+                                    workspaces=call['arguments']['workspaces']))
+    assert listed['totals']['records'] == named['records'], (call, listed)
 
 
 def test_link_splits_count_records_by_the_links_they_have(served, linked):

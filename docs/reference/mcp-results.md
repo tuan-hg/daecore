@@ -60,6 +60,19 @@ value down. A measure reads only the kinds of record that carry its number, so
 `totals` names those kinds alone. A `browse` listing ordered by
 a number shows that number on each item.
 
+A grouped or measured count can end with `next` when copying its `where` and a
+group's key into `browse` would list other records: a client name also matches
+longer names that begin with it, a week is a span of days, a document group
+holds only passages, and a link value belongs inside a link condition. The
+entry's `browse` query lists one group shown on the page, or with a `measure`
+what it measured, and its `reason` gives the rules for writing the query for
+another group. A listing keeps every condition the count applied, so a group
+of a field the count already filters, such as a size group under a size
+condition, gets one only where its value can only narrow that condition. A null
+group no condition selects, such as memory saved outside any workspace, is
+counted but cannot be listed. The entry is left out when it would not fit
+beside the groups.
+
 `named_file` searches the files named in memory, using the last completed
 scan. Results distinguish `clear` matches from `possible` matches, so an agent
 can investigate an uncertain name without treating it as certain. A match is

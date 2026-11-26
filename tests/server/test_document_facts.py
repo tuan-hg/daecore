@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 from contextlib import closing
+from itertools import combinations
 
 import pytest
 
@@ -10,6 +11,7 @@ from daecore.documents.identity import document_id
 from daecore.documents.outline import outline_document
 from daecore.memory.filter_request import compile_filters
 from daecore.memory.filtering import FilterError
+from daecore.server.reads.bucket_listing import group_listing
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.chunks import make_chunk, project_chunks
@@ -118,6 +120,39 @@ def test_a_fact_of_a_file_is_inapplicable_to_what_cannot_carry_it(files):
     by_format = _counted(files, {'id_prefix': ['mem_', 'corp_', 'doc_']}, group=['format'])
     assert _buckets(by_format, 'format') == {'inapplicable': 4, 'markdown': 3, 'text': 1, 'records': 1}
     assert _buckets(_counted(files, DOCUMENTS, group=['document']), 'document') == {'inapplicable': 5}
+
+
+def test_a_count_s_listing_keeps_its_conditions_as_browse_takes_them(files):
+    # Replies name some internal fields differently; a suggested call's arguments are never renamed.
+    where = {**DOCUMENTS, 'heading': 'Guide'}
+    counted = _counted(files, where, group=['format'])
+    call, = counted['next']
+    assert call['arguments']['query']['where'] == {**where, 'format': ['markdown']}, call
+    listed = rendered(files.browse(query={**call['arguments']['query'], 'include': ['totals']},
+                                   workspaces=call['arguments']['workspaces']))
+    assert listed['totals']['records'] == counted['groups']['buckets'][0]['records'] == 1, listed
+
+
+# The groupings a count of memory, passages and whole documents takes, alone and in every pair.
+FILE_DIMENSIONS = ['id_prefix', 'document', 'format', 'size', 'origin_workspace', 'week', 'recorded_within', 'state']
+FILE_GROUPS = [[dimension] for dimension in FILE_DIMENSIONS] + list(map(list, combinations(FILE_DIMENSIONS, 2)))
+
+
+@pytest.mark.parametrize('where', [{}, {'id_prefix': ['corp_', 'doc_']}, {'id_prefix': ['mem_', 'corp_', 'doc_']}])
+def test_every_file_group_lists_back_exactly_what_it_counted(files, where):
+    files.store.remember('A memory names no document of its own.')
+    for group in FILE_GROUPS:
+        counted = _counted(files, where, group=group)
+        # Old files fall in no rolling window, so a group list can be empty.
+        assert 'groups' in counted, (group, counted)
+        for bucket in counted['groups']['buckets']:
+            found = group_listing({'where': where, 'group': group}, bucket['key'])
+            if found is None:
+                # A memory saved outside any workspace is in no group a condition selects.
+                assert bucket['key'].get('origin_workspace', '') is None, (group, bucket)
+                continue
+            listed = rendered(files.browse(query={**found[0], 'include': ['totals']}, workspaces=['test']))
+            assert listed['totals']['records'] == bucket['records'], (group, bucket, found[0], listed)
 
 
 @pytest.mark.parametrize('where, message', [
