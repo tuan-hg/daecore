@@ -434,38 +434,43 @@ def recent_context(
     Continue with `cursor` only while the dates shown do not reach back far
     enough; a short or empty page can still carry one.
 
-    Reading the reply: a page covers the documents of the workspaces
-    `workspaces` selects (the request's own by default, named in `workspace`)
-    and owned or imported memory from every workspace, newest first, until
-    twenty entries or the reply's 24,000 bytes are reached. `span` gives the
-    times the listing has covered: `from` the oldest change reached, or
-    `since` once the listing has reached it, `to` the newest change of the
-    first page. That first page fixes the listing: later pages continue below
-    it and list only what had changed by then, and count changes made since
-    in `newer_changes` (up to 100); start again without the cursor to see
-    them. A note withdrawn between pages can let its memory appear again.
-    With `since` earlier than the
-    history kept, `history_starts` names each kind (`memory`, `documents`)
-    whose kept history begins later, and when.
-    A document or imported file appears once however much of it changed;
-    unchanged rebuilds and recall activity are not changes, and deleted, held
-    or disabled material is left out. Each item has a short `id`,
-    `activity_at` and an `activity_kind` such as `source_changed`, `created`,
-    `imported`, `annotated`, `replaced`, `merged` or `retired_outright`. A memory
-    change carries the opening of its words in `content`; one cut short is
-    `shortened` and states its `original_chars`. An `annotated` memory, whose
-    note was added or edited, carries that `note` beside its opening, and a
-    withdrawn note leaves no entry. A retirement carries its time and `reason`
-    without the retired claim. A changed document is its `doc_` id,
-    `source_path` and `title`, which `inspect` opens; for the exact change,
-    check its version history, if available.
-    Every item keeps `recorded_at` and `time_basis` for its content, separately
-    from `activity_at`. Memory items keep their correction, support and origin cues,
-    and one with notes carries `annotations`: their `total` and, while some
-    are not shown, a `hint`; an `annotated` entry's `note` counts as shown. A
-    memory entry's `memory_revision` goes straight into `correct_memory`,
-    `annotate_memory` or `update_citations` when its `content` arrived whole;
-    inspect a shortened one first.
+    Reading the reply:
+    - A page covers the documents of the workspaces `workspaces` selects
+      (the request's own by default, named in `workspace`) and owned or
+      imported memory from every workspace, newest first, until twenty
+      entries or the reply's 24,000 bytes are reached.
+    - `span` gives the times the listing has covered: `from` the oldest
+      change reached, or `since` once the listing has reached it, `to` the
+      newest change of the first page.
+    - That first page fixes the listing: later pages continue below it and
+      list only what had changed by then, and count changes made since in
+      `newer_changes` (up to 100); start again without the cursor to see
+      them. A note withdrawn between pages can let its memory appear again.
+    - With `since` earlier than the history kept, `history_starts` names
+      each kind (`memory`, `documents`) whose kept history begins later, and
+      when.
+    - A document or imported file appears once however much of it changed;
+      unchanged rebuilds and recall activity are not changes, and deleted,
+      held or disabled material is left out.
+    - Each item has a short `id`, `activity_at` and an `activity_kind` such
+      as `source_changed`, `created`, `imported`, `annotated`, `replaced`,
+      `merged` or `retired_outright`.
+    - A memory change carries the opening of its words in `content`; one cut
+      short is `shortened` and states its `original_chars`. An `annotated`
+      memory, whose note was added or edited, carries that `note` beside its
+      opening, and a withdrawn note leaves no entry. A retirement carries its
+      time and `reason` without the retired claim.
+    - A changed document is its `doc_` id, `source_path` and `title`, which
+      `inspect` opens; for the exact change, check its version history, if
+      available.
+    - Every item keeps `recorded_at` and `time_basis` for its content,
+      separately from `activity_at`.
+    - Memory items keep their correction, support and origin cues, and one
+      with notes carries `annotations`: their `total` and, while some are not
+      shown, a `hint`; an `annotated` entry's `note` counts as shown. A
+      memory entry's `memory_revision` goes straight into `correct_memory`,
+      `annotate_memory` or `update_citations` when its `content` arrived
+      whole; inspect a shortened one first.
 
     Refusals: `activity_changed` or a cursor error (`cursor_stale` once
     workspace access or consent changed): start again without the cursor. A

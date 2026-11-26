@@ -197,41 +197,45 @@ def health(
     holds; otherwise call the named repair tool with the given tokens.
     These are indexed support judgments, within this reader's visibility.
 
-    Reading the reply: `outcome` is `healthy`, `degraded`, or `unavailable`
-    when neither memory nor the document index can serve, with `notices`
-    naming each problem; it describes the service, not the review queues.
-    `readiness` says whether memory and the index can serve; `content`
-    counts current memories and the passages recall can return;
-    `memory_search` shows search updates still pending or failed; `models`
-    names each model, its configured routes and realizations, what each
-    route last served on in this process, and each route's latest success
-    and standing failure with their times and worker sessions; it is not a
-    fresh inference test. A model is `warming` until its recall route first
-    serves. A `degraded` model may name its `failure`, which only a later
-    real inference on that route clears, or its `recovery`, which gives the
-    phase of the GPU
-    or CPU worker's recovery, or of the model's own, its failed attempts and
-    the seconds until the next use retries it. The embedder's
-    `semantic_retrieval` and the reranker's `calibrated_reranking` say
-    whether recall gets that complete result now, null before it has served.
-    `citations` counts current memory citations needing rechecking (`gone`,
-    `changed`, probably `moved`, or `unresolved`: missing or hidden here, so
-    check before removing; `pending` is not yet judged), and
-    `recheck` gives the first five memories holding them, owned first, worst
-    first, then newest, each with the repair its worst citation needs: the
-    citation, its file, the repair tool and its revision tokens, as recall's
-    `support` shows them. `code_references` counts `flagged_memories`, owned
-    memories whose written code names no check has found for 24 hours,
-    `recently_missing` names gone for less, names `awaiting_check` and names
-    the last check was inconclusive for (`inconclusive`); `complete` is false
-    until the first check publishes its results, when nothing can be flagged
-    yet, and `published_at` says when the counted results were published.
-    `review` gives the first five flagged memories, most recently
-    missing first, with how many names each is `missing` and `since` when;
-    one notice then explains the flag.
-    A memory listed with notes carries `annotations` counting them. A queue
-    that could not be read is named in `notices`; a count that could not be
-    read is null. During an integrity breach nothing is read but the breach.
+    Reading the reply:
+    - `outcome` is `healthy`, `degraded`, or `unavailable` when neither
+      memory nor the document index can serve, with `notices` naming each
+      problem; it describes the service, not the review queues.
+    - `readiness` says whether memory and the index can serve; `content`
+      counts current memories and the passages recall can return;
+      `memory_search` shows search updates still pending or failed.
+    - `models` names each model, its configured routes and realizations,
+      what each route last served on in this process, and each route's
+      latest success and standing failure with their times and worker
+      sessions; it is not a fresh inference test.
+    - A model is `warming` until its recall route first serves. A `degraded`
+      model may name its `failure`, which only a later real inference on
+      that route clears, or its `recovery`, which gives the phase of the GPU
+      or CPU worker's recovery, or of the model's own, its failed attempts
+      and the seconds until the next use retries it. The embedder's
+      `semantic_retrieval` and the reranker's `calibrated_reranking` say
+      whether recall gets that complete result now, null before it has
+      served.
+    - `citations` counts current memory citations needing rechecking
+      (`gone`, `changed`, probably `moved`, or `unresolved`: missing or
+      hidden here, so check before removing; `pending` is not yet judged),
+      and `recheck` gives the first five memories holding them, owned first,
+      worst first, then newest, each with the repair its worst citation
+      needs: the citation, its file, the repair tool and its revision
+      tokens, as recall's `support` shows them.
+    - `code_references` counts `flagged_memories`, owned memories whose
+      written code names no check has found for 24 hours,
+      `recently_missing` names gone for less, names `awaiting_check` and
+      names the last check was inconclusive for (`inconclusive`); `complete`
+      is false until the first check publishes its results, when nothing can
+      be flagged yet, and `published_at` says when the counted results were
+      published. `review` gives the first five flagged memories, most
+      recently missing first, with how many names each is `missing` and
+      `since` when; one notice then explains the flag.
+    - A memory listed with notes carries `annotations` counting them. A
+      queue that could not be read is named in `notices`; a count that could
+      not be read is null. During an integrity breach nothing is read but
+      the breach.
     """
     blocks = frozenset(include)
     view = read_posture.current()
