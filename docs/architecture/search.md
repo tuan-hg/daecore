@@ -12,6 +12,31 @@ counts and groups, use `fetch_stats`. Relevance search answers a different need:
 which evidence is most likely to help with a question whose wording may differ
 from the source.
 
+The route a relevance search takes, which the sections below follow:
+
+```mermaid
+flowchart LR
+    question(["Question<br>recall or CLI search"]) --> scope["Scope<br>workspace documents<br>+ all saved memory"]
+    scope --> meaning["Meaning search<br>query embedding"]
+    scope --> words["Word search<br>keyword index"]
+    meaning --> fusion["Fusion<br>reciprocal rank"]
+    words --> fusion
+    fusion --> pool["Candidate pool<br>documents + memory,<br>eligible only"]
+    pool --> rerank{"Reranker<br>serving?"}
+    rerank -->|yes| reranked["Reranked<br>order"]
+    rerank -->|no| fallback["Fusion order<br>marked unconfirmed"]
+    reranked --> select["Selector<br>how many to return"]
+    fallback --> select
+    select --> reply(["Reply<br>evidence with ids,<br>sources and notices"])
+
+    classDef step fill:#EEF2EE,stroke:#59685E,color:#16281F
+    classDef check fill:#E2EFEF,stroke:#00656B,color:#0B3437
+    classDef ends fill:#16281F,stroke:#16281F,color:#EEEAE2
+    class scope,meaning,words,fusion,pool,reranked,fallback,select step
+    class rerank check
+    class question,reply ends
+```
+
 ## Start with an evidence question
 
 Consider a hypothetical question: **“Why does a failed build leave the previous
