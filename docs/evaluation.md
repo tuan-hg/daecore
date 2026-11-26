@@ -1,16 +1,29 @@
 # Evaluation and evidence
 
-Daecore's published model cards report component measurements and their limits.
-Read the measured population, relevance labels, candidate construction and
-runtime alongside a score. A model comparison does not establish that an agent
-will make fewer mistakes, finish tasks faster or succeed on your documents.
+This page explains what Daecore's published measurements show and how to read
+them. The model cards report component measurements and their limits: read the
+measured population, relevance labels, candidate construction and runtime
+alongside a score.
+
+> [!NOTE]
+> A model comparison does not establish that an agent will make fewer mistakes,
+> finish tasks faster or succeed on your documents.
 
 ## Model cards
 
-| Component | What the reported comparison measures | Population and limits |
+| Component | What its comparison measures | Public checks |
 |---|---|---|
-| [EmbeddingGemma retriever](https://huggingface.co/Daecore/embeddinggemma-300m-memory-ft-v2) | Dense retrieval, with separate full-pipeline and smaller-vector comparisons. | The task panel uses questions with known useful evidence. Public dense-retrieval checks use SciFact, FiQA, NFCorpus, SciDocs and ArguAna. The card reports both task-specific gains and public-benchmark losses relative to upstream. |
-| [Ettin reranker](https://huggingface.co/Daecore/ettin-150m-memory-reranker-ft-v1) | Ordering within fixed candidate pools, separately from full-pipeline retrieval. | The component headline selects pools containing useful evidence; it cannot measure passages that retrieval missed. Public reranking checks use FiQA and SciFact. The card reports a loss on FiQA and a small gain on SciFact. |
+| [EmbeddingGemma retriever](https://huggingface.co/Daecore/embeddinggemma-300m-memory-ft-v2) | Dense retrieval, with separate full-pipeline and smaller-vector comparisons | SciFact, FiQA, NFCorpus, SciDocs and ArguAna |
+| [Ettin reranker](https://huggingface.co/Daecore/ettin-150m-memory-reranker-ft-v1) | Ordering within fixed candidate pools, apart from full-pipeline retrieval | FiQA and SciFact |
+
+What each card reports beside its gains:
+
+- **Retriever:** the task panel uses questions with known useful evidence. The
+  card reports task-specific gains and public-benchmark losses relative to the
+  upstream model.
+- **Reranker:** its headline selects pools that contain useful evidence, so it
+  cannot measure passages retrieval missed. The card reports a loss on FiQA and
+  a small gain on SciFact.
 
 The task-specific retrieval panels are mostly generated and model-judged, without
 a human reference panel. These are **development panels reused during model
@@ -39,30 +52,45 @@ From a source checkout with the development environment prepared and `src` on
 python -m tests._helpers.equivalence_corpus
 ```
 
-This uses committed public parser fixtures. It compares automatic shape dispatch
-with the labelled shape's extractor: chunk content and count must agree, existing
-metadata must be preserved, and permitted missing metadata can be filled. The
-automatic parser's diagnostic trace is excluded from the comparison. An empty
-label set, missing fixture, raised parsing exception, failed parse outcome,
-malformed record or divergent chunk output fails the gate. A successful empty
-parse can match another successful empty parse; matching chunks cannot hide a
-reported parsing failure.
+This uses committed public parser fixtures. It compares the parser Daecore picks
+automatically with the extractor for each fixture's labelled shape:
+
+- chunk content and count must agree;
+- existing metadata must be kept, and permitted missing metadata can be filled;
+- the automatic parser's diagnostic trace is left out of the comparison.
+
+The check fails on an empty label set, a missing fixture, a parsing exception, a
+failed parse, a malformed record or different chunk output. A successful empty
+parse can match another successful empty parse, but matching chunks cannot hide
+a reported parsing failure.
 
 The command prints each fixture's result and exits successfully only when the
-comparison passes. This is **parser equivalence**, not reproduction of private
-retrieval scores, a model benchmark, or a measurement of agent benefit. It does
-not need model downloads or private evaluation data. The
+comparison passes. It needs no model downloads or private evaluation data, and it
+is not an installed CLI command.
+
+This is **parser equivalence**: not a reproduction of private retrieval scores, a
+model benchmark or a measurement of agent benefit. The
 [regression tests](https://github.com/tuan-hg/daecore/blob/main/tests/indexing/test_parser_equivalence.py)
-show the comparison. See [development tests](https://github.com/tuan-hg/daecore/blob/main/docs/development/tests.md)
-for the source environment; this check is not an installed CLI command.
+show the comparison, and the
+[development test guide](https://github.com/tuan-hg/daecore/blob/main/docs/development/tests.md)
+covers the source environment.
 
 ## Interpreting a local result
 
 Compare runs only when their input population, expected evidence, retrieval
-scope, model artifacts and runtime are identified. A passing structural test
-shows that contract held on those fixtures; a successful install shows its
-checks completed. Neither establishes retrieval quality on a different corpus.
-Inspect missing evidence and degraded-service notices before drawing a quality
-conclusion. Source text and query logs need the same
-[privacy review](privacy-and-security.md#diagnostics-and-sharing-logs) as other
-content before publication.
+scope, model artifacts and runtime are identified.
+
+- A passing structural test shows that contract held on those fixtures, and a
+  successful install shows its checks completed. Neither establishes retrieval
+  quality on a different corpus.
+- Inspect missing evidence and degraded-service notices before drawing a
+  quality conclusion.
+- Source text and query logs need the same
+  [privacy review](privacy-and-security.md#diagnostics-and-sharing-logs) as other
+  content before you publish them.
+
+## Next steps
+
+- [Limitations](limitations.md#retrieval-and-models): search on the CPU and
+  unconfirmed results.
+- [Troubleshooting](troubleshooting.md#search-results): when results look wrong.
