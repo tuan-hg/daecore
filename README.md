@@ -49,7 +49,7 @@ Ask in your own words; your agent calls Daecore's tools to answer. For example:
 | **"Has the upload limit changed since Codex saved it?"** | Every version of the memory, the reason given for each correction, and which agent made it. [`inspect`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#inspect) |
 | **"What has each agent saved this month?"** | Exact counts by agent app, date or state, with the records behind every count. [`fetch_stats`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#fetch_stats) · [`browse`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#browse) |
 | **"What relies on the job-queue decision before I change it?"** | The memories, documents and headings that cite or link to it, and what links to those in turn. [`explore_link`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#explore_link) |
-| **"Which of our memories rest on a document that changed?"** | Memories whose cited document or passage changed, moved or disappeared, flagged so the agent checks the source before relying on them. [`recall`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recall) · [`daecore memory health`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/cli.md#daecore-memory-health) |
+| **"Which of our memories rest on a document that changed?"** | Memories whose cited document or passage changed, moved or disappeared, counted and listed with suggested repairs, so the agent checks the source before relying on them. [`health`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#health) · [`browse`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#browse) |
 | **"What changed while I was away?"** | New, corrected and retired memories and changed documents, from every agent, newest first. [`recent_context`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recent_context) |
 
 [Why it works this way](https://github.com/tuan-hg/daecore/blob/main/docs/design-decisions.md): the agent decides what changes, corrections keep their history, and a changed source calls for a check, not a rewrite.
@@ -136,13 +136,24 @@ to confirm that a saved memory reaches a fresh session or another agent.
 Paste this into an agent that can run local commands:
 
 ```text
-Check whether the Daecore release is available before installing it.
-Follow Daecore's quickstart using uv or pipx and an explicitly supported Python
-version. Ask which agents to connect and which detected agent memory sources to
-sync, then show the setup scope before applying it. For an agent without a
-built-in helper, use the entry that daecore setup --guide prints. Add a
-workspace only when requested. Verify setup and the agent's Daecore health tool,
-and report any check that did not pass instead of claiming it did.
+Install and set up Daecore (https://github.com/tuan-hg/daecore) on this
+machine, following its quickstart:
+https://raw.githubusercontent.com/tuan-hg/daecore/main/docs/quickstart.md
+
+1. Install the daecore command as the quickstart describes, with uv unless I
+   already use pipx.
+2. Ask me which agents to connect, and which Claude Code and Codex memory to
+   sync.
+3. Tell me what setup will change for those choices, and wait for my approval.
+4. Run `daecore setup --yes` with one `--host NAME` per chosen agent that has
+   a built-in helper. For any other agent, follow `daecore setup --guide`.
+5. Add `--confirm-detected` only if I want every detected memory source
+   synced; otherwise connect the ones I chose after setup, as the guide
+   explains.
+6. Add a workspace only if I ask.
+7. Report whether setup ended with "Ready on this device", and any check that
+   did not pass. Then tell me to start a new session in each connected agent
+   and ask it to call Daecore's `health` tool.
 ```
 
 </details>

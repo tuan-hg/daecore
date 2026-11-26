@@ -1,4 +1,5 @@
-"""The documentation names only commands and options the CLI has, lists every host guide and marks collapsed sections."""
+"""The documentation names only commands and options the CLI has, lists every host guide, gives agents one setup prompt
+and marks collapsed sections."""
 from __future__ import annotations
 
 import re
@@ -112,6 +113,17 @@ def test_every_host_guide_is_listed_where_readers_choose_a_host():
     assert len(guides) >= 8
     assert [name for name in guides if f'(integrations/{name})' not in index] == []
     assert [name for name in guides if f'/docs/integrations/{name})' not in readme] == []
+
+
+_SETUP_PROMPT = re.compile(r'^```text\n(Install and set up Daecore.*?)^```', re.MULTILINE | re.DOTALL)
+
+
+def test_the_readme_and_quickstart_give_agents_the_same_setup_prompt():
+    """Readers copy the agent setup prompt from either page, so a change to one copy must reach the other."""
+    readme, quickstart = (_SETUP_PROMPT.findall((ROOT / name).read_text(encoding='utf-8'))
+                          for name in ('README.md', 'docs/quickstart.md'))
+    assert len(readme) == 1
+    assert quickstart == readme
 
 
 _CLOSED_SECTION = re.compile(r'<details(?![^>]*\bopen\b)[^>]*>\s*<summary>(.*?)</summary>', re.DOTALL)

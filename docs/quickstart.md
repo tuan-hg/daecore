@@ -255,13 +255,24 @@ does not update the runtime your agents use.
 An agent that can run local commands can help with installation. Paste:
 
 ```text
-Check whether the Daecore release is available before installing it.
-Follow Daecore's quickstart using uv or pipx and an explicitly supported Python
-version. Ask which agents to connect and which detected agent memory sources to
-sync, then show the setup scope before applying it. For an agent without a
-built-in helper, use the entry that daecore setup --guide prints. Add a
-workspace only when requested. Verify setup and the agent's Daecore health tool,
-and report any check that did not pass instead of claiming it did.
+Install and set up Daecore (https://github.com/tuan-hg/daecore) on this
+machine, following its quickstart:
+https://raw.githubusercontent.com/tuan-hg/daecore/main/docs/quickstart.md
+
+1. Install the daecore command as the quickstart describes, with uv unless I
+   already use pipx.
+2. Ask me which agents to connect, and which Claude Code and Codex memory to
+   sync.
+3. Tell me what setup will change for those choices, and wait for my approval.
+4. Run `daecore setup --yes` with one `--host NAME` per chosen agent that has
+   a built-in helper. For any other agent, follow `daecore setup --guide`.
+5. Add `--confirm-detected` only if I want every detected memory source
+   synced; otherwise connect the ones I chose after setup, as the guide
+   explains.
+6. Add a workspace only if I ask.
+7. Report whether setup ended with "Ready on this device", and any check that
+   did not pass. Then tell me to start a new session in each connected agent
+   and ask it to call Daecore's `health` tool.
 ```
 
 Your agent's approval and sandbox rules still apply. For a script or an agent
