@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 
 from daecore.agent_use.features import AgentFeatures
 from daecore.server.application import create_application
@@ -44,11 +45,14 @@ def _served_tools():
     return tools
 
 
-def test_every_description_is_within_budget_and_unindented():
+def test_every_description_is_within_budget_unindented_and_unwrapped():
+    """A line break inside a paragraph costs an agent about one more token than a space and says nothing more."""
     for tool in _served_tools():
         description = tool.description
         assert len(description) <= DESCRIPTION_CHARS, (tool.name, len(description))
-        assert description == description.strip() and '\n    ' not in description, tool.name
+        assert description == description.strip() and '\n ' not in description, tool.name
+        # Each line break ends a paragraph or starts a list item.
+        assert not re.findall(r'[^\n]\n(?!\n|- )[^\n]*', description), tool.name
 
 
 def test_every_argument_that_takes_memory_text_says_how_to_name_work():

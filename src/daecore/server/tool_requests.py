@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -248,11 +249,31 @@ def _served_schema(schema: dict) -> dict:
     return resolve(schema, ())
 
 
+# A description line that starts a list item keeps its own line.
+_LIST_ITEM = re.compile(r'(?:[-*+]|\d+[.)]) ')
+
+
+def _served_description(docstring: str) -> str:
+    """A tool's docstring as hosts are served it: without its source
+    indentation, and with each paragraph or list item on one line. A line
+    break inside a paragraph costs an agent about one more token than a
+    space and says nothing more."""
+    lines: list[str] = []
+    for line in inspect.cleandoc(docstring).split('\n'):
+        text = line.strip()
+        if lines and lines[-1] and text and not _LIST_ITEM.match(text):
+            lines[-1] += ' ' + text
+        else:
+            lines.append(text)
+    return '\n'.join(lines)
+
+
 def harden_registered_tool_arguments(fastmcp: Any) -> ToolArguments:
     """Make every registered MCPServer argument model reject unknown fields,
-    and serve each description without its source indentation: hosts cut
-    long descriptions (Claude Code 2.1.296 shows 4,096 characters up front),
-    and leading spaces would spend that allowance on nothing."""
+    and serve each description without its source indentation or line
+    wrapping: hosts cut long descriptions (Claude Code 2.1.296 shows 4,096
+    characters up front), and leading spaces would spend that allowance on
+    nothing."""
     manager = getattr(fastmcp, '_tool_manager', None)
     if manager is None:
         raise RuntimeError('MCPServer tool registry is unavailable')
@@ -275,7 +296,7 @@ def harden_registered_tool_arguments(fastmcp: Any) -> ToolArguments:
                 f'MCPServer tool {name!r} did not reject unknown arguments'
             )
         tool.parameters = parameters
-        tool.description = inspect.cleandoc(tool.description or '')
+        tool.description = _served_description(tool.description or '')
         # Arm the pre-dispatch name screen and its refusals from the schema clients
         # are served, so neither can drift from the published contract.
         argument_schemas[name] = parameters
