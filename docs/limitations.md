@@ -3,8 +3,9 @@
 This page lists what Daecore does not do and where its results need care.
 Daecore provides local memory and document search for one installation; it is
 not a hosted knowledge service, a multi-user permission system or a replacement
-for your source files. See also [everyday use](usage.md) and
-[privacy and security](privacy-and-security.md).
+for your source files.
+
+**On this page:** [Retrieval and models](#retrieval-and-models) · [Documents](#documents-and-synchronization) · [Memory scope](#workspace-and-memory-scope) · [Recovery and transfer](#recovery-and-transfer) · [Operating conditions](#supported-operating-conditions)
 
 ## Retrieval and models
 
@@ -13,11 +14,11 @@ selection, document structure and query context affect what a reranker can see.
 Read result notices and inspect source passages before relying on an answer;
 relevance scores do not establish that the content is true.
 
-The release's model artifacts are pinned. There is no supported per-installation
-model registry or arbitrary embedder/reranker selection. The published models
-are English-focused; semantic quality on unrelated languages and documents is
-not established by their development panels. Component scores and provider checks
-have the limits described on [the evaluation page](evaluation.md).
+Each release pins its models: you cannot swap in another embedding model or
+reranker. The published models are English-focused, and their development
+measurements do not establish quality on other languages or unrelated documents.
+Component scores and provider checks have the limits described on
+[the evaluation page](evaluation.md).
 
 A CPU-only installation searches much more slowly than one with a GPU:
 
@@ -31,14 +32,19 @@ A CPU-only installation searches much more slowly than one with a GPU:
 
 A supported GPU is recommended.
 
-Results can be unconfirmed. `unconfirmed_no_reranker` means reranking was turned
-off with `DAECORE_RERANK_MODE=off`. A reranker failure or missing relevance
-calibration instead gives an `unconfirmed` selection with its reason. Unconfirmed
-results keep a valid reranker's order if there is one and the first-stage order
-otherwise. They carry no calibrated confidence, and a memory they return earns
-no [lifecycle credit](architecture/memory.md#understand-lifecycle-without-treating-it-as-a-score), the use that keeps it active.
-Status, Doctor and result notices say what is available; keep that distinction
-when comparing results.
+Results can be unconfirmed:
+
+- `unconfirmed_no_reranker` means reranking was turned off with
+  `DAECORE_RERANK_MODE=off`.
+- A reranker failure or a missing relevance calibration gives an `unconfirmed`
+  selection with its reason.
+
+Unconfirmed results keep a valid reranker's order if there is one, and the
+first-stage order otherwise. They carry no calibrated confidence, and a memory
+they return earns no
+[lifecycle credit](architecture/memory.md#understand-lifecycle-without-treating-it-as-a-score),
+the use that keeps it active. Status, Doctor and result notices say what is
+available; keep that distinction when comparing results.
 
 A query that exceeds a configured ranking model's query window is refused with
 `query_too_long` before searching. Shorten it or split independent questions;
@@ -67,19 +73,25 @@ Scan time grows with the number of folders listed, and a large tree can take
 minutes when its folders are not in the disk cache, so exclude large data folders
 with [ignore rules](configuring.md#ignore-policy).
 
-A background rebuild that cannot fit alongside serving is deferred. The existing
-index remains available but can be stale until the reported foreground repair
-completes. A foreground rebuild can require an offline maintenance window;
-content reads are then refused. Available memory and the selected models limit
-what a particular machine can process.
+Available memory and the selected models limit what a machine can process:
+
+- A background rebuild that cannot fit beside serving is deferred. The existing
+  index stays available but can be stale until the reported foreground repair
+  completes.
+- A foreground rebuild can need an offline maintenance window, during which
+  content reads are refused.
 
 ## Workspace and memory scope
 
-Workspace selection scopes documents. Saved memories and connected agent memory are shared across
-the installation, even when its metadata records an originating workspace.
-Removing a workspace keeps those memories. Adding the folder again offers to link them to its new registration. Disconnecting an agent memory source
-removes Daecore's mirror without deleting the original host files. Separate
-installations are needed when saved memory must remain isolated.
+Workspace selection scopes documents. Saved memories and connected agent memory
+are shared across the installation, even when their metadata records an
+originating workspace.
+
+- Removing a workspace keeps those memories, and adding the folder again offers
+  to link them to its new registration.
+- Disconnecting an agent memory source removes Daecore's mirror without deleting
+  the original host files.
+- Memory that must stay isolated needs a separate installation.
 
 ## Recovery and transfer
 
@@ -111,16 +123,16 @@ other device. Both need an interactive terminal.
 
 A stored format this version cannot read is refused, and nothing changes. When a
 release changes a stored format, the conversion ships inside that release and
-`daecore update` runs it; there is no separate converter. Keep the files and the
-runtime that can read them when a compatibility check fails; do not delete or
-relabel data to bypass it.
-Recovery may remain blocked when its journal, key or other required evidence
-cannot establish a safe continuation or rollback.
+`daecore update` runs it; there is no separate converter. When a compatibility
+check fails, keep the files and the runtime that can read them, and do not
+delete or relabel data to get past it. Recovery can stay blocked when its
+journal, key or other required evidence cannot establish a safe continuation or
+rollback.
 
-[Erasure](erasure.md) governs saved-memory records through supported Daecore
+[Erasure](erasure.md) removes saved-memory records through Daecore's supported
 paths. It does not delete query history, source documents, host histories,
-external backups or retained damaged-store copies. Encryption and purge also do
-not promise physical-media sanitization. The full boundaries are on
+external backups or kept damaged-store copies, and neither encryption nor purge
+promises to sanitize the physical disk. The full boundaries are on
 [the privacy page](privacy-and-security.md#erasure-and-retained-copies).
 
 ## Supported operating conditions
@@ -129,19 +141,29 @@ Windows 11 x64 is the tested platform. macOS and Linux may work, but they have
 not been fully tested. Apple Silicon can use a Metal execution profile; Intel
 Macs cannot.
 
-The encrypted stores require a verified local filesystem and usable key storage.
-On Linux, usable key storage means a running desktop keyring, such as GNOME
-Keyring or KWallet; a headless server, container or minimal WSL install often
-has none, and setup then refuses. A cloud-synced or network home can be refused. Changing `DAECORE_HOME` selects a
-path; it does not relocate existing state. Use the reported
-[relocation action](troubleshooting.md#setup-refuses-a-cloud-synced-or-network-home).
+The encrypted stores need a verified local filesystem and usable key storage:
+
+- On Linux, usable key storage means a running desktop keyring, such as GNOME
+  Keyring or KWallet. A headless server, container or minimal WSL install often
+  has none, and setup then refuses.
+- A cloud-synced or network home can be refused. Changing `DAECORE_HOME` selects
+  a path; it does not move existing state. Use the reported
+  [relocation action](troubleshooting.md#setup-refuses-a-cloud-synced-or-network-home).
 
 Daecore supports one installation per user account. The installation keeps a
 private Python for its runtime, which `daecore uninstall --purge` removes. A
 second home on the same account would share it: purging either home removes it,
 and the other then needs `daecore update` to rebuild its runtime.
 
-A tested platform does not mean every GPU or driver is qualified. Setup
-and Doctor check the selected execution profile, and repair can require a package
-or model download. A wheel-free source installation also needs the core build
-toolchain. See [core build requirements](https://github.com/tuan-hg/daecore/blob/main/core/README.md).
+A tested platform does not mean every GPU or driver is qualified. Setup and
+Doctor check the selected execution profile, and a repair can need a package or
+model download. Installing from source without a prebuilt core wheel also needs
+the core build toolchain; see
+[core build requirements](https://github.com/tuan-hg/daecore/blob/main/core/README.md).
+
+## Next steps
+
+- [Everyday use](usage.md): saving, searching, documents and updates.
+- [Privacy and security](privacy-and-security.md): what stays local and what
+  agents receive.
+- [Evaluation](evaluation.md): what the published measurements show.

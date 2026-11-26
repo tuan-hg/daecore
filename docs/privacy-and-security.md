@@ -1,7 +1,9 @@
 # Privacy and security
 
-What stays on your machine, what your agents receive, how stored data is
-encrypted, and what erasure removes.
+This page explains what stays on your machine, what your agents receive, how
+stored data is encrypted, and what erasure removes.
+
+**On this page:** [Connecting and sharing](#what-you-connect-and-share) · [Network access](#local-processing-and-network-access) · [Keys](#stored-data-and-keys) · [Query logs](#query-logs) · [Diagnostics](#diagnostics-and-sharing-logs) · [Erasure](#erasure-and-retained-copies)
 
 Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies.
 
@@ -11,13 +13,15 @@ Saved memories and connected agent memory are shared across your installation; w
 
 Adding a workspace makes its admitted documents available to search. It also
 connects Claude Code's memory for that project at the next sync, unless you
-disconnected it or left it unticked in setup. Every other agent memory connection
-requires separate consent, and connecting an MCP host does not grant it.
-Agent memory files remain owned by their source. Review source paths and the sharing
-boundary before connecting a source. See [agent memory consent](usage.md#agent-memory-sync).
+disconnected it or left it unticked in setup.
 
-Workspace selection limits document results, including when requests come from
-different checkouts.
+- Every other agent memory connection needs its own consent, and connecting an
+  MCP host does not grant it.
+- Agent memory files stay owned by their source. Review the source's paths and
+  sharing boundary before connecting it; see
+  [agent memory consent](usage.md#agent-memory-sync).
+- Workspace selection limits document results, including when requests come
+  from different checkouts.
 
 > [!IMPORTANT]
 > Workspaces are not a confidentiality boundary for saved memories or connected
@@ -32,17 +36,21 @@ and [approval rules](reference/approvals.md).
 
 ## Local processing and network access
 
-Daecore's model execution is local. Installation, explicit updates and model
-preparation can download packages and model files. Passive release checks contact
-PyPI; they do not install an update. You can disable passive checks with
-`[updates] check = false` in [settings](configuring.md#installation-wide-tables),
-then run `daecore restart` so the running service adopts the change.
-This does not disable an explicit update or your agent's own network access.
+Daecore's models run locally. Daecore uses the network for:
 
-The default daemon connection uses loopback HTTPS with a pinned local identity
-and authenticated requests. This protects that connection; it does not turn the
-daemon into a hosted service or isolate it from programs that can use your
-account's credentials. Do not bypass certificate or identity refusals. See
+- installation, explicit updates and model preparation, which can download
+  packages and model files;
+- passive release checks, which contact PyPI and never install an update.
+
+To turn passive checks off, set `[updates] check = false` in
+[settings](configuring.md#installation-wide-tables), then run `daecore restart`
+so the running service adopts the change. This does not stop an explicit update
+or your agent's own network access.
+
+The service connection uses loopback HTTPS with a pinned local identity and
+authenticated requests. This protects that connection; it does not make the
+service a hosted one, or isolate it from programs that can use your account's
+credentials. Do not bypass certificate or identity refusals; see
 [connection troubleshooting](troubleshooting.md#mcp-wiring).
 
 ## Stored data and keys
@@ -106,9 +114,11 @@ There is no command to delete query history. To remove it:
 3. Run `daecore enable`.
 
 Uninstalling removes the logs inside Daecore's folder that its removal plan
-covers, but not a log you moved elsewhere or copies you made. Query logging is best-effort: missing keys or write failures drop the
-entry without failing recall, and a crash can lose the unsynced tail. It is not a
-complete audit of everything an agent saw.
+covers, but not a log you moved elsewhere or copies you made.
+
+Query logging is best-effort: a missing key or a write failure drops the entry
+without failing the recall, and a crash can lose the last unsynced entries. It is
+not a complete record of everything an agent saw.
 
 ## Diagnostics and sharing logs
 
@@ -157,4 +167,10 @@ with the file and its six-word code can open it, so keep them apart.
   folder's existing access rules. Each device's connections and workspace
   documents stay in place.
 - An earlier export can still contain a memory you erased later.
-See [limits of recovery and transfer](limitations.md#recovery-and-transfer).
+
+## Next steps
+
+- [Erasing memory](erasure.md): preview and confirm permanent removal.
+- [Moving to another device](moving.md): exporting memories safely.
+- [Limitations](limitations.md#recovery-and-transfer): what recovery and transfer
+  do not cover.
