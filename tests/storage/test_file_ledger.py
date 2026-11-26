@@ -139,15 +139,42 @@ def test_a_files_turn_comes_when_its_read_has_waited_out_any_retry_or_its_loss_i
             replace(owed('a/other.md', 'read'), workspace_id='ws-b')]
     file_ledger.write_files(conn, rows[::-1])
 
+    due = list(file_ledger.due_files(conn, 'ws-a', '2026-11-25T00:10:00Z'))
+    assert [key for page in due for key in page] == ['a/gone.md', 'b/read.md', 'd/waited.md']
+
+
+def test_each_due_page_seeks_past_the_last_examined_key_and_bounds_the_database_read(conn):
+    now = '2026-11-25T00:10:00Z'
+    keys = [f'docs/{i:04}.md' for i in range(135)]
+    # At least two full pages of failed reads are still waiting.
+    rows = []
+    for i, key in enumerate(keys):
+        row = LedgerFile('ws-a', key, 'discovered', pending='read', queued_at=now)
+        if i < 64:
+            row = replace(row, attempt_cause='sharing_violation', attempt_count=1, attempted_at=now,
+                          next_attempt_at='2026-11-25T01:00:00Z')
+        rows.append(row)
+    file_ledger.write_files(conn, reversed(rows))
     statements = []
     conn.set_trace_callback(statements.append)
-    due = file_ledger.due_files(conn, 'ws-a', '2026-11-25T00:10:00Z')
-    conn.set_trace_callback(None)
-    assert [row.source_path for row in due] == ['a/gone.md', 'b/read.md', 'd/waited.md']
-    # Found through the waiting files alone, already in path order, on an index with no statistics.
-    (query,) = statements
-    assert [row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + query)] == [
-        'SEARCH ledger_files USING INDEX ledger_files_pending (workspace_id=?)']
+    try:
+        examined = 0
+        for page in file_ledger.due_files(conn, 'ws-a', now):
+            (query,) = statements
+            conn.set_trace_callback(None)
+            # Execute the traced SQL independently: slicing an unbounded result in Python would fail here.
+            scanned = [row[0] for row in conn.execute(query)]
+            assert 0 < len(scanned) <= 32
+            assert scanned == keys[examined:examined + len(scanned)]
+            examined += len(scanned)
+            plan = [row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + query)]
+            assert plan == ['SEARCH ledger_files USING INDEX ledger_files_pending (workspace_id=? AND source_path>?)']
+            assert page == [key for key in scanned if key >= keys[64]]
+            statements.clear()
+            conn.set_trace_callback(statements.append)
+        assert examined == len(keys)
+    finally:
+        conn.set_trace_callback(None)
 
 
 def test_clearing_a_workspace_leaves_the_others(conn):

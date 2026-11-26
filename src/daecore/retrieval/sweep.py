@@ -25,6 +25,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from itertools import chain
 from pathlib import Path
 
 from daecore import eligibility, file_probe
@@ -503,8 +504,13 @@ def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], o
 
 
 def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, policy_sha256: str, ignore_rules,
-          embed: file_ingest.Embed, now: datetime, history=None) -> dict[str, str]:
-    """Give each file the ledger holds due its turn, in path order, and return what each turn did.
+          embed: file_ingest.Embed, now: datetime, history=None,
+          on_turn: Callable[[str, str], None] | None = None) -> dict[str, int]:
+    """Give due files their turns in path order, returning a count per action.
+
+    Read the pending keys one page at a time and recheck each key before its turn. A mark behind the
+    cursor waits for the next drain. A caller that needs individual outcomes receives (path, action)
+    through ``on_turn`` as the turns finish.
 
     A turn reads the file as it is now, not the mark that queued it. A file that is there and that its owner still
     takes, by the path its owner's walk reached it by or by discovery's rules, is read under that owner. One
@@ -525,17 +531,23 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
         return {}
     turns = _Turns(config, conn, workspace_id, Path(root), recorded, sources=sources, ignore_rules=ignore_rules,
                    embed=embed, now=now, history=history)
-    done: dict[str, str] = {}
-    for row in file_ledger.due_files(conn, workspace_id, ledger_rows.ledger_time(now)):
+    done: Counter[str] = Counter()
+    at = ledger_rows.ledger_time(now)
+    for key in chain.from_iterable(file_ledger.due_files(conn, workspace_id, at)):
+        row = file_ledger.read_file(conn, workspace_id, key, due_at=at)
+        if row is None:
+            continue
         outcome = turns.take(row)
         if outcome == 'policy':
             _commit(conn, lambda: file_ledger.write_workspace(conn, replace(
                 file_ledger.read_workspace(conn, workspace_id), policy_owed=policy_sha256)))
             break
-        done[row.source_path] = outcome
-    if 'confirm' in done.values():
+        done[outcome] += 1
+        if on_turn is not None:
+            on_turn(key, outcome)
+    if 'confirm' in done:
         owe_sweep(conn, workspace_id, 'losses that need a complete look', now)
-    return done
+    return dict(done)
 
 
 _UNRECORDED = object()
@@ -683,9 +695,9 @@ def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for:
         return result
 
     result = look()
+    at = ledger_rows.ledger_time(now)
     for _ in range(rounds):
-        if owes_policy() or not result.due and not file_ledger.due_files(conn, workspace_id,
-                                                                          ledger_rows.ledger_time(now)):
+        if owes_policy() or not result.due and not any(file_ledger.due_files(conn, workspace_id, at)):
             break
         drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
               ignore_rules=ignore_rules_for(), embed=embed, now=now, history=history)

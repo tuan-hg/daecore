@@ -335,24 +335,38 @@ def unmarked_files(conn, workspace_id: str, source_name: str | None = None, *, l
         (workspace_id, *(() if source_name is None else (source_name,)), limit))]
 
 
-def due_files(conn, workspace_id: str, now: str) -> list[LedgerFile]:
-    """The files whose turn has come, in path order: those owed a read whose failed read has waited out its
-    retry by ``now``, and those owed a proven loss."""
-    # The index is named: without statistics, as a new index is, SQLite would read every row of the workspace.
-    rows = conn.execute(
-        f"SELECT {', '.join(_FILE_COLUMNS)} FROM ledger_files INDEXED BY ledger_files_pending WHERE workspace_id = ? "
-        "AND pending IN ('read', 'withdraw') AND (pending = 'withdraw' OR next_attempt_at IS NULL OR "
-        "julianday(next_attempt_at) <= julianday(?)) ORDER BY source_path",
-        (workspace_id, now),
-    ).fetchall()
-    return [_file(row) for row in rows]
+_DUE = ("(pending = 'withdraw' OR (pending = 'read' AND "
+        "(next_attempt_at IS NULL OR julianday(next_attempt_at) <= julianday(?))))")
+_PAGE_SIZE = 32
 
 
-def read_file(conn, workspace_id: str, source_path: str) -> LedgerFile | None:
-    """One file's row, read by its key."""
+def due_files(conn, workspace_id: str, now: str) -> Iterator[list[str]]:
+    """Yield the runnable keys from each page of pending files, in path order.
+
+    A page of held or retry-delayed files yields no keys. Each query seeks past the last path examined,
+    even if it kept its mark. Finish the query before giving a caller the page so file commits can run.
+    """
+    after = ''
+    while True:
+        rows = conn.execute(
+            f"SELECT source_path, {_DUE} FROM ledger_files INDEXED BY ledger_files_pending "
+            "WHERE workspace_id = ? AND source_path > ? AND pending IS NOT NULL ORDER BY source_path LIMIT ?",
+            (now, workspace_id, after, _PAGE_SIZE),
+        ).fetchall()
+        if not rows:
+            return
+        after = rows[-1][0]
+        yield [key for key, runnable in rows if runnable]
+        if len(rows) < _PAGE_SIZE:
+            return
+
+
+def read_file(conn, workspace_id: str, source_path: str, *, due_at: str | None = None) -> LedgerFile | None:
+    """One file's row, read by its key, optionally only if its turn is due."""
+    due = '' if due_at is None else f' AND {_DUE}'
     row = conn.execute(
-        f"SELECT {', '.join(_FILE_COLUMNS)} FROM ledger_files WHERE workspace_id = ? AND source_path = ?",
-        (workspace_id, source_path),
+        f"SELECT {', '.join(_FILE_COLUMNS)} FROM ledger_files WHERE workspace_id = ? AND source_path = ?{due}",
+        (workspace_id, source_path) if due_at is None else (workspace_id, source_path, due_at),
     ).fetchone()
     return None if row is None else _file(row)
 

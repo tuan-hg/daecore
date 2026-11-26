@@ -127,10 +127,12 @@ class _Workspace:
 
     def drain(self, now: datetime) -> dict[str, str]:
         policy = self.policy()
+        actions = {}
         with self.connect() as conn:
-            return sweep.drain(self.config, conn, 'ws-a', self.root, sources=self.sources(),
-                               policy_sha256=policy.policy_hash,
-                               ignore_rules=WorkspaceIgnore(self.root, policy.ignore_patterns), embed=_embed, now=now)
+            sweep.drain(self.config, conn, 'ws-a', self.root, sources=self.sources(), policy_sha256=policy.policy_hash,
+                        ignore_rules=WorkspaceIgnore(self.root, policy.ignore_patterns), embed=_embed, now=now,
+                        on_turn=actions.__setitem__)
+        return actions
 
     def settle(self, now: datetime, **kwargs) -> dict[str, str]:
         self.sweep(now, **kwargs)
@@ -856,7 +858,7 @@ def test_a_sweep_under_rules_its_workspace_has_not_applied_changes_nothing_and_o
     # Nothing a worker could act on was written: no row added, marked or moved, and the request is still owed.
     with workspace.connect() as conn:
         assert file_ledger.read_files(conn, 'ws-a') == before[0]
-        assert not file_ledger.due_files(conn, 'ws-a', '9999-12-31T00:00:00Z')
+        assert not any(file_ledger.due_files(conn, 'ws-a', '9999-12-31T00:00:00Z'))
     record = workspace.workspace()
     assert (result.due, result.complete) == ({}, False)
     assert record == replace(before[1], policy_owed=workspace.policy().policy_hash)
@@ -1302,11 +1304,16 @@ def _unlistable(workspace: _Workspace, folder: str):
 
 
 def test_an_ordinary_build_reads_a_file_already_waiting_that_its_own_survey_finds_unchanged(tmp_path):
-    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    archive = {f'archive/{number}.md': _NOTE for number in range(33)}
+    workspace = _Workspace(tmp_path, {**archive, 'docs/a.md': _NOTE})
+    for key in archive:
+        (workspace.root / key).unlink()
     edited = _NOTE.replace(b'decision', b'DECISION')
     workspace.write('docs/a.md', edited, mtime_ns=(workspace.root / 'docs' / 'a.md').stat().st_mtime_ns)
-    # Only a full check sees an edit that keeps the size and time; it leaves the file waiting for its read.
-    assert workspace.sweep(_T0, fingerprint_all=True).due == {'docs/a.md': 'changed'}
+    # Only a full check sees the same-size edit. A page of losses held by the guard precedes its runnable key.
+    found = workspace.sweep(_T0, fingerprint_all=True)
+    assert set(found.held) == set(archive)
+    assert found.due == {'docs/a.md': 'changed'}
     assert workspace.row('docs/a.md').pending == 'read'
 
     with _candidate(workspace) as (_target, conn):
@@ -1377,6 +1384,8 @@ def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, in
 
 def test_an_approved_list_publishes_exactly_its_files_and_the_rest_arrives_afterwards(tmp_path):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE + b'a', 'docs/b.md': _NOTE + b'b'})
+    added = {f'docs/approved-{number:02}.md': _NOTE for number in range(35)}
+    _written_before(workspace.root, added)
     roster = set(workspace.survey().files)  # What the approval listed.
     (workspace.root / 'docs' / 'b.md').unlink()
     workspace.write('docs/later.md', _NOTE + b'later')
@@ -1390,7 +1399,8 @@ def test_an_approved_list_publishes_exactly_its_files_and_the_rest_arrives_after
     _switch(workspace, target)
 
     # The approved file that has gone is recorded as gone; the file added after the approval is not published.
-    assert result is not None and set(rows) == {'docs/a.md'}
+    assert result is not None and set(rows) == {'docs/a.md', *added}
+    assert all(row.verdict == 'indexed' and row.pending is None for row in rows.values())
     assert workspace.workspace().sweep_owed_reason == 'files the approval did not list'
     result = workspace.sweep(_T0 + timedelta(minutes=1))
     assert result.due == {'docs/later.md': 'new'} and workspace.workspace().sweep_owed_since is None
