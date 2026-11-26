@@ -260,7 +260,59 @@ def diagrams() -> list[Diagram]:
     sync.node('search', 3, 0.5, ['Searchable', 'as agent memory,', 'in every workspace'], 'end')
     sync.node('gone', 2, 2, ['Disconnect', 'removes the copy;', 'files stay'], 'quiet')
     sync.edge('files', 'consent').edge('consent', 'copy').edge('copy', 'search').edge('copy', 'gone', kind='down')
-    return [search, corrections, restore, moving, sync]
+    shown = int(constant('server/reads/write_reply.py', 'RELATED_SHOWN'))
+    cosine = constant('server/reads/write_reply.py', 'RELATED_MIN_COSINE')
+    saving = Diagram(
+        'saving', 'docs/architecture/memory.md',
+        f'A save commits the record, its history and its search task together, and the reply gives its id. A '
+        f'background worker then updates the index; until it does, recall can show the memory as pending, outside '
+        f'the ranked results. If the index refuses the update, the task is kept and retried rather than undoing the '
+        f'save. The reply also lists up to {shown} saved memories whose cosine similarity is at least {cosine:.2f}, '
+        f'looked up after the save, so the agent can decide whether one states the same fact; nothing is merged '
+        f'automatically.')
+    saving.node('remember', 0, 0.5, ['Save', '`remember`'], 'end')
+    saving.node('commit', 1, 0.5, ['Commit', 'record, history and', 'search task together'], 'accent')
+    saving.node('saved', 2, 0.5, ['Saved', 'the reply gives', 'its id'])
+    saving.node('publish', 3, 0.5, ['Publish', 'a background worker', 'updates the index'])
+    saving.node('ranked', 4, 0.5, ['Searchable', 'in ranked results'], 'end')
+    saving.node('related', 1, 2, ['Related memories', f'up to {shown} with', f'cosine ≥ {cosine:.2f}'], 'quiet')
+    saving.node('pending', 2, 2, ['Pending', 'recall can show it', 'outside the ranking'], 'quiet')
+    saving.node('retry', 3, 2, ['Retried', 'if the index fails;', 'the save stands'], 'quiet')
+    saving.edge('remember', 'commit').edge('commit', 'saved').edge('saved', 'publish').edge('publish', 'ranked')
+    saving.edge('saved', 'pending', kind='down').edge('publish', 'retry', kind='down').edge('saved', 'related', kind='down')
+
+    updating = Diagram(
+        'updating', 'docs/usage.md',
+        'daecore update prepares a new managed runtime from the newest release, verifies it and tries one real '
+        'search on it. Only if that works do your agents switch to the new version; otherwise the old version keeps '
+        'running with its data unchanged.')
+    updating.node('update', 0, 0.5, ['Update', '`daecore update`'], 'end')
+    updating.node('prepare', 1, 0.5, ['Prepare', 'a new runtime from', 'the newest release'])
+    updating.node('verify', 2, 0.5, ['Verify', 'the new runtime'])
+    updating.node('test', 3, 0.5, ['Test search', 'one real search', 'on the new version'], 'accent')
+    updating.node('switch', 4, 0.5, ['Switch', 'agents use the', 'new version'], 'end')
+    updating.node('keep', 3, 2, ['Keep the old one', 'still running,', 'data unchanged'], 'quiet')
+    updating.edge('update', 'prepare').edge('prepare', 'verify').edge('verify', 'test').edge('test', 'switch')
+    updating.edge('test', 'keep', 'if it fails', 'down')
+
+    keys = Diagram(
+        'keys', 'docs/privacy-and-security.md',
+        "One master key per installation, kept in the operating system's key store under your user account: "
+        'Windows DPAPI or Credential Manager, the macOS Keychain, or a Linux desktop keyring. From it Daecore derives '
+        'a separate key for saved memory, the index, checkpoints, export staging and query logs. Your files, agent '
+        "apps' memory files, settings, model caches and some diagnostic logs are not encrypted by Daecore.")
+    keys.node('store', 0, 0, ['OS key store', 'DPAPI, Keychain', 'or Linux keyring'], 'end')
+    keys.node('master', 1, 0, ['Master key', 'one per installation,', 'checked against data'], 'accent')
+    keys.node('memory', 1, 2, ['Saved memory', 'its database'])
+    keys.node('index', 2, 2, ['Index', 'search data'])
+    keys.node('checkpoints', 3, 2, ['Checkpoints', 'backups'])
+    keys.node('staging', 4, 2, ['Export staging', 'during an export'])
+    keys.node('queries', 5, 2, ['Query logs', 'each entry'])
+    keys.node('plain', 3.5, 0, ['Not encrypted', 'your files, agent', 'memory files,', 'settings, caches'], 'quiet')
+    keys.edge('store', 'master').edge('master', 'memory', 'a key each', 'down')
+    for name in ('index', 'checkpoints', 'staging', 'queries'):
+        keys.edge('master', name, kind='down')
+    return [search, corrections, restore, moving, sync, saving, updating, keys]
 
 
 def rendered() -> dict[Path, bytes]:

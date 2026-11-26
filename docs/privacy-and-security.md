@@ -47,6 +47,11 @@ account's credentials. Do not bypass certificate or identity refusals. See
 
 ## Stored data and keys
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/keys-dark.svg">
+  <img src="../assets/diagrams/keys-light.svg" alt="One master key per installation, kept in the operating system&#x27;s key store under your user account: Windows DPAPI or Credential Manager, the macOS Keychain, or a Linux desktop keyring. From it Daecore derives a separate key for saved memory, the index, checkpoints, export staging and query logs. Your files, agent apps&#x27; memory files, settings, model caches and some diagnostic logs are not encrypted by Daecore." width="914">
+</picture>
+
 Saved memory and retrieval data use encrypted local stores and payloads. Keys
 for memory, indexes, checkpoints and query telemetry are derived for their
 separate purposes. Daecore does not encrypt your original workspace files or

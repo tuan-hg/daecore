@@ -73,6 +73,11 @@ changing wording only to bypass the refusal does not resolve the conflict.
 
 ## Commit the record before publishing it
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/saving-dark.svg">
+  <img src="../../assets/diagrams/saving-light.svg" alt="A save commits the record, its history and its search task together, and the reply gives its id. A background worker then updates the index; until it does, recall can show the memory as pending, outside the ranked results. If the index refuses the update, the task is kept and retried rather than undoing the save. The reply also lists up to 3 saved memories whose cosine similarity is at least 0.40, looked up after the save, so the agent can decide whether one states the same fact; nothing is merged automatically." width="766">
+</picture>
+
 The memory engine performs the stored change under the writer lock. Creation,
 its history events, citation changes supplied with the save, and the durable
 follow-up work are committed together. The exact record is read again inside
