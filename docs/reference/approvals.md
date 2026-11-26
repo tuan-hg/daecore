@@ -1,12 +1,20 @@
 # Approvals and unattended commands
 
-Daecore resolves the changes and checks that they can be applied before asking
-for approval. Approval covers that resolved plan. If relevant files or choices
-change before application, the command refuses and requires a new plan.
+This reference covers what each command asks you to approve, and how to run it
+from a script. Daecore resolves the changes and checks that they can be applied
+before asking. Approval covers that resolved plan: if relevant files or choices
+change before it is applied, the command refuses and needs a new plan.
 
-`--yes` answers a yes/no approval prompt. It does not choose hosts or memory
-sources, skip validation, enlarge a removal, or replace a typed destructive
-confirmation. Preview commands need no approval.
+**On this page:** [Setup](#setup-and-unattended-runs) · [Edited host files](#edited-host-files) · [Workspaces](#workspace-changes-and-previews) · [Sources](#source-connections) · [Uninstall and purge](#uninstall-and-purge) · [Scripts](#scripts-and-results)
+
+`--yes` answers a yes/no approval prompt. It does not:
+
+- choose hosts or memory sources;
+- skip validation;
+- enlarge a removal;
+- replace a typed confirmation for a destructive command.
+
+Preview commands need no approval.
 
 ## Setup and unattended runs
 
@@ -94,11 +102,14 @@ Full setup verifies the service, MCP initialization, the tool inventory and
 | `partial` | Some requested work was skipped, customized content was preserved, or acceleration remains unfinished. Read the stated remaining action; exit `4`. |
 | `failed` | A required step or readiness check failed; exit `1`. |
 
-A completed setup exits `0`. Interrupted selection exits `130`; declining
-approval of the resolved install plan exits `1` without applying that plan.
-A file being written is not proof that a host has loaded it. Open a new host
-session and check its actual Daecore connection. Setup retains an adopted memory bundle's recovery marker
-until readiness is verified; failed finalization remains visible as a failure.
+- A completed setup exits `0`.
+- Interrupted selection exits `130`.
+- Declining approval of the resolved plan exits `1` without applying it.
+
+A file being written does not prove a host loaded it: open a new session in the
+agent app and check its Daecore connection. Setup keeps an adopted memory
+bundle's recovery marker until readiness is verified, and a failed finalization
+stays visible as a failure.
 
 ## Edited host files
 
@@ -129,12 +140,14 @@ approval; `--yes` approves the same resolved scope in a script. An empty workspa
 can still be registered. Removing one leaves original files and saved memory
 intact and does not disconnect agent-memory sources.
 
-`add`, `remove`, `forget` and `memory restore` support `--dry-run` and refuse
-combining it with `--yes`. A preview does not save approval or authorize a later
-changed plan. Read-only database checks
-can create empty coordination files, and restore verification uses temporary
-scratch; the installation's content is unchanged. Apply rechecks the relevant
-source and destination state.
+`add`, `remove`, `forget` and `memory restore` support `--dry-run`, and refuse
+it combined with `--yes`.
+
+- A preview saves no approval and does not authorize a later, changed plan.
+- A preview leaves the installation's content unchanged, although read-only
+  database checks can create empty coordination files, and restore verification
+  uses temporary scratch.
+- Applying rechecks the relevant source and destination state.
 
 [Erasing memory](../erasure.md) has its own typed confirmation and undo
 window. Neither a saved filter nor a successful preview is approval to erase.
@@ -192,17 +205,24 @@ daecore uninstall --purge --yes --confirm-purge PURGE
 Both flags and the exact token are required. An unattended purge with only one
 flag or a wrong token is refused before removal.
 
-Removal stops the daemon under a maintenance lock before changing host files
-or installation data. Automatic starts cannot recreate the installation while
-removal is in progress. After an interrupted removal, follow the recovery action
-reported by `daecore status` or `daecore doctor`; do not delete the journal or
-force-clear the block. A completed purge continues to block automatic starts
-until a new approved setup rebuilds and verifies Daecore.
+Removal stops the daemon under a maintenance lock before changing host files or
+installation data.
+
+- Automatic starts cannot recreate the installation while removal is in
+  progress.
+- After an interrupted removal, follow the recovery action `daecore status` or
+  `daecore doctor` reports. Do not delete the journal or force-clear the block.
+- A completed purge keeps blocking automatic starts until a new approved setup
+  rebuilds and verifies Daecore.
 
 ## Scripts and results
 
-Check the process exit code as well as the output. Invalid arguments retain
-usage errors; `--json` does not make an invalid command valid. An operation
-interrupted after it starts may report `outcome_unknown: true` with an error
-instead of claiming nothing changed. Inspect the operation before retrying.
-A command does not append a second JSON document after result output has begun.
+Check the process exit code as well as the output.
+
+- Invalid arguments still give a usage error: `--json` does not make an invalid
+  command valid.
+- An operation interrupted after it starts can report `outcome_unknown: true`
+  with an error, instead of claiming nothing changed. Inspect the operation
+  before retrying.
+- A command never appends a second JSON document once its result output has
+  begun.
