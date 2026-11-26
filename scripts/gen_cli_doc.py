@@ -62,9 +62,9 @@ def render():
                     detail = 'Advanced. ' + detail
                 lines.append(f'| `{_cell(label)}` | {_cell(detail)} |')
             lines.append('')
-        examples = getattr(parser, 'examples', ())
-        if examples:
-            lines.extend(['```bash', *examples, '```', ''])
+        # One block per example: a copy button copies a whole block, so a preview never carries the command it previews.
+        for example in getattr(parser, 'examples', ()):
+            lines.extend(['```bash', example, '```', ''])
         if parser.epilog:
             lines.extend([_cell(parser.epilog), ''])
         if related := getattr(parser, 'see_also', None):

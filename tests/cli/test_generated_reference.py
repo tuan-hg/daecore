@@ -17,6 +17,13 @@ _spec.loader.exec_module(gen_cli_doc)
 
 pytestmark = pytest.mark.ci
 
+def test_every_example_has_its_own_copy_block():
+    """Copying one example must not also copy the next, such as a preview and the command it previews."""
+    blocks = gen_cli_doc.render().split('```bash\n')[1:]
+    assert blocks
+    assert [block for block in blocks if block.split('```', 1)[0].count('\n') != 1] == []
+
+
 def test_reference_lists_every_route_any_help_lists_and_nothing_programs_start():
     content = gen_cli_doc.render()
     routes = command_routes(build_parser())

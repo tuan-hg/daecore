@@ -31,7 +31,13 @@ Catch up sources or control automatic syncing
 
 ```bash
 daecore sync
+```
+
+```bash
 daecore sync --auto
+```
+
+```bash
 daecore sync connect SOURCE --dry-run
 ```
 
@@ -53,6 +59,9 @@ Builds a new index and switches to it in one step. Without --all it refreshes th
 
 ```bash
 daecore refresh
+```
+
+```bash
 daecore refresh --all
 ```
 
@@ -75,7 +84,13 @@ When a removed project or a project from another device matches this folder, you
 
 ```bash
 daecore add .
+```
+
+```bash
 daecore add ../notes --dry-run
+```
+
+```bash
 daecore add ../notes --yes
 ```
 
@@ -98,7 +113,13 @@ Removes the workspace's indexed files from Daecore and stops syncing it. Saved m
 
 ```bash
 daecore remove Atlas --dry-run
+```
+
+```bash
 daecore remove Atlas
+```
+
+```bash
 daecore remove Atlas --cancel
 ```
 
@@ -126,7 +147,13 @@ Use --guide to connect any other app that supports MCP.
 
 ```bash
 daecore setup
+```
+
+```bash
 daecore setup --host detected --yes
+```
+
+```bash
 daecore setup --check
 ```
 
@@ -146,7 +173,13 @@ Remove this Daecore installation while preserving memory
 
 ```bash
 daecore uninstall --dry-run
+```
+
+```bash
 daecore uninstall
+```
+
+```bash
 daecore uninstall --purge --dry-run
 ```
 
@@ -169,6 +202,9 @@ Daecore copies its folder once, checks the copy and records the new place; every
 
 ```bash
 daecore relocate D:/Daecore --dry-run
+```
+
+```bash
 daecore relocate D:/Daecore
 ```
 
@@ -187,6 +223,9 @@ Without a workspace, Daecore turns off: your agents' requests are refused and Da
 
 ```bash
 daecore disable
+```
+
+```bash
 daecore disable Atlas
 ```
 
@@ -206,6 +245,9 @@ Installs the newest stable release, or a local source tree with --source, beside
 
 ```bash
 daecore update
+```
+
+```bash
 daecore update --models
 ```
 
@@ -240,6 +282,9 @@ Without a workspace, Daecore turns back on, then restarts and is verified even i
 
 ```bash
 daecore enable
+```
+
+```bash
 daecore enable Atlas
 ```
 
@@ -258,7 +303,13 @@ Show installation and workspace status; -v for details
 
 ```bash
 daecore status
+```
+
+```bash
 daecore status -v
+```
+
+```bash
 daecore status --watch
 ```
 
@@ -279,7 +330,13 @@ Show connected sources and which files each workspace includes
 
 ```bash
 daecore sources
+```
+
+```bash
 daecore sources -w Atlas --all
+```
+
+```bash
 daecore sources --path notes/plan.md -v
 ```
 
@@ -299,7 +356,13 @@ Checks settings, models, storage, search, agent apps and backups.
 
 ```bash
 daecore doctor
+```
+
+```bash
 daecore doctor -v
+```
+
+```bash
 daecore doctor --json
 ```
 
@@ -326,7 +389,13 @@ Results come in the order your agents' recall uses. --inspect shows one result i
 
 ```bash
 daecore search "why was this approach chosen?"
+```
+
+```bash
 daecore search "release checks" -w Atlas
+```
+
+```bash
 daecore search --inspect MEM_ID
 ```
 
@@ -372,7 +441,13 @@ Agent memories and workspace files belong to their sources and cannot be erased 
 
 ```bash
 daecore forget MEM_ID --dry-run
+```
+
+```bash
 daecore forget -w Atlas --dry-run
+```
+
+```bash
 daecore forget undo REQUEST
 ```
 
@@ -398,6 +473,9 @@ Show which memories need attention and how memory is made up
 
 ```bash
 daecore memory health
+```
+
+```bash
 daecore memory health -v
 ```
 
@@ -437,6 +515,9 @@ For recovery from damage, such as a failed integrity check. It verifies the back
 
 ```bash
 daecore memory restore --dry-run
+```
+
+```bash
 daecore memory restore D:/daecore-backups --dry-run
 ```
 
@@ -495,6 +576,9 @@ Compares the index with the stored memories and rebuilds it from them if they di
 
 ```bash
 daecore memory rebuild-word-index --check
+```
+
+```bash
 daecore memory rebuild-word-index
 ```
 
@@ -519,6 +603,9 @@ It shows the current text first and asks before applying. The earlier memories s
 
 ```bash
 daecore memory correct MEM_ID --replace "The service listens on port 3002" --reason "The port changed"
+```
+
+```bash
 daecore memory correct MEM_ID --retire --reason "No longer true"
 ```
 
