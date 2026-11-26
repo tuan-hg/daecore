@@ -28,15 +28,17 @@ Without `--host` or `--plan`, a non-interactive full setup refuses rather than
 choosing hosts. Detection checks user configuration directories; it does not
 install host applications. You can name a supported host that was not detected.
 
-Connecting a new agent memory source needs separate approval. `--yes` never selects newly detected
-sources. Add `--confirm-detected` only after approving a connection to **every**
-newly detected source. Otherwise unattended setup shows and skips new sources
-while retaining earlier consent. To connect selected sources later, use
-[the exact actions shown by sources](#source-connections). Previous disconnections
-are respected unless you explicitly reconnect them. The one exception to separate
-approval is Claude Code memory for a registered workspace, which
-[connects by itself](../usage.md#agent-memory-sync) at the next sync unless you
-disconnected it or left it unticked in setup.
+Connecting a new agent memory source needs separate approval:
+
+- `--yes` never selects newly detected sources. Add `--confirm-detected` only after
+  approving a connection to **every** newly detected source; otherwise unattended
+  setup shows and skips new sources while keeping earlier consent.
+- To connect selected sources later, use
+  [the exact actions shown by sources](#source-connections).
+- Sources you disconnected stay out unless you explicitly reconnect them.
+- The one exception is Claude Code memory for a registered workspace, which
+  [connects by itself](../usage.md#agent-memory-sync) at the next sync unless you
+  disconnected it or left it unticked in setup.
 
 ### Plan files
 
@@ -58,14 +60,16 @@ Then apply it:
 daecore setup --plan setup.yaml --yes
 ```
 
-The supported top-level keys are `version` and `hosts`; each named host accepts
-only `enabled`. Use an unquoted YAML boolean such as `false`. If you write
-`"false"`, setup rejects the plan before configuring any host. A named host
-with an empty mapping (`{}`) is enabled. Host names are the ones `--host`
-accepts, which `daecore setup --help` lists. Host names and unknown keys are
-checked, and unsupported plan versions are refused. Omitted hosts are not
-selected. `--plan -` reads the plan from standard input. `--plan` and `--host`
-are alternative selectors.
+- The top-level keys are `version` and `hosts`, and each named host accepts only
+  `enabled`.
+- Use an unquoted YAML boolean such as `false`; a quoted `"false"` makes setup
+  reject the plan before configuring any host.
+- A named host with an empty mapping (`{}`) is enabled, and an omitted host is not
+  selected. Host names are the ones `--host` accepts, which `daecore setup --help`
+  lists.
+- Host names and keys are checked, and unsupported plan versions are refused.
+- `--plan -` reads the plan from standard input. `--plan` and `--host` are
+  alternative selectors.
 
 A plan file selects hosts; it does not authorize agent memory sync or change
 customized-file replacement rules. `--yes` approves the resolved changes from
