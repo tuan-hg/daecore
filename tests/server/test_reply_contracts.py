@@ -76,6 +76,15 @@ def test_public_names_rename_server_fields_and_leave_stored_data_exact():
     }
 
 
+def test_a_suggested_call_keeps_its_arguments_as_its_tool_takes_them():
+    # browse orders `by` a number and selects by `heading`: renaming either would suggest another query.
+    arguments = {'query': {'where': {'heading': 'Guide', 'id_prefix': ['doc_']}, 'order': {'by': 'size'}}}
+    reply = {'next': [{'tool': 'browse', 'arguments': deepcopy(arguments), 'reason': 'Lists it.'}],
+             'error': {'by': 'agent'}}
+    assert public_names(reply, 'fetch_stats') == {
+        'next': [{'tool': 'browse', 'arguments': arguments, 'reason': 'Lists it.'}], 'error': {'action_by': 'agent'}}
+
+
 def test_public_schema_names_publish_every_origin_detail_and_skip_stored_data():
     class Item(TypedDict, total=False):
         origin: str

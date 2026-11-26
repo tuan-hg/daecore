@@ -75,7 +75,8 @@ def public_names(value, tool: str | None = None):
             else:
                 key = PUBLIC_FIELD_NAMES.get(key, key)
             retained = key in RETAINED_FIELDS and not (depth == 0 and key in sections)
-            renamed[key] = item if retained else rename(item, depth + 1)
+            # A suggested call's arguments are written as its tool takes them: browse's order `by` stays `by`.
+            renamed[key] = item if retained or key == 'arguments' else rename(item, depth + 1)
         return renamed
 
     return rename(value, 0)
