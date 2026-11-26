@@ -378,8 +378,9 @@ def plan_publication(config, *, home, state: ImportJob, master_key,
 @contextmanager
 def _converged_candidate(config, home, state, master_key, erasure, validator, *, sources=None):
     """Prove local exclusions on an unpublished copy, without changing this device's authority."""
+    from daecore.memory.correction import CorrectionDependencyError
     from daecore.memory.correction_dependencies import dependency_scope
-    from daecore.memory.exclusion_recovery import SealedUndoConflict, converge_exclusions
+    from daecore.memory.exclusion_recovery import converge_exclusions
     from daecore.memory.store import MemoryStore
     from daecore.operation_files import WorkArea
     from daecore.security.key_material import derive_memory_key
@@ -404,7 +405,9 @@ def _converged_candidate(config, home, state, master_key, erasure, validator, *,
                 converge_exclusions(candidate, erasure.exclusions, source_references=references, deadline=deadline,
                                     admit=checked, converted_records=validator.converted_record_ids,
                                     candidate_writer=writer)
-            except SealedUndoConflict as exc:
+            except CorrectionDependencyError as exc:
+                # A sealed undo the copy would contradict, or saved work, a document included, relying on what it
+                # removes: the preview refuses both the same way.
                 raise TransferRefusal('sealed_undo_conflict', str(exc)) from exc
         yield candidate, work, converged
 

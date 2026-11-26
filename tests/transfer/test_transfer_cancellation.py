@@ -203,6 +203,22 @@ def test_indexed_document_can_change_the_undo_proof_for_the_same_file_and_ledger
     assert homes.read_store(homes.destination, DESTINATION_USER) == kept
 
 
+def test_a_document_found_relying_on_the_replacement_after_approval_refuses_as_a_sealed_undo_conflict(homes, tmp_path):
+    _target, (winner,), old, exclusions = _canceled_source(homes, tmp_path)
+    homes.prepare_destination()
+    ledger = _undone_here(homes, exclusions)
+    homes.source = old
+    # The search index holds no document, so the preview passes; the file itself relies on the replacement.
+    (homes.workspace / 'docs' / 'guide.md').write_text(f'# Deployment\n\nFollow {winner.id}.\n', encoding='utf-8')
+    approved = []
+    _exported, outcome = homes.move(approve=lambda _: approved.append(True) or True)
+    assert approved and outcome.refusal_code == 'sealed_undo_conflict', outcome.to_dict()
+    assert f'saved work relies on the replacement {winner.id}' in outcome.detail
+    assert not homes.maintenance_status().active
+    assert _ledger_here(homes) == ledger
+    assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
+
+
 def test_an_unfinished_undo_here_refuses_before_anything_changes(homes, tmp_path):
     """Memory is not served while an undo is pending, and publication never finishes one."""
     _a, _removed, old, exclusions = _canceled_source(homes, tmp_path)
