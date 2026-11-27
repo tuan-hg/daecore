@@ -561,6 +561,35 @@ def test_a_loss_is_dropped_when_the_file_is_seen_eligible_and_unchanged(tmp_path
     assert (workspace.row('notes/a.md').pending, workspace.row('notes/a.md').queued_at) == (None, None)
 
 
+@pytest.mark.parametrize('held_policy', [False, True], ids=['sweep', 'held-policy'])
+def test_a_folder_keeps_its_first_failure_while_its_parent_hides_it(tmp_path, held_policy):
+    key = 'data/private/a.md'
+    workspace = _Workspace(tmp_path, {key: _NOTE, 'elsewhere/b.md': _NOTE}, stanza=_DISCOVERY)
+    if held_policy:
+        workspace.declare(_DISCOVERY + _DECLARED.format(name='elsewhere'))
+
+    def look(hours, blocked=None):
+        at = _T0 + timedelta(hours=hours)
+        applied = workspace.workspace().policy_sha256
+        with _unlistable(workspace, blocked) if blocked else nullcontext():
+            if held_policy:
+                assert workspace.apply_policy(at).applied is (blocked is None)
+            else:
+                assert workspace.sweep(at).complete is (blocked is None)
+        # The next look opens a fresh connection. Its only record of earlier failures is the served database.
+        record = workspace.workspace()
+        if blocked and held_policy:
+            assert (record.policy_sha256, record.policy_owed) == (applied, workspace.policy().policy_hash)
+        assert workspace.row(key).verdict == 'indexed'
+        return {path: datetime.fromisoformat(since) for path, since in json.loads(record.unlisted_folders).items()}
+
+    assert look(0, 'data/private') == {'data/private': _T0}
+    assert look(23, 'data') == {'data/private': _T0, 'data': _T0 + timedelta(hours=23)}
+    assert look(25, 'data/private') == {'data/private': _T0}
+    assert look(26) == {}
+    assert look(27, 'data/private') == {'data/private': _T0 + timedelta(hours=27)}
+
+
 def test_a_failed_read_seen_again_unchanged_keeps_waiting_for_its_retry(tmp_path):
     workspace = _policy_workspace(tmp_path)
     workspace.write('notes/a.md', _NOTE + b'edited')

@@ -90,7 +90,7 @@ def sweep_workspace(conn, workspace_id: str, root: Path, survey_for: Callable[[]
     compared = _compare(conn, workspace_id, root, survey, sources=sources, now=now,
                         fingerprint_all=fingerprint_all, release_held=release_held)
     found = compared.result
-    # A full check is done only when every file was fingerprinted.
+    # A full comparison can leave reads due. A new file has no stored fingerprint to compare.
     if not _write(conn, workspace_id, survey, now, compared, policy_sha256=policy_sha256,
                   full_check=fingerprint_all and found.complete, complete=found.complete, start=start):
         return SweepResult({}, {}, {}, False)
@@ -352,6 +352,16 @@ def _new_row(workspace_id: str, key: str, seen, now: datetime) -> LedgerFile:
                       pending='read')
 
 
+def _unlisted_folders(record: LedgerWorkspace, survey, at: str) -> str:
+    """Carry a folder's first failure through a walk that could not see it behind another failure."""
+    previous = json.loads(record.unlisted_folders)
+    unlisted = {folder: previous.get(folder, at) for folder in survey.unlisted}
+    for folder in previous.keys() - unlisted.keys():
+        if within(folder, survey.unlisted) or within(folder, survey.unexamined):
+            unlisted[folder] = previous[folder]
+    return json.dumps(unlisted, separators=(',', ':'), sort_keys=True)
+
+
 def _swept(current: LedgerWorkspace | None, workspace_id: str, survey, now: datetime, *,
            full_check: bool, complete: bool, covers: int) -> LedgerWorkspace:
     """The workspace's record after a sweep: what the walk could not list and since when, and what it pruned.
@@ -361,8 +371,6 @@ def _swept(current: LedgerWorkspace | None, workspace_id: str, survey, now: date
     before it began. The membership epoch advances.
     """
     at = ledger_rows.ledger_time(now)
-    first_seen = json.loads(current.unlisted_folders) if current is not None else {}
-    unlisted = {folder: first_seen.get(folder, at) for folder in survey.unlisted}
     record = current or LedgerWorkspace(workspace_id, None, '[]', survey.complete)
     covered = max(record.sweep_covered, covers) if complete else record.sweep_covered
     return replace(
@@ -371,7 +379,7 @@ def _swept(current: LedgerWorkspace | None, workspace_id: str, survey, now: date
         declared_anchors=json.dumps(survey.anchor_evidence(json.loads(record.declared_anchors)),
                                     separators=(',', ':'), sort_keys=True),
         pruned_folders=json.dumps(list(survey.pruned), separators=(',', ':')),
-        unlisted_folders=json.dumps(unlisted, separators=(',', ':'), sort_keys=True), last_sweep_at=at,
+        unlisted_folders=_unlisted_folders(record, survey, at), last_sweep_at=at,
         last_full_check_at=at if full_check else record.last_full_check_at, sweep_covered=covered,
         membership_epoch=record.membership_epoch + 1,
         **({'sweep_owed_since': None, 'sweep_owed_reason': None} if covered == record.sweep_requested else {}),
@@ -491,7 +499,8 @@ def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], o
     membership: it withdraws each row no longer eligible, gives a row whose owner changed to its new owner, and
     adds a row for each newly eligible file. A moved or new file is marked due and keeps its last good passages
     until the ingestion step reads it, the second step. When the survey could not see the whole workspace, or a
-    guard holds a withdrawal, nothing changes: the prior policy stays in force and the new one is recorded as owed.
+    guard holds a withdrawal, the prior membership stays in force. The pass records the folders it could not
+    list and the policy still owed.
     A workspace's first pass has no prior policy and no files to lose, so it takes what the survey could list and
     records the folders it could not, unless the root itself could not be listed. A pass that applies answers the
     requests for a sweep made before it began, as a sweep does; one that another sweep, policy pass or the
@@ -509,8 +518,12 @@ def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], o
     enrolls = first and '.' not in survey.unlisted
     if found.held or not (found.complete or enrolls):
         def owe(current: LedgerWorkspace | None) -> None:
+            record = current or LedgerWorkspace(workspace_id, None, '[]', survey.complete)
+            at = ledger_rows.ledger_time(now)
             file_ledger.write_workspace(conn, replace(
-                current or LedgerWorkspace(workspace_id, None, '[]', survey.complete), policy_owed=policy_sha256))
+                record, policy_owed=policy_sha256, walk_complete=survey.complete, walk_error=survey.error,
+                unlisted_folders=_unlisted_folders(record, survey, at), last_sweep_at=at,
+                membership_epoch=record.membership_epoch + 1))
 
         _commit_unless_overtaken(conn, workspace_id, start.epoch, owe)
         return PolicyResult(False, found, ())
