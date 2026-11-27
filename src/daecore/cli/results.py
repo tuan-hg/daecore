@@ -31,6 +31,10 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
             from daecore.status.snapshot import STATUS_SCHEMA_VERSION
 
             payload['schema_version'] = STATUS_SCHEMA_VERSION
+        elif route == 'sources':
+            from daecore.status.sources import SOURCES_SCHEMA_VERSION
+
+            payload['schema_version'] = SOURCES_SCHEMA_VERSION
         machine.emit_document(payload,
                       ndjson=bool(getattr(args, 'watch', False)))
         return

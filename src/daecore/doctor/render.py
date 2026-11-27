@@ -53,6 +53,17 @@ _CODE_REFERENCE_COUNTS = (
      False),
 )
 _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
+    'workspace_files_need_attention': (
+        ('overdue_files', 'file pending for more than 24 hours', 'files pending for more than 24 hours', False),
+        ('fixable_files', 'left-out file you can repair', 'left-out files you can repair', False),
+    ),
+    'workspace_folders_unlisted': (
+        ('unlisted_folders', 'folder Daecore cannot list', 'folders Daecore cannot list', False),
+    ),
+    'workspace_folders_overdue': (
+        ('unlisted_folders', 'folder Daecore cannot list', 'folders Daecore cannot list', False),
+        ('overdue_folders', 'for more than 24 hours', 'for more than 24 hours', False),
+    ),
     "labeling_incomplete": (
         ("labeling_inputs", "unlabeled text", "unlabeled texts", True),
         ("labeling_retrying", "text waiting to retry", "texts waiting to retry", False),
@@ -168,6 +179,8 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
 
 
 _REASON_MESSAGES = {
+    'workspace_files_need_attention': 'Some files need attention.',
+    'workspace_folders_overdue': 'Daecore has not listed some folders for more than 24 hours.',
     "acceleration_declined": (
         "The operator explicitly selected the CPU profile; acceleration is "
         "intentionally not in use."
@@ -411,7 +424,7 @@ def check_lines(
     lines = [f'    {mark} {wrapped[0]}', *('      ' + line for line in wrapped[1:])]
     # Everything below the row sits under its text, like every other screen's problems.
     problem = check.verdict is not DoctorVerdict.PASS
-    if problem:
+    if problem or check.reason_code == 'workspace_folders_unlisted':
         count_detail = detail_for_counts(check.reason_code, {**check.counts, **check.measures})
         if count_detail:
             lines.extend(

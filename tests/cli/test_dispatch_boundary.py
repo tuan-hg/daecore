@@ -178,14 +178,14 @@ def test_real_admission_refusals_keep_machine_results(crash_home, monkeypatch):
     assert not (crash_home / 'projects').exists()
 
 
-# Every refusal keeps its result shape; only independently checked boundaries carry a version.
+# Versioned surfaces keep their result version even when admission fails.
 @pytest.mark.parametrize(('route', 'version'), [
     ('add', None), ('remember', None),
     ('forget', None), ('memory reclassify', None),
     ('memory revert', None), ('memory health', None),
     ('memory correct', None),
     ('status', STATUS_SCHEMA_VERSION),
-    ('sources', None), ('sync', None), ('remove', None),
+    ('sources', 5), ('sync', None), ('remove', None),
     ('doctor', DOCTOR_JSON_SCHEMA_VERSION), ('search', None),
     ('memory backup', None), ('memory restore', None),
     ('relocate', None), ('memory export', None),

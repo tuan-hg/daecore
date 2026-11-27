@@ -19,6 +19,9 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
+from daecore.file_status import warning_parameters
+from daecore.retrieval.assurance import FILE_CHECK, FOLDER_CHECK
+from daecore.retrieval.workspace_resolution import serving_workspace_ids
 from daecore.time_utils import utc_now
 
 
@@ -499,9 +502,70 @@ class RetrievalProvider:
         )
 
 
+class WorkspaceLedgerProvider:
+    """Observe one content-free file or folder finding on the served generation."""
+
+    provider_version = '1'
+
+    def __init__(self, stem, config, master_key, *, clock=utc_now):
+        if stem not in (FILE_CHECK, FOLDER_CHECK):
+            raise ValueError('unknown workspace ledger check')
+        self.provider_id = f'{stem}.provider'
+        self._files = stem == FILE_CHECK
+        self._config = config
+        self._master_key = master_key
+        self._clock = clock
+
+    def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:
+        """The ledger belongs to the served index; these checks never inspect its payload catalog."""
+        from daecore.storage.index.generations import capture_generation_snapshot
+
+        snapshot = capture_generation_snapshot(self._config.index_path)
+        identity = dict(health=health.health_id, generation=snapshot.generation, token=list(snapshot.token),
+                        index=sqlite_subject_identity(snapshot.path), workspaces=serving_workspace_ids())
+        return CampaignEstimate(identity_digest=digest_identity(identity), work_units=1, work_unit='checks')
+
+    def observe(self, health: HealthContract) -> ProviderResult:
+        from contextlib import closing
+
+        from daecore.security.key_material import derive_index_key
+        from daecore.storage.index import connections, file_ledger
+        from daecore.storage.index.generations import capture_generation_snapshot
+
+        if health.provider_id != self.provider_id:
+            raise ValueError('workspace ledger provider received the wrong health contract')
+        at = self._clock()
+        snapshot = capture_generation_snapshot(self._config.index_path)
+        counts = {}
+        if not file_probe.path_is_file(snapshot.path):
+            verdict, reason = ObservationVerdict.NOT_APPLICABLE, 'retrieval_not_initialized'
+        else:
+            params = warning_parameters(at)
+            serving = serving_workspace_ids()
+            with closing(connections.open_db_readonly(snapshot.path, encryption_key=derive_index_key(self._master_key),
+                                                      allow_wal=True, metadata_only=True, require_current_schema=True)) as conn:
+                if self._files:
+                    counts = file_ledger.file_warning_counts(conn, serving, **params)
+                    warns = any(counts.values())
+                    reason = 'workspace_files_need_attention' if warns else 'workspace_files_current'
+                else:
+                    folders = file_ledger.folder_decisions(conn, serving, overdue_before=params['overdue_before'])
+                    overdue = sum(item['needs_attention'] for item in folders)
+                    counts = dict(unlisted_folders=len(folders), overdue_folders=overdue)
+                    warns = bool(overdue)
+                    reason = ('workspace_folders_overdue' if warns else
+                              'workspace_folders_unlisted' if folders else 'workspace_folders_listed')
+            verdict = ObservationVerdict.WARN if warns else ObservationVerdict.PASS
+        return ProviderResult(verdict, digest_evidence(self.provider_id, verdict, reason, counts),
+                              counts=counts, reason_code=reason, observed_at=at)
+
+
 __all__ = [
+    "FILE_CHECK",
+    "FOLDER_CHECK",
     "RetrievalInspection",
     "RetrievalProvider",
+    "WorkspaceLedgerProvider",
     "inspect_retrieval_generation",
     "inspect_retrieval_generation_full",
 ]

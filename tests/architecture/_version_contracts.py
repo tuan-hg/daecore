@@ -312,6 +312,12 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/cli/test_sources.py', rows={
+            'src/daecore/status/sources.py:SOURCES_SCHEMA_VERSION': 'cli.sources-result',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/resources/test_resources.py', rows={
             'src/daecore/resources/__init__.py:RESOURCE_SCHEMA_VERSION': 'resources.observation',
         },
@@ -686,6 +692,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/operations/recovery_contracts.py:writer:schema_version=1': 2,
         'src/daecore/daemon/refresh_recovery.py:writer:schema_version=1': 2,
         "src/daecore/retrieval/assurance_provider.py:default:provider_version='4'": 1,
+        "src/daecore/retrieval/assurance_provider.py:default:provider_version='1'": 1,
         "src/daecore/setup/assurance_provider.py:default:provider_version='1'": 1,
         "src/daecore/setup/assurance_provider.py:default:provider_version='8'": 1,
         "src/daecore/storage/assurance_provider.py:default:provider_version='2'": 1,

@@ -184,7 +184,12 @@ def build_assurance_provider_set(
         EventSchemaCampaignProvider,
         EventSchemaProvider,
     )
-    from daecore.retrieval.assurance_provider import RetrievalProvider
+    from daecore.retrieval.assurance_provider import (
+        FILE_CHECK,
+        FOLDER_CHECK,
+        RetrievalProvider,
+        WorkspaceLedgerProvider,
+    )
     from daecore.setup.assurance_provider import HostIntegrationsProvider, ModelReportingProvider
     from daecore.storage.assurance_provider import (
         StorageEncryptionProvider,
@@ -262,9 +267,12 @@ def build_assurance_provider_set(
             unavailable[check.provider_id] = authority_unavailable
     if master_key is not None and config is not None:
         add_campaign(RetrievalProvider(config, master_key, workspace_count=workspace_count))
+        for stem in (FILE_CHECK, FOLDER_CHECK):
+            check = WorkspaceLedgerProvider(stem, config, master_key)
+            add(check, estimate=check.campaign_estimate)
     else:
-        unavailable[RetrievalProvider.provider_id] = (
-            authority_unavailable if master_key is None else 'configuration_authority_unreadable')
+        for provider_id in (RetrievalProvider.provider_id, f'{FILE_CHECK}.provider', f'{FOLDER_CHECK}.provider'):
+            unavailable[provider_id] = authority_unavailable if master_key is None else 'configuration_authority_unreadable'
     # One reading of the running service serves every check that judges a part of it.
     service = ServiceReading(resolved_home)
     service_files = (resolved_home / "daemon.pid", resolved_home / "runtime" / "current")

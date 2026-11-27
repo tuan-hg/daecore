@@ -77,6 +77,7 @@ def cancelled():
 
 def sources():
     from daecore.cli.commands.sources import render_sources
+    from daecore.status.sources import FIXABLE_REFUSAL_REASONS
 
     rows = []
     for kind, family, display, ref, consent, count in [
@@ -96,8 +97,11 @@ def sources():
                                    'entries': [{'source_path': 'notes/scan.pdf', 'lane': 'discovered',
                                                 'source_name': None, 'verdict': 'left_out', 'pending': None,
                                                 'attempt_cause': None, 'reason': 'unsupported',
-                                                'detail': 'no extractable text', 'notes': None,
+                                                'kind': 'file', 'state': 'left_out', 'since': None,
+                                                'cause': 'no extractable text', 'notes': {}, 'read_notes': [],
+                                                'fix': FIXABLE_REFUSAL_REASONS['unsupported'],
                                                 'passage_count': None, 'needs_attention': True}],
+                                   'entry_scope': 'attention', 'remaining': 0, 'empty_files': 0,
                                    'entries_truncated': False} if kind == 'corpus' else None})
     render_sources({'policy': {'automatic': True}, 'sources': rows, 'sections': {},
                     'scope': {'workspace_id': None}, 'watcher': None, 'pending_unknown': False,

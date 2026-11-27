@@ -133,7 +133,7 @@ def test_sources_name_each_source_plainly_and_keep_ids_for_commands(capsys):
     from daecore.cli.commands.sources import render_sources
 
     rows = [_row('corpus', 'workspace', 'Atlas', searchable_files=124, indexed_count=986,
-                 decisions={'summary': {}, 'entries': [], 'entries_truncated': False}),
+                 decisions={'summary': {}, 'entry_scope': 'attention', 'empty_files': 0, 'entries': [], 'entries_truncated': False}),
             _row('native', 'claude', 'Atlas', imported_count=424),
             _row('native', 'codex', 'Codex', imported_count=309),
             _row('native', 'claude', 'Claude Code', consent='unconsented', enabled='disabled', lifecycle='available',
@@ -142,7 +142,7 @@ def test_sources_name_each_source_plainly_and_keep_ids_for_commands(capsys):
                'watcher': None, 'pending_unknown': False, 'complete': True, 'needs_action': False}
     render_sources(payload)
     plain = ' '.join(capsys.readouterr().out.split())
-    assert 'Atlas connected · 124 files · 986 chunks' in plain
+    assert 'Atlas connected · 124 searchable files · 986 passages' in plain
     assert 'Claude Code · Atlas connected · 424 memories' in plain and 'Codex connected · 309 memories' in plain
     # A folder nobody connected is one quiet line, not a demand for approval.
     assert '1 more Claude Code memory folder found, not connected' in plain
@@ -150,7 +150,7 @@ def test_sources_name_each_source_plainly_and_keep_ids_for_commands(capsys):
     assert 'automatic sync on · 1 workspace · 2 agent memory sources' in plain
     render_sources(payload, verbose=True)
     detailed = ' '.join(capsys.readouterr().out.split())
-    assert f"986 chunks · {Path('C:/data/Atlas')}" in detailed and str(Path('C:/data/Codex')) in detailed
+    assert f"986 passages · {Path('C:/data/Atlas')}" in detailed and str(Path('C:/data/Codex')) in detailed
     assert 'reference: claude:Atlas@1a2b' in detailed  # what sync disconnect takes
     assert 'connect: daecore sync connect claude:unregistered@08a8ee61' in detailed
 
@@ -264,14 +264,115 @@ def test_attention_is_bounded_and_full_listing_keeps_every_decision(source_home)
     overview = build_sources_snapshot(workspace='Alpha')
     decisions = overview['sources'][0]['decisions']
     assert overview['needs_action'] and decisions['entries_truncated']
-    assert len(decisions['entries']) == 50
+    assert len(decisions['entries']) == 10
+    assert decisions['remaining'] == 45
     all_decisions = build_sources_snapshot(workspace='Alpha', include_all=True)['sources'][0]['decisions']
     assert not all_decisions['entries_truncated'] and len(all_decisions['entries']) == 57
 
 
-@pytest.mark.parametrize('age_hours', [23, 25])
+def test_empty_files_have_one_count_outside_the_ten_rows(source_home, capsys):
+    from argparse import Namespace
+    from contextlib import closing
+
+    from daecore.cli.commands.sources import cmd_sources
+    from daecore.file_status import warning_parameters
+    from daecore.time_utils import utc_now
+
+    home, _ = source_home
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        file_ledger.write_files(conn, [
+            LedgerFile('ws-alpha', f'empty-{i}.md', 'discovered', None, verdict='left_out',
+                       reason='empty', verdict_reader='markdown') for i in range(13)] + [
+            LedgerFile('ws-alpha', f'new-{i}.md', 'discovered', None, pending='read',
+                       queued_at='2020-01-01T00:00:00Z') for i in range(11)])
+        conn.commit()
+        assert file_ledger.file_warning_counts(conn, ('ws-alpha',), **warning_parameters(utc_now())) == {
+            'fixable_files': 0, 'overdue_files': 11,
+        }
+    report = build_sources_snapshot(workspace='Alpha')['sources'][0]['decisions']
+    assert len(report['entries']) == 10 and all(row['state'] == 'not_indexed_yet' for row in report['entries'])
+    assert (report['remaining'], report['empty_files'], report['state_counts']['left_out']) == (1, 13, 13)
+    assert cmd_sources(Namespace(workspace='Alpha')) == 3
+    human = capsys.readouterr().out
+    assert human.count('13 empty files left out') == 1 and 'empty-' not in human
+    assert cmd_sources(Namespace(workspace='Alpha', path='empty-4.md', json=True)) == 0
+    entry, = json.loads(capsys.readouterr().out)['sources'][0]['decisions']['entries']
+    assert (entry['source_path'], entry['reason'], entry['needs_attention']) == ('empty-4.md', 'empty', False)
+
+
+@pytest.mark.parametrize('kind,age,warns', [
+    ('not_indexed_yet', 24, False), ('not_indexed_yet', 25, True), ('out_of_date', 25, True),
+    ('indexed', 24, False), ('indexed', 25, True), ('malformed', 1, True), ('empty', 25, False),
+    ('folder', 23, False), ('folder', 24, False), ('folder', 25, True),
+])
+def test_doctor_and_sources_apply_the_same_file_and_folder_warnings(source_home, monkeypatch, capsys, kind, age, warns):
+    from argparse import Namespace
+    from contextlib import closing
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.cli.commands.doctor import cmd_doctor
+    from daecore.cli.commands.sources import cmd_sources
+    from daecore.doctor.contracts import doctor_verdict
+    from daecore.retrieval.assurance_provider import (
+        FILE_CHECK,
+        FOLDER_CHECK,
+        WorkspaceLedgerProvider,
+    )
+    from daecore.security.key_material import resolve_master
+    from tests._helpers.doctor import doctor_result
+
+    home, _ = source_home
+    now = datetime(2026, 11, 27, 15, 30, tzinfo=UTC)
+    since = (now - timedelta(hours=age)).isoformat()
+    monkeypatch.setattr('daecore.status.sources.utc_now', lambda: now)
+    config = SimpleNamespace(index_path=home / 'index.db')
+    with closing(connections.open_db(config.index_path)) as conn:
+        if kind == 'folder':
+            file_ledger.write_workspace(conn, LedgerWorkspace('ws-alpha', 'a' * 64, '[]', False, walk_error='PermissionError',
+                                                              unlisted_folders=json.dumps({'private': since})))
+        else:
+            row = LedgerFile('ws-alpha', 'changed.md', 'discovered', None)
+            if kind in ('indexed', 'out_of_date'):
+                row = replace(_indexed('changed.md'), pending='read', queued_at=since)
+                if kind == 'out_of_date':
+                    row = replace(row, attempt_cause='locked', attempted_at=since, attempt_count=1)
+            elif kind == 'not_indexed_yet':
+                row = replace(row, pending='read', queued_at=since)
+            else:
+                row = replace(row, verdict='left_out', reason=kind, verdict_reader='text')
+            file_ledger.write_files(conn, [row])
+        conn.commit()
+    assert cmd_sources(Namespace(workspace='Alpha', json=True)) == (3 if warns else 0)
+    report = json.loads(capsys.readouterr().out)
+    assert report['complete'] and report['needs_action'] is warns
+    if kind == 'folder':
+        assert report['sections']['file_decisions']['complete'] and report['sources'][0]['decisions_error'] is None
+        assert cmd_sources(Namespace(workspace='Alpha')) == (3 if warns else 0)
+        screen = capsys.readouterr().out
+        assert 'Cannot list this folder' in screen and 'PermissionError' not in screen
+
+    stem = FOLDER_CHECK if kind == 'folder' else FILE_CHECK
+    health = build_builtin_catalog().health_contracts[f'{stem}.health']
+    key = resolve_master(home=home, config=config).key
+    evidence = WorkspaceLedgerProvider(stem, config, key, clock=lambda: now).observe(health)
+    assert evidence.counts == (dict(unlisted_folders=1, overdue_folders=int(warns)) if kind == 'folder' else
+                               dict(fixable_files=int(kind == 'malformed'), overdue_files=int(warns and kind != 'malformed')))
+    checks = [replace(check, verdict=doctor_verdict(evidence.verdict), reason_code=evidence.reason_code,
+                      counts=evidence.counts) if check.check_id == health.health_id else check
+              for area in doctor_result().areas for check in area.checks]
+    result = doctor_result(checks=checks)
+    monkeypatch.setattr('daecore.status.snapshot.setup_absent', lambda: False)
+    monkeypatch.setattr('daecore.doctor.session.run_doctor', lambda **_: result)
+    assert cmd_doctor(Namespace(json=False)) == (3 if warns else 0)
+    if kind == 'folder':
+        assert '1 folder Daecore cannot list' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('age_hours', [23, 24, 25])
 @pytest.mark.parametrize('state', ['out_of_date', 'not_indexed_yet'])
-def test_files_out_of_date_or_not_yet_indexed_warn_only_after_a_day(source_home, age_hours, state, capsys):
+def test_files_out_of_date_or_not_yet_indexed_warn_only_after_a_day(source_home, age_hours, state, capsys, monkeypatch):
     from argparse import Namespace
     from contextlib import closing
     from datetime import UTC, datetime, timedelta
@@ -280,10 +381,12 @@ def test_files_out_of_date_or_not_yet_indexed_warn_only_after_a_day(source_home,
     from daecore.cli.commands.sources import cmd_sources
 
     now = datetime.now(UTC)
+    monkeypatch.setattr('daecore.status.sources.utc_now', lambda: now)
     queued = (now - timedelta(hours=age_hours)).isoformat()
     with closing(connections.open_db(source_home[0] / 'index.db')) as conn:
         # Enough fresh rows sort before this file to fill the default list.
-        recent = [replace(_indexed(f'a{n:02}.md'), pending='read', queued_at=now.isoformat()) for n in range(51)]
+        recent = [LedgerFile('ws-alpha', f'a{n:02}.md', 'discovered', pending='read', queued_at=now.isoformat())
+                  for n in range(51)]
         if state == 'out_of_date':
             waiting = replace(_indexed('waiting.md'), attempt_cause='input_unreadable', attempt_count=2,
                               attempted_at=now.isoformat())
@@ -305,23 +408,176 @@ def test_files_out_of_date_or_not_yet_indexed_warn_only_after_a_day(source_home,
     assert item['passage_count'] == (1 if state == 'out_of_date' else None)
 
 
-def test_an_older_indexed_edit_with_no_failed_attempt_lists_without_warning(source_home, capsys):
+def test_paths_and_status_read_the_same_file_states_even_without_searchable_passages(source_home, monkeypatch, capsys):
+    from argparse import Namespace
+    from contextlib import closing
+
+    from daecore.cli.commands import status
+    from daecore.cli.commands.sources import cmd_sources
+    from daecore.status.snapshot import build_status_snapshot
+
+    home, root = source_home
+    queued = '2026-01-04T09:00:00Z'
+    rows = [
+        replace(_indexed('notes.md'), notes='{"recovered":"Repaired a damaged page."}'),
+        replace(_indexed('records.md'), notes='{"skipped_records":2}'),
+        replace(_indexed('history.md'), pending='read', queued_at=queued, attempt_cause='input_unreadable',
+                attempted_at=queued, attempt_count=1),
+        LedgerFile('ws-alpha', 'arrival.md', 'discovered', None, pending='read', queued_at=queued),
+        LedgerFile('ws-alpha', 'large.md', 'discovered', None, verdict='left_out', verdict_reader='text',
+                   reason='file_limit', detail='Document exceeds the size limit.'),
+    ]
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        file_ledger.write_files(conn, rows)
+        conn.commit()
+    for row, state, phrase, exit_code in zip(
+        rows, ('indexed', 'indexed', 'out_of_date', 'not_indexed_yet', 'left_out'),
+        ('Repaired a damaged page.', '2 records not indexed', 'search uses the previous version', 'queued since',
+         'Split the file'), (0, 0, 3, 3, 3), strict=True,
+    ):
+        (root / row.source_path).write_text('a file', encoding='utf-8')
+        args = Namespace(workspace='Alpha', path=row.source_path)
+        assert cmd_sources(args) == exit_code
+        shown = ' '.join(capsys.readouterr().out.split())
+        assert state.replace('_', ' ') in shown.lower() and phrase in shown
+        if row.queued_at:
+            assert 'since' in shown
+        if row.attempt_cause:
+            # A stored cause code is shown as words, never as the code.
+            assert 'cannot open the file' in shown and 'input_unreadable' not in shown
+        args.json = True
+        assert cmd_sources(args) == exit_code
+        result = json.loads(capsys.readouterr().out)
+        assert result['schema_version'] == 5
+        item, = result['sources'][0]['decisions']['entries']
+        assert (item['kind'], item['state'], item['source_path']) == ('file', state, row.source_path)
+        if row.notes:
+            assert item['read_notes'] == (['recovered'] if row.source_path == 'notes.md' else ['partial'])
+    overview = build_sources_snapshot(workspace='Alpha')['sources'][0]['decisions']
+    snapshot = build_status_snapshot(requested_root=root)
+    inventory = snapshot.inventory['corpus']['data']
+    assert inventory['files'] == 0
+    assert overview['state_counts'] == inventory['workspaces'][0]['state_counts'] == {
+        'indexed': 4, 'out_of_date': 1, 'not_indexed_yet': 1, 'left_out': 1,
+    }
+    monkeypatch.setattr(status, 'build_status_snapshot', lambda: snapshot)
+    assert status.cmd_status(Namespace()) == 0
+    rendered = ' '.join(capsys.readouterr().out.split())
+    assert all(label in rendered for label in ('1 out of date', '1 not indexed yet', '1 left out'))
+
+
+def test_unlisted_folders_and_files_share_ten_places_with_their_exact_remainder(source_home, capsys, monkeypatch):
+    from argparse import Namespace
+    from contextlib import closing
+    from datetime import datetime
+
+    from daecore.cli.commands.sources import cmd_sources
+
+    since = '2026-01-04T09:00:00Z'
+    monkeypatch.setattr('daecore.status.sources.utc_now', lambda: datetime.fromisoformat('2026-01-04T12:00:00Z'))
+    folders = {f'archive/{i:02d}': since for i in range(12)}
+    with closing(connections.open_db(source_home[0] / 'index.db')) as conn:
+        file_ledger.write_workspace(conn, LedgerWorkspace('ws-alpha', 'a' * 64, '[]', False,
+                                                         unlisted_folders=json.dumps(folders)))
+        file_ledger.write_files(conn, [LedgerFile('ws-alpha', 'z.pdf', 'discovered', None, verdict='left_out',
+                                                  verdict_reader='pdf', reason='malformed')])
+        conn.commit()
+    # The last walk was incomplete even though the command can report what it found.
+    assert cmd_sources(Namespace(workspace='Alpha', json=True)) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report['needs_action']
+    decisions = report['sources'][0]['decisions']
+    assert len(decisions['entries']) == 10 and decisions['remaining'] == 3
+    file, *unlisted = decisions['entries']
+    assert file['source_path'] == 'z.pdf' and file['needs_attention']
+    assert [entry['source_path'] for entry in unlisted] == sorted(folders)[:9]
+    for entry in unlisted:
+        assert entry['kind'] == 'folder' and entry['since'] and not entry['needs_attention']
+    assert cmd_sources(Namespace(workspace='Alpha')) == 3
+    shown = ' '.join(capsys.readouterr().out.split())
+    assert 'Cannot list this folder since' in shown and '3 more' in shown
+
+
+def test_path_reports_the_winning_ignore_pattern_including_the_folder_it_pruned(source_home):
+    _, root = source_home
+    (root / '.git').mkdir()
+    (root / '.git/HEAD').write_text('ref: refs/heads/main\n', encoding='utf-8')
+    (root / '.gitignore').write_text('*.md\n', encoding='utf-8')
+    (root / 'docs/.gitignore').write_text('!*.md\nraw/\n', encoding='utf-8')
+    (root / 'docs/raw').mkdir()
+    for path in ('docs/raw/data.md', 'docs/private.md', 'docs/visible.md'):
+        (root / path).write_text('content', encoding='utf-8')
+    for path, source, pattern, matched in (
+        ('docs/raw/data.md', str(root / 'docs/.gitignore'), 'raw/', 'docs/raw'),
+        ('docs/private.md', 'daecore.toml', 'private.md', 'docs/private.md'),
+    ):
+        observed = build_sources_snapshot(workspace='Alpha', source_path=path)['sources'][0]
+        assert observed['decisions']['entries'] == []
+        assert observed['eligibility']['state'] == 'ignored'
+        assert observed['eligibility']['ignore_rule'] == dict(source=source, pattern=pattern, path=matched)
+    eligible = build_sources_snapshot(workspace='Alpha', source_path='docs/visible.md')['sources'][0]['eligibility']
+    assert eligible['lane'] == 'discovered' and 'ignore_rule' not in eligible
+
+
+def test_only_a_held_loss_lists_among_indexed_files_queued_under_a_day(source_home, capsys):
     from argparse import Namespace
     from contextlib import closing
     from datetime import UTC, datetime, timedelta
 
     from daecore.cli.commands.sources import cmd_sources
 
-    queued = (datetime.now(UTC) - timedelta(hours=25)).replace(microsecond=0).isoformat()
+    queued = (datetime.now(UTC) - timedelta(hours=23)).replace(microsecond=0).isoformat()
     with closing(connections.open_db(source_home[0] / 'index.db')) as conn:
-        file_ledger.write_files(conn, [replace(_indexed('edit.md'), pending='read', queued_at=queued)])
+        marks = {'edit.md': 'read', 'gone.md': 'withdraw', 'unseen.md': 'confirm', 'held.md': 'held'}
+        # A burst fills a whole page before the held path in alphabetical order.
+        burst = {f'branch-{n:02}.md': 'read' for n in range(12)}
+        queued_files = burst | marks
+        file_ledger.write_files(conn, [_indexed(path) for path in queued_files])
+        file_ledger.mark(conn, 'ws-alpha', queued_files, queued)
         conn.commit()
     assert cmd_sources(Namespace(workspace='Alpha', json=True)) == 0
     report = json.loads(capsys.readouterr().out)
     assert report['complete'] and not report['needs_action']
-    item, = report['sources'][0]['decisions']['entries']
-    assert (item['source_path'], item['state'], item['needs_attention']) == ('edit.md', 'indexed', False)
-    assert datetime.fromisoformat(item['since']) == datetime.fromisoformat(queued)
+    decisions = report['sources'][0]['decisions']
+    assert decisions['remaining'] == 0
+    held, = decisions['entries']
+    assert (held['source_path'], held['pending'], held['state'], held['needs_attention']) == (
+        'held.md', 'held', 'indexed', False)
+    assert cmd_sources(Namespace(workspace='Alpha')) == 0
+    shown = capsys.readouterr().out
+    assert 'held.md' in shown and 'daecore sync' in shown and 'edit.md' not in shown
+    for name, kind in marks.items():
+        assert cmd_sources(Namespace(workspace='Alpha', path=name, json=True)) == 0
+        item, = json.loads(capsys.readouterr().out)['sources'][0]['decisions']['entries']
+        assert (item['source_path'], item['state'], item['pending'], item['needs_attention']) == (name, 'indexed', kind, False)
+        assert datetime.fromisoformat(item['since']) == datetime.fromisoformat(queued)
+
+
+def test_only_partial_and_recovered_read_notes_take_attention_rows(source_home):
+    from contextlib import closing
+
+    notes = {
+        'drawings.docx': {'omissions': ['drawings'], 'recovered': 'Reopened document'},
+        'records.json': {'skipped_records': 2},
+        'records.csv': {'malformed_records': 1},
+        'partial.pdf': {'partial': True},
+        'recovered.pdf': {'recovered': True},
+        'encoding.txt': {'replaced_count': 3, 'first_replacements': [4, 10, 18]},
+        'clean.md': {'omissions': [], 'malformed_records': 0, 'skipped_records': 0, 'partial': False, 'recovered': ''},
+    }
+    with closing(connections.open_db(source_home[0] / 'index.db')) as conn:
+        file_ledger.write_files(conn, [replace(_indexed(path), notes=json.dumps(value)) for path, value in notes.items()])
+        conn.commit()
+
+    overview = build_sources_snapshot(workspace='Alpha')
+    decisions = overview['sources'][0]['decisions']
+    assert overview['complete'] and not overview['needs_action'] and decisions['remaining'] == 0
+    assert {row['source_path']: row['read_notes'] for row in decisions['entries']} == {
+        'drawings.docx': ['partial', 'recovered'], 'records.json': ['partial'], 'records.csv': ['partial'],
+        'partial.pdf': ['partial'], 'recovered.pdf': ['recovered'],
+    }
+    entry, = build_sources_snapshot(workspace='Alpha', source_path='encoding.txt')['sources'][0]['decisions']['entries']
+    assert entry['notes'] == notes['encoding.txt'] and not entry['read_notes']
 
 
 @pytest.mark.parametrize('kind', ['unreadable', 'malformed', 'unsupported', 'file_limit', 'not_local', 'decoder_crash',
@@ -354,6 +610,15 @@ def test_file_attention_survives_listing_mode_and_clears_after_repair(source_hom
         assert payload['complete'] and payload['needs_action'] is (expected == 3)
         entries = payload['sources'][0]['decisions']['entries']
         assert any(item['needs_attention'] for item in entries) is (expected == 3)
+        if not extra and kind in {'empty', 'queued_empty'}:
+            assert payload['sources'][0]['decisions']['empty_files'] == 1
+            assert entries == [] and payload['sources'][0]['decisions']['remaining'] == 0
+            assert cmd_sources(Namespace(workspace='Alpha')) == 0
+            shown = capsys.readouterr().out
+            assert '1 empty file left out' in shown and 'sample.md' not in shown
+            continue
+        sample = next(item for item in entries if item['source_path'] == 'sample.md')
+        assert bool(sample['fix']) is (kind in {'malformed', 'unsupported', 'file_limit', 'not_local', 'decoder_crash'})
         if kind == 'malformed_records':
             assert any(item['source_path'] == 'sample.md' and item['notes'] for item in entries)
         if kind == 'new_refusal':
@@ -392,7 +657,30 @@ def test_sources_decorations_follow_stream_encoding(source_home, monkeypatch, en
         stream.flush()
         output = buffer.getvalue().decode(encoding)
     assert 'Sources' in output and 'README.md' in output
-    assert ('2 queued · 1 in flight' if encoding == 'utf-8' else '2 queued - 1 in flight') in output
+    assert ('2 queued · 1 in progress' if encoding == 'utf-8' else '2 queued - 1 in progress') in output
+
+
+def test_sources_keep_each_since_value_together_in_narrow_terminal_rows(source_home, monkeypatch):
+    from contextlib import closing
+
+    from daecore import term
+    from daecore.cli.commands.sources import render_sources
+    from tests.term.shape import strip_ansi
+    from tests.term.streams import ColorTTY
+
+    since = '2026-11-26T11:30:00Z'
+    with closing(connections.open_db(source_home[0] / 'index.db')) as conn:
+        file_ledger.write_files(conn, [replace(_indexed('maps/route-review.pdf'), pending='read', queued_at=since,
+                                               attempt_cause='file is locked', attempt_count=1, attempted_at=since)])
+        file_ledger.write_workspace(conn, LedgerWorkspace('ws-alpha', 'a' * 64, '[]', False,
+                                                          unlisted_folders=json.dumps({'archive/scans': since})))
+        conn.commit()
+    snapshot = build_sources_snapshot(workspace='Alpha')
+    monkeypatch.setenv('COLUMNS', '48')
+    stream = ColorTTY()
+    monkeypatch.setattr(sys, 'stdout', stream)
+    render_sources(snapshot)
+    assert strip_ansi(stream.getvalue()).count(f'since {term.format_when(since)}') == 2
 
 
 @pytest.mark.parametrize('argv', [['sync', 'status'], ['reports', 'sources']])
@@ -449,7 +737,7 @@ def test_unreadable_consent_keeps_workspace_evidence_and_returns_partial(source_
         main()
     assert outcome.value.code == 4
     result = json.loads(capsys.readouterr().out)
-    assert result['ok'] is False and 'schema_version' not in result
+    assert result['ok'] is False and result['schema_version'] == 5
     assert result['sections']['consent']['complete'] is False
     assert result['sections']['workspaces']['complete'] is True
     assert result['sources'][0]['decisions']['summary']['walk_complete'] is True
@@ -523,8 +811,16 @@ def test_sources_reports_searchable_counts_not_the_last_scan(source_home):
 def test_searchable_counts_and_read_scope_follow_availability_while_passages_stay(source_home, capsys, request):
     from argparse import Namespace
     from contextlib import closing
+    from types import SimpleNamespace
 
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.cli.commands.sources import cmd_sources
+    from daecore.retrieval.assurance_provider import (
+        FILE_CHECK,
+        FOLDER_CHECK,
+        WorkspaceLedgerProvider,
+    )
+    from daecore.security.key_material import resolve_master
     from daecore.server.scoping import resolve_workspace_selection
     from daecore.status.snapshot import build_status_snapshot
     from daecore.status.watch import observations
@@ -535,6 +831,14 @@ def test_searchable_counts_and_read_scope_follow_availability_while_passages_sta
     register_workspace(WorkspaceEntry('ws-beta', 'Beta', str(root.parent / 'other')))
     with closing(connections.open_db(home / 'index.db')) as conn:
         file_ledger.write_workspace(conn, LedgerWorkspace('ws-beta', 'a' * 64, '[]', True))
+        file_ledger.write_workspace(conn, LedgerWorkspace('ws-alpha', 'a' * 64, '[]', False,
+                                                         unlisted_folders='{"archive":"2020-01-01T00:00:00Z"}'))
+        file_ledger.write_files(conn, [
+            LedgerFile('ws-alpha', f'queued-{i}.md', 'discovered', pending='read', queued_at='2020-01-01T00:00:00Z')
+            for i in range(12)] + [LedgerFile('ws-alpha', 'empty.md', 'discovered', verdict='left_out',
+                                               reason='empty', verdict_reader='text')])
+        file_ledger.write_files(conn, [LedgerFile('ws-beta', 'queued.md', 'discovered', pending='read',
+                                                  queued_at='2026-01-01T00:00:00Z')])
         for scope in ('ws-alpha', 'ws-beta'):
             chunk_projection.insert_chunk(conn, chunk=projected_chunk(scope, workspace_id=scope, source_path='README.md'),
                                           embedding=[1.0, 0.0, 0.0], now_epoch=1)
@@ -542,6 +846,9 @@ def test_searchable_counts_and_read_scope_follow_availability_while_passages_sta
 
     watch = observations()
     request.addfinalizer(watch.close)
+    config = SimpleNamespace(index_path=home / 'index.db')
+    key = resolve_master(home=home, config=config).key
+    checks = build_builtin_catalog().health_contracts
     assert next(watch).inventory['corpus']['data']['files'] == 2
     for availability in ('missing', 'catchup', 'available'):
         registry = load_registry()
@@ -553,7 +860,25 @@ def test_searchable_counts_and_read_scope_follow_availability_while_passages_sta
         counts = build_status_snapshot(requested_root=root).inventory['corpus']['data']
         serving = resolve_workspace_selection('all').workspace_ids
         visible = availability == 'available'
+        decisions = row['decisions']
+        assert (len(decisions['entries']), decisions['remaining'], decisions['empty_files']) == (
+            (10, 3, 1) if visible else (0, 0, 0))
+        if not visible:
+            assert row['repair'] and row['availability'] == 'unavailable'
+            for mode in ({'all': True}, {'path': 'README.md'}):
+                cmd_sources(Namespace(workspace='Alpha', json=True, **mode))
+                hidden, = json.loads(capsys.readouterr().out)['sources']
+                assert hidden['decisions']['entries'] == [] and hidden.get('eligibility') is None
+        for stem, expected in (
+                (FILE_CHECK, dict(fixable_files=0, overdue_files=13 if visible else 1)),
+                (FOLDER_CHECK, dict(unlisted_folders=int(visible), overdue_folders=int(visible)))):
+            observation = WorkspaceLedgerProvider(stem, config, key).observe(checks[f'{stem}.health'])
+            assert observation.counts == expected
         assert (row['searchable_files'], row['indexed_count']) == (int(visible), int(visible))
+        states = row['decisions']['state_counts']
+        assert (states['indexed'] if states is not None else None) == (2 if visible else None)
+        beta = next(item for item in counts['workspaces'] if item['workspace_id'] == 'ws-beta')
+        assert beta['state_counts'] == dict(indexed=0, out_of_date=0, not_indexed_yet=1, left_out=0)
         assert {item['workspace_id'] for item in counts['workspaces']} == set(serving) == (
             {'ws-alpha', 'ws-beta'} if visible else {'ws-beta'})
         assert (counts['chunks'], counts['files']) == (1 + visible, 1 + visible)
@@ -568,7 +893,7 @@ def test_sources_keeps_its_decisions_when_the_searchable_count_fails(source_home
 
     from daecore.cli.commands.sources import cmd_sources
 
-    def unavailable(conn):
+    def unavailable(conn, *, serving):
         raise TimeoutError('the read deadline passed')
 
     monkeypatch.setattr('daecore.status.sources.corpus_counts', unavailable)
@@ -579,7 +904,7 @@ def test_sources_keeps_its_decisions_when_the_searchable_count_fails(source_home
     assert 'Alpha' in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(('owed', 'expected'), [(1, '1 full rescan owed'), (2, '2 full rescans owed')])
+@pytest.mark.parametrize(('owed', 'expected'), [(1, '1 full rescan due'), (2, '2 full rescans due')])
 def test_owed_rescans_read_in_the_right_number(owed, expected):
     import io
 
@@ -591,10 +916,10 @@ def test_owed_rescans_read_in_the_right_number(owed, expected):
 
 
 @pytest.mark.parametrize(('relative', 'lane', 'reason', 'shown'), [
-    ('docs/guide.md', 'discovered', None, 'now: taken by discovery'),
+    ('docs/guide.md', 'discovered', None, 'included by automatic discovery'),
     ('docs/private.md', None, 'ignore policy excludes this file',
-     'now: left out: ignore policy excludes this file'),
-    ('notes.txt', None, "unsupported discovery suffix '.txt'", "now: left out: unsupported discovery suffix '.txt'"),
+     "ignored by the rule 'private.md' in daecore.toml"),
+    ('notes.txt', None, "unsupported discovery suffix '.txt'", "ignored: unsupported discovery suffix '.txt'"),
 ])
 def test_a_path_says_which_lane_takes_it_now(source_home, capsys, relative, lane, reason, shown):
     from daecore.cli.commands.sources import render_sources

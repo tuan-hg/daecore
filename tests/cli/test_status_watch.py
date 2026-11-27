@@ -51,7 +51,7 @@ def test_status_and_watch_use_destination_glyphs(monkeypatch, encoding, watch):
         stream.flush()
         output = buffer.getvalue().decode(encoding)
     assert 'Daecore status' in output and 'incomplete' in output
-    assert ('2 queued · 1 in flight' if encoding == 'utf-8' else '2 queued - 1 in flight') in output
+    assert ('2 queued · 1 in progress' if encoding == 'utf-8' else '2 queued - 1 in progress') in output
 
 
 @pytest.mark.parametrize('json_mode', [True, False])

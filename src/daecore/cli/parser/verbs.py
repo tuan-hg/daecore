@@ -223,13 +223,13 @@ def _wire_versioning_verbs(sub, *, classifier_installed: bool = False):
     sources_p = _command(sub, 'sources')
     _workspace_option(sources_p, 'Workspace name or NAME@SUFFIX (default: all workspaces)')
     detail = sources_p.add_mutually_exclusive_group()
-    detail.add_argument('--path', help='Explain why the last scan included or skipped one file; relative to '
+    detail.add_argument('--path', help='Show one file\'s stored state and current eligibility; relative to '
                                        'the current folder, or to the workspace root with -w')
     detail.add_argument('--all', action='store_true',
-                        help='List every file the last scan saw and whether it is included; '
+                        help='Show all recorded file decisions and unlisted folders; '
                              'requires -w WORKSPACE')
     sources_p.add_argument('-v', '--verbose', action='store_true',
-                           help="Also show folders and the reason behind each file's decision")
+                           help="Also show source folders and connection details")
     sources_p.add_argument('--json', action='store_true', help=JSON_RESULT_HELP)
     sources_p.set_defaults(_skip_autonomous_housekeeping=True)
 

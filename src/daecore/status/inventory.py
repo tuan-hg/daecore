@@ -33,6 +33,8 @@ class InventoryReader:
             self._store = None
 
     def sample(self) -> dict:
+        from daecore.retrieval.workspace_resolution import serving_workspace_ids
+
         cached = time.monotonic() < self._next_refresh
         result = {}
         for section in ('memory', 'corpus'):
@@ -41,7 +43,7 @@ class InventoryReader:
             observed_at = utc_now().isoformat()
             try:
                 if section == 'corpus':
-                    serving = _serving_ids()
+                    serving = serving_workspace_ids()
                     # A dated count can be reused or retained only for the same visible membership.
                     if self._serving == serving:
                         previous = prior
@@ -93,12 +95,6 @@ class InventoryReader:
         return result
 
 
-def _serving_ids() -> tuple[str, ...]:
-    from daecore.workspace.registry import load_registry_cached
-
-    return tuple(entry.workspace_id for entry in load_registry_cached().serving_workspaces())
-
-
 def read_corpus_inventory(*, serving=None) -> dict:
     """Group corpus rows once; no payloads, vectors, source walks or writes."""
     from daecore.storage.index import connections
@@ -121,15 +117,23 @@ def read_corpus_inventory(*, serving=None) -> dict:
 
 
 def corpus_counts(conn, *, serving=None) -> list[dict]:
-    """Count only corpus passages a read scoped to all serving workspaces can reach."""
+    """Passages, searchable files and ledger states for the same serving membership as a corpus read."""
+    from daecore.retrieval.workspace_resolution import serving_workspace_ids
+    from daecore.storage.index import file_ledger
+
     if serving is None:
-        serving = _serving_ids()
-    return [dict(row) for row in conn.execute(
+        serving = serving_workspace_ids()
+    searchable = {row['workspace_id']: dict(row) for row in conn.execute(
         """SELECT workspace_id, COUNT(*) AS chunks,
                   COUNT(DISTINCT source_path) AS files
            FROM chunks WHERE memory_id IS NULL AND workspace_id IN (SELECT value FROM json_each(?))
            GROUP BY workspace_id ORDER BY workspace_id""", (json.dumps(serving),),
-    ).fetchall()]
+    )}
+    result = []
+    for scope, counts in sorted(file_ledger.file_state_counts(conn, serving).items()):
+        row = searchable.get(scope, {'workspace_id': scope, 'chunks': 0, 'files': 0})
+        result.append(dict(row, state_counts=counts))
+    return result
 
 
 def read_inventory() -> dict:

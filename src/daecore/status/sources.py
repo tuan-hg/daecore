@@ -1,11 +1,12 @@
 """Combined connection and stored file-decision observations."""
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import replace
-from datetime import timedelta
 from pathlib import Path
 
+from daecore.file_status import FIXABLE_REFUSAL_REASONS, warning_parameters
 from daecore.status.inventory import corpus_counts
 from daecore.status.snapshot import LIVE_UPDATE_TIMES
 from daecore.sync.snapshot import load_source_snapshot
@@ -21,9 +22,8 @@ SOURCES_TIMES = (
     ('sources', '[]', 'decisions', 'entries', '[]', 'since'),
     *(('watcher', *path) for path in LIVE_UPDATE_TIMES),
 )
-ATTENTION_LIMIT = 50
-FIXABLE_REFUSAL_REASONS = ('unsupported', 'malformed', 'file_limit', 'not_local', 'decoder_crash')
-FILE_WARNING_AGE = timedelta(hours=24)
+SOURCES_SCHEMA_VERSION = 5
+ATTENTION_LIMIT = 10
 
 
 class SourceSelectionError(ValueError):
@@ -64,54 +64,82 @@ def _selection(workspace, source_path, include_all, cwd):
     return entry, relative
 
 
+def _file_entry(item):
+    item.pop('listing_size', None)
+    notes = json.loads(item['notes']) if item['notes'] else {}
+    read_notes = [kind for kind in ('partial', 'recovered') if item.pop(kind)]
+    cause = item['attempt_cause'] or item['detail'] or item['reason']
+    if item['pending'] and not item['attempt_cause'] and item['state'] != 'left_out':
+        cause = {'read': 'queued', 'withdraw': 'queued for removal', 'confirm': 'queued for a deletion check',
+                 'held': 'removal on hold: run daecore sync to continue'}[item['pending']]
+    if not cause and item['state'] == 'not_indexed_yet':
+        cause = 'queued'
+    return dict(item, kind='file', cause=cause, notes=notes, read_notes=read_notes,
+                fix=FIXABLE_REFUSAL_REASONS.get(item['reason']) if item['state'] == 'left_out' else None)
+
+
 def _decisions(rows, *, source_path, include_all):
+    from daecore.retrieval.workspace_resolution import serving_workspace_ids
     from daecore.storage.index import connections, file_ledger
     from daecore.storage.index.generations import capture_generation_snapshot, observed_index_base
 
     corpus = [row for row in rows if row['kind'] == 'corpus']
     if not corpus:
-        return
+        return ()
     conn = None
+    serving = ()
     try:
+        serving = serving_workspace_ids()
         snapshot = capture_generation_snapshot(observed_index_base())
         deadline = time.monotonic() + 2.0
         conn = connections.open_db_readonly(snapshot.path, allow_wal=True, require_current_schema=True, metadata_only=True, deadline=deadline)
         conn.execute('BEGIN')
-        overdue_before = (utc_now() - FILE_WARNING_AGE).isoformat()
+        warnings = warning_parameters(utc_now())
         for row in corpus:
             try:
                 workspace_id = row['workspace_id']
+                scope = 'path' if source_path is not None else 'all' if include_all else 'attention'
+                visible = workspace_id in serving
+                if not visible:
+                    row.update(indexed_count=0, searchable_files=0)
                 summary = file_ledger.read_workspace(conn, workspace_id)
                 if summary is None:
-                    row['decisions_error'] = 'no workspace survey has been recorded'
+                    if visible:
+                        row['decisions_error'] = 'no workspace survey has been recorded'
                     continue
                 limit = None if source_path or include_all else ATTENTION_LIMIT
-                entries = file_ledger.file_decisions(conn, workspace_id, source_path=source_path,
-                                                     attention_limit=None if limit is None else limit + 1,
-                                                     fixable_reasons=FIXABLE_REFUSAL_REASONS, overdue_before=overdue_before)
-                truncated = limit is not None and len(entries) > limit
+                files = file_ledger.file_decisions(conn, workspace_id, source_path=source_path, attention_limit=limit,
+                                                   **warnings) if visible else []
+                listed = files[0]['listing_size'] if limit is not None and files else len(files)
+                entries = [_file_entry(item) for item in files]
+                folders = []
+                if source_path is None and visible:
+                    folders = file_ledger.folder_decisions(conn, (workspace_id,), overdue_before=warnings['overdue_before'])
+                    entries.extend(folders)
+                    entries.sort(key=lambda item: (limit is not None and not item['needs_attention'], item['source_path']))
+                remaining = max(0, listed + len(folders) - limit) if limit is not None else 0
                 row['decisions'] = {
                     'generation': snapshot.generation,
                     'summary': {'walk_complete': summary.walk_complete, 'last_sweep_at': summary.last_sweep_at,
                                 'last_full_check_at': summary.last_full_check_at, 'policy_owed': summary.policy_owed},
-                    'entries': entries[:limit] if truncated else entries,
-                    'entries_truncated': truncated,
-                    'entry_scope': 'path' if source_path is not None else 'all' if include_all else 'attention',
+                    'state_counts': None, 'entries': entries[:limit], 'remaining': remaining,
+                    'empty_files': file_ledger.empty_file_count(conn, workspace_id) if visible else 0,
+                    'entries_truncated': bool(remaining),
+                    'entry_scope': scope,
                 }
                 row['last_reconciled_at'] = summary.last_sweep_at
-                if not summary.walk_complete:
-                    row['decisions_error'] = summary.walk_error or 'file enumeration was incomplete'
             except Exception as exc:  # noqa: BLE001 - another workspace may still be readable
                 row['decisions_error'] = str(exc)
         # The searchable numbers status reports, not the last scan's tally. A
         # whole-index count runs last, so a slow one cannot cost the decisions.
         try:
-            searchable = {counts['workspace_id']: counts for counts in corpus_counts(conn)}
+            searchable = {counts['workspace_id']: counts for counts in corpus_counts(conn, serving=serving)}
         except Exception:  # noqa: BLE001 - the decisions stand without their counts
-            return
+            return serving
         for row in corpus:
             if row['decisions'] is not None:
                 counts = searchable.get(row['workspace_id'], {})
+                row['decisions']['state_counts'] = counts.get('state_counts')
                 row['indexed_count'] = counts.get('chunks') or 0
                 row['searchable_files'] = counts.get('files') or 0
     except Exception as exc:  # noqa: BLE001 - source connections survive an unavailable index
@@ -120,6 +148,7 @@ def _decisions(rows, *, source_path, include_all):
     finally:
         if conn is not None:
             conn.close()
+    return serving
 
 
 def _eligibility(entry, relative: str) -> dict:
@@ -134,8 +163,13 @@ def _eligibility(entry, relative: str) -> dict:
         root, root / relative, declarations=policy.sources, discovers=policy.discovery.enabled,
         ignore_rules=WorkspaceIgnore(root, policy.ignore_patterns),
     )
-    return {'path': verdict.rel_path, 'lane': verdict.lane, 'declared_by': verdict.owner,
-            'also_declared_by': list(verdict.also), 'reason': verdict.reason}
+    result = {'path': verdict.rel_path, 'lane': verdict.lane, 'declared_by': verdict.owner,
+              'also_declared_by': list(verdict.also), 'reason': verdict.reason}
+    if verdict.ignored:
+        result['state'] = 'ignored'
+        if verdict.ignore_rule:
+            result['ignore_rule'] = verdict.ignore_rule
+    return result
 
 
 def build_sources_snapshot(*, workspace=None, source_path=None, include_all=False, cwd=None) -> dict:
@@ -157,13 +191,15 @@ def build_sources_snapshot(*, workspace=None, source_path=None, include_all=Fals
         row['decisions'] = None
         row['decisions_error'] = None
         row['searchable_files'] = None
-    _decisions(rows, source_path=relative, include_all=include_all)
+    serving = _decisions(rows, source_path=relative, include_all=include_all)
     eligibility_error = None
     if relative is not None:
-        try:
-            eligibility = _eligibility(entry, relative)
-        except Exception as exc:  # noqa: BLE001 - the stored decisions stand without it
-            eligibility, eligibility_error = None, str(exc)
+        eligibility = None
+        if entry.workspace_id in serving:
+            try:
+                eligibility = _eligibility(entry, relative)
+            except Exception as exc:  # noqa: BLE001 - the stored decisions stand without it
+                eligibility_error = str(exc)
         for row in rows:
             row['eligibility'] = eligibility
     sections = {name: {'complete': error is None, 'error': error}

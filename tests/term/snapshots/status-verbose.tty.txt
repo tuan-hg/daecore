@@ -32,7 +32,8 @@ Memory
   agent memory  266 · Claude Code 200 · Codex 66
 
 Workspaces
-  repo  124 files · 986 chunks · /work/repo
+  repo  124 searchable files · 986 passages · 0 out of date · 0 not indexed yet
+        · 0 left out · /work/repo
 
 System
      hardware  not yet measured
@@ -80,6 +81,6 @@ checked 4 days ago (stale)
      managed backup  256 MiB · incompatible with this runtime
   unrecognized file  256 MiB · unsupported format
   · 5 more retained files — daecore status --json -v for details
-  · Workspace file updates — 2 queued · 1 in flight
+  · Workspace file updates — 2 queued · 1 in progress
 
 ✓ 1 workspace · 1,248 usable memories · <t>

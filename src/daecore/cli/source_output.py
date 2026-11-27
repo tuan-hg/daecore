@@ -55,11 +55,11 @@ def _emit_status_pending(
             continue
         counter_labels = {
             'queue_depth': 'queued',
-            'inflight': 'in flight',
+            'inflight': 'in progress',
             'blocked_scopes': 'blocked',
         }
         detail = f' {term.glyph("·", stream)} '.join(
-            f'{term.count(value, "full rescan")} owed' if field == 'dirty_scopes'
+            f'{term.count(value, "full rescan")} due' if field == 'dirty_scopes'
             else f'{value:,} {counter_labels[field]}'
             for field, value in counters.items()
         )
@@ -68,8 +68,8 @@ def _emit_status_pending(
     if pending_unknown:
         term.step(
             'info',
-            'Pending work',
-            detail='unknown until an admitted watcher is running',
+            'Pending updates',
+            detail='the background service did not report the number yet',
             stream=stream,
         )
 

@@ -1,16 +1,17 @@
 Sources
 
-Workspaces
-  Atlas  connected · 124 files · 986 chunks
+Workspace
+  Atlas  connected · 124 searchable files · 986 passages
+
+Needs attention
+  ▲ notes/scan.pdf — Left out · no extractable text
+    fix: Convert the file to a supported format.
 
 Agent memory
   Claude Code · Atlas  connected · 200 memories
                 Codex  connected · 66 memories
   · 1 more Claude Code memory folder found, not connected
     daecore sources -v for details
-
-Files in Atlas
-  ▲ notes/scan.pdf — left out: no extractable text
 
 ▲ automatic sync on · 1 workspace · 2 agent memory sources · needs attention ·
   <t>

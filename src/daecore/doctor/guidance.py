@@ -121,6 +121,8 @@ _REASON_ACTIONS = {
     "repair_execution_active": "Retry `daecore doctor` after the active operation finishes.",
     "required_model_missing": _MODEL_REPAIR_ACTION,
     "retrieval_generation_inconsistent": "Run `daecore refresh --all`.",
+    'workspace_files_need_attention': 'Run `daecore sources`.',
+    'workspace_folders_overdue': 'Run `daecore sources`.',
     "retrieval_generation_missing": "Run `daecore refresh --all`.",
     "retrieval_index_unusable": "Run `daecore refresh --all`.",
     "runtime_artifacts_stale": "Run `daecore update`.",

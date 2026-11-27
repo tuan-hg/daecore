@@ -436,31 +436,78 @@ def passage_faults(conn):
             yield f'{workspace_id}: {key} has passages built under another owner than its row records'
 
 
+_FILE_STATE = """CASE WHEN verdict IS NULL THEN 'not_indexed_yet'
+                      WHEN verdict = 'indexed' AND attempt_cause IS NOT NULL THEN 'out_of_date'
+                      ELSE verdict END"""
+_LISTED_FILE = "needs_attention OR state != 'indexed' OR pending = 'held' OR partial OR recovered"
+_EMPTY_FILE = "verdict IS 'left_out' AND reason IS 'empty'"
+_SINCE = 'COALESCE(queued_at, attempted_at, verdict_at, observed_at)'
+_FIXABLE = "state = 'left_out' AND reason IN (SELECT value FROM json_each(?))"
+_OVERDUE = ("(state IN ('out_of_date', 'not_indexed_yet') OR (state = 'indexed' AND pending = 'read')) "
+            "AND julianday(since) < julianday(?)")
+
+
+def empty_file_count(conn, workspace_id: str) -> int:
+    return conn.execute(f"SELECT COUNT(*) FROM ledger_files WHERE workspace_id=? AND {_EMPTY_FILE}",
+                        (workspace_id,)).fetchone()[0]
+
+
+def folder_decisions(conn, workspace_ids, *, overdue_before: str) -> list[dict]:
+    query = """SELECT j.key, j.value, julianday(j.value) < julianday(?)
+               FROM ledger_workspaces w, json_each(w.unlisted_folders) j
+               WHERE w.workspace_id IN (SELECT value FROM json_each(?))"""
+    params = [overdue_before, json.dumps(workspace_ids)]
+    return [dict(kind='folder', source_path=path, since=since, needs_attention=bool(overdue))
+            for path, since, overdue in conn.execute(query, params)]
+
+
+def file_warning_counts(conn, workspace_ids, *, fixable_reasons, overdue_before: str) -> dict[str, int]:
+    """Count every actionable file in the served ledger, independent of the display limit."""
+    fixable, overdue = conn.execute(f"""
+        WITH decisions AS (SELECT {_FILE_STATE} AS state, pending, reason, {_SINCE} AS since FROM ledger_files
+                           WHERE workspace_id IN (SELECT value FROM json_each(?)))
+        SELECT COUNT(*) FILTER (WHERE {_FIXABLE}), COUNT(*) FILTER (WHERE {_OVERDUE}) FROM decisions
+    """, (json.dumps(workspace_ids), json.dumps(fixable_reasons), overdue_before)).fetchone()
+    return dict(fixable_files=fixable, overdue_files=overdue)
+
+
+def file_state_counts(conn, workspace_ids) -> dict[str, dict]:
+    """Count states for the requested workspaces, including those with no searchable passages."""
+    query = f"""SELECT workspace_id, {_FILE_STATE} AS state, COUNT(*)
+                FROM ledger_files WHERE workspace_id IN (SELECT value FROM json_each(?))
+                GROUP BY workspace_id, state"""
+    counts = {scope: dict(indexed=0, out_of_date=0, not_indexed_yet=0, left_out=0)
+              for scope in workspace_ids}
+    for scope, state, files in conn.execute(query, (json.dumps(list(counts)),)):
+        counts[scope][state] = files
+    return counts
+
+
 def file_decisions(conn, workspace_id: str, *, source_path: str | None, attention_limit: int | None,
                    fixable_reasons: tuple[str, ...], overdue_before: str) -> list[dict]:
-    """Read stored file states, putting warnings first when the caller bounds the list."""
-    query = """WITH decisions AS (
+    """Read stored states. Bounded rows carry the size of the full selection and put warnings first."""
+    query = f"""WITH decisions AS (
         SELECT source_path, lane, source_name, verdict, reason, detail, notes, pending, attempt_cause,
-               passage_count, queued_at, COALESCE(queued_at, attempted_at, verdict_at, observed_at) AS since,
-               CASE WHEN verdict IS NULL THEN 'not_indexed_yet'
-                    WHEN verdict = 'indexed' AND attempt_cause IS NOT NULL THEN 'out_of_date'
-                    ELSE verdict END AS state
+               passage_count, queued_at, {_SINCE} AS since,
+               {_FILE_STATE} AS state,
+               (json_array_length(notes, '$.omissions') > 0
+                OR notes ->> '$.skipped_records' > 0 OR notes ->> '$.malformed_records' > 0
+                OR notes ->> '$.partial' NOT IN (0, '')) AS partial,
+               (notes ->> '$.recovered' NOT IN (0, '')) AS recovered
         FROM ledger_files WHERE workspace_id=?"""
     params = [workspace_id]
     if source_path is not None:
         query += ' AND source_path=?'
         params.append(source_path)
-    query += """)
-        SELECT decisions.*,
-               ((state = 'left_out' AND reason IN (SELECT value FROM json_each(?)))
-                OR (state IN ('out_of_date', 'not_indexed_yet') AND julianday(since) < julianday(?))) AS needs_attention
+    counting = 'COUNT(*) OVER () AS listing_size,' if attention_limit is not None else ''
+    query += f""")
+        SELECT decisions.*, {counting}
+               (({_FIXABLE}) OR ({_OVERDUE})) AS needs_attention
         FROM decisions"""
     params.extend((json.dumps(fixable_reasons), overdue_before))
     if attention_limit is not None:
         # A capped list feeds the workspace warning too. Neutral rows must never hide its last warning.
-        query += """ WHERE pending IS NOT NULL OR attempt_cause IS NOT NULL OR verdict IS NULL
-                        OR (verdict IS 'left_out' AND reason IS NOT 'empty') OR notes IS NOT NULL
-                     ORDER BY needs_attention DESC, source_path LIMIT ?"""
+        query += f" WHERE ({_LISTED_FILE}) AND NOT ({_EMPTY_FILE}) ORDER BY needs_attention DESC, source_path LIMIT ?"
         params.append(attention_limit)
     else:
         query += ' ORDER BY source_path'
@@ -543,6 +590,10 @@ __all__ = [
     'init_file_ledger',
     'mark',
     'file_decisions',
+    'empty_file_count',
+    'file_warning_counts',
+    'folder_decisions',
+    'file_state_counts',
     'mark_counts',
     'membership',
     'passage_faults',

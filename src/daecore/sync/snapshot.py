@@ -103,14 +103,14 @@ class SourceSnapshot:
         )
 
 def _record_needs_action(record: SourceRecord) -> bool:
-    """Only admitted sources create synchronization obligations."""
+    """An agent memory folder creates synchronization obligations once connected."""
 
     if record.kind == 'native' and record.consent == 'unconsented':
         return False
     return record.lifecycle in _ACTIONABLE_LIFECYCLES
 
 
-def _admitted_watcher_families(
+def _enabled_watcher_families(
     records: tuple[SourceRecord, ...],
 ) -> frozenset[str]:
     families: set[str] = set()
@@ -140,7 +140,7 @@ def _watcher_pending_unknown(
 ) -> bool:
     """Say when no live observer can prove its pending-work count."""
 
-    families = _admitted_watcher_families(records)
+    families = _enabled_watcher_families(records)
     if not families:
         return False
     if not daemon_alive:
@@ -172,7 +172,7 @@ def _watcher_needs_action(
 
     if not automatic or not daemon_alive:
         return False
-    for family in _admitted_watcher_families(records):
+    for family in _enabled_watcher_families(records):
         evidence = watcher.get(family)
         if not isinstance(evidence, dict) or evidence.get('state') != 'active':
             continue
@@ -533,7 +533,7 @@ def _native_discovered_record(
         last_reconciled_at=None,
         imported_count=None,
         indexed_count=None,
-        watcher={'state': 'not_admitted', 'family': 'native'},
+        watcher={'state': 'not_connected', 'family': 'native'},
         repair=(
             'daecore sync connect '
             f'{command_argument(discovered.source_ref)}'

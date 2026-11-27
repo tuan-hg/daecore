@@ -140,7 +140,7 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     step.observe(info)
     if step.observed['observed_locality'] == 'nonlocal':
         # Reading it would download it: left out on what was observed, and never opened.
-        return step.leave_out('not_local', 'the content is not on this device', fingerprint=None)
+        return step.leave_out('not_local', 'the file content is not on this device', fingerprint=None)
     with _captured(path, config.repo_root, info, run) as (capture, copy, failure):
         if isinstance(failure, SourceTooLarge):
             step.observe(failure.info)
@@ -354,7 +354,7 @@ class _Step:
         # Time limits, memory limits and a decoder that cannot start never count toward leaving a file out.
         crashes = ((base.attempt_crashes or 0) if same_bytes else 0) + int(crashed)
         if crashed and fingerprint is not None and crashes >= CRASHES_TO_LEAVE_OUT:
-            return self.leave_out('decoder_crash', 'the document crashed two fresh decoders',
+            return self.leave_out('decoder_crash', 'the document reader stopped unexpectedly two times',
                                   fingerprint=fingerprint)
         count = base.attempt_count + 1 if pending else 1
         row = replace(

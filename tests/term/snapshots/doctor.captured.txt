@@ -17,6 +17,8 @@ Checking Daecore
     ✓ Search updates
   Search index · <t>
     ✓ Index integrity
+    ✓ Workspace files
+    ✓ Workspace folders
   Background services · <t>
     ✓ Agent connections
     ✓ Agent memory sync
@@ -34,7 +36,7 @@ Checking Daecore
   Backups & recovery · <t>
     ✓ Backups and restore
 
-✓ 25 passed · <t>
+✓ 27 passed · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
@@ -57,6 +59,8 @@ Checking Daecore
     ✓ Search updates
   Search index · <t>
     ✓ Index integrity
+    ✓ Workspace files
+    ✓ Workspace folders
   Background services · <t>
     ✓ Agent connections
     ✓ Agent memory sync
@@ -74,7 +78,7 @@ Checking Daecore
   Backups & recovery · <t>
     ✓ Backups and restore
 
-▲ 24 passed · 1 could not run · <t>
+▲ 26 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
@@ -94,6 +98,8 @@ Checking Daecore
     ✓ Search updates
   Search index · <t>
     ✓ Index integrity
+    ✓ Workspace files
+    ✓ Workspace folders
   Background services · <t>
     ✓ Agent connections
     ✓ Agent memory sync
@@ -117,4 +123,4 @@ Checking Daecore
            `daecore doctor`. For a separate manual copy, run
            `daecore memory backup <path>`.
 
-✗ 24 passed · 1 failed · <t>
+✗ 26 passed · 1 failed · <t>

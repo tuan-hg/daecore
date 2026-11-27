@@ -202,13 +202,15 @@ def _marked(text: str, codes: tuple[str, ...], stream) -> str:
     )
 
 
-def _wrap_copy(text: str, width: int) -> list[str]:
+def _wrap_copy(text: str, width: int, *, keep_together: tuple[str, ...] = ()) -> list[str]:
     """Wrap interface copy to ``width`` cells. A backticked command is never
     split: one wider than the row keeps a line of its own, whole, so it still
     copies as one command when the terminal soft-wraps it."""
     if width <= 0:
         return [text]
     held = _BACKTICKED.sub(lambda match: match[0].replace(' ', _HELD_SPACE), text)
+    for phrase in keep_together:
+        held = held.replace(phrase, phrase.replace(' ', _HELD_SPACE))
     rows: list[str] = []
     run: list[str] = []
     for word in held.split(' '):
@@ -479,6 +481,7 @@ def step(
     persistent: bool = False,
     path: str | None = None,
     fix: str | None = None,
+    keep_together: tuple[str, ...] = (),
     stream=None,
 ) -> None:
     """One step row: success is quiet, anomalies carry a mark.
@@ -521,7 +524,7 @@ def step(
             head = inline
         else:
             room = max(8, width - _visible_len(indent))
-            beneath.extend(indent + _marked(chunk, (), s) for chunk in _wrap_copy(detail, room))
+            beneath.extend(indent + _marked(chunk, (), s) for chunk in _wrap_copy(detail, room, keep_together=keep_together))
     rows = [_wrap_row(head, width, hang=indent) if tty else head]
     rows.extend(beneath)
     if path:

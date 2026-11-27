@@ -11,9 +11,9 @@ branch on outcome without parsing prose:
     success:  {"ok": true,  <payload fields...>}
     failure:  {"ok": false, "error": "<message>"[, ...]}
 
-Only surfaces with a real version-checking reader supply ``schema_version``.
-The version belongs to that boundary; ordinary command output has no separate
-manual counter. Error envelopes stay parseable even when admission fails.
+A surface supplies ``schema_version`` when a reader checks it or its published
+contract calls for a version. Error envelopes carry that version even when
+admission fails.
 
 The manifest separates shared-envelope contracts (:data:`CONTRACTED`), stable
 command-owned schemas (:data:`DIRECT_CONTRACTED`), and best-effort output

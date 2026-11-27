@@ -58,8 +58,12 @@ daecore doctor
 Doctor checks that Daecore works, not what memory holds: `daecore memory health`
 lists the memories whose sources need a second look.
 
-- Doctor exits `1` when a diagnosis fails or is incomplete, and `130` when
-  interrupted. A finding that only needs attention does not make it fail.
+- A completed Doctor run exits `3` for a left-out file that you can repair, a
+  file that has waited more than 24 hours for a read, or a folder that Daecore
+  has been unable to list for more than 24 hours. This includes an indexed file
+  that is waiting for Daecore to read an edit. Run `daecore sources` for the
+  paths. Other findings that only need attention exit `0`. A failed or
+  incomplete diagnosis exits `1`, and an interrupted one exits `130`.
 - Missing keys or unreadable files can leave dependent checks unavailable while
   the others finish.
 - Temporary GPU pressure can leave model checks unavailable without meaning the

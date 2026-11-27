@@ -81,6 +81,7 @@ holds, and a source test cannot establish which bytes an installation holds.
 |---|---|---|
 | MCP inputs and replies | Tool declarations and [generated result schemas](../../src/daecore/server/result_catalog.py) | No manual counter: discovery serves the current feature profile and a digest of the output schemas. |
 | `status --json` | `STATUS_SCHEMA_VERSION` in [status/snapshot.py](../../src/daecore/status/snapshot.py) | The installation verifier rejects an unexpected version; update both sides and their tests. |
+| `sources --json` | `SOURCES_SCHEMA_VERSION` in [status/sources.py](../../src/daecore/status/sources.py) | Advance when the workspace or file-decision result changes shape. The same version identifies success and failure envelopes. |
 | Ordinary CLI results | [Shared result emission](../../src/daecore/cli/machine.py) and command-owned results | No counter. Keep success, refusal, interruption and unknown-outcome meanings together. |
 | `doctor --json` | `DOCTOR_JSON_SCHEMA_VERSION` in [doctor/contracts.py](../../src/daecore/doctor/contracts.py) | The installation verifier rejects an unexpected version; update both sides and their tests. |
 | Export file and encrypted manifest | `EXPORT_FILE_VERSION` in [export_file.py](../../src/daecore/transfer/export_file.py) | The header bounds the work needed to open the file; the manifest binds what the export holds. |

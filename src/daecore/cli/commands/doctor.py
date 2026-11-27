@@ -131,7 +131,12 @@ def cmd_doctor(args, *, config_override=None) -> int:
     if (result.scan.completeness is ScanCompleteness.INTERRUPTED and result.blocker
             and result.blocker['reason_code'] == 'operator_interrupted'):
         return exit_codes.INTERRUPTED
-    return exit_codes.FAILED if result.verdict is DoctorVerdict.FAILED or not result.completed else exit_codes.OK
+    if result.verdict is DoctorVerdict.FAILED or not result.completed:
+        return exit_codes.FAILED
+    if any(check.reason_code in {'workspace_files_need_attention', 'workspace_folders_overdue'}
+           and check.verdict is DoctorVerdict.ATTENTION for area in result.areas for check in area.checks):
+        return exit_codes.DRIFT
+    return exit_codes.OK
 
 
 def waiting_notice():

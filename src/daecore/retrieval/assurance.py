@@ -1,6 +1,8 @@
 """Assurance declarations owned by indexing and retrieval."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 from daecore.assurance.contracts import (
     AgentCapabilityDeclaration,
     ApplicabilityPolicy,
@@ -18,6 +20,8 @@ from daecore.assurance.declarations import FeatureDeclarations
 
 _CAPABILITY_ID = "index.retrieval"
 _PROVIDER_ID = "index.retrieval.provider"
+FILE_CHECK = "index.workspace_files"
+FOLDER_CHECK = "index.workspace_folders"
 
 
 def assurance_declarations() -> FeatureDeclarations:
@@ -64,10 +68,13 @@ def assurance_declarations() -> FeatureDeclarations:
         repair_recipe_ids=(),
         privacy_class=EvidencePrivacyClass.CONTENT_FREE,
     )
+    checks = (health, *(replace(health, health_id=f"{stem}.health", provider_id=f"{stem}.provider",
+                                public_name=name, finding_policy=FindingPolicy(stem))
+                        for stem, name in ((FILE_CHECK, "Workspace files"), (FOLDER_CHECK, "Workspace folders"))))
     return FeatureDeclarations(
         capabilities=(capability,),
-        health_contracts=(health,),
-        provider_ids=(_PROVIDER_ID,),
+        health_contracts=checks,
+        provider_ids=tuple(check.provider_id for check in checks),
         agent_capabilities=(
             AgentCapabilityDeclaration(
                 family_id="continuity.recall",

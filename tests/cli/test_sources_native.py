@@ -170,7 +170,7 @@ def test_live_pending_work_is_visible_without_failing_an_active_worker(capsys):
     rendered = capsys.readouterr().out
     assert 'Agent memory updates' in rendered
     assert '2 queued' in rendered
-    assert '1 in flight' in rendered
+    assert '1 in progress' in rendered
 
 
 def test_blocked_live_queue_is_drift_not_ordinary_progress():
@@ -331,7 +331,7 @@ def test_sources_lists_newly_detected_source_with_copyable_connect_action(
             last_reconciled_at=None,
             imported_count=None,
             indexed_count=None,
-            watcher={'state': 'not_admitted', 'family': 'native'},
+            watcher={'state': 'not_connected', 'family': 'native'},
             repair=f'daecore sync connect {source_ref}',
         ),),
         pending_unknown=False,
@@ -384,6 +384,7 @@ def test_unreadable_unconnected_source_is_informational_not_drift(capsys):
 
     assert rc == exit_codes.OK
     assert record.lifecycle == LIFECYCLE_UNAVAILABLE
+    assert record.watcher['state'] == 'not_connected'
     assert record.repair is None
     assert '1 Claude Code memory folder found, not connected' in ' '.join(plain.out.split())
     assert 'daecore sync' not in plain.err
@@ -449,7 +450,7 @@ def test_sources_is_read_only(tmp_path, monkeypatch):
 
 
 def test_sources_intentionally_off_stays_ok_when_pending_is_unknown(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, capsys,
 ):
     from daecore.sync.snapshot import SourceSnapshot
 
@@ -466,6 +467,7 @@ def test_sources_intentionally_off_stays_ok_when_pending_is_unknown(
     with patch('daecore.status.sources.load_source_snapshot', return_value=snapshot):
         rc = cmd_sources(SimpleNamespace(json=False))
     assert rc == exit_codes.OK
+    assert 'the background service did not report the number yet' in ' '.join(capsys.readouterr().out.split())
 
 
 def test_sources_names_native_items_the_daemon_could_not_mirror(tmp_path, monkeypatch, capsys):

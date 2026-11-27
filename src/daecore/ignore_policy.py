@@ -31,6 +31,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 _SLASH = ord('/')
 _BACKSLASH = ord('\\')
@@ -261,7 +262,9 @@ def _regex(
     return re.compile(b''.join(pieces), re.DOTALL)
 
 
-_Decision = tuple[int, bool]
+class _Decision(NamedTuple):
+    index: int
+    excludes: bool
 
 
 @dataclass(frozen=True)
@@ -346,7 +349,7 @@ def _compile(text: str, base: str, fold: bool) -> _CompiledLines:
                 table = folder_paths if folders_only else paths
             else:
                 table = folder_names if folders_only else names
-            table[line.lower() if fold else line] = (index, excludes)
+            table[line.lower() if fold else line] = _Decision(index, excludes)
         elif not whole_path and line[0] == _STAR and not _WILDCARDS.intersection(line[1:]):
             suffix = line[1:]
             wildcards.append(_Rule(
@@ -383,6 +386,7 @@ class PatternList:
     text: str
     base: str = ''
     ignore_case: bool = False
+    source: str = field(default='', compare=False)
     _lines: _CompiledLines = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -408,8 +412,8 @@ class PatternList:
         material = (self._lines.prefix, self.ignore_case, self._lines.matching_rules)
         return hashlib.sha256(repr(material).encode('ascii')).hexdigest()
 
-    def _last_match(self, path: bytes, folded: bytes, *, is_dir: bool) -> bool | None:
-        """Whether the last line matching ``path`` excludes it; None if none does."""
+    def _last_match(self, path: bytes, folded: bytes, *, is_dir: bool) -> _Decision | None:
+        """The winning line index and its decision."""
         lines = self._lines
         key = folded if self.ignore_case else path
         if lines.prefix:
@@ -423,15 +427,15 @@ class PatternList:
         if is_dir:
             hits.append(lines.folder_names.get(name_key))
             hits.append(lines.folder_paths.get(key))
-        best_index, best = -1, None
+        best = None
         for hit in hits:
-            if hit is not None and hit[0] > best_index:
-                best_index, best = hit
+            if hit is not None and (best is None or hit.index > best.index):
+                best = hit
         for rule in reversed(lines.wildcards):
-            if rule.index < best_index:
+            if best is not None and rule.index < best.index:
                 break
             if (is_dir or not rule.folders_only) and rule.matches(path, name, name_key):
-                return rule.excludes
+                return _Decision(rule.index, rule.excludes)
         return best
 
     def may_match_inside(self, folder: str) -> bool:
@@ -513,6 +517,11 @@ class IgnoreRules(_FolderChecks):
 
     def decide(self, rel_path: str, *, is_dir: bool) -> bool | None:
         """Whether the last line matching ``rel_path`` excludes it; None if none matches."""
+        hit = self.match(rel_path, is_dir=is_dir)
+        return hit[1].excludes if hit else None
+
+    def match(self, rel_path: str, *, is_dir: bool) -> tuple[PatternList, _Decision] | None:
+        """The list and line that decide the path after precedence and negation."""
         path = _encode(_normalized(rel_path))
         if not path:
             return None
@@ -520,7 +529,7 @@ class IgnoreRules(_FolderChecks):
         for patterns in reversed(self.lists):
             decision = patterns._last_match(path, folded, is_dir=is_dir)
             if decision is not None:
-                return decision
+                return patterns, decision
         return None
 
     def excludes(self, rel_path: str, *, is_dir: bool) -> bool:
@@ -579,7 +588,7 @@ def coverage_excludes(scopes: tuple, rel_path: str, *, is_dir: bool) -> bool | N
                 actual, actual.lower(), is_dir=length < len(parts) or is_dir,
             )
             if decision is not None:
-                if decision:
+                if decision.excludes:
                     return True
                 break
     return False
@@ -903,10 +912,27 @@ class WorkspaceIgnore(_FolderChecks):
         rules = self._folder_rules(path.rpartition('/')[0])
         if is_dir and is_linked_worktree(self._root / path):
             return True
-        decision = self._toml_rules(rules.ignore_case).decide(path, is_dir=is_dir)
-        if decision is None and rules.repository is not None:
-            decision = rules.rules.decide(rules.repository_path(path), is_dir=is_dir)
-        return bool(decision)
+        match = self._match(rules, path, is_dir=is_dir)
+        return bool(match and match[1].excludes)
+
+    def _match(self, rules, path, *, is_dir):
+        match = self._toml_rules(rules.ignore_case).match(path, is_dir=is_dir)
+        if match is None and rules.repository is not None:
+            match = rules.rules.match(rules.repository_path(path), is_dir=is_dir)
+        return match
+
+    def exclusion_rule(self, rel_path: str) -> dict | None:
+        """Explain the same winning rule as a walk, including an excluded ancestor."""
+        folder = self.excluded_ancestor(rel_path)
+        path = folder or rel_path
+        if folder and is_linked_worktree(self._root / folder):
+            return {'source': 'linked worktree', 'pattern': None, 'path': folder}
+        match = self._match(self._folder_rules(path.rpartition('/')[0]), path, is_dir=folder is not None)
+        if match is None or not match[1].excludes:
+            return None
+        patterns, (index, _) = match
+        line = patterns.text.removeprefix('\ufeff').split('\n')[index].removesuffix('\r')
+        return {'source': patterns.source, 'pattern': line, 'path': path}
 
     def read_rules_for(self, rel_path: str) -> None:
         """Read the ignore files that decide ``rel_path`` itself, without deciding it.
@@ -922,7 +948,7 @@ class WorkspaceIgnore(_FolderChecks):
         rules = self._patterns.get(ignore_case)
         if rules is None:
             rules = self._patterns[ignore_case] = IgnoreRules(
-                (PatternList(self._text, ignore_case=ignore_case),),
+                (PatternList(self._text, ignore_case=ignore_case, source='daecore.toml'),),
             )
         return rules
 
@@ -943,7 +969,7 @@ class WorkspaceIgnore(_FolderChecks):
                 continue
             text = self._ignore_text(path, in_tree=False, listed_when_absent=True)
             if text is not None:
-                lists.append(PatternList(text, ignore_case=repository.ignore_case))
+                lists.append(PatternList(text, ignore_case=repository.ignore_case, source=str(path)))
         return lists
 
     def _root_rules(self) -> _FolderRules:
@@ -964,13 +990,13 @@ class WorkspaceIgnore(_FolderChecks):
             base = '/'.join(parts[:depth])
             text = self._ignore_text(top / base / '.gitignore', in_tree=True, listed_when_absent=True)
             if text is not None:
-                lists.append(PatternList(text, base=base, ignore_case=repository.ignore_case))
+                lists.append(PatternList(text, base=base, ignore_case=repository.ignore_case, source=str(top / base / '.gitignore')))
         # A registered folder its repository ignores stays outside that repository.
         if offset and IgnoreRules(tuple(lists)).is_ignored(offset, is_dir=True):
             return outside
         text = self._ignore_text(self._root / '.gitignore', in_tree=True, listed_when_absent=True)
         if text is not None:
-            lists.append(PatternList(text, base=offset, ignore_case=repository.ignore_case))
+            lists.append(PatternList(text, base=offset, ignore_case=repository.ignore_case, source=str(self._root / '.gitignore')))
         return _FolderRules(
             repository, '', f'{offset}/' if offset else '', IgnoreRules(tuple(lists)),
             repository.ignore_case,
@@ -1004,7 +1030,7 @@ class WorkspaceIgnore(_FolderChecks):
             lists = self._repository_lists(repository)
             text = self._ignore_text(path / '.gitignore', in_tree=True, listed_when_absent=True)
             if text is not None:
-                lists.append(PatternList(text, ignore_case=repository.ignore_case))
+                lists.append(PatternList(text, ignore_case=repository.ignore_case, source=str(path / '.gitignore')))
             return _FolderRules(
                 repository, f'{folder}/', '', IgnoreRules(tuple(lists)), repository.ignore_case,
             )
@@ -1014,7 +1040,7 @@ class WorkspaceIgnore(_FolderChecks):
         if text is None:
             return parent
         own = PatternList(
-            text, base=parent.repository_path(folder), ignore_case=parent.ignore_case,
+            text, base=parent.repository_path(folder), ignore_case=parent.ignore_case, source=str(path / '.gitignore'),
         )
         return replace(parent, rules=IgnoreRules(parent.rules.lists + (own,)))
 

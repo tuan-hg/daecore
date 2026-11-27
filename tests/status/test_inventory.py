@@ -174,6 +174,7 @@ def test_corpus_counts_files_per_workspace_and_refuses_damaged_publication(tmp_p
     assert result['chunks'] == 3 and result['files'] == 2
     assert result['workspaces'][0] == {
         'workspace_id': 'ws-one', 'files': 1, 'chunks': 2,
+        'state_counts': {'indexed': 0, 'out_of_date': 0, 'not_indexed_yet': 0, 'left_out': 0},
     }
     with closing(InventoryReader()) as observer:
         first = observer.sample()

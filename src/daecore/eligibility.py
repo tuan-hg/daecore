@@ -51,6 +51,7 @@ class ExcludedPath:
     reason: str                # human-readable, e.g. 'matched skip-dir node_modules'
     # False when the path could not be resolved or its details read: it was left out without being examined.
     examined: bool = True
+    by_ignore_rule: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -165,6 +166,7 @@ def _policy_exclusion(rel_path: str, ignore_rules: WorkspaceIgnore,
         return ExcludedPath(
             rel_path=rel_path,
             reason=f'ignore policy excludes directory {excluded_folder!r}',
+            by_ignore_rule=True,
         )
     ignore_rules.read_rules_for(rel_path)
     suffix = discovery_suffix(rel_path)
@@ -174,7 +176,7 @@ def _policy_exclusion(rel_path: str, ignore_rules: WorkspaceIgnore,
             reason=f'unsupported discovery suffix {suffix or "<none>"!r}',
         )
     if ignore_rules.excludes(rel_path, is_dir=False):
-        return ExcludedPath(rel_path=rel_path, reason='ignore policy excludes this file')
+        return ExcludedPath(rel_path=rel_path, reason='ignore policy excludes this file', by_ignore_rule=True)
     return None
 
 
@@ -522,6 +524,8 @@ class PathVerdict:
     owner: str | None = None           # the first declaration that selects it
     also: tuple[str, ...] = ()         # later declarations that also select it
     reason: str | None = None          # why no lane takes it
+    ignore_rule: dict | None = None
+    ignored: bool = False                 # eligibility conclusively excludes this file
 
 
 def decide_path(
@@ -560,10 +564,11 @@ def decide_path(
     if reason := _unseen_reason(rel_path, declared.unlisted, declared.unexamined):
         return PathVerdict(rel_path, reason=reason)
     if not discovers or ignore_rules is None:
-        return PathVerdict(rel_path, reason='no declared source selects it and discovery is off')
+        return PathVerdict(rel_path, reason='no declared source selects it and discovery is off', ignored=True)
     decision = consider_discovered(root, path, ignore_rules=ignore_rules)
     if isinstance(decision, ExcludedPath):
-        return PathVerdict(rel_path, reason=decision.reason)
+        rule = ignore_rules.exclusion_rule(decision.rel_path) if decision.by_ignore_rule else None
+        return PathVerdict(rel_path, reason=decision.reason, ignore_rule=rule, ignored=decision.examined)
     return PathVerdict(decision.rel_path, 'discovered')
 
 

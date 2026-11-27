@@ -577,13 +577,18 @@ def render_status(snapshot, *, verbose=False, stream=None):
     rows = []
     for workspace in snapshot.workspaces:
         count = by_workspace.get(workspace['workspace_id'], {})
-        detail = (f"{term.count(count.get('files') or 0, 'file')} {dot} "
-                  f"{term.count(count.get('chunks') or 0, 'chunk')}"
+        detail = (f"{term.count(count.get('files') or 0, 'searchable file')} {dot} "
+                  f"{term.count(count.get('chunks') or 0, 'passage')}"
                   if corpus is not None else 'file totals unavailable')
         if workspace['disabled']:
             detail += f' {dot} disabled'
         elif workspace['availability'] != 'available':
             detail += f" {dot} {workspace['availability'].replace('_', ' ')}"
+        elif corpus is not None:
+            states = count.get('state_counts', {})
+            detail += f" {dot} " + f" {dot} ".join(
+                f"{states.get(state, 0):,} {state.replace('_', ' ')}"
+                for state in ('out_of_date', 'not_indexed_yet', 'left_out'))
         if verbose:
             detail += f" {dot} {Path(workspace['root'])}"
         rows.append((workspace['name'], detail))

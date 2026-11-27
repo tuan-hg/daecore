@@ -323,9 +323,9 @@ Show connected sources and which files each workspace includes
 |---|---|
 | `-h, --help` | Show help |
 | `-w, --workspace WORKSPACE` | Workspace name or NAME@SUFFIX (default: all workspaces) |
-| `--path PATH` | Explain why the last scan included or skipped one file; relative to the current folder, or to the workspace root with -w |
-| `--all` | List every file the last scan saw and whether it is included; requires -w WORKSPACE |
-| `-v, --verbose` | Also show folders and the reason behind each file's decision |
+| `--path PATH` | Show one file's stored state and current eligibility; relative to the current folder, or to the workspace root with -w |
+| `--all` | Show all recorded file decisions and unlisted folders; requires -w WORKSPACE |
+| `-v, --verbose` | Also show source folders and connection details |
 | `--json` | Emit a JSON result |
 
 ```bash
@@ -366,7 +366,7 @@ daecore doctor -v
 daecore doctor --json
 ```
 
-Exit codes: 0 checks completed without failure; 1 failed or incomplete; 2 invalid usage; 130 cancelled
+Exit codes: 0 checks completed without failure or actionable file or folder findings; 1 failed or incomplete; 2 invalid usage; 3 workspace files or folders need attention; 130 cancelled
 
 ## `daecore search`
 

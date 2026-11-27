@@ -24,7 +24,7 @@ Memory
   agent memory  266 · Claude Code 200 · Codex 66
 
 Workspaces
-  repo  124 files · 986 chunks
-  · Workspace file updates — 2 queued · 1 in flight
+  repo  124 searchable files · 986 passages · 0 out of date · 0 not indexed yet · 0 left out
+  · Workspace file updates — 2 queued · 1 in progress
 
 ✓ 1 workspace · 1,248 usable memories · <t>

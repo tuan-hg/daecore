@@ -205,7 +205,8 @@ COMMANDS: Mapping[str, CommandHelp] = MappingProxyType({
         'Check that every part of Daecore works',
         notes=('Checks settings, models, storage, search, agent apps and backups.',),
         examples=('daecore doctor', 'daecore doctor -v', 'daecore doctor --json'),
-        exits={_OK: 'checks completed without failure', _FAILED: 'failed or incomplete'},
+        exits={_OK: 'checks completed without failure or actionable file or folder findings',
+               _DRIFT: 'workspace files or folders need attention', _FAILED: 'failed or incomplete'},
     ),
     'status': CommandHelp(
         'Show installation and workspace status; -v for details',

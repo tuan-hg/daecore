@@ -8,8 +8,10 @@ from pathlib import Path
 from daecore import exit_codes, term
 from daecore.cli import machine
 from daecore.cli.source_output import render_watcher, source_app, source_name
+from daecore.file_status import describe
 from daecore.memory.native_folders import leaving_note
 from daecore.status.sources import (
+    SOURCES_SCHEMA_VERSION,
     SOURCES_TIMES,
     SourceSelectionError,
     build_sources_snapshot,
@@ -37,13 +39,48 @@ def _state(row) -> str:
     }.get(row['lifecycle'], 'not connected')
 
 
-def _decision(item) -> tuple[str, str]:
-    """One stored file decision: its state and the reason in plain words."""
-    state = item['pending'] or ('waiting' if item['attempt_cause'] else item['verdict']) or 'waiting'
-    reason = item['attempt_cause'] or item['detail'] or item['reason'] or 'awaiting a file check'
-    if item['notes']:
-        reason += f" ({item['notes']})"
-    return state.replace('_', ' '), reason
+def _state_label(state, read_notes):
+    if state == 'indexed' and 'partial' in read_notes:
+        label = 'Partially indexed'
+    else:
+        label = state.replace('_', ' ').capitalize()
+    return f'{label} from a damaged file' if 'recovered' in read_notes else label
+
+
+def _entry_details(item, dot, since):
+    if item['kind'] == 'folder':
+        return f"Cannot list this folder since {since}", None
+    state = item['state']
+    details = [_state_label(state, item['read_notes'])]
+    cause = describe(item['cause']) if item['cause'] and (state != 'indexed' or item['pending']) else None
+    if state == 'indexed' and item['pending'] == 'read' and cause == 'queued':
+        cause = 'queued for a read'
+    dated = item['since'] and (state in {'out_of_date', 'not_indexed_yet'} or item['pending'])
+    if cause and dated and cause.startswith('queued'):
+        details.append(f'{cause} since {since}')
+    else:
+        details.extend(part for part in (cause, f'since {since}' if dated else None) if part)
+    if state == 'out_of_date':
+        details.append('search uses the previous version')
+    if item['read_notes']:
+        notes = item['notes']
+        details.extend(f"{str(note).replace('_', ' ')} not indexed" for note in notes.get('omissions', ()))
+        for key, label in (('skipped_records', 'not indexed'), ('malformed_records', 'damaged, not indexed')):
+            if n := notes.get(key):
+                details.append(f"{term.count(n, 'record')} {label}")
+        if isinstance(notes.get('recovered'), str):
+            details.append(notes['recovered'])
+    if item['passage_count'] is not None:
+        details.append(term.count(item['passage_count'], 'passage'))
+    return f' {dot} '.join(details), item['fix']
+
+
+def _render_entry(item, dot):
+    since = term.format_when(item['since']) if item['since'] else None
+    detail, fix = _entry_details(item, dot, since)
+    term.step('warn' if item['needs_attention'] else 'info', item['source_path'],
+              detail=detail, fix=fix, keep_together=(f'queued since {since}', f'since {since}') if since else (),
+              stream=sys.stdout)
 
 
 def _unrecognized(row) -> str | None:
@@ -59,8 +96,8 @@ def _source_rows(row, dot, *, verbose):
     """One panel row per source; -v adds its folders."""
     details = [_state(row)]
     if row['kind'] == 'corpus' and row['searchable_files'] is not None:
-        details.append(f"{term.count(row['searchable_files'], 'file')} {dot} "
-                       f"{term.count(row['indexed_count'], 'chunk')}")
+        details.append(f"{term.count(row['searchable_files'], 'searchable file')} {dot} "
+                       f"{term.count(row['indexed_count'], 'passage')}")
     elif row['kind'] == 'native' and row['imported_count'] is not None:
         details.append(term.count(row['imported_count'], 'memory', 'memories'))
     missing = row.get('missing_folders') or ()
@@ -107,14 +144,20 @@ def _render_unconnected(found, *, verbose, listed) -> None:
 
 
 def _eligibility_phrase(eligibility) -> str:
-    """Which lane takes the file now, or why none does."""
+    """Which rule includes the file now, or why none does."""
     if eligibility['lane'] == 'declared':
         also = eligibility['also_declared_by']
-        return f"taken by declared source {eligibility['declared_by']}" + (
+        return f"included by declared source {eligibility['declared_by']}" + (
             f" (also selected by {', '.join(also)})" if also else '')
     if eligibility['lane'] == 'discovered':
-        return 'taken by discovery'
-    return f"left out: {eligibility['reason']}"
+        return 'included by automatic discovery'
+    if rule := eligibility.get('ignore_rule'):
+        if rule['pattern'] is not None:
+            return f"ignored by the rule {rule['pattern']!r} in {rule['source']}"
+        return f"ignored: {rule['path']} is a linked Git worktree"
+    if eligibility.get('state') == 'ignored':
+        return f"ignored: {eligibility['reason']}"
+    return eligibility['reason']
 
 
 def _render_decisions(row, dot) -> None:
@@ -124,23 +167,27 @@ def _render_decisions(row, dot) -> None:
                   detail=row['decisions_error'], stream=sys.stdout)
     decisions = row['decisions']
     eligibility = row.get('eligibility')
+    if decisions and decisions['entry_scope'] == 'attention' and decisions['empty_files']:
+        term.step('info', f"{term.count(decisions['empty_files'], 'empty file')} left out", stream=sys.stdout)
     if not eligibility and (not decisions or not (decisions['entries'] or decisions['entries_truncated'])):
         return
-    term.section(f"Files in {row['display_attribution']}", stream=sys.stdout)
-    if eligibility:
-        term.step('info', eligibility['path'], detail=f'now: {_eligibility_phrase(eligibility)}', stream=sys.stdout)
+    term.section('Needs attention' if decisions and decisions['entry_scope'] == 'attention' else
+                 f"Files in {row['display_attribution']}", stream=sys.stdout)
     for item in decisions['entries'] if decisions else ():
-        state, phrase = _decision(item)
-        detail = f'{state}: {phrase}'
-        if item['passage_count'] is not None:
-            detail += f" {dot} {term.count(item['passage_count'], 'chunk')}"
-        term.step('warn' if item['needs_attention'] else 'info',
-                  item['source_path'], detail=detail, stream=sys.stdout)
+        _render_entry(item, dot)
+    if eligibility:
+        current = _eligibility_phrase(eligibility)
+        if decisions and decisions['entries']:
+            term.paragraph(current, indent=4, stream=sys.stdout)
+        else:
+            if decisions and eligibility['lane']:
+                current += ' (not indexed yet)'
+            term.step('info', eligibility['path'], detail=current, stream=sys.stdout)
     if decisions and decisions['entries_truncated']:
         from daecore.workspace.scope import command_argument
 
-        term.step('info', 'More file decisions available',
-                  detail=f"daecore sources -w {command_argument(row['source_ref'])} --all",
+        term.step('info', f"{decisions['remaining']:,} more",
+                  detail=f"to show all, run `daecore sources -w {command_argument(row['source_ref'])} --all`",
                   stream=sys.stdout)
 
 
@@ -154,8 +201,13 @@ def render_sources(payload, *, verbose=False):
     for label, rows, sections in (('Workspaces', corpus, ('workspaces',)),
                                   ('Agent memory', connected, ('consent', 'discovery'))):
         if rows:
-            term.panel(label, [line for row in rows for line in _source_rows(row, dot, verbose=verbose)],
-                       stream=sys.stdout)
+            if label == 'Workspaces':
+                for row in rows:
+                    term.panel('Workspace', _source_rows(row, dot, verbose=verbose), stream=sys.stdout)
+                    _render_decisions(row, dot)
+            else:
+                term.panel(label, [line for row in rows for line in _source_rows(row, dot, verbose=verbose)],
+                           stream=sys.stdout)
             continue
         incomplete = any(not payload['sections'].get(name, {'complete': True})['complete'] for name in sections)
         term.section(label, stream=sys.stdout)
@@ -163,20 +215,19 @@ def render_sources(payload, *, verbose=False):
                   'Source list unavailable' if incomplete else 'None connected', stream=sys.stdout)
     if found:
         _render_unconnected(found, verbose=verbose, listed=bool(connected))
-    for row in corpus:
-        _render_decisions(row, dot)
     for name, section in payload['sections'].items():
         if not section['complete'] and name != 'file_decisions':
             term.step('warn', f"{name.replace('_', ' ').capitalize()} unavailable",
                       detail=section['error'], stream=sys.stdout)
     if payload['scope']['workspace_id'] and (payload['watcher'] or payload['pending_unknown']):
-        term.section('Installation updates', stream=sys.stdout)
+        term.section('Live updates', stream=sys.stdout)
     render_watcher(payload['watcher'], pending_unknown=payload['pending_unknown'])
     automatic = payload['policy']['automatic']
     summary = (f"automatic sync {'on' if automatic is True else 'off' if automatic is False else 'unavailable'} "
                f"{dot} {term.count(len(corpus), 'workspace')} {dot} "
                f"{term.count(len(connected), 'agent memory source')}")
-    suffix = f' {dot} incomplete' if not payload['complete'] else f' {dot} needs attention' if payload['needs_action'] else ''
+    suffix = (f' {dot} report incomplete' if not payload['complete'] else
+              f' {dot} needs attention' if payload['needs_action'] else '')
     term.summary(summary + suffix, ok=True if payload['complete'] and not payload['needs_action'] else None,
                  stream=sys.stdout)
 
@@ -190,13 +241,13 @@ def cmd_sources(args) -> int:
             )
     except (SourceSelectionError, WorkspaceSelectorError) as exc:
         if getattr(args, 'json', False):
-            machine.emit_error(str(exc), code='source_selection')
+            machine.emit_error(str(exc), schema_version=SOURCES_SCHEMA_VERSION, code='source_selection')
         else:
             term.step('fail', str(exc), stream=sys.stderr)
         return exit_codes.USAGE
     except Exception as exc:  # noqa: BLE001 - a machine call always has one complete envelope
         if getattr(args, 'json', False):
-            machine.emit_error(str(exc))
+            machine.emit_error(str(exc), schema_version=SOURCES_SCHEMA_VERSION)
         else:
             term.step('fail', 'Sources unavailable', detail=str(exc), stream=sys.stderr)
         return exit_codes.FAILED
@@ -207,10 +258,10 @@ def cmd_sources(args) -> int:
 
         shown = shown_times(payload, SOURCES_TIMES, calendar())
         if result == exit_codes.OK:
-            machine.emit_success(shown)
+            machine.emit_success(shown, schema_version=SOURCES_SCHEMA_VERSION)
         else:
             machine.emit_error('source information is incomplete' if not payload['complete'] else
-                               'source state needs attention', **shown)
+                               'source state needs attention', schema_version=SOURCES_SCHEMA_VERSION, **shown)
     else:
         render_sources(payload, verbose=bool(getattr(args, 'verbose', False)))
     return result
