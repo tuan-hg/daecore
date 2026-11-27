@@ -30,6 +30,8 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from typing import Literal
 
+from markdown_it.token import Token
+
 from daecore.documents._html import html_fragment
 from daecore.documents._markdown import declared_name, mask_front_matter
 from daecore.documents._markdown import markdown as _parser
@@ -170,8 +172,16 @@ def outline_document(text: str, *, markdown: bool, heading_attributes: bool = Tr
     positions = TextPositions(text)
     if not markdown:
         return _plain_outline(text, positions)
+    outline, _ = parse_markdown_outline(positions, heading_attributes=heading_attributes, locate_blocks=False)
+    return outline
 
-    tokens = _parser().parse(mask_front_matter(text))
+
+def parse_markdown_outline(
+    positions: TextPositions, *, heading_attributes: bool = True, locate_blocks: bool = True,
+) -> tuple[DocumentOutline, list[Token]]:
+    """Outline normalized text and return the same block tokens for readers of its units."""
+    text = positions.text
+    tokens = _parser(locate_blocks=locate_blocks).parse(mask_front_matter(text))
     slugs = SlugCounter()
     headings: list[_Heading] = []
     loose: list[tuple[str, AnchorKind, int]] = []
@@ -266,7 +276,7 @@ def outline_document(text: str, *, markdown: bool, heading_attributes: bool = Tr
         tuple(anchors),
         links_from_tokens(tokens, text, positions, starts),
         declared_name(text),
-    )
+    ), tokens
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,4 +368,5 @@ __all__ = [
     'OutlineEntry',
     'match_heading',
     'outline_document',
+    'parse_markdown_outline',
 ]

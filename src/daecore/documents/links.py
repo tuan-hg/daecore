@@ -41,7 +41,7 @@ from urllib.parse import unquote, urlsplit
 
 from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
 from daecore.documents._html import html_fragment
-from daecore.documents._markdown import markdown, mask_front_matter
+from daecore.documents._markdown import markdown, mask_front_matter, table_cell_ranges
 from daecore.documents.text import TextPositions
 from daecore.evidence_identity import CANONICAL_BODY_LENGTH, MINIMUM_LOOKUP_LENGTH
 
@@ -381,17 +381,7 @@ def _row_cells(text: str, positions: TextPositions, line: int) -> list[tuple[int
     end = positions.line_char(following) - 1 if following < positions.line_count else positions.char_length
     row = text[start:end]
     offset = _ROW_CONTAINER.match(row).end()
-    cells, cursor = [], offset
-    for index in range(offset, len(row)):
-        if row[index] == '|' and (index == 0 or row[index - 1] != '\\'):
-            cells.append((cursor, index))
-            cursor = index + 1
-    cells.append((cursor, len(row)))
-    if len(cells) > 1 and row[offset:].lstrip().startswith('|') and not row[cells[0][0]:cells[0][1]].strip():
-        cells = cells[1:]
-    if len(cells) > 1 and row.rstrip().endswith('|') and not row[cells[-1][0]:].strip():
-        cells = cells[:-1]
-    return [(start + cell_start, start + cell_end) for cell_start, cell_end in cells]
+    return table_cell_ranges(row[offset:], start + offset)
 
 
 def _cell_offsets(source: str, content: str) -> list[int] | None:

@@ -84,6 +84,11 @@ class DocumentText:
             raise ValueError('a document needs a SHA-256 input digest and normalized line ends')
         object.__setattr__(self, '_positions', TextPositions(self.text))
 
+    @property
+    def positions(self) -> TextPositions:
+        """The normalized line and UTF-8 positions shared with this revision's outline."""
+        return self._positions
+
     @classmethod
     def from_bytes(cls, raw: bytes, *, strict: bool = False) -> DocumentText:
         raw = bytes(raw)

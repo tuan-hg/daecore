@@ -58,8 +58,8 @@ LEAF_IMPORTABLE_LEAVES = {
 # relay consumers. Runtime admission is also stdlib-only and cannot import
 # its relay callers; its standalone control helpers are generated from them.
 LEAF_FOUNDATIONS = {
-    # Document ranges follow the shared decoder's encoding and replacement decisions.
-    'documents': {'text_decoding'},
+    # Readers use the shared byte decoder and convert authored timestamps to UTC before taking the day.
+    'documents': {'text_decoding', 'time_utils'},
     # The eligibility survey selects corpus files with the shared walker and the workspace's ignore rules.
     'eligibility': {'filesystem_walk', 'ignore_policy'},
     # Coverage proofs reuse the ignore matcher and name eligibility rules.
