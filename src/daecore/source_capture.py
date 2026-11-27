@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from daecore import input_budget
-from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
+from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES, TEXT_HEAD_BYTES
 from daecore.file_read import FileChangedError, open_checked_regular
 from daecore.input_budget import (
     DocumentLimitExceeded,
@@ -114,8 +114,8 @@ def _capture_open(fd, info, path, *, destination, retain, max_bytes) -> SourceCa
         if not block:
             raise FileChangedError(f'{path}: source changed during capture')
         digest.update(block)
-        if len(head) < 32768:
-            head.extend(block[:32768 - len(head)])
+        if len(head) < TEXT_HEAD_BYTES:
+            head.extend(block[:TEXT_HEAD_BYTES - len(head)])
         if kept is not None:
             kept.extend(block)
         if destination is not None:

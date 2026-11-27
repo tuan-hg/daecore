@@ -3,11 +3,14 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import Literal
 
 from markdown_it.token import Token
 
+from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
 from daecore.documents._markdown import front_matter, front_matter_scalars, table_cell_ranges
 from daecore.documents._reader_metadata import reader_metadata
+from daecore.documents._text_input import inspect_text
 from daecore.documents.model import (
     DocumentUnit,
     ReaderAnchor,
@@ -20,6 +23,7 @@ from daecore.documents.model import (
 )
 from daecore.documents.outline import DocumentOutline, parse_markdown_outline
 from daecore.documents.ranges import DocumentText, TextRange
+from daecore.documents.record_units import literal_record_text
 from daecore.documents.text import TextPositions
 
 
@@ -121,14 +125,31 @@ def _metadata(front, options, stem, sections):
 
 def read_markdown(raw: bytes, filename: str | Path, options: Mapping[str, object] | None = None) -> ReaderResult:
     """Read captured bytes. The filename supplies metadata fallbacks and is never opened."""
-    document = DocumentText.from_bytes(raw)
+    return _markdown_result(DocumentText.from_bytes(raw), Path(filename), options or {}, 'markdown')
+
+
+def read_declared_prose(raw: bytes, filename: str | Path, options: Mapping[str, object] | None = None) -> ReaderResult:
+    """Read a declared source outside the format table as CommonMark, retaining its written blocks."""
+    path = Path(filename)
+    if path.suffix.lower() in PARSER_DOCUMENT_SUFFIXES:
+        raise ValueError(f'{path.suffix} has its own reader')
+    document, refusal = inspect_text(raw)
+    if refusal:
+        return ReaderResult(document, 'records', disposition='unsupported', reason=refusal)
+    return _markdown_result(document, path, options or {}, 'records')
+
+
+def _markdown_result(document: DocumentText, path: Path, options: Mapping[str, object],
+                     storage: Literal['markdown', 'records']) -> ReaderResult:
     positions = document.positions
     outline, tokens = parse_markdown_outline(positions)
     sections = _sections(outline, positions)
     front = front_matter(document.text)
     units, notes = _units(tokens, positions, sections, front)
-    title, lead, day = _metadata(front, options or {}, Path(filename).stem, sections)
+    title, lead, day = _metadata(front, options, path.stem, sections)
     links = tuple(ReaderLink.from_written(link, positions) for link in outline.links)
-    return ReaderResult(document, 'markdown', units, sections, links, notes,
+    retained = (tuple(literal_record_text(document.text, u.span.start, u.span.end) for u in units)
+                if storage == 'records' else ())
+    return ReaderResult(document, storage, units, sections, links, notes, retained_units=retained,
                         disposition='parsed' if units else 'empty', title=title, lead=lead, date=day,
                         anchors=_anchors(outline, positions))

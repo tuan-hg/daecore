@@ -5,6 +5,13 @@ import hashlib
 import json
 
 
+def literal_record_text(text: str, start: int, end: int) -> str:
+    """Keep a located line or block verbatim, removing only its final normalized line ending."""
+    if end > start and text[end - 1] == '\n':
+        end -= 1
+    return text[start:end]
+
+
 def _validate(units):
     if (not isinstance(units, tuple) or not units
             or any(not isinstance(text, str) or not text for text in units)):

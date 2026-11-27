@@ -25,18 +25,6 @@ class _Block:
     level: int | None = None
 
 
-def _paragraphs(lines, first, end):
-    while first < end:
-        if not lines[first].strip():
-            first += 1
-            continue
-        last = first + 1
-        while last < end and lines[last].strip():
-            last += 1
-        yield _Block('paragraph', first, last)
-        first = last
-
-
 def _nonblank_end(lines, first):
     end = first
     while end < len(lines) and lines[end].strip():
@@ -202,12 +190,13 @@ def read_markup(raw: bytes, filename: str | Path, options: Mapping[str, object] 
     structural = _rst(lines) if suffix == '.rst' else _prefixed(lines, org=suffix == '.org')
 
     def blocks():
+        paragraphs = document.positions.paragraph_lines
         first = 0
         for block in structural:
-            yield from _paragraphs(lines, first, block.first)
+            yield from (_Block('paragraph', lo, hi) for lo, hi in paragraphs(first, block.first))
             yield block
             first = block.end
-        yield from _paragraphs(lines, first, len(lines))
+        yield from (_Block('paragraph', lo, hi) for lo, hi in paragraphs(first, len(lines)))
 
     units = []
     headings = []

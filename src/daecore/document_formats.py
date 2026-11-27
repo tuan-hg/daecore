@@ -2,6 +2,16 @@
 
 from __future__ import annotations
 
+TEXT_HEAD_BYTES = 32 * 1024
+
+
+def text_format_refusal(head: str) -> str | None:
+    """The existing text-format check on the decoded capture head."""
+    if '\x00' in head or head.lstrip().startswith(('%PDF-', 'PK\x03\x04')):
+        return 'binary_or_mismatched_document_format'
+    return None
+
+
 MARKDOWN_DOCUMENT_SUFFIXES: frozenset[str] = frozenset({
     ".md",
     ".markdown",
@@ -45,4 +55,6 @@ __all__ = [
     "DOCUMENT_EXTRACTION_SUFFIXES",
     "PARSER_DOCUMENT_SUFFIXES",
     "PLAINTEXT_DOCUMENT_SUFFIXES",
+    "TEXT_HEAD_BYTES",
+    "text_format_refusal",
 ]

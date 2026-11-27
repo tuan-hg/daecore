@@ -82,6 +82,20 @@ class TextPositions:
             return self.char_length
         return self._char_starts[line]
 
+    def paragraph_lines(self, first: int = 0, end: int | None = None):
+        """Half-open line ranges of contiguous nonblank paragraphs inside the requested lines."""
+        end = self.line_count if end is None else end
+        start = None
+        for line in range(first, end):
+            if self.text[self.line_char(line):self.line_char(line + 1)].strip():
+                if start is None:
+                    start = line
+            elif start is not None:
+                yield start, line
+                start = None
+        if start is not None:
+            yield start, end
+
     def char_to_byte(self, offset: int) -> int:
         """UTF-8 byte offset of a character offset."""
         if offset < 0 or offset > self.char_length:

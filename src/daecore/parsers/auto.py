@@ -25,6 +25,8 @@ from daecore.document_formats import (
     DOCUMENT_EXTRACTION_SUFFIXES,
     MARKDOWN_DOCUMENT_SUFFIXES,
     PLAINTEXT_DOCUMENT_SUFFIXES,
+    TEXT_HEAD_BYTES,
+    text_format_refusal,
 )
 from daecore.file_read import lexical_path
 from daecore.input_budget import DocumentLimitExceeded, bounded_parse, charge
@@ -133,15 +135,6 @@ class ParseOutcome:
                if self.extraction is not None else {}),
         }
 
-# Shape detection scores independent graded signals over a widened 32 KB head
-# so structure below a large preamble is not missed by the former 8 KB window.
-# The argmax shape wins; the top-2 RELATIVE margin is the confidence.
-# This replaces the older ordered first-match chain, which matched a broad shape
-# (sections) before its more specific one. NOTE: a compacted archive is detected
-# by labelled-bullet DENSITY + its `## Archived` group header (near the top), NOT
-# by the window size — its only `## date - Title` header can sit past 32 KB.
-_HEAD_BYTES = 32768
-
 
 @dataclass(frozen=True)
 class _InputInspection:
@@ -227,7 +220,10 @@ def score_shapes(path: Path, content: str) -> tuple[dict[Shape, float], tuple[st
     incident headers but zero `- **Label:**` bullets is not an incident log (its
     extractor would yield nothing), so it falls through to `sections`.
     """
-    head = content[:_HEAD_BYTES]
+    # The widened window includes structure below a long preamble. A compacted
+    # archive can put its first date-title beyond it, so the group header and
+    # labelled bullets near the top also contribute to its score.
+    head = content[:TEXT_HEAD_BYTES]
     n_bold = len(_BOLD_LABEL_BULLET.findall(head))
     n_incident_hdr = len(_INCIDENT_HEADER.findall(head))
     n_group = len(_GROUP_HEADER.findall(head))
@@ -403,9 +399,9 @@ def _parse_inspected(
         data = document.text.encode('utf-8')
         charge(allocation=len(data) * 8, work=len(data))
     else:
-        if inspection.head.lstrip().startswith(('%PDF-', 'PK\x03\x04')) or '\x00' in inspection.head:
+        if reason := text_format_refusal(inspection.head):
             return ParseOutcome([], ShapeVerdict('unknown', 'ABSTAIN'), 'unsupported',
-                                'binary_or_mismatched_document_format', inspection.sha256, inspection.byte_count)
+                                reason, inspection.sha256, inspection.byte_count)
         verdict = detect_shape(filepath, inspection.head)
     shape = verdict.shape
     if inspection.byte_count == 0:
