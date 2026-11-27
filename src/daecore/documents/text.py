@@ -28,10 +28,10 @@ _WHITESPACE_RUN = re.compile(r'\s+')
 _POSITION_BLOCK_CHARS = 1024
 
 
-def normalize_document_text(text: str) -> str:
-    """Line endings as LF and no leading byte-order mark; nothing else changes."""
+def normalize_document_text(text: str, *, strip_bom: bool = True) -> str:
+    """Fold line endings to LF. Strip a signature unless decoding already consumed it."""
     text = text.replace('\r\n', '\n').replace('\r', '\n')
-    return text[1:] if text.startswith(_BYTE_ORDER_MARK) else text
+    return text[1:] if strip_bom and text.startswith(_BYTE_ORDER_MARK) else text
 
 
 def document_words(text: str) -> str:

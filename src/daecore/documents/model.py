@@ -1,0 +1,190 @@
+"""The facts a reader takes from one captured document, before search passages are cut."""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from daecore.documents.links import LinkForm, LinkKind, TargetKind
+from daecore.documents.ranges import DocumentText, Passage, PassageRun, TextRange
+
+
+@dataclass(frozen=True, slots=True)
+class SourceLocation:
+    """Coordinates in the original source. Lines are zero-based and half-open."""
+
+    lines: tuple[int, int] | None = None
+    page: int | None = None
+    slide: int | None = None
+    part: str | None = None
+    block: int | None = None
+    record_ordinal: int | None = None
+    pointer: str | None = None
+    occurrences: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class TableCell:
+    span: TextRange
+    row: int
+    column: int
+    row_span: int = 1
+    column_span: int = 1
+
+    def __post_init__(self):
+        if min(self.row, self.column) < 0 or min(self.row_span, self.column_span) < 1:
+            raise ValueError('invalid table cell position or extent')
+
+
+@dataclass(frozen=True, slots=True)
+class ValueSubstitution:
+    """One source spelling that contributes different text to a decoded value."""
+
+    spelling: TextRange
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class RecordValue:
+    """A value in its captured document. Only transformations need extra storage."""
+
+    kind: Literal['string', 'number', 'boolean', 'null', 'array', 'object']
+    spelling: TextRange
+    document: DocumentText
+    location: SourceLocation
+    key: TextRange | None = None
+    quoted: bool = False
+    substitutions: tuple[ValueSubstitution, ...] = ()
+
+    def __post_init__(self):
+        start, end = self.spelling.start, self.spelling.end
+        source = self.document.text
+        if self.spelling.space != 'document' or end > len(source):
+            raise ValueError('value spelling must be in its document')
+        if self.quoted:
+            if end - start < 2 or source[start] != '"' or source[end - 1] != '"':
+                raise ValueError('quoted value needs its opening and closing quotes')
+            start += 1
+            end -= 1
+        for change in self.substitutions:
+            span = change.spelling
+            if span.space != 'document' or not start <= span.start < span.end <= end:
+                raise ValueError('value substitutions must be ordered inside its content')
+            start = span.end
+
+    @property
+    def rendered(self) -> Passage:
+        """Build runs for this request. Other values keep just their source coordinates."""
+        start = self.spelling.start + int(self.quoted)
+        end = self.spelling.end - int(self.quoted)
+        if not self.substitutions:
+            return Passage.literal(self.document, start, end)
+        runs = []
+        for change in self.substitutions:
+            before = change.spelling.start
+            if start < before:
+                runs.append(PassageRun(self.document.text[start:before], 'literal', TextRange('document', start, before)))
+            runs.append(PassageRun(change.text, 'value', change.spelling))
+            start = change.spelling.end
+        if start < end:
+            runs.append(PassageRun(self.document.text[start:end], 'literal', TextRange('document', start, end)))
+        return Passage(self.document, tuple(runs))
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentUnit:
+    kind: Literal['heading', 'paragraph', 'list item', 'code', 'table', 'record', 'note', 'front matter', 'line']
+    span: TextRange
+    location: SourceLocation
+    level: int | None = None
+    generated_role: str | None = None
+    cells: tuple[TableCell, ...] = ()
+    values: tuple[RecordValue, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Section:
+    """An explicit heading. Parent indexes the ordered headings, or is None for a top-level heading."""
+
+    span: TextRange
+    title: str
+    level: int
+    parent: int | None
+    own_end: int
+    subtree_end: int
+
+
+@dataclass(frozen=True, slots=True)
+class ReaderLink:
+    """A written link in document characters. The owner of stored byte spans is WrittenLink."""
+
+    span: TextRange
+    form: LinkForm
+    kind: LinkKind
+    target_kind: TargetKind
+    target: str
+    fragment: str | None = None
+    section: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReaderNote:
+    """A located recovery or omission. Extent counts the named measure, or is unknown."""
+
+    kind: Literal['recovered', 'omission']
+    reason: str
+    location: SourceLocation
+    extent: int | None
+    measure: str
+    span: TextRange | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReaderResult:
+    document: DocumentText
+    storage_kind: Literal['text', 'markdown', 'records']
+    # A reader can keep compact offsets and supply rows on demand. Validation
+    # and subsequent consumers each iterate the same ordered, repeatable sequence.
+    units: Sequence[DocumentUnit] = ()
+    outline: tuple[Section, ...] = ()
+    links: tuple[ReaderLink, ...] = ()
+    notes: tuple[ReaderNote, ...] = ()
+
+    def __post_init__(self):
+        def check(span, within=None):
+            if span.space != 'document' or span.end > len(self.document.text):
+                raise ValueError('reader ranges must address the normalized document')
+            if within is not None and not within.start <= span.start <= span.end <= within.end:
+                raise ValueError('range outside its owning unit or value')
+
+        if self.storage_kind not in ('text', 'markdown', 'records'):
+            raise ValueError('unknown document storage kind')
+        if not isinstance(self.units, Sequence):
+            raise ValueError('reader units must be a repeatable sequence')
+        previous_start = 0
+        for unit in self.units:
+            check(unit.span)
+            if unit.span.start < previous_start:
+                raise ValueError('units must be in document order')
+            previous_start = unit.span.start
+            if unit.kind == 'heading' and (unit.level is None or unit.level < 1):
+                raise ValueError('heading unit needs a positive level')
+            for cell in unit.cells:
+                check(cell.span, unit.span)
+            for value in unit.values:
+                check(value.spelling, unit.span)
+                if value.key is not None:
+                    check(value.key, unit.span)
+                if value.document is not self.document:
+                    raise ValueError('record value belongs to another document')
+        for ordinal, entry in enumerate(self.outline):
+            check(entry.span)
+            if entry.level < 1 or not entry.span.end <= entry.own_end <= entry.subtree_end <= len(self.document.text):
+                raise ValueError('invalid heading bounds or level')
+            if entry.parent is not None and not 0 <= entry.parent < ordinal:
+                raise ValueError('heading parent must precede its child')
+        for link in self.links:
+            check(link.span)
+        for note in self.notes:
+            if note.span is not None:
+                check(note.span)
