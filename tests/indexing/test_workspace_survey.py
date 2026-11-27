@@ -341,6 +341,27 @@ def test_a_declared_entry_that_cannot_be_examined_keeps_its_name_and_visible_sib
 
 
 @pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+def test_a_folders_first_failure_survives_an_unexamined_entry_above_it(tmp_path):
+    from tests.indexing.test_sweep import _DISCOVERY, _T0, _Workspace
+
+    key = 'docs/private/a.md'
+    work = _Workspace(tmp_path, {key: _NOTE.encode()}, stanza=_DISCOVERY)
+    with _listings(unlistable=work.root / 'docs/private'):
+        assert not work.sweep(_T0).complete
+    with _unexamined_entry(work.root / 'docs'):
+        survey = work.survey()
+        assert set(survey.unexamined) == {'docs'} and not survey.unlisted
+        assert not work.sweep(_T0 + timedelta(hours=23)).complete
+    with _listings(unlistable=work.root / 'docs/private'):
+        assert not work.sweep(_T0 + timedelta(hours=25)).complete
+    history = json.loads(work.workspace().unlisted_folders)
+    assert {path: datetime.fromisoformat(at) for path, at in history.items()} == {'docs/private': _T0}
+    assert work.row(key).verdict == 'indexed'
+    assert work.sweep(_T0 + timedelta(hours=26)).complete
+    assert json.loads(work.workspace().unlisted_folders) == {}
+
+
+@pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
 def test_discovery_cannot_claim_files_behind_an_unlisted_declared_link(tmp_path):
     from tests.indexing.test_sweep import _DECLARED, _DISCOVERY, _T0, _Workspace
 
