@@ -108,12 +108,13 @@ def _fake_git(walk_stdout: str, tracked=None):
             output = stdout if kwargs.get('text') else stdout.encode()
             return subprocess.CompletedProcess(command, code, stdout=output, stderr=stderr)
 
-        if '--git-path' in cmd:
-            return completed(cmd, 0, stdout=f"{kwargs['cwd']}/.git/objects\n{kwargs['cwd']}/.git/index\n", stderr='')
         if 'config' in cmd:
             return completed(cmd, 1, stdout='', stderr='')
         if "rev-parse" in cmd:
-            return completed(cmd, 0, stdout=f"true\n{kwargs['cwd']}\nabc123\n", stderr="")
+            output = f"true\n{kwargs['cwd']}\nabc123\n"
+            if '--git-path' in cmd:
+                output += f"{kwargs['cwd']}/.git/objects\n{kwargs['cwd']}/.git/index\n"
+            return completed(cmd, 0, stdout=output)
         if "status" in cmd:
             return completed(cmd, 0, stdout="", stderr="")
         if "ls-tree" in cmd:
@@ -505,7 +506,7 @@ def test_date_maps_are_bounded_across_heads_but_owned_by_each_ingest(monkeypatch
         if 'log' in cmd and '--name-only' in cmd:
             walks.append(head)
         result = _fake_git(f'\x012026-10-{day:02d}T00:00:00+00:00\na.md\nb.md\n')(cmd, **kwargs)
-        if 'rev-parse' in cmd and '--git-path' not in cmd:
+        if 'rev-parse' in cmd:
             result.stdout = result.stdout.replace('abc123', head)
         return result
 
@@ -526,6 +527,105 @@ def test_date_maps_are_bounded_across_heads_but_owned_by_each_ingest(monkeypatch
 
 
 _real_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+
+
+@_real_git
+def test_first_dirty_edit_after_a_commit_and_warm_repeat_take_fewer_than_five_git_launches(tmp_path, monkeypatch):
+    dirty = tmp_path / 'note.md'
+    clean = tmp_path / 'sibling.md'
+    _git(tmp_path, 'init', '-q')
+    dirty.write_bytes(b'original\n')
+    clean.write_bytes(b'sibling\n')
+    _git(tmp_path, 'add', '.')
+    _git(tmp_path, 'commit', '-qm', 'original', date='2026-10-01T00:00:00Z')
+    assert cd.resolve_corpus_date(dirty.name, '', {}, repo_root=tmp_path) == (
+        '2026-10-01T00:00:00Z', cd.LAST_COMMITTED)
+    clean.write_bytes(b'new sibling revision\n')
+    _git(tmp_path, 'commit', '-qam', 'next', date='2026-10-02T00:00:00Z')
+    dirty.write_bytes(b'edited since the commit\n')
+
+    launches = []
+    popen = subprocess.Popen
+
+    def counted(command, *args, **kwargs):
+        process = popen(command, *args, **kwargs)
+        if Path(command[0]).stem.lower() == 'git':
+            launches.append(command)
+        return process
+
+    monkeypatch.setattr(subprocess, 'Popen', counted)
+    counts = []
+    for _ in range(2):
+        launches.clear()
+        with closing(cd.GitState(paths=[dirty])) as state:
+            assert cd.resolve_corpus_date(dirty.name, '', {}, repo_root=tmp_path, git_state=state) == (None, None)
+        counts.append(len(launches))
+
+    # A scoped dirty answer must not hide a clean sibling from a later whole-repository read at the same HEAD.
+    with closing(cd.GitState()) as state:
+        assert cd.resolve_corpus_date(clean.name, '', {}, repo_root=tmp_path, git_state=state) == (
+            '2026-10-02T00:00:00Z', cd.LAST_COMMITTED)
+    assert all(0 < count < 5 for count in counts), counts
+
+
+@_real_git
+def test_a_captured_repository_is_no_longer_current_once_head_moves(tmp_path):
+    (tmp_path / 'note.md').write_bytes(b'original\n')
+    _git(tmp_path, 'init', '-q')
+    _git(tmp_path, 'add', '.')
+    _git(tmp_path, 'commit', '-qm', 'original', date='2026-10-01T00:00:00Z')
+    with closing(cd.GitState()) as state:
+        repository = state.repository(tmp_path)
+        assert repository is not None and state.unchanged(repository)
+        (tmp_path / 'note.md').write_bytes(b'next revision\n')
+        _git(tmp_path, 'commit', '-qam', 'next', date='2026-10-02T00:00:00Z')
+        # Same top level, new HEAD: what was read at the old HEAD may no longer hold.
+        assert not state.unchanged(repository)
+
+
+@_real_git
+def test_linked_worktree_dates_use_its_own_index_and_the_shared_objects(tmp_path):
+    primary = tmp_path / 'primary'
+    primary.mkdir()
+    name = 'café [1].md'
+    _git(primary, 'init', '-q')
+    (primary / name).write_bytes(b'committed\n')
+    _git(primary, 'add', '.')
+    _git(primary, 'commit', '-qm', 'document', date='2026-10-01T00:00:00Z')
+    linked = tmp_path / 'linked checkout'
+    _git(primary, 'worktree', 'add', '-q', '--detach', str(linked))
+    assert cd.resolve_corpus_date(name, '', {}, repo_root=linked) == ('2026-10-01T00:00:00Z', cd.LAST_COMMITTED)
+
+    (linked / name).write_bytes(b'staged only in the linked index\n')
+    _git(linked, 'add', '.')
+    (linked / name).write_bytes(b'committed\n')
+    assert cd.resolve_corpus_date(name, '', {}, repo_root=linked) == (None, None)
+    assert cd.resolve_corpus_date(name, '', {}, repo_root=primary) == ('2026-10-01T00:00:00Z', cd.LAST_COMMITTED)
+
+
+@_real_git
+def test_cached_commit_date_still_needs_a_head_check_after_status(tmp_path, monkeypatch):
+    _git(tmp_path, 'init', '-q')
+    (tmp_path / 'note.md').write_bytes(b'original\n')
+    _git(tmp_path, 'add', '.')
+    _git(tmp_path, 'commit', '-qm', 'original', date='2026-10-01T00:00:00Z')
+    assert cd.resolve_corpus_date('note.md', '', {}, repo_root=tmp_path) == (
+        '2026-10-01T00:00:00Z', cd.LAST_COMMITTED)
+
+    run = subprocess.run
+    status_read = False
+
+    def lose_head(command, **kwargs):
+        nonlocal status_read
+        if status_read and 'rev-parse' in command:
+            raise subprocess.CalledProcessError(128, command)
+        result = run(command, **kwargs)
+        if 'status' in command:
+            status_read = True
+        return result
+
+    monkeypatch.setattr(subprocess, 'run', lose_head)
+    assert cd.resolve_corpus_date('note.md', '', {}, repo_root=tmp_path) == (None, None)
 
 
 @_real_git

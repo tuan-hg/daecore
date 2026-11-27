@@ -1548,7 +1548,7 @@ def test_reading_more_files_starts_no_more_git_processes_or_copies(tmp_path, mon
             key: hashlib.sha256(_NOTE + key.encode() + revision).hexdigest() for key in changed}
         return len(gits), len(copies)
 
-    # The first run after a commit also lists the files at it, which later runs reuse.
+    # Warm up before comparing one changed file with all of them at the same HEAD.
     costs_to_take(keys[-1:], b' first', _T0 + timedelta(minutes=1))
     # One run of reads reads each repository its files live in once, for their dates, and copies its text files
     # into one private file in turn, however many files it reads, as the build before the per-file route did.

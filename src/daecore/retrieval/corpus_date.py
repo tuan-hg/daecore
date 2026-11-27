@@ -142,16 +142,19 @@ def _date_from_body(content: str | None) -> str | None:
     return (leading_instant(content[m.start(1):]) or m.group(1)) if m else None
 
 
-def _git_probe(start: Path, *, budget=None) -> tuple[Path, str] | None:
-    """The top level and HEAD of the repository git finds from ``start``.
+def _git_probe(start: Path, *, with_paths=False, budget=None) -> tuple[Path, str, list[str]] | None:
+    """The top level and HEAD, with the objects and index paths when opening an inspection.
 
     The probe doubles as the repo-presence check: outside a work tree (or
     without a git binary, or before a first commit) it fails and the git tier
     degrades to None.
     """
     try:
+        command = [executable_path("git"), "rev-parse", "--is-inside-work-tree", "--show-toplevel", "HEAD"]
+        if with_paths:
+            command.extend(["--path-format=absolute", "--git-path", "objects", "--git-path", "index"])
         probe = subprocess.run(
-            [executable_path("git"), "rev-parse", "--is-inside-work-tree", "--show-toplevel", "HEAD"],
+            command,
             env=child_environment(), cwd=str(start),
             capture_output=True,
             text=True,
@@ -164,9 +167,9 @@ def _git_probe(start: Path, *, budget=None) -> tuple[Path, str] | None:
     except Exception:  # noqa: BLE001 - an unreadable repository never vouches for a commit date
         return None
     lines = probe.stdout.splitlines()
-    if len(lines) != 3 or lines[0] != "true" or not lines[1] or not lines[2]:
+    if len(lines) != (5 if with_paths else 3) or lines[0] != "true" or not all(lines[1:]):
         return None
-    return Path(lines[1]), lines[2]
+    return Path(lines[1]), lines[2], lines[3:]
 
 
 def _tracked_paths(top: Path, head: str, inspect) -> dict[str, str] | None:
@@ -264,7 +267,7 @@ def _repository_start(path: Path, boundary: Path) -> Path:
     return boundary
 
 
-def _git_inspection(root: Path, head: str, resources: ExitStack, *, budget=None):
+def _git_inspection(root: Path, head: str, paths: list[str], resources: ExitStack, *, budget=None):
     """Read Git objects and status without source-controlled executable settings.
 
     Retain only built-in checkout conversions. The private control directory
@@ -276,11 +279,6 @@ def _git_inspection(root: Path, head: str, resources: ExitStack, *, budget=None)
     def remaining(limit):
         return limit if budget is None else budget(limit)
 
-    options['timeout'] = remaining(_GIT_TIMEOUT_SECONDS)
-    paths = subprocess.run([executable_path('git'), 'rev-parse', '--path-format=absolute', '--git-path', 'objects',
-                            '--git-path', 'index'], env=child_environment(), check=True, **options).stdout.splitlines()
-    if len(paths) != 2:
-        raise OSError('unsupported Git inspection settings')
     options['timeout'] = remaining(_GIT_TIMEOUT_SECONDS)
     settings = subprocess.run([executable_path('git'), 'config', '--null', '--get-regexp',
                                r'^core\.(autocrlf|eol|filemode|ignorecase|symlinks)$'],
@@ -361,10 +359,14 @@ class _Repository:
 
     top: Path
     head: str
-    tracked: dict[str, str]
     uncommitted: frozenset[str]
     inspect: Callable[..., subprocess.CompletedProcess[str]]
     scope: frozenset[str] | None = None
+
+    @cached_property
+    def tracked(self) -> dict[str, str]:
+        """Only a potentially clean path needs the inventory of the whole committed tree."""
+        return _tracked_paths(self.top, self.head, self.inspect) or {}
 
     def matches_capture(self, relative: str, capture: Path) -> bool:
         """Compare the private copy to HEAD, even if the working tree changed after status ran."""
@@ -394,10 +396,10 @@ _SCOPED_STATUS_LIMIT = 64
 
 def _read_repository(start: Path, resources: ExitStack, *, budget=None,
                      scope: frozenset[Path] | None = None) -> _Repository | None:
-    probe = _git_probe(start, budget=budget)
+    probe = _git_probe(start, with_paths=True, budget=budget)
     if probe is None:
         return None
-    top, head = probe
+    top, head, paths = probe
     inside = None
     if scope is not None and len(scope) <= _SCOPED_STATUS_LIMIT:
         inside = set()
@@ -407,7 +409,7 @@ def _read_repository(start: Path, resources: ExitStack, *, budget=None,
             except ValueError:
                 continue  # Outside this repository's tree: it has no state here.
     try:
-        inspect = _git_inspection(top, head, resources, budget=budget)
+        inspect = _git_inspection(top, head, paths, resources, budget=budget)
     except Exception:  # noqa: BLE001 - an unreadable repository never vouches for a commit date
         return None
     # The working tree is read before HEAD: a commit landing in between leaves
@@ -416,11 +418,8 @@ def _read_repository(start: Path, resources: ExitStack, *, budget=None,
     probe = _git_probe(start, budget=budget) if uncommitted is not None else None
     if probe is None or probe[0] != top:
         return None
-    _, head = probe
-    tracked = _tracked_paths(top, head, inspect)
-    if tracked is None:
-        return None
-    return _Repository(top, head, tracked, uncommitted, inspect, None if inside is None else frozenset(inside))
+    _, head, _ = probe
+    return _Repository(top, head, uncommitted, inspect, None if inside is None else frozenset(inside))
 
 
 class GitState:
@@ -470,7 +469,8 @@ class GitState:
 
     def unchanged(self, repository: _Repository) -> bool:
         """Whether the real repository still has the captured top level and HEAD."""
-        return _git_probe(repository.top, budget=self._budget) == (repository.top, repository.head)
+        probe = _git_probe(repository.top, budget=self._budget)
+        return probe is not None and probe[:2] == (repository.top, repository.head)
 
 
 def _git_commit_date(
@@ -503,7 +503,7 @@ def _git_commit_date(
             return None  # Reached through a link outside the repository's own tree.
         if repository.scope is not None and relative not in repository.scope:
             return None  # A state read for other files says nothing of this one's working tree.
-        if relative not in repository.tracked or relative in repository.uncommitted:
+        if relative in repository.uncommitted or relative not in repository.tracked:
             return None
         if captured is not None and not repository.matches_capture(relative, captured):
             return None
