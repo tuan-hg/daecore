@@ -7,14 +7,12 @@ import pytest
 from daecore.chunking.counter import CompositeTotalTokenCounter
 from daecore.chunking.geometry import HybridChunkGeometry, split_structured_text_to_token_limit
 from daecore.chunking.structural import split_long_body
+from tests._helpers.chunk_geometry import CharacterCounter
 
 
 @dataclass(frozen=True)
-class _CharacterCounter:
+class _CharacterCounter(CharacterCounter):
     identity: str = "character-counter-v1"
-
-    def count_total(self, text: str) -> int:
-        return len(text)
 
 
 def _projected_chunk(*, content: str, source_path: str) -> dict[str, object]:
@@ -175,7 +173,7 @@ def test_cutting_a_long_line_between_words_is_charged_to_the_parse_budget():
         split_body_parts(TextPart('word ' * 1000), max_chars=600)
 
 
-class _MergingCounter:
+class _MergingCounter(CharacterCounter):
     """A tokenizer that reads `one tw` as one token, so a shorter prefix can count more."""
 
     identity = 'merging'
@@ -183,12 +181,26 @@ class _MergingCounter:
     def count_total(self, text: str) -> int:
         return 1 + len(text) - 6 if text.startswith('one tw') else len(text)
 
+    def spans(self, text):
+        spans = super().spans(text)
+        return ((0, 6), *spans[6:]) if text.startswith('one tw') else spans
+
 
 def test_a_cut_moved_back_to_a_space_still_fits_the_token_limit():
-    counter = _MergingCounter()
+    batches = []
+
+    class Counter(_MergingCounter):
+        def measure_batch(self, texts, *, offset_tokenizer=None):
+            batches.append(list(texts))
+            return super().measure_batch(texts, offset_tokenizer=offset_tokenizer)
+
+    counter = Counter()
 
     pieces = split_structured_text_to_token_limit('one twox abc', counter=counter, max_total_tokens=1)
 
+    assert pieces[0] == 'one tw'
+    assert {'one ', 'one tw'} <= set(batches[1])
+    assert counter.count_total('one ') > counter.count_total(pieces[0])
     assert ''.join(pieces) == 'one twox abc'
     assert all(counter.count_total(piece) <= 1 for piece in pieces), pieces
 
@@ -302,7 +314,7 @@ def test_fitting_parent_remains_one_searchable_row_without_duplicate_storage() -
 def test_projection_rejects_a_counter_that_cannot_fit_one_character() -> None:
     """An impossible tokenizer envelope must fail instead of looping or losing bytes."""
 
-    class _ImpossibleCounter:
+    class _ImpossibleCounter(CharacterCounter):
         identity = "impossible"
 
         @staticmethod
@@ -465,3 +477,185 @@ def test_duplicate_fitting_atoms_keep_distinct_parent_ids() -> None:
     assert len(projected.passages) == 2
     assert len({row["parent_id"] for row in projected.passages}) == 2
     assert all(row["parent_id"] == row["id"] for row in projected.passages)
+
+
+def test_file_fitting_verifies_final_strings_in_two_batches_across_projection():
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace, WhitespaceSplit
+
+    calls = []
+
+    class CountingCounter(CompositeTotalTokenCounter):
+        def measure_batch(self, texts, *, offset_tokenizer=None):
+            calls.append((list(texts), offset_tokenizer))
+            return super().measure_batch(texts, offset_tokenizer=offset_tokenizer)
+
+        def count_total(self, text):
+            pytest.fail("fitting fell back to a scalar encode")
+
+        def count_each(self, text):
+            pytest.fail("fitting fell back to scalar per-tokenizer counts")
+
+    encoders = {}
+    for name, splitter in (("retrieval", Whitespace()), ("reranker", WhitespaceSplit())):
+        tokenizer = Tokenizer(WordLevel(vocab={"?": 0}, unk_token="?"))
+        tokenizer.pre_tokenizer = splitter
+        encoders[name] = tokenizer
+    counter = CountingCounter(encoders=encoders, artifact_sha256={"retrieval": "a", "reranker": "b"})
+    geometry = HybridChunkGeometry(counter=counter, max_total_tokens=54)
+    header = "## Guide\n\n"
+    text = header + "```text\n" + ("café 🌙 e\u0301!\n" * 45) + "```"
+    first = _projected_chunk(content=text, source_path="guide.md")
+    assert len(encoders["retrieval"].encode(text)) != len(encoders["reranker"].encode(text))
+    chunks = [dict(first, header_length=len(header)), dict(first, atom_identity="2" * 64),
+              _projected_chunk(content="short", source_path="guide.md")]
+
+    fitted = geometry.fit_file(chunks)
+    canonical = geometry.canonicalize(chunks, fitted=fitted)
+    projected = geometry.project(canonical, fitted=fitted)
+
+    assert len(calls) == 2
+    assert set(calls[0][0]) == {text, "short"} and calls[0][1] in encoders
+    # Offsets come from the tokenizer with the smallest artifact digest, whatever its role label.
+    assert counter.artifact_sha256[calls[0][1]] == "a"
+    verified, offset_name = calls[1]
+    assert offset_name is None
+    assert set(verified).isdisjoint(calls[0][0])
+    assert len(projected.overflow_parents) == 2
+    assert len({r["parent_id"] for r in projected.overflow_parents}) == 2
+    assert projected.overflow_parents[0]["header_length"] == len(header)
+    assert projected.overflow_parents[1]["header_length"] == 0
+    for row in projected.passages:
+        assert row["content"] in verified or row["content"] in calls[0][0]
+        assert all(len(tok.encode(row["content"])) <= 54 for tok in encoders.values())
+    assert any("```text" in row["content"] and "🌙" in row["content"] for row in projected.passages)
+
+    # Stored geometry identifies the set of tokenizer artifacts independently of their roles.
+    swapped = CountingCounter(encoders={"retrieval": encoders["reranker"], "reranker": encoders["retrieval"]},
+                              artifact_sha256={"retrieval": "b", "reranker": "a"})
+    assert swapped.identity == counter.identity
+    calls.clear()
+    swapped_geometry = HybridChunkGeometry(counter=swapped, max_total_tokens=54)
+    swapped_fit = swapped_geometry.fit_file(chunks)
+    assert swapped.artifact_sha256[calls[0][1]] == "a"
+    swapped_canonical = swapped_geometry.canonicalize(chunks, fitted=swapped_fit)
+    assert swapped_geometry.project(swapped_canonical, fitted=swapped_fit) == projected
+
+
+def test_fitting_reuses_another_original_and_cuts_independently_of_file_order():
+    batches = []
+
+    class Counter(CharacterCounter):
+        def measure_batch(self, texts, *, offset_tokenizer=None):
+            batches.append(list(texts))
+            return super().measure_batch(texts, offset_tokenizer=offset_tokenizer)
+
+    geometry = HybridChunkGeometry(counter=Counter(), max_total_tokens=8)
+    chunks = [_projected_chunk(content=s, source_path="guide.md") for s in ("abcdefghijk", "abcdefgh")]
+    first, second = chunks
+    second["atom_identity"] = "2" * 64
+    outputs = []
+    for order in ([first, second], [second, first]):
+        batches.clear()
+        rows = geometry.project(order).passages
+        assert batches == [[row["content"] for row in order], ["ijk"]]
+        outputs.append({row["id"]: row for row in rows})
+    assert outputs[0] == outputs[1]
+    for chunk in chunks:
+        batches.clear()
+        alone = geometry.project([chunk]).passages
+        assert {row["id"]: row for row in alone} == {
+            key: row for key, row in outputs[0].items() if row["atom_identity"] == chunk["atom_identity"]
+        }
+        if chunk is second:
+            assert batches == [["abcdefgh"]]
+
+
+def test_a_speculative_split_over_its_object_budget_recovers_at_the_historical_width(monkeypatch):
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import WhitespaceSplit
+
+    from daecore import input_budget
+
+    tokenizer = Tokenizer(WordLevel(vocab={"?": 0}, unk_token="?"))
+    tokenizer.pre_tokenizer = WhitespaceSplit()
+    counter = CompositeTotalTokenCounter(encoders={"words": tokenizer}, artifact_sha256={"words": "a"})
+    # The offset map ends at the 64th word. Every prefix in the following blank
+    # gap has that same count, so the historical search can reach its far end.
+    text = ("a " * 8 + "\n") * 8 + " " * 400 + "\n" + " b" * 5
+    offsets, = counter.measure_batch([text], offset_tokenizer="words").offsets
+    width = offsets.propose_prefix(64)
+    monkeypatch.setattr(input_budget, "PARSE_OBJECTS", 14)
+    with pytest.raises(input_budget.DocumentLimitExceeded, match="object"):
+        split_long_body(text, max_chars=width)
+
+    pieces = split_structured_text_to_token_limit(text, counter=counter, max_total_tokens=64)
+    assert [p.split() for p in pieces] == [["a"] * 64, ["b"] * 5]
+    assert [len(tokenizer.encode(p)) for p in pieces] == [64, 5]
+
+
+def test_remaining_pieces_get_another_batch_when_no_short_proposal_fits():
+    batches = []
+
+    class Counter(CharacterCounter):
+        def count_total(self, text):
+            # The verifying tokenizer has two template tokens absent from the offset map.
+            return len(text) + 2
+
+        def measure_batch(self, texts, *, offset_tokenizer=None):
+            batches.append(list(texts))
+            return super().measure_batch(texts, offset_tokenizer=offset_tokenizer)
+
+    counter = Counter()
+    chunks = [_projected_chunk(content=text, source_path="guide.md") for text in ("abcdefghijk", "ok")]
+    rows = HybridChunkGeometry(counter=counter, max_total_tokens=4).project(chunks).passages
+    assert len(batches) > 2
+    assert all("ok" not in batch for batch in batches[1:])
+    assert "".join(row["content"] for row in rows) == "abcdefghijkok"
+    assert all(counter.count_total(row["content"]) <= 4 for row in rows)
+
+
+def test_repeated_table_header_is_charged_in_every_verified_rendering():
+    header = "| name | value |\n| --- | --- |\n"
+    body = [f"| row-{i:02} | payload-value |" for i in range(120)]
+    batches = []
+
+    class Counter(CharacterCounter):
+        def count_total(self, text):
+            return len(text) + 90 * text.count(header)
+
+        def measure_batch(self, texts, *, offset_tokenizer=None):
+            batches.append(list(texts))
+            return super().measure_batch(texts, offset_tokenizer=offset_tokenizer)
+
+    counter = Counter()
+    pieces = split_structured_text_to_token_limit(header + "\n".join(body), counter=counter, max_total_tokens=260)
+    assert len(pieces) > 1
+    assert all(piece.startswith(header) and counter.count_total(piece) <= 260 for piece in pieces)
+    assert [line for piece in pieces for line in piece.splitlines() if line.startswith("| row-")] == body
+    assert any(counter.count_total(s) > 260 >= counter.count_total(s[len(header):])
+               for s in batches[1] if s.startswith(header))
+
+
+def test_a_bounded_file_cut_while_canonicalizing_projects_from_the_same_fit():
+    batches = []
+
+    class Counter(CharacterCounter):
+        def measure_batch(self, texts, *, offset_tokenizer=None):
+            batches.append(list(texts))
+            return super().measure_batch(texts, offset_tokenizer=offset_tokenizer)
+
+    geometry = HybridChunkGeometry(counter=Counter(), max_total_tokens=64)
+    chunk = _projected_chunk(content="\n".join(f"entry {i:03} was logged" for i in range(30)), source_path="run.txt")
+    fitted = geometry.fit_file([chunk])
+    canonical = geometry.canonicalize([chunk], fitted=fitted)
+    fitting = len(batches)
+    projected = geometry.project(canonical, fitted=fitted)
+
+    assert len(canonical) > 1
+    # Every canonical piece was already verified, so projection measures nothing new.
+    assert len(batches) == fitting
+    assert [row["content"] for row in projected.passages] == [row["content"] for row in canonical]
+    assert all(len(row["content"]) <= 64 for row in projected.passages)

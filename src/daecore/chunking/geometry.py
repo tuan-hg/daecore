@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Protocol
@@ -16,12 +16,14 @@ from daecore.chunk_identity import (
 from daecore.chunking.contract import (
     BOUNDED_CANONICAL_SUFFIXES,
 )
+from daecore.chunking.counter import TokenBatch, TokenOffsets
 from daecore.chunking.structural import (
     TextPart,
     split_body_parts,
     validate_header_length,
     word_end,
 )
+from daecore.input_budget import DocumentLimitExceeded
 
 _FRAMED_RECORD_SUFFIXES = frozenset({".csv", ".json", ".jsonl", ".ndjson"})
 
@@ -31,7 +33,12 @@ class TotalTokenCounter(Protocol):
 
     identity: str
 
+    @property
+    def artifact_sha256(self) -> dict[str, str]: ...
+
     def count_total(self, text: str) -> int: ...
+
+    def measure_batch(self, texts: Sequence[str], *, offset_tokenizer: str | None = None) -> TokenBatch: ...
 
 
 @dataclass(frozen=True)
@@ -42,18 +49,67 @@ class PassageProjection:
     overflow_parents: list[dict[str, object]]
 
 
-def _largest_fitting_prefix(
-    text: str,
-    *,
-    counter: TotalTokenCounter,
-    max_total_tokens: int,
-) -> int:
-    low = 1
-    high = len(text)
-    best = 0
+@dataclass(frozen=True)
+class FileFit:
+    """Verified renderings, including their frame lengths, for one file's two geometry phases."""
+
+    pieces: dict[TextPart, tuple[TextPart, ...]]
+
+
+def _source_part(row: Mapping[str, object]) -> TextPart:
+    content = str(row.get("content") or "")
+    return TextPart(content, validate_header_length(content, row.get("header_length", 0)))
+
+
+def _suffix(row: Mapping[str, object]) -> str:
+    return PurePosixPath(str(row.get("source_path") or "")).suffix.lower()
+
+
+def _short_layout(
+    part: TextPart, offsets: TokenOffsets, limit: int, *, words: bool,
+) -> tuple[TextPart, ...]:
+    start = 0
+    pieces = []
+    while start < len(part.text):
+        end = offsets.propose_prefix(limit, start=start)
+        if end is None:
+            end = start + 1
+        if words:
+            end = word_end(part.text, start, end, floor=part.header_length)
+        pieces.append(part.slice(start, end))
+        start = end
+    return tuple(pieces)
+
+
+def _structural_fit(
+    part: TextPart, width: int, limit: int, counts: dict[str, int],
+) -> Generator[Sequence[str], None, tuple[TextPart, ...] | None]:
+    for _ in range(24):
+        if width < 64:
+            break
+        try:
+            layout = tuple(split_body_parts(part, max_chars=width))
+        except ValueError:
+            layout = ()
+        if layout:
+            yield [piece.text for piece in layout]
+            maximum = max(counts[piece.text] for piece in layout)
+            if maximum <= limit:
+                return layout
+            width = min(width - 16, int(width * limit / maximum * 0.9))
+        else:
+            width -= 16
+    return None
+
+
+def _prefix_length(text: str, limit: int, counts: dict[str, int]) -> Generator[Sequence[str], None, int]:
+    """Repeat the predecessor's probes only when offset proposals could not be verified."""
+    low, high, best = 1, len(text), 0
     while low <= high:
         midpoint = (low + high) // 2
-        if counter.count_total(text[:midpoint]) <= max_total_tokens:
+        prefix = text[:midpoint]
+        yield (prefix,)
+        if counts[prefix] <= limit:
             best = midpoint
             low = midpoint + 1
         else:
@@ -61,95 +117,114 @@ def _largest_fitting_prefix(
     return best
 
 
-def _split_to_token_limit(
-    part: TextPart,
-    *,
-    counter: TotalTokenCounter,
-    max_total_tokens: int,
-) -> list[TextPart]:
-    text = part.text
-    if not text:
-        return []
-    parts: list[TextPart] = []
-    remaining = text
+def _recover(part: TextPart, limit: int, counts: dict[str, int]) -> Generator[Sequence[str], None, tuple[TextPart, ...]]:
+    # Start at the same width as the old cutter. A narrower failed rendering is
+    # no proof that a wider one fails: tokenization can merge across the cut.
+    width = yield from _prefix_length(part.text, limit, counts)
+    if width >= 64:
+        layout = yield from _structural_fit(part, min(len(part.text) - 1, width), limit, counts)
+        if layout:
+            return layout
+        raise ValueError("structured content cannot be framed inside the passage token envelope")
+
+    pieces = []
     start = 0
-    while remaining:
-        if counter.count_total(remaining) <= max_total_tokens:
-            parts.append(part.slice(start))
+    while start < len(part.text):
+        remaining = part.text[start:]
+        yield (remaining,)
+        if counts[remaining] <= limit:
+            pieces.append(part.slice(start))
             break
-        end = _largest_fitting_prefix(
-            remaining,
-            counter=counter,
-            max_total_tokens=max_total_tokens,
-        )
+        end = yield from _prefix_length(remaining, limit, counts)
         if end < 1:
             raise ValueError("one character exceeds the passage token envelope")
-        # The last resort still ends after a space when the piece holds one, past the header it repeats. A
-        # tokenizer can count a shorter prefix as more tokens, so the moved cut must still fit.
-        cut = word_end(remaining, 0, end, floor=max(part.header_length - start, 0))
-        if cut < end and counter.count_total(remaining[:cut]) <= max_total_tokens:
-            end = cut
-        parts.append(part.slice(start, start + end))
+        word = word_end(remaining, 0, end, floor=max(part.header_length - start, 0))
+        if word < end:
+            yield (remaining[:word],)
+            if counts[remaining[:word]] <= limit:
+                end = word
+        pieces.append(part.slice(start, start + end))
         start += end
-        remaining = remaining[end:]
-    return parts
+    return tuple(pieces)
+
+
+def _fit_overflow(
+    part: TextPart, offsets: TokenOffsets, limit: int, counts: dict[str, int],
+) -> Generator[Sequence[str], None, tuple[TextPart, ...]]:
+    # The other tokenizer can be denser. Scale the offset proposal by the
+    # observed ratio for this chunk alone. Only exact rendered totals decide.
+    proposal = round(limit * (len(offsets.spans) + offsets.special_tokens) / counts[part.text])
+    width = min(len(part.text) - 1, offsets.propose_prefix(min(limit, proposal)) or 1)
+    if width >= 64:
+        try:
+            layout = yield from _structural_fit(part, width, limit, counts)
+        except DocumentLimitExceeded:
+            # A speculative width can create too many fragments. The historical
+            # width gets its ordinary guarded render before the file is refused.
+            layout = None
+        if layout:
+            return layout
+    else:
+        words = _short_layout(part, offsets, limit, words=True)
+        hard = _short_layout(part, offsets, limit, words=False)
+        yield [p.text for layout in (words, hard) for p in layout]
+        for layout in (words, hard):
+            if all(counts[p.text] <= limit for p in layout):
+                return layout
+    return (yield from _recover(part, limit, counts))
+
+
+def _fit(parts: Iterable[TextPart], counter: TotalTokenCounter, limit: int) -> FileFit:
+    sources = list(dict.fromkeys(parts))
+    texts = list(dict.fromkeys(p.text for p in sources if p.text))
+    if not texts:
+        return FileFit({p: () for p in sources})
+    artifacts = counter.artifact_sha256
+    # Counter identity depends on the artifacts, regardless of their consumer labels.
+    proposer = min(artifacts, key=artifacts.__getitem__)
+    first = counter.measure_batch(texts, offset_tokenizer=proposer)
+    assert first.offsets is not None
+    counts = dict(zip(texts, first.totals, strict=True))
+    offsets = dict(zip(texts, first.offsets, strict=True))
+    pieces = {}
+    pending = {}
+    for source in sources:
+        if not source.text or counts[source.text] <= limit:
+            pieces[source] = (source,) if source.text else ()
+        else:
+            pending[source] = _fit_overflow(source, offsets[source.text], limit, counts)
+
+    # Advance independent chunks together. A count belongs to its exact string,
+    # even when another chunk supplied it or has a different header length.
+    while pending:
+        missing = {}
+        for source, search in list(pending.items()):
+            try:
+                while True:
+                    requests = next(search)
+                    unknown = [text for text in requests if text not in counts]
+                    if unknown:
+                        missing.update(dict.fromkeys(unknown))
+                        break
+            except StopIteration as done:
+                pieces[source] = done.value
+                del pending[source]
+        if missing:
+            batch = list(missing)
+            counts.update(zip(batch, counter.measure_batch(batch).totals, strict=True))
+    # Bounded canonical pieces can return as individual parents after identity
+    # assignment. Identical text with a different frame remains a different key.
+    for layout in tuple(pieces.values()):
+        for piece in layout:
+            pieces.setdefault(piece, (piece,))
+    return FileFit(pieces)
 
 
 def split_structured_text_to_token_limit(
-    text: str,
-    *,
-    counter: TotalTokenCounter,
-    max_total_tokens: int,
+    text: str, *, counter: TotalTokenCounter, max_total_tokens: int,
 ) -> list[str]:
-    """Fit structural passages to the exact single-passage token envelope."""
-    return [part.text for part in _split_to_token_parts(
-        TextPart(text), counter=counter, max_total_tokens=max_total_tokens,
-    )]
-
-
-def _split_to_token_parts(
-    part: TextPart,
-    *,
-    counter: TotalTokenCounter,
-    max_total_tokens: int,
-) -> list[TextPart]:
-    text = part.text
-
-    if not text or counter.count_total(text) <= max_total_tokens:
-        return [part] if text else []
-    initial_budget = _largest_fitting_prefix(
-        text,
-        counter=counter,
-        max_total_tokens=max_total_tokens,
-    )
-    if initial_budget < 64:
-        return _split_to_token_limit(
-            part,
-            counter=counter,
-            max_total_tokens=max_total_tokens,
-        )
-    budget = min(len(text) - 1, initial_budget)
-    for _attempt in range(24):
-        if budget < 64:
-            break
-        try:
-            parts = split_body_parts(part, max_chars=budget)
-        except ValueError:
-            parts = []
-        if parts:
-            observed = [counter.count_total(item.text) for item in parts]
-            maximum = max(observed)
-            if maximum <= max_total_tokens:
-                return parts
-            budget = min(
-                budget - 16,
-                int(budget * max_total_tokens / maximum * 0.9),
-            )
-        else:
-            budget -= 16
-    raise ValueError(
-        "structured content cannot be framed inside the passage token envelope"
-    )
+    part = TextPart(text)
+    return [p.text for p in _fit([part], counter, max_total_tokens).pieces[part]]
 
 
 def _is_fraction(value: str) -> bool:
@@ -184,7 +259,7 @@ def _is_detached_parser_frame(text: str) -> bool:
     return True
 
 
-def _drop_detached_parser_frames(parts: list[TextPart]) -> list[TextPart]:
+def _drop_detached_parser_frames(parts: Sequence[TextPart]) -> Sequence[TextPart]:
     """Remove parser-generated labels detached from their bounded payload."""
 
     payload_parts = [part for part in parts if not _is_detached_parser_frame(part.text)]
@@ -205,26 +280,29 @@ class HybridChunkGeometry:
         self.counter = counter
         self.max_total_tokens = int(max_total_tokens)
 
+    def fit_file(self, chunks: Sequence[Mapping[str, object]]) -> FileFit:
+        """Fit before assigning identities. Projection consumes this same file-local result."""
+        return _fit((_source_part(row) for row in chunks), self.counter, self.max_total_tokens)
+
     def canonicalize(
         self,
         chunks: Sequence[Mapping[str, object]],
+        *,
+        fitted: FileFit | None = None,
     ) -> list[dict[str, object]]:
         """Apply token-true canonical sizing only to registered data shapes."""
 
         projected: list[dict[str, object]] = []
+        if fitted is None:
+            fitted = self.fit_file([row for row in chunks if _suffix(row) in BOUNDED_CANONICAL_SUFFIXES])
         for source in chunks:
             chunk = dict(source)
-            content = str(chunk.get("content") or "")
-            header_length = validate_header_length(content, chunk.get("header_length", 0))
-            suffix = PurePosixPath(str(chunk.get("source_path") or "")).suffix.lower()
+            original = _source_part(chunk)
+            suffix = _suffix(chunk)
             parts = (
-                _split_to_token_parts(
-                    TextPart(content, header_length),
-                    counter=self.counter,
-                    max_total_tokens=self.max_total_tokens,
-                )
+                fitted.pieces[original]
                 if suffix in BOUNDED_CANONICAL_SUFFIXES
-                else [TextPart(content, header_length)]
+                else [original]
             )
             if suffix in _FRAMED_RECORD_SUFFIXES:
                 parts = _drop_detached_parser_frames(parts)
@@ -241,23 +319,22 @@ class HybridChunkGeometry:
     def project(
         self,
         canonical_chunks: Sequence[Mapping[str, object]],
+        *,
+        fitted: FileFit | None = None,
     ) -> PassageProjection:
         """Create searchable passages and retain only oversized parents."""
 
         passages: list[dict[str, object]] = []
         overflow_parents: list[dict[str, object]] = []
+        if fitted is None:
+            fitted = self.fit_file(canonical_chunks)
         for source in canonical_chunks:
             parent = dict(source)
             content = str(parent.get("content") or "")
-            header_length = validate_header_length(content, parent.get("header_length", 0))
             parent_section = str(parent.get("section_path") or "") or None
             parent_hash = passage_content_hash(content)
             parent_qrel = str(parent.get("qrel_target_id") or "")
-            parts = _split_to_token_parts(
-                TextPart(content, header_length),
-                counter=self.counter,
-                max_total_tokens=self.max_total_tokens,
-            )
+            parts = fitted.pieces[_source_part(parent)]
             if not parts:
                 continue
             parent_id = canonical_parent_id(
@@ -319,6 +396,7 @@ class HybridChunkGeometry:
 
 __all__ = [
     "BOUNDED_CANONICAL_SUFFIXES",
+    "FileFit",
     "HybridChunkGeometry",
     "PassageProjection",
     "TotalTokenCounter",

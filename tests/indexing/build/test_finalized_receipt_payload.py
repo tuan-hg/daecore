@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -17,16 +16,8 @@ from daecore.retrieval.build.state import (
 )
 from daecore.storage.index import chunk_projection, connections, vector_encoding
 from tests._helpers.build_contract import begin_candidate_checkpoint, make_build_semantic_contract
+from tests._helpers.chunk_geometry import CharacterCounter
 from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
-
-
-@dataclass(frozen=True)
-class _CharacterCounter:
-    identity: str = "character-counter-v1"
-
-    @staticmethod
-    def count_total(text: str) -> int:
-        return len(text)
 
 
 def _contract():
@@ -51,7 +42,7 @@ def _finalized_candidate(path: Path) -> tuple[str, int]:
         )
         project_chunks([parent], source_name="docs")
         projection = HybridChunkGeometry(
-            counter=_CharacterCounter(),
+            counter=CharacterCounter(identity="character-counter-v1"),
             max_total_tokens=100,
         ).project([parent])
         retained = projection.overflow_parents[0]

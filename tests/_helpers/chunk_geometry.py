@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from daecore.chunking.counter import TokenBatch, TokenOffsets
 from daecore.chunking.geometry import HybridChunkGeometry
 from daecore.retrieval.freshness import build_contract_meta_values
 from daecore.storage.index import metadata
@@ -16,6 +17,19 @@ class CharacterCounter:
     @staticmethod
     def count_total(text: str) -> int:
         return len(text)
+
+    @property
+    def artifact_sha256(self):
+        return {"characters": self.identity}
+
+    def spans(self, text):
+        return tuple((i, i + 1) for i in range(len(text)))
+
+    def measure_batch(self, texts, *, offset_tokenizer=None):
+        offsets = None if offset_tokenizer is None else tuple(
+            TokenOffsets(offset_tokenizer, self.spans(text), len(text), 0) for text in texts
+        )
+        return TokenBatch(tuple(self.count_total(text) for text in texts), offsets)
 
 
 class FakeEmbedder:

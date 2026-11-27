@@ -306,9 +306,10 @@ class _Step:
                                      at=self.now.timestamp(), earlier=self.history)
         try:
             with stage('packing'):
-                canonical = geometry.canonicalize(chunks)
+                fitted = geometry.fit_file(chunks)
+                canonical = geometry.canonicalize(chunks, fitted=fitted)
             passages, overflow, document = file_passages.project_file(
-                self.config, self.source, canonical, corpus=corpus, geometry=geometry,
+                self.config, self.source, canonical, corpus=corpus, geometry=geometry, fitted=fitted,
                 workspace_id=self.workspace_id, parse_outcome=outcome, git_state=self.git_state,
             )
         except DocumentLimitExceeded as exc:

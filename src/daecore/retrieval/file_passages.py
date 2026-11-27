@@ -83,7 +83,7 @@ def project_source_chunks(config, source, chunks: list[dict], *, corpus, workspa
 
 
 def project_file(config, source, canonical_chunks: list[dict], *, corpus, geometry, workspace_id: str,
-                 parse_outcome, git_state=None) -> tuple[list[dict], list[dict], object | None]:
+                 parse_outcome, git_state=None, fitted=None) -> tuple[list[dict], list[dict], object | None]:
     """Prepare canonical inputs and dates, then project and cut passages; return them with the file's document.
 
     A caller reading many files shares ``git_state``.
@@ -96,7 +96,7 @@ def project_file(config, source, canonical_chunks: list[dict], *, corpus, geomet
     if not canonical_chunks:
         return [], [], document
     with stage('packing'):
-        projection = geometry.project(canonical_chunks)
+        projection = geometry.project(canonical_chunks, fitted=fitted)
     return projection.passages, projection.overflow_parents, document
 
 

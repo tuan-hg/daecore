@@ -33,6 +33,7 @@ def _report(conn):
     ("key", "value"),
     [
         ("geometry_version", None),
+        ("chunking_contract_version", "2"),  # Indexed by the prefix-search cutter.
         ("chunking_contract_version", "999"),
         ("passage_counter_sha256", "not-a-hash"),
     ],

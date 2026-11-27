@@ -83,8 +83,9 @@ def test_memory_only_refresh_gate_refuses_unowned_corpus_rows(tmp_path, populati
         file_ledger.write_files(conn, [file_ledger.LedgerFile('ws-lost', 'docs/waiting.md', 'discovered')])
     else:
         from daecore.chunking.geometry import HybridChunkGeometry
+        from tests._helpers.chunk_geometry import CharacterCounter
 
-        counter = SimpleNamespace(identity='test-character-counter', count_total=len)
+        counter = CharacterCounter(identity='test-character-counter')
         geometry = HybridChunkGeometry(counter=counter, max_total_tokens=8).project([chunk])
         assert len(geometry.overflow_parents) == 1
         chunk_projection.stage_chunk_parent(conn, chunk=geometry.overflow_parents[0], now_epoch=1)

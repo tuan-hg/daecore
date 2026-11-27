@@ -410,9 +410,9 @@ def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path
     try:
         chunk_projection.init_schema(conn, embed_dim=model_policy.infer_embed_dim(config.embedder_model))
         if overflow:
-            from types import SimpleNamespace
+            from tests._helpers.chunk_geometry import CharacterCounter
 
-            geometry = HybridChunkGeometry(counter=SimpleNamespace(identity='characters', count_total=len), max_total_tokens=8).project([chunk])
+            geometry = HybridChunkGeometry(counter=CharacterCounter(identity='characters'), max_total_tokens=8).project([chunk])
             chunk_projection.stage_chunk_parent(conn, chunk=geometry.overflow_parents[0], now_epoch=1)
             if layout == 'overflow_with_passages':
                 for passage in geometry.passages:

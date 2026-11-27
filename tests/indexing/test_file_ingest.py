@@ -450,28 +450,41 @@ def test_two_fresh_decoder_crashes_on_the_same_bytes_leave_a_document_out(tmp_pa
     assert after['ledger'].verdict_fingerprint == held.verdict_fingerprint
 
 
-@pytest.mark.parametrize('limit', ['file_limit', 'time_limit', 'memory_limit'])
-def test_a_limit_while_projecting_one_file_is_classified_by_its_cause(tmp_path, monkeypatch, limit):
-    import hashlib
-
+@pytest.mark.parametrize('limit', ['objects', 'time_limit', 'memory_limit'])
+def test_a_limit_while_fitting_one_file_does_not_stop_the_drain(tmp_path, monkeypatch, limit):
     from daecore import input_budget
+    from daecore.chunking.geometry import HybridChunkGeometry
+    from tests.indexing.test_sweep import _T0, _Workspace
 
-    root = _workspaces(tmp_path, **{'ws-a': {'guide.md': _NOTE}})['ws-a']
-    (root / 'docs' / 'guide.md').write_bytes(_LATER)
-    error = {'file_limit': input_budget.DocumentLimitExceeded, 'time_limit': input_budget.TimeLimitExceeded,
-             'memory_limit': input_budget.MemoryLimitExceeded}[limit]
+    first, next_file = 'docs/a.md', 'docs/b.md'
+    work = _Workspace(tmp_path, {first: _NOTE})
+    changed = b'# Changed\n\n' + b'A sentence with enough detail to index. ' * 80
+    work.write(first, changed)
+    work.write(next_file, _NOTE)
+    work.sweep(_T0)
+    fit = HybridChunkGeometry.fit_file
 
-    def limited(*_args, **_kwargs):
-        raise error('docs/guide.md', f'{limit} reached')
+    def limited(self, chunks):
+        if chunks[0]['source_path'] != first:
+            return fit(self, chunks)
+        if limit == 'objects':
+            with monkeypatch.context() as guard:
+                guard.setattr(input_budget, 'PARSE_OBJECTS', 1)
+                return fit(self, chunks)
+        error = input_budget.TimeLimitExceeded if limit == 'time_limit' else input_budget.MemoryLimitExceeded
+        raise error(first, limit)
 
-    monkeypatch.setattr(file_ingest.file_passages, 'project_file', limited)
-    result = _ingest(root, 'guide.md')
-    digest = hashlib.sha256(_LATER).hexdigest()
-    if limit == 'file_limit':
-        # A file over its own ceiling is left out on these bytes; a limit of the moment is tried again.
-        assert (result.action, result.row.reason, result.row.verdict_fingerprint) == ('left_out', 'file_limit', digest)
+    monkeypatch.setattr(HybridChunkGeometry, 'fit_file', limited)
+    actions = work.drain(_T0)
+    row = work.row(first)
+    digest = hashlib.sha256(changed).hexdigest()
+    if limit == 'objects':
+        assert (actions[first], row.reason, row.verdict_fingerprint) == ('left_out', 'file_limit', digest)
+        assert row.passage_count is None and 'object limit' in row.detail
     else:
-        assert (result.action, result.row.attempt_cause, result.row.attempt_fingerprint) == ('attempt', limit, digest)
+        assert (actions[first], row.attempt_cause, row.attempt_fingerprint) == ('attempt', limit, digest)
+        assert row.passage_count > 0
+    assert actions[next_file] == 'indexed' and work.row(next_file).passage_count > 0
 
 
 def test_a_build_publishes_every_other_file_past_a_locked_file_and_a_crashing_decoder(tmp_path, monkeypatch):

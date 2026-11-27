@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from daecore.storage.index import connections
-from tests._helpers.chunk_geometry import character_geometry
+from tests._helpers.chunk_geometry import CharacterCounter, character_geometry
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
 from tests._helpers.watching import apply_file_turn
 from tests.indexing.test_ledger_candidate import _note, _Workspaces
@@ -30,8 +30,17 @@ def test_delta_reconciles_overflow_parent_and_bounded_passages(
     config, source = _workspace(tmp_path)
 
     source.write_text('## Large\n\n' + ('x' * 3000) + '\n', encoding='utf-8')
-    with _stub_embedder():
+    batches = []
+    measure = CharacterCounter.measure_batch
+
+    def measured(counter, texts, *, offset_tokenizer=None):
+        batches.append(list(texts))
+        return measure(counter, texts, offset_tokenizer=offset_tokenizer)
+
+    with _stub_embedder(), patch.object(CharacterCounter, 'measure_batch', measured):
         apply_file_turn(config, source)
+    assert len(batches) == 2
+    assert set(batches[0]).isdisjoint(batches[1])
 
     conn = connections.open_db(str(config.index_path))
     try:
@@ -83,13 +92,14 @@ def test_delta_does_not_insert_parser_rows_removed_by_canonicalization(
     class _EmptyCanonicalGeometry:
         counter = base.counter
         max_total_tokens = base.max_total_tokens
+        fit_file = base.fit_file
 
         @staticmethod
-        def canonicalize(_chunks):
+        def canonicalize(_chunks, *, fitted):
             return []
 
         @staticmethod
-        def project(_chunks):
+        def project(_chunks, *, fitted):
             raise AssertionError("an empty canonical set must not be projected")
 
     with (
