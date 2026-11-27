@@ -103,7 +103,7 @@ class FileRun:
 
 
 def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | None = None,
-                history=None, run: FileRun | None = None, checked_geometry=None) -> IngestResult:
+                history=None, run: FileRun | None = None, checked_geometry=None, watched_edit=False) -> IngestResult:
     """Bring one file's ledger row and passages up to the file as it is now.
 
     ``source`` is the declaration or discovered source that owns the file, or None when no lane takes it any
@@ -128,7 +128,8 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
         geometry = passage_geometry_for_config(config)
         file_passages.check_index_contracts(conn, geometry)
     step = _Step(conn, config, source, build_source.normalize_source_path(path, config.repo_root),
-                 now or datetime.now(UTC), history=history, git_state=run.git_state if run is not None else None)
+                 now or datetime.now(UTC), history=history, git_state=run.git_state if run is not None else None,
+                 watched_edit=watched_edit)
     if source is None:
         return step.withdraw()
     try:
@@ -263,7 +264,8 @@ def _read(source, path: Path, repo_root):
 class _Step:
     """One run of the step over one path: the row the ledger held, and the file as it was observed."""
 
-    def __init__(self, conn, config, source, key: str, now: datetime, *, history=None, git_state=None):
+    def __init__(self, conn, config, source, key: str, now: datetime, *, history=None, git_state=None, watched_edit=False):
+        self.watched_edit = watched_edit
         self.conn, self.config, self.source, self.key, self.now = conn, config, source, key, now
         self.history, self.git_state = history, git_state
         self.workspace_id = str(config.workspace_id)
@@ -357,10 +359,19 @@ class _Step:
             return self.leave_out('decoder_crash', 'the document reader stopped unexpectedly two times',
                                   fingerprint=fingerprint)
         count = base.attempt_count + 1 if pending else 1
+        wait = retry_wait(count)
+        if not pending and self.watched_edit and cause in MOMENT_CAUSES:
+            wait = timedelta(0)
+        elif pending and base.attempted_at and base.next_attempt_at:
+            # Any turn can take the quick retry. Keep its backoff one step behind the ordinary series,
+            # even when the next turn runs in a sweep or after a restart.
+            quick_series = timedelta(0) if count == 2 else retry_wait(count - 2)
+            if datetime.fromisoformat(base.next_attempt_at) - datetime.fromisoformat(base.attempted_at) == quick_series:
+                wait = retry_wait(count - 1)
         row = replace(
             base, **self.observed, attempt_cause=cause, attempt_fingerprint=fingerprint, attempt_reader=self.reader,
             attempt_count=count, attempted_at=ledger_rows.ledger_time(self.now), attempt_crashes=crashes or None,
-            next_attempt_at=ledger_rows.ledger_time(self.now + retry_wait(count)),
+            next_attempt_at=ledger_rows.ledger_time(self.now + wait),
             queued_at=base.queued_at or ledger_rows.ledger_time(self.now),
         )
         if row.verdict == 'left_out' and _verdict_stamp(row) != _observed_stamp(row):

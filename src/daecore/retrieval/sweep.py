@@ -657,7 +657,7 @@ def mark_observed(conn, config, key: str, policy, now: datetime) -> str | None:
 
 def workspace_turns(config, conn, workspace_id: str, root: Path, *, sources: Mapping, policy_sha256: str,
                     ignore_rules, embed: file_ingest.Embed, now: datetime, history=None,
-                    run: file_ingest.FileRun | None = None, checked_geometry=None) -> _Turns | None:
+                    run: file_ingest.FileRun | None = None, checked_geometry=None, watched_edit=False) -> _Turns | None:
     """Prepare keyed turns while the caller owns the writer. An unavailable root or an unapplied policy waits.
 
     A caller giving several files their turns shares ``run`` across them."""
@@ -670,7 +670,7 @@ def workspace_turns(config, conn, workspace_id: str, root: Path, *, sources: Map
     except OSError:
         return None
     return _Turns(config, conn, workspace_id, Path(root), recorded, sources=sources, ignore_rules=ignore_rules,
-                  embed=embed, now=now, history=history, run=run, checked_geometry=checked_geometry)
+                  embed=embed, now=now, history=history, run=run, checked_geometry=checked_geometry, watched_edit=watched_edit)
 
 
 _UNRECORDED = object()
@@ -681,7 +681,8 @@ class _Turns:
 
     def __init__(self, config, conn, workspace_id: str, root: Path, recorded: LedgerWorkspace, *, sources: Mapping,
                  ignore_rules, embed: file_ingest.Embed, now: datetime, history=None,
-                 run: file_ingest.FileRun | None = None, checked_geometry=None):
+                 run: file_ingest.FileRun | None = None, checked_geometry=None, watched_edit=False):
+        self.watched_edit = watched_edit
         self.config, self.conn, self.workspace_id, self.root = config, conn, workspace_id, root
         self.sources, self.ignore_rules, self.embed, self.now = sources, ignore_rules, embed, now
         self.history, self.run = history, run
@@ -789,9 +790,12 @@ class _Turns:
 
     def _apply(self, row: LedgerFile, source) -> str:
         """Read the file under ``source``, or withdraw it when there is none."""
-        return file_ingest.ingest_file(self.config, source, self.root / row.source_path, conn=self.conn,
-                                       embed=self.embed, now=self.now, history=self.history,
-                                       run=self.run, checked_geometry=self.checked_geometry).action
+        result = file_ingest.ingest_file(self.config, source, self.root / row.source_path, conn=self.conn,
+                                         embed=self.embed, now=self.now, history=self.history, run=self.run,
+                                         checked_geometry=self.checked_geometry, watched_edit=self.watched_edit)
+        if self.watched_edit and result.action == 'attempt' and result.row.next_attempt_at == result.row.attempted_at:
+            return 'retry_read'
+        return result.action
 
 
 @dataclass(frozen=True)

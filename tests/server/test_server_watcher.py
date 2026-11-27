@@ -110,6 +110,52 @@ def test_fresh_same_size_saves_are_not_lost_to_coarse_file_timestamps(watched_co
         wait_for_bytes(watched_corpus, path)
 
 
+@pytest.mark.parametrize('refusal', ['open', 'stat', 'locked'])
+def test_watched_edits_retry_one_refusal_and_back_off_if_still_locked(watched_corpus, monkeypatch, refusal):
+    from datetime import datetime, timedelta
+    from hashlib import sha256
+    from pathlib import Path
+
+    from daecore import file_probe, source_capture
+
+    path = write_document(watched_corpus)
+    key = 'docs/guide.md'
+    watched_corpus.emit(FileCreatedEvent(str(path)))
+    wait_for_bytes(watched_corpus, path)
+    wait_for(lambda: any(r['source_path'] == key for r in watched_corpus.receipts('file_turn')))
+    original = watched_corpus.file(key).stored_fingerprint
+    stamp = path.stat()
+    path.write_bytes(path.read_bytes()[:-1] + b'X')
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    expected = sha256(path.read_bytes()).hexdigest()
+    module, name = (file_probe, 'path_stat') if refusal == 'stat' else (source_capture, 'open_checked_regular')
+    actual = getattr(module, name)
+    failures = []
+
+    def sometimes_locked(target, *args, **kwargs):
+        # The event first checks the spelling of the directory entry without following it.
+        if Path(target) == path and kwargs.get('follow_symlinks', True) and (not failures or refusal == 'locked'):
+            failures.append(time.monotonic())
+            raise PermissionError(13, 'file in use', str(target))
+        return actual(target, *args, **kwargs)
+
+    monkeypatch.setattr(module, name, sometimes_locked)
+    watched_corpus.emit(FileModifiedEvent(str(path)))
+    wait_for(lambda: failures)
+    if refusal == 'locked':
+        wait_for(lambda: watched_corpus.file(key).attempt_count == 2, timeout=10)
+        row = watched_corpus.file(key)
+        assert row.stored_fingerprint == original and row.attempt_cause == 'input_unreadable'
+        assert datetime.fromisoformat(row.next_attempt_at) - datetime.fromisoformat(row.attempted_at) == timedelta(minutes=15)
+        watched_corpus.emit(FileModifiedEvent(str(path)))
+        watched_corpus.serving.close()
+        assert len(failures) == 2
+    else:
+        wait_for(lambda: watched_corpus.file(key).stored_fingerprint == expected, timeout=10)
+        actions = [r['action'] for r in watched_corpus.receipts('file_turn') if r['source_path'] == key]
+        assert ('unexamined' if refusal == 'stat' else 'attempt') in actions
+
+
 def test_move_removes_the_old_path_and_indexes_the_new_path(watched_corpus):
     old = write_document(watched_corpus)
     watched_corpus.emit(FileCreatedEvent(str(old)))

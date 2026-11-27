@@ -95,12 +95,13 @@ class CorpusMutation:
         opening = {'database': stages['open'], **{name: stages.pop(name) for name in FILE_OPEN_DETAILS}}
         stages['open'] = sum(opening.values())
         watch_events.append_reindex_event({
-            'kind': 'file_turn', 'source_path': key, 'action': action or 'waiting', 'replay': replay,
+            'kind': 'file_turn', 'source_path': key, 'action': 'attempt' if action == 'retry_read' else action or 'waiting',
+            'replay': replay,
             'duration_ms': int((ended - timings.started) * 1000),
             'stage_ms': {name: round(spent, 1) for name, spent in stages.items()},
             'open_detail_ms': {name: round(spent, 1) for name, spent in opening.items()},
         })
-        return True
+        return action not in {'retry_read', 'unexamined'}
 
     def reconcile(self, config, *, trigger, survey_with=None):
         """Settle a workspace in place. The dispatcher takes and releases the writer for each operation."""

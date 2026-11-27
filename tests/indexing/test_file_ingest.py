@@ -326,6 +326,36 @@ def test_a_locked_file_keeps_its_last_good_passages_and_waits_longer_each_time(t
     assert settled.row.verdict_fingerprint != before['ledger'].verdict_fingerprint
 
 
+def test_a_background_turn_can_take_the_quick_retry_of_a_watched_edit(tmp_path):
+    root = _workspaces(tmp_path, **{'ws-a': {'guide.md': _NOTE}})['ws-a']
+    path = root / 'docs' / 'guide.md'
+    path.write_bytes(_LATER)
+    retry = _NOW + timedelta(seconds=2)
+    scheduled = retry + timedelta(minutes=15)
+    with _locked(path):
+        first = _ingest(root, 'guide.md', watched_edit=True)
+        second = _ingest(root, 'guide.md', now=retry)
+        third = _ingest(root, 'guide.md', now=scheduled)
+
+    assert [_time(result.row.next_attempt_at) for result in (first, second, third)] == [
+        _NOW, scheduled, scheduled + timedelta(minutes=30)]
+
+
+def test_a_watched_edit_that_fails_unexpectedly_waits_the_full_schedule(tmp_path, monkeypatch):
+    # Only a failure of the moment is read again at once; an unexpected error would fail the same way again.
+    root = _workspaces(tmp_path, **{'ws-a': {'guide.md': _NOTE}})['ws-a']
+    (root / 'docs' / 'guide.md').write_bytes(_LATER)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError('the passages could not be projected')
+
+    monkeypatch.setattr(file_ingest.file_passages, 'project_file', broken)
+    result = _ingest(root, 'guide.md', watched_edit=True)
+
+    assert (result.action, result.row.attempt_cause) == ('attempt', 'unknown:RuntimeError')
+    assert _time(result.row.next_attempt_at) == _NOW + timedelta(minutes=15)
+
+
 def test_a_left_out_file_that_changes_and_is_then_locked_waits_its_turn(tmp_path):
     root = _workspaces(tmp_path, **{'ws-a': {'blank.md': b'   \n\n   \n', 'guide.md': _NOTE}})['ws-a']
     path = root / 'docs' / 'blank.md'

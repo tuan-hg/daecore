@@ -199,7 +199,7 @@ class FileTurnDispatcher:
                                           sources=sweep.workspace_sources(policy), policy_sha256=policy.policy_hash,
                                           ignore_rules=WorkspaceIgnore(config.repo_root, policy.ignore_patterns),
                                           embed=embed, now=now or datetime.now(UTC), run=run,
-                                          checked_geometry=index.geometry)
+                                          checked_geometry=index.geometry, watched_edit=observe)
             return turns.take(key) if turns is not None else 'policy'
 
     def foreground(self, config, key: str, *, embed, now: datetime | None = None) -> str | None:
