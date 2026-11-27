@@ -23,6 +23,10 @@ To move Daecore's folder to another drive on the same device, see
 The file captures one point in time. After the move, the two devices are independent: a later change on one does
 not reach the other. To bring later memories over, export again.
 
+[Storage and recovery](architecture/storage.md#moving-memories-between-devices) explains how export and import carry
+and check each memory, and [How memory works](architecture/memory.md#understand-lifecycle-without-treating-it-as-a-score)
+explains how an import affects a memory's lifecycle.
+
 ## Before you start
 
 - Set up Daecore on the other device with [the quickstart](quickstart.md). It does not need any projects or memories
@@ -92,6 +96,10 @@ afterwards, see [troubleshooting](troubleshooting.md#setup-refuses-a-cloud-synce
 
 ## Next steps
 
+- [Storage and recovery](architecture/storage.md#moving-memories-between-devices):
+  what export and import keep, convert and check for each memory.
+- [How memory works](architecture/memory.md#understand-lifecycle-without-treating-it-as-a-score):
+  how an import affects a memory's lifecycle.
 - [Erasing memory](erasure.md): how forget decisions travel with an export.
 - [Privacy and security](privacy-and-security.md#erasure-and-retained-copies):
   what an export file holds.
