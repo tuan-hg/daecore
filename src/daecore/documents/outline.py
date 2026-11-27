@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -36,11 +37,13 @@ from daecore.documents._html import html_fragment
 from daecore.documents._markdown import declared_name, mask_front_matter
 from daecore.documents._markdown import markdown as _parser
 from daecore.documents.links import WrittenLink, links_from_tokens, written_links
+from daecore.documents.model import AnchorKind, ReaderResult, Section
+from daecore.documents.ranges import TextRange
+from daecore.documents.sections import sections_from_headings
 from daecore.documents.slugs import SlugCounter
 from daecore.documents.text import TextPositions, document_words, fingerprint, word_fingerprint
 
 DocumentFormat = Literal['markdown', 'text']
-AnchorKind = Literal['heading', 'html', 'attribute']
 
 # A trailing ``{#name}`` names an anchor in Pandoc and kramdown; GitHub renders it
 # as text, so the GitHub anchor is still taken from the full heading.
@@ -158,13 +161,46 @@ def _entry(
     )
 
 
-def _plain_outline(text: str, positions: TextPositions) -> DocumentOutline:
+def _entries(positions: TextPositions, sections: Sequence[Section], slugs: Sequence[str] = ()) -> tuple[OutlineEntry, ...]:
     end = positions.char_length
     root = _entry(
         positions, ordinal=0, level=0, title=None, path=(), duplicate=0, slug=None,
-        parent=None, start=0, heading_end=0, own_end=end, subtree_end=end,
+        parent=None, start=0, heading_end=0, own_end=sections[0].span.start if sections else end, subtree_end=end,
     )
-    return DocumentOutline('text', text, (root,), (), written_links(text, markdown_text=False))
+    entries = [root]
+    seen: dict[tuple[str, ...], int] = {}
+    for index, section in enumerate(sections):
+        parent = section.parent + 1 if section.parent is not None else 0
+        path = (*entries[parent].path, section.title)
+        duplicate = seen.get(path, 0)
+        seen[path] = duplicate + 1
+        entries.append(_entry(
+            positions, ordinal=index + 1, level=section.level, title=section.title, path=path,
+            duplicate=duplicate, slug=slugs[index] if slugs else None, parent=parent,
+            start=section.span.start, heading_end=section.span.end, own_end=section.own_end, subtree_end=section.subtree_end,
+        ))
+    return tuple(entries)
+
+
+def explicit_text_outline(result: ReaderResult) -> DocumentOutline:
+    """Project the structure supplied by a text reader into citation bytes, without parsing its words."""
+    if result.storage_kind != 'text':
+        raise ValueError('an explicit text outline requires text storage')
+    positions = result.document.positions
+    byte = positions.char_to_byte
+    starts = [s.span.start for s in result.outline]
+    anchors = tuple(OutlineAnchor(a.name, a.kind, a.section + 1 if a.section is not None else 0, byte(a.offset))
+                    for a in result.anchors)
+    links = tuple(WrittenLink(
+        ordinal=i, entry=bisect_right(starts, link.span.start), start=byte(link.span.start), end=byte(link.span.end),
+        form=link.form, kind=link.kind, written=positions.text[link.span.start:link.span.end],
+        target_kind=link.target_kind, target=link.target, fragment=link.fragment, section=link.section,
+    ) for i, link in enumerate(result.links))
+    return DocumentOutline('text', positions.text, _entries(positions, result.outline), anchors, links)
+
+
+def _plain_outline(text: str, positions: TextPositions) -> DocumentOutline:
+    return DocumentOutline('text', text, _entries(positions, ()), (), written_links(text, markdown_text=False))
 
 
 def outline_document(text: str, *, markdown: bool, heading_attributes: bool = True) -> DocumentOutline:
@@ -217,46 +253,9 @@ def parse_markdown_outline(
             start = positions.line_char(token.map[0])
             loose.extend((name, 'html', start) for name in _html_anchor_names(token))
 
-    end = positions.char_length
-    first_start = headings[0].start if headings else end
-    entries = [_entry(
-        positions, ordinal=0, level=0, title=None, path=(), duplicate=0, slug=None,
-        parent=None, start=0, heading_end=0, own_end=first_start, subtree_end=end,
-    )]
-    # A subtree ends at the next heading at its level or above: one pass, where
-    # each heading closes every open one at its level or deeper.
-    subtree_ends = [end] * len(headings)
-    open_headings: list[int] = []
-    for index, heading in enumerate(headings):
-        while open_headings and headings[open_headings[-1]].level >= heading.level:
-            subtree_ends[open_headings.pop()] = heading.start
-        open_headings.append(index)
-    stack: list[tuple[int, int, str]] = []
-    seen_paths: dict[tuple[str, ...], int] = {}
-    for position, heading in enumerate(headings, start=1):
-        while stack and stack[-1][0] >= heading.level:
-            stack.pop()
-        parent = stack[-1][1] if stack else 0
-        path = (*(title for _level, _ordinal, title in stack), heading.title)
-        duplicate = seen_paths.get(path, 0)
-        seen_paths[path] = duplicate + 1
-        own_end = headings[position].start if position < len(headings) else end
-        subtree_end = subtree_ends[position - 1]
-        entries.append(_entry(
-            positions,
-            ordinal=position,
-            level=heading.level,
-            title=heading.title,
-            path=path,
-            duplicate=duplicate,
-            slug=heading.slug,
-            parent=parent,
-            start=heading.start,
-            heading_end=heading.heading_end,
-            own_end=own_end,
-            subtree_end=subtree_end,
-        ))
-        stack.append((heading.level, position, heading.title))
+    sections = sections_from_headings(
+        [(TextRange('document', h.start, h.heading_end), h.title, h.level) for h in headings], positions.char_length)
+    entries = _entries(positions, sections, [h.slug for h in headings])
 
     starts = [heading.start for heading in headings]
     anchors: list[OutlineAnchor] = []
@@ -272,7 +271,7 @@ def parse_markdown_outline(
     return DocumentOutline(
         'markdown',
         text,
-        tuple(entries),
+        entries,
         tuple(anchors),
         links_from_tokens(tokens, text, positions, starts),
         declared_name(text),
@@ -366,6 +365,7 @@ __all__ = [
     'HeadingMatch',
     'OutlineAnchor',
     'OutlineEntry',
+    'explicit_text_outline',
     'match_heading',
     'outline_document',
     'parse_markdown_outline',

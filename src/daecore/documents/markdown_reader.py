@@ -1,13 +1,13 @@
 """Read one captured Markdown document into source-located blocks, before passage packing."""
 from __future__ import annotations
 
-import re
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
 from markdown_it.token import Token
 
 from daecore.documents._markdown import front_matter, front_matter_scalars, table_cell_ranges
+from daecore.documents._reader_metadata import reader_metadata
 from daecore.documents.model import (
     DocumentUnit,
     ReaderAnchor,
@@ -21,7 +21,6 @@ from daecore.documents.model import (
 from daecore.documents.outline import DocumentOutline, parse_markdown_outline
 from daecore.documents.ranges import DocumentText, TextRange
 from daecore.documents.text import TextPositions
-from daecore.time_utils import leading_instant
 
 
 def _sections(outline: DocumentOutline, positions: TextPositions) -> tuple[Section, ...]:
@@ -117,26 +116,7 @@ def _metadata(front, options, stem, sections):
             if value and value.strip() and '\n' not in value and '\r' not in value:
                 fields.setdefault(key, value.strip())
 
-    def field(option, default=None):
-        key = options.get(option, default)
-        return fields.get(key) if isinstance(key, str) else None
-
-    title = field('title_field', 'title')
-    if not title and options.get('doc_title_from_first_h1', True):
-        title = next((s.title for s in sections if s.level == 1 and s.title), None)
-    if not title and options.get('title_from_filename', True):
-        title = stem
-    description = field('lead_field')
-    lead = f'{title} — {description}' if title and description and title != description else title or description
-
-    stated = field('date_field', 'date')
-    date_prefix = r'\d{4}-\d{2}-\d{2}'
-    day = None
-    if stated and re.match(date_prefix, stated):
-        day = (leading_instant(stated) or stated)[:10]
-    elif options.get('date_from_filename', True) and re.match(date_prefix, stem):
-        day = stem[:10]
-    return title, lead, day
+    return reader_metadata(fields, options, stem, sections)
 
 
 def read_markdown(raw: bytes, filename: str | Path, options: Mapping[str, object] | None = None) -> ReaderResult:
@@ -148,9 +128,7 @@ def read_markdown(raw: bytes, filename: str | Path, options: Mapping[str, object
     front = front_matter(document.text)
     units, notes = _units(tokens, positions, sections, front)
     title, lead, day = _metadata(front, options or {}, Path(filename).stem, sections)
-    char = positions.byte_to_char
-    links = tuple(ReaderLink(TextRange('document', char(link.start), char(link.end)), link.form, link.kind,
-                             link.target_kind, link.target, link.fragment, link.section) for link in outline.links)
+    links = tuple(ReaderLink.from_written(link, positions) for link in outline.links)
     return ReaderResult(document, 'markdown', units, sections, links, notes,
                         disposition='parsed' if units else 'empty', title=title, lead=lead, date=day,
                         anchors=_anchors(outline, positions))

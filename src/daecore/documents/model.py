@@ -5,9 +5,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from daecore.documents.links import LinkForm, LinkKind, TargetKind
-from daecore.documents.outline import AnchorKind
+from daecore.documents.links import LinkForm, LinkKind, TargetKind, WrittenLink
 from daecore.documents.ranges import DocumentText, Passage, PassageRun, TextRange
+from daecore.documents.text import TextPositions
+
+AnchorKind = Literal['heading', 'html', 'attribute']
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +107,7 @@ class DocumentUnit:
 
 @dataclass(frozen=True, slots=True)
 class Section:
-    """An explicit heading. Parent indexes the ordered headings, or is None for a top-level heading."""
+    """Ordinal is the index in the outline. Parent indexes that outline, or is None at the root."""
 
     span: TextRange
     title: str
@@ -136,6 +138,12 @@ class ReaderLink:
     target: str
     fragment: str | None = None
     section: str | None = None
+
+    @classmethod
+    def from_written(cls, link: WrittenLink, positions: TextPositions) -> ReaderLink:
+        char = positions.byte_to_char
+        return cls(TextRange('document', char(link.start), char(link.end)), link.form, link.kind,
+                   link.target_kind, link.target, link.fragment, link.section)
 
 
 @dataclass(frozen=True, slots=True)

@@ -639,9 +639,14 @@ def written_links(text: str, *, markdown_text: bool, id_mentions: bool = False) 
     if markdown_text:
         tokens = markdown().parse(mask_front_matter(text))
         return links_from_tokens(tokens, text, positions, [], id_mentions=id_mentions)
-    return _numbered(
-        _text_links(text, _Taken(), _WholeText(text), markdown_text=False, id_mentions=id_mentions), positions, [],
-    )
+    return prose_links(positions, id_mentions=id_mentions)
+
+
+def prose_links(positions: TextPositions, *, excluded=(), id_mentions: bool = False) -> tuple[WrittenLink, ...]:
+    """Find prose mentions outside the literal blocks a text reader identified (in characters)."""
+    text = positions.text
+    found = _text_links(text, _Taken(excluded), _WholeText(text), markdown_text=False, id_mentions=id_mentions)
+    return _numbered(found, positions, [])
 
 
 def join_path(folder: str, target: str) -> str:
@@ -661,6 +666,7 @@ __all__ = [
     'join_path',
     'link_target',
     'links_from_tokens',
+    'prose_links',
     'heading_number',
     'written_links',
 ]
