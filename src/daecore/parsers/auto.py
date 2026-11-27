@@ -28,8 +28,8 @@ from daecore.document_formats import (
     PLAINTEXT_DOCUMENT_SUFFIXES,
 )
 from daecore.file_read import lexical_path
-from daecore.input_budget import JSON_MAX_INPUT_BYTES, DocumentLimitExceeded, bounded_parse, charge
-from daecore.source_capture import ReadStamp, capture_source
+from daecore.input_budget import DocumentLimitExceeded, bounded_parse, charge
+from daecore.source_capture import ReadStamp, capture_source, input_limit
 
 from ._registry import register
 from ._source import (
@@ -151,16 +151,6 @@ class _InputInspection:
     byte_count: int
     data: bytes | None = None
     stamp: ReadStamp | None = None
-
-
-def input_limit(filepath: Path) -> int | None:
-    """The size a file's format allows before the reader opens it; a larger file is refused unread."""
-    suffix = Path(filepath).suffix.lower()
-    if suffix in DOCUMENT_EXTRACTION_SUFFIXES:
-        from daecore.input_budget import document_input_limit
-
-        return document_input_limit(suffix)
-    return JSON_MAX_INPUT_BYTES if suffix == '.json' else None
 
 
 def _inspect_input(filepath: Path, *, retain: bool, copy_to=None, root=None) -> _InputInspection:
@@ -361,9 +351,8 @@ def parse_auto_outcome(
 ) -> ParseOutcome:
     """Auto-detect and parse one file with explicit zero-chunk evidence.
 
-    Input hashing streams the admitted bytes, so even a rejected size-bound
-    file has a stable identity without requiring whole-file materialization.
-    A file over its own limit is unsupported and yields no partial text.
+    A completed input read supplies its content hash. A file refused on size
+    before that read is unsupported and yields neither a hash nor partial text.
     """
     try:
         with _input_snapshot(filepath, repo_root) as inspection:

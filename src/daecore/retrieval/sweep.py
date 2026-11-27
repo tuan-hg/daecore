@@ -31,10 +31,9 @@ from pathlib import Path
 from daecore import eligibility, file_probe
 from daecore.config import SourceConfig
 from daecore.filesystem_walk import logical_relative_path, renamed_by_case
-from daecore.input_budget import InputBudgetExceeded
 from daecore.retrieval import file_ingest
 from daecore.retrieval.build import ledger_rows
-from daecore.source_capture import capture_source
+from daecore.source_capture import SourceTooLarge, capture_source
 from daecore.storage.index import file_ledger
 from daecore.storage.index.file_ledger import LedgerFile, LedgerWorkspace
 
@@ -252,8 +251,8 @@ def _fingerprinted(root: Path, key: str, row: LedgerFile, seen) -> str | None:
         return None
     try:
         capture = capture_source(root / key, root=root)
-    except InputBudgetExceeded:
-        raise
+    except SourceTooLarge:
+        return 'changed'  # Its stored fingerprint came from a complete read. Give the new size its own turn.
     except OSError:
         return 'unreadable'
     return 'changed' if capture.sha256 != row.verdict_fingerprint else None

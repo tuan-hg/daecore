@@ -304,9 +304,9 @@ def test_startup_keeps_byte_specific_parser_refusals_until_the_input_changes(tmp
     import watchdog.observers
     from watchdog.observers.polling import PollingObserver
 
-    from daecore.parsers import auto
+    from daecore import input_budget
 
-    monkeypatch.setattr(auto, 'JSON_MAX_INPUT_BYTES', 16)
+    monkeypatch.setattr(input_budget, 'JSON_MAX_INPUT_BYTES', 16)
     bad, large = 'docs/bad.json', 'docs/large.json'
     workspace = _Workspace(tmp_path, {bad: b'{not-json', large: b'{"long": "a value too big"}'})
     for key, reason in ((bad, 'malformed'), (large, 'unsupported')):

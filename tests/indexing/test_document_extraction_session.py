@@ -7,7 +7,7 @@ import pytest
 from daecore.document_extraction import DocumentExtractionError, extract_document
 from daecore.document_extraction import session as extraction
 from daecore.file_hash import sha256_file
-from daecore.input_budget import InputBudgetExceeded
+from daecore.input_budget import MemoryLimitExceeded, TimeLimitExceeded
 from daecore.parsers import source_text_overrides
 from daecore.parsers.auto import parse_auto_outcome
 from tests._helpers import extracted_documents as fixtures
@@ -69,7 +69,7 @@ def test_session_recycles_decoders_and_deadline_applies_to_each_new_document(tmp
         child = session._resources.worker.child
         path = fixtures.pdf(tmp_path / 'slow.pdf')
         monkeypatch.setattr(extraction.limits, 'WORKER_SECONDS', .00001)
-        with pytest.raises(InputBudgetExceeded, match='time limit'):
+        with pytest.raises(TimeLimitExceeded, match='time limit'):
             session.extract(path, suffix='.pdf', sha256=sha256_file(path))
         assert child.poll() is not None
 
@@ -83,7 +83,7 @@ while sys.stdin.buffer.read(1) == b'.':
     if served >= limit_from:
         with open(output, 'x', encoding='utf-8') as result:
             json.dump({'input_sha256': digest, 'text': '',
-                       'extraction': {}, 'disposition': 'limit',
+                       'extraction': {}, 'disposition': 'limit', 'cause': 'memory',
                        'reason': 'document extraction memory limit exceeded'}, result)
     else:
         worker.extract(path, suffix, digest, output)
@@ -110,8 +110,29 @@ def test_only_a_fresh_decoder_reports_a_memory_limit(tmp_path, monkeypatch):
         assert session._resources.worker.child.pid != reused.pid
     monkeypatch.setattr(extraction, 'python_module_command',
                         lambda _module, request: [*python_command(_LIMIT_AFTER), request, '0'])
-    with extraction.ExtractionSession() as session, pytest.raises(InputBudgetExceeded, match='memory limit'):
+    with extraction.ExtractionSession() as session, pytest.raises(MemoryLimitExceeded, match='memory limit'):
         session.extract(first, suffix='.html', sha256=sha256_file(first))
+
+
+@pytest.mark.parametrize('when', ['before decoding', 'after decoding'])
+def test_the_decoder_result_volume_must_keep_its_disk_reserve(tmp_path, monkeypatch, when):
+    from daecore import disk_capacity
+    from daecore.input_budget import InputBudgetExceeded
+
+    path = fixtures.html(tmp_path / 'guide.html')
+    read_result = extraction.read_result
+
+    def read_with_full_volume(*args, **kwargs):
+        result = read_result(*args, **kwargs)
+        monkeypatch.setattr(disk_capacity, 'free_bytes', lambda directory: 0)
+        return result
+
+    if when == 'before decoding':
+        monkeypatch.setattr(disk_capacity, 'free_bytes', lambda directory: 0)
+    else:
+        monkeypatch.setattr(extraction, 'read_result', read_with_full_volume)
+    with extraction.ExtractionSession() as session, pytest.raises(InputBudgetExceeded, match='disk'):
+        session.extract(path, suffix='.html', sha256=sha256_file(path))
 
 
 def test_a_reused_decoder_that_died_while_idle_is_replaced(tmp_path):
@@ -387,18 +408,17 @@ def test_cleanup_reclaims_a_checked_parser_input_after_its_process_is_killed(tmp
 import sys
 from pathlib import Path
 from unittest.mock import patch
-from daecore.input_budget import CaptureBudget
+from daecore.document_extraction.session import ExtractionSession
 from daecore.parsers.auto import parse_auto_outcome
 
 guide, ready = map(Path, sys.argv[1:])
-check = CaptureBudget.check
-def reading(self, path, *, timed=True):
-    check(self, path, timed=timed)
-    if not timed and path.parent.name.startswith('parser-input-'):
-        assert path.read_bytes() == guide.read_bytes()
-        ready.touch()
-        sys.stdin.buffer.read(1)
-with patch.object(CaptureBudget, 'check', reading):
+extract = ExtractionSession.extract
+def reading(self, path, **kwargs):
+    assert path.read_bytes() == guide.read_bytes()
+    ready.touch()
+    sys.stdin.buffer.read(1)
+    return extract(self, path, **kwargs)
+with patch.object(ExtractionSession, 'extract', reading):
     parse_auto_outcome(guide, 'docs', {}, guide.parent)
 """
     with subprocess.Popen([sys.executable, '-c', script, str(guide), str(ready)],

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -126,6 +127,29 @@ def test_a_refused_chunk_preserves_the_last_verified_file_mirror(
     assert [(record.id, record.is_current) for record in records] == [
         (prior.id, True)
     ]
+
+
+def test_one_notes_parser_limit_preserves_its_mirror_and_imports_the_next_note(tmp_path, monkeypatch):
+    from daecore import input_budget
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    memory = fake_home / '.codex' / 'memories'
+    memory.mkdir(parents=True)
+    note = memory / 'MEMORY.md'
+    note.write_text('The first saved version.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    config = _config(tmp_path)
+    assert import_native_memory_sources(config, [source]).records_imported == 1
+    (memory / 'memory_summary.md').write_text('A healthy summary.', encoding='utf-8')
+    note.write_text('Expanded note. ' * 2048, encoding='utf-8')
+    monkeypatch.setattr(input_budget, 'PARSE_ALLOCATION_BYTES', 128 * 1024)
+
+    report = import_native_memory_sources(config, discover_native_memory_sources(fake_home))
+    assert len(report.errors) == 1 and 'parser allocation limit exceeded' in report.errors[0]
+    assert report.records_imported == 1 and report.records_withdrawn == 0
+    with closing(MemoryStore(config)) as store:
+        assert {r.content.strip() for r in store.list_records()} == {'The first saved version.', 'A healthy summary.'}
 
 
 def test_a_note_grown_past_the_file_limit_is_named_and_its_source_completes(tmp_path, monkeypatch):

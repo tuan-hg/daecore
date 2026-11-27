@@ -30,7 +30,13 @@ from daecore.retrieval.build import ledger_rows
 from daecore.retrieval.build import source as build_source
 from daecore.retrieval.corpus_date import GitState
 from daecore.retrieval.document_projection import CorpusPass
-from daecore.source_capture import capture_source, content_locality, file_identity
+from daecore.source_capture import (
+    SourceTooLarge,
+    capture_source,
+    content_locality,
+    file_identity,
+    size_refusal,
+)
 from daecore.stage_timings import stage
 from daecore.storage.index import file_ledger
 from daecore.storage.index.file_ledger import LedgerFile
@@ -111,7 +117,6 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     every other failure is the file's.
     """
     from daecore.parsers import source_text_overrides
-    from daecore.parsers.auto import input_limit
     from daecore.retrieval.build.identity import passage_geometry_for_config
 
     if not config.workspace_id:
@@ -133,11 +138,10 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     if step.observed['observed_locality'] == 'nonlocal':
         # Reading it would download it: left out on what was observed, and never opened.
         return step.leave_out('not_local', 'the content is not on this device', fingerprint=None)
-    limit = input_limit(path)
-    if limit is not None and info.st_size > limit:
-        # Over its format's limit: the reader refuses it without opening it.
-        return _read_and_decide(step, source, path, geometry=geometry, embed=embed)
-    with _captured(path, config.repo_root, run) as (capture, copy, failure):
+    with _captured(path, config.repo_root, info, run) as (capture, copy, failure):
+        if isinstance(failure, SourceTooLarge):
+            step.observe(failure.info)
+            return step.leave_out('unsupported', failure.reason, fingerprint=None, cause=failure.cause)
         if failure is not None:
             return step.attempt('input_changed' if isinstance(failure, FileChangedError) else 'input_unreadable')
         if step.reusable(capture):
@@ -168,16 +172,14 @@ def read_document(config, source, path, *, corpus, git_state=None, date_cache=No
     ``corpus`` projects the file; a caller reading many files shares it, ``git_state`` and ``date_cache``.
     """
     from daecore.parsers import source_text_overrides
-    from daecore.parsers.auto import input_limit
 
     path = Path(path)
     info = file_probe.path_stat(path)
     if info is None or not stat.S_ISREG(info.st_mode) or content_locality(info) == 'nonlocal':
         return None
-    limit = input_limit(path)
-    if limit is not None and info.st_size > limit:
-        return None
-    with _captured(path, config.repo_root) as (_capture, copy, failure):
+    with _captured(path, config.repo_root, info) as (_capture, copy, failure):
+        if isinstance(failure, SourceTooLarge):
+            return None
         if failure is not None:
             raise failure
         logical = build_source.source_path_to_abs(config, build_source.normalize_source_path(path, config.repo_root))
@@ -197,7 +199,7 @@ def read_document(config, source, path, *, corpus, git_state=None, date_cache=No
 
 
 @contextmanager
-def _captured(path: Path, root: Path, run: FileRun | None = None):
+def _captured(path: Path, root: Path, info, run: FileRun | None = None):
     """The file read once into a private copy: that read's capture and the copy, or the failure that stopped it.
 
     A file that changes while it is read is read once more. A text file in a run takes the run's copy in turn,
@@ -205,6 +207,9 @@ def _captured(path: Path, root: Path, run: FileRun | None = None):
     """
     from daecore.parsers import parser_input_copy
 
+    if refusal := size_refusal(path, info):
+        yield None, None, refusal
+        return
     shared = run is not None and path.suffix.lower() not in DOCUMENT_EXTRACTION_SUFFIXES
     with nullcontext(run.text_copy()) if shared else parser_input_copy() as copy:
         capture = failure = None
@@ -214,11 +219,9 @@ def _captured(path: Path, root: Path, run: FileRun | None = None):
                     capture = capture_source(path, root=root, destination=target)
                 failure = None
                 break
-            except InputBudgetExceeded:
-                raise  # A budget the whole operation shares, or the disk reserve: never one file's failure.
             except FileChangedError as exc:
                 failure = exc
-            except OSError as exc:
+            except (SourceTooLarge, OSError) as exc:
                 failure = exc
                 break
         yield capture, copy, failure
@@ -330,13 +333,13 @@ class _Step:
         self._write(row, change)
         return IngestResult(row.verdict, row, outcome.cause)
 
-    def leave_out(self, reason: str, detail: str, *, fingerprint: str | None) -> IngestResult:
+    def leave_out(self, reason: str, detail: str, *, fingerprint: str | None, cause: str | None = None) -> IngestResult:
         """Left out on these bytes, or on what was observed when none were read; the passages withdrawn."""
         lane, name = ledger_rows.lane_of(self.source)
         row = self._bound(LedgerFile(self.workspace_id, self.key, lane, name, verdict='left_out', reason=reason,
                                      detail=detail, verdict_fingerprint=fingerprint, verdict_reader=self.reader))
         self._write(row, self._withdrawal())
-        return IngestResult('left_out', row, reason)
+        return IngestResult('left_out', row, cause or reason)
 
     def attempt(self, cause: str, *, fingerprint: str | None = None, crashed: bool = False) -> IngestResult:
         """Record a failure of the moment and keep the last good passages; enough fresh crashes leave it out."""

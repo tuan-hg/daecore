@@ -200,14 +200,14 @@ def test_a_declared_file_saved_during_capture_is_retried_once(tmp_path, monkeypa
 
 
 def test_a_marked_over_limit_file_that_disappears_is_withdrawn_without_a_read(tmp_path, monkeypatch):
-    from daecore.parsers import auto
+    from daecore import input_budget
     from daecore.server.lifecycle import ServingContext
 
     root = _workspaces(tmp_path, **{'ws-a': {'large.json': b'{"title":"Guide","body":"Evidence."}',
                                              'stable.md': _NOTE}})['ws-a']
     key = 'docs/large.json'
     config = _served(root)
-    monkeypatch.setattr(auto, 'input_limit', lambda path: 8)
+    monkeypatch.setattr(input_budget, 'JSON_MAX_INPUT_BYTES', 8)
     with ServingContext(config) as serving:
         (root / key).write_bytes(b'{"title":"Expanded guide","body":"More evidence."}')
         assert serving.file_turns.observe(config, key, embed=_embed) == 'left_out'

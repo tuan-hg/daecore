@@ -618,6 +618,91 @@ def test_nothing_is_withdrawn_when_the_workspace_root_is_missing(tmp_path):
     assert list(unlisted) == ['.'] and datetime.fromisoformat(unlisted['.']) == _T0
 
 
+def _replace_at_next_open(path, tmp_path, monkeypatch):
+    from daecore.input_budget import JSON_MAX_INPUT_BYTES
+
+    oversized = tmp_path / 'replacement'
+    with oversized.open('wb') as stream:
+        stream.truncate(JSON_MAX_INPUT_BYTES + 1)
+    checked_open = source_capture.open_checked_regular
+
+    def replace_before_open(target, **kwargs):
+        if target == path and oversized.exists():
+            oversized.replace(path)
+        return checked_open(target, **kwargs)
+
+    monkeypatch.setattr(source_capture, 'open_checked_regular', replace_before_open)
+
+
+def test_a_file_that_grows_over_its_limit_at_capture_is_left_out_until_it_shrinks(tmp_path, monkeypatch):
+    from daecore.input_budget import JSON_MAX_INPUT_BYTES
+
+    key, later = 'docs/a.json', 'docs/b.md'
+    small = b'{"title":"Guide","body":"Evidence for this decision."}'
+    workspace = _Workspace(tmp_path, {key: small})
+    assert workspace.row(key).passage_count > 0
+    path = workspace.write(key, small + b' ')
+    workspace.write(later, _NOTE)
+    assert set(workspace.sweep(_T0).due) == {key, later}
+    _replace_at_next_open(path, tmp_path, monkeypatch)
+    assert list(workspace.drain(_T0).items()) == [(key, 'left_out'), (later, 'indexed')]
+    info = path.stat()
+    stamp = (info.st_size, info.st_mtime_ns, source_capture.file_identity(info))
+    assert info.st_size == JSON_MAX_INPUT_BYTES + 1
+    row = workspace.row(key)
+    assert (row.verdict, row.reason, row.detail) == ('left_out', 'unsupported', 'input byte limit exceeded (16 MiB)')
+    assert (row.verdict_size, row.verdict_mtime_ns, row.verdict_identity) == stamp
+    assert (row.observed_size, row.observed_mtime_ns, row.observed_identity) == stamp
+    assert (row.verdict_fingerprint, row.stored_fingerprint, row.attempt_cause) == (None, None, None)
+    with workspace.connect() as conn:
+        assert conn.execute('SELECT count(*) FROM chunks WHERE source_path = ?', (key,)).fetchone()[0] == 0
+    assert workspace.row(later).passage_count > 0
+    assert not workspace.sweep(_T0, fingerprint_all=True).due
+
+    workspace.write(key, small)
+    assert set(workspace.sweep(_T0).due) == {key}
+    assert workspace.drain(_T0) == {key: 'indexed'}
+    assert workspace.row(key).stored_fingerprint == hashlib.sha256(small).hexdigest()
+
+
+@pytest.mark.parametrize('reader', ['fingerprint', 'document'])
+def test_a_file_that_grows_at_a_proof_read_has_no_current_text(tmp_path, monkeypatch, reader):
+    key = 'docs/guide.json'
+    workspace = _Workspace(tmp_path, {key: b'{"title":"Guide","body":"A guide to the project."}'})
+    path = workspace.root / key
+    before = workspace.row(key)
+    _replace_at_next_open(path, tmp_path, monkeypatch)
+    if reader == 'fingerprint':
+        look = workspace.sweep(_T0, fingerprint_all=True)
+        assert look.complete and look.due == {key: 'changed'}
+    else:
+        assert file_ingest.read_document(workspace.config, workspace.sources()['docs'], path, corpus=None) is None
+    assert workspace.row(key).stored_fingerprint == before.stored_fingerprint
+
+
+def test_exhausting_the_copy_volume_reserve_stops_the_drain(tmp_path, monkeypatch):
+    from daecore import disk_capacity
+    from daecore.input_budget import InputBudgetExceeded
+
+    workspace = _Workspace(tmp_path, {'docs/seed.md': _NOTE})
+    keys = ['docs/a.md', 'docs/b.md', 'docs/c.md']
+    for key in keys:
+        workspace.write(key, _NOTE)
+    assert set(workspace.sweep(_T0).due) == set(keys)
+    checked_open = source_capture.open_checked_regular
+
+    def open_with_full_volume(target, **kwargs):
+        if target == workspace.root / keys[1]:
+            monkeypatch.setattr(disk_capacity, 'free_bytes', lambda directory: 0)
+        return checked_open(target, **kwargs)
+
+    monkeypatch.setattr(source_capture, 'open_checked_regular', open_with_full_volume)
+    with pytest.raises(InputBudgetExceeded, match='disk'):
+        workspace.drain(_T0)
+    assert workspace.row(keys[0]).verdict == 'indexed'
+    assert [(workspace.row(key).verdict, workspace.row(key).pending) for key in keys[1:]] == [(None, 'read')] * 2
+
+
 def test_a_file_the_survey_cannot_examine_keeps_its_row(tmp_path, monkeypatch):
     from daecore import eligibility
 
@@ -638,12 +723,12 @@ def test_a_file_the_survey_cannot_examine_keeps_its_row(tmp_path, monkeypatch):
 
 
 def test_file_states_hold_across_restarts_and_a_day(tmp_path, monkeypatch):
-    from daecore.parsers import auto as auto_parser
+    from daecore import input_budget
 
     workspace = _Workspace(tmp_path, {'docs/blank.md': _BLANK, 'docs/later.md': _BLANK + b' ', 'docs/a.md': _NOTE,
                                       'docs/cloud.md': _CLOUD})
     # A record file over its limit is refused before any read; a placeholder is never opened.
-    monkeypatch.setattr(auto_parser, 'JSON_MAX_INPUT_BYTES', 8)
+    monkeypatch.setattr(input_budget, 'JSON_MAX_INPUT_BYTES', 8)
     workspace.write('docs/big.json', b'{"key": "a value over the limit"}', mtime_ns=time.time_ns() - 10**12)
     monkeypatch.setattr(source_capture, 'content_locality',
                         lambda info: 'nonlocal' if info.st_size == len(_CLOUD) else 'local')

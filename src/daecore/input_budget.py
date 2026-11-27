@@ -1,7 +1,6 @@
 """Resource admission before source and parser allocations, shared across stages."""
 from __future__ import annotations
 
-import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -20,8 +19,6 @@ PARSE_SECONDS = 60.0
 # A complete-list build holds every chunk until publication, so the text it
 # retains is bounded apart from each file's own parser budget.
 RETAINED_OUTPUT_BYTES = 256 * 1024 * 1024
-CAPTURE_BYTES = 32 * 1024 * 1024 * 1024
-CAPTURE_SECONDS = 30 * 60.0
 JSON_MAX_INPUT_BYTES = 16 * 1024 * 1024
 DOCUMENT_INPUT_BYTES = 64 * 1024 * 1024
 HTML_INPUT_BYTES = 16 * 1024 * 1024
@@ -33,11 +30,11 @@ def document_input_limit(suffix: str) -> int:
 
 
 class InputBudgetExceeded(RuntimeError):
-    """An incomplete input must never replace a previously complete index."""
+    """An operation-wide limit, such as the disk reserve, stops the operation."""
 
 
-class DocumentLimitExceeded(InputBudgetExceeded):
-    """One file is over its own limit; it is left out as unsupported, never truncated."""
+class DocumentLimitExceeded(RuntimeError):
+    """One input's processing hit a limit. Its cause distinguishes a file property from a retry."""
 
     # What stopped the read, kept on the outcome so a failure is classified by its cause, never by its message.
     cause = 'file_limit'
@@ -178,35 +175,12 @@ def bounded_parse(function):
     return run
 
 
-class CaptureBudget:
-    """One thread-safe reservation for all files of a discovery snapshot."""
-    def __init__(self, directory=None):
-        self.remaining = CAPTURE_BYTES
-        self.directory = directory
-        self.storage = (disk_capacity.free_bytes(directory) // 4 if directory is not None else 0)
-        self.deadline = time.monotonic() + CAPTURE_SECONDS
-        self._lock = threading.Lock()
-
-    def reserve(self, size, source, *, copied, timed=True):
-        with self._lock:
-            if size < 0 or size > self.remaining:
-                raise InputBudgetExceeded(f'{source}: snapshot read budget exhausted')
-            if copied and (size > self.storage or disk_capacity.free_bytes(self.directory) - size < 256 * 1024 * 1024):
-                raise InputBudgetExceeded(f'{source}: snapshot disk budget exhausted')
-            self.remaining -= size
-            if copied:
-                self.storage -= size
-        self.check(source, timed=timed)
-
-    def check(self, source, *, timed=True):
-        # Capture is timed; files written later in the build, such as document
-        # extraction results, keep only the byte and disk limits.
-        if timed and time.monotonic() > self.deadline:
-            raise InputBudgetExceeded(f'{source}: snapshot time budget exhausted')
-        if self.directory is not None and disk_capacity.free_bytes(self.directory) < 256 * 1024 * 1024:
-            raise InputBudgetExceeded(f'{source}: snapshot disk reserve exhausted')
+def check_disk_reserve(directory, source, *, writing: int = 0) -> None:
+    """Keep 256 MiB free on the volume holding private inputs and decoder results."""
+    if disk_capacity.free_bytes(directory) - writing < 256 * 1024 * 1024:
+        raise InputBudgetExceeded(f'{source}: disk reserve exhausted')
 
 
-__all__ = ['CaptureBudget', 'DocumentLimitExceeded', 'InputBudgetExceeded', 'OverLimitInput', 'admit_json',
-           'allocation_remaining', 'bounded_parse', 'bounded_text_lines', 'charge', 'document_input_limit',
-           'limit_size', 'parsing_budget']
+__all__ = ['DocumentLimitExceeded', 'InputBudgetExceeded', 'OverLimitInput', 'admit_json',
+           'allocation_remaining', 'bounded_parse', 'bounded_text_lines', 'charge', 'check_disk_reserve',
+           'document_input_limit', 'limit_size', 'parsing_budget']

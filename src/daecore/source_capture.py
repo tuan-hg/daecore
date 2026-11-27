@@ -7,13 +7,13 @@ import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from daecore import input_budget
 from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
 from daecore.file_read import FileChangedError, open_checked_regular
 from daecore.input_budget import (
-    JSON_MAX_INPUT_BYTES,
-    CaptureBudget,
     DocumentLimitExceeded,
     charge,
+    check_disk_reserve,
     document_input_limit,
     limit_size,
 )
@@ -58,39 +58,48 @@ def content_locality(info: os.stat_result) -> str:
     return 'nonlocal' if attributes & _WINDOWS_NOT_LOCAL or flags & _MACOS_DATALESS else 'local'
 
 
-def capture_source(path, *, root, budget=None, destination=None, retain=False,
+class SourceTooLarge(DocumentLimitExceeded):
+    """The metadata that established the input exceeded its format's size limit."""
+
+    def __init__(self, path, info: os.stat_result, limit: int):
+        super().__init__(path, f'input byte limit exceeded ({limit_size(limit)})')
+        self.info = info
+
+
+def input_limit(path: Path | str) -> int | None:
+    """The raw byte limit for this source format, including when a parser reads its copy."""
+    suffix = Path(path).suffix.lower()
+    if suffix in DOCUMENT_EXTRACTION_SUFFIXES:
+        return document_input_limit(suffix)
+    return input_budget.JSON_MAX_INPUT_BYTES if suffix == '.json' else None
+
+
+def size_refusal(path, info: os.stat_result, *, max_bytes=None) -> SourceTooLarge | None:
+    """Use the same size rule for a path observation and the checked open that follows it."""
+    limit = input_limit(path) if max_bytes is None else max_bytes
+    return SourceTooLarge(path, info, limit) if limit is not None and info.st_size > limit else None
+
+
+def capture_source(path, *, root, destination=None, retain=False,
                    max_bytes=None) -> SourceCapture:
     """Bound work before reading and never follow growth beyond the opened size.
 
     A destination is an already exclusively created, caller-owned private file.
-    A file over its format's input limit is never read. Copying or keeping it,
-    or exceeding an explicit ``max_bytes``, raises; a plain hash names it by its
-    size, so every inventory of the unchanged file agrees.
+    Refuse an oversized file on the opened descriptor's metadata, before reading or hashing it.
     """
     with stage('read'), open_checked_regular(path, root=root) as fd:
         info = os.fstat(fd)
-        result = _capture_open(fd, info, path, budget=budget, destination=destination, retain=retain,
+        result = _capture_open(fd, info, path, destination=destination, retain=retain,
                                max_bytes=max_bytes)
     return replace(result, stamp=ReadStamp(info.st_size, info.st_mtime_ns, file_identity(info), time.time_ns()))
 
 
-def _capture_open(fd, info, path, *, budget, destination, retain, max_bytes) -> SourceCapture:
-    explicit = max_bytes is not None
-    if max_bytes is None and Path(path).suffix.lower() == '.json':
-        max_bytes = JSON_MAX_INPUT_BYTES
-    if max_bytes is None and Path(path).suffix.lower() in DOCUMENT_EXTRACTION_SUFFIXES:
-        max_bytes = document_input_limit(Path(path).suffix.lower())
-    if max_bytes is not None and info.st_size > max_bytes:
-        if explicit or destination is not None or retain:
-            raise DocumentLimitExceeded(path, f'input byte limit exceeded ({limit_size(max_bytes)})')
-        identity = hashlib.sha256(b'daecore over-limit input\0%d' % info.st_size).hexdigest()
-        return SourceCapture(identity, info.st_size, b'', None)
-    budget = budget or CaptureBudget(Path(destination.name).parent if destination is not None else None)
-    budget.reserve(info.st_size, path, copied=destination is not None and budget.directory is not None)
-    if destination is not None and budget.directory is None:
-        # A read-only admission plan can need one temporary document input
-        # copy. Charge its read to the plan and its disk to the copy's lease.
-        CaptureBudget(Path(destination.name).parent).reserve(info.st_size, path, copied=True)
+def _capture_open(fd, info, path, *, destination, retain, max_bytes) -> SourceCapture:
+    if refusal := size_refusal(path, info, max_bytes=max_bytes):
+        raise refusal
+    directory = Path(destination.name).parent if destination is not None else None
+    if directory is not None:
+        check_disk_reserve(directory, path, writing=info.st_size)
     if retain:
         charge(allocation=info.st_size * 12)
     digest = hashlib.sha256()
@@ -98,8 +107,10 @@ def _capture_open(fd, info, path, *, budget, destination, retain, max_bytes) -> 
     kept = bytearray() if retain else None
     position = 0
     while position < info.st_size:
-        budget.check(path)
-        block = os.read(fd, min(64 * 1024, info.st_size - position))
+        length = min(64 * 1024, info.st_size - position)
+        if directory is not None:
+            check_disk_reserve(directory, path, writing=length)
+        block = os.read(fd, length)
         if not block:
             raise FileChangedError(f'{path}: source changed during capture')
         digest.update(block)
@@ -115,4 +126,5 @@ def _capture_open(fd, info, path, *, budget, destination, retain, max_bytes) -> 
     return SourceCapture(digest.hexdigest(), info.st_size, bytes(head), bytes(kept) if kept is not None else None)
 
 
-__all__ = ['ReadStamp', 'SourceCapture', 'capture_source', 'content_locality', 'file_identity']
+__all__ = ['ReadStamp', 'SourceCapture', 'SourceTooLarge', 'capture_source', 'content_locality', 'file_identity',
+           'input_limit', 'size_refusal']

@@ -20,10 +20,10 @@ from daecore.document_extraction.result import (
 )
 from daecore.file_hash import sha256_file
 from daecore.input_budget import (
-    CaptureBudget,
     DocumentLimitExceeded,
     InputBudgetExceeded,
     TimeLimitExceeded,
+    check_disk_reserve,
 )
 from daecore.operation_files import WorkArea
 from daecore.paths import home
@@ -134,11 +134,10 @@ class ExtractionSession:
     failure closes the session.
     """
 
-    def __init__(self, *, budget=None, on_close=None):
+    def __init__(self, *, on_close=None):
         self._resources = _Resources(on_close)
         self._cleanup = weakref.finalize(self, self._resources.close)
         self._root = None
-        self._budget = budget
         self._results = {}
         self._closed = False
 
@@ -166,8 +165,6 @@ class ExtractionSession:
                         'document-extraction', reason='document projections have been consumed'))
                     work.payload.mkdir(mode=0o700)
                     self._root = work.payload
-                    if self._budget is None:
-                        self._budget = CaptureBudget(self._root)
                 key = (suffix.lower(), sha256)
                 cached = self._results.get(key)
                 if cached is not None:
@@ -175,10 +172,10 @@ class ExtractionSession:
                     if sha256_file(path) != sha256 or sha256_file(output) != digest:
                         raise DocumentExtractionError(f'{path}: document extraction input or result changed')
                     return read_result(output, source=path, sha256=sha256)
-                self._budget.check(path, timed=False)
+                check_disk_reserve(self._root, path)
                 output = self._root / (hashlib.sha256(repr(key).encode()).hexdigest() + '.json')
                 result = self._decode(path, key, output)
-                self._budget.reserve(output.stat().st_size, path, copied=True, timed=False)
+                check_disk_reserve(self._root, path)
                 self._results[key] = (output, sha256_file(output))
                 return result
             except DocumentLimitExceeded:

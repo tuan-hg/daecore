@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import disk_capacity
-from daecore.input_budget import CaptureBudget, InputBudgetExceeded
+from daecore.input_budget import InputBudgetExceeded, check_disk_reserve
 
 
 def _targets(tmp_path, monkeypatch, *, shared=False, stat_error=None, free_error=None, free=1 << 40):
@@ -154,18 +154,16 @@ def test_preflight_cleanup_uses_its_own_admission_without_widening_readonly_auth
 
 @pytest.mark.parametrize('offset', [-1, 0])
 def test_capture_copy_keeps_the_existing_disk_reserve(tmp_path, monkeypatch, offset):
-    free = 2 << 30
     monkeypatch.setattr(disk_capacity.shutil, 'disk_usage', lambda path: SimpleNamespace(free=free))
-    budget = CaptureBudget(tmp_path)
     free = 256 * 1024 * 1024 + 1024 + offset
     if offset < 0:
-        with pytest.raises(InputBudgetExceeded, match='snapshot disk budget exhausted'):
-            budget.reserve(1024, 'source', copied=True, timed=False)
+        with pytest.raises(InputBudgetExceeded, match='disk reserve exhausted'):
+            check_disk_reserve(tmp_path, 'source', writing=1024)
     else:
-        budget.reserve(1024, 'source', copied=True, timed=False)
+        check_disk_reserve(tmp_path, 'source', writing=1024)
     free = 256 * 1024 * 1024 + offset
     if offset < 0:
-        with pytest.raises(InputBudgetExceeded, match='snapshot disk reserve exhausted'):
-            budget.check('source', timed=False)
+        with pytest.raises(InputBudgetExceeded, match='disk reserve exhausted'):
+            check_disk_reserve(tmp_path, 'source')
     else:
-        budget.check('source', timed=False)
+        check_disk_reserve(tmp_path, 'source')

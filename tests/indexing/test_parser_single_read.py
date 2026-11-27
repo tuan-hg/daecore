@@ -138,14 +138,18 @@ def test_a_read_failure_is_unreadable_with_its_cause(tmp_path, monkeypatch, fail
 
 
 def test_a_capture_stamps_the_opened_file_even_over_its_limit(tmp_path, monkeypatch) -> None:
+    from daecore.input_budget import InputBudgetExceeded
+
     path = tmp_path / 'big.pdf'
     path.write_bytes(b'%PDF-1.4\n' + b'x' * 100)
     monkeypatch.setattr(source_capture, 'document_input_limit', lambda _suffix: 10)
-    capture = source_capture.capture_source(path, root=tmp_path)
+    with pytest.raises(source_capture.SourceTooLarge) as failure:
+        source_capture.capture_source(path, root=tmp_path)
+    assert not isinstance(failure.value, InputBudgetExceeded)
     info = os.stat(path)
-    # Never read: named by its size, with the stamp of the file it opened.
-    assert capture.data is None and capture.head == b''
-    assert (capture.stamp.size, capture.stamp.mtime_ns, capture.stamp.identity) == (
+    # Even a fingerprint-only read returns the refusal, with the metadata that caused it.
+    opened = failure.value.info
+    assert (opened.st_size, opened.st_mtime_ns, source_capture.file_identity(opened)) == (
         info.st_size, info.st_mtime_ns, source_capture.file_identity(info))
 
 

@@ -3,12 +3,13 @@
 A file over its own limit is left out as unsupported; a shared budget stops the build.
 """
 import re
+import time
 import tracemalloc
 
 import pytest
 
 from daecore import input_budget, source_capture
-from daecore.input_budget import InputBudgetExceeded
+from daecore.input_budget import DocumentLimitExceeded
 from daecore.parsers import auto
 
 pytestmark = pytest.mark.usefixtures("index_and_store_write_authority", "model_free_release")
@@ -44,6 +45,26 @@ def test_an_oversized_json_source_is_refused_before_reading(tmp_path, monkeypatc
     monkeypatch.setattr(source_capture.os, 'read', lambda *_: pytest.fail('oversized JSON was read'))
     outcome = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
     assert (outcome.disposition, outcome.reason) == ('unsupported', 'input byte limit exceeded (16 MiB)')
+
+
+def test_a_long_pause_while_copying_an_input_does_not_exhaust_a_snapshot_deadline(tmp_path, monkeypatch):
+    path, copy = tmp_path / 'notes.md', tmp_path / 'copy'
+    data = b'z' * (96 * 1024)
+    path.write_bytes(data)
+    read, clock = source_capture.os.read, time.monotonic
+    elapsed = 0
+
+    def paused_read(fd, size):
+        nonlocal elapsed
+        block = read(fd, size)
+        elapsed = 31 * 60
+        return block
+
+    with monkeypatch.context() as patch, copy.open('xb') as target:
+        patch.setattr(source_capture.os, 'read', paused_read)
+        patch.setattr(time, 'monotonic', lambda: clock() + elapsed)
+        captured = source_capture.capture_source(path, root=tmp_path, destination=target)
+    assert captured.size == len(data) and copy.read_bytes() == data
 
 
 @pytest.mark.parametrize('body', [
@@ -130,7 +151,7 @@ def test_csv_cell_allocation_is_reserved_before_the_standard_parser_receives_the
         return reader(admitted_lines(), **kwargs)
 
     monkeypatch.setattr(csv, 'reader', guarded_reader)
-    with pytest.raises(InputBudgetExceeded, match='wide.csv.*allocation'):
+    with pytest.raises(DocumentLimitExceeded, match='wide.csv.*allocation'):
         builtin.parse_csv_records_outcome(path, 'docs', {}, tmp_path)
 
 
