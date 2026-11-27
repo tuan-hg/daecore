@@ -227,6 +227,12 @@ original model; the
 explains what those results measure. Any subscription or API costs for your
 agents are separate.
 
+## Intelligence improves. Context should compound.
+
+I want the experience I gain working with all AI agents to accumulate. A smarter model can help me see new possibilities, but it can’t know on its own what I’ve already tried, what surprised me, or what changed my mind. I built Daecore to give that experience a lasting home. A lesson I learn with one agent today can still shape how another helps me months from now, even after I’ve changed models or tools.
+
+The personal superintelligence I envision would build on a memory that grows for as long as I work with AI. It would preserve what still matters and let me revise what no longer holds. As models get more capable, they could draw on a deeper understanding of what I value, how I work, and what I’ve learned along the way. Daecore is my first step toward that future.
+
 ## Documentation
 
 | Goal | Guide |
