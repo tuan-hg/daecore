@@ -124,11 +124,11 @@ class _Workspaces:
                            documents_sealed=documents_sealed, root_config=root_config, scope=scope)
 
     def resume(self, *workspace_ids: str, prepared: tuple[CandidateWorkspace, ...] = (),
-               cold: bool = False, root_config=None) -> tuple[Path, dict]:
+               cold: bool = False, root_config=None, scope=None) -> tuple[Path, dict]:
         """Continue the candidate an earlier build left at ``target``, for the named workspaces resolved now or for
         workspaces resolved earlier, and return a copy of it."""
         return self._build(prepared or tuple(self.workspace(workspace_id) for workspace_id in workspace_ids),
-                           cold=cold, adopted=True, root_config=root_config)
+                           cold=cold, adopted=True, root_config=root_config, scope=scope)
 
     def _build(self, workspaces: tuple[CandidateWorkspace, ...], *, cold: bool, adopted: bool,
                approvals=None, restore=None, documents_sealed=None, root_config=None, scope=None) -> tuple[Path, dict]:
@@ -970,7 +970,7 @@ class _Stopped(BaseException):
     """The build stopped here, as a crash would stop it: no step may take it for one file's failure."""
 
 
-def _stopped(workspaces: _Workspaces, monkeypatch, *workspace_ids: str, at: str = 'sealed rows') -> Path:
+def _stopped(workspaces: _Workspaces, monkeypatch, *workspace_ids: str, at: str = 'sealed rows', scope=None) -> Path:
     """Build a candidate that stops ``at`` one point, and return it: right after its rows and file ledger are
     sealed, just before its seal (vectors and memories done), right after its first file's transaction commits, or
     inside its second file's transaction."""
@@ -1011,7 +1011,7 @@ def _stopped(workspaces: _Workspaces, monkeypatch, *workspace_ids: str, at: str 
         else:
             patch.setattr(chunk_projection, 'insert_chunk', inside_second(chunk_projection.insert_chunk))
         with pytest.raises(_Stopped):
-            workspaces.candidate(*workspace_ids)
+            workspaces.candidate(*workspace_ids, scope=scope)
     return workspaces.target
 
 

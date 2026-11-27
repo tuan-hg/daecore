@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from datetime import timedelta
 
 import pytest
 
@@ -17,6 +18,7 @@ from daecore.retrieval.build.ledger_candidate import (
 )
 from daecore.retrieval.build.ledger_publication import (
     CannotPublish,
+    can_adopt,
     complete_ledger_publication,
     publish_ledger_candidate,
 )
@@ -575,22 +577,79 @@ def _served_takes(workspaces, change: str) -> None:
         conn.commit()
 
 
-def _settle_served(workspaces) -> None:
+def _settle_served(workspaces, workspace_id='ws-a') -> None:
     """Bring the served generation's rows up to the files, as its daemon would, so its next sweep finds nothing."""
     from daecore.retrieval import sweep
 
-    workspace = workspaces.workspace('ws-a')
+    workspace = workspaces.workspace(workspace_id)
     sources = sweep.workspace_sources(workspace.policy)
     with closing(connections.open_db(_served(workspaces))) as conn:
-        while sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey, sources=sources,
+        while sweep.sweep_workspace(conn, workspace_id, workspace.root, workspace.survey, sources=sources,
                                     policy_sha256=workspace.policy.policy_hash, now=_NOW).due:
-            sweep.drain(workspace.config, conn, 'ws-a', workspace.root, sources=sources,
+            sweep.drain(workspace.config, conn, workspace_id, workspace.root, sources=sources,
                         policy_sha256=workspace.policy.policy_hash, ignore_rules=workspace.ignore_rules(),
                         embed=workspaces.embed, now=_NOW)
 
 
 _GAP_CHANGES = ['a sweep that finds nothing', 'an edit it read', 'a file waiting for a read', 'a read that failed',
                 'a policy pass owed', 'a memory projected']
+
+
+@pytest.mark.parametrize('ending', ['stopped', 'sealed'])
+@pytest.mark.parametrize('change', ['request', 'ordinary sweep', 'retry'])
+def test_a_scoped_build_cannot_lose_its_neighbors_work(tmp_path, monkeypatch, ending, change):
+    from daecore.retrieval import file_ingest, sweep
+
+    work = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+    before = _served(work)
+    neighbor = work.workspace('ws-b')
+    source = sweep.workspace_sources(neighbor.policy)['docs']
+    path = neighbor.root / 'docs' / 'b.md'
+
+    def failed_read(now):
+        with closing(connections.open_db(before)) as conn, held_open(path):
+            result = file_ingest.ingest_file(neighbor.config, source, path, conn=conn, embed=work.embed, now=now)
+            assert result.action == 'attempt'
+            return result.row
+
+    if change == 'retry':
+        first = failed_read(_NOW)
+    elif change == 'ordinary sweep':
+        _settle_served(work, 'ws-b')
+    if ending == 'stopped':
+        _stopped(work, monkeypatch, 'ws-a', scope='ws-a')
+    else:
+        work.candidate('ws-a', scope='ws-a')
+    if change == 'request':
+        with closing(connections.open_db(before)) as conn:
+            sweep.owe_sweep(conn, 'ws-b', 'events lost', _NOW)
+    elif change == 'ordinary sweep':
+        with closing(connections.open_db(before)) as conn:
+            found = sweep.sweep_workspace(conn, 'ws-b', neighbor.root, neighbor.survey,
+                                          sources=sweep.workspace_sources(neighbor.policy),
+                                          policy_sha256=neighbor.policy.policy_hash, now=_NOW + timedelta(minutes=1))
+            assert found.complete and not found.due
+    else:
+        later = failed_read(_NOW + timedelta(minutes=15))
+        assert later.attempt_count == first.attempt_count + 1
+        assert later.next_attempt_at > first.next_attempt_at
+    with closing(connections.open_db(before)) as conn:
+        row = file_ledger.read_file(conn, 'ws-b', 'docs/b.md')
+        record = file_ledger.read_workspace(conn, 'ws-b')
+        with closing(connections.open_db(work.target)) as target:
+            assert not can_adopt(target, conn, finalized=ending == 'sealed')
+    if ending == 'stopped':
+        with pytest.raises(CannotContinue, match='while the build was stopped'):
+            work.resume('ws-a', scope='ws-a')
+    else:
+        with pytest.raises(CannotPublish, match='changed since the candidate was built'):
+            _publish(work)
+    assert _served(work) == before
+    work.candidate('ws-a', scope='ws-a')
+    _publish(work)
+    with closing(connections.open_db(_served(work))) as conn:
+        assert file_ledger.read_file(conn, 'ws-b', 'docs/b.md') == row
+        assert file_ledger.read_workspace(conn, 'ws-b') == record
 
 
 @pytest.mark.parametrize('change', _GAP_CHANGES)

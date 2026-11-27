@@ -556,13 +556,18 @@ def membership(conn, workspace_id: str | None = None) -> Iterator[str]:
         yield f'workspace:{values[0]}\x00{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}'
 
 
-def mark_counts(conn) -> Iterator[str]:
-    """How many times each file was marked, one item per file row in workspace and path order. A file marked again
-    while it already waits shows an event that its membership does not."""
-    for row in conn.execute('SELECT workspace_id, source_path, mark_count FROM ledger_files '
-                            'ORDER BY workspace_id, source_path'):
-        values = tuple(row)
-        yield f'mark:{values[0]}\x00{values[1]}\x00{int(values[2])}'
+def file_rows_sha256(conn, workspace_id: str) -> str:
+    """Bind every field of the workspace's file rows, including unfinished work."""
+    digest = hashlib.sha256()
+    rows = conn.execute('SELECT * FROM ledger_files WHERE workspace_id = ? ORDER BY source_path', (workspace_id,))
+    _hash_rows(digest, 'ledger_files', rows)
+    return digest.hexdigest()
+
+
+def _hash_rows(digest, table, rows) -> None:
+    for row in rows:
+        digest.update(json.dumps([table, *tuple(row)], ensure_ascii=False, separators=(',', ':')).encode())
+        digest.update(b'\n')
 
 
 def contents_sha256(conn) -> str:
@@ -570,9 +575,7 @@ def contents_sha256(conn) -> str:
     attempts and deadlines that ``membership`` leaves out."""
     digest = hashlib.sha256()
     for table, order in (('ledger_files', 'workspace_id, source_path'), ('ledger_workspaces', 'workspace_id')):
-        for row in conn.execute(f'SELECT * FROM {table} ORDER BY {order}'):
-            digest.update(json.dumps([table, *tuple(row)], ensure_ascii=False, separators=(',', ':')).encode())
-            digest.update(b'\n')
+        _hash_rows(digest, table, conn.execute(f'SELECT * FROM {table} ORDER BY {order}'))
     return digest.hexdigest()
 
 
@@ -599,7 +602,7 @@ __all__ = [
     'file_warning_counts',
     'folder_decisions',
     'file_state_counts',
-    'mark_counts',
+    'file_rows_sha256',
     'membership',
     'passage_faults',
     'move_files',

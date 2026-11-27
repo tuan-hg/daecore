@@ -20,7 +20,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from daecore import envconf, file_probe, term
-from daecore.chunk_identity import canonical_json
+from daecore.chunk_identity import canonical_json, sha256_text
 from daecore.config import Config
 from daecore.digests import is_sha256
 from daecore.eligibility import survey_workspace
@@ -549,10 +549,11 @@ def _begun(conn, contract: BuildSemanticContract, basis: dict, *, start: str, se
             metadata.set_meta(conn, key, value)
     # The record keeps what the copy holds before the build writes to it: the served generation may change
     # meanwhile.
+    copied = _copied(conn) if start == 'copy' else None
     state.initialize_ledger_build_state(
         conn, contract=contract, basis=basis, build_id=uuid4().hex, started_at=_utc_text(),
         watermark_epoch=watermark.epoch, watermark_micro=watermark.micro,
-        copied=_copied(conn) if start == 'copy' else {}, fork=served_state(serving))
+        copied=copied or {}, fork=served_state(serving, copied=copied))
     return watermark
 
 
@@ -567,13 +568,16 @@ def _continued(conn, basis: dict, serving) -> state.LedgerBuildRecord:
     # A file the served generation took in while the build was stopped, even one whose size and time did not
     # change, is not something a look at the folders can find again: the build starts new instead.
     now = served_state(serving)
-    if now['ledger'] != state.read_ledger_handoff(conn).fork['ledger']:
+    fork = state.read_ledger_handoff(conn).fork
+    if not same_ledger(fork, now, rechecked={workspace_id for workspace_id, _ in basis['workspaces']}):
         raise CannotContinue('the served index took in changes to files while the build was stopped')
     candidate.verify_completed_stages(conn)
     state.reopen_stages(conn)
     # While it was stopped, the generation before it could change: its publication owes each workspace a sweep.
     # The continued run projects the memories saved meanwhile itself.
-    state.record_ledger_resumed(conn, now)
+    # Only memory is reprojected across the stop. Keep the original ledger evidence until publication knows
+    # which workspaces this run actually settled.
+    state.record_ledger_resumed(conn, {**fork, 'search_revision': now['search_revision']})
     conn.commit()
     return record
 
@@ -822,7 +826,7 @@ _NO_ROWS = hashlib.sha256().hexdigest()
 def _copied(conn) -> dict[str, tuple[str, str | None]]:
     """What a copy holds of each workspace's file ledger before the build writes to it: a digest of its file rows,
     and its record as JSON."""
-    return {workspace_id: (_rows_digest(conn, workspace_id), _record_json(conn, workspace_id))
+    return {workspace_id: (file_ledger.file_rows_sha256(conn, workspace_id), _record_json(conn, workspace_id))
             for workspace_id in _workspace_ids(conn)}
 
 
@@ -831,18 +835,10 @@ def _record_json(conn, workspace_id: str) -> str | None:
     return None if record is None else canonical_json(asdict(record))
 
 
-def _rows_digest(conn, workspace_id: str) -> str:
-    digest = hashlib.sha256()
-    for item in file_ledger.membership(conn, workspace_id):
-        if item.startswith('file:'):
-            digest.update(item.encode('utf-8') + b'\n')
-    return digest.hexdigest()
-
-
 def _kept_faults(conn, copied: tuple[str, str | None], workspace_id: str, owed: str | None) -> list[str]:
     faults = []
     rows_sha256, before = copied
-    if _rows_digest(conn, workspace_id) != rows_sha256:
+    if file_ledger.file_rows_sha256(conn, workspace_id) != rows_sha256:
         faults.append(f'{workspace_id} was kept as the copy held it, but its rows changed')
     if owed is None:
         if _record_json(conn, workspace_id) != before:
@@ -907,23 +903,34 @@ def _served_workspaces(serving) -> set[str]:
     return served | _workspace_ids(serving) if _holds_ledger(serving) else served
 
 
-def served_state(generation) -> dict:
-    """The state of a generation a build starts from that its candidate relies on: its search revision, which
-    every passage or memory written to it advances, and its file ledger: each file's owner, verdict and what it
-    waits for, how many times it was marked, since a file marked again while it waits shows an event nothing else
-    does, and each workspace's policy. A sweep that finds nothing changes neither."""
+def served_state(generation, *, copied=None) -> dict:
+    """The predecessor's search revision and complete ledger evidence, bounded to one digest and two
+    ordinary-sweep fields per workspace."""
     if generation is None:
         return {'ledger': None, 'search_revision': None}
-    return {'ledger': _ledger_sha256(generation) if _holds_ledger(generation) else None,
+    if copied is None and _holds_ledger(generation):
+        copied = _copied(generation)
+    ledger = None if copied is None else {key: _workspace_fork(rows, record) for key, (rows, record) in copied.items()}
+    return {'ledger': ledger,
             'search_revision': metadata.get_meta(generation, 'search_revision')}
 
 
-def _ledger_sha256(generation) -> str:
-    digest = hashlib.sha256()
-    for stream in (file_ledger.membership(generation), file_ledger.mark_counts(generation)):
-        for item in stream:
-            digest.update(item.encode('utf-8') + b'\n')
-    return digest.hexdigest()
+def _workspace_fork(rows_sha256: str, record_json: str | None) -> dict:
+    record = json.loads(record_json) if record_json is not None else None
+    last_sweep = None if record is None else [record.pop('last_sweep_at'), record.pop('membership_epoch')]
+    return {'contents': sha256_text(canonical_json([rows_sha256, record])), 'last_sweep': last_sweep}
+
+
+def same_ledger(fork: dict, present: dict, *, rechecked: set[str]) -> bool:
+    """Carried workspaces must still match in full. A workspace checked again by this build may have had
+    an ordinary sweep that found nothing while the build was stopped."""
+    old, new = fork['ledger'], present['ledger']
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return old == new  # No ledger, or a candidate made with the earlier digest.
+    if old.keys() != new.keys():
+        return False
+    return all(before == new[key] or (key in rechecked and before['contents'] == new[key]['contents'])
+               for key, before in old.items())
 
 
 def _holds_ledger(generation) -> bool:
@@ -941,4 +948,4 @@ def _utc_text() -> str:
 
 __all__ = ['Approval', 'ApprovalStale', 'CandidateWorkspace', 'CannotContinue', 'LedgerStart', 'LossNotProven',
            'ProofIncomplete', 'build_ledger_candidate', 'check_approval', 'ledger_basis', 'ledger_start',
-           'sealed_document_texts', 'served_state']
+           'same_ledger', 'sealed_document_texts', 'served_state']

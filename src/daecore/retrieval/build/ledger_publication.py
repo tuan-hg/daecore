@@ -41,11 +41,11 @@ def can_adopt(target, serving, *, finalized: bool) -> bool:
     """A stopped build may reproject newer memories. A sealed one may no longer change its rows."""
     handoff = state.read_ledger_handoff(target)
     present = ledger_candidate.served_state(serving)
-    if handoff.fork['ledger'] != present['ledger']:
-        return False
     if not finalized:
-        return True
-    if handoff.fork != present:
+        record = state.read_ledger_build_record(target)
+        rechecked = {key for key, _ in json.loads(record.basis_json)['workspaces']}
+        return ledger_candidate.same_ledger(handoff.fork, present, rechecked=rechecked)
+    if not _same_predecessor(handoff, present):
         return False
     # A file can return after an empty publication was withheld. Rebuild from that file instead of
     # repeatedly presenting the same sealed empty candidate to the publication guard.
@@ -57,6 +57,12 @@ def can_adopt(target, serving, *, finalized: bool) -> bool:
         except ledger_candidate.EmptyRebuildError:
             return False
     return True
+
+
+def _same_predecessor(handoff, present) -> bool:
+    rechecked = {key for key, outcome in handoff.outcomes.items() if outcome in ('settled', 'approved')}
+    return (handoff.fork['search_revision'] == present['search_revision']
+            and ledger_candidate.same_ledger(handoff.fork, present, rechecked=rechecked))
 
 
 def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, target_encryption_key: bytes | None,
@@ -102,7 +108,7 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
             served, allow_wal=True, metadata_only=True)))
         # What the served generation took in since the build began, even a file edit whose size and time did not
         # change or a memory saved meanwhile, is not something a sweep after the switch can find again.
-        if ledger_candidate.served_state(serving) != handoff.fork:
+        if not _same_predecessor(handoff, ledger_candidate.served_state(serving)):
             raise CannotPublish('the served index changed since the candidate was built')
         if handoff.dropped and not allow_loss:
             raise LossNotProven(f'publishing the candidate drops what its build could not see: '
