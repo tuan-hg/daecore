@@ -37,7 +37,7 @@ class PassageChange:
     existing: frozenset[str]
 
 
-def check_index_contracts(conn, geometry) -> None:
+def check_index_contracts(conn, geometry, *, active=None) -> None:
     """Refuse a write into an index whose passage geometry, document rules or embedding identity differ."""
     from daecore.inference import profile as execution_profile
     from daecore.retrieval import freshness
@@ -49,7 +49,7 @@ def check_index_contracts(conn, geometry) -> None:
             "index passage geometry or document rules do not match this "
             f"runtime ({mismatched_contracts}); run `daecore refresh --all`"
         )
-    compat_fault = execution_profile.embed_compat_mismatch(conn)
+    compat_fault = execution_profile.embed_compat_mismatch(conn, active=active)
     if compat_fault:
         raise errors.EmbeddingCompatibilityMismatchError(compat_fault)
 

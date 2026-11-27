@@ -6,7 +6,7 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import Condition
+from threading import Condition, local
 
 from daecore import eligibility
 from daecore.config import Config
@@ -33,6 +33,57 @@ class MarkedEdit:
     action: str | None
 
 
+class _TurnIndex:
+    """A descriptor and the contract verified on it. Only accessed under this turn's writer and lease."""
+
+    def __init__(self):
+        self.conn = None
+        self.generation = None
+        self.contract = None
+        self.geometry = None
+
+    def close(self):
+        conn, self.conn = self.conn, None
+        self.contract = None
+        self.geometry = None
+        if conn is not None:
+            conn.close()
+
+    def open(self, config, *, shared):
+        from daecore.inference import profile
+        from daecore.retrieval.build.identity import passage_geometry_for_config
+        from daecore.retrieval.file_passages import check_index_contracts
+
+        if shared:
+            token = generations.generation_token(config.index_path)
+            if token[0] < 0:
+                # A direct descriptor has no publication pointer.
+                info = Path(config.index_path).stat()
+                token = (info.st_dev, info.st_ino)
+            generation = (config.index_path, token)
+            if self.generation != generation:
+                self.close()
+                self.generation = generation
+        if self.conn is None:
+            with stage('open'):
+                self.conn = connections.open_db(config.index_path)
+        with stage('verify_contract'):
+            geometry = passage_geometry_for_config(config)
+            active = None
+            if shared:
+                # SQLite advances data_version only for another connection's commits.
+                # Our own file commits do not invalidate the checked descriptor.
+                active = profile.active_profile()
+                contract = (self.conn.execute('PRAGMA data_version').fetchone()[0], geometry.counter.identity,
+                            geometry.max_total_tokens, active.profile)
+                if self.contract == contract:
+                    return
+            check_index_contracts(self.conn, geometry, active=active)
+            self.geometry = geometry
+            if shared:
+                self.contract = contract
+
+
 class FileTurnDispatcher:
     """One per serving lifetime. Each caller runs its own turn under the serving writer and generation lease."""
 
@@ -44,6 +95,20 @@ class FileTurnDispatcher:
         self._foreground = 0
         self._background_active = False
         self._surveyed_request = {}
+        self._drain = local()
+
+    @contextmanager
+    def drain_index(self):
+        """Share an index only across consecutive work on this drain's thread, including its final page."""
+        if getattr(self._drain, 'index', None) is not None:
+            yield
+            return
+        with closing(_TurnIndex()) as index:
+            self._drain.index = index
+            try:
+                yield
+            finally:
+                del self._drain.index
 
     @contextmanager
     def _connection(self, config, *, foreground):
@@ -71,22 +136,31 @@ class FileTurnDispatcher:
                 if not generations.index_exists(config.index_path):
                     yield 'no-index'
                     return
-                from daecore.retrieval.build.identity import passage_geometry_for_config
-                from daecore.retrieval.file_passages import check_index_contracts
-
-                fault = None
-                with stage('open'):
-                    conn = held.enter_context(closing(connections.open_db(config.index_path)))
-                    try:
-                        with stage('verify_contract'):
-                            check_index_contracts(conn, passage_geometry_for_config(config))
-                    except (errors.PassageGeometryMismatchError, errors.EmbeddingCompatibilityMismatchError) as exc:
-                        fault = exc
-                if fault is not None:
-                    self._contract_fault(fault)
+                index = getattr(self._drain, 'index', None)
+                shared = index is not None
+                if not shared:
+                    index = held.enter_context(closing(_TurnIndex()))
+                try:
+                    index.open(config, shared=shared)
+                except (errors.PassageGeometryMismatchError, errors.EmbeddingCompatibilityMismatchError) as exc:
+                    index.close()
+                    self._contract_fault(exc)
                     yield 'contract'
                     return
-                yield conn
+                except BaseException:
+                    index.close()
+                    raise
+                try:
+                    yield index
+                finally:
+                    if shared:
+                        # Closing a one-turn descriptor discarded uncommitted SQL and staged payloads.
+                        # Restore the same boundary before giving up either writer lock.
+                        try:
+                            index.conn.rollback()
+                        except BaseException:
+                            index.close()
+                            raise
         finally:
             with self._order:
                 if foreground:
@@ -96,19 +170,20 @@ class FileTurnDispatcher:
                 self._order.notify_all()
 
     def mark_edit(self, config, key):
-        with self._connection(config, foreground=True) as conn:
-            if isinstance(conn, str):
-                return conn
+        with self._connection(config, foreground=True) as index:
+            if isinstance(index, str):
+                return index
             policy = workspace_resolution.available_workspace_policy(config)
             if policy is None:
                 return 'deferred'
-            action = sweep.mark_observed(conn, config, key, policy, datetime.now(UTC))
+            action = sweep.mark_observed(index.conn, config, key, policy, datetime.now(UTC))
             return MarkedEdit(config, key, generations.generation_token(config.index_path), action)
 
     def _turn(self, config, key, *, foreground, embed, now, observe=False, marked=None, run=None):
-        with self._connection(config, foreground=foreground) as conn:
-            if isinstance(conn, str):
-                return conn
+        with self._connection(config, foreground=foreground) as index:
+            if isinstance(index, str):
+                return index
+            conn = index.conn
             policy = workspace_resolution.available_workspace_policy(config)
             if policy is None:
                 return 'deferred'
@@ -123,7 +198,8 @@ class FileTurnDispatcher:
             turns = sweep.workspace_turns(config, conn, config.workspace_id, config.repo_root,
                                           sources=sweep.workspace_sources(policy), policy_sha256=policy.policy_hash,
                                           ignore_rules=WorkspaceIgnore(config.repo_root, policy.ignore_patterns),
-                                          embed=embed, now=now or datetime.now(UTC), run=run)
+                                          embed=embed, now=now or datetime.now(UTC), run=run,
+                                          checked_geometry=index.geometry)
             return turns.take(key) if turns is not None else 'policy'
 
     def foreground(self, config, key: str, *, embed, now: datetime | None = None) -> str | None:
@@ -137,19 +213,20 @@ class FileTurnDispatcher:
 
     def request(self, config, reason: str):
         """Record a lost-event request in the generation that will have to answer it."""
-        with self._connection(config, foreground=True) as conn:
-            if isinstance(conn, str):
-                return conn
+        with self._connection(config, foreground=True) as index:
+            if isinstance(index, str):
+                return index
             if workspace_resolution.available_workspace_policy(config) is None:
                 return 'deferred'
-            sweep.owe_sweep(conn, config.workspace_id, reason, datetime.now(UTC))
+            sweep.owe_sweep(index.conn, config.workspace_id, reason, datetime.now(UTC))
         return 'owed'
 
     def check_workspace(self, config, *, trigger, survey_with=None, scheduled=True):
         """Apply policy and compare this workspace. Only an explicit sync releases a proven mass loss."""
-        with self._connection(config, foreground=False) as conn:
-            if isinstance(conn, str):
-                return PassResult(conn, {})
+        with self._connection(config, foreground=False) as index:
+            if isinstance(index, str):
+                return PassResult(index, {})
+            conn = index.conn
             policy = workspace_resolution.available_workspace_policy(config)
             if policy is None:
                 return PassResult('deferred', {})
@@ -203,12 +280,12 @@ class FileTurnDispatcher:
         pages = file_ledger.TurnPages()
         unexamined = False
         pending = False
-        with closing(file_ingest.FileRun()) as run:
+        with self.drain_index(), closing(file_ingest.FileRun()) as run:
             while pages.after is not None:
-                with self._connection(config, foreground=False) as conn:
-                    if isinstance(conn, str):
-                        return PassResult(conn, dict(done))
-                    keys = pages.next_page(conn, config.workspace_id, ledger_time(now or datetime.now(UTC)))
+                with self._connection(config, foreground=False) as index:
+                    if isinstance(index, str):
+                        return PassResult(index, dict(done))
+                    keys = pages.next_page(index.conn, config.workspace_id, ledger_time(now or datetime.now(UTC)))
                 if keys is None:
                     continue
                 pending = True
@@ -228,11 +305,12 @@ class FileTurnDispatcher:
     def drain_ready(self, config, *, embed, now=None, on_turn=None):
         """Restart at the first key after a productive pass. A blocked or unreadable file waits for a later tick."""
         total = Counter()
-        while True:
-            result = self.drain_pass(config, embed=embed, now=now, on_turn=on_turn)
-            total.update(result.counts)
-            if result.end != 'visited':
-                return PassResult(result.end, dict(total))
+        with self.drain_index():
+            while True:
+                result = self.drain_pass(config, embed=embed, now=now, on_turn=on_turn)
+                total.update(result.counts)
+                if result.end != 'visited':
+                    return PassResult(result.end, dict(total))
 
     def drain(self, config, *, embed, now=None, on_turn=None):
         """Counts for one pass of the pending keys."""

@@ -263,7 +263,7 @@ def realization_on(role: ModelRole, provider: str) -> str | None:
     return found.pop() if len(found) == 1 else None
 
 
-def embed_compat_mismatch(conn) -> str | None:
+def embed_compat_mismatch(conn, *, active: ActiveProfile | None = None) -> str | None:
     """Why live chunk inserts may not embed into this index, or ``None``.
 
     The delta path embeds with the ACTIVE profile's corpus realization; those
@@ -283,7 +283,8 @@ def embed_compat_mismatch(conn) -> str | None:
             "index has no complete embedding execution identity; live updates "
             "are paused until `daecore refresh --all` rebuilds it"
         )
-    active = active_profile()
+    if active is None:
+        active = active_profile()
     contract = active.profile.embedding_compatibility
     corpus_placement = active.profile.placement(ModelRole.CORPUS_EMBEDDING)
     corpus = corpus_placement.realization

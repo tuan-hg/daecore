@@ -215,6 +215,7 @@ class WatchQueues:
                     ),
                     limit=CORPUS_CHANGE_QUEUE_LIMIT,
                     apply=self._apply_corpus_queued_event,
+                    path_batch=self._serving.file_turns.drain_index,
                     recover=self._recover_corpus_scope,
                     on_overflow=self._corpus_overflow,
                     on_error=watch_events._queue_error,

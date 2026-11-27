@@ -11,6 +11,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -93,6 +94,7 @@ class CoalescingChangeQueue:
         limit: int,
         apply: Callable[[str, str, Any], QueueOutcome | QueueRetry],
         recover: Callable[[str, Any], QueueOutcome | QueueRetry],
+        path_batch=nullcontext,
         on_overflow: Callable[[str, int], None] | None = None,
         on_error: Callable[[str, str, BaseException], None] | None = None,
         on_exhausted: Callable[[str, int, str], None] | None = None,
@@ -118,6 +120,7 @@ class CoalescingChangeQueue:
         self._max_wait = max(self._quiet, float(max_wait_seconds))
         self._limit = int(limit)
         self._apply = apply
+        self._path_batch = path_batch
         self._recover = recover
         self._on_overflow = on_overflow
         self._on_error = on_error
@@ -555,16 +558,17 @@ class CoalescingChangeQueue:
         paths: list[tuple[str, _Pending]],
         scopes: list[tuple[str, _Pending]],
     ) -> None:
-        for key, item in paths:
-            outcome, error, retry_payload = self._call(
-                'path', key, self._apply, key, item.scope, item.payload,
-            )
-            if outcome is QueueOutcome.DEFER:
-                self._defer_path(key, item)
-            elif outcome is QueueOutcome.RETRY:
-                if retry_payload is not _UNCHANGED_PAYLOAD:
-                    item.payload = retry_payload
-                self._retry_path(key, item, error=error)
+        with self._path_batch():
+            for key, item in paths:
+                outcome, error, retry_payload = self._call(
+                    'path', key, self._apply, key, item.scope, item.payload,
+                )
+                if outcome is QueueOutcome.DEFER:
+                    self._defer_path(key, item)
+                elif outcome is QueueOutcome.RETRY:
+                    if retry_payload is not _UNCHANGED_PAYLOAD:
+                        item.payload = retry_payload
+                    self._retry_path(key, item, error=error)
         for scope, item in scopes:
             outcome, error, retry_payload = self._call(
                 'scope', scope, self._recover, scope, item.payload,

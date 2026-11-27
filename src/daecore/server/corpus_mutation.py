@@ -66,7 +66,7 @@ class CorpusMutation:
         return config
 
     def apply_delta_event(self, abs_path: Path, config: Config | MarkedEdit | None = None, *, replay: bool = False) -> bool | None:
-        """Consume a coalesced edit. Reopen the serving generation and decide this file under the writer."""
+        """Consume a coalesced edit and decide this file under the writer on the current serving generation."""
         marked = config if isinstance(config, MarkedEdit) else None
         if marked is not None:
             config = marked.config

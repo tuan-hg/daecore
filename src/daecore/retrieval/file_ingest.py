@@ -103,7 +103,7 @@ class FileRun:
 
 
 def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | None = None,
-                history=None, run: FileRun | None = None) -> IngestResult:
+                history=None, run: FileRun | None = None, checked_geometry=None) -> IngestResult:
     """Bring one file's ledger row and passages up to the file as it is now.
 
     ``source`` is the declaration or discovered source that owns the file, or None when no lane takes it any
@@ -114,7 +114,8 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     file reads its repository and makes its copy itself. The caller serializes work on one path; the
     step observes the present, so a late delete hint for a file that has since been recreated ingests the new
     file. A budget the whole operation shares, the disk reserve and a failed index write stop the operation;
-    every other failure is the file's.
+    every other failure is the file's. The served writer may pass the geometry it has already checked for this
+    connection under the current generation lease.
     """
     from daecore.parsers import source_text_overrides
     from daecore.retrieval.build.identity import passage_geometry_for_config
@@ -122,8 +123,10 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     if not config.workspace_id:
         raise ValueError('the ingestion step needs a workspace id')
     path = Path(path)
-    geometry = passage_geometry_for_config(config)
-    file_passages.check_index_contracts(conn, geometry)
+    geometry = checked_geometry
+    if geometry is None:
+        geometry = passage_geometry_for_config(config)
+        file_passages.check_index_contracts(conn, geometry)
     step = _Step(conn, config, source, build_source.normalize_source_path(path, config.repo_root),
                  now or datetime.now(UTC), history=history, git_state=run.git_state if run is not None else None)
     if source is None:
