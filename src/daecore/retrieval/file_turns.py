@@ -78,7 +78,8 @@ class FileTurnDispatcher:
                 with stage('open'):
                     conn = held.enter_context(closing(connections.open_db(config.index_path)))
                     try:
-                        check_index_contracts(conn, passage_geometry_for_config(config))
+                        with stage('verify_contract'):
+                            check_index_contracts(conn, passage_geometry_for_config(config))
                     except (errors.PassageGeometryMismatchError, errors.EmbeddingCompatibilityMismatchError) as exc:
                         fault = exc
                 if fault is not None:

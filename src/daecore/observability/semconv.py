@@ -479,7 +479,8 @@ _REINDEX_NO_INDEX_EVENT = _schema({
     **_REPLAY_FIELDS,
 })
 _REINDEX_EVENTS = {
-    'file_turn': _schema({'source_path': STR, 'action': STR, 'duration_ms': INT, 'stage_ms': DICT, 'replay': BOOL}),
+    'file_turn': _schema({'source_path': STR, 'action': STR, 'duration_ms': INT, 'stage_ms': DICT, 'replay': BOOL},
+                         {'open_detail_ms': DICT}),
     'created': _REINDEX_FILE_EVENT,
     'modified': _REINDEX_FILE_EVENT,
     'deleted': _REINDEX_FILE_EVENT,

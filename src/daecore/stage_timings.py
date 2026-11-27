@@ -22,7 +22,8 @@ STAGES = ('worker_wait', 'reader_wait', 'model_queue_wait', 'query_embedding',
 # from embedding.
 FILE_UPDATE_STAGES = ('open', 'read', 'decode', 'structure', 'packing',
                       'model_queue_wait', 'embedding', 'write', 'other')
-_DECLARED = frozenset(STAGES) | frozenset(FILE_UPDATE_STAGES)
+FILE_OPEN_DETAILS = ('bind_payloads', 'verify_contract')
+_DECLARED = frozenset(STAGES) | frozenset(FILE_UPDATE_STAGES) | frozenset(FILE_OPEN_DETAILS)
 
 
 @dataclass
@@ -115,4 +116,4 @@ def stage(name: str):
         _PARENT.reset(token)
 
 
-__all__ = ['CallTimings', 'FILE_UPDATE_STAGES', 'STAGES', 'bind_timings', 'current_timings', 'stage']
+__all__ = ['CallTimings', 'FILE_OPEN_DETAILS', 'FILE_UPDATE_STAGES', 'STAGES', 'bind_timings', 'current_timings', 'stage']

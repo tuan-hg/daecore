@@ -56,8 +56,13 @@ def test_a_file_update_receipt_says_where_its_time_went(watched_corpus):
     def edited():
         return [r for r in rows()[seen:] if r['action'] == 'indexed']
     wait_for(edited)
-    stages = edited()[-1]['stage_ms']
+    row = edited()[-1]
+    stages = row['stage_ms']
     assert stages['open'] > 0 and stages['write'] > 0
+    opening = row['open_detail_ms']
+    assert set(opening) == {'database', 'bind_payloads', 'verify_contract'}
+    assert opening['database'] > 0 and opening['bind_payloads'] > 0
+    assert abs(sum(opening.values()) - stages['open']) <= 0.21  # each stage is rounded to tenths of a millisecond
 
 
 @pytest.mark.parametrize('watched_corpus', [60000], indirect=True)

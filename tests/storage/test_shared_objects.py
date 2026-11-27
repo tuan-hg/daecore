@@ -36,6 +36,40 @@ def _root(catalog):
         return root.identity
 
 
+def test_reopening_checks_the_current_catalog_definitions_in_one_read(catalog, monkeypatch):
+    from daecore.storage.index import shared_objects
+
+    statements = []
+    opener = shared_objects.open_encrypted_db
+
+    def traced(*args, **kwargs):
+        conn = opener(*args, **kwargs)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(shared_objects, 'open_encrypted_db', traced)
+    # Equivalent SQL may have different spelling. A same-named index over other columns is a fault.
+    with closing(open_encrypted_db(catalog.path, KEY)) as writer:
+        writer.execute('DROP INDEX retired_roots')
+        writer.execute('CREATE INDEX retired_roots ON roots ( retired , id )')
+        writer.commit()
+        with SharedObjects(catalog.path, KEY) as reopened:
+            assert reopened.identity == catalog.identity
+        definitions = [sql for sql in statements if 'FROM SQLITE_MASTER' in sql.upper()]
+        # SQLite lets a trigger and a table share a name. Both definitions count.
+        writer.execute('CREATE TRIGGER roots AFTER INSERT ON objects BEGIN SELECT 1; END')
+        writer.commit()
+        with pytest.raises(SchemaMismatchError, match='catalog layout'):
+            SharedObjects(catalog.path, KEY)
+        writer.execute('DROP TRIGGER roots')
+        writer.execute('DROP INDEX retired_roots')
+        writer.execute('CREATE INDEX retired_roots ON roots (id)')
+        writer.commit()
+        with pytest.raises(SchemaMismatchError, match='catalog layout'):
+            SharedObjects(catalog.path, KEY)
+    assert len(definitions) == 1, definitions
+
+
 @pytest.mark.parametrize('undo', [True, False])
 def test_publication_settles_only_the_references_it_acquired(catalog, undo):
     operation = 'c' * 32

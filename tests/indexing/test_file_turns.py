@@ -207,11 +207,12 @@ def test_only_compatible_generations_accept_edits_and_a_repair_clears_the_pause(
 
     workspace = _Workspace(tmp_path, {'docs/seed.md': _NOTE})
     key = 'docs/seed.md'
-    original = workspace.row(key)
-    with workspace.connect() as conn:
-        metadata.set_meta(conn, field, 'incompatible')
-        conn.commit()
     with ServingContext(workspace.config) as serving:
+        assert serving.file_turns.observe(workspace.config, key, embed=_embed) == 'reused'
+        original = workspace.row(key)
+        with workspace.connect() as conn:
+            metadata.set_meta(conn, field, 'incompatible')
+            conn.commit()
         assert serving.file_turns.observe(workspace.config, key, embed=_embed) == 'contract'
         pause = read_corpus_pause(scope='*')
         assert (pause.reason, pause.required_action) == (reason, 'daecore refresh --all')
@@ -221,6 +222,46 @@ def test_only_compatible_generations_accept_edits_and_a_repair_clears_the_pause(
         assert read_corpus_pause(scope='*') is None
         workspace.write(key, _NOTE + b'after repair')
         assert serving.file_turns.observe(workspace.config, key, embed=_embed) == 'indexed'
+
+
+@pytest.mark.parametrize('collect', [False, True], ids=['both-generations', 'idle-collection'])
+def test_edit_marked_before_publication_takes_its_turn_on_the_new_generation(tmp_path, collect):
+    from daecore.config import load_config
+    from daecore.retrieval.rebuild import rebuild_index
+    from daecore.storage.index.pointer import resolve_index_path
+    from tests.indexing.test_ledger_candidate import _texts
+
+    workspace = _Workspace(tmp_path, {'docs/seed.md': _NOTE})
+    cfg = workspace.config
+    key = 'docs/new.md'
+    old = resolve_index_path(cfg.index_path)
+    with ServingContext(cfg) as serving:
+        workspace.write(key, _NOTE)
+        mark = serving.file_turns.mark_edit(cfg, key)
+        assert mark.action == 'survey'  # A has never selected this declared member.
+        rebuild_index(load_config(repo_root=workspace.root), load_registry(), cold=True)
+        new = resolve_index_path(cfg.index_path)
+        assert new != old and _texts(new, key) and not _texts(old, key)
+        if collect:
+            # The idle dispatcher last opened A. Its payload root and descriptor must be reclaimable now.
+            generations.prune_generations(cfg.index_path, keep=1)
+            assert not old.exists()
+
+        revised = _NOTE + b'\nThe replacement generation owns this edit.\n'
+        workspace.write(key, revised)
+        assert serving.file_turns.observe(cfg, key, marked=mark, embed=_embed) == 'indexed'
+        row = workspace.row(key)
+        assert (row.pending, row.stored_fingerprint) == (None, hashlib.sha256(revised).hexdigest())
+        assert any('replacement generation' in text for text in _texts(new, key))
+        if not collect:
+            assert not _texts(old, key)
+
+    if not collect:
+        # Shutdown releases the last generation that actually applied a turn as well.
+        rebuild_index(load_config(repo_root=workspace.root), load_registry(), cold=True)
+        assert resolve_index_path(cfg.index_path) != new
+        generations.prune_generations(cfg.index_path, keep=1)
+        assert not new.exists()
 
 
 def test_an_edit_is_durable_before_the_watchers_quiet_window_ends(tmp_path, monkeypatch):

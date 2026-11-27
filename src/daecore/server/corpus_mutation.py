@@ -15,7 +15,7 @@ from daecore.filesystem_walk import logical_path, logical_relative_path
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.file_turns import MarkedEdit
 from daecore.server import watch_events, watch_routing
-from daecore.stage_timings import FILE_UPDATE_STAGES, CallTimings, bind_timings
+from daecore.stage_timings import FILE_OPEN_DETAILS, FILE_UPDATE_STAGES, CallTimings, bind_timings
 
 if TYPE_CHECKING:
     from daecore.server.watcher import WatcherService
@@ -80,7 +80,7 @@ class CorpusMutation:
             key = _event_key(abs_path, config.repo_root)
         except (OSError, ValueError):
             return True
-        timings = CallTimings(time.perf_counter(), FILE_UPDATE_STAGES)
+        timings = CallTimings(time.perf_counter(), FILE_UPDATE_STAGES + FILE_OPEN_DETAILS)
         with bind_timings(timings):
             action = self._serving.file_turns.observe(config, key, embed=self._embed, marked=marked)
         if action in {'policy', 'survey'}:
@@ -91,10 +91,14 @@ class CorpusMutation:
         if action in {'deferred', 'no-index'}:
             return None
         ended = time.perf_counter()
+        stages = {name.removesuffix('_ms'): spent for name, spent in timings.snapshot(ended).items()}
+        opening = {'database': stages['open'], **{name: stages.pop(name) for name in FILE_OPEN_DETAILS}}
+        stages['open'] = sum(opening.values())
         watch_events.append_reindex_event({
             'kind': 'file_turn', 'source_path': key, 'action': action or 'waiting', 'replay': replay,
             'duration_ms': int((ended - timings.started) * 1000),
-            'stage_ms': {name.removesuffix('_ms'): round(spent, 1) for name, spent in timings.snapshot(ended).items()},
+            'stage_ms': {name: round(spent, 1) for name, spent in stages.items()},
+            'open_detail_ms': {name: round(spent, 1) for name, spent in opening.items()},
         })
         return True
 

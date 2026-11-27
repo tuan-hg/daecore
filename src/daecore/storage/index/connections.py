@@ -12,6 +12,7 @@ from pathlib import Path
 
 from daecore import file_probe
 from daecore.request_deadline import current_read_budget
+from daecore.stage_timings import stage
 
 
 def _check_vector_storage(conn) -> None:
@@ -74,7 +75,8 @@ def open_db(
         if conn.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
             raise RuntimeError('search-index foreign-key enforcement is unavailable')
         _check_vector_storage(conn)
-        conn.bind_payloads(resolved_path, encryption_key)
+        with stage('bind_payloads'):
+            conn.bind_payloads(resolved_path, encryption_key)
         # Writers retry briefly instead of failing with an immediate SQLITE_BUSY
         # when another writer (full rebuild vs the drainer's projection conn)
         # holds the write lock — freshness is not silently dropped under

@@ -16,6 +16,7 @@ import uuid
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from functools import cache
 from heapq import nsmallest
 from itertools import islice
 from pathlib import Path
@@ -62,6 +63,14 @@ _DDL = (
 # that actually happened on the importing writer's connection.
 _ACQUISITIONS = ('CREATE TABLE publication_acquisitions (operation TEXT NOT NULL, root TEXT NOT NULL, '
                  'kind TEXT NOT NULL, digest BLOB NOT NULL, PRIMARY KEY(operation,root,kind,digest)) WITHOUT ROWID')
+
+
+@cache
+def _catalog_definitions(with_acquisitions: bool) -> dict[str, str]:
+    from daecore.sqlite_identity import sql_contract_tokens
+
+    statements = (*_DDL, _ACQUISITIONS) if with_acquisitions else _DDL
+    return {sql_contract_tokens(statement)[2]: statement for statement in statements}
 
 
 @dataclass(frozen=True)
@@ -174,38 +183,36 @@ class SharedObjects:
             self._conn.create_function('daecore_payload_hash', 1, lambda value: hashlib.sha256(value).digest(), deterministic=True)
             self._conn.execute(f'PRAGMA busy_timeout={0 if deadline is not None else 5000}')
             self._conn.execute('PRAGMA foreign_keys=ON')
-            empty = self._conn.execute("SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1").fetchone() is None
-            if empty and create:
+            if create and not self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1"
+            ).fetchone():
                 self._conn.execute('PRAGMA auto_vacuum=INCREMENTAL')
                 # SQLCipher has already initialized its encrypted header. An
                 # empty-database vacuum installs SQLite's pointer map before
                 # any payload exists; later reclamation stays incremental.
                 self._conn.execute('VACUUM')
             self._conn.execute('BEGIN' if readonly else 'BEGIN IMMEDIATE')
-            names = {r[0] for r in self._conn.execute("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
-            if not names and create:
+            layout = "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+            rows = self._conn.execute(layout).fetchall()
+            if not rows and create:
                 self._root_directory.mkdir(exist_ok=True)
                 for statement in _DDL:
                     self._conn.execute(statement)
                 self._conn.execute('INSERT INTO catalog_identity(id,identity) VALUES(1,?)',
                                    (new_identity or uuid.uuid4().hex,))
-            elif not names:
+                rows = self._conn.execute(layout).fetchall()
+            elif not rows:
                 raise SchemaMismatchError('Shared retrieval catalog is empty; rebuild the search index.')
             from daecore.sqlite_identity import sql_contract_tokens
 
-            expected_names = {sql_contract_tokens(statement)[2] for statement in _DDL}
-            actual_names = {r[0] for r in self._conn.execute("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
-            contracts = _DDL
-            if 'publication_acquisitions' in actual_names:
-                expected_names.add('publication_acquisitions')
-                contracts = (*contracts, _ACQUISITIONS)
-            if actual_names != expected_names:
+            # Compare the live schema on every open. Its usual spelling is the one we created.
+            observed = dict(rows)
+            expected = _catalog_definitions('publication_acquisitions' in observed)
+            if len(rows) != len(expected) or observed.keys() != expected.keys() or any(
+                actual != expected[name] and sql_contract_tokens(actual) != sql_contract_tokens(expected[name])
+                for name, actual in observed.items()
+            ):
                 raise SchemaMismatchError('Shared retrieval catalog layout is invalid; rebuild the search index.')
-            for statement in contracts:
-                expected = sql_contract_tokens(statement)
-                row = self._conn.execute('SELECT sql FROM sqlite_master WHERE name=?', (expected[2],)).fetchone()
-                if row is None or sql_contract_tokens(row[0]) != expected:
-                    raise SchemaMismatchError('Shared retrieval catalog layout is invalid; rebuild the search index.')
             if self._conn.execute('PRAGMA auto_vacuum').fetchone()[0] != 2:
                 raise SchemaMismatchError('Shared retrieval catalog cannot reclaim freed pages; rebuild the search index.')
             row = self._conn.execute('SELECT identity FROM catalog_identity WHERE id=1').fetchone()
