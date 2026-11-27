@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from daecore import exception_text
+from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory import consent as _consent
-from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory.native_folders import settle_folders
 from daecore.memory.native_import.contracts import (
     NativeImportReport,

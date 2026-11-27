@@ -12,7 +12,7 @@ from daecore.filesystem_walk import (
     logical_path,
     walk_files,
 )
-from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
+from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory.native_import.contracts import (
     NativeMemoryFile,
     NativeMemorySource,

@@ -30,23 +30,19 @@ from daecore.documents.identity import document_id
 from daecore.documents.outline import DocumentOutline, outline_document
 from daecore.documents.text import normalize_document_text
 from daecore.file_read import FileTooLargeError, lexical_path, read_bounded_regular
+from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory.records.origin_rights import SOURCE_PATH_KEY, mirrored_file
 from daecore.storage.index.document_writers import (
     IndexedDocument,
     delete_document_by_id,
     write_mirrored_document,
 )
-from daecore.text_decoding import decode_text
+from daecore.text_decoding import decode_text, require_import_text
 
 if TYPE_CHECKING:
     from daecore.memory.canonical.imported_file_schema import FileMember
 
 MAX_CACHED_FILES = 8
-# Source-file resource cap: the most one host note file may hold for Daecore to
-# read it whole. A file is mirrored as passages, each bounded separately by the
-# per-record ceiling, so a file above that ceiling still imports; only a passage
-# above it is refused.
-MAX_NATIVE_MEMORY_BYTES = 16 * 1024 * 1024
 # The captured bytes the cache below keeps across its files.
 MAX_CACHED_BYTES = 32 * 1024 * 1024
 
@@ -141,10 +137,7 @@ def _accepted_bytes(record: Any, path: str) -> bytes | None:
 
 def decode_mirrored_text(raw: bytes) -> str:
     """Exact text for import and publication. Their document normalizer consumes one leading mark."""
-    text = decode_text(raw, strict=True, keep_bom=True).text
-    if '\0' in text:
-        raise ValueError('NUL characters are not supported')
-    return text
+    return require_import_text(decode_text(raw, strict=True, keep_bom=True).text)
 
 
 def _mirrored(scope: str, path: str, raw: bytes, digest: str) -> MirroredFile | None:
@@ -313,7 +306,6 @@ class MirroredFiles:
 
 __all__ = [
     'MAX_CACHED_BYTES',
-    'MAX_NATIVE_MEMORY_BYTES',
     'MirroredFile',
     'MirroredFiles',
     'decode_mirrored_text',

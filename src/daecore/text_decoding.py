@@ -34,6 +34,13 @@ def _mark_error(error: UnicodeDecodeError) -> tuple[str, int]:
 codecs.register_error('daecore_text_replacement', _mark_error)
 
 
+def require_import_text(text: str) -> str:
+    """Agent-memory members and their published file must both admit the decoded text."""
+    if '\0' in text:
+        raise ValueError('NUL characters are not supported')
+    return text
+
+
 def decode_text(raw: bytes, *, strict: bool = False, final: bool = True, keep_bom: bool = False) -> DecodedText:
     """Use the marked encoding, or UTF-8 for unmarked input. An ill-formed
     sequence in that encoding raises in strict mode or produces a replacement.

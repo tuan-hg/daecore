@@ -22,15 +22,16 @@ from dataclasses import dataclass
 from pathlib import PurePath
 
 from daecore.chunking.structural import AtomicSpan, atomic_at, atomic_spans
-from daecore.documents._markdown import front_matter, front_matter_scalars
+from daecore.documents._markdown import front_matter
+from daecore.documents.import_markdown import (
+    BOUNDARY_LEVEL,
+    LONG_HEADING_CHARS,
+    import_file_metadata,
+)
 from daecore.documents.outline import DocumentOutline, OutlineEntry, outline_document
 from daecore.documents.text import normalize_document_text
 from daecore.input_budget import MAX_SECTION_CHARS, charge, parsing_budget
 
-# Headings at this level or above always start a passage: a memory file's top-level groups and their sections.
-BOUNDARY_LEVEL = 2
-# A heading this long is text, not a label: it stays in its section's words instead of framing every passage below.
-LONG_HEADING_CHARS = 500
 # The least room a passage's own words get however long the headings above it are.
 MIN_WORDS_CHARS = 1_000
 _PARAGRAPH_BREAK = re.compile(r'\n[ \t]*\n')
@@ -81,24 +82,10 @@ def native_file(content: str, path: PurePath) -> NativeFile:
         outline = outline_document(text, markdown=True)
         # One front-matter block: the outline leaves it out, no passage starts inside it, and its fields are the file's.
         block = front_matter(text)
-        fields = _fields(block)
         head_end = len(text[:block.end()].encode('utf-8')) if block else 0
-        first = next((entry for entry in outline.headings if entry.level == 1), None)
-        title = (fields.get('title') or fields.get('name')
-                 or (first.title if first is not None and first.title else None) or path.stem)
+        title, description = import_file_metadata(block, outline, path)
         passages = _Cutter(data, outline.headings).passages((), head_end, len(data), 0)
-        return NativeFile(text, outline, title, fields.get('description'), tuple(passages))
-
-
-def _fields(block: re.Match[str] | None) -> dict[str, str]:
-    """The front matter's text fields that it declares once; none from a block that is not valid metadata."""
-    if block is None:
-        return {}
-    found: dict[str, list[str | None]] = {}
-    for key, value in front_matter_scalars(block.group(2), block.group(1)) or ():
-        found.setdefault(key, []).append(value)
-    return {key: values[0].strip() for key, values in found.items()
-            if len(values) == 1 and values[0] is not None and values[0].strip()}
+        return NativeFile(text, outline, title, description, tuple(passages))
 
 
 class _Cutter:

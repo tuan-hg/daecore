@@ -23,6 +23,8 @@ MAX_SECTION_CHARS = 6000
 RETAINED_OUTPUT_BYTES = 256 * 1024 * 1024
 JSON_MAX_INPUT_BYTES = 16 * 1024 * 1024
 DOCUMENT_INPUT_BYTES = 64 * 1024 * 1024
+# A complete agent-memory capture, independent of each stored member's byte limit.
+MAX_NATIVE_MEMORY_BYTES = 16 * 1024 * 1024
 HTML_INPUT_BYTES = 16 * 1024 * 1024
 
 

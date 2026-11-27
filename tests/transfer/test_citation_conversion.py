@@ -14,7 +14,7 @@ from daecore.memory.records.citations import (
     DocumentTarget,
     build_citation_entry,
 )
-from daecore.memory.records.contracts import memory_id
+from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES, memory_id
 from daecore.transfer.citations import CitationConversion, OwnedCopy
 from tests._helpers.evidence_ids import imp_ref
 from tests._helpers.records import make_record
@@ -171,6 +171,53 @@ def test_a_citation_keeps_its_locator_once_the_cited_memory_no_longer_holds_its_
     conversion.decide()
 
     assert conversion.record(payload)['citations'] == payload['citations']
+
+
+def test_import_packer_bounds_allow_own_words_and_exclude_the_neighbours_identical_quote():
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Split
+
+    from daecore.chunking.counter import CompositeTotalTokenCounter
+    from daecore.chunking.import_packer import pack_import
+    from daecore.documents.import_markdown import read_import_markdown
+
+    chars = Tokenizer(WordLevel(vocab={'?': 0}, unk_token='?'))
+    chars.pre_tokenizer = Split('', behavior='isolated')
+    meter = CompositeTotalTokenCounter(encoders={'chars': chars}, artifact_sha256={'chars': 'a'})
+    around = 'words on either side ' * 3
+
+    def placed(quote):
+        text = f'## needle\r\n\r\nÉ. {around}needle {around}\r\n\r\nB. {around}{quote} {around}\r\n'
+        file = read_import_markdown(text.encode('utf-16'), 'MEMORY.md')
+        packed = pack_import(file, counter=meter, offset_tokenizer='chars', max_total_tokens=180,
+                             member_byte_limit=MAX_MEMORY_CONTENT_BYTES)
+        earlier, cited = packed.members
+        assert earlier.words_end < cited.words_start and 'needle' in earlier.content[earlier.header_length:]
+        return MirroredFile('imported:codex', 'MEMORY.md', file.document.input_digest.hex(), file.outline), cited
+
+    original, member = placed('needle')
+    record = make_record('Keep the second observation.')
+    target = CitationTarget(id=NATIVE, content=member.content, document=DocumentTarget(
+        scope=original.scope, path=original.path, outline=original.outline, input_digest=original.digest,
+        passage=(member.words_start, member.words_end)))
+    record.citations = [build_citation_entry(source_record=record, target=target, source_quote=None,
+                                             target_quote='needle', now=NOW)]
+    payload = record.to_dict()
+    # One unambiguous occurrence in the owned copy on both replays. Only
+    # the cited member's file interval can decide whether the support stands.
+    words = member.content[member.header_length:]
+    copy = OwnedCopy(memory_id(words), OWNED.binding, words)
+    for quote, converts in [('needle', True), ('pin', False)]:
+        current, member = placed(quote)
+        assert 'needle' in member.content[:member.header_length]
+        conversion = CitationConversion(sqlite3.connect(':memory:'))
+        conversion.capture(NATIVE, current, (member.words_start, member.words_end))
+        conversion.offer(NATIVE, copy)
+        conversion.observe_record(payload)
+        conversion.decide()
+        entry, = conversion.record(payload)['citations']
+        assert entry['target_id'] == (copy.target_id if converts else NATIVE)
 
 
 @pytest.mark.parametrize('history_first', [False, True])

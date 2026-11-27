@@ -332,7 +332,7 @@ def test_a_file_publishes_once_its_new_memories_are_in_search(tmp_path, monkeypa
 
 
 def test_a_host_file_is_never_read_past_the_largest_file_the_importer_mirrors(tmp_path, monkeypatch):
-    from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
+    from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES
 
     _home, cfg, note = _import(tmp_path, monkeypatch)
     [record, _second] = _records(cfg)

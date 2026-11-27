@@ -838,7 +838,7 @@ def test_oversized_file_does_not_block_withdrawal_of_another_file(
     )
 
     removed.unlink()
-    from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
+    from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES
 
     oversized = memory / 'project_large.md'
     oversized.write_bytes(b'x' * (MAX_NATIVE_MEMORY_BYTES + 1))

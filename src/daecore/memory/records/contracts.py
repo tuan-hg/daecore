@@ -50,10 +50,8 @@ def normalize_correction_reason(value: object) -> str:
     return normalized
 
 
-# Canonical generated-memory bodies are exact once accepted. This is a hard
-# safety ceiling, not a tier-dependent truncation budget. A native-memory file
-# may be larger: it is mirrored as passages, and a passage above this ceiling is
-# refused on its own while the rest of the file imports.
+# A native file may be larger than one memory. If any framed member exceeds
+# this byte ceiling, the importer refuses the complete file.
 MAX_MEMORY_CONTENT_BYTES = 200 * 1024
 # New text written as a memory, by remember or a correction, holds one claim with its reason; detail belongs in a
 # document the memory cites. Memories stored before this limit stay readable and correctable up to the ceiling.

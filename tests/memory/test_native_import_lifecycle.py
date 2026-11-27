@@ -155,7 +155,7 @@ def test_one_notes_parser_limit_preserves_its_mirror_and_imports_the_next_note(t
 def test_a_note_grown_past_the_file_limit_is_named_and_its_source_completes(tmp_path, monkeypatch):
     import os
 
-    from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES as limit
+    from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES as limit
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     memory = fake_home / '.codex' / 'memories'

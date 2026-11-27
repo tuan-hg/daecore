@@ -12,10 +12,10 @@ from typing import Any
 
 from daecore import exception_text, file_read
 from daecore.evidence_identity import EvidenceKind, derive
-from daecore.input_budget import InputBudgetExceeded
+from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES, InputBudgetExceeded
 from daecore.memory.canonical.imported_file_schema import FileMember, ImportedFile
 from daecore.memory.consent import utc_timestamp
-from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES, decode_mirrored_text
+from daecore.memory.mirrored_documents import decode_mirrored_text
 from daecore.memory.native_import.contracts import (
     NativeImportReport,
     NativeMemoryChunk,
