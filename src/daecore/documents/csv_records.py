@@ -4,6 +4,15 @@ from collections.abc import Iterable, Iterator, Sequence
 from daecore.input_budget import MAX_SECTION_CHARS, charge
 
 _CSV_MAX_COLUMNS = 128
+_CSV_DEFAULT_ROWS_PER_CHUNK = 25
+_CSV_MAX_ROWS_PER_CHUNK = 1_000
+
+
+def csv_row_limit(raw: object) -> int:
+    """Resolve the declared row cap for a passage. It never limits the reader."""
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return _CSV_DEFAULT_ROWS_PER_CHUNK
+    return min(_CSV_MAX_ROWS_PER_CHUNK, max(1, raw))
 
 
 def csv_input_lines(lines: Iterable[str]) -> Iterator[str]:

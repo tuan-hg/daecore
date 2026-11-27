@@ -8,7 +8,12 @@ from typing import Any
 from daecore.chunking.structural import (
     split_plain_value as _split_plain_value,
 )
-from daecore.documents.csv_records import csv_header_error, csv_input_lines, render_csv_row
+from daecore.documents.csv_records import (
+    csv_header_error,
+    csv_input_lines,
+    csv_row_limit,
+    render_csv_row,
+)
 from daecore.input_budget import MAX_SECTION_CHARS, bounded_parse
 
 from ._chunks import RecordFrame, append_sized_chunks, to_chunk
@@ -18,18 +23,6 @@ from ._source import (
     open_source_text,
     relpath,
 )
-
-_CSV_DEFAULT_ROWS_PER_CHUNK = 25
-
-
-_CSV_MAX_ROWS_PER_CHUNK = 1_000
-
-
-def _csv_rows_per_chunk(options: dict[str, Any]) -> int:
-    raw = options.get('csv_rows_per_chunk', _CSV_DEFAULT_ROWS_PER_CHUNK)
-    if isinstance(raw, bool) or not isinstance(raw, int):
-        return _CSV_DEFAULT_ROWS_PER_CHUNK
-    return min(_CSV_MAX_ROWS_PER_CHUNK, max(1, raw))
 
 
 def _render_oversized_csv_row(
@@ -70,7 +63,7 @@ class _CsvRead:
 
     def __init__(self, filepath, source, options, repo_root):
         self.path, self.title = relpath(filepath, repo_root), Path(filepath).stem
-        self.source, self.limit = source, _csv_rows_per_chunk(options)
+        self.source, self.limit = source, csv_row_limit(options.get('csv_rows_per_chunk'))
         self.chunks: list[ChunkDict] = []
         self.group: list[tuple[int, str]] = []
         self.group_chars = 0
