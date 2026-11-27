@@ -6,12 +6,10 @@ from pathlib import Path
 from typing import Any
 
 from daecore.chunking.structural import (
-    MAX_SECTION_CHARS,
-)
-from daecore.chunking.structural import (
     split_plain_value as _split_plain_value,
 )
-from daecore.input_budget import bounded_parse, charge
+from daecore.documents.csv_records import csv_header_error, csv_input_lines, render_csv_row
+from daecore.input_budget import MAX_SECTION_CHARS, bounded_parse
 
 from ._chunks import RecordFrame, append_sized_chunks, to_chunk
 from ._source import (
@@ -27,35 +25,11 @@ _CSV_DEFAULT_ROWS_PER_CHUNK = 25
 _CSV_MAX_ROWS_PER_CHUNK = 1_000
 
 
-_CSV_MAX_COLUMNS = 128
-
-
-def _csv_input_lines(lines):
-    """Reserve worst-case cell storage before the standard CSV parser runs.
-
-    Quotes can reduce the number of fields, so counting every comma is a
-    conservative bound. Line storage is charged by open_source_text; only
-    field-object/list overhead remains. csv.reader owns all quoting rules.
-    """
-    for line in lines:
-        charge(allocation=(line.count(',') + 1) * 96)
-        yield line
-
-
 def _csv_rows_per_chunk(options: dict[str, Any]) -> int:
     raw = options.get('csv_rows_per_chunk', _CSV_DEFAULT_ROWS_PER_CHUNK)
     if isinstance(raw, bool) or not isinstance(raw, int):
         return _CSV_DEFAULT_ROWS_PER_CHUNK
     return min(_CSV_MAX_ROWS_PER_CHUNK, max(1, raw))
-
-
-def _render_csv_row(header: list[str], row: list[str], row_number: int) -> str:
-    lines = [f'row: {row_number}']
-    lines.extend(
-        f'{column}: {value.strip()}'
-        for column, value in zip(header, row, strict=True)
-    )
-    return '\n'.join(lines)
 
 
 def _render_oversized_csv_row(
@@ -89,19 +63,6 @@ def _render_oversized_csv_row(
             )
 
     return frame.render(units)
-
-
-def _header_error(header: list[str]) -> str | None:
-    if len(header) > _CSV_MAX_COLUMNS:
-        return 'csv_header_too_wide'
-    if any(not column for column in header):
-        return 'csv_blank_header'
-    normalized = [column.casefold() for column in header]
-    if len(set(normalized)) != len(normalized):
-        return 'csv_duplicate_header'
-    if len(f'row: 1\ncolumns: {", ".join(header)}\n') >= MAX_SECTION_CHARS:
-        return 'csv_header_render_too_large'
-    return None
 
 
 class _CsvRead:
@@ -148,7 +109,7 @@ class _CsvRead:
         return None
 
     def _append_row(self, row):
-        rendered = _render_csv_row(self.header, row, self.seen)
+        rendered = render_csv_row(self.header, map(str.strip, row), self.seen)
         if len(rendered) > MAX_SECTION_CHARS:
             return self._oversized(row)
         separator = 2 if self.group else 0
@@ -168,7 +129,7 @@ class _CsvRead:
             self.header = [cell.strip() for cell in row]
             if self.header:
                 self.header[0] = self.header[0].lstrip('\ufeff')
-            reason = _header_error(self.header)
+            reason = csv_header_error(self.header)
             return ExtractionOutcome([], 'malformed', reason, skipped_records=self.skipped) if reason else None
         self.seen += 1
         if len(row) != len(self.header):
@@ -205,7 +166,7 @@ def parse_csv_records_outcome(
     read = _CsvRead(filepath, source_name, options, repo_root)
     try:
         with open_source_text(filepath, newline='') as handle:
-            for row in csv.reader(_csv_input_lines(handle), strict=True):
+            for row in csv.reader(csv_input_lines(handle), strict=True):
                 failure = read.consume(row)
                 if failure is not None:
                     return failure

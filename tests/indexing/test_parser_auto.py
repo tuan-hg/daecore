@@ -443,6 +443,13 @@ class CsvRecordsTests(unittest.TestCase):
         self.assertIn('location: North yard, bay 2', chunks[0]['content'])
         self.assertEqual(chunks[0]['section_path'], 'rows_1_2')
 
+    def test_legacy_row_rendering_trims_quoted_and_unquoted_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write(tmp, 'labels.csv', 'item,note,status\n  rail  ,"  blue  bin  ", open \n')
+            result = builtin.parse_csv_records_outcome(path, 'assets', {}, Path(tmp))
+        self.assertEqual([chunk['content'] for chunk in result.chunks],
+                         ['row: 1\nitem: rail\nnote: blue  bin\nstatus: open'])
+
     def test_row_group_limit_is_deterministic(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(

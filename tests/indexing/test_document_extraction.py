@@ -324,7 +324,7 @@ def test_document_literal_syntax_cannot_create_false_headings_or_hide_locations(
 @pytest.mark.parametrize('suffix', ['html', 'docx'])
 @pytest.mark.parametrize('split', [False, True])
 def test_authored_part_suffix_keeps_locations_before_and_after_chunk_splitting(tmp_path, suffix, split):
-    from daecore.chunking.structural import MAX_SECTION_CHARS
+    from daecore.input_budget import MAX_SECTION_CHARS
 
     heading = 'Recovery (part 1/2)'
     body = fixtures.TEXT * (2 * MAX_SECTION_CHARS // len(fixtures.TEXT) if split else 1)

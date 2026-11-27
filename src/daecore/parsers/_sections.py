@@ -7,7 +7,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-import daecore.chunking.structural as structural
+from daecore import input_budget
 from daecore.chunking.structural import (
     TextPart,
     split_body_parts,
@@ -81,7 +81,7 @@ def _iter_section_leaves(content: str, *, level: int = 2, prefix: tuple = ()):
             continue
         path = prefix if heading is None else prefix + (f'{"#" * level} {heading}',)
         if (heading is not None and level < _MAX_HEADING_SPLIT_LEVEL
-                and len(body) > structural.MAX_SECTION_CHARS
+                and len(body) > input_budget.MAX_SECTION_CHARS
                 and _headings_at_level(body, level + 1, _atomic_spans(body))):
             yield from _iter_section_leaves(body, level=level + 1, prefix=path)
         else:
@@ -201,15 +201,16 @@ class _Sections:
         join_cost = 2 if prefix else 0
         # Preserve the existing split when its final text fits. Only a proven
         # final-envelope overflow pays the smaller body budget.
-        bodies = self._split(TextPart(body), structural.MAX_SECTION_CHARS)
-        if not prefix or not any(len(prefix) + join_cost + len(part.text) > structural.MAX_SECTION_CHARS for part in bodies):
+        ceiling = input_budget.MAX_SECTION_CHARS
+        bodies = self._split(TextPart(body), ceiling)
+        if not prefix or not any(len(prefix) + join_cost + len(part.text) > ceiling for part in bodies):
             return prefix_parts, bodies
-        body_budget = structural.MAX_SECTION_CHARS - len(prefix) - join_cost
+        body_budget = ceiling - len(prefix) - join_cost
         if body_budget >= 64:
             return prefix_parts, self._split(TextPart(body), body_budget)
         # A pathological frame can consume the whole envelope. Split the
         # assembled text: repeating that frame in every part is impossible.
-        return [], self._split(TextPart(f'{prefix}\n\n{body}', len(prefix) + 2), structural.MAX_SECTION_CHARS)
+        return [], self._split(TextPart(f'{prefix}\n\n{body}', len(prefix) + 2), ceiling)
 
     def _append_leaf(self, chunks, path, body):
         prefix_parts, bodies = self._framed_parts(path, body)
@@ -217,7 +218,7 @@ class _Sections:
         base = ' > '.join(path) if path else None
         for index, part in enumerate(bodies, start=1):
             text = '\n\n'.join([*prefix_parts, part.text])
-            if len(text) > structural.MAX_SECTION_CHARS:
+            if len(text) > input_budget.MAX_SECTION_CHARS:
                 raise AssertionError('section chunk exceeds final envelope')
             # Recall shows a file's frame once, not on every passage.
             header_length = len(text) - len(part.text) + part.header_length

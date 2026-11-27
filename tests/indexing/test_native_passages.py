@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 
 import pytest
 
-from daecore.chunking.structural import MAX_SECTION_CHARS
+from daecore.input_budget import MAX_SECTION_CHARS
 from daecore.parsers.native import native_file
 
 PATH = PurePosixPath('MEMORY.md')

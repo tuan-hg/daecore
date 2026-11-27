@@ -4,12 +4,8 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 
-from daecore.chunking.structural import (
-    MAX_SECTION_CHARS,
-    TextPart,
-    split_body_parts,
-)
-from daecore.input_budget import charge
+from daecore.chunking.structural import TextPart, split_body_parts
+from daecore.input_budget import MAX_SECTION_CHARS, charge
 from daecore.time_utils import leading_instant
 
 from ._source import (

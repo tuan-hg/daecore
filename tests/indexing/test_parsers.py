@@ -7,7 +7,7 @@ from unittest import mock
 
 from daecore import eligibility, parsers
 from daecore.chunking import structural
-from daecore.chunking.structural import MAX_SECTION_CHARS
+from daecore.input_budget import MAX_SECTION_CHARS
 from daecore.parsers import builtin
 
 

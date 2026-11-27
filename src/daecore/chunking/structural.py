@@ -8,10 +8,9 @@ from dataclasses import dataclass
 from itertools import accumulate
 from operator import attrgetter
 
+from daecore import input_budget
 from daecore.input_budget import bounded_parse, charge
 
-# Canonical parser parents retain the context-preserving 6,000-character cap.
-MAX_SECTION_CHARS = 6000
 SECTION_SPLIT_OVERLAP_CHARS = 200
 
 
@@ -206,7 +205,7 @@ def _closable(closers: dict[tuple[str, int], tuple[list[int], list[int]]], index
 def _fence_recovery_end(body: str, start: int) -> int:
     """Where an unterminated fence opened at `start` stops: one section width,
     at the last line break inside it when there is one."""
-    end = min(len(body), start + MAX_SECTION_CHARS)
+    end = min(len(body), start + input_budget.MAX_SECTION_CHARS)
     if end < len(body):
         newline = max(body.rfind("\n", start, end), body.rfind("\r", start, end))
         if newline >= 0:
@@ -294,7 +293,7 @@ def atomic_spans(body: str) -> list[AtomicSpan]:
             continue
         # A recovery can resume inside a line: the rest of it is then a line of
         # its own, read in place.
-        m = _FENCE_OPEN_RE.match(body, pos, min(line_end, pos + MAX_SECTION_CHARS))
+        m = _FENCE_OPEN_RE.match(body, pos, min(line_end, pos + input_budget.MAX_SECTION_CHARS))
         if m:
             close_table(pos)
             opener_end = _content_end(lines[index], line_end)
@@ -729,7 +728,7 @@ def _oversized_lines(
 def split_long_body(
     body: str,
     *,
-    max_chars: int = MAX_SECTION_CHARS,
+    max_chars: int = input_budget.MAX_SECTION_CHARS,
     _line_number_offset: int = 0,
 ) -> list[str]:
     """Split body into ≤MAX_SECTION_CHARS windows with overlap, never cutting
@@ -750,7 +749,7 @@ def split_long_body(
 def split_body_parts(
     part: TextPart,
     *,
-    max_chars: int = MAX_SECTION_CHARS,
+    max_chars: int = input_budget.MAX_SECTION_CHARS,
     _line_number_offset: int = 0,
 ) -> list[TextPart]:
     """Apply the same structural cuts while transporting a known header boundary."""
@@ -884,7 +883,6 @@ __all__ = [
     "split_body_parts",
     "validate_header_length",
     "AtomicSpan",
-    "MAX_SECTION_CHARS",
     "SECTION_SPLIT_OVERLAP_CHARS",
     "atomic_at",
     "atomic_spans",

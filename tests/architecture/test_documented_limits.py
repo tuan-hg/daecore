@@ -3,9 +3,10 @@ from pathlib import Path
 
 import pytest
 
-from daecore.chunking.structural import MAX_SECTION_CHARS, SECTION_SPLIT_OVERLAP_CHARS
+from daecore.chunking.structural import SECTION_SPLIT_OVERLAP_CHARS
 from daecore.daemon.attachments import FINAL_DETACH_GRACE_SEC
 from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS
+from daecore.input_budget import MAX_SECTION_CHARS
 from daecore.model_ids import EMBEDDING_DIMENSION
 from daecore.retrieval.channel_fusion import RERANK_MAX
 from daecore.retrieval.dense import coarse_head

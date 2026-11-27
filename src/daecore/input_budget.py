@@ -16,6 +16,8 @@ PARSE_WORK_UNITS = 32_000_000
 PARSE_OUTPUT_BYTES = 32 * 1024 * 1024
 PARSE_OBJECTS = 250_000
 PARSE_SECONDS = 60.0
+# Character ceiling for canonical parser sections and the header frame they must admit.
+MAX_SECTION_CHARS = 6000
 # A complete-list build holds every chunk until publication, so the text it
 # retains is bounded apart from each file's own parser budget.
 RETAINED_OUTPUT_BYTES = 256 * 1024 * 1024
@@ -181,6 +183,6 @@ def check_disk_reserve(directory, source, *, writing: int = 0) -> None:
         raise InputBudgetExceeded(f'{source}: disk reserve exhausted')
 
 
-__all__ = ['DocumentLimitExceeded', 'InputBudgetExceeded', 'OverLimitInput', 'admit_json',
+__all__ = ['MAX_SECTION_CHARS', 'DocumentLimitExceeded', 'InputBudgetExceeded', 'OverLimitInput', 'admit_json',
            'allocation_remaining', 'bounded_parse', 'bounded_text_lines', 'charge', 'check_disk_reserve',
            'document_input_limit', 'limit_size', 'parsing_budget']

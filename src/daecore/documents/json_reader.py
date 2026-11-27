@@ -4,11 +4,11 @@ from __future__ import annotations
 from array import array
 from collections import deque
 from collections.abc import Mapping
-from hashlib import sha256
 from pathlib import Path
 
 from daecore.documents._json_syntax import Node, parse_syntax
 from daecore.documents._line_units import LineUnits
+from daecore.documents._record_input import read_record_input
 from daecore.documents.model import (
     DocumentUnit,
     ReaderNote,
@@ -16,14 +16,8 @@ from daecore.documents.model import (
     RecordValue,
     SourceLocation,
 )
-from daecore.documents.ranges import DocumentText, TextRange
-from daecore.input_budget import (
-    JSON_MAX_INPUT_BYTES,
-    DocumentLimitExceeded,
-    admit_json,
-    charge,
-    parsing_budget,
-)
+from daecore.documents.ranges import TextRange
+from daecore.input_budget import JSON_MAX_INPUT_BYTES, admit_json, charge
 
 
 def _fields(root: Node, *, separate_collections: bool):
@@ -161,18 +155,7 @@ def read_json(raw: bytes, filename: str | Path, options: Mapping[str, object] | 
     suffix = path.suffix.lower()
     if suffix not in {'.json', '.jsonl', '.ndjson'}:
         raise ValueError(f'unsupported JSON suffix: {suffix}')
-    document = None
-    with parsing_budget(path):
-        try:
-            if suffix == '.json' and len(raw) > JSON_MAX_INPUT_BYTES:
-                raise DocumentLimitExceeded(path, 'json_input_too_large')
-            charge(allocation=len(raw) * 12 + (raw.count(b'\r') + raw.count(b'\n')) * 40, work=len(raw))
-            document = DocumentText.from_bytes(raw)
-            result = _ordinary(document) if suffix == '.json' else _json_lines(document)
-            charge()  # Include validation of the located units in the file's deadline.
-            return result
-        except DocumentLimitExceeded as exc:
-            # A pre-decode refusal still identifies the captured revision.
-            if document is None:
-                document = DocumentText('', sha256(raw).digest())
-            return ReaderResult(document, 'records', disposition='limit', reason=exc.reason, cause=exc.cause)
+    if suffix == '.json':
+        refusal = 'json_input_too_large' if len(raw) > JSON_MAX_INPUT_BYTES else None
+        return read_record_input(raw, path, _ordinary, refusal_reason=refusal)
+    return read_record_input(raw, path, _json_lines)

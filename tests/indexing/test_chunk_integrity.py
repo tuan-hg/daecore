@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.chunking.structural import MAX_SECTION_CHARS
+from daecore.input_budget import MAX_SECTION_CHARS
 from daecore.parsers import builtin
 
 

@@ -8,16 +8,19 @@ from pathlib import Path
 from typing import Any
 
 from daecore.chunking.structural import (
-    MAX_SECTION_CHARS,
-)
-from daecore.chunking.structural import (
     split_labeled_value as _split_labeled_value,
 )
 from daecore.chunking.structural import (
     split_plain_value as _split_plain_value,
 )
 from daecore.file_read import open_checked_regular
-from daecore.input_budget import JSON_MAX_INPUT_BYTES, admit_json, bounded_parse, charge
+from daecore.input_budget import (
+    JSON_MAX_INPUT_BYTES,
+    MAX_SECTION_CHARS,
+    admit_json,
+    bounded_parse,
+    charge,
+)
 from daecore.json_records import iter_json_record_fields
 
 from ._chunks import RecordFrame, mark_split_group, pack_lines, to_chunk, written_date

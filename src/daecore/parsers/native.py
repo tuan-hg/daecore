@@ -21,11 +21,11 @@ from bisect import bisect_left
 from dataclasses import dataclass
 from pathlib import PurePath
 
-from daecore.chunking.structural import MAX_SECTION_CHARS, AtomicSpan, atomic_at, atomic_spans
+from daecore.chunking.structural import AtomicSpan, atomic_at, atomic_spans
 from daecore.documents._markdown import front_matter, front_matter_scalars
 from daecore.documents.outline import DocumentOutline, OutlineEntry, outline_document
 from daecore.documents.text import normalize_document_text
-from daecore.input_budget import charge, parsing_budget
+from daecore.input_budget import MAX_SECTION_CHARS, charge, parsing_budget
 
 # Headings at this level or above always start a passage: a memory file's top-level groups and their sections.
 BOUNDARY_LEVEL = 2
