@@ -120,6 +120,9 @@ class WalkRules:
     preserve_aliases: bool = False
     # A caller proving which names are absent needs just one complete directory listing, without any entry stats.
     listed_names: Callable[[Iterable[str]], None] | None = None
+    # Discovery checks current targets after enumeration. Give it the spellings in encounter order
+    # so it can collapse file aliases at that check, still visiting each directory only once.
+    defer_file_identity: bool = False
 
 
 @dataclass(frozen=True)
@@ -399,7 +402,7 @@ class _Walk:
         rel_path = self.local(rel_path)
         if self.rules.keep_file is not None and not self.call(self.rules.keep_file, rel_path):
             return
-        if not self.rules.preserve_aliases:
+        if not self.rules.preserve_aliases and not self.rules.defer_file_identity:
             identity = resolved()
             if identity in self.visited_files:
                 return
@@ -407,7 +410,8 @@ class _Walk:
         self.files.append(TraversedFile(path=usable_path(entry.path), rel_path=rel_path))
 
     def outcome(self) -> WalkOutcome:
-        self.files.sort(key=lambda item: item.rel_path)
+        if not self.rules.defer_file_identity:
+            self.files.sort(key=lambda item: item.rel_path)
         self.issues.sort(key=lambda item: (item.rel_path, item.reason))
         report = TraversalReport(
             complete=self.error is None,
@@ -478,7 +482,10 @@ def walk_shared(
     walks = [_Walk(item) for item in rules]
     root_logical = resolved_logical_path(root)
     root_physical = str(physical_path(root_logical))
-    boundary = _normal_name(str(resolved_logical_path(containment_root or root_logical)))
+    boundary_root = root_logical
+    if containment_root is not None and os.fspath(containment_root) != os.fspath(root):
+        boundary_root = resolved_logical_path(containment_root)
+    boundary = _normal_name(str(boundary_root))
     # The callers yet to begin, by the folder they begin at as the platform compares names.
     waiting: dict[str, list[_Walk]] = {}
     for walk in walks:
@@ -583,6 +590,7 @@ def walk_files(
     keep_file: Callable[[str], bool] | None = None,
     cancelled: Callable[[], bool] | None = None,
     preserve_aliases: bool = False,
+    defer_file_identity: bool = False,
 ) -> TraversalResult:
     """Walk files below ``root`` with deterministic ordering and a receipt.
 
@@ -598,11 +606,12 @@ def walk_files(
     ``cancelled`` interrupts enumeration with an incomplete receipt. Name
     inventories use ``preserve_aliases`` to keep each eligible lexical path;
     that mode prunes ancestor cycles instead of every repeated directory.
+    ``defer_file_identity`` leaves file aliases for the caller to collapse after the walk.
     """
     rules = WalkRules(
         recursive=recursive, max_depth=max_depth, skip_dirs=skip_dirs, limits=limits, should_descend=should_descend,
         directory_prune_reason=directory_prune_reason, keep_file=keep_file, cancelled=cancelled,
-        preserve_aliases=preserve_aliases,
+        preserve_aliases=preserve_aliases, defer_file_identity=defer_file_identity,
     )
     return walk_shared(root, (rules,), containment_root=containment_root)[0].result()
 

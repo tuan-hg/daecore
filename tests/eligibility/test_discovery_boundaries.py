@@ -39,7 +39,7 @@ def test_automatic_discovery_checks_the_resolved_alias_destination(tmp_path, ali
             pytest.skip(f'file symlink unavailable: {exc}')
     candidates, excluded, report = walk_discovered(root, ignore_rules=WorkspaceIgnore(root))
     assert report.complete
-    assert candidates and {item.rel_path for item in candidates} == {'docs/public.md'}
+    assert [item.rel_path for item in candidates] == ['docs/public.md']
     assert all('private' not in item.rel_path for item in candidates)
     assert any('ignore policy' in item.reason for item in excluded)
     decision = consider_discovered(root, alias, ignore_rules=WorkspaceIgnore(root))

@@ -49,6 +49,122 @@ def _notes(root, *names: str) -> None:
         (root / name).write_text(_NOTE, encoding='utf-8')
 
 
+@pytest.mark.parametrize('lane', ['discovery', 'overlapping-folders', 'explicit-files'])
+def test_survey_resolves_each_candidate_once(tmp_path, monkeypatch, lane):
+    keys = {f'docs/note-{i}.md' for i in range(32)}
+    _notes(tmp_path, *keys)
+    declarations = []
+    if lane == 'overlapping-folders':
+        declarations = [_declared(owner, 'docs', ['*']) for owner in ('first', 'second')]
+    elif lane == 'explicit-files':
+        declarations = [_declared(key, key) for key in sorted(keys)]
+    calls = Counter()
+    realpath = os.path.realpath
+
+    def counted(path, *args, **kwargs):
+        calls[logical_path(path)] += 1
+        return realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, 'realpath', counted)
+    survey = _survey(tmp_path, declarations)
+    assert set(survey.files) == keys and survey.complete
+    if lane == 'overlapping-folders':
+        assert all(row.source_name == 'first' for row in survey.files.values())
+        assert all(survey.selectors[key] == ('first', 'second') for key in keys)
+    elif lane == 'explicit-files':
+        assert all(survey.files[key].source_name == key for key in keys)
+    else:
+        assert all(row.source_name is None for row in survey.files.values())
+    assert max(calls[tmp_path / key] for key in keys) <= 1
+    # Root and declaration-anchor checks are bounded independently of the number of files.
+    assert calls[tmp_path] <= 8
+
+
+@pytest.mark.parametrize('declared', [False, True], ids=['discovery', 'declaration'])
+@pytest.mark.parametrize('destination', ['within', 'outside'])
+@pytest.mark.parametrize('swap_at_stat', [False, True], ids=['after-listing', 'during-stat'])
+def test_survey_uses_the_target_at_observation_after_listing(tmp_path, monkeypatch, declared, destination, swap_at_stat):
+    root = tmp_path / 'workspace'
+    key = 'docs/note.md'
+    _notes(root, key)
+    target = (root if destination == 'within' else tmp_path) / 'moved.md'
+    options = dict(declarations=[_declared('docs', 'docs', ['*'])] if declared else (),
+                   discovers=not declared, ignore_rules=WorkspaceIgnore(root))
+    assert set(survey_workspace(root, **options).files) == {key}
+    walk = SurveyWalk(root, **options)
+    outcomes = filesystem_walk.walk_shared(root, walk.rules, containment_root=root)
+    (root / key).rename(target)
+    target.write_bytes(b'current target with a different size')
+    # Model the two OS observations of a retargeted link on hosts that cannot create one.
+    realpath, stat = os.path.realpath, os.stat
+    moved = not swap_at_stat
+
+    def retargeted(path, *args, **kwargs):
+        return str(target) if moved and logical_path(path) == root / key else realpath(path, *args, **kwargs)
+
+    def metadata(path, *args, **kwargs):
+        nonlocal moved
+        if logical_path(path) == root / key:
+            moved = True
+            path = target
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, 'realpath', retargeted)
+    monkeypatch.setattr(os, 'stat', metadata)
+    survey = walk.finish(outcomes)
+    assert set(survey.files) == ({'moved.md'} if destination == 'within' else set())
+    if destination == 'within':
+        assert survey.files['moved.md'].size == target.stat().st_size
+    elif declared:
+        assert not survey.complete and 'docs' in survey.unlisted
+
+
+def test_declared_file_link_observes_edits_to_its_target(tmp_path):
+    _notes(tmp_path, 'data/target.md')
+    target = tmp_path / 'data/target.md'
+    docs = tmp_path / 'docs'
+    docs.mkdir()
+    try:
+        (docs / 'link.md').symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f'file symlink unavailable: {exc}')
+    declaration = _declared('docs', 'docs', ['*'])
+    for content in (b'first revision', b'a longer second revision'):
+        target.write_bytes(content)
+        seen = survey_workspace(tmp_path, declarations=[declaration], discovers=False, ignore_rules=None)
+        assert seen.complete and set(seen.files) == {'data/target.md'}
+        row = seen.files['data/target.md']
+        assert (row.source_name, row.spelling) == ('docs', 'link.md')
+        assert (row.size, row.mtime_ns) == (len(content), target.stat().st_mtime_ns)
+
+
+def test_declared_folder_excludes_members_reached_inside_git_through_a_link(tmp_path):
+    _notes(tmp_path, 'docs/visible.md', '.git/inside/private.md')
+    _link(tmp_path / 'docs/reference', tmp_path / '.git/inside')
+    declaration = _declared('docs', 'docs', ['*'])
+    seen = survey_workspace(tmp_path, declarations=[declaration], discovers=False, ignore_rules=None)
+    assert seen.complete and set(seen.files) == {'docs/visible.md'}
+    assert seen.declared_matches == {'docs': 1}
+
+
+def test_a_retargeted_workspace_root_cannot_supply_a_complete_survey(tmp_path, monkeypatch):
+    root = tmp_path / 'work'
+    _notes(root, 'note.md')
+    walk = SurveyWalk(root, discovers=True, ignore_rules=WorkspaceIgnore(root))
+    outcomes = filesystem_walk.walk_shared(root, walk.rules, containment_root=root)
+    realpath = os.path.realpath
+
+    def retargeted(path, *args, **kwargs):
+        logical = logical_path(path)
+        if logical.is_relative_to(root):
+            return str(tmp_path / 'other' / logical.relative_to(root))
+        return realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, 'realpath', retargeted)
+    survey = walk.finish(outcomes)
+    assert not survey.complete and set(survey.unlisted) == {'.'} and not survey.files
+
+
 def _link(path: pathlib.Path, target: pathlib.Path) -> None:
     if os.name == 'nt':
         import _winapi
