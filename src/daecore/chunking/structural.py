@@ -162,6 +162,61 @@ _TABLE_SEPARATOR_CELL_RE = re.compile(r"^:?-+:?$")
 
 
 @dataclass(frozen=True)
+class ContinuationLayout:
+    """Preferred ends in a located unit, and the source frame to repeat at a cut."""
+
+    boundaries: tuple[tuple[int, ...], ...]
+    header_end: int = 0
+    opening: str = ''
+    closer: str = ''
+    closed: bool = False
+
+
+def _closes_fence(line: str, marker: str, container_depth: int) -> bool:
+    match = _FENCE_LINE_RE.match(line)
+    return bool(match and match['marker'].startswith(marker) and not match['rest'].strip()
+                and match['container'].count('>') == container_depth)
+
+
+def continuation_layout(text: str, kind: str, suffix: str, *, cell_ends=(), fence_marker='') -> ContinuationLayout:
+    """Describe cuts for a block already identified by its reader. Offsets are local characters."""
+    lines = tuple(m.end() for m in re.finditer('\n', text))
+    if kind == 'table':
+        return ContinuationLayout((lines, tuple(cell_ends)), header_end=lines[1] if len(lines) >= 2 else len(text))
+    if kind != 'code':
+        sentences = tuple(m.end() for m in re.finditer(r'[.!?。！？．]+[^\S\n]*', text))
+        words = tuple(m.end() for m in re.finditer(r'\s+', text))
+        return ContinuationLayout((sentences, lines, words))
+
+    first = text[:lines[0] - 1] if lines else text
+    last = text.removesuffix('\n').rsplit('\n', 1)[-1]
+    if fence_marker:
+        # The reader identified the fence. Only interpret its authored opener
+        # line to carry quote prefixes and replace list markers with their indent.
+        container, marker, info = first.partition(fence_marker)
+        if not marker:
+            raise ValueError('reader fence marker is missing from its opener')
+        container = re.sub(r'(?:[-+*]|\d+[.)])(?=[ \t])', lambda m: ' ' * len(m[0]), container)
+        closer = container + marker
+        first = closer + info
+        closed = _closes_fence(last, marker, container.count('>'))
+    elif suffix == '.org' and (org := re.match(r'([ \t]*)#\+begin_(src|export|example)\b', first, re.I)):
+        closer = org[1] + '#+end_' + org[2]
+        closed = last.strip().casefold() == closer.strip().casefold()
+    elif suffix == '.adoc' and re.fullmatch(r'(?:-{4,}|\.{4,}|={4,}|/{4,}|\+{4,}|--)', first.rstrip()):
+        closer = first.rstrip()
+        closed = last.rstrip() == closer
+    elif suffix == '.adoc' and first.startswith('```'):
+        opener = _FENCE_OPEN_RE.match(first)
+        closer = opener['container'] + opener['marker']
+        closed = _closes_fence(last, opener['marker'], opener['container'].count('>'))
+    else:
+        return ContinuationLayout((lines,))
+    return ContinuationLayout((lines,), opening=first, closer=closer,
+                              closed=closed and bool(lines) and lines[0] < len(text))
+
+
+@dataclass(frozen=True)
 class AtomicSpan:
     start: int
     end: int
@@ -270,14 +325,7 @@ def atomic_spans(body: str) -> list[AtomicSpan]:
         records.append((pos, line_end, index))
         if fence_start is not None:
             # A fence spans whole lines after the one that opened it.
-            m = _FENCE_LINE_RE.match(lines[index])
-            if (
-                m
-                and m.group("marker")[0] == fence_marker[0]
-                and len(m.group("marker")) >= len(fence_marker)
-                and m.group("container").count(">") == fence_container_depth
-                and not m.group("rest").strip()
-            ):
+            if _closes_fence(lines[index], fence_marker, fence_container_depth):
                 spans.append(
                     AtomicSpan(
                         fence_start,
@@ -879,6 +927,8 @@ def split_body_parts(
 
 
 __all__ = [
+    "ContinuationLayout",
+    "continuation_layout",
     "TextPart",
     "split_body_parts",
     "validate_header_length",

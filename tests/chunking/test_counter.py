@@ -6,6 +6,7 @@ import pytest
 from tokenizers import Tokenizer
 from tokenizers.models import BPE, WordLevel, WordPiece
 from tokenizers.pre_tokenizers import ByteLevel, Whitespace, WhitespaceSplit
+from tokenizers.processors import ByteLevel as TrimByteOffsets
 from tokenizers.processors import TemplateProcessing
 
 from daecore.chunking.counter import CompositeTotalTokenCounter
@@ -138,6 +139,17 @@ def test_cut_proposals_keep_a_character_whose_bytes_span_several_tokens():
     cut = offsets.propose_prefix(1)
     assert cut == 1 and offsets.propose_prefix(1, start=cut) == 2
     assert counter.measure_batch([text[:cut], text[cut:]]).totals == (4, 1)
+
+
+def test_first_trimmed_byte_token_can_end_at_character_zero():
+    tok = Tokenizer(BPE(vocab={p: i for i, p in enumerate(ByteLevel.alphabet())}, merges=[]))
+    tok.pre_tokenizer = ByteLevel(add_prefix_space=False)
+    tok.post_processor = TrimByteOffsets(trim_offsets=True)
+    counter = CompositeTotalTokenCounter(encoders={'bytes': tok}, artifact_sha256={'bytes': 'b'})
+    offsets, = counter.measure_batch([' x'], offset_tokenizer='bytes').offsets
+    assert offsets.spans == ((0, 0), (1, 2))
+    assert offsets.propose_prefix(1) is None
+    assert offsets.propose_prefix(2) == 2
 
 
 def test_a_rejected_offset_proposal_can_have_a_longer_prefix_that_fits():

@@ -13,6 +13,7 @@ from daecore.documents._reader_metadata import reader_metadata
 from daecore.documents._text_input import inspect_text
 from daecore.documents.model import (
     DocumentUnit,
+    FencedCodeUnit,
     ReaderAnchor,
     ReaderLink,
     ReaderNote,
@@ -108,7 +109,11 @@ def _units(tokens: Sequence[Token], positions: TextPositions, sections: tuple[Se
                 first = previous.location.lines[0]
         else:
             kind = 'paragraph'
-        units.append(DocumentUnit(kind, span, SourceLocation((first, last)), level=level, cells=cells))
+        location = SourceLocation((first, last))
+        if token.type == 'fence':
+            units.append(FencedCodeUnit(span, location, marker=token.markup))
+        else:
+            units.append(DocumentUnit(kind, span, location, level=level, cells=cells))
         previous_item = item
     return tuple(units), tuple(notes)
 

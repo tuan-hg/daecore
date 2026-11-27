@@ -623,6 +623,8 @@ ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
     'qrel-target.corpus-passage.v1': 'retrieval-evaluation',
     'qrel-target.corpus.v1': 'retrieval-evaluation',
     'qrel-target.memory.v1': 'retrieval-evaluation',
+    'section-passage-target.v1': 'current',
+    'section-passage.v1': 'current',
     'query_result_withdrawal.v1.': 'current',
 }
 
@@ -637,6 +639,8 @@ ANONYMOUS_IDENTITY_TEST_OWNERS: dict[str, str] = {
     'memory-core.v6': 'tests/memory/test_name_history.py',
     'memory-core.v6: active at lifecycle cutover': 'tests/memory/test_name_history.py',
     'query_result_withdrawal.v1.': 'tests/memory/test_projection_outbox.py',
+    'section-passage-target.v1': 'tests/chunking/test_text_packer.py',
+    'section-passage.v1': 'tests/chunking/test_text_packer.py',
 }
 
 

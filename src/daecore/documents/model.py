@@ -116,6 +116,14 @@ class DocumentUnit:
 
 
 @dataclass(frozen=True, slots=True)
+class FencedCodeUnit(DocumentUnit):
+    """A CommonMark fence, distinguished by the block parser from literal indented code."""
+
+    kind: Literal['code'] = field(default='code', init=False)
+    marker: str = field(kw_only=True)
+
+
+@dataclass(frozen=True, slots=True)
 class Section:
     """Ordinal is the index in the outline. Parent indexes that outline, or is None at the root."""
 
