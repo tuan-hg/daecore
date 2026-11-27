@@ -491,6 +491,26 @@ def test_an_owner_seen_while_an_earlier_declaration_cannot_be_listed_is_not_take
     assert (result.due, row.source_name, row.selected_as) == ({}, 'first', 'linked/x.md')
 
 
+def test_a_wholly_unlistable_declaration_keeps_a_visible_later_claim_provisional(tmp_path):
+    key = 'docs/guide.md'
+    later = '[[workspace."ws-a".sources]]\nname = "guide"\npath = "docs/guide.md"\n'
+    workspace = _Workspace(tmp_path, {key: _NOTE}, stanza=_DECLARED.format(name='docs') + later + _DISCOVERY)
+    # The ledger can already serve this file under discovery from an earlier incomplete look.
+    with workspace.connect() as conn:
+        old = file_ingest.ingest_file(workspace.config, workspace.sources()[None], workspace.root / key,
+                                      conn=conn, embed=_embed, now=_T0)
+        assert old.row.lane == 'discovered'
+
+    with _unlistable(workspace, 'docs'):
+        seen = workspace.survey()
+        assert set(seen.unlisted) == {'docs'} and seen.files[key].source_name == 'guide'
+        assert workspace.sweep(_T0).due == {}
+        assert workspace.row(key).lane == 'discovered'
+
+    assert workspace.settle(_T0) == {key: 'indexed'}
+    assert workspace.row(key).source_name == 'docs'
+
+
 def test_a_proven_loss_is_held_when_a_later_sweep_holds_it(tmp_path):
     # Files that parse to nothing store no passages, so only the count decides.
     files = {f'records/r{number:02}.md': _BLANK + b' ' * number for number in range(11)}

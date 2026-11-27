@@ -361,8 +361,8 @@ class DeclaredWalk:
         if not _enters_intrinsic(rel_parts[:-1]):
             self.take(path)
 
-    def finish(self, outcome: WalkOutcome | None) -> None:
-        """Take the file the path names, or raise what kept the walk of its folder from completing.
+    def finish(self, outcome: WalkOutcome | None, *, allow_partial: bool = False) -> TraversalReport | None:
+        """Finish the declaration. A survey can keep its members when only individual children were unreadable.
 
         ``outcome`` is the walk of the folder's, None when the path names no folder.
         """
@@ -381,7 +381,13 @@ class DeclaredWalk:
         if outside is not None:
             raise ValueError(f'source path resolves outside repo_root: {outside.rel_path}')
         if not result.report.complete:
+            if allow_partial:
+                missing = [issue for issue in result.report.issues if issue.affects_completeness]
+                if missing and all(issue.rel_path != '.' and issue.kind in {'unlisted', 'unexamined'}
+                                   for issue in missing):
+                    return result.report
             raise TraversalIncompleteError(result.report)
+        return None
 
 
 def visit_source_files(source_path: str, files: Sequence[str], repo_root: Path,
@@ -472,8 +478,8 @@ def decide_path(
     ``path`` and ``files``. Each is expanded as a build expands it, so a link
     selects the file it leads to; the first whose members include the path
     owns it, through the ignore rules. Otherwise discovery decides, when it is
-    on. Nothing is read but names and metadata. A declaration that cannot be
-    expanded raises, as it makes a build refuse.
+    on. Nothing is read but names and metadata. A failed declaration raises;
+    an unreadable child leaves only the affected paths undecided.
     """
     root = resolved_logical_path(root)
     path = Path(path)
@@ -491,6 +497,8 @@ def decide_path(
             return PathVerdict(rel_path, 'declared', selecting[0], tuple(selecting[1:]))
         reason = 'empty file' if rel_path in declared.empty_declared else declared.unexamined.get(rel_path, 'not a regular file')
         return PathVerdict(rel_path, reason=reason)
+    if reason := _unseen_reason(rel_path, declared.unlisted, declared.unexamined):
+        return PathVerdict(rel_path, reason=reason)
     if not discovers or ignore_rules is None:
         return PathVerdict(rel_path, reason='no declared source selects it and discovery is off')
     decision = consider_discovered(root, path, ignore_rules=ignore_rules)
@@ -502,6 +510,17 @@ def decide_path(
 def _member_identity(contained: Path) -> str:
     """One member of a declaration however it is spelled: its resolved path under the platform's case rule."""
     return os.path.normcase(str(resolved_logical_path(contained)))
+
+
+def _unseen_reason(key: str, *scopes: dict[str, str]) -> str | None:
+    """Why a walk cannot decide this path, including an unreadable entry that might be its parent."""
+    if any(scopes):
+        path = PurePosixPath(key)
+        for ancestor in (path, *path.parents):
+            for scope in scopes:
+                if reason := scope.get(ancestor.as_posix()):
+                    return reason
+    return None
 
 
 def expand_paths(source_path: str, files: Sequence[str], repo_root: Path) -> list[Path]:
@@ -561,6 +580,17 @@ class Survey:
     # Original declaration path and the kind seen at that path, independent of who won a selected file.
     anchors: dict[str, tuple[str, str]] = field(default_factory=dict)
     empty_declared: frozenset[str] = frozenset()
+    # For a partially listed declaration, the blind spots below its anchor, by the spelling used to select files.
+    unseen_members: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    def unseen_selection(self, name: str, spelling: str | None) -> str | None:
+        """Why this previously selected spelling is still unaccounted for, if its declaration could not see it."""
+        if name not in self.unlisted_declarations:
+            return None
+        unseen = self.unseen_members.get(name)
+        if unseen is None or spelling is None:
+            return f'declaration {name!r} could not be listed'
+        return _unseen_reason(spelling, unseen)
 
     def anchor_evidence(self, previous: dict) -> dict:
         """Keep the last known kind for the same declaration path while it cannot be observed."""
@@ -577,12 +607,16 @@ class Survey:
         current = self.anchors.get(name)
         return bool(current and current[1] == 'missing' and tuple(previous.get(name, ())) == (current[0], 'file'))
 
-    def provisional(self, seen: Observed) -> bool:
-        """Whether a file's owner here rests on a declaration before it that could not be listed, which may select
-        it: discovery comes after every declaration."""
+    def provisional(self, seen: Observed, previous_owner: str | None, spelling: str | None) -> bool:
+        """Whether an earlier unreadable declaration, or its unreadable path to this file, leaves ownership open."""
+        if not self.unlisted_declarations:
+            return False
         earlier = (self.declarations[:self.declarations.index(seen.source_name)] if seen.lane == 'declared'
                    else self.declarations)
-        return not self.unlisted_declarations.isdisjoint(earlier)
+        for name in self.unlisted_declarations.intersection(earlier):
+            if name not in self.unseen_members or (name == previous_owner and self.unseen_selection(name, spelling)):
+                return True
+        return False
 
 
 class SurveyWalk:
@@ -605,6 +639,8 @@ class SurveyWalk:
         self.selectors: dict[str, list[str]] = {}
         self.empty_declared: set[str] = set()
         self.unlisted_declarations: set[str] = set()
+        self.unseen_members: dict[str, dict[str, str]] = {}
+        self.unseen_targets: dict[str, str] = {}
         self.rules: list[WalkRules] = []
         # Each declaration with its walk, and where the walk of its folder is in ``rules``.
         self.declared: list[tuple[object, DeclaredWalk, int | None]] = []
@@ -653,7 +689,7 @@ class SurveyWalk:
         """Take the files one declaration selects, or record why it could not be listed."""
         failure, members = None, []
         try:
-            walk.finish(outcome)
+            partial = walk.finish(outcome, allow_partial=True)
             members = _members(walk.members, self.root)
         except (OSError, ValueError) as exc:
             if strict:
@@ -670,6 +706,10 @@ class SurveyWalk:
             self.errors.append('DeclarationUnlistable')
             self.unlisted[declaration.path] = f'declaration {declaration.name!r}: its path leads to no file or folder'
         else:
+            if partial is not None:
+                self.unseen_members[declaration.name] = self._record_issues(partial, start=walk.rules.start)
+                # A positive match is known. Zero matches in a partial walk cannot prove a declaration empty.
+                self.unlisted_declarations.add(declaration.name)
             self.matches[declaration.name] = len(members)
             for member, reached in members:
                 key = logical_relative_path(member, self.root)
@@ -691,6 +731,31 @@ class SurveyWalk:
             return
         self.unlisted_declarations.add(declaration.name)
 
+    def _record_issues(self, report: TraversalReport, *, start: str | None = None) -> dict[str, str]:
+        """Keep unreadable folders and entries under their workspace paths; walk reports are relative to start."""
+        unseen = {}
+        for issue in report.issues:
+            if issue.kind not in {'unlisted', 'hole', 'unexamined'}:
+                continue
+            key = (PurePosixPath(start) / issue.rel_path).as_posix() if start else issue.rel_path
+            if issue.kind == 'unexamined':
+                self.unexamined.setdefault(key, issue.reason)
+            else:
+                self.unlisted[key] = issue.reason
+            if start is not None:
+                unseen[issue.rel_path] = issue.reason
+                # Discovery can reach a declared link's target by another spelling.
+                try:
+                    target = logical_relative_path(self.root / key, self.root)
+                except (OSError, ValueError):
+                    target = key
+                self.unseen_targets[target] = issue.reason
+                if target != key:
+                    self.unexamined.setdefault(target, issue.reason)
+        if not report.complete:
+            self.errors.append(report.error or 'TraversalIncomplete')
+        return unseen
+
     def finish(self, outcomes: Sequence[WalkOutcome], *, strict: bool = False) -> Survey:
         """The survey, from the outcomes of the walks in ``rules``, in the same order."""
         if self.root_unavailable:
@@ -703,20 +768,17 @@ class SurveyWalk:
         if self.discovers:
             found, excluded, report = _discovered(self.root, outcomes[0].result(), self.ignore_rules, ())
             for item in found:
-                if item.rel_path not in self.selectors and item.rel_path not in self.unexamined:
+                if item.rel_path in self.selectors:
+                    continue
+                if reason := _unseen_reason(item.rel_path, self.unseen_targets, self.unexamined):
+                    self.unexamined.setdefault(item.rel_path, reason)
+                else:
                     self.files[item.rel_path] = _observed('discovered', None, item.info)
             for item in excluded:
                 if not item.examined:
                     self.unexamined.setdefault(item.rel_path, item.reason)
-            for issue in report.issues:
-                if issue.kind in {'unlisted', 'hole'}:
-                    self.unlisted[issue.rel_path] = issue.reason
-                elif issue.kind == 'unexamined':
-                    self.unexamined.setdefault(issue.rel_path, issue.reason)
-                elif issue.kind == 'pruned':
-                    pruned.append(issue.rel_path)
-            if not report.complete:
-                self.errors.append(report.error or 'TraversalIncomplete')
+            self._record_issues(report)
+            pruned.extend(issue.rel_path for issue in report.issues if issue.kind == 'pruned')
         # A name that could not be examined leaves the survey incomplete, even where the walk itself finished.
         return Survey(self.files, self.unexamined, self.unlisted, tuple(sorted(pruned)),
                       not (self.errors or self.unexamined or self.unlisted), self.errors[0] if self.errors else None,
@@ -725,7 +787,7 @@ class SurveyWalk:
                       tuple(declaration.name for declaration, _, _ in self.declared),
                       {key: tuple(names) for key, names in self.selectors.items()},
                       {d.name: (d.path, walk.kind or 'unlistable') for d, walk, _index in self.declared},
-                      frozenset(self.empty_declared))
+                      frozenset(self.empty_declared), self.unseen_members)
 
 
 def _observed(lane: str, name: str | None, info: os.stat_result, spelling: str | None = None) -> Observed:

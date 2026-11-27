@@ -756,19 +756,62 @@ def test_a_workspace_new_to_the_index_takes_its_files_as_a_full_build_would(tmp_
 
 
 def test_a_new_workspace_takes_what_could_be_listed_and_records_the_folder_it_could_not(tmp_path):
+    from tests._authority_fixtures import sync_authority_with_registry
+
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     workspaces.add('ws-c', {'c.md': _note('c.md'), 'private/d.md': _note('d.md')})
+    root = workspaces.roots['ws-c']
+    (root / 'other.md').write_bytes(_note('other.md'))
+    sync_authority_with_registry({'ws-a': _DOCS.format(id='ws-a'), 'ws-c': '''
+[[workspace."ws-c".sources]]
+name = "primary"
+path = "."
+files = ["docs/"]
+[[workspace."ws-c".sources]]
+name = "guide"
+path = "docs/c.md"
+[[workspace."ws-c".sources]]
+name = "other"
+path = "other.md"
+[workspace."ws-c".discovery]
+enabled = true
+'''})
 
-    with _unlistable(workspaces.roots['ws-c'] / 'docs' / 'private'):
-        candidate, result = workspaces.candidate('ws-c')
+    with _unlistable(root / 'docs' / 'private'):
+        workspaces.full_build()
 
-    assert result['outcomes'] == {'ws-c': 'settled'}
+    candidate = workspaces.served_path()
     rows = _rows(candidate, 'ws-c')
-    assert {key: row.verdict for key, row in rows['ledger'].items()} == {'docs/c.md': 'indexed'}
+    assert {key: (row.verdict, row.lane, row.source_name) for key, row in rows['ledger'].items()} == {
+        'docs/c.md': ('indexed', 'declared', 'primary'), 'other.md': ('indexed', 'declared', 'other')}
     assert _passage_ids(candidate, 'ws-c', 'docs/c.md') and not _passage_ids(candidate, 'ws-c', 'docs/private/d.md')
-    # The declaration that holds the folder counts as not fully listed too.
     assert (rows['record'].walk_complete, sorted(json.loads(rows['record'].unlisted_folders))) == (
-        False, ['docs', 'docs/private'])
+        False, ['docs/private'])
+
+
+def test_a_declaration_with_every_file_under_an_unlisted_child_survives_a_build_and_a_sweep(tmp_path):
+    from daecore.retrieval import sweep
+
+    key = 'docs/private/only.md'
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'private/only.md': _note('retained')}})
+    before = _rows(workspaces.served_path(), 'ws-a')
+    assert before['ledger'][key].source_name == 'docs' and before['chunks']
+    workspace = workspaces.workspace('ws-a')
+    with _unlistable(workspace.root / 'docs/private'):
+        workspaces.full_build()
+        after_build = _rows(workspaces.served_path(), 'ws-a')
+        assert after_build['ledger'] == before['ledger'] and after_build['chunks'] == before['chunks']
+        folders = json.loads(after_build['record'].unlisted_folders)
+        assert set(folders) == {'docs/private'}
+        with closing(connections.open_db(workspaces.served_path())) as conn:
+            result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey,
+                                           sources=sweep.workspace_sources(workspace.policy),
+                                           policy_sha256=workspace.policy.policy_hash, now=_NOW)
+
+    assert key in result.unexamined and not result.held and not result.due
+    after_sweep = _rows(workspaces.served_path(), 'ws-a')
+    assert after_sweep['ledger'] == before['ledger'] and after_sweep['chunks'] == before['chunks']
+    assert json.loads(after_sweep['record'].unlisted_folders) == folders
 
 
 def test_a_new_workspace_whose_root_cannot_be_listed_takes_nothing(tmp_path):

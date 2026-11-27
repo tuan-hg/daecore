@@ -165,7 +165,8 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
     for key, seen in survey.files.items():
         row = rows.get(key)
         selectors = json.dumps(survey.selectors.get(key, ()), separators=(',', ':'))
-        if row is not None and (row.lane, row.source_name) != (seen.lane, seen.source_name) and survey.provisional(seen):
+        if (row is not None and (row.lane, row.source_name) != (seen.lane, seen.source_name)
+                and survey.provisional(seen, row.source_name, row.selected_as)):
             # An earlier declaration that could not be listed may still select it: the owner it has stays.
             if row.source_name not in sources:
                 unexamined[key] = 'the new policy could not establish an owner'
@@ -273,6 +274,9 @@ def _proven_gone(root: Path, survey, keys) -> tuple[dict[str, str], dict[str, st
         if '.' in survey.unlisted:
             unexamined[key] = 'the workspace root could not be listed'
             continue
+        if within(key, survey.unexamined):
+            unexamined[key] = 'the entry or a folder above it could not be examined'
+            continue
         try:
             info = file_probe.path_stat(root / key)
         except OSError:
@@ -312,8 +316,8 @@ def _guarded(conn, workspace_id: str, rows: Mapping[str, LedgerFile], survey, go
     for key, row in leaving.items():
         name = row.source_name if row.lane == 'declared' else None
         # A loss resting on a declaration that could not be listed is not proven, whatever else would hold it.
-        if name is not None and name in survey.unlisted_declarations:
-            held[key] = f'declaration {name!r} could not be listed'
+        if name is not None and (reason := survey.unseen_selection(name, row.selected_as)):
+            held[key] = reason
             unproven.add(key)
         elif within(key, survey.unlisted):
             # So is one below a folder whose listing failed, such as a link to a drive no longer there.

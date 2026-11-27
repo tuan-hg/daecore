@@ -733,10 +733,11 @@ def _settled_faults(conn, workspace: CandidateWorkspace, look: _Look) -> list[st
             continue
         held = (row.lane, row.source_name, row.selected_as)
         # An owner that rests on an earlier declaration the look could not list stays as it was.
-        chosen = held if survey.provisional(seen) else (seen.lane, seen.source_name, seen.spelling)
+        provisional = survey.provisional(seen, row.source_name, row.selected_as)
+        chosen = held if provisional else (seen.lane, seen.source_name, seen.spelling)
         if held != chosen:
             faults.append(f'{workspace_id}: {key} is owned by {held[1] or held[0]}, not {chosen[1] or chosen[0]}')
-        if not survey.provisional(seen) and tuple(json.loads(row.selectors)) != survey.selectors.get(key, ()):
+        if not provisional and tuple(json.loads(row.selectors)) != survey.selectors.get(key, ()):
             faults.append(f'{workspace_id}: {key} has different selecting declarations from its survey')
     for key, row in rows.items():
         # A row the look did not select stays while a loss is owed for it, or where the look could not see.

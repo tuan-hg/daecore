@@ -5,7 +5,12 @@ import os
 
 import pytest
 
-from daecore.retrieval.build.ledger_candidate import Approval, ApprovalStale, LossNotProven
+from daecore.retrieval.build.ledger_candidate import (
+    Approval,
+    ApprovalStale,
+    LossNotProven,
+    check_approval,
+)
 from daecore.retrieval.build.ledger_publication import CannotPublish, publish_ledger_candidate
 from tests._authority_fixtures import sync_authority_with_registry
 from tests._helpers.git import run_git
@@ -19,6 +24,7 @@ from tests.indexing.test_ledger_candidate import (
     _reads,
     _rows,
     _texts,
+    _unlistable,
     _Workspaces,
 )
 from tests.indexing.test_ledger_publication import _owes, _served, _settle_served
@@ -30,6 +36,16 @@ def _approve(workspaces: _Workspaces) -> Approval:
     """What setup or ``add`` approves for ws-a now: the files a look under its current rules lists."""
     workspace = workspaces.workspace('ws-a')
     return Approval.listed(workspace.policy, workspace.survey())
+
+
+def test_rechecking_an_approval_cannot_call_a_declaration_empty_while_its_only_child_is_unlisted(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'private/only.md': _note('retained')}})
+    workspace = workspaces.workspace('ws-a')
+    approval = _approve(workspaces)
+    assert set(approval.files) == {'docs/private/only.md'}
+    with _unlistable(workspace.root / 'docs/private'):
+        survey = check_approval(workspace, approval)
+    assert not survey.complete and not survey.files and set(survey.unlisted) == {'docs/private'}
 
 
 def _listed_without(workspaces: _Workspaces, name: str) -> Approval:
