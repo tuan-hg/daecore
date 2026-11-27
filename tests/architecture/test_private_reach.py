@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from pkgutil import resolve_name
 
 import pytest
 
@@ -75,7 +76,16 @@ def _diff(current: Reach, baseline: dict[str, list[str]]) -> list[str]:
 
 
 def test_private_reach_matches_the_baseline():
-    problems = _diff(_current(), _baseline())
+    baseline = _baseline()
+    problems = _diff(_current(), baseline)
+    # Matching text in a test and the baseline does not prove the target still exists.
+    for module, names in baseline.items():
+        for name in names:
+            target = f'{module}.{name}'
+            try:
+                resolve_name(target)
+            except (AttributeError, ImportError) as exc:
+                problems.append(f'{target} does not resolve: {exc}')
     assert not problems, (
         'private-name reach from tests drifted from '
         f'{BASELINE_PATH.name} (rewrite the test at the interface, or shrink '
