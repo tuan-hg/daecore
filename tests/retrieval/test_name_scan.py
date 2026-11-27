@@ -24,6 +24,7 @@ from daecore.storage.index.profiles import (
     check_version_drift,
     verify_schema,
 )
+from tests._helpers.text_decoding import TEXT_CASES
 
 
 @pytest.fixture
@@ -652,10 +653,12 @@ def test_declared_alias_anchor_keeps_both_names_and_parser_resolution(workspace)
     assert expand_paths('alias', ('*.py',), root) == [actual]
 
 
-@pytest.mark.parametrize('encoding', ['utf-8', 'utf-8-sig', 'utf-16', 'utf-32'])
-def test_unicode_code_encodings_keep_exact_names(workspace, encoding):
+@pytest.mark.parametrize('case', TEXT_CASES, ids=lambda case: case.name)
+def test_unicode_code_names_require_a_complete_text_observation(workspace, case):
     root, _ = workspace
-    write(root, 'code.ps1', 'données --old-flag'.encode(encoding))
+    write(root, 'code.ps1', case.raw)
     scan = observe(workspace)
-    assert scan.complete and files(workspace, scan)['code.ps1'].code_state == 'tokens'
-    assert 'données' in decode_tokens(files(workspace, scan)['code.ps1'].tokens)
+    assert scan.complete
+    observed = files(workspace, scan)['code.ps1']
+    assert observed.code_state == ('binary' if case.tokens is None else 'tokens')
+    assert decode_tokens(observed.tokens) == (case.tokens or ())

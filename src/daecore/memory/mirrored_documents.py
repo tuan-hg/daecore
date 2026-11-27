@@ -36,6 +36,7 @@ from daecore.storage.index.document_writers import (
     delete_document_by_id,
     write_mirrored_document,
 )
+from daecore.text_decoding import decode_text
 
 if TYPE_CHECKING:
     from daecore.memory.canonical.imported_file_schema import FileMember
@@ -138,10 +139,18 @@ def _accepted_bytes(record: Any, path: str) -> bytes | None:
         raise FilePublicationUnreadable(f'{path} could not be read: {exception_text.reason(exc)}') from exc
 
 
+def decode_mirrored_text(raw: bytes) -> str:
+    """Exact text for import and publication. Their document normalizer consumes one leading mark."""
+    text = decode_text(raw, strict=True, keep_bom=True).text
+    if '\0' in text:
+        raise ValueError('NUL characters are not supported')
+    return text
+
+
 def _mirrored(scope: str, path: str, raw: bytes, digest: str) -> MirroredFile | None:
     try:
-        text = raw.decode('utf-8')
-    except UnicodeDecodeError:
+        text = decode_mirrored_text(raw)
+    except ValueError:
         return None
     markdown = PurePosixPath(path).suffix.lower() in MARKDOWN_DOCUMENT_SUFFIXES
     return MirroredFile(
@@ -307,6 +316,7 @@ __all__ = [
     'MAX_NATIVE_MEMORY_BYTES',
     'MirroredFile',
     'MirroredFiles',
+    'decode_mirrored_text',
     'publish_imported_files',
     'publish_queued_file',
 ]

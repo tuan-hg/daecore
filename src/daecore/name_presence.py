@@ -4,11 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from codecs import BOM_UTF16_BE, BOM_UTF16_LE, BOM_UTF32_BE, BOM_UTF32_LE
 from pathlib import PurePosixPath
 
 from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
 from daecore.named_references import LONG_FLAG_PATTERN
+from daecore.text_decoding import BOM_ENCODINGS, decode_text
 
 MAX_CODE_BYTES = 1024 * 1024
 CODE_SUFFIXES = frozenset({
@@ -29,8 +29,6 @@ _WORD = re.compile(r'\w+(?:\.\w+)*')
 _FLAG = re.compile(LONG_FLAG_PATTERN)
 # A string escape such as \n or \t ends the word before a name, though its letter is a word character.
 _ESCAPE = re.compile(r'\\[abfnrtv]')
-_BOM_ENCODINGS = ((BOM_UTF32_BE, 'utf-32'), (BOM_UTF32_LE, 'utf-32'),
-                  (BOM_UTF16_BE, 'utf-16'), (BOM_UTF16_LE, 'utf-16'))
 _TEXT_CONTROLS = frozenset({9, 10, 12, 13})
 
 
@@ -47,11 +45,11 @@ def code_tokens(data: bytes) -> tuple[str, ...] | None:
     """Whole-word tokens from UTF-8 or BOM-marked Unicode, else unknown bytes."""
     if len(data) > MAX_CODE_BYTES:
         raise ValueError('code input exceeds its byte limit')
-    encoding = next((encoding for bom, encoding in _BOM_ENCODINGS if data.startswith(bom)), 'utf-8-sig')
-    try:
-        text = data.decode(encoding)
-    except UnicodeError:
+    decoded = decode_text(data)
+    # A damaged word cannot witness a missing name. Keep the whole file unknown.
+    if decoded.replaced_count:
         return None
+    text = decoded.text
     if any(ord(character) < 32 and ord(character) not in _TEXT_CONTROLS for character in text):
         return None
     tokens = set(_WORD.findall(text)) | set(_FLAG.findall(text))
@@ -65,7 +63,7 @@ def code_tokens(data: bytes) -> tuple[str, ...] | None:
 def matching_policy_digest() -> str:
     """Content identity for the actual eligibility/tokenization recipe."""
     material = (sorted(CODE_SUFFIXES), sorted(CODE_FILENAMES), sorted(PARSER_DOCUMENT_SUFFIXES), MAX_CODE_BYTES,
-                tuple((bom.hex(), encoding) for bom, encoding in _BOM_ENCODINGS), 'utf-8-sig',
+                tuple((bom.hex(), encoding) for bom, encoding in BOM_ENCODINGS), 'utf-8', 'unknown-on-replacement',
                 sorted(_TEXT_CONTROLS), '.env.', '.sql',
                 _WORD.pattern, _FLAG.pattern, _ESCAPE.pattern)
     return hashlib.sha256(json.dumps(material, separators=(',', ':')).encode()).hexdigest()
@@ -80,6 +78,8 @@ RECIPE_HISTORY = (
     # 2026-11-13: a name written right after a string escape such as \n is found too, and every earlier
     # token is kept.
     ('6d4210a28b7b24a596a230dc85fab147398dece374052e2c4f2a1ab70652fde0', True),
+    # Shared text decoding still requires an exact observation and keeps every earlier token.
+    ('0ecddf2dffc67b58ac2aaa6f65da9349dd7293bbba73bf18e6e77985851ebc75', True),
 )
 
 

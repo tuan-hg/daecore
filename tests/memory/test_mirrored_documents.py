@@ -29,6 +29,7 @@ from daecore.time_utils import utc_now
 from tests._helpers.native_import import _config, _file_version, _grant_consent, _wire_home
 from tests._helpers.records import make_record
 from tests._helpers.serving_index import create_index
+from tests._helpers.text_decoding import TEXT_CASES
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -210,6 +211,43 @@ def test_a_mirrored_file_becomes_one_document_holding_its_records(tmp_path, monk
     assert document.text == normalize_document_text(NOTE)
     assert [entry.title for entry in document.entries[1:]] == ['Native Memory', 'First', 'Second']
     assert members == {'MEMORY.md': {record.id for record in records}}
+    assert faults == []
+
+
+@pytest.mark.parametrize('case', TEXT_CASES, ids=lambda case: case.name)
+def test_import_and_mirror_agree_on_the_file_bytes_and_placed_words(tmp_path, monkeypatch, case):
+    home, cfg, note = _import(tmp_path, monkeypatch, text='Previous accepted words.')
+    previous, = _records(cfg)
+    before = _file_version(cfg, previous)
+    note.write_bytes(case.raw)
+    digest = hashlib.sha256(case.raw).hexdigest()
+    report = import_native_memory_sources(cfg, [discover_native_memory_sources(home)[0]])
+    records = _records(cfg)
+    if case.replaced or '\x00' in case.text:
+        assert len(report.errors) == 1
+        assert [(r.id, r.content) for r in records] == [(previous.id, 'Previous accepted words.')]
+        assert _file_version(cfg, previous) == before
+        assert MirroredFiles().of(previous, digest) is None
+        return
+
+    assert report.errors == []
+    version = _file_version(cfg, records[0])
+    assert version.digest == digest
+    normalized = case.text.replace('\r\n', '\n')
+    mirrored = MirroredFiles().of(records[0], digest)
+    assert mirrored.outline.text == normalized
+    assert len(version.members) == len(records) > 0
+    for member, record in zip(version.members, records, strict=True):
+        assert member.record_id == record.id
+        words = record.content[record.metadata.get('_daecore_header_length', 0):]
+        assert normalized.encode()[member.words_start:member.words_end].decode() == words
+
+    path = _index(tmp_path)
+    _project(path, records)
+    _publish(path, cfg)
+    stored, members, faults = _mirrored(path)
+    assert stored['MEMORY.md'].text == normalized
+    assert members['MEMORY.md'] == {record.id for record in records}
     assert faults == []
 
 

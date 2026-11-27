@@ -62,6 +62,8 @@ LEAF_FOUNDATIONS = {
     'eligibility': {'filesystem_walk', 'ignore_policy'},
     # Coverage proofs reuse the ignore matcher and name eligibility rules.
     'name_coverage': {'ignore_policy', 'name_presence'},
+    # Name observations decode the same marked Unicode as imported text.
+    'name_presence': {'text_decoding'},
     # The fields of exact reads name link kinds, directions and citation conditions.
     'read_vocabulary': {'link_contract'},
     'input_budget': {'disk_capacity'},

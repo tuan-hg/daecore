@@ -620,7 +620,7 @@ ROOT_LEAVES = frozenset({
     'health_readiness', 'held_lock', 'ignore_policy', 'json_records', 'lifecycle_gate', 'link_contract', 'live_output', 'local_zone',
     'model_ids', 'named_references', 'name_presence', 'name_coverage', 'runtime_contracts',
     'path_lock', 'paths', 'private_files', 'read_posture', 'read_vocabulary', 'relay_support', 'runtime_use', 'schema_versions', 'source_identity', 'sqlite_identity', 'sqlite_space',
-    'stage_timings', 'term', 'time_utils', 'tree_copy',
+    'stage_timings', 'term', 'text_decoding', 'time_utils', 'tree_copy',
 })
 
 

@@ -142,6 +142,12 @@ def test_the_current_matching_recipe_is_declared():
         'compare again instead of being judged missing.')
 
 
+def test_shared_decoding_keeps_names_observed_under_the_previous_recipe():
+    current = name_presence.matching_policy_digest()
+    assert current != AFTER_ESCAPES
+    assert name_presence.recipe_expands(AFTER_ESCAPES, current)
+
+
 def test_declared_expansions_chain_and_any_other_recipe_change_is_lasting(monkeypatch):
     assert coverage(recipe=AFTER_ESCAPES).comparable(coverage(recipe=BEFORE_ESCAPES), CODE)
     assert not coverage(recipe=BEFORE_ESCAPES).comparable(coverage(recipe=AFTER_ESCAPES), CODE)

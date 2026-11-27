@@ -15,7 +15,7 @@ from daecore.evidence_identity import EvidenceKind, derive
 from daecore.input_budget import InputBudgetExceeded
 from daecore.memory.canonical.imported_file_schema import FileMember, ImportedFile
 from daecore.memory.consent import utc_timestamp
-from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
+from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES, decode_mirrored_text
 from daecore.memory.native_import.contracts import (
     NativeImportReport,
     NativeMemoryChunk,
@@ -95,13 +95,10 @@ def _import_file(
             item.path, f'over the {MAX_NATIVE_MEMORY_BYTES}-byte limit for one file',
         ))
         return set(), False
-    if b'\0' in raw:
-        report.errors.append(f'{item.path}: NUL bytes are not supported')
-        return set(), False
     try:
-        content = raw.decode('utf-8')
-    except UnicodeDecodeError as exc:
-        report.errors.append(f'{item.path}: invalid UTF-8: {exc}')
+        content = decode_mirrored_text(raw)
+    except ValueError as exc:
+        report.errors.append(f'{item.path}: {exc}')
         return set(), False
 
     digest = hashlib.sha256(raw).hexdigest()
