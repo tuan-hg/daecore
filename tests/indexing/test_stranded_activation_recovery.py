@@ -10,7 +10,6 @@ import pytest
 
 from daecore.config import load_config
 from daecore.retrieval import rebuild
-from daecore.retrieval.build import workspace_build
 from daecore.storage.index import pointer
 
 
@@ -39,7 +38,7 @@ def test_workspace_refresh_projection_reports_global_instead_of_raising(tmp_path
         workspaces=entries, enabled_workspaces=lambda: entries,
     )
 
-    assert workspace_build.workspace_refresh_requires_global(
+    assert rebuild.workspace_refresh_requires_global(
         config, registry, 'ws-a',
     ) is True
 

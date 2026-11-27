@@ -249,7 +249,7 @@ def test_pipeline_requests_every_record_from_the_store(monkeypatch, tmp_path):
         lambda *a, **kwargs: list(kwargs['record_batches']) and None,
     )
     monkeypatch.setattr(
-        pipeline, '_serving_vectors_compatible', lambda *a, **k: False,
+        pipeline, 'serving_vectors_compatible', lambda *a, **k: False,
     )
 
     pipeline._project_memories(

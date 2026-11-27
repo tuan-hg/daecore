@@ -25,7 +25,7 @@ class BackgroundRebuildEmptySwapGuardTests:
         from unittest.mock import patch
         server, _ = configured_server(_BASIC_TOML)
         from daecore.retrieval import rebuild
-        from daecore.retrieval.build.discovery import EmptyRebuildError
+        from daecore.retrieval.build.ledger_candidate import EmptyRebuildError
         from daecore.storage.index import generations as index_generations
         with (
             # Model provisioning is outside this fake build's publication test.

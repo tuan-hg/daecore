@@ -302,7 +302,7 @@ def test_a_workspace_whose_only_document_is_left_out_is_emptied(tmp_path, monkey
 def test_a_left_out_document_excuses_only_its_own_workspace_from_the_empty_guard(tmp_path, monkeypatch, cold):
     from daecore.config import load_config
     from daecore.retrieval import rebuild
-    from daecore.retrieval.build import discovery
+    from daecore.retrieval.build.ledger_candidate import EmptyRebuildError
     from daecore.workspace.registry import load_registry
     from tests._authority_fixtures import sync_authority_with_registry
 
@@ -323,7 +323,7 @@ def test_a_left_out_document_excuses_only_its_own_workspace_from_the_empty_guard
     with path.open('wb') as output:
         output.truncate(64 * 1024 * 1024 + 1)
     # The other workspace emptied with nothing recorded, as a moved root would.
-    with pytest.raises(discovery.EmptyRebuildError, match='refusing to wipe it'):
+    with pytest.raises(EmptyRebuildError, match='refusing to wipe it'):
         rebuild.rebuild_index(config, load_registry(), cold=cold)
     assert _passages(config) == before
     assert read_pointer(config.index_path) == pointer

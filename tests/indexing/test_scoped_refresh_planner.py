@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.config import Config
-from daecore.retrieval.build import global_build, workspace_build
+from daecore.retrieval import rebuild
+from daecore.retrieval.build import global_build
 from daecore.storage.index import chunk_projection, connections, metadata
 from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 from tests._helpers.chunks import make_chunk, project_chunks
@@ -72,7 +73,7 @@ def test_scoped_refresh_planner_never_stages_a_missing_bundle(
         _unexpected_stage,
     )
 
-    assert workspace_build.workspace_refresh_requires_global(
+    assert rebuild.workspace_refresh_requires_global(
         _config(tmp_path, db),
         registry,
         "ws-a",
@@ -119,7 +120,7 @@ def test_scoped_refresh_requires_exact_embedding_and_geometry_identity(
     )
 
     config = _config(tmp_path, db)
-    assert workspace_build.workspace_refresh_requires_global(config, registry, "ws-a")
+    assert rebuild.workspace_refresh_requires_global(config, registry, "ws-a")
     conn = connections.open_db(db)
     try:
         metadata.set_meta(conn, "embedding_semantic_sha256", "e" * 64)
@@ -130,7 +131,7 @@ def test_scoped_refresh_requires_exact_embedding_and_geometry_identity(
         # The planner runs before operation admission, so it only reads.
         reads_only.setattr(connections, "open_db", lambda *_args, **_kwargs: pytest.fail(
             "the refresh planner opened the index for writing"))
-        assert not workspace_build.workspace_refresh_requires_global(config, registry, "ws-a")
+        assert not rebuild.workspace_refresh_requires_global(config, registry, "ws-a")
     conn = connections.open_db(db)
     try:
         if old_resolver_contract is None:
@@ -140,4 +141,4 @@ def test_scoped_refresh_requires_exact_embedding_and_geometry_identity(
         conn.commit()
     finally:
         conn.close()
-    assert workspace_build.workspace_refresh_requires_global(config, registry, "ws-a")
+    assert rebuild.workspace_refresh_requires_global(config, registry, "ws-a")

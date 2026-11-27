@@ -28,7 +28,6 @@ from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval import embedders, freshness, sweep
 from daecore.retrieval.build import (
     candidate,
-    discovery,
     identity,
     pipeline,
     precommit,
@@ -40,6 +39,57 @@ from daecore.retrieval.build.metrics import BuildMetrics
 from daecore.schema_versions import INDEX_SCHEMA_VERSION
 from daecore.storage.index import chunk_projection, file_ledger, metadata, search_atoms
 from daecore.storage.index.document_reads import retained_document_texts
+
+
+class EmptyRebuildError(RuntimeError):
+    """A build would remove indexed content without permission."""
+
+
+def _guard_unmatched_sources(zero_names, prev_counts_by_source, *, workspace_id, allow_empty, other_chunk_count):
+    """Warn on every unmatched declaration and refuse the loss of its published passages without authorization."""
+    if not zero_names:
+        return ()
+    collapsed = sorted(
+        (name, prev_counts_by_source.get(name, 0))
+        for name in zero_names
+        if prev_counts_by_source.get(name, 0) > 0
+    )
+    for name in sorted(zero_names):
+        prev = prev_counts_by_source.get(name, 0)
+        prev_note = (
+            f' (previously contributed {term.count(prev, "indexed chunk")})' if prev else ''
+        )
+        term.step(
+            'warn',
+            'Declared source matched no files',
+            detail=(
+                f'{name!r} in workspace {workspace_id!r}{prev_note}; '
+                f'other sources still provide {term.count(other_chunk_count, "chunk")}'
+            ),
+            stream=sys.stderr,
+        )
+    if not collapsed:
+        return ()
+    names = ", ".join(f"{n!r} ({term.count(c, 'chunk')})" for n, c in collapsed)
+    if allow_empty:
+        term.step(
+            'warn',
+            'Source removal explicitly allowed',
+            detail=(
+                'DAECORE_ALLOW_EMPTY_REBUILD is set; dropping previously indexed '
+                f'content for zero-matching source(s): {names}'
+            ),
+            stream=sys.stderr,
+        )
+        return tuple(name for name, _ in collapsed)
+    raise EmptyRebuildError(
+        f"declared source(s) in workspace {workspace_id!r} now match 0 files "
+        f"but previously contributed indexed rows: {names}. Refusing to "
+        f"silently drop that content — the discovery lane cannot re-admit "
+        f"non-markdown suffixes, so the whole-index empty guard does not catch "
+        f"this. Check the source path and files for a moved directory or a typo. "
+        f"Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force the drop."
+    )
 
 
 class LossNotProven(ValueError):
@@ -256,7 +306,7 @@ def ledger_start(root_config: Config, *, workspaces: tuple[CandidateWorkspace, .
     """How ``build_ledger_candidate`` would start now with these arguments: what a candidate an earlier build left is
     assessed against before it is continued."""
     with ExitStack() as stack:
-        serving, _reusable = pipeline._open_serving(serving_path, reuse_inference_artifacts=reuse_inference_artifacts,
+        serving, _reusable = pipeline.open_serving(serving_path, reuse_inference_artifacts=reuse_inference_artifacts,
                                                     connections=stack)
         return _start(root_config, workspaces, serving, serving_path,
                       reuse_inference_artifacts=reuse_inference_artifacts,
@@ -346,7 +396,7 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
                     raise vectors.BuildCancelled('build cancelled at a durable file boundary')
                 raise vectors.BuildCancelled('automatic build yielded to manual priority at a candidate checkpoint')
 
-        serving, reusable = pipeline._open_serving(serving_path, reuse_inference_artifacts=reuse_inference_artifacts,
+        serving, reusable = pipeline.open_serving(serving_path, reuse_inference_artifacts=reuse_inference_artifacts,
                                                    connections=stack)
         approvals = dict(approvals or {})
         begun = _start(root_config, workspaces, serving, serving_path,
@@ -358,13 +408,13 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         basis = begun.basis
         # A warm build reuses the predecessor's vector for a text it holds, when that vector is the one this build's
         # model would give; a cold build embeds every text.
-        lends = reusable and pipeline._serving_vectors_compatible(serving, contract, for_reuse=True)
+        lends = reusable and pipeline.serving_vectors_compatible(serving, contract, for_reuse=True)
         governor = ingest_governor.IngestRamGovernor(embedders.EMBED_BATCH_SIZE)
         embedded = _Counted(embed, lender=serving if lends else None, governor=governor)
         looked = {workspace.workspace_id: check_approval(workspace, approvals[workspace.workspace_id])
                   for workspace in workspaces if workspace.workspace_id in approvals}
         # An existing candidate is never copied over: a continued one opens as it stands.
-        conn, _seeded = pipeline._open_candidate(candidate_path, serving, serving_path, may_seed=start == 'copy',
+        conn, _seeded = pipeline.open_candidate(candidate_path, serving, serving_path, may_seed=start == 'copy',
                                                  target_encryption_key=target_encryption_key, connections=stack)
         if adopted:
             record = _continued(conn, basis, serving)
@@ -442,7 +492,7 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         if documents_sealed is not None:
             proved = state.corpus_payload_sha256(conn)
             documents_sealed(conn)
-        run = pipeline._CandidateRun(
+        run = pipeline.CandidateRun(
             root_config=root_config,
             workspace_count=sum(outcome in ('settled', 'approved') for outcome in outcomes.values()),
             contract=contract, metrics=BuildMetrics(vectors_reused_serving=embedded.lent,
@@ -450,18 +500,10 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
                                                      candidate_adopted=adopted, quarantined_files=quarantined_files),
             conn=conn, serving=serving, watermark=watermark, reuse_inference_artifacts=reuse_inference_artifacts,
         )
-        checkpoint()
-        memory = None if scope is not None else pipeline._project_candidate_memories(run, embedder)
-        checkpoint()
-        result = pipeline._Embedded(embedder, embedded.count + repaired.embedded, embedded.seconds)
-        if proved is not None and state.corpus_payload_sha256(conn) != proved:
-            raise state.BuildStateIntegrityError("the candidate's documents changed after its proof read them")
-        # A copy keeps the parser rules stamp the files it did not read still carry; an empty candidate read them all.
-        pipeline._seal_candidate(run, memory=memory, embedded=result, decision=residency_decision,
-                                 parser_rules=start != 'copy')
-        term.step('ok', 'Corpus checked', detail=f'{term.count(result.count, "passage text")} embedded',
-                  stream=sys.stderr)
-        return {**pipeline._candidate_result(run, memory=memory, embedded=result), 'outcomes': outcomes,
+        result = run.finish(embedder=embedder, count=embedded.count + repaired.embedded, seconds=embedded.seconds,
+                            scoped=scope is not None, checkpoint=checkpoint, corpus_proof=proved,
+                            decision=residency_decision, parser_rules=start != 'copy')
+        return {**result, 'outcomes': outcomes,
                 'start': start, 'start_reason': reason, 'dropped': dropped,
                 'build_id': state.read_finalized_build_receipt(conn).build_id}
 
@@ -558,9 +600,9 @@ def _copy_refusal(serving, serving_path: Path, contract: BuildSemanticContract, 
         return 'there is no served generation to copy'
     if serving.payloads is None:
         return 'the served generation lacks readable shared retrieval data'
-    if not pipeline._serving_can_seed(serving, serving_path, encryption_key):
+    if not pipeline.serving_can_seed(serving, serving_path, encryption_key):
         return 'the served generation has another layout or key'
-    if not pipeline._serving_vectors_compatible(serving, contract):
+    if not pipeline.serving_vectors_compatible(serving, contract):
         return 'the served generation holds vectors from another embedding contract'
     mismatched = sorted(freshness.copy_contract_mismatches(serving, geometry))
     if mismatched:
@@ -656,7 +698,7 @@ def _guard_declarations(conn, serving, workspace_id, survey, *, allow_loss):
         by_owner = conn.execute('SELECT origin, source, count(*) FROM chunks WHERE workspace_id=? '
                                 'AND memory_id IS NULL GROUP BY origin, source', (workspace_id,))
         total = sum(n for lane, name, n in by_owner if lane != 'declared' or name not in unmatched)
-        collapsed = discovery.guard_unmatched_sources(unmatched, counts, workspace_id=workspace_id,
+        collapsed = _guard_unmatched_sources(unmatched, counts, workspace_id=workspace_id,
                                                        allow_empty=allow_loss, other_chunk_count=total)
         return [f'No files matched declaration {name!r} in {workspace_id}' for name in collapsed]
     return []
@@ -724,7 +766,7 @@ def _settled_faults(conn, workspace: CandidateWorkspace, look: _Look) -> list[st
         if kind in ('folder', 'file') and previous != [path, kind]:
             faults.append(f'{workspace_id}: declaration {name!r} has different anchor evidence from its survey')
         if kind == 'missing' and previous == [path, 'folder']:
-            raise discovery.EmptyRebuildError(f'{workspace_id}: declared folder {path!r} of {name!r} disappeared')
+            raise EmptyRebuildError(f'{workspace_id}: declared folder {path!r} of {name!r} disappeared')
     rows = file_ledger.read_files(conn, workspace_id)
     for key, seen in survey.files.items():
         row = rows.get(key)

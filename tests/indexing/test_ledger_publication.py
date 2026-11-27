@@ -9,8 +9,12 @@ from daecore.memory.projection_outbox import (
     IndexQueryWithdrawalJournal,
     enqueue_query_result_withdrawals,
 )
-from daecore.retrieval.build import discovery, global_build, state
-from daecore.retrieval.build.ledger_candidate import CannotContinue, LossNotProven
+from daecore.retrieval.build import global_build, state
+from daecore.retrieval.build.ledger_candidate import (
+    CannotContinue,
+    EmptyRebuildError,
+    LossNotProven,
+)
 from daecore.retrieval.build.ledger_publication import (
     CannotPublish,
     complete_ledger_publication,
@@ -492,7 +496,7 @@ def test_a_candidate_holding_nothing_does_not_replace_an_index_that_holds_passag
     candidate, _result = workspaces.candidate('ws-a')
     assert not _passage_ids(candidate, 'ws-a')
     if not allowed:
-        with pytest.raises(discovery.EmptyRebuildError):
+        with pytest.raises(EmptyRebuildError):
             _publish(workspaces)
         assert _served(workspaces) == predecessor
         return

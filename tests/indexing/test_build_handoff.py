@@ -164,8 +164,7 @@ def test_only_the_switch_moves_the_pointer_and_recovery_keeps_the_built_generati
 @pytest.mark.parametrize('mode', ['full', 'scoped', 'cold', 'approved'])
 def test_empty_publication_requires_the_override_in_each_build_mode(tmp_path, monkeypatch, mode):
     from daecore.config import load_authority_document, resolve_workspace_policy
-    from daecore.retrieval.build.discovery import EmptyRebuildError
-    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace, EmptyRebuildError
     from daecore.workspace.intake import WorkspaceApproval
 
     config = _project(tmp_path)
@@ -237,7 +236,7 @@ def test_maintenance_rechecks_the_approved_rules_after_its_precommit_hook(tmp_pa
 
 
 def test_a_returning_file_can_repair_a_previously_withheld_empty_refresh(tmp_path):
-    from daecore.retrieval.build.discovery import EmptyRebuildError
+    from daecore.retrieval.build.ledger_candidate import EmptyRebuildError
 
     config = _project(tmp_path)
     registry = load_registry()
@@ -391,7 +390,7 @@ def test_a_first_build_stopped_after_one_file_survives_bare_refresh_and_resumes_
 @pytest.mark.parametrize('registrations', ['none', 'disabled'])
 @pytest.mark.parametrize('cold', [False, True], ids=['warm', 'cold'])
 def test_a_full_repair_with_no_enabled_workspace_preserves_its_document_index(tmp_path, monkeypatch, cold, registrations):
-    from daecore.retrieval.build.discovery import EmptyRebuildError
+    from daecore.retrieval.build.ledger_candidate import EmptyRebuildError
 
     config = _project(tmp_path)
     rebuild.rebuild_index(config, load_registry())

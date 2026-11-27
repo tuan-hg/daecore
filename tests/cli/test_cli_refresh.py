@@ -977,7 +977,6 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
     )
 
     from daecore.retrieval import rebuild
-    from daecore.retrieval.build import workspace_build
 
     # Bare `refresh` routes to the SCOPED per-workspace core (default). It is still
     # a full rebuild — no incremental command-mode.
@@ -989,9 +988,9 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
         raising=False,
     )
     # The incremental builder no longer exists; assert no attribute lookup of it.
-    assert not hasattr(workspace_build, "build_index_incremental")
+    assert not hasattr(rebuild, "build_index_incremental")
     # And the deleted single-repo build core is gone.
-    assert not hasattr(workspace_build, "_build_index_core")
+    assert not hasattr(rebuild, "_build_index_core")
 
     assert retrieval.cmd_refresh(args) == 0
 

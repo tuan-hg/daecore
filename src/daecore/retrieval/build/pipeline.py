@@ -12,7 +12,7 @@ from daecore.config import Config
 from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
 from daecore.retrieval import embedders
 from daecore.retrieval.build import residency as build_residency
-from daecore.retrieval.build import results
+from daecore.retrieval.build import results, state
 from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.identity import stamp_index_identity
 from daecore.retrieval.build.memory import (
@@ -48,7 +48,7 @@ def _open_serving_cache(path: Path, *, metadata_only: bool = False):
         return _connections.open_db_readonly(path, allow_wal=True, metadata_only=True)
 
 
-def _serving_vectors_compatible(serving, contract: BuildSemanticContract, *, for_reuse: bool = False) -> bool:
+def serving_vectors_compatible(serving, contract: BuildSemanticContract, *, for_reuse: bool = False) -> bool:
     """Check the model and vector storage. Only a whole-index copy needs the scope-specific codes."""
     if serving is None:
         return False
@@ -115,7 +115,7 @@ def _project_memories(
     cache_source = (
         serving
         if reuse_inference_artifacts
-        and _serving_vectors_compatible(serving, contract, for_reuse=True)
+        and serving_vectors_compatible(serving, contract, for_reuse=True)
         else None
     )
     store = None
@@ -194,7 +194,7 @@ def _project_memories(
 
 
 @dataclass(frozen=True)
-class _CandidateRun:
+class CandidateRun:
     """What the phases of one candidate build share once its databases are open."""
 
     root_config: Config
@@ -207,7 +207,20 @@ class _CandidateRun:
     reuse_inference_artifacts: bool
 
 
-def _open_serving(
+    def finish(self, *, embedder, count, seconds, scoped, checkpoint, corpus_proof, decision, parser_rules):
+        """Finish memory projection, verify the sealed documents and return the recorded build results."""
+        checkpoint()
+        memory = None if scoped else _project_candidate_memories(self, embedder)
+        checkpoint()
+        embedded = _Embedded(embedder, count, seconds)
+        if corpus_proof is not None and state.corpus_payload_sha256(self.conn) != corpus_proof:
+            raise state.BuildStateIntegrityError("the candidate's documents changed after its proof read them")
+        _seal_candidate(self, memory=memory, embedded=embedded, decision=decision, parser_rules=parser_rules)
+        term.step('ok', 'Corpus checked', detail=f'{term.count(count, "passage text")} embedded', stream=sys.stderr)
+        return _candidate_result(self, memory=memory, embedded=embedded)
+
+
+def open_serving(
     serving_path: Path | None,
     *,
     reuse_inference_artifacts: bool,
@@ -226,7 +239,7 @@ def _open_serving(
     return serving, reuse_inference_artifacts
 
 
-def _serving_can_seed(serving, serving_path: Path, target_encryption_key: bytes | None) -> bool:
+def serving_can_seed(serving, serving_path: Path, target_encryption_key: bytes | None) -> bool:
     """Whether a copy of the serving generation can start this candidate."""
     from daecore.schema_versions import INDEX_SCHEMA_VERSION
     from daecore.storage.index.document_schema import document_schema_faults
@@ -253,7 +266,7 @@ def _serving_can_seed(serving, serving_path: Path, target_encryption_key: bytes 
     return target_encryption_key == key_for_open(logical_base=serving_path, resolved_path=serving_path)
 
 
-def _open_candidate(
+def open_candidate(
     candidate_path: Path,
     serving,
     serving_path: Path | None,
@@ -265,7 +278,7 @@ def _open_candidate(
     """Open the candidate, first copying the serving generation when it can start one."""
     seeded = (
         may_seed and not file_probe.path_exists(candidate_path) and serving is not None
-        and _serving_can_seed(serving, serving_path, target_encryption_key)
+        and serving_can_seed(serving, serving_path, target_encryption_key)
     )
     if seeded:
         _connections.snapshot_index_copy(serving_path, candidate_path)
@@ -287,7 +300,7 @@ class _Embedded:
         return self.seconds * 1000 / self.count if self.count else None
 
 
-def _project_candidate_memories(run: _CandidateRun, embedder) -> MemoryProjectionMetrics:
+def _project_candidate_memories(run: CandidateRun, embedder) -> MemoryProjectionMetrics:
     from daecore.testing.crashpoints import crashpoint
 
     crashpoint("build-corpus-complete")
@@ -312,7 +325,7 @@ def _compact_json(value) -> str:
 
 
 def _stamp_candidate(
-    run: _CandidateRun,
+    run: CandidateRun,
     *,
     memory: MemoryProjectionMetrics | None,
     embedded: _Embedded,
@@ -359,7 +372,7 @@ def _stamp_candidate(
 
 
 def _seal_candidate(
-    run: _CandidateRun,
+    run: CandidateRun,
     *,
     memory: MemoryProjectionMetrics | None,
     embedded: _Embedded,
@@ -376,7 +389,7 @@ def _seal_candidate(
         run.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
-def _candidate_result(run: _CandidateRun, *, memory: MemoryProjectionMetrics | None, embedded: _Embedded) -> dict:
+def _candidate_result(run: CandidateRun, *, memory: MemoryProjectionMetrics | None, embedded: _Embedded) -> dict:
     metrics = run.metrics
     return results.build_result(
         run.conn, workspaces=run.workspace_count, memory=memory, embedded=embedded.count,

@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from daecore.retrieval.build import residency as build_residency
-from daecore.retrieval.build.discovery import EmptyRebuildError
+from daecore.retrieval.build.ledger_candidate import EmptyRebuildError
 from daecore.retrieval.rebuild import build_global_index, build_workspace_index
 from daecore.storage.index import chunk_projection, connections, metadata, model_policy
 
@@ -572,7 +572,7 @@ def test_a_scoped_build_reuses_no_vector_the_index_stored_under_another_sequence
     vectors stop matching in between, the scoped build embeds every passage again instead of reusing them."""
     from contextlib import closing
 
-    from daecore.retrieval.build import workspace_build
+    from daecore.retrieval import rebuild
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
@@ -587,7 +587,7 @@ def test_a_scoped_build_reuses_no_vector_the_index_stored_under_another_sequence
     with closing(connections.open_db(index_path)) as conn:
         metadata.set_meta(conn, "embedder_max_seq", "1")
         conn.commit()
-    monkeypatch.setattr(workspace_build, "workspace_refresh_requires_global", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(rebuild, "workspace_refresh_requires_global", lambda *_args, **_kwargs: False)
 
     with _patch_embedder(seed=2):
         result = build_workspace_index(_load_config(root, index_path), registry, "ws-a")

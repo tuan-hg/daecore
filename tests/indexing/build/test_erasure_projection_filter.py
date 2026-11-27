@@ -134,7 +134,7 @@ def test_project_memories_reraises_authority_errors_instead_of_degrading(
 
     monkeypatch.setattr(memory_store, 'MemoryStore', open_store)
     monkeypatch.setattr(
-        pipeline, '_serving_vectors_compatible', lambda *a, **k: False,
+        pipeline, 'serving_vectors_compatible', lambda *a, **k: False,
     )
 
     def _raise_authority(*_args, **_kwargs):

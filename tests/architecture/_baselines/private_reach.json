@@ -126,8 +126,7 @@
  "daecore.retrieval.build.pipeline": [
   "_erasure_admitted_batches",
   "_open_serving_cache",
-  "_project_memories",
-  "_serving_vectors_compatible"
+  "_project_memories"
  ],
  "daecore.retrieval.build.state": [
   "_verify_search_integrity"

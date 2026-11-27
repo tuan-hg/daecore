@@ -289,7 +289,6 @@ PUBLIC_MODULES = {
     'daecore.memory.native_import': frozenset({'daecore.memory.native_import'}),
     'daecore.retrieval': frozenset({
         'daecore.retrieval',
-        'daecore.retrieval.build.discovery',
         'daecore.retrieval.build.global_build',
         'daecore.retrieval.build.identity',
         'daecore.retrieval.build.ledger_candidate',
@@ -300,7 +299,6 @@ PUBLIC_MODULES = {
         'daecore.retrieval.build.source_selection',
         'daecore.retrieval.build.state',
         'daecore.retrieval.build.vectors',
-        'daecore.retrieval.build.workspace_build',
         'daecore.retrieval.candidate_cache',
         'daecore.retrieval.capacity',
         'daecore.retrieval.channel_fusion',

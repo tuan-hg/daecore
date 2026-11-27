@@ -674,7 +674,6 @@ def test_dispatch_prices_the_full_fallback_without_a_populated_index(tmp_path, m
 def test_dispatch_does_not_escalate_scoped_or_refused_workspace(tmp_path, monkeypatch, scope):
     import daecore.cli.dispatch as cli_dispatch
     from daecore.operations.registry import REFRESH_OPERATION_TYPE
-    from daecore.retrieval.build import workspace_build
 
     config = _config(tmp_path)
     from daecore.workspace.registry import WorkspaceEntry
@@ -693,7 +692,7 @@ def test_dispatch_does_not_escalate_scoped_or_refused_workspace(tmp_path, monkey
         plans.append(workspace_id)
         return False
 
-    monkeypatch.setattr(workspace_build, 'workspace_refresh_requires_global', plan)
+    monkeypatch.setattr(rebuild, 'workspace_refresh_requires_global', plan)
     monkeypatch.setattr(
         'daecore.retrieval.build.residency.capture_build_memory',
         lambda *_a, **_k: pytest.fail('unexpected escalation'),

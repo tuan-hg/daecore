@@ -21,7 +21,6 @@ from daecore.config import Config
 from daecore.memory.projection_outbox import journal_generation_withdrawals
 from daecore.retrieval import sweep
 from daecore.retrieval.build import (
-    discovery,
     global_build,
     identity,
     ledger_candidate,
@@ -55,7 +54,7 @@ def can_adopt(target, serving, *, finalized: bool) -> bool:
             return False
         try:
             _refuse_empty_publication(target, serving, scope=json.loads(handoff.basis_json)['scope'], emptied=handoff.emptied)
-        except discovery.EmptyRebuildError:
+        except ledger_candidate.EmptyRebuildError:
             return False
     return True
 
@@ -219,7 +218,7 @@ def _refuse_empty_publication(target, serving, *, scope: str | None, emptied: tu
         corpus = 'SELECT 1 FROM chunks WHERE workspace_id = ? AND memory_id IS NULL LIMIT 1'
         if scope not in emptied and serving.execute(corpus, (scope,)).fetchone() and not target.execute(
                 corpus, (scope,)).fetchone():
-            raise discovery.EmptyRebuildError(f'scoped re-index of workspace {scope!r} produced 0 chunks; refusing to wipe it; '
+            raise ledger_candidate.EmptyRebuildError(f'scoped re-index of workspace {scope!r} produced 0 chunks; refusing to wipe it; '
                                              'set DAECORE_ALLOW_EMPTY_REBUILD=1 to publish it')
         return
     if target.execute('SELECT 1 FROM chunks LIMIT 1').fetchone() is not None:
@@ -227,7 +226,7 @@ def _refuse_empty_publication(target, serving, *, scope: str | None, emptied: tu
     owners = serving.execute('SELECT DISTINCT workspace_id, memory_id IS NOT NULL FROM chunks').fetchall()
     if all(not memory and str(owner) in emptied for owner, memory in owners):
         return
-    raise discovery.EmptyRebuildError(
+    raise ledger_candidate.EmptyRebuildError(
         'the candidate holds nothing while the index it replaces is not empty, refusing to wipe it. Check the '
         'registered workspace folders for moved or emptied repositories. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to '
         'publish it.')

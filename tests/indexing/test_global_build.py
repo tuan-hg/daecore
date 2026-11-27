@@ -21,8 +21,8 @@ import pytest
 from daecore.config import load_config
 from daecore.inference.roles import classifier as classifier_role
 from daecore.retrieval import embedders, freshness, ingest_governor, rebuild
-from daecore.retrieval.build import discovery as discovery_module
 from daecore.retrieval.build import global_build
+from daecore.retrieval.build.ledger_candidate import EmptyRebuildError
 from daecore.storage.index import connections, metadata
 from daecore.storage.index.generations import GenerationCandidateExistsError
 from daecore.storage.index.pointer import generation_path, read_pointer
@@ -419,7 +419,7 @@ def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
     assert lane(configured) == ('declared' if declared else None)
 
     if not declared and not keep_guide:
-        with pytest.raises(discovery_module.EmptyRebuildError, match="refusing to wipe it"):
+        with pytest.raises(EmptyRebuildError, match="refusing to wipe it"):
             _build_global(config, load_registry())
         assert indexed_rows(config) == before
         monkeypatch.setenv("DAECORE_ALLOW_EMPTY_REBUILD", "1")
@@ -1065,7 +1065,7 @@ def test_build_global_zero_chunks_over_populated_raises_and_preserves(tmp_path):
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
-        with pytest.raises(discovery_module.EmptyRebuildError):
+        with pytest.raises(EmptyRebuildError):
             rebuild.build_global_index(cfg, load_registry())
 
     ptr_after = read_pointer(cfg.index_path)
@@ -1132,7 +1132,7 @@ def test_resumed_candidate_rechecks_declared_source_data_loss_guard(tmp_path):
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
-        with pytest.raises(discovery_module.EmptyRebuildError, match="now match 0 files"):
+        with pytest.raises(EmptyRebuildError, match="now match 0 files"):
             rebuild.build_global_index(cfg, load_registry())
 
     pointer_after = read_pointer(cfg.index_path)

@@ -139,7 +139,7 @@ def test_rebuild_can_read_metadata_from_an_unsupported_vector_store(tmp_path):
     reader = pipeline._open_serving_cache(path)
     try:
         assert metadata.get_meta(reader, 'embedder_model') == 'stored-embedder'
-        assert not pipeline._serving_vectors_compatible(reader, _contract())
+        assert not pipeline.serving_vectors_compatible(reader, _contract())
         assert reader.execute('PRAGMA query_only').fetchone()[0] == 1
         from daecore_core import sqlcipher
 
@@ -157,11 +157,11 @@ def test_serving_vector_cache_requires_exact_embedding_semantics(tmp_path: Path)
     metadata.set_meta(serving, "embedder_max_seq", "16")
     serving.commit()
 
-    assert pipeline._serving_vectors_compatible(serving, _contract()) is False
+    assert pipeline.serving_vectors_compatible(serving, _contract()) is False
 
     metadata.set_meta(serving, "embedding_semantic_sha256", "a" * 64)
     serving.commit()
-    assert pipeline._serving_vectors_compatible(serving, _contract()) is True
+    assert pipeline.serving_vectors_compatible(serving, _contract()) is True
 
 
 def _prior_index(path: Path, schema: str):
@@ -180,7 +180,7 @@ def test_any_schema_number_with_the_verified_layout_lends_its_vectors(tmp_path, 
     from daecore.storage.index.search_atoms import chunk_vector_relation
 
     with closing(_prior_index(tmp_path / 'prior.db', schema)) as serving:
-        assert pipeline._serving_vectors_compatible(serving, _contract(), for_reuse=True)
+        assert pipeline.serving_vectors_compatible(serving, _contract(), for_reuse=True)
         with pytest.raises(errors.SchemaMismatchError):
             chunk_vector_relation(serving)  # Serving readers still reject it.
 
@@ -195,7 +195,7 @@ def test_search_only_indexes_do_not_prevent_lending_vectors(tmp_path):
         serving.execute('DROP INDEX search_scope_code_atom')
         assert search_schema_faults(serving) == ['lexical_file_completion', 'search_occurrence_timeline']
         assert not vector_schema_matches(serving, 3)
-        assert pipeline._serving_vectors_compatible(serving, _contract(), for_reuse=True)
+        assert pipeline.serving_vectors_compatible(serving, _contract(), for_reuse=True)
 
 
 @pytest.mark.parametrize('damage', [
@@ -217,7 +217,7 @@ def test_a_changed_inference_layout_or_contract_refuses_vector_reuse(tmp_path, d
         else:
             metadata.set_meta(serving, 'embedding_semantic_sha256', 'b' * 64)
         serving.commit()
-        assert not pipeline._serving_vectors_compatible(serving, _contract(), for_reuse=True)
+        assert not pipeline.serving_vectors_compatible(serving, _contract(), for_reuse=True)
 
 
 def test_memory_store_open_failure_clears_resumed_candidate_rows(
