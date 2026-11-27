@@ -159,6 +159,22 @@ def test_a_files_turn_comes_when_its_read_has_waited_out_any_retry_or_its_loss_i
     assert [key for page in due for key in page] == ['a/gone.md', 'b/read.md', 'd/waited.md']
 
 
+def test_turns_read_later_pages_before_a_withdrawal_and_recheck_it_when_they_return(conn):
+    now = '2026-11-25T00:10:00Z'
+    reads = [f'docs/{i:03}.md' for i in range(80)]
+    losses = ['a/removed.md', 'b/restored.md']
+    file_ledger.write_files(conn, [LedgerFile('ws-a', key, 'discovered', queued_at=now, pending=mark)
+                                   for keys, mark in ((losses, 'withdraw'), (reads, 'read')) for key in keys])
+
+    pages, visited = file_ledger.TurnPages(), []
+    while pages.after is not None:
+        keys = pages.next_page(conn, 'ws-a', now) or []
+        visited.extend(keys)
+        if reads[-1] in keys:
+            file_ledger.mark(conn, 'ws-a', {losses[1]: None}, now)
+    assert visited == [*reads, losses[0]]
+
+
 def test_each_due_page_seeks_past_the_last_examined_key_and_bounds_the_database_read(conn):
     now = '2026-11-25T00:10:00Z'
     keys = [f'docs/{i:04}.md' for i in range(135)]

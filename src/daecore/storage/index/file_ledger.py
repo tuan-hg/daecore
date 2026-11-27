@@ -359,16 +359,49 @@ def due_files(conn, workspace_id: str, now: str) -> Iterator[list[str]]:
             return
 
 
-def due_page(conn, workspace_id: str, now: str, *, after: str) -> tuple[list[str], str | None] | None:
-    """Read one page without retaining the connection. The cursor is the last examined path on a full page."""
+def _pending_page(conn, workspace_id: str, now: str, after: str):
     rows = conn.execute(
-        f"SELECT source_path, {_DUE} FROM ledger_files INDEXED BY ledger_files_pending "
+        f"SELECT source_path, pending, {_DUE} FROM ledger_files INDEXED BY ledger_files_pending "
         "WHERE workspace_id = ? AND source_path > ? AND pending IS NOT NULL ORDER BY source_path LIMIT ?",
         (now, workspace_id, after, _PAGE_SIZE),
     ).fetchall()
+    return rows, rows[-1][0] if len(rows) == _PAGE_SIZE else None
+
+
+def due_page(conn, workspace_id: str, now: str, *, after: str) -> tuple[list[str], str | None] | None:
+    """Read one page without retaining the connection. The cursor is the last examined path on a full page."""
+    rows, following = _pending_page(conn, workspace_id, now, after)
     if not rows:
         return None
-    return [key for key, runnable in rows if runnable], rows[-1][0] if len(rows) == _PAGE_SIZE else None
+    return [key for key, _, runnable in rows if runnable], following
+
+
+class TurnPages:
+    """Read new passages before withdrawing the last copy of text that can lend them a vector.
+
+    Both passes seek in key order. Each page can use a fresh writer lease.
+    """
+
+    def __init__(self):
+        self.after: str | None = ''
+        self._first_loss: str | None = None
+        self._withdrawing = False
+
+    def next_page(self, conn, workspace_id: str, now: str) -> list[str] | None:
+        rows, following = _pending_page(conn, workspace_id, now, self.after)
+        keys = []
+        for key, pending, runnable in rows:
+            if not runnable:
+                continue
+            if (pending == 'withdraw') == self._withdrawing:
+                keys.append(key)
+            elif not self._withdrawing and self._first_loss is None:
+                self._first_loss = self.after
+        self.after = following
+        if self.after is None and self._first_loss is not None:
+            self._withdrawing = True
+            self.after, self._first_loss = self._first_loss, None
+        return keys if rows else None
 
 
 def read_file(conn, workspace_id: str, source_path: str, *, due_at: str | None = None) -> LedgerFile | None:
@@ -496,6 +529,7 @@ __all__ = [
     'LOSS_PENDING',
     'LedgerFile',
     'LedgerWorkspace',
+    'TurnPages',
     'add_files',
     'clear_all',
     'clear_workspace',

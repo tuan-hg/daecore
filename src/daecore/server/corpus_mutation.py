@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from daecore import exception_text
 from daecore.config import Config
-from daecore.filesystem_walk import logical_relative_path
+from daecore.filesystem_walk import logical_path, logical_relative_path
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.file_turns import MarkedEdit
 from daecore.server import watch_events, watch_routing
@@ -19,6 +19,16 @@ from daecore.stage_timings import FILE_UPDATE_STAGES, CallTimings, bind_timings
 
 if TYPE_CHECKING:
     from daecore.server.watcher import WatcherService
+
+
+def _event_key(path, root):
+    """Keep the old spelling of a rename hint. Other aliases route to their resolved ledger key."""
+    resolved = logical_relative_path(path, root)
+    try:
+        spelling = logical_path(path).relative_to(logical_path(root)).as_posix()
+    except ValueError:
+        return resolved
+    return spelling if spelling.casefold() == resolved.casefold() else resolved
 
 
 class CorpusMutation:
@@ -43,7 +53,7 @@ class CorpusMutation:
         from daecore.daemon.quiescence import background_mutation_unit
 
         try:
-            key = logical_relative_path(path, config.repo_root)
+            key = _event_key(path, config.repo_root)
         except (OSError, ValueError):
             return None
         with background_mutation_unit('live-reindex-watcher', trace_routine_lifecycle=False) as admitted:
@@ -67,7 +77,7 @@ class CorpusMutation:
         if config is None:
             return True
         try:
-            key = logical_relative_path(abs_path, config.repo_root)
+            key = _event_key(abs_path, config.repo_root)
         except (OSError, ValueError):
             return True
         timings = CallTimings(time.perf_counter(), FILE_UPDATE_STAGES)

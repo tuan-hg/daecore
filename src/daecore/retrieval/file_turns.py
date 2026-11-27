@@ -196,23 +196,21 @@ class FileTurnDispatcher:
             return PassResult(end, {'examined': len(surveyed.files)})
 
     def drain_pass(self, config, *, embed, now=None, on_turn=None):
-        """Seek through pending keys once, reporting contention separately from exhaustion. The pass is one run of
-        file reads (``file_ingest.FileRun``)."""
+        """Read due files before withdrawals, reporting contention separately from exhaustion. The pass
+        shares one run of file reads (``file_ingest.FileRun``)."""
         done = Counter()
-        after = ''
+        pages = file_ledger.TurnPages()
         unexamined = False
         pending = False
         with closing(file_ingest.FileRun()) as run:
-            while after is not None:
+            while pages.after is not None:
                 with self._connection(config, foreground=False) as conn:
                     if isinstance(conn, str):
                         return PassResult(conn, dict(done))
-                    page = file_ledger.due_page(conn, config.workspace_id, ledger_time(now or datetime.now(UTC)),
-                                                after=after)
-                if page is None:
-                    break
+                    keys = pages.next_page(conn, config.workspace_id, ledger_time(now or datetime.now(UTC)))
+                if keys is None:
+                    continue
                 pending = True
-                keys, after = page
                 for key in keys:
                     action = self._turn(config, key, foreground=False, embed=embed, now=now, run=run)
                     if action in {'deferred', 'policy', 'index-fault', 'no-index', 'contract'}:

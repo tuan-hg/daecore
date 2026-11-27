@@ -26,11 +26,11 @@ from collections.abc import Callable, Collection, Mapping
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from itertools import chain
 from pathlib import Path
 
 from daecore import eligibility, file_probe
 from daecore.config import SourceConfig
+from daecore.filesystem_walk import logical_relative_path, renamed_by_case
 from daecore.input_budget import InputBudgetExceeded
 from daecore.retrieval import file_ingest
 from daecore.retrieval.build import ledger_rows
@@ -539,7 +539,7 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
           embed: file_ingest.Embed, now: datetime, history=None,
           on_turn: Callable[[str, str], None] | None = None,
           checkpoint: Callable[[], None] = lambda: None) -> dict[str, int]:
-    """Give due files their turns in path order, returning a count per action.
+    """Give due reads, then withdrawals, their turns in path order, returning a count per action.
 
     Read the pending keys one page at a time and recheck each key before its turn. A mark behind the
     cursor waits for the next drain. A caller that needs individual outcomes receives (path, action)
@@ -563,28 +563,31 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
         if turns is None:
             return {}
         done: Counter[str] = Counter()
-        for key in chain.from_iterable(file_ledger.due_files(conn, workspace_id, ledger_rows.ledger_time(now))):
-            outcome = turns.take(key)
-            if outcome == 'policy':
-                break
-            if outcome is None:
-                continue
-            done[outcome] += 1
-            if on_turn is not None:
-                on_turn(key, outcome)
-            checkpoint()
+        pages = file_ledger.TurnPages()
+        at = ledger_rows.ledger_time(now)
+        while pages.after is not None:
+            for key in pages.next_page(conn, workspace_id, at) or ():
+                outcome = turns.take(key)
+                if outcome == 'policy':
+                    return dict(done)
+                if outcome is None:
+                    continue
+                done[outcome] += 1
+                if on_turn is not None:
+                    on_turn(key, outcome)
+                checkpoint()
         return dict(done)
 
 
 def mark_observed(conn, config, key: str, policy, now: datetime) -> str | None:
-    """Mark one edit. A new key whose declared selection needs a walk owes a survey instead."""
-    from daecore.filesystem_walk import logical_relative_path
+    """Mark one edit. A renamed key or a new key that needs declared selection owes a survey."""
     from daecore.ignore_policy import WorkspaceIgnore
 
     root, scope = Path(config.repo_root), config.workspace_id
     path = root / key
     try:
-        if logical_relative_path(path, root) != key:
+        reported = logical_relative_path(path, root)
+        if reported.casefold() != key.casefold():
             return 'ignored'
     except (ValueError, OSError):
         return 'ignored'
@@ -598,6 +601,15 @@ def mark_observed(conn, config, key: str, policy, now: datetime) -> str | None:
 
         _commit(conn, wait_for_policy)
         return 'policy'
+    try:
+        moved = renamed_by_case(path, root, reported=reported, deletion_hint=row is not None)
+    except OSError:
+        owe_sweep(conn, scope, 'file could not be examined', now)
+        return 'survey'
+    if moved:
+        # The hint named an old key. Survey both spellings before giving either a turn.
+        owe_sweep(conn, scope, 'file renamed by case', now)
+        return 'survey'
     if row is None:
         # A declaration can reach this key through a different spelling. Only expansion can choose its owner.
         if policy.sources:
@@ -673,8 +685,14 @@ class _Turns:
         path = self.root / row.source_path
         try:
             info = file_probe.path_stat(path)
+            proven_loss = row.pending == 'withdraw'
+            renamed = (info is not None or not proven_loss) and renamed_by_case(
+                path, self.root, deletion_hint=info is None)
         except OSError:
             return 'unexamined'
+        if renamed:
+            # A rename after the read was marked still needs a look to enroll the new spelling.
+            return self._apply(row, None) if proven_loss else self._confirm(row)
         if info is None:
             # A loss a look proved, with its guards, leaves; one only this turn saw leaves when it is isolated.
             return self._apply(row, None) if row.pending == 'withdraw' or self._isolated(row) else self._confirm(row)

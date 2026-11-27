@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 
 # Safety limits, not eligibility rules: crossing one makes the traversal
 # incomplete and callers must refuse publication. Cost grows with the folders
@@ -186,6 +186,46 @@ def logical_relative_path(path: Path | str, root: Path | str) -> str:
     resolved = resolved_logical_path(path)
     root_resolved = resolved_logical_path(root)
     return resolved.relative_to(root_resolved).as_posix()
+
+
+def renamed_by_case(path: Path, root: Path, *, reported: str | None = None, deletion_hint: bool = False) -> bool:
+    """Whether the filesystem reports a different case spelling of this workspace path.
+
+    Windows realpath obtains the stored spelling. POSIX realpath can echo the caller's case on a
+    case-insensitive mount. There, check directory entries for ambiguous components. An unpaired delete
+    hint may name an already absent entry on a case-sensitive mount as well.
+    """
+    relative = logical_path(path).relative_to(logical_path(root))
+    if reported is None:
+        try:
+            reported = logical_relative_path(path, root)
+        except ValueError:
+            return False  # A link leading elsewhere is handled by the caller's containment rules.
+    spelling = relative.as_posix()
+    if reported != spelling:
+        return reported.casefold() == spelling.casefold()
+    if os.name == 'nt' and (not deletion_hint or file_probe.path_exists(path, follow_symlinks=False)):
+        return False
+    parent = root
+    for name in relative.parts:
+        other = name.swapcase()
+        if name != other and (file_probe.path_exists(parent / other, follow_symlinks=False)
+                              or (deletion_hint and not file_probe.path_exists(parent / name, follow_symlinks=False))):
+            try:
+                with os.scandir(parent) as entries:
+                    folded, found = name.casefold(), False
+                    for entry in entries:
+                        if entry.name == name:
+                            break
+                        if entry.name.casefold() == folded:
+                            found = True
+                    else:
+                        if found:
+                            return True
+            except (FileNotFoundError, NotADirectoryError):
+                return False
+        parent = parent / name
+    return False
 
 
 def usable_path(path: Path | str) -> Path:
@@ -581,6 +621,7 @@ __all__ = [
     'logical_path',
     'logical_relative_path',
     'physical_path',
+    'renamed_by_case',
     'resolved_logical_path',
     'usable_path',
     'walk_files',

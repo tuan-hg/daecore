@@ -88,6 +88,89 @@ def test_folder_moves_before_one_tick_request_one_whole_workspace_comparison(tmp
         assert work.workspace().membership_epoch == after.membership_epoch
 
 
+@pytest.mark.parametrize('route', ['watcher', 'delete-create', 'sync', 'marked-then-sync'])
+@pytest.mark.parametrize('lane', ['declared', 'discovered'])
+@pytest.mark.parametrize(('old_name', 'new_name'), [('guide.md', 'Guide.md'), ('Guide.md', 'guide.md')])
+def test_a_case_only_rename_moves_the_searchable_file_and_reuses_its_text(
+        tmp_path, monkeypatch, route, lane, old_name, new_name):
+    from argparse import Namespace
+
+    import watchdog.observers
+    from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileMovedEvent
+    from watchdog.observers.polling import PollingObserver
+
+    from daecore.cli.commands.sync import cmd_sync
+    from daecore.config import LiveReindexConfig
+    from daecore.memory import native_import
+    from daecore.retrieval import embedders
+    from tests._helpers.watching import CorpusHarness
+
+    old_key, new_key = f'docs/{old_name}', f'docs/{new_name}'
+    stanza = (_DECLARED.format(name='docs') if lane == 'declared' else '') + _DISCOVERY
+    workspace = _Workspace(tmp_path, {old_key: _NOTE}, stanza=stanza)
+    owner = 'docs' if lane == 'declared' else None
+    assert (workspace.row(old_key).verdict, workspace.row(old_key).source_name) == ('indexed', owner)
+    old, new = workspace.root / old_key, workspace.root / new_key
+
+    def searchable():
+        with workspace.connect() as conn:
+            return [tuple(row) for row in conn.execute(
+                'SELECT c.source_path, v.embedding_ref FROM chunks c LEFT JOIN chunk_search_atoms a ON a.chunk_id = c.id '
+                'LEFT JOIN vec_chunks v ON v.rowid = a.atom_id WHERE c.workspace_id = ? ORDER BY c.content_ref',
+                ('ws-a',))]
+
+    before = searchable()
+    assert before and all(key == old_key and vector is not None for key, vector in before)
+    embedded = []
+
+    class CountingEmbedder(_Embedder):
+        def embed(self, texts, **kwargs):
+            embedded.extend(texts)
+            return super().embed(texts, **kwargs)
+
+    model = CountingEmbedder()
+    monkeypatch.setattr(embedders, 'make_embedder', lambda **kwargs: model)
+    if route in {'watcher', 'delete-create'}:
+        observers = []
+
+        def observer():
+            observers.append(PollingObserver(timeout=60))
+            return observers[-1]
+
+        monkeypatch.setattr(watchdog.observers, 'Observer', observer)
+        monkeypatch.setattr(ServingContext, 'delta_embedder', model)
+        config = replace(workspace.config, live_reindex=LiveReindexConfig(quiet_window_ms=60000, max_wait_ms=60000))
+        with ServingContext(config) as serving:
+            serving.watchers.start_corpus()
+            old.rename(new)
+            watcher = CorpusHarness(serving, workspace.root, observers)
+            if route == 'watcher':
+                watcher.emit(FileMovedEvent(str(old), str(new)))
+            else:
+                watcher.emit(FileDeletedEvent(str(old)), FileCreatedEvent(str(new)))
+        # Closing drains the event queue, including any survey the events requested.
+    else:
+        monkeypatch.setattr(native_import, 'discover_native_memory_sources', lambda **kwargs: [])
+        if route == 'marked-then-sync':
+            # A delivered edit can already be marked when the case-only move goes unreported.
+            with ServingContext(workspace.config) as serving:
+                marked = serving.file_turns.mark_edit(workspace.config, old_key)
+                old.rename(new)
+                serving.file_turns.observe(workspace.config, old_key, marked=marked, embed=model.embed)
+        else:
+            old.rename(new)
+        assert cmd_sync(Namespace(sync_mode='manual')) == 0
+
+    assert [path.name for path in new.parent.iterdir()] == [new_name]
+    assert set(_stored_files(workspace)) == {new_key}
+    row = workspace.row(new_key)
+    assert (row.lane, row.source_name, row.pending) == (lane, owner, None)
+    assert searchable() == [(new_key, vector) for _, vector in before]
+    assert embedded == []
+    look = workspace.sweep(_T0)
+    assert look.complete and not look.due and not look.held
+
+
 def test_an_index_fault_precedes_each_served_document_write(tmp_path, monkeypatch):
     from daecore.server import watch_events
 
