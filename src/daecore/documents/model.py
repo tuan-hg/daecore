@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from daecore.documents.links import LinkForm, LinkKind, TargetKind
+from daecore.documents.outline import AnchorKind
 from daecore.documents.ranges import DocumentText, Passage, PassageRun, TextRange
 
 
@@ -115,6 +116,16 @@ class Section:
 
 
 @dataclass(frozen=True, slots=True)
+class ReaderAnchor:
+    """A named destination in document characters. Section indexes the outline, or is the root."""
+
+    name: str
+    offset: int
+    section: int | None
+    kind: AnchorKind = 'heading'
+
+
+@dataclass(frozen=True, slots=True)
 class ReaderLink:
     """A written link in document characters. The owner of stored byte spans is WrittenLink."""
 
@@ -149,6 +160,13 @@ class ReaderResult:
     outline: tuple[Section, ...] = ()
     links: tuple[ReaderLink, ...] = ()
     notes: tuple[ReaderNote, ...] = ()
+    disposition: Literal['parsed', 'empty', 'unreadable', 'malformed', 'unsupported', 'limit'] = 'parsed'
+    reason: str | None = None
+    title: str | None = None
+    lead: str | None = None
+    date: str | None = None  # UTC day in ISO format
+    anchors: tuple[ReaderAnchor, ...] = ()
+    retained_units: Sequence[str] = ()  # canonical texts in record order, possibly supplied on demand
 
     def __post_init__(self):
         def check(span, within=None):
@@ -185,6 +203,11 @@ class ReaderResult:
                 raise ValueError('heading parent must precede its child')
         for link in self.links:
             check(link.span)
+        for anchor in self.anchors:
+            if not 0 <= anchor.offset <= len(self.document.text):
+                raise ValueError('anchor outside document')
+            if anchor.section is not None and not 0 <= anchor.section < len(self.outline):
+                raise ValueError('anchor section outside outline')
         for note in self.notes:
             if note.span is not None:
                 check(note.span)

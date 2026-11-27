@@ -1,0 +1,1111 @@
+{
+  "version": 1,
+  "record_packings": [{"token_limit": 32, "csv_rows_per_chunk": 1}, {"token_limit": 256, "csv_rows_per_chunk": 25}],
+  "cases": [
+    {
+      "id": "two-cabinets",
+      "input": "inputs/cabinets.md",
+      "declaration": "discovered",
+      "options": {},
+      "storage": "markdown",
+      "input_sha256": "79965c538a1cb823cb17a5cdbb86fb13fb2e8c69e087035e4d8f9be3f8e35547",
+      "text_sha256": "79965c538a1cb823cb17a5cdbb86fb13fb2e8c69e087035e4d8f9be3f8e35547",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [11, 18], "title": "West", "level": 1, "parent": null, "own_end": 29, "subtree_end": 29}, {"range": [29, 36], "title": "East", "level": 1, "parent": null, "own_end": 46, "subtree_end": 46}],
+      "units": [
+        {"kind": "paragraph", "range": [0, 10], "lines": [0, 1], "section": null, "facts": [
+          {"range": [0, 9], "spelling": "Keep dry.", "type": "text", "value": "Keep dry."}
+        ]},
+        {"kind": "heading", "range": [11, 18], "lines": [2, 3], "section": 0, "facts": [
+          {"range": [13, 17], "spelling": "West", "type": "text", "value": "West"}
+        ]},
+        {"kind": "paragraph", "range": [18, 28], "lines": [3, 4], "section": 0, "facts": [
+          {"range": [18, 27], "spelling": "Blue tag.", "type": "text", "value": "Blue tag."}
+        ]},
+        {"kind": "heading", "range": [29, 36], "lines": [5, 6], "section": 1, "facts": [
+          {"range": [31, 35], "spelling": "East", "type": "text", "value": "East"}
+        ]},
+        {"kind": "paragraph", "range": [36, 46], "lines": [6, 7], "section": 1, "facts": [
+          {"range": [36, 45], "spelling": "Blue tag.", "type": "text", "value": "Blue tag."}
+        ]}
+      ],
+      "metadata": {"title": "West"}
+    },
+    {
+      "id": "heading-depth",
+      "input": "inputs/profile.md",
+      "declaration": "discovered",
+      "options": {},
+      "storage": "markdown",
+      "input_sha256": "835410ce1a4de866a8ff48c440ca748e8304a841b2ba8d047813e599d3d2157a",
+      "text_sha256": "835410ce1a4de866a8ff48c440ca748e8304a841b2ba8d047813e599d3d2157a",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [0, 15], "title": "Surface", "level": 1, "parent": null, "own_end": 16, "subtree_end": 16}, {"range": [16, 23], "title": "One", "level": 1, "parent": null, "own_end": 23, "subtree_end": 64}, {"range": [23, 36], "title": "Five", "level": 5, "parent": 1, "own_end": 36, "subtree_end": 64}, {"range": [36, 50], "title": "Six", "level": 6, "parent": 2, "own_end": 64, "subtree_end": 64}],
+      "units": [
+        {"kind": "heading", "range": [0, 15], "lines": [0, 2], "section": 0, "facts": [
+          {"range": [0, 7], "spelling": "Surface", "type": "text", "value": "Surface"}
+        ]},
+        {"kind": "heading", "range": [16, 23], "lines": [3, 4], "section": 1, "facts": [
+          {"range": [19, 22], "spelling": "One", "type": "text", "value": "One"}
+        ]},
+        {"kind": "heading", "range": [23, 36], "lines": [4, 5], "section": 2, "facts": [
+          {"range": [31, 35], "spelling": "Five", "type": "text", "value": "Five"}
+        ]},
+        {"kind": "heading", "range": [36, 50], "lines": [5, 6], "section": 3, "facts": [
+          {"range": [46, 49], "spelling": "Six", "type": "text", "value": "Six"}
+        ]},
+        {"kind": "code", "range": [51, 64], "lines": [7, 8], "section": 3, "facts": [
+          {"range": [55, 63], "spelling": "# Sample", "type": "text", "value": "# Sample"}
+        ]}
+      ],
+      "absent": [{"range": [51, 64], "kinds": ["heading", "anchor"]}]
+    },
+    {
+      "id": "loose-anchors",
+      "input": "inputs/echo.md",
+      "declaration": "discovered",
+      "options": {},
+      "storage": "markdown",
+      "input_sha256": "19a0a6dc26b27cd6b0bebeaec50313d360cfa3a862dee1a175065507ed05149f",
+      "text_sha256": "19a0a6dc26b27cd6b0bebeaec50313d360cfa3a862dee1a175065507ed05149f",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [36, 43], "title": "Echo", "level": 1, "parent": null, "own_end": 51, "subtree_end": 51}, {"range": [51, 58], "title": "Echo", "level": 1, "parent": null, "own_end": 64, "subtree_end": 64}],
+      "units": [
+        {"kind": "paragraph", "range": [0, 9], "lines": [0, 1], "section": null, "facts": [
+          {"range": [4, 8], "spelling": "Echo", "type": "text", "value": "Echo"}
+        ]},
+        {"kind": "list item", "range": [10, 19], "lines": [2, 3], "section": null, "facts": [
+          {"range": [14, 18], "spelling": "Echo", "type": "text", "value": "Echo"}
+        ]},
+        {"kind": "code", "range": [20, 35], "lines": [4, 7], "section": null, "facts": [
+          {"range": [24, 30], "spelling": "# Echo", "type": "text", "value": "# Echo"}
+        ]},
+        {"kind": "heading", "range": [36, 43], "lines": [8, 9], "section": 0, "facts": [
+          {"range": [38, 42], "spelling": "Echo", "type": "text", "value": "Echo"}
+        ]},
+        {"kind": "paragraph", "range": [43, 50], "lines": [9, 10], "section": 0, "facts": [
+          {"range": [43, 49], "spelling": "First.", "type": "text", "value": "First."}
+        ]},
+        {"kind": "heading", "range": [51, 58], "lines": [11, 12], "section": 1, "facts": [
+          {"range": [53, 57], "spelling": "Echo", "type": "text", "value": "Echo"}
+        ]},
+        {"kind": "paragraph", "range": [58, 64], "lines": [12, 13], "section": 1, "facts": [
+          {"range": [58, 63], "spelling": "Last.", "type": "text", "value": "Last."}
+        ]}
+      ],
+      "anchors": [{"name": "echo", "offset": 0, "section": null}, {"name": "echo-1", "offset": 10, "section": null}, {"name": "echo-2", "offset": 36, "section": 0}, {"name": "echo-3", "offset": 51, "section": 1}],
+      "absent": [{"range": [0, 19], "kinds": ["heading"]}, {"range": [20, 35], "kinds": ["heading", "anchor"]}]
+    },
+    {
+      "id": "dated-prose",
+      "input": "inputs/journal.md",
+      "declaration": "declared",
+      "options": {},
+      "storage": "markdown",
+      "input_sha256": "21301ff734ed663dc4a1f9dd891bfe9e34df3ce311af88546669a0501e5cee3b",
+      "text_sha256": "21301ff734ed663dc4a1f9dd891bfe9e34df3ce311af88546669a0501e5cee3b",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [0, 14], "title": "2024-04-03", "level": 2, "parent": null, "own_end": 59, "subtree_end": 59}],
+      "units": [
+        {"kind": "heading", "range": [0, 14], "lines": [0, 1], "section": 0, "facts": [
+          {"range": [3, 13], "spelling": "2024-04-03", "type": "text", "value": "2024-04-03"}
+        ]},
+        {"kind": "list item", "range": [15, 40], "lines": [2, 3], "section": 0, "facts": [
+          {"range": [17, 39], "spelling": "PATTERN: seal the lid.", "type": "text", "value": "PATTERN: seal the lid."}
+        ]},
+        {"kind": "paragraph", "range": [41, 59], "lines": [4, 5], "section": 0, "facts": [
+          {"range": [41, 58], "spelling": "Wait two minutes.", "type": "text", "value": "Wait two minutes."}
+        ]}
+      ]
+    },
+    {
+      "id": "metadata-precedence",
+      "input": "inputs/2024-03-01-balance.md",
+      "declaration": "declared",
+      "options": {"title_field": "name", "lead_field": "about", "date_field": "when", "date_from_filename": true},
+      "storage": "markdown",
+      "input_sha256": "c63bd4e0cab22a0cfc37dcda4fdb50b4ae55937b5dfd991831e3a8d6497f48cd",
+      "text_sha256": "c63bd4e0cab22a0cfc37dcda4fdb50b4ae55937b5dfd991831e3a8d6497f48cd",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [95, 105], "title": "Balance", "level": 1, "parent": null, "own_end": 114, "subtree_end": 114}],
+      "units": [
+        {"kind": "front matter", "range": [0, 95], "lines": [0, 6], "section": null, "facts": [
+          {"range": [4, 16], "spelling": "name: Ledger", "type": "text", "value": "name: Ledger"},
+          {"range": [17, 31], "spelling": "about: Weights", "type": "text", "value": "about: Weights"},
+          {"range": [32, 63], "spelling": "when: 2024-04-03T23:30:00-03:00", "type": "text", "value": "when: 2024-04-03T23:30:00-03:00"},
+          {"range": [64, 90], "spelling": "extra: \"[tag](profile.md)\"", "type": "text", "value": "extra: \"[tag](profile.md)\""}
+        ]},
+        {"kind": "heading", "range": [95, 105], "lines": [6, 7], "section": 0, "facts": [
+          {"range": [97, 104], "spelling": "Balance", "type": "text", "value": "Balance"}
+        ]},
+        {"kind": "paragraph", "range": [105, 114], "lines": [7, 8], "section": 0, "facts": [
+          {"range": [105, 113], "spelling": "Add 2 g.", "type": "text", "value": "Add 2 g."}
+        ]}
+      ],
+      "metadata": {"title": "Ledger", "lead": "Ledger — Weights", "date": "2024-04-04"},
+      "absent": [{"range": [0, 95], "kinds": ["heading", "link"]}]
+    },
+    {
+      "id": "filename-fallback",
+      "input": "inputs/2024-05-06-tray.md",
+      "declaration": "declared",
+      "options": {"doc_title_from_first_h1": false, "title_from_filename": true, "date_from_filename": true},
+      "storage": "markdown",
+      "input_sha256": "e19af5fd7ecc787d6dded6e609b39c8c683be2ddd973ad4bd57e07a5c7c06a98",
+      "text_sha256": "e19af5fd7ecc787d6dded6e609b39c8c683be2ddd973ad4bd57e07a5c7c06a98",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [0, 7], "title": "Tray", "level": 1, "parent": null, "own_end": 21, "subtree_end": 21}],
+      "units": [
+        {"kind": "heading", "range": [0, 7], "lines": [0, 1], "section": 0, "facts": [
+          {"range": [2, 6], "spelling": "Tray", "type": "text", "value": "Tray"}
+        ]},
+        {"kind": "paragraph", "range": [7, 21], "lines": [1, 2], "section": 0, "facts": [
+          {"range": [7, 20], "spelling": "Measure 3 cm.", "type": "text", "value": "Measure 3 cm."}
+        ]}
+      ],
+      "metadata": {"title": "2024-05-06-tray", "date": "2024-05-06"}
+    },
+    {
+      "id": "disabled-fallbacks",
+      "input": "inputs/2024-05-06-tray.md",
+      "declaration": "declared",
+      "options": {"doc_title_from_first_h1": false, "title_from_filename": false, "date_from_filename": false},
+      "storage": "markdown",
+      "input_sha256": "e19af5fd7ecc787d6dded6e609b39c8c683be2ddd973ad4bd57e07a5c7c06a98",
+      "text_sha256": "e19af5fd7ecc787d6dded6e609b39c8c683be2ddd973ad4bd57e07a5c7c06a98",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [0, 7], "title": "Tray", "level": 1, "parent": null, "own_end": 21, "subtree_end": 21}],
+      "units": [
+        {"kind": "heading", "range": [0, 7], "lines": [0, 1], "section": 0, "facts": [
+          {"range": [2, 6], "spelling": "Tray", "type": "text", "value": "Tray"}
+        ]},
+        {"kind": "paragraph", "range": [7, 21], "lines": [1, 2], "section": 0, "facts": [
+          {"range": [7, 20], "spelling": "Measure 3 cm.", "type": "text", "value": "Measure 3 cm."}
+        ]}
+      ],
+      "metadata": {"title": null, "date": null}
+    },
+    {
+      "id": "structural-title",
+      "input": "inputs/2024-05-06-tray.md",
+      "declaration": "declared",
+      "options": {"doc_title_from_first_h1": true, "title_from_filename": false},
+      "storage": "markdown",
+      "input_sha256": "e19af5fd7ecc787d6dded6e609b39c8c683be2ddd973ad4bd57e07a5c7c06a98",
+      "text_sha256": "e19af5fd7ecc787d6dded6e609b39c8c683be2ddd973ad4bd57e07a5c7c06a98",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [0, 7], "title": "Tray", "level": 1, "parent": null, "own_end": 21, "subtree_end": 21}],
+      "units": [
+        {"kind": "heading", "range": [0, 7], "lines": [0, 1], "section": 0, "facts": [
+          {"range": [2, 6], "spelling": "Tray", "type": "text", "value": "Tray"}
+        ]},
+        {"kind": "paragraph", "range": [7, 21], "lines": [1, 2], "section": 0, "facts": [
+          {"range": [7, 20], "spelling": "Measure 3 cm.", "type": "text", "value": "Measure 3 cm."}
+        ]}
+      ],
+      "metadata": {"title": "Tray", "date": "2024-05-06"}
+    },
+    {
+      "id": "front-matter-only",
+      "input": "inputs/recipe.md",
+      "declaration": "declared",
+      "options": {},
+      "storage": "markdown",
+      "input_sha256": "0e6ff7ea5d0a05a78a841eb2c3aa7b66b6bf7be097517e1e940402c07239ebb2",
+      "text_sha256": "0e6ff7ea5d0a05a78a841eb2c3aa7b66b6bf7be097517e1e940402c07239ebb2",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "front matter", "range": [0, 32], "lines": [0, 4], "section": null, "facts": [
+          {"range": [4, 18], "spelling": "title = \"Mint\"", "type": "text", "value": "title = \"Mint\""},
+          {"range": [19, 28], "spelling": "yield = 3", "type": "text", "value": "yield = 3"}
+        ]}
+      ],
+      "metadata": {"title": "Mint"},
+      "absent": [{"range": [0, 32], "kinds": ["heading", "link"]}]
+    },
+    {
+      "id": "delimiters-only",
+      "input": "inputs/empty.md",
+      "declaration": "declared",
+      "options": {},
+      "storage": "markdown",
+      "input_sha256": "d487269d2de0655a9ed127c83b0d1006d724e600385b32f4f4b39893c1e0164b",
+      "text_sha256": "d487269d2de0655a9ed127c83b0d1006d724e600385b32f4f4b39893c1e0164b",
+      "disposition": "empty",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": []
+    },
+    {
+      "id": "unclosed-metadata",
+      "input": "inputs/open.md",
+      "declaration": "declared",
+      "options": {},
+      "storage": "markdown",
+      "input_sha256": "70fe3e9ddcab37ab5c358af156ea02b638966b6de11575d8a005cfc07ed18e50",
+      "text_sha256": "70fe3e9ddcab37ab5c358af156ea02b638966b6de11575d8a005cfc07ed18e50",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "paragraph", "range": [5, 21], "lines": [2, 3], "section": null, "facts": [
+          {"range": [5, 20], "spelling": "Keep this line.", "type": "text", "value": "Keep this line."}
+        ]}
+      ]
+    },
+    {
+      "id": "declared-prose",
+      "input": "inputs/notes.texinfo",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "61d8a069439040af233649d04edc6c61be0f4d83baa8bd5947a0043877e1bb5d",
+      "text_sha256": "61d8a069439040af233649d04edc6c61be0f4d83baa8bd5947a0043877e1bb5d",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [0, 11], "title": "Settings", "level": 1, "parent": null, "own_end": 23, "subtree_end": 23}],
+      "units": [
+        {"kind": "heading", "range": [0, 11], "lines": [0, 1], "section": 0, "facts": [
+          {"range": [2, 10], "spelling": "Settings", "type": "text", "value": "Settings"}
+        ]},
+        {"kind": "paragraph", "range": [11, 23], "lines": [1, 2], "section": 0, "facts": [
+          {"range": [11, 22], "spelling": "Retries: 3.", "type": "text", "value": "Retries: 3."}
+        ]}
+      ],
+      "retained_units": ["# Settings", "Retries: 3."]
+    },
+    {
+      "id": "rst-adornments",
+      "input": "inputs/survey.rst",
+      "declaration": "discovered",
+      "options": {},
+      "storage": "text",
+      "input_sha256": "fec8ac0525b2d26484688b2cf4f4f8c5eb1066a21bdacb80e91196f5d564d4cb",
+      "text_sha256": "fec8ac0525b2d26484688b2cf4f4f8c5eb1066a21bdacb80e91196f5d564d4cb",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [0, 18], "title": "North", "level": 1, "parent": null, "own_end": 19, "subtree_end": 74}, {"range": [19, 27], "title": "Bay", "level": 2, "parent": 0, "own_end": 62, "subtree_end": 74}, {"range": [62, 74], "title": "South", "level": 3, "parent": 1, "own_end": 74, "subtree_end": 74}],
+      "units": [
+        {"kind": "heading", "range": [0, 18], "lines": [0, 3], "section": 0, "facts": [
+          {"range": [6, 11], "spelling": "North", "type": "text", "value": "North"}
+        ]},
+        {"kind": "heading", "range": [19, 27], "lines": [4, 6], "section": 1, "facts": [
+          {"range": [19, 22], "spelling": "Bay", "type": "text", "value": "Bay"}
+        ]},
+        {"kind": "paragraph", "range": [28, 38], "lines": [7, 8], "section": 1, "facts": [
+          {"range": [28, 35], "spelling": "Example", "type": "text", "value": "Example"}
+        ]},
+        {"kind": "code", "range": [39, 61], "lines": [9, 11], "section": 1, "facts": [
+          {"range": [43, 49], "spelling": "Hidden", "type": "text", "value": "Hidden"},
+          {"range": [54, 60], "spelling": "======", "type": "text", "value": "======"}
+        ]},
+        {"kind": "heading", "range": [62, 74], "lines": [12, 14], "section": 2, "facts": [
+          {"range": [62, 67], "spelling": "South", "type": "text", "value": "South"}
+        ]}
+      ],
+      "absent": [{"range": [39, 61], "kinds": ["heading"]}]
+    },
+    {
+      "id": "asciidoc-block",
+      "input": "inputs/gauge.adoc",
+      "declaration": "discovered",
+      "options": {},
+      "storage": "text",
+      "input_sha256": "25014723f99fd742fbb60097c8c64d389fa5e0054f734870d3007da06d8575b8",
+      "text_sha256": "25014723f99fd742fbb60097c8c64d389fa5e0054f734870d3007da06d8575b8",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [0, 8], "title": "Gauge", "level": 1, "parent": null, "own_end": 9, "subtree_end": 57}, {"range": [9, 18], "title": "Scale", "level": 2, "parent": 0, "own_end": 41, "subtree_end": 41}, {"range": [41, 49], "title": "Dial", "level": 2, "parent": 0, "own_end": 57, "subtree_end": 57}],
+      "units": [
+        {"kind": "heading", "range": [0, 8], "lines": [0, 1], "section": 0, "facts": [
+          {"range": [2, 7], "spelling": "Gauge", "type": "text", "value": "Gauge"}
+        ]},
+        {"kind": "heading", "range": [9, 18], "lines": [2, 3], "section": 1, "facts": [
+          {"range": [12, 17], "spelling": "Scale", "type": "text", "value": "Scale"}
+        ]},
+        {"kind": "code", "range": [19, 40], "lines": [4, 7], "section": 1, "facts": [
+          {"range": [24, 34], "spelling": "== Example", "type": "text", "value": "== Example"}
+        ]},
+        {"kind": "heading", "range": [41, 49], "lines": [8, 9], "section": 2, "facts": [
+          {"range": [44, 48], "spelling": "Dial", "type": "text", "value": "Dial"}
+        ]},
+        {"kind": "paragraph", "range": [49, 57], "lines": [9, 10], "section": 2, "facts": [
+          {"range": [49, 56], "spelling": "Read 4.", "type": "text", "value": "Read 4."}
+        ]}
+      ],
+      "absent": [{"range": [19, 40], "kinds": ["heading"]}]
+    },
+    {
+      "id": "org-depth",
+      "input": "inputs/garden.org",
+      "declaration": "discovered",
+      "options": {},
+      "storage": "text",
+      "input_sha256": "15bc742dcb23d95debaf2dc0a9da2d4189ce015dd9d2217cb6c5753de1f1e51f",
+      "text_sha256": "15bc742dcb23d95debaf2dc0a9da2d4189ce015dd9d2217cb6c5753de1f1e51f",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [0, 6], "title": "Bed", "level": 1, "parent": null, "own_end": 6, "subtree_end": 64}, {"range": [6, 14], "title": "Plot", "level": 2, "parent": 0, "own_end": 14, "subtree_end": 64}, {"range": [14, 27], "title": "Seed", "level": 7, "parent": 1, "own_end": 64, "subtree_end": 64}],
+      "units": [
+        {"kind": "heading", "range": [0, 6], "lines": [0, 1], "section": 0, "facts": [
+          {"range": [2, 5], "spelling": "Bed", "type": "text", "value": "Bed"}
+        ]},
+        {"kind": "heading", "range": [6, 14], "lines": [1, 2], "section": 1, "facts": [
+          {"range": [9, 13], "spelling": "Plot", "type": "text", "value": "Plot"}
+        ]},
+        {"kind": "heading", "range": [14, 27], "lines": [2, 3], "section": 2, "facts": [
+          {"range": [22, 26], "spelling": "Seed", "type": "text", "value": "Seed"}
+        ]},
+        {"kind": "code", "range": [27, 64], "lines": [3, 6], "section": 2, "facts": [
+          {"range": [44, 53], "spelling": "* Example", "type": "text", "value": "* Example"}
+        ]}
+      ],
+      "absent": [{"range": [27, 64], "kinds": ["heading"]}]
+    },
+    {
+      "id": "marked-prose",
+      "input": "inputs/dial.txt",
+      "declaration": "declared",
+      "options": {},
+      "storage": "text",
+      "input_sha256": "d911787dedd4462eef43a2318b6575ece1316cb7f1e200b999169fcc16f8475e",
+      "text_sha256": "ae77c6aafd32a48adc87711fd24c9a0266739754af7a423fbc7c62008f71cda6",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "paragraph", "range": [0, 8], "lines": [0, 1], "section": null, "facts": [
+          {"range": [0, 7], "spelling": "Dial 😀.", "type": "text", "value": "Dial 😀."}
+        ]},
+        {"kind": "paragraph", "range": [9, 16], "lines": [2, 3], "section": null, "facts": [
+          {"range": [9, 15], "spelling": "Set 7.", "type": "text", "value": "Set 7."}
+        ]}
+      ],
+      "decode": {"encoding": "utf-16-le", "replaced_count": 0, "first_replacements": []}
+    },
+    {
+      "id": "damaged-prose",
+      "input": "inputs/meter.txt",
+      "declaration": "declared",
+      "options": {},
+      "storage": "text",
+      "input_sha256": "8e45057d02aaac7f0f0a83d1d6df1c2c586eeee3399af110bfbe5357a1b075f9",
+      "text_sha256": "4f584f0b115883a11a941a62a7023ffff7ae3b48e12d97a6a2d9eac3ab03e160",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "paragraph", "range": [0, 8], "lines": [0, 2], "section": null, "facts": [
+          {"range": [0, 3], "spelling": "Top", "type": "text", "value": "Top"},
+          {"range": [4, 7], "spelling": "4�C", "type": "text", "value": "4�C"}
+        ]}
+      ],
+      "decode": {"encoding": "utf-8", "replaced_count": 1, "first_replacements": [6]}
+    },
+    {
+      "id": "repeated-log",
+      "input": "inputs/press.log",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "e3e803ccf06534964d7909985e873c8a2e09360d6274d207ab5332ecf14f270b",
+      "text_sha256": "e3e803ccf06534964d7909985e873c8a2e09360d6274d207ab5332ecf14f270b",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "line", "range": [0, 5], "lines": [0, 1], "section": null, "row": 0, "facts": [
+          {"range": [0, 4], "spelling": "open", "type": "text", "value": "open"}
+        ]},
+        {"kind": "line", "range": [6, 15], "lines": [2, 3], "section": null, "row": 1, "facts": [
+          {"range": [6, 14], "spelling": "  closed", "type": "text", "value": "  closed"}
+        ]},
+        {"kind": "line", "range": [15, 20], "lines": [3, 4], "section": null, "row": 2, "facts": [
+          {"range": [15, 19], "spelling": "open", "type": "text", "value": "open"}
+        ]}
+      ],
+      "retained_units": ["open", "  closed", "open"]
+    },
+    {
+      "id": "table-cells",
+      "input": "inputs/weights.md",
+      "declaration": "discovered",
+      "options": {},
+      "storage": "markdown",
+      "input_sha256": "18832c3cc1746d1c14f4f89776c21bb80fbee047f6fc8094e4aae070e87975d4",
+      "text_sha256": "18832c3cc1746d1c14f4f89776c21bb80fbee047f6fc8094e4aae070e87975d4",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "table", "range": [0, 42], "lines": [0, 3], "section": null, "facts": [
+          {"range": [2, 5], "spelling": "Bin", "type": "text", "value": "Bin", "cell": [0, 0, 1, 1]},
+          {"range": [8, 12], "spelling": "Mass", "type": "text", "value": "Mass", "cell": [0, 1, 1, 1]},
+          {"range": [32, 33], "spelling": "A", "type": "text", "value": "A", "cell": [1, 0, 1, 1]},
+          {"range": [36, 39], "spelling": "2 g", "type": "text", "value": "2 g", "cell": [1, 1, 1, 1]}
+        ]}
+      ]
+    },
+    {
+      "id": "quoted-and-raw-rows",
+      "input": "inputs/bins.csv",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "d0f0601d1b3e4e16d878f790503394bbb809b0ed5d60cf3311699af4fea8b9cc",
+      "text_sha256": "d0f0601d1b3e4e16d878f790503394bbb809b0ed5d60cf3311699af4fea8b9cc",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [{"reason": "expected 2 columns, found 3", "range": [25, 38], "lines": [3, 4], "extent": 3, "measure": "columns", "row": 1}],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "record", "range": [8, 25], "lines": [1, 3], "section": null, "row": 0, "facts": [
+          {"range": [8, 9], "spelling": "1", "type": "string", "value": "1", "column": 0},
+          {"range": [10, 24], "spelling": "\"red\n\"\"blue\"\"\"", "type": "string", "value": "red\n\"blue\"", "column": 1}
+        ]},
+        {"kind": "record", "range": [25, 38], "lines": [3, 4], "section": null, "row": 1, "facts": [
+          {"range": [25, 37], "spelling": "2,wide,extra", "type": "text", "value": "2,wide,extra"}
+        ]},
+        {"kind": "record", "range": [38, 50], "lines": [4, 5], "section": null, "row": 2, "facts": [
+          {"range": [38, 39], "spelling": "3", "type": "string", "value": "3", "column": 0},
+          {"range": [40, 49], "spelling": "\" green \"", "type": "string", "value": " green ", "column": 1}
+        ]}
+      ],
+      "retained_units": ["row: 1\nid: 1\nnote: red\n\"blue\"", "2,wide,extra", "row: 3\nid: 3\nnote:  green "]
+    },
+    {
+      "id": "unclosed-cell",
+      "input": "inputs/unclosed.csv",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "018c10c54b17110ae5391f0a8d52bc72b4bd2343032bd7c7a09cf0805c336e34",
+      "text_sha256": "018c10c54b17110ae5391f0a8d52bc72b4bd2343032bd7c7a09cf0805c336e34",
+      "disposition": "malformed",
+      "reason": "csv_malformed",
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [],
+      "retained_units": []
+    },
+    {
+      "id": "header-only",
+      "input": "inputs/header.csv",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "13bcfaf9dce57a8596329b94de404408b532b6ec0789d37d982be083a5e929c7",
+      "text_sha256": "13bcfaf9dce57a8596329b94de404408b532b6ec0789d37d982be083a5e929c7",
+      "disposition": "empty",
+      "reason": "csv_no_data_rows",
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [],
+      "retained_units": []
+    },
+    {
+      "id": "pointer-ancestry",
+      "input": "inputs/paths.json",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "2a6670b4cfaf4109a58694f3b7320094f32194b8eba85ff07baea6b6cedbcb65",
+      "text_sha256": "2a6670b4cfaf4109a58694f3b7320094f32194b8eba85ff07baea6b6cedbcb65",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [{"reason": "duplicate key", "range": [53, 56], "lines": [0, 1], "row": 0, "pointer": "/p", "occurrences": [2], "extent": 1, "measure": "keys"}],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "record", "range": [0, 76], "lines": [0, 1], "section": null, "row": 0, "facts": [
+          {"range": [9, 10], "spelling": "1", "type": "number", "value": 1, "pointer": "//x", "occurrences": [1, 1], "key": [5, 8]},
+          {"range": [16, 17], "spelling": "2", "type": "number", "value": 2, "pointer": "/x", "occurrences": [1], "key": [12, 15]},
+          {"range": [23, 27], "spelling": "true", "type": "boolean", "value": true, "pointer": "/~01", "occurrences": [1], "key": [18, 22]},
+          {"range": [32, 38], "spelling": "\"a\\nb\"", "type": "string", "value": "a\nb", "pointer": "/~1", "occurrences": [1], "key": [28, 31]},
+          {"range": [48, 51], "spelling": "\"L\"", "type": "string", "value": "L", "pointer": "/p/x", "occurrences": [1, 1], "key": [44, 47]},
+          {"range": [62, 65], "spelling": "\"R\"", "type": "string", "value": "R", "pointer": "/p/y", "occurrences": [2, 1], "key": [58, 61]},
+          {"range": [70, 73], "spelling": "\"S\"", "type": "string", "value": "S", "pointer": "/p/x", "occurrences": [2, 1], "key": [66, 69]}
+        ]}
+      ],
+      "retained_units": ["//x: 1\n/x: 2\n/~01: true\n/~1: a\nb\n/p/x: L\n/p/y: R\n/p/x: S"]
+    },
+    {
+      "id": "empty-key",
+      "input": "inputs/key.json",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "b0f3393d7b160e05443e6d8d47322e2981334e2a31adfca3c17f7ae32c33845e",
+      "text_sha256": "b0f3393d7b160e05443e6d8d47322e2981334e2a31adfca3c17f7ae32c33845e",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "record", "range": [0, 13], "lines": [0, 1], "section": null, "row": 0, "facts": [
+          {"range": [4, 11], "spelling": "\"label\"", "type": "string", "value": "label", "pointer": "/", "occurrences": [1], "key": [1, 3]}
+        ]}
+      ],
+      "retained_units": ["/: label"]
+    },
+    {
+      "id": "nested-json-lines",
+      "input": "inputs/nested.ndjson",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "362d8315ad21e140169b16adf233e5b7bda17f273a9c3bd5e3720f3e11faac95",
+      "text_sha256": "362d8315ad21e140169b16adf233e5b7bda17f273a9c3bd5e3720f3e11faac95",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "record", "range": [0, 80], "lines": [0, 1], "section": null, "row": 0, "facts": [
+          {"range": [7, 12], "spelling": "false", "type": "boolean", "value": false, "pointer": "/a.b", "occurrences": [1], "key": [1, 6]},
+          {"range": [42, 43], "spelling": "7", "type": "number", "value": 7, "pointer": "/a/b/c/d/e/f", "occurrences": [1, 1, 1, 1, 1, 1], "key": [38, 41]},
+          {"range": [53, 57], "spelling": "null", "type": "null", "value": null, "pointer": "/n", "occurrences": [1], "key": [49, 52]},
+          {"range": [62, 64], "spelling": "\"\"", "type": "string", "value": "", "pointer": "/s", "occurrences": [1], "key": [58, 61]},
+          {"range": [69, 71], "spelling": "{}", "type": "object", "value": {}, "pointer": "/o", "occurrences": [1], "key": [65, 68]},
+          {"range": [76, 78], "spelling": "[]", "type": "array", "value": [], "pointer": "/z", "occurrences": [1], "key": [72, 75]}
+        ]}
+      ],
+      "retained_units": ["/a.b: false\n/a/b/c/d/e/f: 7\n/n: null\n/s: \n/o: {}\n/z: []"]
+    },
+    {
+      "id": "colliding-paths",
+      "input": "inputs/dots.jsonl",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "d87c264cbaa5e2c1568dd5f231c9c87a6b3cce8cea2d2ac5deebb5c650c4eea4",
+      "text_sha256": "d87c264cbaa5e2c1568dd5f231c9c87a6b3cce8cea2d2ac5deebb5c650c4eea4",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "record", "range": [0, 34], "lines": [0, 1], "section": null, "row": 0, "facts": [
+          {"range": [7, 13], "spelling": "\"flat\"", "type": "string", "value": "flat", "pointer": "/a.b", "occurrences": [1], "key": [1, 6]},
+          {"range": [23, 31], "spelling": "\"nested\"", "type": "string", "value": "nested", "pointer": "/a/b", "occurrences": [1, 1], "key": [19, 22]}
+        ]}
+      ],
+      "retained_units": ["/a.b: flat\n/a/b: nested"]
+    },
+    {
+      "id": "numeric-tokens",
+      "input": "inputs/tokens.json",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "b346231dbbf3c32cd2742bd8b615c672666dc0e1378f6a65e964e22be028ccb3",
+      "text_sha256": "b346231dbbf3c32cd2742bd8b615c672666dc0e1378f6a65e964e22be028ccb3",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "record", "range": [1, 10], "lines": [0, 1], "section": null, "row": 0, "facts": [
+          {"range": [6, 9], "spelling": "\"1\"", "type": "string", "value": "1", "pointer": "/0/0", "occurrences": [1], "key": [2, 5]}
+        ]},
+        {"kind": "record", "range": [11, 18], "lines": [0, 1], "section": null, "row": 1, "facts": [
+          {"range": [12, 17], "spelling": "\"row\"", "type": "string", "value": "row", "pointer": "/1/0", "occurrences": [], "key": null}
+        ]}
+      ],
+      "retained_units": ["/0/0: 1", "/1/0: row"]
+    },
+    {
+      "id": "mixed-lines",
+      "input": "inputs/tags.jsonl",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "535dfe7b743ec556e5508bb390a6ff5eb0253d17ec94b15e6dc163dc7c16dd11",
+      "text_sha256": "535dfe7b743ec556e5508bb390a6ff5eb0253d17ec94b15e6dc163dc7c16dd11",
+      "disposition": "parsed",
+      "reason": "jsonl_parsed_with_issues",
+      "notes": [],
+      "allowed_omissions": [{"reason": "malformed JSON line", "range": [15, 19], "lines": [2, 3], "extent": 1, "measure": "records", "id": "malformed", "required": true}, {"reason": "non-object JSON line", "range": [19, 22], "lines": [3, 4], "extent": 1, "measure": "records", "id": "non-object", "required": true}],
+      "outline": [],
+      "units": [
+        {"kind": "record", "range": [0, 14], "lines": [0, 1], "section": null, "row": 0, "facts": [
+          {"range": [7, 12], "spelling": "\"ice\"", "type": "string", "value": "ice", "pointer": "/tag", "occurrences": [1]}
+        ]},
+        {"kind": "record", "range": [15, 19], "lines": [2, 3], "section": null, "facts": [
+          {"range": [15, 18], "spelling": "bad", "type": "text", "value": "bad", "allow": "malformed"}
+        ]},
+        {"kind": "record", "range": [19, 22], "lines": [3, 4], "section": null, "facts": [
+          {"range": [19, 21], "spelling": "42", "type": "text", "value": "42", "allow": "non-object"}
+        ]},
+        {"kind": "record", "range": [22, 25], "lines": [4, 5], "section": null, "row": 1, "facts": [
+          {"range": [22, 24], "spelling": "{}", "type": "object", "value": {}, "pointer": "", "occurrences": []}
+        ]},
+        {"kind": "record", "range": [25, 39], "lines": [5, 6], "section": null, "row": 2, "facts": [
+          {"range": [32, 37], "spelling": "\"ice\"", "type": "string", "value": "ice", "pointer": "/tag", "occurrences": [1]}
+        ]}
+      ],
+      "retained_units": ["/tag: ice", "{}", "/tag: ice"]
+    },
+    {
+      "id": "scalar-root",
+      "input": "inputs/scalar.json",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "2bd7916a0e96fbf0ffeec52bc348ff47ca7e52b66e60f463c3cd70e222f1cea0",
+      "text_sha256": "2bd7916a0e96fbf0ffeec52bc348ff47ca7e52b66e60f463c3cd70e222f1cea0",
+      "disposition": "unsupported",
+      "reason": "json_scalar_root",
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [],
+      "retained_units": []
+    },
+    {
+      "id": "null-root",
+      "input": "inputs/null.json",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "38e0b9de817f645c4bec37c0d4a3e58baecccb040f5718dc069a72c7385a0bed",
+      "text_sha256": "38e0b9de817f645c4bec37c0d4a3e58baecccb040f5718dc069a72c7385a0bed",
+      "disposition": "unsupported",
+      "reason": "json_scalar_root",
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [],
+      "retained_units": []
+    },
+    {
+      "id": "empty-object",
+      "input": "inputs/object.json",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+      "text_sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+      "disposition": "empty",
+      "reason": "json_empty_document",
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [],
+      "retained_units": []
+    },
+    {
+      "id": "empty-array",
+      "input": "inputs/array.json",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+      "text_sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+      "disposition": "empty",
+      "reason": "json_empty_document",
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [],
+      "retained_units": []
+    },
+    {
+      "id": "blank-lines",
+      "input": "inputs/blank.jsonl",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "empty",
+      "reason": "jsonl_empty",
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [],
+      "retained_units": []
+    },
+    {
+      "id": "malformed-lines",
+      "input": "inputs/broken.jsonl",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "1d7a363ce12430881ec56c9cf1409c49c491043618e598c356e2959040872f5a",
+      "text_sha256": "1d7a363ce12430881ec56c9cf1409c49c491043618e598c356e2959040872f5a",
+      "disposition": "malformed",
+      "reason": "jsonl_no_valid_records",
+      "notes": [],
+      "allowed_omissions": [{"reason": "malformed JSON line", "range": [0, 4], "lines": [0, 1], "extent": 1, "measure": "records", "id": "skipped-line", "required": true}],
+      "outline": [],
+      "units": [
+        {"kind": "record", "range": [0, 4], "lines": [0, 1], "section": null, "facts": [
+          {"range": [0, 3], "spelling": "bad", "type": "text", "value": "bad", "allow": "skipped-line"}
+        ]}
+      ],
+      "retained_units": []
+    },
+    {
+      "id": "nonobject-lines",
+      "input": "inputs/scalar.jsonl",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "a17fcf0a2f50e2d495e4f90ce263410edc183add6c62699a2facbccf60410f74",
+      "text_sha256": "a17fcf0a2f50e2d495e4f90ce263410edc183add6c62699a2facbccf60410f74",
+      "disposition": "unsupported",
+      "reason": "jsonl_no_object_records",
+      "notes": [],
+      "allowed_omissions": [{"reason": "non-object JSON line", "range": [0, 5], "lines": [0, 1], "extent": 1, "measure": "records", "id": "skipped-line", "required": true}],
+      "outline": [],
+      "units": [
+        {"kind": "record", "range": [0, 5], "lines": [0, 1], "section": null, "facts": [
+          {"range": [0, 4], "spelling": "true", "type": "text", "value": "true", "allow": "skipped-line"}
+        ]}
+      ],
+      "retained_units": []
+    },
+    {
+      "id": "depth-boundary-json",
+      "input": "inputs/boundary.json",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "04b99b6258fcbc2a8ee6b28b7476cf0f84e2cfe6f24ed389b395261d691580aa",
+      "text_sha256": "04b99b6258fcbc2a8ee6b28b7476cf0f84e2cfe6f24ed389b395261d691580aa",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "record", "range": [0, 770], "lines": [0, 1], "section": null, "row": 0, "facts": [
+          {"range": [640, 641], "spelling": "8", "type": "number", "value": 8, "pointer": "/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n", "occurrences": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]}
+        ]}
+      ],
+      "retained_units": ["/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n: 8"]
+    },
+    {
+      "id": "depth-overflow-json",
+      "input": "inputs/overflow.json",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "b28efa51a9f91967d4ad2bbef32e1f009aaa52bd93524fa3f2330b716daf9e11",
+      "text_sha256": "b28efa51a9f91967d4ad2bbef32e1f009aaa52bd93524fa3f2330b716daf9e11",
+      "disposition": "limit",
+      "reason": "JSON nesting limit exceeded (128 levels)",
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [],
+      "retained_units": []
+    },
+    {
+      "id": "depth-boundary-jsonl",
+      "input": "inputs/boundary.jsonl",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "04b99b6258fcbc2a8ee6b28b7476cf0f84e2cfe6f24ed389b395261d691580aa",
+      "text_sha256": "04b99b6258fcbc2a8ee6b28b7476cf0f84e2cfe6f24ed389b395261d691580aa",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "record", "range": [0, 770], "lines": [0, 1], "section": null, "row": 0, "facts": [
+          {"range": [640, 641], "spelling": "8", "type": "number", "value": 8, "pointer": "/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n", "occurrences": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]}
+        ]}
+      ],
+      "retained_units": ["/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n: 8"]
+    },
+    {
+      "id": "depth-overflow-jsonl",
+      "input": "inputs/overflow.jsonl",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "3371b71fa6ef9f5eba2544ecfb71f752b1ec20072a01d34ae18c0be24f0bf821",
+      "text_sha256": "3371b71fa6ef9f5eba2544ecfb71f752b1ec20072a01d34ae18c0be24f0bf821",
+      "disposition": "limit",
+      "reason": "JSON nesting limit exceeded (128 levels)",
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [],
+      "retained_units": []
+    },
+    {
+      "id": "second-title-child",
+      "input": "inputs/shelves.md",
+      "declaration": "discovered",
+      "options": {},
+      "storage": "markdown",
+      "input_sha256": "d839a52214e645d8f7c7954ec6fe8cac89127a82be9b2fa359a75c3c61216b2b",
+      "text_sha256": "d839a52214e645d8f7c7954ec6fe8cac89127a82be9b2fa359a75c3c61216b2b",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [0, 8], "title": "Upper", "level": 1, "parent": null, "own_end": 9, "subtree_end": 9}, {"range": [9, 17], "title": "Lower", "level": 1, "parent": null, "own_end": 18, "subtree_end": 52}, {"range": [18, 27], "title": "Stock", "level": 2, "parent": 1, "own_end": 52, "subtree_end": 52}],
+      "units": [
+        {"kind": "heading", "range": [0, 8], "lines": [0, 1], "section": 0, "facts": [
+          {"range": [2, 7], "spelling": "Upper", "type": "text", "value": "Upper"}
+        ]},
+        {"kind": "heading", "range": [9, 17], "lines": [2, 3], "section": 1, "facts": [
+          {"range": [11, 16], "spelling": "Lower", "type": "text", "value": "Lower"}
+        ]},
+        {"kind": "heading", "range": [18, 27], "lines": [4, 5], "section": 2, "facts": [
+          {"range": [21, 26], "spelling": "Stock", "type": "text", "value": "Stock"}
+        ]},
+        {"kind": "paragraph", "range": [27, 52], "lines": [5, 6], "section": 2, "facts": [
+          {"range": [27, 51], "spelling": "See [sizes](weights.md).", "type": "text", "value": "See [sizes](weights.md)."}
+        ]}
+      ],
+      "links": [{"range": [31, 50], "form": "explicit", "kind": "markdown", "target_kind": "path", "target": "weights.md"}]
+    },
+    {
+      "id": "repeated-key-line",
+      "input": "inputs/two-values.jsonl",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "3412997c793d65e883415da8b05e459517f8f68ef2c9589ae7a06e03488a7588",
+      "text_sha256": "3412997c793d65e883415da8b05e459517f8f68ef2c9589ae7a06e03488a7588",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [{"reason": "duplicate key", "range": [10, 16], "lines": [0, 1], "row": 0, "pointer": "/mass", "occurrences": [2], "extent": 1, "measure": "keys"}],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "record", "range": [0, 20], "lines": [0, 1], "section": null, "row": 0, "facts": [
+          {"range": [8, 9], "spelling": "2", "type": "number", "value": 2, "pointer": "/mass", "occurrences": [1], "key": [1, 7]},
+          {"range": [17, 18], "spelling": "5", "type": "number", "value": 5, "pointer": "/mass", "occurrences": [2], "key": [10, 16]}
+        ]}
+      ],
+      "retained_units": ["/mass: 2\n/mass: 5"]
+    },
+    {
+      "id": "short-row",
+      "input": "inputs/counts.csv",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "302be6bb03e4202c6b715e5fecb0056dce4154f310b9638f9ea5c89ec43930c4",
+      "text_sha256": "302be6bb03e4202c6b715e5fecb0056dce4154f310b9638f9ea5c89ec43930c4",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [{"reason": "expected 2 columns, found 1", "range": [14, 16], "lines": [2, 3], "extent": 1, "measure": "columns", "row": 1}],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "record", "range": [10, 14], "lines": [1, 2], "section": null, "row": 0, "facts": [
+          {"range": [10, 11], "spelling": "A", "type": "string", "value": "A", "column": 0},
+          {"range": [12, 13], "spelling": "4", "type": "string", "value": "4", "column": 1}
+        ]},
+        {"kind": "record", "range": [14, 16], "lines": [2, 3], "section": null, "row": 1, "facts": [
+          {"range": [14, 15], "spelling": "B", "type": "text", "value": "B"}
+        ]},
+        {"kind": "record", "range": [16, 20], "lines": [3, 4], "section": null, "row": 2, "facts": [
+          {"range": [16, 17], "spelling": "C", "type": "string", "value": "C", "column": 0},
+          {"range": [18, 19], "spelling": "8", "type": "string", "value": "8", "column": 1}
+        ]}
+      ],
+      "retained_units": ["row: 1\nbin: A\ncount: 4", "B", "row: 3\nbin: C\ncount: 8"]
+    },
+    {
+      "id": "same-lead",
+      "input": "inputs/tray.markdown",
+      "declaration": "declared",
+      "options": {"lead_field": "about"},
+      "storage": "markdown",
+      "input_sha256": "50c06a0a810c46a0801cb1154c448adee570a72ab16387a514b84855e9fbf61c",
+      "text_sha256": "50c06a0a810c46a0801cb1154c448adee570a72ab16387a514b84855e9fbf61c",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [43, 49], "title": "Box", "level": 1, "parent": null, "own_end": 49, "subtree_end": 49}],
+      "units": [
+        {"kind": "front matter", "range": [0, 32], "lines": [0, 4], "section": null, "facts": [
+          {"range": [4, 15], "spelling": "title: Tray", "type": "text", "value": "title: Tray"},
+          {"range": [16, 27], "spelling": "about: Tray", "type": "text", "value": "about: Tray"}
+        ]},
+        {"kind": "paragraph", "range": [32, 42], "lines": [4, 5], "section": null, "facts": [
+          {"range": [36, 41], "spelling": "Crate", "type": "text", "value": "Crate"}
+        ]},
+        {"kind": "heading", "range": [43, 49], "lines": [6, 7], "section": 0, "facts": [
+          {"range": [45, 48], "spelling": "Box", "type": "text", "value": "Box"}
+        ]}
+      ],
+      "metadata": {"title": "Tray", "lead": "Tray"},
+      "absent": [{"range": [0, 42], "kinds": ["heading"]}]
+    },
+    {
+      "id": "first-structural-title",
+      "input": "inputs/cover.mdx",
+      "declaration": "declared",
+      "options": {},
+      "storage": "markdown",
+      "input_sha256": "de01704e09cdafd7affe9d3f7677aac770629cd51f37a0f53f781e3941feae1d",
+      "text_sha256": "de01704e09cdafd7affe9d3f7677aac770629cd51f37a0f53f781e3941feae1d",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [11, 17], "title": "Box", "level": 1, "parent": null, "own_end": 17, "subtree_end": 17}],
+      "units": [
+        {"kind": "paragraph", "range": [0, 10], "lines": [0, 1], "section": null, "facts": [
+          {"range": [4, 9], "spelling": "Crate", "type": "text", "value": "Crate"}
+        ]},
+        {"kind": "heading", "range": [11, 17], "lines": [2, 3], "section": 0, "facts": [
+          {"range": [13, 16], "spelling": "Box", "type": "text", "value": "Box"}
+        ]}
+      ],
+      "metadata": {"title": "Box"},
+      "absent": [{"range": [0, 10], "kinds": ["heading"]}]
+    },
+    {
+      "id": "nested-headings",
+      "input": "inputs/cabinet-sizes.md",
+      "declaration": "discovered",
+      "options": {},
+      "storage": "markdown",
+      "input_sha256": "af6cce90617ff763b5f3bb9af4b9fa60dcc51b6f57872e36a05d63cf75da8602",
+      "text_sha256": "af6cce90617ff763b5f3bb9af4b9fa60dcc51b6f57872e36a05d63cf75da8602",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [{"range": [0, 10], "title": "Cabinet", "level": 1, "parent": null, "own_end": 11, "subtree_end": 56}, {"range": [11, 25], "title": "Drawer", "level": 2, "parent": 0, "own_end": 26, "subtree_end": 56}, {"range": [26, 34], "title": "Bin", "level": 3, "parent": 1, "own_end": 35, "subtree_end": 56}, {"range": [35, 45], "title": "Slot", "level": 4, "parent": 2, "own_end": 56, "subtree_end": 56}],
+      "units": [
+        {"kind": "heading", "range": [0, 10], "lines": [0, 1], "section": 0, "facts": [
+          {"range": [2, 9], "spelling": "Cabinet", "type": "text", "value": "Cabinet"}
+        ]},
+        {"kind": "heading", "range": [11, 25], "lines": [2, 4], "section": 1, "facts": [
+          {"range": [11, 17], "spelling": "Drawer", "type": "text", "value": "Drawer"}
+        ]},
+        {"kind": "heading", "range": [26, 34], "lines": [5, 6], "section": 2, "facts": [
+          {"range": [30, 33], "spelling": "Bin", "type": "text", "value": "Bin"}
+        ]},
+        {"kind": "heading", "range": [35, 45], "lines": [7, 8], "section": 3, "facts": [
+          {"range": [40, 44], "spelling": "Slot", "type": "text", "value": "Slot"}
+        ]},
+        {"kind": "paragraph", "range": [45, 56], "lines": [8, 9], "section": 3, "facts": [
+          {"range": [45, 55], "spelling": "Two bolts.", "type": "text", "value": "Two bolts."}
+        ]}
+      ]
+    },
+    {
+      "id": "nested-collection",
+      "input": "inputs/lots.json",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "4766f1a3629cf882bc2da53cfdeb147ecfb09b48a01acb37f16c6e61f6d4da5f",
+      "text_sha256": "4766f1a3629cf882bc2da53cfdeb147ecfb09b48a01acb37f16c6e61f6d4da5f",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "record", "range": [0, 45], "lines": [0, 1], "section": null, "row": 0, "facts": [
+          {"range": [8, 12], "spelling": "\"cm\"", "type": "string", "value": "cm", "pointer": "/unit", "occurrences": [1], "key": [1, 7]}
+        ]},
+        {"kind": "record", "range": [21, 31], "lines": [0, 1], "section": null, "row": 1, "facts": [
+          {"range": [29, 30], "spelling": "2", "type": "number", "value": 2, "pointer": "/lots/0/size", "occurrences": [1, 1], "key": [22, 28]}
+        ]},
+        {"kind": "record", "range": [32, 42], "lines": [0, 1], "section": null, "row": 2, "facts": [
+          {"range": [40, 41], "spelling": "8", "type": "number", "value": 8, "pointer": "/lots/1/size", "occurrences": [1, 1], "key": [33, 39]}
+        ]}
+      ],
+      "retained_units": ["/unit: cm", "/lots/0/size: 2", "/lots/1/size: 8"]
+    },
+    {
+      "id": "empty-column",
+      "input": "inputs/lengths.csv",
+      "declaration": "declared",
+      "options": {},
+      "storage": "records",
+      "input_sha256": "3d7dcdf3f2cb0997b9d197bcfc0ce11c238aeec884e9eb727493a8047d17d2bf",
+      "text_sha256": "3d7dcdf3f2cb0997b9d197bcfc0ce11c238aeec884e9eb727493a8047d17d2bf",
+      "disposition": "parsed",
+      "reason": null,
+      "notes": [],
+      "allowed_omissions": [],
+      "outline": [],
+      "units": [
+        {"kind": "record", "range": [8, 14], "lines": [1, 2], "section": null, "row": 0, "facts": [
+          {"range": [8, 12], "spelling": "rail", "type": "string", "value": "rail", "column": 0},
+          {"range": [13, 13], "spelling": "", "type": "string", "value": "", "column": 1}
+        ]}
+      ],
+      "retained_units": ["row: 1\nitem: rail\ncm: "]
+    }
+  ],
+  "reserved_native": [
+    {"format": "pdf", "assertions": ["A slightly damaged cross-reference table recovers with a located note.", "Page headings are generated. Literal punctuation and invisible authored text survive."]},
+    {"format": "docx", "assertions": ["A styled heading owns a literal quote. Merged cells retain their geometry.", "Hidden runs have scoped omissions. Headers and footers remain attributable."]},
+    {"format": "pptx", "assertions": ["Slide headings are generated. A literal quote in a shape and one in speaker notes keep their origins."]},
+    {"format": "html", "assertions": ["Recoverable markup retains a literal quote and headings inside containers.", "A merged cell owns its row and column spans. Content outside main is a scoped omission."]}
+  ]
+}

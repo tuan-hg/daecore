@@ -1,0 +1,10 @@
+= Gauge
+
+== Scale
+
+----
+== Example
+----
+
+== Dial
+Read 4.

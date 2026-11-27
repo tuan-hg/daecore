@@ -1,0 +1,2 @@
+# Settings
+Retries: 3.
