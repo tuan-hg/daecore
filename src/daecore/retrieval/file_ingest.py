@@ -235,7 +235,7 @@ def _read_and_decide(step: _Step, source, path: Path, *, geometry, embed: Embed)
     outcome, chunks, failure = _read(source, path, step.config.repo_root)
     if failure is not None:
         cause = getattr(failure, 'cause', None) or f'unknown:{type_name(failure)}'
-        return step.attempt(cause, fingerprint=getattr(failure, 'input_sha256', None),
+        return step.attempt(cause, fingerprint=step.capture.sha256,
                             crashed=isinstance(failure, DecoderCrashed))
     # Even a parser that refuses its private copy before inspecting it ran after the original was read in full.
     outcome = replace(outcome, input_content_hash=step.capture.sha256, input_bytes=step.capture.size)
@@ -369,12 +369,14 @@ class _Step:
             if datetime.fromisoformat(base.next_attempt_at) - datetime.fromisoformat(base.attempted_at) == quick_series:
                 wait = retry_wait(count - 1)
         row = replace(
-            base, **self.observed, attempt_cause=cause, attempt_fingerprint=fingerprint, attempt_reader=self.reader,
+            base, **self.observed, attempt_cause=cause, attempt_fingerprint=fingerprint or base.attempt_fingerprint,
+            attempt_reader=self.reader,
             attempt_count=count, attempted_at=ledger_rows.ledger_time(self.now), attempt_crashes=crashes or None,
             next_attempt_at=ledger_rows.ledger_time(self.now + wait),
             queued_at=base.queued_at or ledger_rows.ledger_time(self.now),
         )
-        if row.verdict == 'left_out' and _verdict_stamp(row) != _observed_stamp(row):
+        if row.verdict == 'left_out' and (_verdict_stamp(row) != _observed_stamp(row)
+                                          or row.latest_fingerprint != row.verdict_fingerprint):
             # The verdict described other bytes: the file now waits for its turn like a new one.
             row = replace(row, verdict=None, reason=None, detail=None, verdict_fingerprint=None,
                           verdict_reader=None, verdict_size=None, verdict_mtime_ns=None, verdict_identity=None,

@@ -247,7 +247,8 @@ def _changed(row: LedgerFile, seen, sources: Mapping, key: str, now: datetime) -
 def _fingerprinted(root: Path, key: str, row: LedgerFile, seen) -> str | None:
     """Fingerprint a file whose stamp held: ``changed`` when its bytes differ, ``unreadable`` when they could not
     be read, and None when they are the same or cannot be fingerprinted without downloading or reading nothing."""
-    if seen.locality != 'local' or row.verdict_fingerprint is None:
+    fingerprint = row.latest_fingerprint
+    if seen.locality != 'local' or fingerprint is None:
         return None
     try:
         capture = capture_source(root / key, root=root)
@@ -255,7 +256,7 @@ def _fingerprinted(root: Path, key: str, row: LedgerFile, seen) -> str | None:
         return 'changed'  # Its stored fingerprint came from a complete read. Give the new size its own turn.
     except OSError:
         return 'unreadable'
-    return 'changed' if capture.sha256 != row.verdict_fingerprint else None
+    return 'changed' if capture.sha256 != fingerprint else None
 
 
 def within(key: str, folders) -> bool:

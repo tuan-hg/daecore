@@ -170,6 +170,11 @@ class LedgerFile:
     # How many times the file was marked, so a read can tell a mark made while it ran from the one it answered.
     mark_count: int = 0
 
+    @property
+    def latest_fingerprint(self) -> str | None:
+        """The last complete read, including one whose parser failed after capture."""
+        return self.attempt_fingerprint or self.verdict_fingerprint
+
 
 @dataclass(frozen=True)
 class LedgerWorkspace:

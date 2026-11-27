@@ -289,6 +289,64 @@ def test_sync_finds_new_bytes_under_a_parser_limit_verdict_with_the_same_stamp(t
     assert 'parser allocation limit exceeded' in row.detail
 
 
+@pytest.mark.parametrize('replace_after_attempt', [True, False])
+def test_sync_compares_the_failed_capture_before_its_retry_is_due(tmp_path, monkeypatch, replace_after_attempt):
+    from argparse import Namespace
+
+    from daecore import exit_codes
+    from daecore.cli.commands.sync import cmd_sync
+    from daecore.input_budget import TimeLimitExceeded
+    from daecore.memory import native_import
+
+    files = {'seed.md': _LATER} if replace_after_attempt else {'seed.md': _LATER, 'guide.md': _LATER}
+    root = _workspaces(tmp_path, **{'ws-a': files})['ws-a']
+    path = root / 'docs' / 'guide.md'
+    path.write_bytes(_NOTE)
+    stamp = path.stat().st_mtime_ns
+    with mock.patch.object(build_source, 'parse_source_path', side_effect=TimeLimitExceeded(path, 'time limit')):
+        failed = _ingest(root, path.name, now=datetime.now(UTC))
+    assert failed.action == 'attempt'
+    if replace_after_attempt:
+        path.write_bytes(_NOTE.replace(b'Guide', b'Notes'))
+        os.utime(path, ns=(stamp, stamp))
+    monkeypatch.setattr(native_import, 'discover_native_memory_sources', lambda *a, **kw: [])
+    monkeypatch.setattr(embedders, 'make_embedder', lambda **kw: _Embedder())
+    code = cmd_sync(Namespace(sync_mode='manual'))
+    row = _stored(root, path.name)['ledger']
+    if replace_after_attempt:
+        assert code == exit_codes.OK
+        assert (row.verdict, row.attempt_cause, row.verdict_fingerprint) == (
+            'indexed', None, hashlib.sha256(path.read_bytes()).hexdigest())
+    else:
+        assert row.attempted_at == failed.row.attempted_at
+        assert (row.attempt_count, row.next_attempt_at) == (1, failed.row.next_attempt_at)
+        # A later attempt that cannot open the file supplies no newer byte evidence.
+        with _locked(path):
+            locked = _ingest(root, path.name, now=datetime.now(UTC))
+        assert locked.row.attempt_count == 2
+        assert cmd_sync(Namespace(sync_mode='manual')) == code
+        after = _stored(root, path.name)['ledger']
+        assert (after.attempt_fingerprint, after.next_attempt_at) == (
+            hashlib.sha256(_NOTE).hexdigest(), locked.row.next_attempt_at)
+    assert failed.row.attempt_fingerprint == hashlib.sha256(_NOTE).hexdigest()
+
+
+def test_a_failed_capture_of_other_bytes_clears_a_same_stamp_refusal(tmp_path):
+    from daecore.input_budget import TimeLimitExceeded
+
+    root = _workspaces(tmp_path, **{'ws-a': {'empty.md': b' ' * len(_NOTE), 'seed.md': _LATER}})['ws-a']
+    path = root / 'docs' / 'empty.md'
+    old = _stored(root, path.name)['ledger']
+    assert old.verdict == 'left_out'
+    path.write_bytes(_NOTE)
+    os.utime(path, ns=(old.verdict_mtime_ns, old.verdict_mtime_ns))
+    with mock.patch.object(build_source, 'parse_source_path', side_effect=TimeLimitExceeded(path, 'time limit')):
+        result = _ingest(root, path.name)
+    row = _stored(root, path.name)['ledger']
+    assert (result.action, row.verdict, row.reason, row.verdict_fingerprint) == ('attempt', None, None, None)
+    assert row.attempt_fingerprint == hashlib.sha256(_NOTE).hexdigest()
+
+
 def test_a_confirmed_refusal_takes_its_new_owner_before_the_walk_supplies_its_selection(tmp_path):
     from tests.indexing.test_sweep import _DISCOVERY, _Workspace
 
