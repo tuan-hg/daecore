@@ -82,6 +82,12 @@ class TextPositions:
             return self.char_length
         return self._char_starts[line]
 
+    def char_line(self, offset: int) -> int:
+        """Physical line containing a document character or its end boundary."""
+        if not 0 <= offset <= self.char_length:
+            raise ValueError('character offset lies outside the text')
+        return bisect_right(self._char_starts, offset) - 1
+
     def paragraph_lines(self, first: int = 0, end: int | None = None):
         """Half-open line ranges of contiguous nonblank paragraphs inside the requested lines."""
         end = self.line_count if end is None else end

@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from io import StringIO
+from collections.abc import Mapping
 from pathlib import Path
 
+from daecore.documents._line_units import LineUnits
 from daecore.documents._reader_metadata import reader_metadata
 from daecore.documents._text_input import inspect_text
 from daecore.documents.links import prose_links
@@ -16,57 +15,12 @@ from daecore.documents.record_units import literal_record_text
 from daecore.documents.text import TextPositions
 
 
-@dataclass(frozen=True, slots=True)
-class _UnitHash:
-    """Give tuple its original element hash. Hashing the integer again can change it."""
-
-    value: int
-
-    def __hash__(self):
-        return self.value
-
-
-class _LogLines(Sequence[DocumentUnit]):
-    """Keep only the physical line number per record. A repeatable lookup supplies its location."""
-
-    def __init__(self, positions: TextPositions, lines: array):
-        self._positions = positions
-        self._lines = lines
-
-    def __len__(self):
-        return len(self._lines)
-
-    def __eq__(self, other):
-        if not isinstance(other, (_LogLines, tuple)):
-            return NotImplemented
-        return len(self) == len(other) and all(a == b for a, b in zip(self, other, strict=True))
-
-    def __hash__(self):
-        # Let tuple mix the hashes without keeping all the located units alive.
-        return hash(tuple(_UnitHash(hash(unit)) for unit in self))
-
-    def __repr__(self):
-        out = StringIO()
-        out.write('(')
-        for ordinal, unit in enumerate(self):
-            if ordinal:
-                out.write(', ')
-            out.write(repr(unit))
-        out.write(',)' if len(self) == 1 else ')')
-        return out.getvalue()
-
-    def __getitem__(self, ordinal):
-        if isinstance(ordinal, slice):
-            return tuple(self[i] for i in range(*ordinal.indices(len(self))))
-        line = self._lines[ordinal]
-        if ordinal < 0:
-            ordinal += len(self)
-        char = self._positions.line_char
+def _log_records(positions: TextPositions):
+    def unit_at(ordinal, line):
+        char = positions.line_char
         return DocumentUnit('line', TextRange('document', char(line), char(line + 1)),
                             SourceLocation((line, line + 1), record_ordinal=ordinal))
 
-
-def _log_records(positions: TextPositions):
     physical_lines = array('Q')
     texts = []
     for line in range(positions.line_count):
@@ -75,7 +29,7 @@ def _log_records(positions: TextPositions):
         if text and not text.isspace():
             physical_lines.append(line)
             texts.append(text)
-    units = _LogLines(positions, physical_lines) if texts else ()
+    units = LineUnits(physical_lines, unit_at) if texts else ()
     return units, tuple(texts)
 
 

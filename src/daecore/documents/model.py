@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from daecore.documents.links import LinkForm, LinkKind, TargetKind, WrittenLink
@@ -24,6 +24,16 @@ class SourceLocation:
     record_ordinal: int | None = None
     pointer: str | None = None
     occurrences: tuple[int, ...] = ()
+    # Zero-based pointer steps through arrays. Object keys can also be numeric.
+    array_steps: tuple[int, ...] = ()
+
+    @property
+    def pointer_tokens(self) -> tuple[str | int, ...] | None:
+        """Decoded object keys and integer array indices, in traversal order."""
+        if self.pointer is None:
+            return None
+        return tuple(int(token) if i in self.array_steps else token.replace('~1', '/').replace('~0', '~')
+                     for i, token in enumerate(self.pointer.split('/')[1:]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +63,7 @@ class RecordValue:
 
     kind: Literal['string', 'number', 'boolean', 'null', 'array', 'object']
     spelling: TextRange
-    document: DocumentText
+    document: DocumentText = field(repr=False)  # The enclosing result already prints the complete capture.
     location: SourceLocation
     key: TextRange | None = None
     quoted: bool = False
@@ -175,6 +185,7 @@ class ReaderResult:
     date: str | None = None  # UTC day in ISO format
     anchors: tuple[ReaderAnchor, ...] = ()
     retained_units: Sequence[str] = ()  # canonical texts in record order, possibly supplied on demand
+    cause: str | None = None  # Preserve the limit producer's file or time classification.
 
     def __post_init__(self):
         def check(span, within=None):
