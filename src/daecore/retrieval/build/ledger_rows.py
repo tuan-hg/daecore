@@ -101,7 +101,7 @@ def _decided_row(config, source, source_path: str, outcome, passage_count: int) 
     workspace_id = str(config.workspace_id or '')
     lane, name = lane_of(source)
     reader = reader_identity(source, source_path)
-    # Taken from the parser, which hashes the bytes it read; a file over its limit and never read has none.
+    # The completed read's digest. A refusal based only on metadata has none.
     fingerprint = outcome.input_content_hash
     if passage_count:
         return LedgerFile(
@@ -116,7 +116,7 @@ def _decided_row(config, source, source_path: str, outcome, passage_count: int) 
             workspace_id, source_path, lane, name, attempt_cause=outcome.reason, attempt_fingerprint=fingerprint,
             attempt_reader=reader, attempt_count=1, attempted_at=_now(),
         )
-    reason = 'empty' if outcome.disposition == 'parsed' else outcome.disposition
+    reason = outcome.cause or ('empty' if outcome.disposition == 'parsed' else outcome.disposition)
     return LedgerFile(
         workspace_id, source_path, lane, name, verdict='left_out', reason=reason, detail=outcome.reason,
         verdict_fingerprint=fingerprint, verdict_reader=reader,

@@ -147,7 +147,7 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
         if step.reusable(capture):
             return step.confirm(capture)
         # The parser and the document's dates read the one copy, whose stamp is the read of the file itself.
-        step.stamp = capture.stamp
+        step.capture = capture
         logical = build_source.source_path_to_abs(config, step.key)
         with source_text_overrides({path: copy, logical: copy}):
             return _read_and_decide(step, source, path, geometry=geometry, embed=embed)
@@ -233,6 +233,8 @@ def _read_and_decide(step: _Step, source, path: Path, *, geometry, embed: Embed)
         cause = getattr(failure, 'cause', None) or f'unknown:{type_name(failure)}'
         return step.attempt(cause, fingerprint=getattr(failure, 'input_sha256', None),
                             crashed=isinstance(failure, DecoderCrashed))
+    # Even a parser that refuses its private copy before inspecting it ran after the original was read in full.
+    outcome = replace(outcome, input_content_hash=step.capture.sha256, input_bytes=step.capture.size)
     if outcome.disposition == 'unreadable' or is_moment(outcome.cause):
         return step.attempt(outcome.cause or 'input_unreadable', fingerprint=outcome.input_content_hash)
     if outcome.disposition == 'parsed' and chunks:
@@ -265,8 +267,7 @@ class _Step:
         self.row = file_ledger.read_file(conn, self.workspace_id, key)
         self.reader = ledger_rows.reader_identity(source, key) if source is not None else None
         self.observed: dict = {}
-        # The stamp of this run's own read of the file, when the reader read a copy of it.
-        self.stamp = None
+        self.capture = None
 
     def observe(self, info) -> None:
         self.observed = {
@@ -327,8 +328,6 @@ class _Step:
             overflow_parents=list(overflow), document=document, embed=embed,
         )
         row = ledger_rows.file_row(self.config, self.source, self.key, outcome, len(change.ids))
-        if getattr(outcome, 'input_stamp', None) is None and self.stamp is not None:
-            row = ledger_rows.stamped(row, self.stamp)
         row = self._bound(row)
         self._write(row, change)
         return IngestResult(row.verdict, row, outcome.cause)
@@ -385,7 +384,9 @@ class _Step:
                                          passages=[], overflow_parents=[], document=None, embed=_no_vectors)
 
     def _bound(self, row: LedgerFile) -> LedgerFile:
-        """A row the read left no stamp on, a file refused before any read, rests on the look taken before it."""
+        """Bind a verdict to the original capture, or to the observation if the read did not complete."""
+        if self.capture is not None:
+            return ledger_rows.stamped(row, self.capture.stamp)
         if row.observed_at is not None or not self.observed:
             return row
         row = replace(row, **self.observed)

@@ -213,6 +213,8 @@ def test_a_marked_over_limit_file_that_disappears_is_withdrawn_without_a_read(tm
         assert serving.file_turns.observe(config, key, embed=_embed) == 'left_out'
         refusal = _stored(root, 'large.json')['ledger']
         assert refusal.reason == 'unsupported' and 'input byte limit exceeded' in refusal.detail
+        turn = _ingest(root, 'large.json')
+        assert (turn.action, turn.cause, turn.row.verdict_fingerprint) == ('left_out', 'file_limit', None)
         serving.file_turns.mark_edit(config, key)
         assert _stored(root, 'large.json')['ledger'].pending == 'read'
         (root / key).unlink()
@@ -241,6 +243,44 @@ def test_equal_bytes_are_confirmed_without_a_parse(tmp_path, monkeypatch, conten
     assert result.row.reason == before['ledger'].reason
     assert (result.row.verdict_mtime_ns, result.row.observed_mtime_ns) == (touched, touched)
     assert _stored(root, 'guide.md')['chunks'] == before['chunks']
+
+
+def test_sync_finds_new_bytes_under_a_parser_limit_verdict_with_the_same_stamp(tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from daecore import exit_codes, input_budget
+    from daecore.cli.commands.sync import cmd_sync
+    from daecore.memory import native_import
+
+    root = _workspaces(tmp_path, **{'ws-a': {'guide.md': _LATER}})['ws-a']
+    path = root / 'docs' / 'guide.md'
+    refused = b'x' * len(_NOTE)
+    path.write_bytes(refused)
+    old_time = 1_700_000_000_000_000_000
+    os.utime(path, ns=(old_time, old_time))
+    # The original fits and is copied. Retaining the parser's private copy exceeds its allocation limit.
+    with monkeypatch.context() as limited:
+        limited.setattr(input_budget, 'PARSE_ALLOCATION_BYTES', 64)
+        turn = _ingest(root, path.name)
+    before = _stored(root, path.name)
+    assert (turn.action, turn.cause, before['chunks']) == ('left_out', 'file_limit', [])
+
+    path.write_bytes(_NOTE)
+    os.utime(path, ns=(old_time, old_time))
+    info = path.stat()
+    row = before['ledger']
+    assert (row.verdict_size, row.verdict_mtime_ns, row.verdict_identity) == (
+        info.st_size, info.st_mtime_ns, source_capture.file_identity(info))
+    assert not row.recheck
+    monkeypatch.setattr(native_import, 'discover_native_memory_sources', lambda *a, **kw: [])
+    monkeypatch.setattr(embedders, 'make_embedder', lambda **kw: _Embedder())
+    assert cmd_sync(Namespace(sync_mode='manual')) == exit_codes.OK
+    after = _stored(root, path.name)
+    assert (after['ledger'].verdict, after['ledger'].verdict_fingerprint) == (
+        'indexed', hashlib.sha256(_NOTE).hexdigest())
+    assert after['chunks']
+    assert (row.reason, row.verdict_fingerprint) == ('file_limit', hashlib.sha256(refused).hexdigest())
+    assert 'parser allocation limit exceeded' in row.detail
 
 
 def test_a_confirmed_refusal_takes_its_new_owner_before_the_walk_supplies_its_selection(tmp_path):
