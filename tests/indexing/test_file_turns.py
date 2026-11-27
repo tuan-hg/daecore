@@ -350,7 +350,7 @@ def test_startup_keeps_byte_specific_parser_refusals_until_the_input_changes(tmp
     monkeypatch.setattr(input_budget, 'JSON_MAX_INPUT_BYTES', 16)
     bad, large = 'docs/bad.json', 'docs/large.json'
     workspace = _Workspace(tmp_path, {bad: b'{not-json', large: b'{"long": "a value too big"}'})
-    for key, reason in ((bad, 'malformed'), (large, 'unsupported')):
+    for key, reason in ((bad, 'malformed'), (large, 'file_limit')):
         row = workspace.row(key)
         assert row.verdict == 'left_out' and row.reason == reason and row.next_attempt_at is None
     monkeypatch.setattr(watchdog.observers, 'Observer', lambda: PollingObserver(timeout=60))

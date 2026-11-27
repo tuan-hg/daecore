@@ -145,7 +145,7 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     with _captured(path, config.repo_root, info, run) as (capture, copy, failure):
         if isinstance(failure, SourceTooLarge):
             step.observe(failure.info)
-            return step.leave_out('unsupported', failure.reason, fingerprint=None, cause=failure.cause)
+            return step.leave_out(failure.cause, failure.reason, fingerprint=None)
         if failure is not None:
             return step.attempt('input_changed' if isinstance(failure, FileChangedError) else 'input_unreadable')
         if step.reusable(capture):
@@ -338,13 +338,13 @@ class _Step:
         self._write(row, change)
         return IngestResult(row.verdict, row, outcome.cause)
 
-    def leave_out(self, reason: str, detail: str, *, fingerprint: str | None, cause: str | None = None) -> IngestResult:
+    def leave_out(self, reason: str, detail: str, *, fingerprint: str | None) -> IngestResult:
         """Left out on these bytes, or on what was observed when none were read; the passages withdrawn."""
         lane, name = ledger_rows.lane_of(self.source)
         row = self._bound(LedgerFile(self.workspace_id, self.key, lane, name, verdict='left_out', reason=reason,
                                      detail=detail, verdict_fingerprint=fingerprint, verdict_reader=self.reader))
         self._write(row, self._withdrawal())
-        return IngestResult('left_out', row, cause or reason)
+        return IngestResult('left_out', row, reason)
 
     def attempt(self, cause: str, *, fingerprint: str | None = None, crashed: bool = False) -> IngestResult:
         """Record a failure of the moment and keep the last good passages; enough fresh crashes leave it out."""

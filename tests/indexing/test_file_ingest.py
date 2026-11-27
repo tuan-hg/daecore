@@ -199,8 +199,11 @@ def test_a_declared_file_saved_during_capture_is_retried_once(tmp_path, monkeypa
     assert _stored(root, 'stable.md') == stable
 
 
-def test_a_marked_over_limit_file_that_disappears_is_withdrawn_without_a_read(tmp_path, monkeypatch):
-    from daecore import input_budget
+def test_a_marked_over_limit_file_that_disappears_is_withdrawn_without_a_read(tmp_path, monkeypatch, capsys):
+    from argparse import Namespace
+
+    from daecore import exit_codes, input_budget
+    from daecore.cli.commands.sources import cmd_sources
     from daecore.server.lifecycle import ServingContext
 
     root = _workspaces(tmp_path, **{'ws-a': {'large.json': b'{"title":"Guide","body":"Evidence."}',
@@ -212,7 +215,10 @@ def test_a_marked_over_limit_file_that_disappears_is_withdrawn_without_a_read(tm
         (root / key).write_bytes(b'{"title":"Expanded guide","body":"More evidence."}')
         assert serving.file_turns.observe(config, key, embed=_embed) == 'left_out'
         refusal = _stored(root, 'large.json')['ledger']
-        assert refusal.reason == 'unsupported' and 'input byte limit exceeded' in refusal.detail
+        assert refusal.reason == 'file_limit' and 'input byte limit exceeded' in refusal.detail
+        for selected in (None, key):
+            assert cmd_sources(Namespace(workspace='ws-a', path=selected)) == exit_codes.DRIFT
+            assert 'Split the file into smaller files.' in capsys.readouterr().out
         turn = _ingest(root, 'large.json')
         assert (turn.action, turn.cause, turn.row.verdict_fingerprint) == ('left_out', 'file_limit', None)
         serving.file_turns.mark_edit(config, key)

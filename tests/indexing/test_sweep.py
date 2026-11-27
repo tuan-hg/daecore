@@ -679,7 +679,7 @@ def test_a_file_that_grows_over_its_limit_at_capture_is_left_out_until_it_shrink
     stamp = (info.st_size, info.st_mtime_ns, source_capture.file_identity(info))
     assert info.st_size == JSON_MAX_INPUT_BYTES + 1
     row = workspace.row(key)
-    assert (row.verdict, row.reason, row.detail) == ('left_out', 'unsupported', 'input byte limit exceeded (16 MiB)')
+    assert (row.verdict, row.reason, row.detail) == ('left_out', 'file_limit', 'input byte limit exceeded (16 MiB)')
     assert (row.verdict_size, row.verdict_mtime_ns, row.verdict_identity) == stamp
     assert (row.observed_size, row.observed_mtime_ns, row.observed_identity) == stamp
     assert (row.verdict_fingerprint, row.stored_fingerprint, row.attempt_cause) == (None, None, None)
@@ -772,7 +772,7 @@ def test_file_states_hold_across_restarts_and_a_day(tmp_path, monkeypatch):
                                                     'docs/later.md')}
         return {key: (row.verdict, row.reason, row.attempt_cause) for key, row in rows.items()}
 
-    expected = {'docs/blank.md': ('left_out', 'empty', None), 'docs/big.json': ('left_out', 'unsupported', None),
+    expected = {'docs/blank.md': ('left_out', 'empty', None), 'docs/big.json': ('left_out', 'file_limit', None),
                 'docs/cloud.md': ('left_out', 'not_local', None),
                 'docs/later.md': (None, None, 'input_unreadable')}
     assert states() == expected
