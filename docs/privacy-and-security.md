@@ -168,7 +168,7 @@ with the file and its six-word code can open it, so keep them apart.
   documents stay in place.
 - An earlier export can still contain a memory you erased later.
 
-## Next steps
+## Related pages
 
 - [Erasing memory](erasure.md): preview and confirm permanent removal.
 - [Moving to another device](moving.md): exporting memories safely.

@@ -198,7 +198,7 @@ The verifier exits successfully only when its receipt passes.
   stand alone without a Daecore release that uses it. Restoring data uses
   checkpoints, never a package downgrade.
 
-## Next steps
+## Related pages
 
 - [Installed verification](installed-verification.md): the release profile in
   detail.

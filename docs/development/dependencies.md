@@ -127,7 +127,7 @@ development interpreter:
 The smoke gate's environment test should then pass. For a new Python minor,
 create the environment with that interpreter first, then run both steps.
 
-## Next steps
+## Related pages
 
 - [Tests](tests.md#before-you-push): the checks before a push.
 - [Releasing](releasing.md): publishing to PyPI.

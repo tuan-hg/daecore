@@ -385,7 +385,7 @@ There is no required folder layout or document size. To keep older material
 out of search, ignore it. These are writing practices, not a guarantee of
 retrieval quality.
 
-## Next steps
+## Related pages
 
 - [Settings](configuring.md): what each workspace includes.
 - [Troubleshooting](troubleshooting.md): when a command reports a problem.

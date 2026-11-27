@@ -202,7 +202,7 @@ To remove Daecore from one host by hand, follow that host's page: the required
 removal depends on its file format. Preserve unrelated content and other
 servers. A later setup can reconnect that host.
 
-## Next steps
+## Related pages
 
 - [Quickstart](../quickstart.md#3-check-the-connection-and-first-memory): check
   the connection and a first memory.

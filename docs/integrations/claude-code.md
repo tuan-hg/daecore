@@ -60,7 +60,7 @@ That is separate from this connection: setup asks which memory to connect. See
 
 To remove Daecore itself, see [uninstalling](../usage.md#uninstalling).
 
-## Next steps
+## Related pages
 
 - [Connecting agents](README.md): what every agent shares, and how setup manages
   its files.

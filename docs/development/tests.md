@@ -258,7 +258,7 @@ neither.
 - Do the focused suites, architecture guards, smoke gate, lint and diff checks
   pass?
 
-## Next steps
+## Related pages
 
 - [Installed verification](installed-verification.md): check an installed build.
 - [Dependency updates](dependencies.md): what each kind of update needs.

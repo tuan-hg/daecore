@@ -94,7 +94,7 @@ cloud-synced folder. Daecore records the new location, every program and agent a
 restart, and the old folder is removed once nothing uses it. If the move is refused or the service does not start
 afterwards, see [troubleshooting](troubleshooting.md#setup-refuses-a-cloud-synced-or-network-home).
 
-## Next steps
+## Related pages
 
 - [Storage and recovery](architecture/storage.md#moving-memories-between-devices):
   what export and import keep, convert and check for each memory.

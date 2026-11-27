@@ -67,7 +67,7 @@ cannot sync it. Agents in Cursor can still save to Daecore directly.
 Keep your other hooks and MCP servers. To remove Daecore itself, see
 [uninstalling](../usage.md#uninstalling).
 
-## Next steps
+## Related pages
 
 - [Connecting agents](README.md): what every agent shares, and how setup manages
   its files.

@@ -133,7 +133,7 @@ take Hermes's memory-provider slot, so a provider you already use keeps working.
 
 To remove Daecore itself, see [uninstalling](../usage.md#uninstalling).
 
-## Next steps
+## Related pages
 
 - [Connecting agents](README.md): what every agent shares, and how setup manages
   its files.

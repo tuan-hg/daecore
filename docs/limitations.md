@@ -161,7 +161,7 @@ model download. Installing from source without a prebuilt core wheel also needs
 the core build toolchain; see
 [core build requirements](https://github.com/tuan-hg/daecore/blob/main/core/README.md).
 
-## Next steps
+## Related pages
 
 - [Everyday use](usage.md): saving, searching, documents and updates.
 - [Privacy and security](privacy-and-security.md): what stays local and what

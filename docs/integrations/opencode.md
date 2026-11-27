@@ -75,7 +75,7 @@ OpenCode has no built-in memory, so there is nothing for Daecore to sync.
 Keep your other entries and rules. To remove Daecore itself, see
 [uninstalling](../usage.md#uninstalling).
 
-## Next steps
+## Related pages
 
 - [Connecting agents](README.md): what every agent shares, and how setup manages
   its files.

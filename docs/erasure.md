@@ -127,7 +127,7 @@ The receipt gives the scheduled execution time and the undo command.
   interrupted import rolls back.
 - Forgetting a memory does not remove it from an export file made earlier.
 
-## Next steps
+## Related pages
 
 - [Privacy and security](privacy-and-security.md#erasure-and-retained-copies):
   what erasure leaves behind.

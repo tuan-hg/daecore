@@ -89,7 +89,7 @@ scope, model artifacts and runtime are identified.
   [privacy review](privacy-and-security.md#diagnostics-and-sharing-logs) as other
   content before you publish them.
 
-## Next steps
+## Related pages
 
 - [Limitations](limitations.md#retrieval-and-models): search on the CPU and
   unconfirmed results.

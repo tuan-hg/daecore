@@ -280,7 +280,7 @@ Without a valid file or an accepted copy, commands that need settings fail.
 A release that improves the starting template never rewrites settings you wrote;
 new settings stay optional.
 
-## Next steps
+## Related pages
 
 - [Synchronization](usage.md#synchronization): routine catch-up.
 - [Rebuild guidance](troubleshooting.md#when-to-use-daecore-sync-refresh-and---cold):

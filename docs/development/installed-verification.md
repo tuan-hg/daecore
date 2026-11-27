@@ -442,7 +442,7 @@ outside `dist/`, so a later hang cannot erase the earlier failure. A clean run
 leaves no transcript. Fix and commit a verifier defect and a product defect this
 check finds separately.
 
-## Next steps
+## Related pages
 
 - [Tests](tests.md): source tests and the checks before a push.
 - [Releasing](releasing.md): the release profile's place in a release.

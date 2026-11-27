@@ -193,7 +193,7 @@ convert.
 The product owns current-format validation and the recurring checkpoint, index
 rebuild and update recovery operations.
 
-## Next steps
+## Related pages
 
 - [Tests](tests.md): source tests and the checks before a push.
 - [Installed verification](installed-verification.md#update-from-an-earlier-build):

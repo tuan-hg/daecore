@@ -65,7 +65,7 @@ Daecore cannot sync them yet.
 Keep your other servers and settings. To remove Daecore itself, see
 [uninstalling](../usage.md#uninstalling).
 
-## Next steps
+## Related pages
 
 - [Connecting agents](README.md): what every agent shares, and how setup manages
   its files.

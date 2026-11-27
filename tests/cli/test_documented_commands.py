@@ -127,7 +127,7 @@ def test_every_host_guide_follows_the_shared_layout():
         assert headings[-4].endswith("'s own memory"), (path.name, headings)
         assert headings[-3] == 'Troubleshooting', (path.name, headings)
         assert headings[-2].startswith('Remove Daecore from '), (path.name, headings)
-        assert headings[-1] == 'Next steps', (path.name, headings)
+        assert headings[-1] == 'Related pages', (path.name, headings)
 
 
 _SETUP_PROMPT = re.compile(r'^```text\n(Install and set up Daecore.*?)^```', re.MULTILINE | re.DOTALL)
