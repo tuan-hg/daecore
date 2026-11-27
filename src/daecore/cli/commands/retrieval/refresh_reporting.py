@@ -282,11 +282,9 @@ def partial_warnings(status: PublicationStatus) -> None:
     if status.incomplete:
         term.step(
             'warn',
-            'Publication did not complete',
-            detail=(
-                f'{status.incomplete}; the published generation is being '
-                'served and a rerun completes it'
-            ),
+            ('The new index is serving, but its handoff is incomplete' if status.serving_incomplete
+             else 'The new index was withheld before the switch'),
+            detail=status.incomplete,
             stream=sys.stderr,
         )
     if status.memory_degraded:

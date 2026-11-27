@@ -46,6 +46,20 @@ def _served(workspaces: _Workspaces):
     return global_build.resolve_rebuild_source(workspaces.config.index_path)[0]
 
 
+def test_the_refresh_receipt_identifies_a_handoff_that_failed_after_publication(tmp_path):
+    from daecore.retrieval.build.results import PublicationStatus, publication_result
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    _, build = workspaces.candidate('ws-a')
+
+    def fail_handoff(_basis, _outcomes):
+        raise OSError('cannot finish recording workspace availability')
+
+    receipt = _publish(workspaces, built=build['build_id'], after_switch=fail_handoff)
+    status = PublicationStatus.from_result(publication_result(build, **receipt))
+    assert status.serving_incomplete and 'workspace availability' in status.incomplete
+
+
 @pytest.mark.parametrize('withheld', [False, True], ids=['switched', 'withheld'])
 def test_ledger_switch_receipt_composes_with_the_candidates_build_facts(tmp_path, withheld):
     from daecore.retrieval.build.results import publication_result

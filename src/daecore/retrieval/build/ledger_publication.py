@@ -144,7 +144,8 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
     try:
         _finish(base, pointer.path, target_encryption_key, after_switch, basis, handoff.outcomes)
     except Exception as exc:  # noqa: BLE001 - the switch already happened; recovery finishes this generation
-        return results.publication_result(publication_incomplete=f'could not complete the served publication: {exc}')
+        return results.publication_result(publication_incomplete=f'could not complete the served publication: {exc}',
+                                          serving_incomplete=True)
     return results.publication_result(generation=pointer.generation, owed=owed, dropped=handoff.dropped)
 
 

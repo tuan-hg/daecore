@@ -297,10 +297,11 @@ def test_offline_branch_binds_the_admitted_decision_into_reopen_evidence(
     assert evidence["chunk_count"] == 3
 
 
+@pytest.mark.parametrize('switched', [False, True])
 def test_offline_branch_withholds_success_when_publication_is_incomplete(
-    _offline_seam, tmp_path, monkeypatch, capsys,
+    _offline_seam, tmp_path, monkeypatch, capsys, switched,
 ):
-    """A served-but-unsettled generation is partial on the offline path too."""
+    """Both incomplete outcomes retain their cause and pointer status in maintenance."""
     monkeypatch.setattr(
         rebuild,
         "rebuild_in_maintenance",
@@ -308,7 +309,8 @@ def test_offline_branch_withholds_success_when_publication_is_incomplete(
             _offline_seam["fence"].mark_cutover(),
             {
                 "chunk_count": 3,
-                "publication_incomplete": "sources changed after the pointer flip",
+                "publication_incomplete": "workspace changed",
+                "serving_incomplete": switched,
             },
         )[1],
     )
@@ -320,7 +322,10 @@ def test_offline_branch_withholds_success_when_publication_is_incomplete(
     )
 
     assert rc == exit_codes.DRIFT
-    assert "Publication did not complete" in capsys.readouterr().err
+    shown = capsys.readouterr().err
+    assert ("withheld before the switch" in shown) is (not switched)
+    assert ("new index is serving" in shown) is switched
+    assert "workspace changed" in shown
 
 
 @pytest.mark.parametrize('offline', [False, True], ids=['live', 'maintenance'])

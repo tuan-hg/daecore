@@ -283,7 +283,7 @@ def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, wor
     ensure_master_key_provisioned(config)
     recovered = _complete_served(config, encryption_key=target_encryption_key)
     if recovered is not None and not recovered.complete:
-        return results.publication_result(publication_incomplete=recovered.reason)
+        return results.publication_result(publication_incomplete=recovered.reason, serving_incomplete=True)
     if config.authority_geometry_hash is not None:
         live = load_registry()
         if workspace_config_overrides is not None and not live.same_registrations(registry):

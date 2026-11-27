@@ -31,6 +31,7 @@ def publication_result(
     build: Mapping | None = None, *, mode: str | None = None, skipped: Sequence[str] | None = None,
     unavailable_workspaces: Mapping[str, str] | None = None, publication_incomplete: str | None = None,
     generation: int | None = None, owed: Sequence[str] = (), dropped: Sequence[str] = (),
+    serving_incomplete: bool = False,
 ) -> dict:
     """Attach the publication facts to the build that supplied its counts.
 
@@ -54,6 +55,8 @@ def publication_result(
         result['unavailable_workspaces'] = dict(unavailable_workspaces)
     if publication_incomplete is not None:
         result['publication_incomplete'] = publication_incomplete
+        if serving_incomplete:
+            result['serving_incomplete'] = True
     if generation is not None:
         result.update(generation=generation, owed=list(owed), dropped=list(dropped))
     return result
@@ -82,11 +85,13 @@ class PublicationStatus:
     unavailable: Mapping[str, str]
     memory_degraded: bool
     corpus_pending: bool
+    serving_incomplete: bool = False
 
     @classmethod
     def from_result(cls, result: Mapping) -> PublicationStatus:
         return cls(result.get('publication_incomplete'), result.get('unavailable_workspaces') or {},
-                   bool(result.get('memory_projection_degraded')), result.get('corpus_pending', False))
+                   bool(result.get('memory_projection_degraded')), result.get('corpus_pending', False),
+                   bool(result.get('serving_incomplete')))
 
     @property
     def pending_corpus_reason(self):

@@ -848,8 +848,9 @@ def test_refresh_all_cold_skips_publication_resume_and_forwards_cold(
     assert calls == [True]
 
 
+@pytest.mark.parametrize('switched', [False, True])
 def test_refresh_reports_non_success_when_publication_did_not_complete(
-    monkeypatch, tmp_path, capsys,
+    monkeypatch, tmp_path, capsys, switched,
 ):
     # A build whose post-flip completion was withheld published a generation
     # that IS being served -- reporting exit 0 would tell CI the index is
@@ -868,8 +869,8 @@ def test_refresh_reports_non_success_when_publication_did_not_complete(
             "chunk_count": 4,
             "cached": 0,
             "embedded": 4,
-            "publication_incomplete": "sources kept changing across 3 post-flip "
-                                      "reconcile rounds",
+            "publication_incomplete": "workspace changed",
+            "serving_incomplete": switched,
         },
     )
 
@@ -881,8 +882,9 @@ def test_refresh_reports_non_success_when_publication_did_not_complete(
 
     assert rc == exit_codes.DRIFT
     err = capsys.readouterr().err
-    assert "Publication did not complete" in err
-    assert "post-flip" in err
+    assert ("withheld before the switch" in err) is (not switched)
+    assert ("new index is serving" in err) is switched
+    assert "workspace changed" in err
 
 
 def test_scoped_refresh_dispatches_its_request_without_returning_through_global_recovery(
