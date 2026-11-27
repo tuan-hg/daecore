@@ -211,12 +211,12 @@ class WatcherService:
         return self._ensure_corpus_watch_coverage()
 
 
-    def rebuild_workspace(self, scope: str) -> bool | None:
-        """Republish one workspace; True when finished, None when an expected fence deferred it."""
-        return self._corpus_mutation.rebuild_workspace(scope)
+    def apply_workspace_policy(self, scope: str) -> bool | None:
+        """Apply the policy of one workspace; True when finished, None when an expected fence deferred it."""
+        return self._corpus_mutation.apply_workspace_policy(scope)
 
-    def rebuild_all(self) -> bool | None:
-        """Republish every workspace in one generation; None when an expected fence deferred it.
+    def apply_all_workspace_policies(self) -> bool | None:
+        """Apply the policy of every enabled workspace; None when an expected fence deferred it.
 
         While it runs, health reports when it started and its latest measured stage.
         """
@@ -229,7 +229,7 @@ class WatcherService:
         self._index_rebuild = rebuild
         try:
             with term.observe_progress(observe):
-                return self._corpus_mutation.rebuild_all()
+                return self._corpus_mutation.apply_all_workspace_policies()
         finally:
             self._index_rebuild = None
 

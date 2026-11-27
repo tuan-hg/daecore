@@ -488,8 +488,8 @@ def test_a_settings_save_updates_membership_in_the_served_generation(tmp_path, m
     with ServingContext(workspace.config) as serving:
         monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
         observer = ConfigObserver(serving=serving, baseline_doc=load_authority_document(),
-                                  rebuild_workspace=serving.watchers.rebuild_workspace,
-                                  rebuild_all=serving.watchers.rebuild_all, synchronous=True)
+                                  apply_workspace_policy=serving.watchers.apply_workspace_policy,
+                                  apply_all_workspace_policies=serving.watchers.apply_all_workspace_policies, synchronous=True)
         workspace.declare('[workspace."ws-a".ignore]\npatterns = ["hide.md"]\n')
         for _ in range(3):
             observer.poll()

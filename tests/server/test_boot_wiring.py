@@ -507,8 +507,8 @@ def test_a_rebuild_in_progress_reports_its_latest_stage_until_it_ends(monkeypatc
                 seen.append(service.snapshot()['corpus']['index_rebuild'])
             return True
 
-        monkeypatch.setattr(service._corpus_mutation, 'rebuild_all', rebuild)
-        assert service.rebuild_all() is True
+        monkeypatch.setattr(service._corpus_mutation, 'apply_all_workspace_policies', rebuild)
+        assert service.apply_all_workspace_policies() is True
         (running,) = seen
         assert (running['stage'], running['done'], running['total']) == ('Embedding texts', 3, 8)
         assert isinstance(running['started_at'], float)

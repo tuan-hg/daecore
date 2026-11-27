@@ -687,12 +687,11 @@ def test_dispatch_does_not_escalate_scoped_or_refused_workspace(tmp_path, monkey
     monkeypatch.setattr('daecore.config.hard_refresh_required', lambda _c: False)
     plans = []
 
-    def plan(supplied, supplied_registry, workspace_id):
-        assert supplied is config and supplied_registry is registry
-        plans.append(workspace_id)
-        return False
+    def plan(supplied):
+        plans.append(supplied)
+        return True
 
-    monkeypatch.setattr(rebuild, 'workspace_refresh_requires_global', plan)
+    monkeypatch.setattr('daecore.retrieval.build.ledger_candidate.can_copy_served_index', plan)
     monkeypatch.setattr(
         'daecore.retrieval.build.residency.capture_build_memory',
         lambda *_a, **_k: pytest.fail('unexpected escalation'),
@@ -700,7 +699,7 @@ def test_dispatch_does_not_escalate_scoped_or_refused_workspace(tmp_path, monkey
     args = SimpleNamespace(workspace_root=tmp_path / ('outside' if scope == 'unregistered' else 'a'))
     assert cli_dispatch._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OPERATION_TYPE
     assert args._daecore_residency_decision is None
-    assert plans == (['a'] if scope == 'scoped' else [])
+    assert plans == ([config] if scope == 'scoped' else [])
 
 
 def test_dispatch_seam_leaves_ordinary_scoped_refresh_live_and_stashes_config(monkeypatch):

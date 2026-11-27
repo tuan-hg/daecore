@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -31,16 +30,9 @@ def _stranded_config(tmp_path):
 
 def test_workspace_refresh_projection_reports_global_instead_of_raising(tmp_path):
     config = _stranded_config(tmp_path)
-    entries = [
-        SimpleNamespace(workspace_id='ws-a', root_path=str(tmp_path), disabled=False),
-    ]
-    registry = SimpleNamespace(
-        workspaces=entries, enabled_workspaces=lambda: entries,
-    )
+    from daecore.retrieval.build import ledger_candidate
 
-    assert rebuild.workspace_refresh_requires_global(
-        config, registry, 'ws-a',
-    ) is True
+    assert not ledger_candidate.can_copy_served_index(config)
 
 
 def test_workspace_build_falls_back_to_the_global_rebuild_that_heals(

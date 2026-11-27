@@ -422,7 +422,7 @@ def _resolve_dispatch_residency(args, operation_type: str) -> str:
         scoped_requires_global = False
         if not getattr(args, 'rebuild_global', False):
             from daecore.cli.commands.retrieval.refresh_targets import workspace_root
-            from daecore.retrieval.rebuild import workspace_refresh_requires_global
+            from daecore.retrieval.build.ledger_candidate import can_copy_served_index
             from daecore.workspace.registry import load_registry
             from daecore.workspace.scope import workspace_owning_path
 
@@ -431,9 +431,7 @@ def _resolve_dispatch_residency(args, operation_type: str) -> str:
             # An unregistered or disabled workspace must reach the handler's
             # intake refusal, never become authority for an offline rebuild.
             if entry is not None and not entry.disabled:
-                scoped_requires_global = workspace_refresh_requires_global(
-                    config, registry, entry.workspace_id,
-                )
+                scoped_requires_global = not can_copy_served_index(config)
         rewritten, decision = resolve_cli_residency(
             operation_type, args, config,
             scoped_requires_global=scoped_requires_global,

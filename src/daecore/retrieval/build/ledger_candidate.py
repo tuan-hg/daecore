@@ -313,16 +313,43 @@ def ledger_start(root_config: Config, *, workspaces: tuple[CandidateWorkspace, .
                       target_encryption_key=target_encryption_key, approvals=approvals, restore=restore, scope=scope, requested_workspace=requested_workspace)
 
 
+def _geometry_and_contract(root_config, workspaces, bundle):
+    geometry = identity.passage_geometry_for_config(root_config, embedder_bundle_path=bundle)
+    contract = identity.semantic_contract_for_workspaces(
+        root_config, (workspace.config for workspace in workspaces if workspace.config is not None),
+        geometry=geometry, embedder_bundle_path=bundle)
+    return geometry, contract
+
+
+def can_copy_served_index(config: Config) -> bool:
+    """Read-only scope estimate before refresh. The build repeats the copy decision under its lease."""
+    from contextlib import closing
+
+    from daecore.retrieval.build import global_build
+    from daecore.storage.index import connections
+
+    try:
+        path, broken = global_build.resolve_rebuild_source(config.index_path)
+        if broken or not file_probe.path_exists(path):
+            return False
+        bundle = identity.resolve_staged_embedder_bundle(config.embedder_model)
+        if bundle is None:
+            return False
+        # Workspace membership does not affect copy eligibility. Only the build needs that part of the contract.
+        geometry, contract = _geometry_and_contract(config, (), bundle)
+        with closing(connections.open_db_readonly(path, allow_wal=True)) as serving:
+            return _copy_refusal(serving, path, contract, geometry, None) is None
+    except Exception:  # noqa: BLE001 - an uncertain estimate must allow for the full build
+        return False
+
+
 def _start(root_config: Config, workspaces: tuple[CandidateWorkspace, ...], serving, serving_path: Path | None, *,
            reuse_inference_artifacts: bool, target_encryption_key: bytes | None,
            approvals: Mapping[str, Approval] | None, restore: str | None, scope: str | None, requested_workspace: str | None) -> LedgerStart:
     if scope is not None and tuple(ws.workspace_id for ws in workspaces) != (scope,):
         raise ValueError('a scoped build must take exactly the named workspace')
     bundle = identity.stage_embedder_bundle(root_config.embedder_model)
-    geometry = identity.passage_geometry_for_config(root_config, embedder_bundle_path=bundle)
-    contract = identity.semantic_contract_for_workspaces(
-        root_config, (workspace.config for workspace in workspaces if workspace.config is not None),
-        geometry=geometry, embedder_bundle_path=bundle)
+    geometry, contract = _geometry_and_contract(root_config, workspaces, bundle)
     reason = (_copy_refusal(serving, serving_path, contract, geometry, target_encryption_key)
               if reuse_inference_artifacts else None)
     start = 'cold' if not reuse_inference_artifacts else 'copy' if reason is None else 'fresh'

@@ -126,7 +126,7 @@ class CorpusMutation:
             return checked.end
         return 'complete' if done.end == 'empty' else done.end
 
-    def rebuild_workspace(self, scope: str) -> bool | None:
+    def apply_workspace_policy(self, scope: str) -> bool | None:
         """Apply workspace policy in place. A returning root stays hidden until its scoped publication succeeds."""
         from daecore.retrieval.build.vectors import BuildCancelled
         from daecore.retrieval.rebuild import rebuild_index
@@ -229,8 +229,8 @@ class CorpusMutation:
         self._watcher._ensure_corpus_watch_coverage()
         return True
 
-    def rebuild_all(self) -> bool | None:
+    def apply_all_workspace_policies(self) -> bool | None:
         """Apply installation policy to each enabled workspace through its own ledger."""
         registry = self._watcher._cached_registry()
-        outcomes = [self.rebuild_workspace(entry.workspace_id) for entry in registry.enabled_workspaces()]
+        outcomes = [self.apply_workspace_policy(entry.workspace_id) for entry in registry.enabled_workspaces()]
         return False if False in outcomes else None if None in outcomes else True

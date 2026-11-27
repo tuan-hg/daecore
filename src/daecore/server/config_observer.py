@@ -59,8 +59,8 @@ class ConfigObserver:
         *,
         serving,
         baseline_doc,
-        rebuild_workspace,
-        rebuild_all,
+        apply_workspace_policy,
+        apply_all_workspace_policies,
         synchronous: bool = False,
         hard_refresh_pending: bool = False,
         clock=time.monotonic,
@@ -71,8 +71,8 @@ class ConfigObserver:
         self._active_path = authority_config_path()
         self._recovery_path = recovery_copy_path()
         self._baseline = baseline_doc
-        self._rebuild_workspace = rebuild_workspace
-        self._rebuild_all = rebuild_all
+        self._apply_workspace_policy = apply_workspace_policy
+        self._apply_all_workspace_policies = apply_all_workspace_policies
         self._synchronous = synchronous
         self._clock = clock
         self._retry_base_seconds = retry_base_seconds
@@ -581,9 +581,9 @@ class ConfigObserver:
                 if not admitted:
                     return None
                 if scope == '*':
-                    applied = self._rebuild_all()
+                    applied = self._apply_all_workspace_policies()
                 else:
-                    applied = self._rebuild_workspace(scope)
+                    applied = self._apply_workspace_policy(scope)
             if applied is None:
                 return None
             if applied:
@@ -634,8 +634,8 @@ def start_config_observer(*, serving, baseline_doc=None) -> ConfigObserver | Non
     observer = ConfigObserver(
         serving=serving,
         baseline_doc=baseline,
-        rebuild_workspace=watcher.rebuild_workspace,
-        rebuild_all=watcher.rebuild_all,
+        apply_workspace_policy=watcher.apply_workspace_policy,
+        apply_all_workspace_policies=watcher.apply_all_workspace_policies,
         hard_refresh_pending=hard_pending,
     )
     enabled = bool(

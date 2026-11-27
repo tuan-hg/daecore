@@ -13,7 +13,6 @@ same dispatcher contract.
 """
 from __future__ import annotations
 
-import hashlib
 import logging
 import re
 from contextlib import contextmanager
@@ -381,31 +380,6 @@ def parse_auto_outcome(
             [], verdict, 'unreadable', 'input_unreadable', None, None,
             cause=getattr(exc, 'cause', 'input_unreadable'),
         )
-
-
-@bounded_parse
-def parse_auto_capture(
-    filepath: Path,
-    data: bytes,
-    source_name: str,
-    options: dict[str, Any],
-    repo_root: Path,
-) -> ParseOutcome:
-    """Parse bytes a caller already captured from the text document at ``filepath``.
-
-    The file is not read again: text extractors read the held capture, so a
-    caller that bounded its own read keeps that bound through parsing.
-    """
-    if Path(filepath).suffix.lower() not in TEXT_DOCUMENT_SUFFIXES:
-        raise ValueError(f'{filepath} is not a text document; parse it from its file')
-    charge(allocation=len(data) * 12)
-    inspection = _InputInspection(
-        head=data[:_HEAD_BYTES].decode('utf-8', errors='replace'),
-        sha256=hashlib.sha256(data).hexdigest(),
-        byte_count=len(data),
-        data=data,
-    )
-    return _parse_inspected(filepath, source_name, options, repo_root, inspection)
 
 
 def _parse_inspected(

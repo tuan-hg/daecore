@@ -62,11 +62,11 @@ class _Recorder:
         self.scoped: list[str] = []
         self.global_builds = 0
 
-    def rebuild_workspace(self, scope: str) -> bool:
+    def apply_workspace_policy(self, scope: str) -> bool:
         self.scoped.append(scope)
         return True
 
-    def rebuild_all(self) -> bool:
+    def apply_all_workspace_policies(self) -> bool:
         self.global_builds += 1
         return True
 
@@ -75,8 +75,8 @@ def _observer(recorder: _Recorder, *, hard_refresh_pending: bool = False) -> Con
     return ConfigObserver(
         serving=serving_context(),
         baseline_doc=load_authority_document(),
-        rebuild_workspace=recorder.rebuild_workspace,
-        rebuild_all=recorder.rebuild_all,
+        apply_workspace_policy=recorder.apply_workspace_policy,
+        apply_all_workspace_policies=recorder.apply_all_workspace_policies,
         synchronous=True,
         hard_refresh_pending=hard_refresh_pending,
     )
@@ -110,7 +110,7 @@ def test_a_running_configuration_rebuild_holds_its_serving_lifetime(monkeypatch)
 
     observer = ConfigObserver(
         serving=serving, baseline_doc=load_authority_document(),
-        rebuild_workspace=rebuild, rebuild_all=lambda: True,
+        apply_workspace_policy=rebuild, apply_all_workspace_policies=lambda: True,
     )
     observer.dispatch_scope('ws-a')
     try:
@@ -197,8 +197,8 @@ def test_boot_baseline_does_not_consume_a_file_that_advanced_before_observer_sta
     observer = ConfigObserver(
         serving=serving_context(),
         baseline_doc=boot_doc,
-        rebuild_workspace=recorder.rebuild_workspace,
-        rebuild_all=recorder.rebuild_all,
+        apply_workspace_policy=recorder.apply_workspace_policy,
+        apply_all_workspace_policies=recorder.apply_all_workspace_policies,
         synchronous=True,
     )
 
@@ -223,13 +223,13 @@ def test_daemon_start_queues_offline_policy_drift_for_cached_rebuild(
     )
     monkeypatch.setattr(
         serving_context().watchers,
-        'rebuild_workspace',
-        recorder.rebuild_workspace,
+        'apply_workspace_policy',
+        recorder.apply_workspace_policy,
     )
     monkeypatch.setattr(
         serving_context().watchers,
-        'rebuild_all',
-        recorder.rebuild_all,
+        'apply_all_workspace_policies',
+        recorder.apply_all_workspace_policies,
     )
 
     observer = start_config_observer(serving=serving_context())
@@ -259,7 +259,7 @@ def test_daemon_config_rebuild_owns_registered_watcher_authority(
     )
     admitted: list[str] = []
 
-    def _rebuild_all() -> bool:
+    def _apply_all_workspace_policies() -> bool:
         context = require_operation_authority(
             Authority.INDEX_GENERATION,
             Effect.REPLACE,
@@ -269,10 +269,10 @@ def test_daemon_config_rebuild_owns_registered_watcher_authority(
 
     monkeypatch.setattr(
         serving_context().watchers,
-        'rebuild_workspace',
+        'apply_workspace_policy',
         lambda _scope: pytest.fail('boot drift must use one global build'),
     )
-    monkeypatch.setattr(serving_context().watchers, 'rebuild_all', _rebuild_all)
+    monkeypatch.setattr(serving_context().watchers, 'apply_all_workspace_policies', _apply_all_workspace_policies)
 
     observer = start_config_observer(serving=serving_context())
     assert observer is not None
@@ -303,8 +303,8 @@ def test_expected_rebuild_admission_refusal_defers_without_latching(
     observer = ConfigObserver(
         serving=serving_context(),
         baseline_doc=load_authority_document(),
-        rebuild_workspace=lambda scope: calls.append(scope) or True,
-        rebuild_all=lambda: calls.append('*') or True,
+        apply_workspace_policy=lambda scope: calls.append(scope) or True,
+        apply_all_workspace_policies=lambda: calls.append('*') or True,
         synchronous=True,
     )
 
@@ -354,13 +354,13 @@ def test_daemon_start_does_not_auto_build_current_or_hard_staged_config(
     )
     monkeypatch.setattr(
         serving_context().watchers,
-        'rebuild_workspace',
-        recorder.rebuild_workspace,
+        'apply_workspace_policy',
+        recorder.apply_workspace_policy,
     )
     monkeypatch.setattr(
         serving_context().watchers,
-        'rebuild_all',
-        recorder.rebuild_all,
+        'apply_all_workspace_policies',
+        recorder.apply_all_workspace_policies,
     )
 
     observer = start_config_observer(serving=serving_context())
@@ -602,8 +602,8 @@ def test_invalid_file_at_startup_is_observed_from_empty_baseline():
     observer = ConfigObserver(
         serving=serving_context(),
         baseline_doc=None,
-        rebuild_workspace=recorder.rebuild_workspace,
-        rebuild_all=recorder.rebuild_all,
+        apply_workspace_policy=recorder.apply_workspace_policy,
+        apply_all_workspace_policies=recorder.apply_all_workspace_policies,
         synchronous=True,
     )
 
@@ -622,7 +622,7 @@ def test_daemon_start_on_an_invalid_file_keeps_the_copy_and_pauses_corpus_work(
     accepted = _authority_bytes(workspace_ids=('ws-a',), top_level='[daemon]\nkeep_running = true')
     (home() / 'daecore.toml.last-valid').write_bytes(accepted)
     _authority_bytes(workspace_ids=('ws-a',), top_level='[daemon]\nkeep_runing = true')
-    for rebuild in ('rebuild_workspace', 'rebuild_all'):
+    for rebuild in ('apply_workspace_policy', 'apply_all_workspace_policies'):
         monkeypatch.setattr(
             serving_context().watchers, rebuild,
             lambda *_: pytest.fail('corpus work ran from the recovery copy'),
@@ -650,8 +650,8 @@ def test_failed_rebuild_remains_pending_and_retries():
     observer = ConfigObserver(
         serving=serving_context(),
         baseline_doc=load_authority_document(),
-        rebuild_workspace=rebuild,
-        rebuild_all=lambda: True,
+        apply_workspace_policy=rebuild,
+        apply_all_workspace_policies=lambda: True,
         synchronous=True,
         retry_base_seconds=0,
     )
@@ -679,8 +679,8 @@ def test_failed_policy_work_retries_without_requiring_a_manual_build():
     observer = ConfigObserver(
         serving=serving_context(),
         baseline_doc=load_authority_document(),
-        rebuild_workspace=lambda scope: attempts.append(scope) or False,
-        rebuild_all=lambda: False,
+        apply_workspace_policy=lambda scope: attempts.append(scope) or False,
+        apply_all_workspace_policies=lambda: False,
         synchronous=True,
         retry_base_seconds=0,
         max_rebuild_attempts=3,
@@ -716,8 +716,8 @@ def test_sync_off_parks_a_failed_retry_until_automatic_sync_resumes():
     observer = ConfigObserver(
         serving=serving_context(),
         baseline_doc=load_authority_document(),
-        rebuild_workspace=rebuild,
-        rebuild_all=lambda: True,
+        apply_workspace_policy=rebuild,
+        apply_all_workspace_policies=lambda: True,
         synchronous=True,
         retry_base_seconds=0,
     )

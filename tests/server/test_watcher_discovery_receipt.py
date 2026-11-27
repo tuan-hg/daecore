@@ -29,7 +29,7 @@ def test_a_queued_edit_uses_the_policy_in_force_on_its_turn(watched_corpus, poli
         stanza += '\n[workspace."ws-test".discovery]\nenabled = false\n'
     sync_authority_with_registry({'ws-test': stanza})
     assert load_registry().get('ws-test').availability == 'available'
-    assert harness.serving.watchers.rebuild_workspace('ws-test')
+    assert harness.serving.watchers.apply_workspace_policy('ws-test')
     harness.serving.close()
     after = harness.file(key)
     if policy == 'ignored':
