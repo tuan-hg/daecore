@@ -633,3 +633,12 @@ Include the command, version, failure and a reviewed excerpt of Doctor's finding
 Remove secrets, private text and identifying paths before sharing. Keep originals
 privately when they may be needed for recovery. Use [private security reporting](../SECURITY.md)
 for suspected tampering or vulnerabilities; redaction is not publication approval.
+
+## Related pages
+
+- [How search works](architecture/search.md#follow-a-failure-through-the-same-flow):
+  how a search reports a failed step instead of hiding it.
+- [Storage and recovery](architecture/storage.md#a-restore-begins-with-a-proved-plan):
+  how a restore is checked before it replaces anything.
+- [Storage and recovery](architecture/storage.md#recovering-after-a-process-dies):
+  how an interrupted operation is finished, rolled back or left blocked with a fix.

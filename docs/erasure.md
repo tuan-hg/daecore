@@ -134,3 +134,5 @@ The receipt gives the scheduled execution time and the undo command.
 - [Approvals](reference/approvals.md#workspace-changes-and-previews): previews and
   unattended confirmation.
 - [Moving to another device](moving.md): exports and forget decisions.
+- [Storage and recovery](architecture/storage.md#erasure-survives-supported-recovery):
+  how a restore keeps erased memories from returning.

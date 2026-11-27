@@ -390,3 +390,7 @@ retrieval quality.
 - [Settings](configuring.md): what each workspace includes.
 - [Troubleshooting](troubleshooting.md): when a command reports a problem.
 - [Moving to another device](moving.md): export memories and add them elsewhere.
+- [How search works](architecture/search.md): scope, ranking, fallbacks and exact
+  reads.
+- [How memory works](architecture/memory.md): saving, corrections, lifecycle and
+  agent memory.

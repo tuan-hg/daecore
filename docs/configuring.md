@@ -287,3 +287,5 @@ new settings stay optional.
   when a rebuild is required.
 - [Environment variables](reference/environment.md): temporary troubleshooting
   and process controls.
+- [Architecture](architecture/README.md#settings-and-package-boundaries): how the
+  service reads settings, and when it uses the last accepted copy.

@@ -96,12 +96,12 @@ afterwards, see [troubleshooting](troubleshooting.md#setup-refuses-a-cloud-synce
 
 ## Related pages
 
-- [Storage and recovery](architecture/storage.md#moving-memories-between-devices):
-  what export and import keep, convert and check for each memory.
-- [How memory works](architecture/memory.md#understand-lifecycle-without-treating-it-as-a-score):
-  how an import affects a memory's lifecycle.
 - [Erasing memory](erasure.md): how forget decisions travel with an export.
 - [Privacy and security](privacy-and-security.md#erasure-and-retained-copies):
   what an export file holds.
 - [Troubleshooting](troubleshooting.md#moving-memories-and-daecores-folder):
   problems with an export, an import or a move.
+- [Storage and recovery](architecture/storage.md#moving-memories-between-devices):
+  what export and import keep, convert and check for each memory.
+- [How memory works](architecture/memory.md#understand-lifecycle-without-treating-it-as-a-score):
+  how an import affects a memory's lifecycle.
