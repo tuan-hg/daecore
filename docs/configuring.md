@@ -289,3 +289,7 @@ new settings stay optional.
   and process controls.
 - [Architecture](architecture/README.md#settings-and-package-boundaries): how the
   service reads settings, and when it uses the last accepted copy.
+- [Documents and indexing](architecture/documents.md#declared-sources-and-discovery-take-different-routes):
+  how a declared source and discovery each reach a file.
+- [How discovery chooses files](architecture/discovery.md): which files discovery
+  takes, and what the ignore rules leave out.

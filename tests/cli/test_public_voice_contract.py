@@ -143,21 +143,44 @@ def test_shipped_agent_instructions_use_neutral_professional_voice() -> None:
         assert 'the maintainer' not in text.casefold(), path
 
 
-# The design-decisions page opens with the author's own account in the first person; from its first section
-# heading on it uses the neutral voice, and it never refers to its author in the third person.
-_AUTHOR_PAGES = frozenset({'docs/design-decisions.md'})
+# Two sections give the author's own account in the first person: the design page's opening and the README's
+# section on why Daecore exists. Each runs from its heading to the next heading, the rest of each page uses the
+# neutral voice, and neither refers to its author in the third person.
+_AUTHOR_SECTIONS = {
+    'docs/design-decisions.md': '# Why Daecore works this way',
+    'README.md': '## Intelligence improves. Context should compound.',
+}
 _THIRD_PERSON_AUTHOR = re.compile(r'\bthe maintainer\b', re.IGNORECASE)
+
+
+def _split_section(prose: str, heading: str) -> tuple[str | None, str]:
+    """The section under ``heading``, up to the next heading, and the prose without it; None if it is absent."""
+    lines = prose.split('\n')
+    starts = [index for index, line in enumerate(lines) if line.rstrip() == heading]
+    if len(starts) != 1:
+        return None, prose
+    start = starts[0]
+    end = next((index for index in range(start + 1, len(lines)) if lines[index].startswith('#')), len(lines))
+    return '\n'.join(lines[start:end]), '\n'.join(lines[:start] + lines[end:])
+
+
+def test_an_author_section_ends_at_the_next_heading() -> None:
+    prose = '# Guide\n\nRun it.\n\n## Why\n\nI built it.\n\n## Use\n\nWe recommend it.\n'
+    author, rest = _split_section(prose, '## Why')
+    assert _FIRST_PERSON.findall(author) == ['I']
+    assert _FIRST_PERSON.findall(rest) == ['We']
 
 
 def test_public_documentation_uses_neutral_professional_voice() -> None:
     root = Path(__file__).parents[2]
-    assert all((root / page).is_file() for page in _AUTHOR_PAGES)
-    for path in _public_markdown_paths(root):
+    pages = {path.relative_to(root).as_posix(): path for path in _public_markdown_paths(root)}
+    assert set(_AUTHOR_SECTIONS) <= set(pages)
+    for page, path in pages.items():
         prose = _without_quotations(_without_markdown_code(path.read_text(encoding='utf-8')))
-        if path.relative_to(root).as_posix() in _AUTHOR_PAGES:
-            opening, heading, prose = prose.partition('\n## ')
-            assert heading, path
-            assert _THIRD_PERSON_AUTHOR.search(opening) is None, path
+        if page in _AUTHOR_SECTIONS:
+            author, prose = _split_section(prose, _AUTHOR_SECTIONS[page])
+            assert author is not None, (path, _AUTHOR_SECTIONS[page])
+            assert _THIRD_PERSON_AUTHOR.search(author) is None, path
         assert _FIRST_PERSON.search(prose) is None, path
 
 

@@ -395,3 +395,5 @@ retrieval quality.
   reads.
 - [How memory works](architecture/memory.md): saving, corrections, lifecycle and
   agent memory.
+- [Documents and indexing](architecture/documents.md): how workspace documents are
+  read, indexed and kept in step with their files.
