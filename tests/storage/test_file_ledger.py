@@ -1,6 +1,7 @@
 """The file ledger's table refuses rows that contradict themselves, and clears per workspace."""
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 
 import pytest
@@ -25,6 +26,26 @@ def conn(tmp_path):
 
 def test_a_fresh_index_has_the_ledger_tables_this_runtime_expects(conn):
     assert file_ledger.file_ledger_faults(conn) == []
+    conn.execute("INSERT INTO ledger_workspaces(workspace_id, ignore_files, walk_complete) VALUES('ws-a', '[]', 1)")
+    empty = file_ledger.read_workspace(conn, 'ws-a').unlisted_folders
+    assert empty == LedgerWorkspace('ws-a', None, '[]', True).unlisted_folders
+    assert json.loads(empty) == dict(since={}, inaccessible=[], unresolved=[], selected_paths={})
+
+
+def test_a_folder_reports_the_same_time_when_its_membership_protection_differs(conn):
+    workspace = LedgerWorkspace('ws-a', 'c' * 64, '[]', False)
+    failed = file_ledger.ListingHistory({'since': '2026-11-24T00:00:00Z'}, frozenset({'since'}), frozenset())
+    signatures = set()
+    held = replace(failed, inaccessible=frozenset(), unresolved=frozenset({'guide.md'}))
+    for listing in (failed, replace(failed, inaccessible=frozenset()), held,
+                    replace(held, selected_paths={'guide.md': 'old/alias.md'})):
+        file_ledger.write_workspace(conn, replace(workspace, unlisted_folders=listing.dump()))
+        assert set(json.loads(listing.dump())) == {'since', 'inaccessible', 'unresolved', 'selected_paths'}
+        assert file_ledger.read_workspace(conn, 'ws-a').listing == listing
+        signatures.add(tuple(file_ledger.membership(conn, 'ws-a')))
+        assert file_ledger.folder_decisions(conn, ('ws-a',), overdue_before='2026-11-25T00:00:00Z') == [
+            dict(kind='folder', source_path='since', since='2026-11-24T00:00:00Z', needs_attention=True)]
+    assert len(signatures) == 4
 
 
 def test_file_decisions_use_the_callers_fixable_reasons_and_strict_cutoff(conn):
@@ -115,7 +136,8 @@ def test_stamps_observations_and_owed_work_read_back_as_written(conn):
     file_ledger.write_files(conn, [stamped, failing])
     assert file_ledger.read_files(conn, 'ws-a') == {'docs/guide.md': stamped, 'notes/locked.md': failing}
     owed = LedgerWorkspace('ws-a', 'c' * 64, '[]', True, pruned_folders='["build"]',
-                           unlisted_folders='{"locked": "2026-11-24"}', last_sweep_at='2026-11-24',
+                           unlisted_folders=file_ledger.ListingHistory({'locked': '2026-11-24'}, frozenset({'locked'}),
+                                                                       frozenset()).dump(), last_sweep_at='2026-11-24',
                            sweep_requested=3, sweep_covered=1, sweep_owed_since='2026-11-24',
                            sweep_owed_reason='overflow', policy_owed='d' * 64, membership_epoch=5)
     file_ledger.write_workspace(conn, owed)

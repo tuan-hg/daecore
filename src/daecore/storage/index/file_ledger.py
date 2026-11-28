@@ -9,7 +9,9 @@ import hashlib
 import json
 import re
 from collections.abc import Iterator
-from dataclasses import astuple, dataclass, fields, replace
+from dataclasses import astuple, dataclass, field, fields, replace
+from functools import cached_property
+from pathlib import Path
 
 from daecore.sqlite_identity import sql_contract_tokens
 
@@ -81,6 +83,31 @@ CREATE TABLE IF NOT EXISTS ledger_files (
 ) WITHOUT ROWID
 """
 
+@dataclass(frozen=True)
+class ListingHistory:
+    """Stored folder failure times, inaccessible subtrees, undecided paths and their prior selection spellings."""
+
+    since: dict[str, str]
+    inaccessible: frozenset[str]
+    unresolved: frozenset[str]
+    # A held row's old selection spelling when its declaration has since moved or been removed.
+    selected_paths: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, raw: str) -> ListingHistory:
+        value = json.loads(raw)
+        return cls(value['since'], frozenset(value['inaccessible']), frozenset(value['unresolved']),
+                   value['selected_paths'])
+
+    def dump(self) -> str:
+        return json.dumps(dict(since=self.since, inaccessible=sorted(self.inaccessible),
+                               unresolved=sorted(self.unresolved), selected_paths=self.selected_paths),
+                          separators=(',', ':'), sort_keys=True)
+
+
+_EMPTY_LISTING = ListingHistory({}, frozenset(), frozenset()).dump()
+
+
 LEDGER_WORKSPACES_DDL = f"""
 CREATE TABLE IF NOT EXISTS ledger_workspaces (
     workspace_id        TEXT PRIMARY KEY CHECK (length(workspace_id) > 0),
@@ -89,7 +116,7 @@ CREATE TABLE IF NOT EXISTS ledger_workspaces (
     walk_complete       INTEGER NOT NULL CHECK (walk_complete IN (0, 1)),
     walk_error          TEXT,
     pruned_folders      TEXT NOT NULL DEFAULT '[]',
-    unlisted_folders    TEXT NOT NULL DEFAULT '{{}}',
+    unlisted_folders    TEXT NOT NULL DEFAULT '{_EMPTY_LISTING}',
     last_sweep_at       TEXT,
     last_full_check_at  TEXT,
     sweep_requested     INTEGER NOT NULL DEFAULT 0,
@@ -180,8 +207,8 @@ class LedgerFile:
 class LedgerWorkspace:
     """What a workspace's last walk was made under, and the work it still owes.
 
-    ``pruned_folders`` is a JSON list of the folders its rules pruned; ``unlisted_folders`` a JSON object of the
-    folders it could not list, each with when that was first seen. Each request for a sweep, from lost events or
+    ``pruned_folders`` is a JSON list of the folders its rules pruned; ``unlisted_folders`` stores ListingHistory.
+    Each request for a sweep, from lost events or
     a publication, advances ``sweep_requested``; ``sweep_covered`` is the latest request a complete sweep answered,
     and while any request is unanswered the workspace keeps the cause and time that began the wait. A policy whose
     change could not be applied stays owed. ``membership_epoch`` advances with each sweep or policy pass that writes,
@@ -194,7 +221,7 @@ class LedgerWorkspace:
     walk_complete: bool
     walk_error: str | None = None
     pruned_folders: str = '[]'
-    unlisted_folders: str = '{}'
+    unlisted_folders: str = _EMPTY_LISTING
     last_sweep_at: str | None = None
     last_full_check_at: str | None = None
     sweep_requested: int = 0
@@ -204,6 +231,39 @@ class LedgerWorkspace:
     policy_owed: str | None = None
     membership_epoch: int = 0
     declared_anchors: str = '{}'
+
+    @cached_property
+    def listing(self) -> ListingHistory:
+        return ListingHistory.load(self.unlisted_folders)
+
+    @cached_property
+    def anchors(self) -> dict:
+        return json.loads(self.declared_anchors)
+
+    def selection_path(self, row: LedgerFile) -> str | None:
+        """Where the last decided owner actually saw this row, even if its declaration has since moved."""
+        if row.source_path in self.listing.selected_paths:
+            return self.listing.selected_paths[row.source_path]
+        if row.selected_as is not None and row.source_name in self.anchors:
+            return (Path(self.anchors[row.source_name][0]) / row.selected_as).as_posix()
+        return None
+
+
+@dataclass(frozen=True)
+class RecordedMembership:
+    """Prior file states and selection evidence for one workspace. Older passages can name several declarations."""
+
+    rows: dict[str, LedgerFile]
+    workspace: LedgerWorkspace | None
+    other_declarations: dict[str, set[str]] = field(default_factory=dict)
+
+    def selected_path(self, key: str) -> str | None:
+        row = self.rows.get(key)
+        return self.workspace.selection_path(row) if self.workspace and row else None
+
+    def selected_by(self, key: str, name: str) -> bool:
+        row = self.rows.get(key)
+        return bool(row and row.lane == 'declared' and row.source_name == name) or name in self.other_declarations.get(key, ())
 
 
 _FILE_COLUMNS = tuple(field.name for field in fields(LedgerFile))
@@ -459,7 +519,7 @@ def empty_file_count(conn, workspace_id: str) -> int:
 
 def folder_decisions(conn, workspace_ids, *, overdue_before: str) -> list[dict]:
     query = """SELECT j.key, j.value, julianday(j.value) < julianday(?)
-               FROM ledger_workspaces w, json_each(w.unlisted_folders) j
+               FROM ledger_workspaces w, json_each(w.unlisted_folders, '$.since') j
                WHERE w.workspace_id IN (SELECT value FROM json_each(?))"""
     params = [overdue_before, json.dumps(workspace_ids)]
     return [dict(kind='folder', source_path=path, since=since, needs_attention=bool(overdue))
@@ -552,8 +612,10 @@ def membership(conn, workspace_id: str | None = None) -> Iterator[str]:
     for row in conn.execute('SELECT workspace_id, policy_sha256, policy_owed, ignore_files, walk_complete, '
                             f'unlisted_folders, declared_anchors FROM ledger_workspaces{where} ORDER BY workspace_id', bound):
         values = tuple(row)
-        payload = [*values[1:4], bool(values[4]), sorted(json.loads(values[5])), json.loads(values[6])]
-        yield f'workspace:{values[0]}\x00{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}'
+        listing = ListingHistory.load(values[5])
+        payload = [*values[1:4], bool(values[4]), sorted(listing.since), json.loads(values[6]),
+                   sorted(listing.inaccessible), sorted(listing.unresolved), listing.selected_paths]
+        yield f'workspace:{values[0]}\x00{json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))}'
 
 
 def file_rows_sha256(conn, workspace_id: str) -> str:
@@ -584,6 +646,7 @@ __all__ = [
     'LOSS_PENDING',
     'LedgerFile',
     'LedgerWorkspace',
+    'ListingHistory',
     'TurnPages',
     'add_files',
     'clear_all',

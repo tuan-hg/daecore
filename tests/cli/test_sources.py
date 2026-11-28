@@ -15,6 +15,10 @@ from daecore.storage.index.file_ledger import LedgerFile, LedgerWorkspace
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
 
+def _failed_folders(since):
+    return file_ledger.ListingHistory(since, frozenset(since), frozenset()).dump()
+
+
 def _indexed(path):
     return LedgerFile('ws-alpha', path, 'declared', 'docs', stored_lane='declared', stored_source_name='docs',
                       stored_fingerprint='b' * 64, stored_reader='markdown', passage_count=1, verdict='indexed',
@@ -331,7 +335,7 @@ def test_doctor_and_sources_apply_the_same_file_and_folder_warnings(source_home,
     with closing(connections.open_db(config.index_path)) as conn:
         if kind == 'folder':
             file_ledger.write_workspace(conn, LedgerWorkspace('ws-alpha', 'a' * 64, '[]', False, walk_error='PermissionError',
-                                                              unlisted_folders=json.dumps({'private': since})))
+                                                              unlisted_folders=_failed_folders({'private': since})))
         else:
             row = LedgerFile('ws-alpha', 'changed.md', 'discovered', None)
             if kind in ('indexed', 'out_of_date'):
@@ -478,7 +482,7 @@ def test_unlisted_folders_and_files_share_ten_places_with_their_exact_remainder(
     folders = {f'archive/{i:02d}': since for i in range(12)}
     with closing(connections.open_db(source_home[0] / 'index.db')) as conn:
         file_ledger.write_workspace(conn, LedgerWorkspace('ws-alpha', 'a' * 64, '[]', False,
-                                                         unlisted_folders=json.dumps(folders)))
+                                                         unlisted_folders=_failed_folders(folders)))
         file_ledger.write_files(conn, [LedgerFile('ws-alpha', 'z.pdf', 'discovered', None, verdict='left_out',
                                                   verdict_reader='pdf', reason='malformed')])
         conn.commit()
@@ -673,7 +677,7 @@ def test_sources_keep_each_since_value_together_in_narrow_terminal_rows(source_h
         file_ledger.write_files(conn, [replace(_indexed('maps/route-review.pdf'), pending='read', queued_at=since,
                                                attempt_cause='file is locked', attempt_count=1, attempted_at=since)])
         file_ledger.write_workspace(conn, LedgerWorkspace('ws-alpha', 'a' * 64, '[]', False,
-                                                          unlisted_folders=json.dumps({'archive/scans': since})))
+                                                          unlisted_folders=_failed_folders({'archive/scans': since})))
         conn.commit()
     snapshot = build_sources_snapshot(workspace='Alpha')
     monkeypatch.setenv('COLUMNS', '48')
@@ -832,7 +836,7 @@ def test_searchable_counts_and_read_scope_follow_availability_while_passages_sta
     with closing(connections.open_db(home / 'index.db')) as conn:
         file_ledger.write_workspace(conn, LedgerWorkspace('ws-beta', 'a' * 64, '[]', True))
         file_ledger.write_workspace(conn, LedgerWorkspace('ws-alpha', 'a' * 64, '[]', False,
-                                                         unlisted_folders='{"archive":"2020-01-01T00:00:00Z"}'))
+                                                         unlisted_folders=_failed_folders({'archive': '2020-01-01T00:00:00Z'})))
         file_ledger.write_files(conn, [
             LedgerFile('ws-alpha', f'queued-{i}.md', 'discovered', pending='read', queued_at='2020-01-01T00:00:00Z')
             for i in range(12)] + [LedgerFile('ws-alpha', 'empty.md', 'discovered', verdict='left_out',

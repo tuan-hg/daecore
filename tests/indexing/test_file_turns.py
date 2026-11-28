@@ -25,6 +25,7 @@ from tests.indexing.test_sweep import (
     _Embedder,
     _locked,
     _opens,
+    _unlistable,
     _Workspace,
 )
 
@@ -474,6 +475,50 @@ def test_turning_discovery_off_holds_a_whole_workspace_loss_until_sync(tmp_path,
         assert cmd_sync(Namespace(sync_mode='manual')) == 0
         assert generations.generation_token(workspace.config.index_path) == before
         assert not _stored_files(workspace)
+
+
+def test_sync_and_watched_edits_continue_while_a_nested_ignore_file_is_out_of_view(tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from daecore.cli.commands.sync import cmd_sync
+    from daecore.memory import native_import
+    from daecore.retrieval import embedders
+
+    monkeypatch.setattr(native_import, 'discover_native_memory_sources', lambda **kwargs: [])
+    monkeypatch.setattr(embedders, 'make_embedder', lambda **kwargs: _Embedder())
+    hidden = 'private/old.md'
+    workspace = _Workspace(tmp_path, {hidden: _NOTE, 'private/.gitignore': b'*.log\n', 'guide.md': _NOTE},
+                           stanza=_DISCOVERY, git=True)
+    before = workspace.row(hidden)
+    workspace.write('private/.gitignore', b'old.md\n')
+    workspace.write('guide.md', _NOTE + b'seen by sync')
+    workspace.write('arrival.md', _NOTE + b'new file')
+    with _unlistable(workspace, 'private'):
+        # Sync reports incomplete coverage, but settles both visible files.
+        assert cmd_sync(Namespace(sync_mode='manual')) != 0
+        assert workspace.row('guide.md').stored_fingerprint == hashlib.sha256(_NOTE + b'seen by sync').hexdigest()
+        assert workspace.row('arrival.md').verdict == 'indexed' and workspace.workspace().policy_owed is None
+        with ServingContext(workspace.config) as serving:
+            assert serving.file_turns.observe(workspace.config, hidden, embed=_embed) == 'survey'
+            workspace.write('guide.md', _NOTE + b'watched edit')
+            assert serving.file_turns.observe(workspace.config, 'guide.md', embed=_embed) == 'indexed'
+        assert workspace.row(hidden) == before
+    assert cmd_sync(Namespace(sync_mode='manual')) == 0
+    assert workspace.row(hidden) is None
+
+
+def test_a_reopened_turn_can_take_an_unrelated_file_beside_a_failed_declaration(tmp_path):
+    key = 'notes/guide.md'
+    work = _Workspace(tmp_path, {key: _NOTE, 'blind/seed.md': _NOTE}, stanza=_DISCOVERY)
+    before = work.row(key)
+    work.declare(_DECLARED.format(name='blind') + _DECLARED.format(name='notes') + _DISCOVERY)
+    work.write(key, _NOTE + b'edited')
+    with _unlistable(work, 'blind'):
+        assert work.survey().files[key].source_name == 'notes'
+        assert work.apply_policy(_T0).applied
+        with ServingContext(work.config) as reopened:
+            assert reopened.file_turns.observe(work.config, key, embed=_embed, now=_T0) == 'indexed'
+        assert work.row(key).source_name == 'notes' and work.row(key).stored_fingerprint != before.stored_fingerprint
 
 
 def test_a_settings_save_updates_membership_in_the_served_generation(tmp_path, monkeypatch):

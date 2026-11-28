@@ -41,9 +41,15 @@ def test_an_unmatched_declaration_warns_on_enrollment_and_protects_its_later_pas
     added.unlink()
     capsys.readouterr()
     monkeypatch.setattr(sys, 'argv', ['daecore', 'refresh', '--all'])
-    with pytest.raises(SystemExit) as refused:
+    (root / 'guide.md').write_text('# Guide\n\nThe other file now has new instructions for readers.')
+    with pytest.raises(SystemExit) as completed:
         main()
-    assert refused.value.code == 1
+    assert completed.value.code == 0
     assert 'minutes' in capsys.readouterr().err
-    assert read_pointer(config.index_path) == pointer
-    assert passages() == before
+    assert read_pointer(config.index_path).generation == pointer.generation + 1
+    after = passages()
+    assert {item for item in after if item[0] == 'notes/meeting.md'} == {
+        item for item in before if item[0] == 'notes/meeting.md'}
+    assert {item for item in after if item[0] == 'guide.md'} - before
+    with closing(connections.open_db(config.index_path)) as conn:
+        assert conn.execute("SELECT pending FROM ledger_files WHERE source_path='notes/meeting.md'").fetchone()[0] == 'held'

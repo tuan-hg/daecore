@@ -267,9 +267,11 @@ class FileTurnDispatcher:
                 applied = sweep.apply_policy(conn, scope, root, look, **args)
                 if not applied.applied:
                     return PassResult('held' if applied.sweep.held else 'incomplete', {})
-                if not full:
-                    return PassResult('complete' if applied.sweep.complete else 'incomplete', {'examined': len(surveyed.files)})
-            result = sweep.sweep_workspace(conn, scope, root, look, fingerprint_all=full, **args)
+                result = applied.sweep
+            else:
+                result = None
+            if full or result is None:
+                result = sweep.sweep_workspace(conn, scope, root, look, fingerprint_all=full, **args)
             end = 'held' if result.held else 'complete' if result.complete else 'incomplete'
             return PassResult(end, {'examined': len(surveyed.files)})
 

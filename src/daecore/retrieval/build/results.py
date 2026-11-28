@@ -42,9 +42,9 @@ def publication_result(
     if 'unavailable_workspaces' not in result and (outcomes := result.get('outcomes')) is not None:
         # A copied workspace can still have passages even though this build could not refresh it.
         if skipped is None:
-            skipped = [key for key, state in outcomes.items() if state == 'policy deferred']
+            skipped = [key for key, state in outcomes.items() if state == 'root unlisted']
         unavailable_workspaces = {
-            **{key: state for key, state in outcomes.items() if state == 'unavailable'},
+            **{key: state for key, state in outcomes.items() if state in {'unavailable', 'root unlisted'}},
             **(unavailable_workspaces or {}),
         }
     if mode is not None:

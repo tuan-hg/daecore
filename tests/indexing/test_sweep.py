@@ -343,7 +343,8 @@ def test_a_loss_resting_on_a_declaration_that_cannot_be_listed_is_held_even_by_s
     # however many files it was.
     result = workspace.sweep(_T0, release_held=True)
 
-    assert (set(result.held), result.due) == (set(files), {})
+    assert (set(result.unexamined), result.due, result.held) == (set(files), {}, {})
+    assert all(workspace.row(key).pending is None for key in files)
 
 
 def _link(path: Path, target: Path) -> None:
@@ -422,7 +423,7 @@ def test_a_loss_under_a_declared_link_that_leads_nowhere_is_held_even_by_sync(tm
     # The declared link is still there but its folder is not, as when the drive it leads to is unavailable.
     result = workspace.sweep(_T0, release_held=True)
 
-    assert (set(result.held), result.due) == ({'real/r0.md', 'real/r1.md'}, {})
+    assert (set(result.unexamined), result.due, result.held) == ({'real/r0.md', 'real/r1.md'}, {}, {})
 
 
 _THROUGH_LINK = '[[workspace."ws-a".sources]]\nname = "first"\npath = "docs"\nfiles = ["linked/x.md"]\n'
@@ -474,6 +475,7 @@ def test_a_new_path_to_the_same_file_is_recorded_without_reading_it(tmp_path):
 
 def test_an_owner_seen_while_an_earlier_declaration_cannot_be_listed_is_not_taken(tmp_path, monkeypatch):
     from daecore import filesystem_walk
+    from daecore.status.sources import build_sources_snapshot
 
     workspace = _linked_workspace(tmp_path, _THROUGH_LINK + _BY_NAME)
     real = filesystem_walk.os.scandir
@@ -489,6 +491,9 @@ def test_an_owner_seen_while_an_earlier_declaration_cannot_be_listed_is_not_take
 
     row = workspace.row('real/x.md')
     assert (result.due, row.source_name, row.selected_as) == ({}, 'first', 'linked/x.md')
+    report = build_sources_snapshot(workspace='ws-a', source_path='real/x.md')
+    eligibility = report['sources'][0]['eligibility']
+    assert report['complete'] and eligibility['declared_by'] is None and eligibility['reason']
 
 
 def test_a_wholly_unlistable_declaration_keeps_a_visible_later_claim_provisional(tmp_path):
@@ -503,7 +508,8 @@ def test_a_wholly_unlistable_declaration_keeps_a_visible_later_claim_provisional
 
     with _unlistable(workspace, 'docs'):
         seen = workspace.survey()
-        assert set(seen.unlisted) == {'docs'} and seen.files[key].source_name == 'guide'
+        assert set(seen.unlisted) == {'docs'} and seen.observations[key][0].source_name == 'guide'
+        assert seen.ownership(key).undecided and key not in seen.files
         assert workspace.sweep(_T0).due == {}
         assert workspace.row(key).lane == 'discovered'
 
@@ -545,7 +551,9 @@ def test_a_loss_a_later_look_cannot_prove_again_waits_for_one_that_can(tmp_path,
     monkeypatch.setattr(filesystem_walk.os, 'scandir', scandir)
     workspace.sweep(_T0 + timedelta(minutes=1))
 
-    assert workspace.row('notes/b.md').pending == 'confirm'
+    assert workspace.row('notes/b.md').pending == 'withdraw'
+    assert workspace.drain(_T0) == {'notes/b.md': 'unexamined'}
+    assert workspace.row('notes/b.md').verdict == 'indexed'
 
 
 def test_a_loss_is_dropped_when_the_file_is_seen_eligible_and_unchanged(tmp_path):
@@ -570,18 +578,17 @@ def test_a_folder_keeps_its_first_failure_while_its_parent_hides_it(tmp_path, he
 
     def look(hours, blocked=None):
         at = _T0 + timedelta(hours=hours)
-        applied = workspace.workspace().policy_sha256
         with _unlistable(workspace, blocked) if blocked else nullcontext():
             if held_policy:
-                assert workspace.apply_policy(at).applied is (blocked is None)
+                assert workspace.apply_policy(at).applied
             else:
                 assert workspace.sweep(at).complete is (blocked is None)
         # The next look opens a fresh connection. Its only record of earlier failures is the served database.
         record = workspace.workspace()
         if blocked and held_policy:
-            assert (record.policy_sha256, record.policy_owed) == (applied, workspace.policy().policy_hash)
+            assert (record.policy_sha256, record.policy_owed) == (workspace.policy().policy_hash, None)
         assert workspace.row(key).verdict == 'indexed'
-        return {path: datetime.fromisoformat(since) for path, since in json.loads(record.unlisted_folders).items()}
+        return {path: datetime.fromisoformat(since) for path, since in record.listing.since.items()}
 
     assert look(0, 'data/private') == {'data/private': _T0}
     assert look(23, 'data') == {'data/private': _T0, 'data': _T0 + timedelta(hours=23)}
@@ -635,16 +642,81 @@ def test_a_declaration_that_held_passages_and_now_matches_nothing_is_held(tmp_pa
 def test_nothing_is_withdrawn_when_the_workspace_root_is_missing(tmp_path):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
     sources = workspace.sources()
+    before = workspace.row('docs/a.md')
     shutil.rmtree(workspace.root)
 
     with workspace.connect() as conn:
+        assert sweep.mark_observed(conn, workspace.config, 'docs/a.md', workspace.policy(), _T0) == 'deferred'
         result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey, sources=sources,
                                        policy_sha256=workspace.policy().policy_hash, now=_T0, release_held=True)
 
     assert (result.due, result.held, result.complete) == ({}, {}, False)
     assert set(result.unexamined) == {'docs/a.md'}
-    unlisted = json.loads(workspace.workspace().unlisted_folders)
+    assert not workspace.drain(_T0) and workspace.row('docs/a.md') == before
+    unlisted = workspace.workspace().listing.since
     assert list(unlisted) == ['.'] and datetime.fromisoformat(unlisted['.']) == _T0
+
+
+def test_a_stopped_declaration_cannot_clear_an_unreached_folders_first_failure(tmp_path, monkeypatch):
+    from daecore import filesystem_walk
+
+    key = 'docs/private/old.md'
+    work = _Workspace(tmp_path, {key: _NOTE, 'docs/a.md': _NOTE, 'docs/b.md': _NOTE},
+                      stanza=_DECLARED.format(name='docs') + '[workspace."ws-a".discovery]\nenabled = false\n')
+    with _unlistable(work, 'docs/private'):
+        assert not work.sweep(_T0).complete
+    since = work.workspace().listing.since['docs/private']
+    with monkeypatch.context() as limited:
+        limited.setattr(filesystem_walk, 'MAX_TRAVERSAL_FILES', 1)
+        assert work.apply_policy(_T0 + timedelta(hours=23)).applied
+    assert work.workspace().listing.since['docs/private'] == since
+    assert work.sweep(_T0 + timedelta(hours=25)).complete
+    assert not work.workspace().listing.since
+
+
+@pytest.mark.parametrize('folder', ['.', 'docs'], ids=['root', 'ancestor'])
+def test_a_declaration_below_a_failed_listing_cannot_change_hidden_membership(tmp_path, folder):
+    declaration = '[[workspace."ws-a".sources]]\nname = "docs"\npath = "docs/under"\nfiles = ["*"]\n'
+    existing, new = 'docs/under/a.md', 'docs/under/b.md'
+    workspace = _Workspace(tmp_path, {existing: _NOTE, 'notes/sub/ignored.md': _NOTE},
+                           stanza=_DISCOVERY + declaration + _IGNORE_SUB)
+    before = workspace.row(existing)
+    pruned = workspace.workspace().pruned_folders
+    assert 'notes/sub' in json.loads(pruned)
+    workspace.write(existing, _NOTE + b'changed')
+    workspace.write(new, _NOTE)
+    with _unlistable(workspace, folder):
+        result = workspace.sweep(_T0, fingerprint_all=True, release_held=True)
+        assert not result.complete and not result.due
+        assert workspace.row(existing) == before and workspace.row(new) is None
+        assert folder in workspace.workspace().listing.since
+        assert workspace.workspace().pruned_folders == pruned
+    workspace.sweep(_T0)
+    assert set(workspace.drain(_T0)) == {existing, new}
+
+
+def test_a_queued_withdrawal_waits_when_the_root_disappears_during_a_drain(tmp_path):
+    workspace = _policy_workspace(tmp_path)
+    key = 'notes/b.md'
+    (workspace.root / key).unlink()
+    workspace.write('notes/a.md', _NOTE + b'changed')
+    workspace.sweep(_T0)
+    before = workspace.row(key)
+    assert before.pending == 'withdraw'
+    actions = {}
+
+    def after_turn(path, action):
+        actions[path] = action
+        if path == 'notes/a.md':
+            workspace.root.rename(tmp_path / 'away')
+
+    policy = workspace.policy()
+    with workspace.connect() as conn:
+        sweep.drain(workspace.config, conn, 'ws-a', workspace.root, sources=workspace.sources(),
+                    policy_sha256=policy.policy_hash, ignore_rules=WorkspaceIgnore(workspace.root),
+                    embed=_embed, now=_T0, on_turn=after_turn)
+    assert actions == {'notes/a.md': 'indexed', key: 'unexamined'}
+    assert workspace.row(key) == before
 
 
 def _replace_at_next_open(path, tmp_path, monkeypatch):
@@ -925,7 +997,7 @@ def test_a_first_policy_pass_takes_what_it_could_list_and_records_the_folder_it_
         result, record, rows = _first_pass(workspace, root)
 
     assert (result.applied, sorted(rows), record.policy_owed) == (True, ['notes/b.md'], None)
-    assert (record.walk_complete, sorted(json.loads(record.unlisted_folders))) == (False, ['private'])
+    assert (record.walk_complete, sorted(record.listing.since)) == (False, ['private'])
 
 
 @pytest.mark.parametrize('root_state', ['missing', 'unlistable'])
@@ -959,7 +1031,7 @@ def test_a_first_pass_that_could_not_list_the_root_leaves_the_next_pass_first(tm
     assert (result.applied, sorted(rows), record.policy_owed) == (True, ['notes/b.md'], None)
 
 
-def test_a_workspace_that_holds_files_is_not_taken_for_a_first_pass(tmp_path):
+def test_a_workspace_with_prior_rows_and_no_stamped_policy_keeps_its_unseen_files(tmp_path):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/private/b.md': _NOTE + b'private'})
     with workspace.connect() as conn:
         # Rows without a recorded policy, as a build that recorded none leaves them.
@@ -969,32 +1041,87 @@ def test_a_workspace_that_holds_files_is_not_taken_for_a_first_pass(tmp_path):
     with _unlistable(workspace, 'docs/private'):
         result = workspace.apply_policy(_T0)
 
-    assert not result.applied
+    assert result.applied
     assert workspace.row('docs/private/b.md') is not None
 
 
-def test_a_policy_that_cannot_be_evaluated_everywhere_stays_owed(tmp_path, monkeypatch):
-    from daecore import filesystem_walk
-    from daecore.filesystem_walk import logical_path
-
+def test_a_partial_policy_applies_to_visible_files_and_defers_only_the_hidden_files(tmp_path):
     workspace = _policy_workspace(tmp_path)
-    applied = workspace.workspace().policy_sha256
-    rows = {key: workspace.row(key) for key in _MIXED}
+    hidden = 'notes/sub/c.md'
+    _marked(workspace, hidden)
+    before = workspace.row(hidden)
+    workspace.write(hidden, _NOTE + b'new private text')
+    workspace.write('notes/sub/new.md', _NOTE)
+    workspace.write('notes/new.md', _NOTE)
+    workspace.declare(_DISCOVERY + '[workspace."ws-a".ignore]\npatterns = ["notes/b.md", "notes/sub/c.md"]\n')
+    with _unlistable(workspace, 'notes/sub'):
+        result = workspace.apply_policy(_T0)
+        assert result.applied and result.withdrawn == ('notes/b.md',)
+        assert workspace.workspace().policy_owed is None
+        assert workspace.row('docs/guide.md').lane == 'discovered'
+        with workspace.connect() as conn:
+            assert sweep.mark_observed(conn, workspace.config, hidden, workspace.policy(), _T0) == 'survey'
+            assert sweep.mark_observed(conn, workspace.config, 'notes/sub/new.md', workspace.policy(), _T0) == 'survey'
+            assert sweep.mark_observed(conn, workspace.config, 'notes/a.md', workspace.policy(), _T0) is None
+        workspace.sweep(_T0, fingerprint_all=True, release_held=True)
+        workspace.drain(_T0)
+        assert workspace.row(hidden) == before
+        assert workspace.row('notes/sub/new.md') is None
+        assert workspace.row('notes/new.md').verdict == 'indexed'
+    workspace.settle(_T0, release_held=True)
+    assert workspace.row(hidden) is None
+    assert workspace.row('notes/sub/new.md').verdict == 'indexed'
+
+
+def test_a_queued_file_reached_through_an_unlisted_declaration_waits_under_both_spellings(tmp_path):
+    root = tmp_path / 'ws-a'
+    _written_before(root, {'real/x.md': _NOTE, 'docs/guide.md': _NOTE})
+    _link(root / 'docs/linked', root / 'real')
+    workspace = _Workspace(tmp_path, {}, stanza=_THROUGH_LINK)
+    key = 'real/x.md'
+    _marked(workspace, key)
+    before = workspace.row(key)
+    assert before.selected_as == 'linked/x.md'
+    workspace.write(key, _NOTE + b'changed')
+    with _unlistable(workspace, 'docs'):
+        assert workspace.apply_policy(_T0).applied
+        with workspace.connect() as conn:
+            assert sweep.mark_observed(conn, workspace.config, key, workspace.policy(), _T0) == 'survey'
+        assert workspace.drain(_T0)[key] == 'unexamined'
+        assert workspace.row(key) == before
+    workspace.settle(_T0)
+    assert workspace.row(key).stored_fingerprint != before.stored_fingerprint
+
+
+def test_a_traversal_limit_gives_no_evidence_about_the_rest_of_the_workspace(tmp_path):
+    from daecore.filesystem_walk import TraversalLimits
+
+    workspace = _policy_workspace(tmp_path, stanza=_DISCOVERY)
+    survey = survey_workspace(workspace.root, discovers=True, ignore_rules=WorkspaceIgnore(workspace.root),
+                              limits=TraversalLimits(files=1, directories=20))
+    assert not survey.complete and set(_MIXED) - survey.files.keys()
+    with workspace.connect() as conn:
+        result = sweep.apply_policy(conn, 'ws-a', workspace.root, lambda: survey,
+                                    sources=workspace.sources(), policy_sha256=workspace.policy().policy_hash, now=_T0)
+    assert not result.withdrawn
+    assert all(workspace.row(key).verdict == 'indexed' for key in _MIXED)
+
+
+def test_a_policy_pass_keeps_a_guarded_loss_while_a_sibling_changes(tmp_path):
+    workspace = _policy_workspace(tmp_path)
+    (workspace.root / 'docs/guide.md').unlink()
+    workspace.write('notes/a.md', _NOTE + b'new text for the healthy sibling')
     workspace.declare(_DECLARED.format(name='docs') + _DISCOVERY + _IGNORE_SUB)
-    real_scandir = filesystem_walk.os.scandir
-
-    def scandir(path):
-        if logical_path(path) == (workspace.root / 'notes').resolve():
-            raise PermissionError(13, 'denied', str(path))
-        return real_scandir(path)
-
-    monkeypatch.setattr(filesystem_walk.os, 'scandir', scandir)
     result = workspace.apply_policy(_T0)
-
-    assert (result.applied, result.withdrawn) == (False, ())
-    record = workspace.workspace()
-    assert (record.policy_sha256, record.policy_owed) == (applied, workspace.policy().policy_hash)
-    assert {key: workspace.row(key) for key in _MIXED} == rows
+    assert result.applied and set(result.sweep.held) == {'docs/guide.md'}
+    assert workspace.row('docs/guide.md').pending == 'held'
+    assert workspace.drain(_T0)['notes/a.md'] == 'indexed'
+    assert workspace.row('docs/guide.md').passage_count
+    workspace.write('docs/new.md', _NOTE + b'new member of the declaration')
+    assert workspace.settle(_T0) == {'docs/new.md': 'indexed'}
+    assert workspace.row('docs/guide.md').pending == 'held'
+    workspace.settle(_T0, release_held=True)
+    assert workspace.row('docs/guide.md') is None
 
 
 def test_an_ignore_file_edit_in_the_tree_leaves_out_exactly_the_files_it_names(tmp_path):
@@ -1232,8 +1359,10 @@ def test_a_loss_below_a_folder_that_cannot_be_listed_is_held_even_by_sync(tmp_pa
     # The folder's listing failed, as a link to a drive no longer there does: the file's absence proves nothing.
     with _unlistable(workspace, 'notes/sub'):
         result = workspace.sweep(_T0, release_held=True)
-    assert (result.held, result.due) == ({'notes/sub/c.md': 'a folder above it could not be listed'}, {})
-    assert workspace.row('notes/sub/c.md').verdict == 'indexed'
+    assert (result.unexamined, result.due, result.held) == (
+        {'notes/sub/c.md': 'a folder above it could not be listed'}, {}, {})
+    row = workspace.row('notes/sub/c.md')
+    assert (row.verdict, row.pending) == ('indexed', None)
 
 
 def test_a_file_replaced_by_a_folder_is_withdrawn_on_its_turn(tmp_path):

@@ -139,7 +139,8 @@ def test_startup_reports_outstanding_work_in_serving_workspaces(served_index_wit
     register_workspace(entry)
     with closing(connections.open_db(config.index_path)) as conn:
         file_ledger.write_workspace(conn, file_ledger.LedgerWorkspace(
-            'field', 'a' * 64, '[]', False, unlisted_folders='{"archive":"2026-11-26T12:00:00Z"}'))
+            'field', 'a' * 64, '[]', False, unlisted_folders=file_ledger.ListingHistory(
+                {'archive': '2026-11-26T12:00:00Z'}, frozenset({'archive'}), frozenset()).dump()))
         conn.commit()
         assert not freshness.index_is_stale(config)
         file_ledger.write_files(conn, [file_ledger.LedgerFile('field', 'guide.md', 'discovered',

@@ -1,7 +1,6 @@
 """The survey a sweep starts from: every eligible file with its metadata, and what could not be seen."""
 from __future__ import annotations
 
-import json
 import os
 import pathlib
 import shutil
@@ -293,7 +292,7 @@ def test_a_sweep_keeps_the_unseen_declared_child_and_indexes_its_readable_siblin
         assert workspace.settle(now) == {new: 'indexed', other: 'indexed', removed: 'withdrawn'}
         again = workspace.sweep(now + timedelta(hours=1))
         assert secret in again.unexamined and not again.due and not again.complete
-        failed = json.loads(workspace.workspace().unlisted_folders)
+        failed = workspace.workspace().listing.since
         assert {folder: datetime.fromisoformat(at) for folder, at in failed.items()} == {'docs/private': now}
         policy = workspace.policy()
 
@@ -340,6 +339,151 @@ def test_a_declared_entry_that_cannot_be_examined_keeps_its_name_and_visible_sib
     assert set(survey.unexamined) == {'docs/unknown.md'} and not survey.unlisted and not survey.complete
 
 
+def test_an_unexamined_entry_and_a_later_positive_claim_both_survive(tmp_path):
+    key = 'docs/unknown.md'
+    _notes(tmp_path, 'docs/keep.md', key)
+    folder = _declared('docs', 'docs', ['*'])
+    direct = _declared('one', key)
+    with _unexamined_entry(tmp_path / key):
+        alone = survey_workspace(tmp_path, declarations=[direct], discovers=False, ignore_rules=None)
+        together = survey_workspace(tmp_path, declarations=[folder, direct], discovers=False, ignore_rules=None)
+        answer = decide_path(tmp_path, tmp_path / key, declarations=[folder, direct], discovers=False, ignore_rules=None)
+
+    assert alone.files[key].source_name == 'one'
+    assert together.files['docs/keep.md'].source_name == 'docs'
+    assert together.selectors[key] == ('one',)
+    assert key in together.unexamined
+    assert [(seen.source_name, seen.spelling) for seen in together.observations[key]] == [('one', '')]
+    assert together.ownership(key).undecided and key not in together.files
+    assert answer.lane is None and answer.reason and not answer.ignored
+
+
+@pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+@pytest.mark.parametrize('enrolled', [True, False])
+def test_a_later_observation_neither_changes_nor_enrolls_an_undecided_file(tmp_path, enrolled):
+    from daecore.server.lifecycle import ServingContext
+    from tests.indexing.test_sweep import _DECLARED, _DISCOVERY, _T0, _embed, _locked, _Workspace
+
+    key = 'docs/unknown.md'
+    data = _NOTE.encode()
+    work = _Workspace(tmp_path, {'seed.md': data, **({key: data} if enrolled else {})}, stanza=_DISCOVERY)
+    work.write(key, data + b'changed')
+    if enrolled:
+        work.sweep(_T0)
+        with _locked('unknown.md'):
+            work.drain(_T0)
+        assert work.row(key).next_attempt_at and work.row(key).pending
+    before = work.row(key)
+
+    def passages():
+        with work.connect() as conn:
+            return [tuple(row) for row in conn.execute('SELECT * FROM chunks WHERE source_path = ? ORDER BY id', (key,))]
+
+    kept = passages()
+    assert bool(kept) == enrolled
+    direct = '[[workspace."ws-a".sources]]\nname = "named"\npath = "docs/unknown.md"\n'
+    work.declare(_DECLARED.format(name='docs') + direct + _DISCOVERY)
+    with _unexamined_entry(work.root / key):
+        assert work.apply_policy(_T0).applied
+        assert key not in work.sweep(_T0, fingerprint_all=True, release_held=True).due
+        with ServingContext(work.config) as reopened:
+            assert reopened.file_turns.observe(work.config, key, embed=_embed, now=_T0) == 'survey'
+        assert work.row(key) == before and passages() == kept
+    work.settle(_T0)
+    assert work.row(key).source_name == 'docs' and work.row(key).verdict == 'indexed'
+
+
+@pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+def test_a_held_row_keeps_its_last_observed_spelling_when_its_declaration_moves(tmp_path):
+    from tests._authority_fixtures import docs_source_stanza
+    from tests.indexing.test_sweep import _T0, _Workspace
+
+    key = 'docs/guide.md'
+    work = _Workspace(tmp_path, {key: _NOTE.encode(), 'docs/keep.md': _NOTE.encode()})
+    before = work.row(key)
+    assert before.source_name == 'docs' and before.selected_as == 'guide.md'
+    (work.root / 'locked').mkdir()
+    work.declare('\n'.join((docs_source_stanza('ws-a', name='first', path='docs', files=('*',)),
+                            docs_source_stanza('ws-a', name='docs', path='locked', files=('*',)),
+                            '[[workspace."ws-a".sources]]\nname = "guide"\npath = "docs/guide.md"\n')))
+    with _unexamined_entry(work.root / key):
+        assert work.apply_policy(_T0).applied
+        work.sweep(_T0)
+        stored = work.workspace()
+        assert stored.anchors['docs'][0] == 'locked' and stored.selection_path(before) == key
+        assert work.row(key) == before
+    work.settle(_T0)
+    assert work.row(key).source_name == 'first' and not work.workspace().listing.selected_paths
+
+
+@pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+def test_a_later_failed_examination_cannot_keep_a_withdrawal_for_a_file_its_owner_saw(tmp_path):
+    from tests.indexing.test_sweep import _DECLARED, _T0, _Workspace
+
+    key = 'docs/guide.md'
+    direct = '[[workspace."ws-a".sources]]\nname = "guide"\npath = "docs/guide.md"\n'
+    work = _Workspace(tmp_path, {key: _NOTE.encode(), 'docs/other.md': _NOTE.encode()},
+                      stanza=direct + _DECLARED.format(name='docs'))
+    (work.root / key).unlink()
+    work.sweep(_T0)
+    assert work.row(key).pending == 'withdraw'
+    work.write(key, (_NOTE + 'Returned with an edit.').encode())
+    with _unexamined_entry(work.root / key):
+        survey = work.survey()
+        assert key in survey.unexamined and survey.files[key].source_name == 'guide'
+        result = work.sweep(_T0)
+        assert key in result.due and key not in result.unexamined
+        assert work.row(key).pending == 'read' and work.drain(_T0)[key] == 'indexed'
+
+
+@pytest.mark.parametrize('later', ['declared', 'discovered'])
+@pytest.mark.parametrize('earlier', ['observed', 'entry', 'subtree', 'whole', 'nonmatch'])
+def test_ownership_of_a_path_each_lane_observed(tmp_path, earlier, later):
+    from contextlib import nullcontext
+
+    key = 'docs/private/note.md'
+    _notes(tmp_path, key, 'docs/keep.md')
+    declarations = [_declared('first', 'docs', ['*.txt'] if earlier == 'nonmatch' else ['*'])]
+    if later == 'declared':
+        declarations.append(_declared('second', key))
+    walk = SurveyWalk(tmp_path, declarations=declarations, discovers=True, ignore_rules=WorkspaceIgnore(tmp_path))
+    # Discovery saw the path. The first declaration then gets its own real listing or entry refusal.
+    discovery, *declared = walk.rules
+    found = filesystem_walk.walk_shared(tmp_path, [discovery])
+    failure = {'entry': _unexamined_entry(tmp_path / key), 'subtree': _listings(unlistable=tmp_path / 'docs/private'),
+               'whole': _listings(unlistable=tmp_path / 'docs')}
+    with failure.get(earlier, nullcontext()):
+        survey = walk.finish((*found, *filesystem_walk.walk_shared(tmp_path, declared)))
+    observed = [fact.source_name for fact in survey.observations[key]]
+    assert observed == (['first'] if earlier == 'observed' else []) + (['second'] if later == 'declared' else []) + [None]
+    decision = survey.ownership(key)
+    if earlier in {'entry', 'subtree', 'whole'}:
+        kind = 'declaration' if earlier == 'whole' else earlier
+        assert any(claim.kind == kind for claim in survey.unresolved_claims['first'])
+        assert decision.undecided and decision.file is None and key not in survey.files
+    else:
+        assert not decision.undecided
+        assert decision.file == survey.files[key]
+        assert decision.file.source_name == ('first' if earlier == 'observed' else 'second' if later == 'declared' else None)
+
+
+@pytest.mark.parametrize('lane', ['declared', 'discovered'])
+def test_a_later_spelling_can_identify_the_target_of_an_earlier_unexamined_link(lane):
+    from daecore.eligibility import Observed, Survey, UnresolvedClaim
+
+    key = 'real/notes.md'
+    # The earlier examination failed before it could resolve the link. The later observation did resolve it.
+    declared = lane == 'declared'
+    seen = Observed(lane, 'second' if declared else None, 50, 100, None, 'local',
+                    'linked/notes.md' if declared else 'docs/linked/notes.md')
+    claim = UnresolvedClaim('entry', 'docs/linked', None, 'permission denied')
+    facts = Survey({key: [seen]}, {'docs/linked': claim.reason}, {}, (), False, 'PermissionError',
+                   declarations=('first', 'second'), anchors={'first': ('docs', 'folder'), 'second': ('docs', 'folder')},
+                   selectors={key: ('second',)} if declared else {}, unresolved_claims={'first': [claim]})
+    assert facts.ownership(key).undecided == claim.reason
+    assert key not in facts.files and facts.observations[key] == [seen]
+
+
 @pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
 def test_a_folders_first_failure_survives_an_unexamined_entry_above_it(tmp_path):
     from tests.indexing.test_sweep import _DISCOVERY, _T0, _Workspace
@@ -354,11 +498,11 @@ def test_a_folders_first_failure_survives_an_unexamined_entry_above_it(tmp_path)
         assert not work.sweep(_T0 + timedelta(hours=23)).complete
     with _listings(unlistable=work.root / 'docs/private'):
         assert not work.sweep(_T0 + timedelta(hours=25)).complete
-    history = json.loads(work.workspace().unlisted_folders)
+    history = work.workspace().listing.since
     assert {path: datetime.fromisoformat(at) for path, at in history.items()} == {'docs/private': _T0}
     assert work.row(key).verdict == 'indexed'
     assert work.sweep(_T0 + timedelta(hours=26)).complete
-    assert json.loads(work.workspace().unlisted_folders) == {}
+    assert work.workspace().listing.since == {}
 
 
 @pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
@@ -382,7 +526,8 @@ def test_discovery_cannot_claim_files_behind_an_unlisted_declared_link(tmp_path)
         survey = workspace.survey()
         assert survey.files['docs/keep.md'].source_name == 'docs'
         assert survey.files['notes/other.md'].lane == 'discovered'
-        assert key not in survey.files and survey.unexamined[key] == survey.unexamined['docs/linked']
+        assert survey.observations[key][0].lane == 'discovered'
+        assert key not in survey.files and survey.ownership(key).undecided == survey.unexamined['docs/linked']
         result = workspace.sweep(_T0)
         assert key in result.unexamined and not result.due
     assert workspace.row(key) == before
@@ -400,12 +545,15 @@ def test_discovery_listing_a_file_cannot_fill_a_gap_in_its_declarations_listing(
     with _listings(unlistable=tmp_path / 'docs/private'):
         partial = filesystem_walk.walk_shared(tmp_path, [declaration])
     survey = walk.finish((*found, *partial))
-    assert key not in survey.files and survey.unexamined[key] == survey.unlisted['docs/private']
+    assert survey.observations[key][0].lane == 'discovered'
+    assert key not in survey.files and survey.ownership(key).undecided
+    assert 'docs/private' in survey.unlisted
     assert survey.files['other.md'].lane == 'discovered' and survey.files['docs/keep.md'].source_name == 'docs'
 
 
 @pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
-def test_a_missing_file_under_an_unexamined_entry_waits_for_a_readable_sweep(tmp_path):
+@pytest.mark.parametrize('previously_proven', [False, True])
+def test_a_missing_file_under_an_unexamined_entry_waits_for_a_readable_sweep(tmp_path, previously_proven):
     from tests.indexing.test_sweep import _DISCOVERY, _T0, _Workspace
 
     key = 'notes/private/old.md'
@@ -413,29 +561,63 @@ def test_a_missing_file_under_an_unexamined_entry_waits_for_a_readable_sweep(tmp
     before = workspace.row(key)
     assert (before.verdict, before.lane) == ('indexed', 'discovered')
     (workspace.root / key).unlink()
+    if previously_proven:
+        workspace.sweep(_T0)
+        before = workspace.row(key)
+        assert before.pending == 'withdraw'
     with _unexamined_entry(workspace.root / 'notes/private'):
         result = workspace.sweep(_T0)
         assert key in result.unexamined and not result.due and not result.held
-        assert workspace.drain(_T0) == {} and workspace.row(key) == before
+        assert workspace.drain(_T0) == ({key: 'unexamined'} if previously_proven else {})
+        assert workspace.row(key) == before
     assert workspace.settle(_T0) == {key: 'withdrawn'}
+
+
+def _make_unencodable_name(folder):
+    try:
+        if os.name == 'nt':
+            (folder / 'bad-\ud800.md').write_text(_NOTE, encoding='utf-8')
+        else:
+            os.close(os.open(os.fsencode(folder) + b'/bad-\xff.md', os.O_CREAT | os.O_WRONLY, 0o600))
+    except OSError:
+        pytest.skip('this file system refuses a name that cannot be encoded')
 
 
 def test_a_name_that_cannot_be_encoded_leaves_a_hole_and_the_walk_goes_on(tmp_path):
     _notes(tmp_path, 'notes/plan.md', 'zeta/after.md')
-    try:
-        if os.name == 'nt':
-            (tmp_path / 'notes' / 'bad-\ud800.md').write_text(_NOTE, encoding='utf-8')
-        else:
-            os.close(os.open(os.fsencode(tmp_path / 'notes') + b'/bad-\xff.md', os.O_CREAT | os.O_WRONLY, 0o600))
-    except OSError:
-        pytest.skip('this file system refuses a name that cannot be encoded')
-
+    _make_unencodable_name(tmp_path / 'notes')
     survey = _survey(tmp_path)
 
     # The folder's other names and the folders after it are still listed.
     assert set(survey.files) == {'notes/plan.md', 'zeta/after.md'}
     assert survey.unlisted == {'notes': 'a name that cannot be encoded'}
     assert (survey.complete, survey.error) == (False, 'TraversalNameEncodingError')
+
+
+@pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+@pytest.mark.parametrize('folder', ['.', 'docs'])
+def test_a_watched_sibling_of_an_unencodable_name_can_change_after_reopen(tmp_path, folder):
+    import hashlib
+
+    from daecore.server.lifecycle import ServingContext
+    from tests.indexing.test_sweep import _DECLARED, _DISCOVERY, _T0, _embed, _Workspace
+
+    key, gone = 'docs/plan.md', 'docs/gone.md'
+    work = _Workspace(tmp_path, {key: _NOTE.encode(), gone: _NOTE.encode()},
+                      stanza=_DISCOVERY + _DECLARED.format(name='docs'))
+    _make_unencodable_name(work.root / folder)
+    (work.root / gone).unlink()
+    assert work.apply_policy(_T0).applied
+    assert work.row(gone) is None
+    with work.connect() as conn:
+        problem, = file_ledger.folder_decisions(conn, ('ws-a',), overdue_before=(_T0 + timedelta(days=2)).isoformat())
+        assert (problem['source_path'], datetime.fromisoformat(problem['since']), problem['needs_attention']) == (folder, _T0, True)
+
+    changed = (_NOTE + 'A visible change.').encode()
+    work.write(key, changed)
+    with ServingContext(work.config) as reopened:
+        assert reopened.file_turns.observe(work.config, key, embed=_embed, now=_T0) == 'indexed'
+    assert work.row(key).stored_fingerprint == hashlib.sha256(changed).hexdigest()
 
 
 def test_a_declaration_that_cannot_be_listed_is_reported_and_the_others_are_kept(tmp_path, monkeypatch):
@@ -534,6 +716,22 @@ def test_a_folder_discovery_and_declarations_walk_is_listed_once(tmp_path):
     assert set(listed.values()) == {1} and logical_path(physical_path(root / 'docs' / 'sub')) in listed
     assert survey.declared_matches == {'tables': 1, 'all': 3, 'missing': 0, 'other': 0}
     assert survey.anchors['missing'] == ('docs/absent/file.md', 'missing')
+
+
+@pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+@pytest.mark.parametrize('declared', [False, True], ids=['discovery-only', 'with-declaration'])
+def test_sources_path_lists_only_declared_folders(tmp_path, declared):
+    from daecore.status.sources import build_sources_snapshot
+    from tests.indexing.test_sweep import _DECLARED, _DISCOVERY, _Workspace
+
+    files = dict.fromkeys(('docs/guide.md', 'notes/memo.md', 'unrelated/deep/file.md'), _NOTE.encode())
+    workspace = _Workspace(tmp_path, files, stanza=(_DECLARED.format(name='docs') if declared else '') + _DISCOVERY)
+    expected = {workspace.root / 'docs'} if declared else set()
+    for path, lane in [('docs/guide.md', 'declared' if declared else 'discovered'), ('notes/memo.md', 'discovered')]:
+        with _listings() as listed:
+            report = build_sources_snapshot(workspace='ws-a', source_path=path)
+        assert report['complete'] and report['sources'][0]['eligibility']['lane'] == lane
+        assert {folder for folder in listed if folder.is_relative_to(workspace.root)} == expected
 
 
 def test_a_survey_of_declarations_alone_never_lists_the_workspace_root(tmp_path):

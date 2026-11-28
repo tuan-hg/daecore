@@ -84,8 +84,9 @@ def _decisions(rows, *, source_path, include_all):
     from daecore.storage.index.generations import capture_generation_snapshot, observed_index_base
 
     corpus = [row for row in rows if row['kind'] == 'corpus']
+    selection = None
     if not corpus:
-        return ()
+        return (), selection
     conn = None
     serving = ()
     try:
@@ -110,6 +111,9 @@ def _decisions(rows, *, source_path, include_all):
                 limit = None if source_path or include_all else ATTENTION_LIMIT
                 files = file_ledger.file_decisions(conn, workspace_id, source_path=source_path, attention_limit=limit,
                                                    **warnings) if visible else []
+                if source_path and files:
+                    old = file_ledger.read_file(conn, workspace_id, source_path)
+                    selection = file_ledger.RecordedMembership({source_path: old}, summary)
                 listed = files[0]['listing_size'] if limit is not None and files else len(files)
                 entries = [_file_entry(item) for item in files]
                 folders = []
@@ -135,7 +139,7 @@ def _decisions(rows, *, source_path, include_all):
         try:
             searchable = {counts['workspace_id']: counts for counts in corpus_counts(conn, serving=serving)}
         except Exception:  # noqa: BLE001 - the decisions stand without their counts
-            return serving
+            return serving, selection
         for row in corpus:
             if row['decisions'] is not None:
                 counts = searchable.get(row['workspace_id'], {})
@@ -148,10 +152,10 @@ def _decisions(rows, *, source_path, include_all):
     finally:
         if conn is not None:
             conn.close()
-    return serving
+    return serving, selection
 
 
-def _eligibility(entry, relative: str) -> dict:
+def _eligibility(entry, relative: str, selection) -> dict:
     """Which lane takes one path now, read from the workspace's policy and the file's name and metadata."""
     from daecore.config import load_authority_document, resolve_workspace_policy
     from daecore.eligibility import decide_path
@@ -161,7 +165,7 @@ def _eligibility(entry, relative: str) -> dict:
     policy = resolve_workspace_policy(load_authority_document(), entry.workspace_id)
     verdict = decide_path(
         root, root / relative, declarations=policy.sources, discovers=policy.discovery.enabled,
-        ignore_rules=WorkspaceIgnore(root, policy.ignore_patterns),
+        ignore_rules=WorkspaceIgnore(root, policy.ignore_patterns), previous=selection,
     )
     result = {'path': verdict.rel_path, 'lane': verdict.lane, 'declared_by': verdict.owner,
               'also_declared_by': list(verdict.also), 'reason': verdict.reason}
@@ -191,13 +195,13 @@ def build_sources_snapshot(*, workspace=None, source_path=None, include_all=Fals
         row['decisions'] = None
         row['decisions_error'] = None
         row['searchable_files'] = None
-    serving = _decisions(rows, source_path=relative, include_all=include_all)
+    serving, selection = _decisions(rows, source_path=relative, include_all=include_all)
     eligibility_error = None
     if relative is not None:
         eligibility = None
         if entry.workspace_id in serving:
             try:
-                eligibility = _eligibility(entry, relative)
+                eligibility = _eligibility(entry, relative, selection)
             except Exception as exc:  # noqa: BLE001 - the stored decisions stand without it
                 eligibility_error = str(exc)
         for row in rows:

@@ -78,21 +78,32 @@ def test_a_positive_empty_file_does_not_explain_another_files_loss_in_the_same_w
     assert spaces.served_path() == before
 
 
-def test_an_older_layout_lends_vectors_without_reading_its_workspace_or_file_records(tmp_path):
+def test_an_older_layout_lends_vectors_without_reading_its_workspace_or_file_records(tmp_path, monkeypatch):
+    from daecore.retrieval.build import pipeline
+
     spaces = _Workspaces(tmp_path, {'ws-a': {'guide.md': _note('guide')}})
     ids = _passage_ids(spaces.served_path(), 'ws-a')
     texts = _texts(spaces.served_path())
     with closing(connections.open_db(spaces.served_path())) as conn:
         vectors = search_atoms.vectors_for_texts(conn, texts)
         assert vectors and ids
-        metadata.set_meta(conn, 'schema_version', '1')
+        metadata.set_meta(conn, 'schema_version', '39')
         conn.execute('DROP TABLE ledger_files')
         conn.execute('DROP TABLE ledger_workspaces')
-        # Unrelated historical records, even with matching names, supply no evidence to the new build.
-        conn.execute('CREATE TABLE ledger_files (unused INTEGER)')
-        conn.execute('CREATE TABLE ledger_workspaces (unused INTEGER)')
+        conn.execute('DROP INDEX lexical_file_completion')
         conn.commit()
+    statements = []
+    open_serving = pipeline.open_serving
+
+    def trace_predecessor(*args, **kwargs):
+        conn, reusable = open_serving(*args, **kwargs)
+        conn.set_trace_callback(statements.append)
+        return conn, reusable
+
+    monkeypatch.setattr(pipeline, 'open_serving', trace_predecessor)
     path, result = spaces.candidate('ws-a')
+    sql = '\n'.join(statements).lower()
+    assert 'from chunks' in sql and 'ledger_files' not in sql and 'ledger_workspaces' not in sql
     assert result['start'] == 'fresh'
     assert spaces.embedded == spaces.memory_embedded == []
     assert _passage_ids(path, 'ws-a') == ids
@@ -204,18 +215,23 @@ def test_a_scoped_build_refuses_a_copied_neighbor_missing_its_vector(tmp_path):
         assert conn.execute('SELECT 1 FROM vec_chunks WHERE rowid=?', (atom,)).fetchone()
 
 
-def test_a_policy_cannot_reassign_a_removed_owner_while_an_earlier_declaration_is_unlistable(tmp_path):
+@pytest.mark.parametrize(('first', 'name', 'expected'), [
+    ('docs', 'first', 'docs'), ('locked', 'first', 'second'), ('locked', 'docs', 'second'),
+])
+def test_a_policy_reassigns_a_removed_owner_only_outside_the_unlistable_claim(tmp_path, first, name, expected):
     from tests.indexing.test_ledger_candidate import _unlistable
 
     spaces = _Workspaces(tmp_path, {'ws-a': {'guide.md': _note('guide')}})
     root = spaces.roots['ws-a']
     (root / 'locked').mkdir()
-    sync_authority_with_registry({'ws-a': '\n'.join(
-        docs_source_stanza('ws-a', name=name, path=path, files=('*',))
-        for name, path in [('first', 'locked'), ('second', 'docs')])})
-    with _unlistable(root / 'locked'):
+    sync_authority_with_registry({'ws-a': '\n'.join((
+        docs_source_stanza('ws-a', name=name, path=first, files=('*',)),
+        '[[workspace."ws-a".sources]]\nname = "second"\npath = "docs/guide.md"\n',
+    ))})
+    with _unlistable(root / first):
         path, result = spaces.candidate('ws-a')
-    assert result['outcomes'] == {'ws-a': 'policy deferred'}
+    assert result['outcomes'] == {'ws-a': 'settled'}
     with closing(connections.open_db(path)) as conn:
-        assert file_ledger.read_file(conn, 'ws-a', 'docs/guide.md').source_name == 'docs'
-        assert file_ledger.read_workspace(conn, 'ws-a').policy_owed
+        row = file_ledger.read_file(conn, 'ws-a', 'docs/guide.md')
+        assert (row.source_name, row.stored_source_name) == (expected, expected)
+        assert file_ledger.read_workspace(conn, 'ws-a').policy_owed is None

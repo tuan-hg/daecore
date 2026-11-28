@@ -707,7 +707,7 @@ class TestEmptyResultGuard:
         assert index_exists(index_path)
         return root_a, root_b, index_path
 
-    def test_populated_to_empty_default_refuses_and_preserves(
+    def test_a_zero_match_policy_holds_its_previously_indexed_files(
         self, tmp_path, monkeypatch,
     ):
         root_a, root_b, index_path = self._seed_two_ws(tmp_path, monkeypatch)
@@ -730,10 +730,10 @@ class TestEmptyResultGuard:
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
-                with pytest.raises(EmptyRebuildError):
-                    build_workspace_index(cfg, registry, "ws-a")
+                result = build_workspace_index(cfg, registry, "ws-a")
+                assert not result.get('publication_incomplete') and not result['dropped']
 
-        # ws-a's corpus rows are intact (rollback), ws-b untouched.
+        # The published workspace kept its guarded rows. Its neighbor kept its own rows.
         assert _corpus_row_ids(index_path, "ws-a") == a_before, (
             "ws-a corpus must be preserved when the re-scan is empty (fail-closed)"
         )
@@ -1003,7 +1003,7 @@ class TestPerSourceDataLossGuard:
         )
         return root_a, root_b, index_path, registry, cfg
 
-    def test_scoped_collapse_refuses_and_preserves(self, tmp_path, monkeypatch, capsys):
+    def test_scoped_collapse_publishes_with_its_passages_on_hold(self, tmp_path, monkeypatch, capsys):
         root_a, root_b, index_path, registry, cfg = self._seed(tmp_path, monkeypatch)
         a_before = _corpus_row_ids(index_path, "ws-a")
         b_before = _corpus_row_ids(index_path, "ws-b")
@@ -1017,12 +1017,12 @@ class TestPerSourceDataLossGuard:
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
-                with pytest.raises(EmptyRebuildError, match="notes"):
-                    build_workspace_index(cfg, registry, "ws-a")
+                result = build_workspace_index(cfg, registry, "ws-a")
+                assert not result.get('publication_incomplete') and not result['dropped']
 
         assert _corpus_row_ids(index_path, "ws-a") == a_before, (
             "ws-a corpus (including the collapsed .rst source's rows) must be "
-            "preserved when the guard refuses (rollback)"
+            "preserved when the guard holds the withdrawal"
         )
         assert _corpus_row_ids(index_path, "ws-b") == b_before, "ws-b untouched"
         err = capsys.readouterr().err
@@ -1109,11 +1109,10 @@ class TestPerSourceDataLossGuard:
             "the override path must still warn which source was dropped"
         )
 
-    def test_global_collapse_refuses_and_preserves_live_index(
+    def test_global_collapse_publishes_with_its_passages_on_hold(
         self, tmp_path, monkeypatch,
     ):
-        """The full-rebuild path (build_global_index) must guard too: temp+swap
-        means the live index is untouched when the guard refuses."""
+        """The full build carries the protected passages across the generation switch."""
         root_a, root_b, index_path, registry, cfg = self._seed(tmp_path, monkeypatch)
         a_before = _corpus_row_ids(index_path, "ws-a")
         b_before = _corpus_row_ids(index_path, "ws-b")
@@ -1124,11 +1123,10 @@ class TestPerSourceDataLossGuard:
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
-                with pytest.raises(EmptyRebuildError, match="notes"):
-                    build_global_index(cfg, registry)
+                result = build_global_index(cfg, registry)
+                assert not result.get('publication_incomplete') and not result['dropped']
 
         assert _corpus_row_ids(index_path, "ws-a") == a_before, (
-            "the live index must be byte-unchanged when the global guard refuses "
-            "(temp+swap; the rebuilt temp is discarded)"
+            "the full build must preserve the previous passage IDs"
         )
         assert _corpus_row_ids(index_path, "ws-b") == b_before, "ws-b untouched"

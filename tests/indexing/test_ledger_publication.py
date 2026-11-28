@@ -108,11 +108,11 @@ def test_a_ledger_publication_reports_the_unavailable_workspace_even_when_its_pa
     assert combined['unavailable_workspaces'] == {'ws-b': 'unavailable'}
 
 
-def test_a_ledger_publication_skips_a_deferred_policy_but_keeps_its_workspace_available(tmp_path):
+def test_a_partial_policy_publishes_and_keeps_its_workspace_available(tmp_path):
     from daecore.retrieval.build.results import publication_result
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'private/a.md': _note('a.md')}})
-    # Start with the predecessor caught up. This publication must create a new request when the policy is deferred.
+    # Start with the predecessor caught up. The new generation owes a look after publication.
     from daecore.retrieval import sweep
 
     workspace = workspaces.workspace('ws-a')
@@ -129,7 +129,7 @@ def test_a_ledger_publication_skips_a_deferred_policy_but_keeps_its_workspace_av
     combined = publication_result(build, **switch)
 
     assert _served(workspaces) == workspaces.target
-    assert combined['skipped'] == ['ws-a']
+    assert combined['skipped'] == []
     assert combined['unavailable_workspaces'] == {}
     assert combined['owed'] == ['ws-a']
 

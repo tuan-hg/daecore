@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 from contextlib import closing, contextmanager, nullcontext
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
@@ -468,7 +469,7 @@ _DOCS_AND_DATA = ('[[workspace."ws-a".sources]]\nname = "docs"\npath = "docs"\nf
                   '[[workspace."ws-a".sources]]\nname = "data"\npath = "data"\nfiles = ["*.csv"]\n')
 # What an empty candidate cannot see of what the generation before it serves, and why it is not proven gone.
 _UNSEEN = {
-    'a folder it cannot list': ('docs/private/b.md', 'present but not seen by an incomplete survey'),
+    'a folder it cannot list': ('docs/private/b.md', 'a folder above it could not be listed'),
     'a declaration that now matches nothing': ('data/rows.csv', "declaration 'data' held passages and now matches "
                                                                 'nothing'),
     'more than ten files gone at once': ('docs/n0.md', 'the workspace lost all of its 12 files at once'),
@@ -707,7 +708,8 @@ def test_a_policy_change_is_applied_before_the_files_are_brought_up_to_date(tmp_
                                exact_vector_ids=frozenset(_passage_ids(candidate, 'ws-a')))
 
 
-def test_a_policy_change_that_cannot_be_applied_yet_leaves_the_workspace_as_it_was_and_owed(tmp_path):
+@pytest.mark.parametrize('scope', [None, 'ws-a'])
+def test_a_warm_build_applies_policy_beside_an_unlisted_folder(tmp_path, scope):
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'private/b.md': _note('b.md')}})
     before = _rows(workspaces.served_path(), 'ws-a')
     workspaces.write('ws-a', 'a.md', _note('a.md') + b'edited')
@@ -715,13 +717,30 @@ def test_a_policy_change_that_cannot_be_applied_yet_leaves_the_workspace_as_it_w
     policy = resolve_workspace_policy(load_authority_document(), 'ws-a')
 
     with _unlistable(workspaces.roots['ws-a'] / 'docs' / 'private'):
-        candidate, result = workspaces.candidate('ws-a')
+        candidate, result = workspaces.candidate('ws-a', scope=scope)
 
-    assert (result['outcomes'], workspaces.embedded) == ({'ws-a': 'policy deferred'}, [])
+    assert result['outcomes'] == {'ws-a': 'settled'}
     rows = _rows(candidate, 'ws-a')
-    assert (rows['chunks'], rows['ledger']) == (before['chunks'], before['ledger'])
-    assert (rows['record'].policy_sha256, rows['record'].policy_owed) == (before['record'].policy_sha256,
-                                                                         policy.policy_hash)
+    assert rows['ledger']['docs/private/b.md'] == before['ledger']['docs/private/b.md']
+    assert rows['ledger']['docs/a.md'].verdict_fingerprint != before['ledger']['docs/a.md'].verdict_fingerprint
+    assert (rows['record'].policy_sha256, rows['record'].policy_owed) == (policy.policy_hash, None)
+
+
+@pytest.mark.parametrize('waiting', [False, True], ids=['refused', 'waiting'])
+def test_an_empty_build_cannot_drop_a_hidden_file_with_no_passages(tmp_path, waiting):
+    work = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    folder = work.roots['ws-a'] / 'docs' / 'private'
+    folder.mkdir()
+    (folder / 'b.md').write_bytes(b'   ')
+    key = 'docs/private/b.md'
+    with closing(connections.open_db(work.served_path())) as conn:
+        row = file_ledger.LedgerFile('ws-a', key, 'declared', 'docs')
+        row = (replace(row, pending='read', queued_at='2026-11-27T00:00:00Z') if waiting else
+               replace(row, verdict='left_out', reason='empty', verdict_reader='text'))
+        file_ledger.write_files(conn, [row])
+        conn.commit()
+    with _unlistable(folder), pytest.raises(LossNotProven, match=key):
+        work.candidate('ws-a', cold=True)
 
 
 @pytest.mark.parametrize('goes', ['before the build resolves it', 'after the build resolves it'])
@@ -785,7 +804,7 @@ enabled = true
     assert {key: (row.verdict, row.lane, row.source_name) for key, row in rows['ledger'].items()} == {
         'docs/c.md': ('indexed', 'declared', 'primary'), 'other.md': ('indexed', 'declared', 'other')}
     assert _passage_ids(candidate, 'ws-c', 'docs/c.md') and not _passage_ids(candidate, 'ws-c', 'docs/private/d.md')
-    assert (rows['record'].walk_complete, sorted(json.loads(rows['record'].unlisted_folders))) == (
+    assert (rows['record'].walk_complete, sorted(rows['record'].listing.since)) == (
         False, ['docs/private'])
 
 
@@ -801,7 +820,7 @@ def test_a_declaration_with_every_file_under_an_unlisted_child_survives_a_build_
         workspaces.full_build()
         after_build = _rows(workspaces.served_path(), 'ws-a')
         assert after_build['ledger'] == before['ledger'] and after_build['chunks'] == before['chunks']
-        folders = json.loads(after_build['record'].unlisted_folders)
+        folders = after_build['record'].listing.since
         assert set(folders) == {'docs/private'}
         with closing(connections.open_db(workspaces.served_path())) as conn:
             result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey,
@@ -811,7 +830,7 @@ def test_a_declaration_with_every_file_under_an_unlisted_child_survives_a_build_
     assert key in result.unexamined and not result.held and not result.due
     after_sweep = _rows(workspaces.served_path(), 'ws-a')
     assert after_sweep['ledger'] == before['ledger'] and after_sweep['chunks'] == before['chunks']
-    assert json.loads(after_sweep['record'].unlisted_folders) == folders
+    assert after_sweep['record'].listing.since == folders
 
 
 def test_a_new_workspace_whose_root_cannot_be_listed_takes_nothing(tmp_path):
@@ -821,7 +840,7 @@ def test_a_new_workspace_whose_root_cannot_be_listed_takes_nothing(tmp_path):
     with _unlistable(workspaces.roots['ws-c']):
         candidate, result = workspaces.candidate('ws-c')
 
-    assert (result['outcomes'], workspaces.embedded) == ({'ws-c': 'policy deferred'}, [])
+    assert (result['outcomes'], workspaces.embedded) == ({'ws-c': 'root unlisted'}, [])
     rows = _rows(candidate, 'ws-c')
     assert (rows['chunks'], rows['ledger']) == ([], {})
     assert rows['record'].policy_owed == resolve_workspace_policy(load_authority_document(), 'ws-c').policy_hash

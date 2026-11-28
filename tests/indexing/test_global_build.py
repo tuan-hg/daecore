@@ -1049,7 +1049,10 @@ def test_build_global_zero_chunks_over_populated_raises_and_preserves(tmp_path):
              "content for the section parser to index it as a real chunk.\n",
     )
     register_workspace(_entry("ws-a", a, "repo-a"))
-    _sync_stanzas()
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    # A single discovered loss is proven and leaves a genuinely empty candidate.
+    sync_authority_with_registry({'ws-a': '[workspace."ws-a".discovery]\nenabled = true\n'})
     cfg = load_config(repo_root=a)
     _build_global(cfg, load_registry())
     assert _chunks_by_workspace(cfg.index_path).get("ws-a", 0) >= 1
@@ -1132,12 +1135,14 @@ def test_resumed_candidate_rechecks_declared_source_data_loss_guard(tmp_path):
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
-        with pytest.raises(EmptyRebuildError, match="now match 0 files"):
-            rebuild.build_global_index(cfg, load_registry())
+        rebuilt = rebuild.build_global_index(cfg, load_registry())
 
     pointer_after = read_pointer(cfg.index_path)
     assert pointer_after is not None
-    assert pointer_after.generation == pointer_before.generation
+    assert pointer_after.generation == pointer_before.generation + 1 and not rebuilt['dropped']
+    with closing(connections.open_db(cfg.index_path)) as conn:
+        assert conn.execute("SELECT pending FROM ledger_files WHERE source_path='legacy/knowledge.rst'").fetchone()[0] == 'held'
+        assert conn.execute("SELECT count(*) FROM chunks WHERE source_path='legacy/knowledge.rst'").fetchone()[0] > 0
 
 
 def test_scoped_refresh_preserves_an_interrupted_global_candidate(tmp_path):

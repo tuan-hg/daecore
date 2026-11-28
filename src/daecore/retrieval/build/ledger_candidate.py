@@ -15,7 +15,8 @@ from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
-from itertools import islice
+from functools import cache, partial
+from itertools import islice, zip_longest
 from pathlib import Path
 from uuid import uuid4
 
@@ -239,7 +240,7 @@ def check_approval(workspace: CandidateWorkspace, approval: Approval):
     it; return the look."""
     survey = workspace.survey()
     faults = []
-    if '.' in survey.unlisted:
+    if '.' in survey.inaccessible:
         faults.append('its folder cannot be listed')
     if approval.policy_sha256 != workspace.policy.policy_hash:
         faults.append('its rules changed')
@@ -452,19 +453,33 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
             crashpoint('build-pre-manifest')
             watermark = _begun(conn, contract, basis, start=start, serving=serving)
         allow_loss = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
+
+        @cache
+        def recorded(key):
+            return _served(serving, key)
+
+        def previous(key, survey):
+            # A complete survey of a copy can use its own ledger. An empty start, or a later incomplete look
+            # after private turns have run, needs the original evidence for the files the predecessor held.
+            return recorded(key) if serving is not None and (start != 'copy' or not survey.complete) else None
+
         # The policy passes list folders and read no file, so a refusal comes before any file is read.
         # An approved workspace takes its policy from its approval when it settles.
         outcomes = {}
         first_surveys = {}
+        partial_policies = {}
         for workspace in workspaces:
             checkpoint()
             key = workspace.workspace_id
             if key in looked:
                 outcomes[key] = 'ready'
             else:
-                outcome, first = _policy_pass(conn, workspace, now=now, release_held=allow_loss)
+                outcome, first, applied = _policy_pass(conn, workspace, now=now, release_held=allow_loss,
+                                                       predecessor=partial(previous, key))
                 outcomes[key] = outcome
-                if first is not None:
+                if applied and not first.complete:
+                    partial_policies[key] = first
+                elif not applied and first is not None:
                     first_surveys[key] = first
         if adopted:
             _require_unchanged_since_it_began(conn, workspaces, outcomes, record.copied)
@@ -483,19 +498,21 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
                 key = workspace.workspace_id
                 if key in looked:
                     looks[key] = _settle_approved(conn, workspace, approvals[key], looked[key], embed=embedded,
-                                                  now=now, history=serving, checkpoint=checkpoint)
+                                                  now=now, history=serving, checkpoint=checkpoint,
+                                                  predecessor=partial(previous, key))
                 else:
                     looks[key] = _settle(conn, workspace, embed=embedded, now=now, history=serving,
-                                         checkpoint=checkpoint, release_held=allow_loss, first=first_surveys.pop(key, None))
+                                         checkpoint=checkpoint, release_held=allow_loss, first=first_surveys.pop(key, None),
+                                         predecessor=partial(previous, key))
                 progress.update(completed)
         checkpoint()
         outcomes.update({workspace_id: 'approved' if workspace_id in looked else 'settled' for workspace_id in looks})
-        if start != 'copy':
-            lost = _unproven_losses(conn, serving, workspaces, looks)
-            if lost and not allow_loss:
-                more = f' (and {len(lost) - 5} more)' if len(lost) > 5 else ''
-                raise LossNotProven(f'an empty candidate would drop what it could not see: {"; ".join(lost[:5])}{more}')
-            dropped += lost
+        lost = _unproven_losses(conn, serving, workspaces, looks, partial_policies, recorded, copied=start == 'copy')
+        if lost and not allow_loss:
+            kind = 'a copied' if start == 'copy' else 'an empty'
+            more = f' (and {len(lost) - 5} more)' if len(lost) > 5 else ''
+            raise LossNotProven(f'{kind} candidate would drop what it could not see: {"; ".join(lost[:5])}{more}')
+        dropped += lost
         _verify_ledger(conn, state.read_ledger_build_record(conn).copied if start == 'copy' else None, workspaces,
                        outcomes, looks)
         for workspace_id, survey in {**first_surveys, **{k: look.survey for k, look in looks.items()}}.items():
@@ -589,7 +606,7 @@ def _require_unchanged_since_it_began(conn, workspaces: tuple[CandidateWorkspace
     by_id = {workspace.workspace_id: workspace for workspace in workspaces}
     changed = sorted(workspace_id for workspace_id, outcome in outcomes.items() if outcome != 'ready' and _kept_faults(
         conn, copied.get(workspace_id, (_NO_ROWS, None)), workspace_id,
-        by_id[workspace_id].policy.policy_hash if outcome == 'policy deferred' else None))
+        by_id[workspace_id].policy.policy_hash if outcome == 'root unlisted' else None))
     if changed:
         raise CannotContinue(f'the stopped build changed workspaces it can no longer bring up to date: '
                              f'{", ".join(changed)}')
@@ -661,27 +678,28 @@ class _Look:
     policy_owed: bool
 
 
-def _policy_pass(conn, workspace: CandidateWorkspace, *, now: datetime, release_held: bool):
+def _policy_pass(conn, workspace: CandidateWorkspace, *, now: datetime, release_held: bool, predecessor):
     """Bring one workspace's rows under its policy, reading no file, and say whether its files can be brought up
     to date (``ready``) or why its rows are carried as the candidate holds them: ``unavailable`` or
-    ``policy deferred``."""
+    ``root unlisted``."""
     if not _available(workspace):
-        return 'unavailable', None
+        return 'unavailable', None, False
     policy_sha256 = workspace.policy.policy_hash
     # Compare this root's current listing. Checking only the old absolute ignore paths misses a moved root.
     first = workspace.survey()
-    if sweep.needs_policy_pass(conn, workspace.workspace_id, policy_sha256, survey=first):
+    if '.' in first.inaccessible or sweep.needs_policy_pass(conn, workspace.workspace_id, policy_sha256, survey=first):
         passed = sweep.apply_policy(conn, workspace.workspace_id, workspace.root, lambda: first,
                                     policy_sha256=policy_sha256, sources=sweep.workspace_sources(workspace.policy),
-                                    now=now, release_held=release_held)
+                                    now=now, release_held=release_held, predecessor=predecessor)
         if not passed.applied:
-            # Its files wait for a policy pass, and the ingestion step reads none of them before it.
-            return 'policy deferred', first
-        return 'ready', None
-    return 'ready', first
+            # No concurrent writer operates on this private candidate.
+            return 'root unlisted', first, False
+        return 'ready', first, True
+    return 'ready', first, False
 
 
-def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, history, checkpoint, release_held, first) -> _Look:
+def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, history, checkpoint, release_held, first,
+            predecessor) -> _Look:
     """Bring one workspace's rows in the candidate up to its files and return its last look; ``history`` is the
     generation before the candidate, for a file the candidate holds no history of."""
     def survey():
@@ -695,25 +713,23 @@ def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, histor
                                      survey_for=survey, sources=sweep.workspace_sources(workspace.policy),
                                      policy_sha256=workspace.policy.policy_hash,
                                      ignore_rules_for=workspace.ignore_rules, embed=embed, now=now, history=history,
-                                     checkpoint=checkpoint, release_held=release_held)
+                                     checkpoint=checkpoint, release_held=release_held, predecessor=predecessor)
     return _Look(settled.survey, settled.last, settled.policy_owed)
 
 
 def _settle_approved(conn, workspace: CandidateWorkspace, approval: Approval, survey, *, embed, now: datetime,
-                     history, checkpoint) -> _Look:
+                     history, checkpoint, predecessor) -> _Look:
     """Bring an approved workspace's rows in the candidate to exactly the files its approval listed, from
     ``survey``, the look that checked the approval, and return the look its rows are checked against."""
     workspace_id = workspace.workspace_id
     result = sweep.settle_approved(workspace.config, conn, workspace_id, workspace.root, survey, approval.files,
                                    sources=sweep.workspace_sources(workspace.policy),
                                    policy_sha256=approval.policy_sha256, ignore_rules=workspace.ignore_rules(),
-                                   embed=embed, now=now, history=history, checkpoint=checkpoint)
+                                   embed=embed, now=now, history=history, checkpoint=checkpoint, predecessor=predecessor)
     if result is None:
         raise ApprovalStale(f'the approval of {workspace_id} cannot be applied: part of the workspace could not be '
                             f'listed, or a loss could not be proven')
-    return _Look(replace(survey, files={key: seen for key, seen in survey.files.items() if key in approval.files},
-                         empty_declared=survey.empty_declared.intersection(approval.files)),
-                 result, False)
+    return _Look(survey.restricted_to(approval.files), result, False)
 
 
 def _guard_declarations(conn, serving, workspace_id, survey, *, allow_loss):
@@ -726,6 +742,17 @@ def _guard_declarations(conn, serving, workspace_id, survey, *, allow_loss):
         counts = dict(serving.execute(
             "SELECT source, count(*) FROM chunks WHERE workspace_id=? AND origin='declared' "
             "AND memory_id IS NULL GROUP BY source", (workspace_id,))) if serving is not None else {}
+        # A warm build can publish the other files while carrying every passage of an emptied
+        # declaration on held rows. The refusal still protects a build that would actually lose one.
+        for name in unmatched & counts.keys():
+            carried = conn.execute(
+                """SELECT c.id FROM chunks c JOIN ledger_files f USING (workspace_id, source_path)
+                   WHERE c.workspace_id=? AND c.source=? AND c.origin='declared' AND c.memory_id IS NULL
+                   AND f.pending='held' ORDER BY c.id""", (workspace_id, name))
+            previous = serving.execute("SELECT id FROM chunks WHERE workspace_id=? AND source=? AND origin='declared' "
+                                       "AND memory_id IS NULL ORDER BY id", (workspace_id, name))
+            if all(old == new for old, new in zip_longest(previous, carried)):
+                del counts[name]  # Still report the unmatched declaration. None of its passages would be lost.
         by_owner = conn.execute('SELECT origin, source, count(*) FROM chunks WHERE workspace_id=? '
                                 'AND memory_id IS NULL GROUP BY origin, source', (workspace_id,))
         total = sum(n for lane, name, n in by_owner if lane != 'declared' or name not in unmatched)
@@ -771,7 +798,7 @@ def _verify_ledger(conn, copied: dict[str, tuple[str, str | None]] | None, works
     # Only a copy keeps workspaces as it held them; an empty candidate holds only what it read.
     kept = set() if copied is None else (set(copied) | set(outcomes)) - set(looks)
     for workspace_id in sorted(kept):
-        owed = by_id[workspace_id].policy.policy_hash if outcomes.get(workspace_id) == 'policy deferred' else None
+        owed = by_id[workspace_id].policy.policy_hash if outcomes.get(workspace_id) == 'root unlisted' else None
         faults += _kept_faults(conn, copied.get(workspace_id, (_NO_ROWS, None)), workspace_id, owed)
     faults.extend(islice(file_ledger.passage_faults(conn), 5))
     if faults:
@@ -799,23 +826,26 @@ def _settled_faults(conn, workspace: CandidateWorkspace, look: _Look) -> list[st
         if kind == 'missing' and previous == [path, 'folder']:
             raise EmptyRebuildError(f'{workspace_id}: declared folder {path!r} of {name!r} disappeared')
     rows = file_ledger.read_files(conn, workspace_id)
+    for key, expected in look.result.membership_wait.items():
+        if rows.get(key) != expected:
+            faults.append(f'{workspace_id}: {key} changed while its membership was unresolved')
     for key, seen in survey.files.items():
+        if key in look.result.membership_wait:
+            continue  # The comparison withheld this observation; it authorized no row or owner change.
         row = rows.get(key)
         if row is None:
             faults.append(f'{workspace_id}: {key} is selected but has no row')
             continue
         held = (row.lane, row.source_name, row.selected_as)
-        # An owner that rests on an earlier declaration the look could not list stays as it was.
-        provisional = survey.provisional(seen, row.source_name, row.selected_as)
-        chosen = held if provisional else (seen.lane, seen.source_name, seen.spelling)
+        chosen = (seen.lane, seen.source_name, seen.spelling)
         if held != chosen:
             faults.append(f'{workspace_id}: {key} is owned by {held[1] or held[0]}, not {chosen[1] or chosen[0]}')
-        if not provisional and tuple(json.loads(row.selectors)) != survey.selectors.get(key, ()):
+        if tuple(json.loads(row.selectors)) != survey.selectors.get(key, ()):
             faults.append(f'{workspace_id}: {key} has different selecting declarations from its survey')
     for key, row in rows.items():
         # A row the look did not select stays while a loss is owed for it, or where the look could not see.
         if key not in survey.files and row.pending not in file_ledger.LOSS_PENDING and key not in look.result.unexamined \
-                and not sweep.within(key, survey.unlisted):
+                and not sweep.within(key, survey.inaccessible):
             faults.append(f'{workspace_id}: {key} has a row but is neither selected nor owed a loss')
     return faults
 
@@ -845,16 +875,20 @@ def _kept_faults(conn, copied: tuple[str, str | None], workspace_id: str, owed: 
             faults.append(f'{workspace_id} was kept as the copy held it, but its record changed')
         return faults
     after = file_ledger.read_workspace(conn, workspace_id)
-    applied = None if before is None else json.loads(before)['policy_sha256']
-    if after is None or after.policy_owed != owed or after.policy_sha256 != applied:
-        faults.append(f'{workspace_id} does not record the policy it still owes')
+    previous = (file_ledger.LedgerWorkspace(**json.loads(before)) if before is not None else
+                file_ledger.LedgerWorkspace(workspace_id, None, '[]', False))
+    if after is None or '.' not in after.listing.inaccessible:
+        faults.append(f'{workspace_id} does not record its unlisted root')
+    elif after != replace(previous, walk_complete=False, walk_error=after.walk_error, last_sweep_at=after.last_sweep_at,
+                          unlisted_folders=after.unlisted_folders, membership_epoch=after.membership_epoch,
+                          policy_owed=owed if previous.policy_sha256 != owed or previous.policy_owed else None):
+        faults.append(f'{workspace_id} changed work beyond the failed root listing')
     return faults
 
 
-def _unproven_losses(conn, serving, workspaces: tuple[CandidateWorkspace, ...], looks: dict[str, _Look]) -> list[str]:
-    """What an empty candidate would drop of the files the generation before it serves passages of, in the
-    workspaces it read, without proof that they are gone, each as the workspace, the file and why. An approved
-    workspace's look holds only its approved files, so it proves a file the approval did not list ineligible."""
+def _unproven_losses(conn, serving, workspaces: tuple[CandidateWorkspace, ...], looks: dict[str, _Look],
+                     partial_policies, recorded, *, copied: bool) -> list[str]:
+    """A copy must keep an undecided predecessor file intact. An empty start must also prove every omission."""
     if serving is None:
         return []
     lost = []
@@ -863,35 +897,73 @@ def _unproven_losses(conn, serving, workspaces: tuple[CandidateWorkspace, ...], 
         if look is None:
             continue
         workspace_id = workspace.workspace_id
+        # A rule change can interrupt the very first settling sweep. The policy pass already applied its holds.
+        survey = look.survey if look.survey is not None else partial_policies.get(workspace_id)
+        if copied and (survey is None or survey.complete):
+            continue
+        previous = recorded(workspace_id)
+        uncertain = {}
+        if survey is not None and not survey.complete:
+            for key in previous.rows:
+                if why := survey.ownership(key, previous).undecided:
+                    uncertain[key] = why
+        if copied:
+            for key, why in uncertain.items():
+                if (file_ledger.read_file(conn, workspace_id, key) != previous.rows[key]
+                        or not _same_passages(conn, serving, workspace_id, key)):
+                    lost.append(f'{workspace_id}: {key} ({why})')
+            continue
         held = {str(row[0]) for row in conn.execute(
             'SELECT DISTINCT source_path FROM chunks WHERE memory_id IS NULL AND workspace_id = ?', (workspace_id,))}
         # A file the build read and left out, such as one now empty, is proven to have no passages.
-        held |= {key for key, row in file_ledger.read_files(conn, workspace_id).items() if row.verdict == 'left_out'}
+        served = previous.rows
+        held.update(key for key, row in file_ledger.read_files(conn, workspace_id).items()
+                    if row.verdict == 'left_out' or (key in served and served[key].passage_count is None))
         if look.survey is None:
             # No look under the rules the build applied was written, so nothing it does not hold is proven gone.
-            served = _served(serving, workspace_id)
-            lost += [f'{workspace_id}: {key} (not seen under the rules the build applied)'
-                     for key in sorted(served) if key not in held]
+            for key in sorted(served.keys() - held | uncertain.keys()):
+                why = uncertain.get(key, 'not seen under the rules the build applied')
+                lost.append(f'{workspace_id}: {key} ({why})')
             continue
-        found = sweep.unproven_losses(serving, workspace_id, workspace.root, look.survey,
-                                      _served(serving, workspace_id), held,
+        # A private turn before the last look may already have written this key. That is no proof of a carry.
+        held.difference_update(uncertain)
+        found = sweep.unproven_losses(serving, workspace_id, workspace.root, look.survey, previous, held,
                                       anchors=json.loads(file_ledger.read_workspace(conn, workspace_id).declared_anchors))
         lost += [f'{workspace_id}: {key} ({why})' for key, why in sorted(found.items())]
     return lost
 
 
-def _served(serving, workspace_id: str) -> dict[str, file_ledger.LedgerFile]:
-    """The files a generation serves passages of in one workspace, each under a declaration that stored it, or
-    discovered: its passages name the lane, in any layout, whether or not it holds a file ledger."""
-    served: dict[str, file_ledger.LedgerFile] = {}
-    for path, source, lane in serving.execute(
-            'SELECT DISTINCT source_path, source, origin FROM chunks WHERE memory_id IS NULL '
-            'AND workspace_id = ? ORDER BY source_path, source', (workspace_id,)):
+def _same_passages(conn, serving, workspace_id: str, key: str) -> bool:
+    """Compare both indexed passage tables, including their immutable payload references, while a file is held."""
+    for table in ('chunks', 'chunk_parents'):
+        query = f'SELECT * FROM {table} WHERE workspace_id=? AND source_path=? AND memory_id IS NULL ORDER BY id'
+        before = serving.execute(query, (workspace_id, key))
+        after = conn.execute(query, (workspace_id, key))
+        if any(old != new for old, new in zip_longest(before, after)):
+            return False
+    return True
+
+
+def _served(serving, workspace_id: str) -> file_ledger.RecordedMembership:
+    """Prior membership from the generation the build protects. Passage owners survive layouts without a ledger."""
+    current = _holds_ledger(serving)
+    served = file_ledger.read_files(serving, workspace_id) if current else {}
+    # A current ledger supplies every field. Also protect passage keys that an incomplete ledger omitted.
+    missing_row = ('AND NOT EXISTS (SELECT 1 FROM ledger_files f WHERE f.workspace_id = c.workspace_id '
+                   'AND f.source_path = c.source_path)' if current else '')
+    other = {}
+    for path, source, lane, count in serving.execute(
+            'SELECT source_path, source, origin, COUNT(*) FROM chunks c WHERE memory_id IS NULL '
+            f'AND workspace_id = ? {missing_row} GROUP BY source_path, source, origin ORDER BY source_path, source',
+            (workspace_id,)):
         declared = lane == 'declared'
+        if declared and path in served and served[path].lane == 'declared':
+            other.setdefault(path, set()).add(source)
         if path not in served or (declared and served[path].lane == 'discovered'):
             served[str(path)] = file_ledger.LedgerFile(workspace_id, str(path), 'declared' if declared else 'discovered',
-                                                       source if declared else None)
-    return served
+                                                       source if declared else None, passage_count=count)
+    workspace = file_ledger.read_workspace(serving, workspace_id) if current else None
+    return file_ledger.RecordedMembership(served, workspace, other)
 
 
 def _served_workspaces(serving) -> set[str]:
