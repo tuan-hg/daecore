@@ -4,11 +4,12 @@ from __future__ import annotations
 import threading
 import time
 from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
 from daecore import term
-from daecore.term import loader
+from daecore.term import loader, progress
 from tests.term.shape import strip_ansi, terminal_screen
 from tests.term.streams import ColorTTY, Plain, PlainTTY
 
@@ -79,6 +80,21 @@ def test_a_slow_first_batch_shows_its_bar_once_the_hold_ends(monkeypatch):
         deadline = time.monotonic() + 5
         while 'Embedding' not in strip_ansi(stream.getvalue()) and time.monotonic() < deadline:
             time.sleep(0.02)
+        assert terminal_screen(stream.getvalue())[-1].startswith('    Embedding texts... · ')
+
+
+def test_a_slow_first_batch_shows_its_bar_when_the_reveal_timer_wakes_early(monkeypatch):
+    # A timer can wake before the monotonic clock reaches its target; here it wakes 0.1 s early.
+    real_timer = threading.Timer
+    monkeypatch.setattr(progress, 'threading', SimpleNamespace(
+        Timer=lambda delay, function: real_timer(max(0.0, delay - 0.1), function)))
+    monkeypatch.setattr(loader, 'DELAY', 0.2)
+    monkeypatch.setenv('FORCE_COLOR', '1')
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    stream = ColorTTY()
+    with term.Progress('Embedding texts', 10, stream=stream) as bar:
+        bar.update(3)
+        _wait_for(lambda: 'Embedding' in strip_ansi(stream.getvalue()))
         assert terminal_screen(stream.getvalue())[-1].startswith('    Embedding texts... · ')
 
 

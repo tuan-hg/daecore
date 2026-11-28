@@ -582,6 +582,10 @@ class Progress:
             return
 
         def reveal() -> None:
+            # A timer can wake just before the clock the row reads reaches `at`; a repaint then
+            # draws the row blank, and no later repaint comes until the next update.
+            while (left := at - time.monotonic()) > 0:
+                time.sleep(left)
             renderer = self._rich[0] if self._rich is not None else None
             if self._closed or renderer is None or not renderer.live.is_started:
                 return
