@@ -606,6 +606,90 @@ def test_unproven_daemon_identity_is_a_safe_entry_abort(
     assert read_lifecycle_decision().active is False
 
 
+def _exits_on_its_own(monkeypatch, serving_daemon, exit_point: str) -> None:
+    """Make the fixture daemon end its own run (as at the end of its idle grace) at one point of the pause."""
+    def gone() -> None:
+        monkeypatch.setattr(relay_identity, 'tcp_alive', lambda *_a, **_k: False)
+        monkeypatch.setattr(trust, 'owned_daemon_pid', lambda *_a, **_k: None)
+        monkeypatch.setattr(trust, 'daemon_health', lambda *_a, **_k: None)
+
+    if exit_point == 'before_the_pause':
+        looks = []
+        monkeypatch.setattr(relay_identity, 'tcp_alive', lambda *_a, **_k: looks.append(1) or len(looks) == 1)
+        return
+    answer = relay_identity.urlopen
+
+    def respond(request, *, timeout):
+        if exit_point == 'during_the_pause_request' or request.full_url.endswith('/reopen'):
+            gone()
+            raise ConnectionResetError('the daemon exited')
+        reply = answer(request, timeout=timeout)
+        gone()
+        return reply
+
+    monkeypatch.setattr(relay_identity, 'urlopen', respond)
+
+
+@pytest.mark.parametrize('exit_point', ['before_the_pause', 'during_the_pause_request', 'after_pausing'])
+@pytest.mark.parametrize('operation_type', [_RESTORE_OPERATION, 'daecore.internal.runtime.update'])
+def test_a_daemon_that_exits_on_its_own_during_entry_counts_as_stopped(
+    isolated_control, tmp_path, monkeypatch, serving_daemon, exit_point, operation_type,
+) -> None:
+    """The daemon ended its run while being paused: no daemon is left to pause, so entry goes on."""
+    from daecore.paths import home
+    from daecore.relay_support import protocol
+
+    serving_daemon.capabilities = {protocol.UPDATE_WINDOW_CAPABILITY: protocol.UPDATE_WINDOW_VERSION}
+    _exits_on_its_own(monkeypatch, serving_daemon, exit_point)
+    monkeypatch.setattr(fence_module, 'capture_held_identity', lambda _config: (_identity(), None))
+    update = operation_type != _RESTORE_OPERATION
+    with operation_scope(operation_type, initiator=Initiator.INTERNAL if update else Initiator.CLI) as operation:
+        handle = enter_offline_maintenance(
+            _config(tmp_path), operation_context=operation,
+            operation_journal_kind='runtime-update-v1' if update else 'store-restore', operation_journal_id=uuid4().hex,
+            update_read_measurement=([], {}) if update else None,
+        )
+        try:
+            assert handle.manifest.phase is MaintenancePhase.FENCED
+            assert handle.daemon_was_running is True
+            assert serving_daemon.stopped == []
+            with pytest.raises(daemon_locks.LockHeldError):
+                with daemon_locks.acquire_exclusive(home() / 'daemon.lock'):
+                    pytest.fail('the fence went on without holding the daemon lock')
+        finally:
+            handle.defer_to_recovery()
+
+
+def test_an_unanswering_daemon_that_keeps_its_lock_is_not_taken_as_stopped(
+    isolated_control, tmp_path, monkeypatch, serving_daemon,
+) -> None:
+    """A closed port alone proves nothing: the process still holds the lock, so entry stops and clears itself."""
+    from daecore.paths import home
+
+    _exits_on_its_own(monkeypatch, serving_daemon, 'before_the_pause')
+    with daemon_locks.acquire_exclusive(home() / 'daemon.lock'):
+        with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+            with pytest.raises(MaintenanceFenceError, match='process did not exit'):
+                enter_offline_maintenance(
+                    _config(tmp_path), operation_context=operation, timeout_sec=0.5,
+                    operation_journal_kind='store-restore', operation_journal_id=uuid4().hex,
+                )
+    assert read_maintenance_intent() is None
+    assert read_maintenance_manifest() is None
+
+
+def test_a_daemon_that_starts_during_entry_is_refused(isolated_control, tmp_path, monkeypatch, serving_daemon) -> None:
+    looks = []
+    monkeypatch.setattr(relay_identity, 'tcp_alive', lambda *_a, **_k: looks.append(1) or len(looks) > 1)
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+        with pytest.raises(MaintenanceFenceError, match='started during maintenance entry'):
+            enter_offline_maintenance(
+                _config(tmp_path), operation_context=operation,
+                operation_journal_kind='store-restore', operation_journal_id=uuid4().hex,
+            )
+    assert serving_daemon.stopped == [101]
+
+
 def test_ambiguous_entry_failure_leaves_durable_recovery_barrier(
     isolated_control: Path,
     tmp_path: Path,

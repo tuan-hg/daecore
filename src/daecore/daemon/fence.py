@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from daecore import exception_text, file_probe
+from daecore._exclusive_lock import LockHeldError
 from daecore.daemon.frozen_read_window import FrozenReadWindow
 from daecore.daemon.maintenance.completion import MAINTENANCE_RELEASE_KIND, release_completed_work
 from daecore.daemon.maintenance.events import emit_maintenance_event
@@ -541,16 +542,45 @@ class _MaintenanceEntry:
     def _pause_daemon(self) -> None:
         try:
             stopped = self._stop_or_retain_daemon()
-        except SafeMaintenanceEntryError:
-            raise
-        except Exception:
-            self.clean_abort_allowed = False
-            raise
-        self.daemon_stopped = stopped.was_running and self.retained_daemon is None
-        if stopped.was_running is not self.daemon_was_running:
-            raise MaintenanceFenceError(
-                "Daecore service state changed during maintenance entry"
+        except Exception as exc:
+            # An unconfirmed pause keeps the records armed, unless the daemon is proven gone.
+            if not isinstance(exc, SafeMaintenanceEntryError):
+                self.clean_abort_allowed = False
+            if not (self.daemon_was_running and self._exited_on_its_own()):
+                raise
+            self.clean_abort_allowed = True
+            stopped = DaemonStopResult(False, 'Daecore exited on its own while being paused')
+        if stopped.was_running and not self.daemon_was_running:
+            raise MaintenanceFenceError("Daecore started during maintenance entry")
+        if self.daemon_was_running and not stopped.was_running and not self._exited_on_its_own():
+            raise SafeMaintenanceEntryError(
+                "Daecore stopped answering during maintenance entry, but its process did not exit"
             )
+        self.daemon_stopped = stopped.was_running and self.retained_daemon is None
+
+    def _exited_on_its_own(self) -> bool:
+        """Whether the daemon seen at entry ended its own run, as it does at the end of its idle grace.
+
+        Its endpoint must be down and this entry must take ``daemon.lock``, which a daemon holds for its whole
+        life; an exiting daemon has what is left of the entry budget to release it. The lock stays held.
+        """
+        if self.daemon_lock is not None:
+            return True
+        if daemon_service_was_running():
+            return False
+        deadline = time.monotonic() + self._remaining()
+        while True:
+            lock = daemon_lock_context()
+            try:
+                lock.__enter__()
+            except LockHeldError:
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.1)
+                continue
+            self.daemon_lock = lock
+            self.retained_daemon = None
+            return True
 
     def _stop_or_retain_daemon(self) -> DaemonStopResult:
         """Stop the daemon, or keep a capable predecessor paused for frozen reads."""
@@ -567,7 +597,7 @@ class _MaintenanceEntry:
         return DaemonStopResult(daemon is not None, 'retained for frozen reads')
 
     def _take_daemon_lock(self) -> None:
-        if self.retained_daemon is None:
+        if self.retained_daemon is None and self.daemon_lock is None:
             self.daemon_lock = daemon_lock_context()
             self.daemon_lock.__enter__()
 
