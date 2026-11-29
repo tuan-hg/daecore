@@ -1208,6 +1208,68 @@ def test_an_update_whose_entry_died_is_closed_and_its_service_restored(installat
     _closed_unchanged(item, cause='the update stopped before it changed anything')
 
 
+def test_a_pause_left_for_recovery_keeps_its_cause_for_the_closed_update(installation, monkeypatch):
+    """The cause outlives the failed run: recovery shows it instead of a generic interruption."""
+    from daecore.daemon import fence as fence_module
+    from daecore.daemon.fence import MaintenanceFenceError
+
+    item = installation
+
+    def unconfirmed_pause(*_a, **_k):
+        _die_while_entering(item)
+        raise MaintenanceFenceError('Daecore may still be pausing, and the pause could not be cancelled')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fence_module, 'enter_offline_maintenance', unconfirmed_pause)
+        with pytest.raises(MaintenanceFenceError):
+            transaction._execute(item.payload, item.directory)
+    assert read_maintenance_status().active
+    _count_service_starts(monkeypatch)
+    _never_paused_again(monkeypatch)
+
+    transaction._execute(item.payload, item.directory)
+
+    _closed_unchanged(item, cause='Daecore may still be pausing, and the pause could not be cancelled')
+
+
+def test_status_shows_a_closed_update_until_a_later_one_commits(installation, monkeypatch):
+    """Status reads the update's own result, so the cause and fix stay visible after the run that hit them."""
+    item = installation
+    _die_while_entering(item)
+    _count_service_starts(monkeypatch)
+    with monkeypatch.context() as patch:
+        _never_paused_again(patch)
+        transaction._execute(item.payload, item.directory)
+
+    assert update_artifacts.last_update_problem(item.home) == {
+        'status': 'failed', 'repair': 'daecore update',
+        'detail': 'the interrupted update was undone before it changed anything: '
+                  'the update stopped before it changed anything',
+    }
+    payload, directory = update_journal.read_request(update_journal.prepare_request(
+        SimpleNamespace(**{name: item.payload[name] for name in (
+            'candidate_version', 'requested_mode', 'requested_source', 'restart_daemon', 'new_update_state')},
+            predecessor_exe=str(item.candidate / 'Scripts' / 'daecore.exe')),
+        item.candidate))
+    transaction._execute(payload, directory)
+    assert json.loads((directory / 'result.json').read_text())['status'] == 'committed'
+    assert update_artifacts.last_update_problem(item.home) is None
+
+
+@pytest.mark.parametrize('damage', ['unreadable result', 'empty folder', 'stray file'])
+def test_a_damaged_update_receipt_never_breaks_status(tmp_path, damage):
+    """Status reads receipts on every call; one it cannot verify is skipped, never raised."""
+    updates = tmp_path / 'recovery' / 'updates'
+    receipt = updates / ('a' * 32)
+    receipt.mkdir(parents=True)
+    if damage == 'unreadable result':
+        (receipt / 'request.json').write_bytes(b'{')
+        (receipt / 'result.json').write_bytes(b'not json')
+    elif damage == 'stray file':
+        (updates / 'notes.txt').write_bytes(b'x')
+    assert update_artifacts.last_update_problem(tmp_path) is None
+
+
 def test_an_update_that_died_after_its_entry_was_cleared_is_closed_with_its_cause(installation, monkeypatch):
     item = installation
     # Recovery had cleared the entry; the run died before it could close the update.

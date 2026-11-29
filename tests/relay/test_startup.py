@@ -353,6 +353,32 @@ def test_main_stays_up_and_elects_when_the_port_has_no_published_identity(relay,
     assert len(pumped) == 1 and pumped[0]["allow_spawn"] is True
 
 
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_main_says_why_tools_are_late_when_maintenance_was_interrupted(relay, monkeypatch, capsys, interrupted):
+    """A start that first finishes an interrupted update says so, instead of only that Daecore is not answering."""
+    monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
+    monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
+    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
+    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
+    monkeypatch.setattr(
+        relay, "_resolve_daemon_url", lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+    )
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(relay, "maybe_spawn_daemon", lambda *_args: False)
+    monkeypatch.setattr(
+        relay, "_native_maintenance_artifact_refusal",
+        lambda: {"operation": "daecore.internal.runtime.update"} if interrupted else None,
+    )
+    monkeypatch.setattr(relay, "run_relay", lambda **_kwargs: None)
+
+    relay.main()
+
+    err = capsys.readouterr().err
+    assert ("finishing an interrupted update or restore" in err) is interrupted
+    assert ("not answering at 127.0.0.1:7424 yet" in err) is not interrupted
+    assert "run `daecore restart` if they do not" in err
+
+
 def test_main_answers_the_handshake_while_a_slow_start_continues(relay, monkeypatch):
     """The host's handshake deadline starts at launch: a daemon start that
     outlasts the allowance keeps running while the pump answers."""

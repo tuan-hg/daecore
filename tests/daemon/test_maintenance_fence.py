@@ -700,6 +700,9 @@ def test_ambiguous_entry_failure_leaves_durable_recovery_barrier(
 
     monkeypatch.setattr(fence_module, "quiesce_and_stop_daemon", fail_stop)
     monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: True)
+    events = []
+    monkeypatch.setattr(fence_module, "emit_maintenance_event",
+                        lambda kind, *_level, **fields: events.append((kind, fields.get("reason"))))
 
     with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
         with pytest.raises(MaintenanceFenceError, match="outcome is unknown"):
@@ -712,6 +715,8 @@ def test_ambiguous_entry_failure_leaves_durable_recovery_barrier(
 
     assert read_maintenance_intent() is not None
     assert read_maintenance_manifest().phase is MaintenancePhase.RECOVERY_REQUIRED
+    # The event log keeps why the entry was left for recovery, not only the error's type.
+    assert events[-1] == ("maintenance.entry_failed", "daemon quiescence outcome is unknown")
     assert read_lifecycle_decision().active is False
 
 

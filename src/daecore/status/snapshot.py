@@ -8,7 +8,7 @@ from typing import Any
 from daecore import exception_text, file_probe
 from daecore.artifact_observation import ARTIFACT_TIMES
 
-STATUS_SCHEMA_VERSION = 22
+STATUS_SCHEMA_VERSION = 23
 
 # The instants in the daemon's watcher snapshot, as key paths for ``time_utils.shown_times``: status
 # carries the snapshot as ``live_updates``, and sources and sync as ``watcher``.
@@ -124,6 +124,8 @@ class SystemStatusSnapshot:
     settings: dict[str, Any] = field(default_factory=dict)
     old_folder: dict[str, Any] | None = None
     """The folder the last move left, while it is still being removed or still holds other files."""
+    last_update: dict[str, Any] | None = None
+    """How the newest update ended when it did not commit (outcome, cause and fix); a later success clears it."""
 
     schema_version = STATUS_SCHEMA_VERSION
 
@@ -154,6 +156,7 @@ class SystemStatusSnapshot:
             "tool_usage": self.tool_usage,
             "settings": self.settings,
             "old_folder": self.old_folder,
+            "last_update": self.last_update,
         }
 
 
@@ -197,6 +200,13 @@ def _old_folder() -> dict[str, Any] | None:
 
     folder = old_folder()
     return folder.as_dict() if folder is not None and folder.visible else None
+
+
+def _last_update() -> dict[str, Any] | None:
+    from daecore.daemon.update.artifacts import last_update_problem
+    from daecore.paths import home
+
+    return last_update_problem(home())
 
 
 def _home_location_degradation() -> list[str]:
@@ -417,6 +427,7 @@ def build_status_snapshot(
         live_updates=dict(daemon_raw.get('live_updates') or {}),
         settings=settings,
         old_folder=_old_folder(),
+        last_update=_last_update(),
         workspaces=workspace_rows,
         daemon=daemon,
         runtime=runtime,

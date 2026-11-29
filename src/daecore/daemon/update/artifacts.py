@@ -510,6 +510,18 @@ def _last_committed_result(home):
     return item.result
 
 
+def last_update_problem(home) -> dict | None:
+    """How the newest finished update ended when it did not commit: its outcome, cause and fix.
+
+    A later successful update is newer, so it clears this.
+    """
+    completed, _observations = _completed_results(home)
+    if not completed or completed[0].result['status'] == 'committed':
+        return None
+    result = completed[0].result
+    return {'status': result['status'], 'detail': result['detail'], 'repair': result.get('repair')}
+
+
 def verified_model_fingerprint(home) -> str | None:
     """What the newest successful update's model check proved, when every
     model passed it. A newer check that did not pass, or an update that

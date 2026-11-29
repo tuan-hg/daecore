@@ -649,6 +649,14 @@ class _MaintenanceEntry:
         clean_abort = self._abort_records()
         if not clean_abort:
             self._mark_for_recovery()
+            if self.intent is not None:
+                emit_maintenance_event(
+                    "maintenance.entry_failed",
+                    "error",
+                    operation=self.intent.operation,
+                    correlation_id=self.intent.correlation_id,
+                    reason=exception_text.reason(exc),
+                )
         self.operation_context.release_admission_lease()
         if self.daemon_lock is not None:
             self.daemon_lock.__exit__(None, None, None)

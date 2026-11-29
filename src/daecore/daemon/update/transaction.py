@@ -192,9 +192,17 @@ def _run_fenced_update(config, journal: update_journal.Journal, configuration_sh
                 update_read_measurement=update_artifacts.update_read_measurement(paths.home()),
             )
         except Exception as exc:
-            if read_maintenance_status().active or update_journal.read_state(journal.directory) != {
+            unstarted = update_journal.read_state(journal.directory) == {
                 "schema": PROTOCOL_VERSION, "decision": "forward",
-            }:
+            }
+            if read_maintenance_status().active:
+                if unstarted:
+                    # The entry stays for recovery. Keep its cause, which recovery
+                    # then reports when it undoes the entry and closes the update.
+                    with contextlib.suppress(OSError):
+                        journal.record(failure=term.reason(exc))
+                raise
+            if not unstarted:
                 raise
             # Daecore refused to pause and nothing began: like a failure
             # before maintenance, report it and leave no pending update.

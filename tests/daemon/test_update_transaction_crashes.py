@@ -237,6 +237,7 @@ def test_a_starting_service_rolls_back_an_undecided_update_instead_of_finishing_
     """Finishing forward can take minutes, longer than a start may wait; a person's command still finishes it."""
     from daecore.daemon import runtime
     from daecore.daemon.maintenance.status import read_maintenance_status
+    from daecore.daemon.update import artifacts as update_artifacts
     from daecore.daemon.update import journal as update_journal
 
     item = installation
@@ -254,6 +255,7 @@ def test_a_starting_service_rolls_back_an_undecided_update_instead_of_finishing_
     assert runtime.current_target() == item.old
     assert not read_maintenance_status().active
     assert not update_journal.active_path().exists()
+    assert update_artifacts.last_update_problem(item.home)["detail"] == result["detail"]
 
 
 def test_failed_forward_recovery_selects_a_new_rollback_adjudication(installation):

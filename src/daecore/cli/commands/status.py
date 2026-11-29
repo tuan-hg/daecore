@@ -221,6 +221,13 @@ def _resource_rows(snapshot, dot):
     return rows
 
 
+def _update_problem_rows(problem):
+    """Why the newest update did not commit, and its fix; a later successful update removes both."""
+    if not problem:
+        return ()
+    return (('', problem['detail']), *((('', f"fix: {problem['repair']}"),) if problem.get('repair') else ()))
+
+
 def _old_folder_rows(old, dot, *, verbose: bool):
     """The folder the last move left, while it is still being removed or still holds files that were never Daecore's."""
     from daecore.cli.old_folder import describe_old_folder
@@ -512,6 +519,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
     term.panel('Installation', [
         ('state', _installation_state(snapshot).replace('·', dot)),
         ('last update', _last_outcome(snapshot, _LAST_UPDATE, never='none recorded', dot=dot)),
+        *_update_problem_rows(snapshot.last_update),
         ('automatic backup', _automatic_backup(snapshot)),
         ('manual backup', _last_outcome(snapshot, _LAST_BACKUP, dot=dot,
                                         never=f'none yet {dot} daecore memory backup <path>')),

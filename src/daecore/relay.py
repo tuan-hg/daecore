@@ -8515,7 +8515,11 @@ def main() -> None:
         # it cannot identify; the conversation worker announces tools later.
         available = _start_daemon_for_handshake(host, port, spawn_timeout)
         if not available:
+            # The start first finishes or undoes an interrupted update or restore, which says why it is slow.
             stderr_note(
+                "daecore relay: Daecore is finishing an interrupted update or restore before it starts; its "
+                "tools appear once it is done (run `daecore restart` if they do not)."
+                if _native_maintenance_artifact_refusal() is not None else
                 f"daecore relay: Daecore is not answering at {host}:{port} yet; its "
                 "tools appear once it starts (run `daecore restart` if they do not).",
                 bounded=True,

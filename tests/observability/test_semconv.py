@@ -106,6 +106,7 @@ def test_every_literal_daemon_event_name_and_level_is_valid() -> None:
     ('update.core_reuse', 'info', {'disposition': 'build_required'}),
     ('update.build_component', 'info', {'component': 'openssl', 'duration_ms': 812.5}),
     ('maintenance.entry_aborted', 'warn', {'operation': 'update', 'correlation_id': 'c-1', 'reason': 'refused'}),
+    ('maintenance.entry_failed', 'error', {'operation': 'update', 'correlation_id': 'c-1', 'reason': 'unconfirmed'}),
     ('maintenance.identity.unreadable', 'warn', {'reason': 'encrypted store key plane unavailable'}),
 ])
 def test_maintenance_diagnostics_are_recorded_as_emitted(tmp_path, kind, level, fields) -> None:

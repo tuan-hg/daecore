@@ -57,6 +57,17 @@ def test_the_folder_the_last_move_left_is_shown_until_nothing_is_left_to_say(mon
     assert 'old folder' not in _flat(status_snapshot())
 
 
+def test_an_update_that_did_not_commit_shows_its_cause_and_fix_under_its_row(monkeypatch):
+    monkeypatch.setenv('COLUMNS', '200')
+    cause = 'the interrupted update was undone before it changed anything: Daecore may still be pausing'
+    undone = _flat(replace(status_snapshot(), last_update={
+        'status': 'failed', 'detail': cause, 'repair': 'daecore update'}))
+    assert f'last update none recorded {cause} fix: daecore update' in undone
+    assert 'fix:' not in _flat(replace(status_snapshot(), last_update={
+        'status': 'failed-restored', 'detail': 'restored the previous version', 'repair': None}))
+    assert 'fix:' not in _flat(status_snapshot())
+
+
 @pytest.mark.parametrize('width', [32, 60, 100])
 @pytest.mark.parametrize('encoding', ['ascii', 'utf-8'])
 def test_resource_content_survives_narrow_and_plain_terminals(monkeypatch, width, encoding):

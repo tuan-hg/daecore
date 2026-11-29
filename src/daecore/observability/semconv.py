@@ -398,6 +398,11 @@ _DAEMON_EVENTS = {
         'correlation_id': STR,
         'reason': STR,
     }),
+    'maintenance.entry_failed': _schema({
+        'operation': STR,
+        'correlation_id': STR,
+        'reason': STR,
+    }),
     'maintenance.identity.unreadable': _schema({
         'reason': STR,
     }),
