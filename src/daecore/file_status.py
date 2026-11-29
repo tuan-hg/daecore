@@ -20,6 +20,7 @@ _CODE_TEXT = {
     'decoder_reply': 'document reader gave an incorrect result',
     'decoder_start': 'document reader did not start',
     'decoder_failure': 'document reader did not complete the read',
+    'embedding_input': 'embedding stopped with an input error',
     'unsupported': 'format not supported',
     'malformed': 'file is damaged',
     'file_limit': 'file is larger than the size limit',

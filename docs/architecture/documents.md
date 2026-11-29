@@ -307,8 +307,12 @@ writes passage changes, the stored document, filtering metadata and the file's
 ledger row within one database transaction. On an exception
 inside that transaction, rollback preserves the previous file's searchable
 state. For example, an error after writing the new document must not leave its
-outline describing new text while the old passages are still served. Cache
-invalidation belongs to the caller after a completed update.
+outline describing new text while the old passages are still served. An error
+that belongs to the file, such as the embedding model rejecting its text, then
+records a failed attempt that is tried again later, and the update moves on to
+the next file. An error of the index, the disk or the embedding model itself
+stops the update. Cache invalidation belongs to the caller after a completed
+update.
 
 A missing file removes only that workspace path's indexed document and passages,
 subject to the discovered-source evidence checks. It does not erase saved

@@ -12,14 +12,17 @@ from unittest import mock
 
 import numpy as np
 import pytest
+from daecore_core.sqlcipher import dbapi2
 
 from daecore import source_capture
 from daecore.config import load_config
+from daecore.inference.failures import AcceleratorError
 from daecore.retrieval import embedders, file_ingest, rebuild
 from daecore.retrieval.build import source as build_source
 from daecore.storage.index import (
     chunk_projection,
     connections,
+    document_writers,
     file_ledger,
     generations,
     vector_encoding,
@@ -728,6 +731,132 @@ def test_an_index_that_cannot_be_read_stops_the_step_instead_of_failing_the_file
 
     # Nothing is recorded against the file: the failure was the index's, not the document's.
     assert _stored(root, 'guide.md') == before
+
+
+_PLANTED = 'A sentence only the failing file holds.'
+_FILE_FAULTS = {'identity': 'unknown:RuntimeError', 'embedding_input': 'embedding_input'}
+
+
+def _plant(monkeypatch, fault: str):
+    """Make the step's work after the read fail on docs/a.md alone, as ``fault`` names; return what the routes embed
+    with: a build's embedder and a turn's embedding call."""
+    from daecore.inference import failures
+
+    model_failure = {
+        'embedding_input': (ValueError('the input tensor has the wrong shape'), failures.INPUT),
+        'embedding_capacity': (RuntimeError('CUDA out of memory'), failures.CAPACITY),
+    }.get(fault)
+    if model_failure is not None:
+        error = failures.native_failure(model_failure[0], provider='CPUExecutionProvider', operation='run_session')
+        assert error.fault_kind == model_failure[1]
+
+    def model(texts):
+        if model_failure is not None and any(_PLANTED in text for text in texts):
+            raise error
+
+    if fault == 'identity':
+        resolve = chunk_projection.resolve_chunk_id
+
+        def failing(chunk, **kwargs):
+            if chunk.get('source_path') == 'docs/a.md':
+                raise RuntimeError('a planted error in the step')
+            return resolve(chunk, **kwargs)
+
+        monkeypatch.setattr(chunk_projection, 'resolve_chunk_id', failing)
+    elif fault in ('index_write', 'index_generation'):
+        # Only the passage write fails, so recording an attempt instead would succeed and show.
+        write_document = document_writers.write_document
+        error = (dbapi2.OperationalError('disk I/O error') if fault == 'index_write'
+                 else generations.GenerationSnapshotChangedError('the generation changed during the write'))
+
+        def failing_write(conn, document):
+            if document.source_path == 'docs/a.md':
+                raise error
+            return write_document(conn, document)
+
+        monkeypatch.setattr(document_writers, 'write_document', failing_write)
+
+    class Embedder(_Embedder):
+        def embed(self, texts, batch_size=None, parallel=None):
+            model(texts)
+            return super().embed(texts, batch_size, parallel)
+
+    def embed(chunks):
+        model([chunk['content'] for chunk in chunks])
+        return _embed(chunks)
+
+    return Embedder(), embed
+
+
+def _run(route: str, root: Path, embedder, embed) -> None:
+    """Bring both changed files in through ``route``: a build, ``daecore sync``'s check and drain, or a turn for each."""
+    from daecore.server.lifecycle import ServingContext
+
+    if route == 'build':
+        with mock.patch.object(embedders, 'make_embedder', return_value=embedder):
+            result = rebuild.build_global_index(load_config(repo_root=root), load_registry())
+        assert 'publication_incomplete' not in result
+        return
+    config = _served(root)
+    with ServingContext(config) as serving:
+        if route == 'sync':
+            assert serving.file_turns.check_workspace(config, trigger='sync').end == 'complete'
+            serving.file_turns.drain_ready(config, embed=embed)
+        else:
+            for key in ('docs/a.md', 'docs/b.md'):
+                serving.file_turns.observe(config, key, embed=embed)
+
+
+@pytest.mark.parametrize('route', ['build', 'sync', 'turn'])
+@pytest.mark.parametrize('fault', ['identity', 'embedding_input', 'embedding_capacity', 'index_write',
+                                   'index_generation'])
+def test_a_failure_after_the_read_is_the_files_only_when_the_file_owns_it(tmp_path, monkeypatch, route, fault):
+    root = _workspaces(tmp_path, **{'ws-a': {'a.md': _NOTE, 'b.md': _NOTE}})['ws-a']
+    before = _stored(root, 'a.md')
+    (root / 'docs' / 'a.md').write_bytes(_LATER + f'\n{_PLANTED}\n'.encode())
+    (root / 'docs' / 'b.md').write_bytes(_LATER)
+    embedder, embed = _plant(monkeypatch, fault)
+
+    if fault in _FILE_FAULTS:
+        _run(route, root, embedder, embed)
+        failed, other = _stored(root, 'a.md'), _stored(root, 'b.md')['ledger']
+        # The failing file keeps its last good passages and waits the whole schedule; the other file is read.
+        assert failed['chunks'] == before['chunks']
+        row = failed['ledger']
+        assert (row.verdict, row.verdict_fingerprint, row.attempt_cause) == (
+            'indexed', before['ledger'].verdict_fingerprint, _FILE_FAULTS[fault])
+        assert _time(row.next_attempt_at) - _time(row.attempted_at) == file_ingest.FIRST_RETRY
+        assert (other.verdict, other.verdict_fingerprint) == ('indexed', hashlib.sha256(_LATER).hexdigest())
+    else:
+        expected = {'embedding_capacity': AcceleratorError, 'index_write': dbapi2.OperationalError,
+                    'index_generation': generations.GenerationSnapshotChangedError}[fault]
+        with pytest.raises(expected):
+            _run(route, root, embedder, embed)
+        # A failure of the model or of the index stops the operation and is recorded against no file.
+        failed = _stored(root, 'a.md')
+        assert failed['chunks'] == before['chunks']
+        assert (failed['ledger'].verdict_fingerprint, failed['ledger'].attempt_cause) == (
+            before['ledger'].verdict_fingerprint, None)
+        assert _stored(root, 'b.md')['ledger'].attempt_cause is None
+
+
+def test_a_left_out_file_whose_withdrawal_fails_for_its_own_reason_records_an_attempt(tmp_path, monkeypatch):
+    root = _workspaces(tmp_path, **{'ws-a': {'guide.md': _NOTE}})['ws-a']
+    before = _stored(root, 'guide.md')
+    delete_document = document_writers.delete_document
+
+    def failing_withdrawal(conn, workspace_id, source_path):
+        if source_path == 'docs/guide.md':
+            raise ValueError('a planted error withdrawing the passages')
+        return delete_document(conn, workspace_id, source_path)
+
+    monkeypatch.setattr(file_ingest, 'content_locality', lambda _info: 'nonlocal')
+    monkeypatch.setattr(document_writers, 'delete_document', failing_withdrawal)
+    result = _ingest(root, 'guide.md')
+
+    # Leaving the file out failed for a reason of its own: it keeps its passages and is tried again later.
+    assert (result.action, result.cause) == ('attempt', 'unknown:ValueError')
+    assert _stored(root, 'guide.md')['chunks'] == before['chunks']
 
 
 _NAMED = re.compile(r'\b(?:FROM|JOIN|INTO|UPDATE)\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?', re.IGNORECASE)

@@ -89,9 +89,10 @@ left out as unsupported, with the exact limit recorded, and indexing continues
 with the other files. Truncated text is never published as a complete result,
 and the document's earlier indexed copy is removed so the index matches the
 files. Indexing ends with a count of left-out files that points to
-`daecore sources`. A decoder that fails or cannot be stopped, or the
-workspace-wide capture budget, still stops the operation and keeps the previous
-published index.
+`daecore sources`. A decoder that fails or cannot be stopped records a failed
+attempt for that document, which keeps its earlier passages and is read again
+later. The workspace-wide capture budget still stops the operation and keeps the
+previous published index.
 
 | Limit | Ceiling |
 |---|---|
