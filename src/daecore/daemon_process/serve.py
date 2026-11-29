@@ -278,10 +278,13 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
     `streamable_http_path`).
     """
     from daecore.inference.model.assets import enforce_read_only_model_opens
+    from daecore.server import boot_profile
 
     # No scheduler or transport may stage models during daemon startup.
     enforce_read_only_model_opens()
-    if not _recover_workspace_authority():
+    with boot_profile.timed('workspace_authority_recovery'):
+        recovered = _recover_workspace_authority()
+    if not recovered:
         return exit_codes.FAILED
 
     if port is None:
@@ -294,7 +297,8 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
 
     # Singleton guard — must run before the bind probe so that a pre-existing
     # daemon owning the port produces a clean exit rather than an OSError.
-    rc = _check_singleton(host, port, pidfile)
+    with boot_profile.timed('singleton_check'):
+        rc = _check_singleton(host, port, pidfile)
     if rc is not None:
         publish_spawn_outcome('peer-startup' if rc == exit_codes.OK else 'failed')
         return rc
@@ -307,7 +311,9 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
     try:
         # This lock precedes binding and is held through transport cleanup.
         with acquire_exclusive(lock_path):
-            if not startup.pin_configuration():
+            with boot_profile.timed('configuration_pin'):
+                pinned = startup.pin_configuration()
+            if not pinned:
                 return exit_codes.FAILED
             return startup.serve(allow_remote)
     except LockHeldError:

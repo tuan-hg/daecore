@@ -7,6 +7,7 @@ from pathlib import Path
 
 from daecore import exception_text, file_probe
 from daecore.relay_support.diagnostics import stderr_note
+from daecore.server import boot_profile
 from daecore.server import health as server_health
 from daecore.server.lifecycle import get_context
 
@@ -139,7 +140,8 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
     # Pair recovery must finish before startup mutates or accepts any content
     # plane. In particular, a directly launched daemon must not initialize the
     # store while another live process is between runtime/index pointer moves.
-    _reassert_execution_profile()
+    with boot_profile.timed('execution_profile'):
+        _reassert_execution_profile()
 
     from daecore.classifier.installation import read_installation
     from daecore.daemon.classifier_setup import reconcile_absence
@@ -164,9 +166,16 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
         from daecore.daemon.quiescence import background_mutation_unit
 
 
+        admission_started = time.perf_counter()
         with background_mutation_unit("memory-store-initialize") as admitted:
+            boot_profile.stage(
+                'memory_store_admission', (time.perf_counter() - admission_started) * 1000,
+            )
             if admitted:
-                get_context().memory_store().list_records(include_inactive=True)
+                with boot_profile.timed('memory_store_open'):
+                    store = get_context().memory_store()
+                with boot_profile.timed('memory_store_validate'):
+                    store.list_records(include_inactive=True)
     except Exception as exc:  # noqa: BLE001 - health reports an unavailable plane
         stderr_note(f"daecore: memory store initialization skipped ({exc})")
 

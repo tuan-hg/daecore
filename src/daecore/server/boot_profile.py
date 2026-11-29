@@ -1,6 +1,9 @@
 """Bounded startup timing and state observations, independent of resource ownership."""
 from __future__ import annotations
 
+import contextlib
+import time
+
 from daecore import envconf
 from daecore.observability import profile_io
 from daecore.relay_support.diagnostics import stderr_note
@@ -35,6 +38,16 @@ def stage(stage: str, dt_ms: float) -> None:
     if not envconf.get('DAECORE_PROFILE_WARMUP'):
         return
     stderr_note(line)
+
+
+@contextlib.contextmanager
+def timed(name: str):
+    """Emit one ``stage`` for the block's wall time, also when the block raises."""
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        stage(name, (time.perf_counter() - started) * 1000)
 
 
 def state(**state: object) -> None:

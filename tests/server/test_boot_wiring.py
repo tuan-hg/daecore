@@ -22,7 +22,7 @@ from daecore.security import posture
 from daecore.server import boot as server_boot
 from daecore.server import health as server_health
 from daecore.server import lifecycle, transport
-from tests._helpers.boot import isolated_content_plane
+from tests._helpers.boot import boot_stages, isolated_content_plane
 from tests._helpers.serving_index import config_for_index
 
 
@@ -57,6 +57,19 @@ def _event(kind):
             return matches[-1]
         time.sleep(0.01)
     pytest.fail(f'no {kind} event was published: {_events()}')
+
+
+def test_serving_times_the_application_build_before_listening(monkeypatch):
+    async def run(**_kwargs):
+        assert boot_stages() == ['application_build']
+
+    monkeypatch.setattr(server_boot, 'common_boot', lambda **_kwargs: None)
+    _mock_http_server(monkeypatch, run)
+    try:
+        _run_http(listener_failed=threading.Event())
+    finally:
+        lifecycle.close_serving()
+    assert boot_stages() == ['application_build']
 
 
 @pytest.mark.parametrize('primary_site,drain_fails,close_fails', [

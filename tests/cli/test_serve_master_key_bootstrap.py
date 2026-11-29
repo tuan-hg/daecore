@@ -16,6 +16,8 @@ from unittest import mock
 
 import pytest
 
+from tests._helpers.boot import boot_stages
+
 
 def _config():
     """Build a minimal config namespace for mandatory encryption."""
@@ -209,6 +211,13 @@ class ServeKeyMaterialTests:
                 return
             assert rc is None
             assert attempt.outcome() == (None if published else 'failed')
+            # Each step before the listener answers is timed, and the first
+            # /health answer closes the startup clock.
+            assert boot_stages() == [
+                'workspace_authority_recovery', 'singleton_check', 'configuration_pin',
+                'store_filesystems', 'key_bootstrap', 'configuration_ready', 'listener_identity',
+                *(['listener_live'] if published else []),
+            ]
             assert lock_state.snapshot().locked
             listener_failed = run_http.call_args.kwargs['listener_failed']
             assert isinstance(listener_failed, threading.Event)

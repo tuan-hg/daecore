@@ -142,6 +142,21 @@ class TestBootStage:
         assert fields['duration_ms'] == 12.3
         assert isinstance(fields['pid'], int)
 
+    def test_a_timed_step_lands_as_one_stage_even_when_it_fails(self, emitted, monkeypatch):
+        """A start that dies in a step still leaves that step's duration behind."""
+        from daecore.server import boot_profile
+
+        monkeypatch.setattr(boot_profile.profile_io, 'profile_write', lambda _line: None)
+        monkeypatch.delenv('DAECORE_PROFILE_WARMUP', raising=False)
+
+        with pytest.raises(RuntimeError), boot_profile.timed('key_bootstrap'):
+            time.sleep(0.01)
+            raise RuntimeError('key provider unavailable')
+
+        (kind, _level, fields), = emitted
+        assert kind == 'lifecycle.boot_stage' and fields['stage'] == 'key_bootstrap'
+        assert fields['duration_ms'] >= 10.0
+
 
 def test_lifecycle_events_validate_against_the_daemon_schema():
     from daecore.observability.semconv import validate_event_record

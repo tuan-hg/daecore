@@ -120,6 +120,10 @@ class DaemonStartup:
     """
 
     def __init__(self, host, port, pidfile, startup_lease):
+        import time as _time
+
+        # The clock `listener_live` reports against: from here to the first /health answer.
+        self.started_at = _time.perf_counter()
         self.host = host
         self.port = port
         self.pidfile = pidfile
@@ -165,17 +169,22 @@ class DaemonStartup:
         if invalid is not None:
             daemon_note('fail', 'invalid environment variable', detail=invalid)
             return exit_codes.FAILED
+        from daecore.server import boot_profile
         from daecore.storage.database import StoreFsUnsafeError
         try:
-            _ensure_daemon_store_filesystems(self.config)
+            with boot_profile.timed('store_filesystems'):
+                _ensure_daemon_store_filesystems(self.config)
         except StoreFsUnsafeError as exc:
             daemon_note(
                 'fail', 'daemon store filesystem is unsafe', detail=str(exc),
             )
             raise SystemExit(exit_codes.USAGE) from None
         self._observe_home_privacy()
-        self._bootstrap_key()
-        if not self._configuration_ready():
+        with boot_profile.timed('key_bootstrap'):
+            self._bootstrap_key()
+        with boot_profile.timed('configuration_ready'):
+            ready = self._configuration_ready()
+        if not ready:
             return exit_codes.FAILED
         self._check_remote_bind(allow_remote)
         self._probe_bind()
@@ -311,9 +320,13 @@ class DaemonStartup:
             probe.close()
 
     def _run_transport(self):
+        from daecore.server import boot_profile
+
         # Readiness owns model warmup after binding. Publication must not wait
         # for a cold model load or first-run index construction.
-        if not self._prepare_listener():
+        with boot_profile.timed('listener_identity'):
+            prepared = self._prepare_listener()
+        if not prepared:
             return exit_codes.FAILED
         try:
             self._start_publication_workers()
@@ -444,6 +457,11 @@ class DaemonStartup:
             if self.startup_cancel.is_set():
                 return
             if owned_listener:
+                import time as _time
+
+                from daecore.server import boot_profile
+
+                boot_profile.stage('listener_live', (_time.perf_counter() - self.started_at) * 1000)
                 published = self._publish_pidfile()
             else:
                 published = False

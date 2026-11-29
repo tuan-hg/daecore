@@ -9,7 +9,7 @@ import pytest
 from daecore.daemon_process import start as daemon_start
 from daecore.server import boot as server_boot
 from daecore.server.lifecycle import get_context as serving_context
-from tests._helpers.boot import isolated_content_plane
+from tests._helpers.boot import boot_stages, isolated_content_plane
 from tests._helpers.broken_stream import BrokenStream
 
 
@@ -321,6 +321,21 @@ def test_model_cleanup_that_fails_does_not_stop_a_start(monkeypatch):
     server_boot.common_boot(start_lifecycle_services=False)
     assert read_installation().cleanup_pending
     assert 'daecore: classifier model cleanup remains incomplete; run daecore update --models --classifier remove' in notes
+
+
+def test_common_boot_times_each_step_before_the_listener(monkeypatch):
+    """The memory store's admission wait, open and validation read are timed apart."""
+    validated = []
+    serving = isolated_content_plane(monkeypatch)
+    store = SimpleNamespace(list_records=lambda **kwargs: validated.append(kwargs) or [])
+    monkeypatch.setattr(serving, 'memory_store', lambda: store)
+
+    server_boot.common_boot(start_lifecycle_services=False)
+
+    assert boot_stages() == [
+        'execution_profile', 'memory_store_admission', 'memory_store_open', 'memory_store_validate',
+    ]
+    assert validated == [{'include_inactive': True}]
 
 
 def test_a_start_with_no_removal_pending_does_no_classifier_work(monkeypatch):

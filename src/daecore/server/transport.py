@@ -11,6 +11,7 @@ from daecore.classifier.installation import installed
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.protocol import STAYS_OFF_NOTICE, TURNED_OFF_NOTICE
 from daecore.server import boot as server_boot
+from daecore.server import boot_profile
 from daecore.server.application import create_application
 from daecore.server.lifecycle import serving_lifetime
 
@@ -138,7 +139,9 @@ def run_http(
             server_boot.common_boot(start_lifecycle_services=True)
             import anyio
 
-            anyio.run(serve_http, agent_application(), host, port, listener_failed, certificate, private_key)
+            with boot_profile.timed('application_build'):
+                application = agent_application()
+            anyio.run(serve_http, application, host, port, listener_failed, certificate, private_key)
         except BaseException as exc:
             failure = exc
             raise
