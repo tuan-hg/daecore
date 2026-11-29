@@ -1171,60 +1171,56 @@ def _count_service_starts(monkeypatch):
     return started
 
 
+def _never_paused_again(monkeypatch):
+    from daecore.daemon import fence as fence_module
+
+    def pause(*_a, **_k):
+        pytest.fail('recovery started the whole update again')
+
+    monkeypatch.setattr(fence_module, 'enter_offline_maintenance', pause)
+
+
+def _closed_unchanged(item, *, cause: str) -> None:
+    """The update ends as one that never began: old version kept, nothing pending, and the next step named."""
+    result = json.loads((item.directory / 'result.json').read_text())
+    assert result['status'] == 'failed' and result['daemon_restarted'] is False
+    assert result['detail'] == f'the interrupted update was undone before it changed anything: {cause}'
+    assert result['repair'] == 'daecore update'
+    assert update_journal.read_state(item.directory) == {'schema': update_protocol.PROTOCOL_VERSION, 'decision': 'forward'}
+    assert runtime.current_target() == item.old
+    assert not read_maintenance_status().active
+    assert not update_journal.active_path().exists()
+    assert update_artifacts.checkpoint_retention_blockers(item.home) == ()
+
+
 @pytest.mark.parametrize('restart_service', [True, False])
-def test_an_update_whose_entry_died_restores_the_service_and_retries_cleanly(
-    installation, monkeypatch, restart_service,
-):
+def test_an_update_whose_entry_died_is_closed_and_its_service_restored(installation, monkeypatch, restart_service):
+    """Recovery only undoes: running the whole update again takes minutes that a starting service cannot wait."""
     item = installation
     _die_while_entering(item)
     started = _count_service_starts(monkeypatch)
+    _never_paused_again(monkeypatch)
 
     transaction._execute(item.payload, item.directory, restart_service=restart_service)
 
     # A caller that is itself the service starting up gets no second start.
     assert started == ([True] if restart_service else [])
-    result = json.loads((item.directory / 'result.json').read_text())
-    assert result['status'] == 'committed'
-    assert 'interrupted' not in result['detail']
+    _closed_unchanged(item, cause='the update stopped before it changed anything')
 
 
-def test_an_update_that_died_after_its_entry_was_cleared_starts_again(installation, monkeypatch):
+def test_an_update_that_died_after_its_entry_was_cleared_is_closed_with_its_cause(installation, monkeypatch):
     item = installation
-    # Recovery had cleared the entry; the run died before it could start again.
+    # Recovery had cleared the entry; the run died before it could close the update.
     update_journal.Journal.open(item.payload, item.directory).record(
-        decision='rollback', failure='update preparation was interrupted before mutation',
-        daemon_was_running=True,
+        decision='rollback', failure='Daecore may still be pausing', daemon_was_running=True,
     )
     started = _count_service_starts(monkeypatch)
+    _never_paused_again(monkeypatch)
 
     transaction._execute(item.payload, item.directory)
 
     assert started == [True]
-    state = update_journal.read_state(item.directory)
-    assert state['decision'] == 'forward' and state['data_verified'] is True
-    assert json.loads((item.directory / 'result.json').read_text())['status'] == 'committed'
-
-
-def test_a_refused_pause_after_a_died_entry_leaves_no_pending_update(installation, monkeypatch):
-    from daecore.daemon import fence as fence_module
-
-    item = installation
-    _die_while_entering(item)
-    started = _count_service_starts(monkeypatch)
-
-    def refuse(config, **kwargs):
-        raise RuntimeError('Daecore did not confirm the pause and is accepting work again')
-
-    monkeypatch.setattr(fence_module, 'enter_offline_maintenance', refuse)
-    transaction._execute(item.payload, item.directory)
-
-    # The service the dead entry stopped is back, and the refusal reads as an update that never began.
-    assert started == [True]
-    result = json.loads((item.directory / 'result.json').read_text())
-    assert result['status'] == 'failed' and result['daemon_restarted'] is False
-    assert update_journal.read_state(item.directory) == {'schema': update_protocol.PROTOCOL_VERSION, 'decision': 'forward'}
-    assert not read_maintenance_status().active
-    assert not update_journal.active_path().exists()
+    _closed_unchanged(item, cause='Daecore may still be pausing')
 
 
 def test_protocol_probe_executes_installed_bytes_even_from_a_shadow_checkout(tmp_path, monkeypatch):
@@ -1553,12 +1549,8 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     monkeypatch.setattr(model_preparation, 'lease_prepared_models', lease)
     monkeypatch.setattr('daecore.inference.hardware.detect_gpu_hardware', lambda: (True, gpu[0]))
 
-    def update(earlier_check=None):
+    def update():
         payload, directory = update_journal.read_request(update_journal.prepare_request(request, item.candidate))
-        if earlier_check is not None:
-            # An interrupted attempt of this same update already proved its models.
-            update_protocol.write_record(directory / 'state.json',
-                               {**update_journal.read_state(directory), 'model_fingerprint': earlier_check})
         transaction._execute(payload, directory)
         result = json.loads((directory / 'result.json').read_bytes())
         assert result['status'] == 'committed'
@@ -1645,11 +1637,12 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     monkeypatch.setattr(searcher, 'RRF_K_DEFAULT', rrf_k)
     tested = ['GPU 0', 'GPU 0', 'GPU 1', 'GPU 1', 'GPU 1', *['GPU 1'] * (len(loading) + 1)]
     assert prepared == tested
-    # A check that passed only degraded is no evidence, even when an
-    # interrupted attempt of the same update had proved every model ready.
+    # A check that passed only degraded is no evidence, even on the GPU whose
+    # models a verified update proved ready. (An interrupted attempt is closed,
+    # never continued, so its own evidence never reaches a later check.)
     reranker[0] = 'degraded'
     gpu[0] = 'GPU 0'
-    assert 'model_fingerprint' not in update(earlier_check=proved['model_fingerprint'])
+    assert 'model_fingerprint' not in update()
     reranker[0] = 'ready'
     # With no evidence left, a runtime without the preparation source still
     # tests its models: a missing fingerprint never matches missing evidence.

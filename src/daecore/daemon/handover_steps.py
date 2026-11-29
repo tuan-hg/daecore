@@ -48,8 +48,12 @@ def finish_update() -> None:
     outcome = update_dispatch.recover_pending()
     if outcome is None:
         return
-    if outcome.status not in update_journal.RESOLVED_RECOVERY:
+    if not update_dispatch.recovery_settled(outcome):
         raise RuntimeError(outcome.detail)
+    if outcome.status not in update_journal.RESOLVED_RECOVERY:
+        term.step('warn', 'Undid the interrupted update', detail=outcome.detail, fix=outcome.repair,
+                  persistent=True, stream=sys.stdout)
+        return
     term.step('ok', 'Finished the interrupted update', detail=outcome.detail, stream=sys.stdout)
 
 

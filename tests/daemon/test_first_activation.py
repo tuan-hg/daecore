@@ -101,10 +101,19 @@ def test_finishing_an_update_with_nothing_interrupted_is_quiet(monkeypatch, caps
     assert capsys.readouterr().out == ''
 
 
-@pytest.mark.parametrize(('status', 'code'), [('committed', 0), ('failed-restored', 0), ('restoration-failed', 1)])
-def test_finishing_an_update_reports_how_it_ended(monkeypatch, capsys, status, code):
-    outcome = SimpleNamespace(status=status, detail='the recorded outcome')
+@pytest.mark.parametrize(('status', 'pending', 'code'), [
+    ('committed', False, 0), ('failed-restored', False, 0), ('failed', False, 0), ('restoration-failed', True, 1),
+])
+def test_finishing_an_update_reports_how_it_ended(monkeypatch, capsys, status, pending, code):
+    """Only an update still pending fails the step; one recovery closed unchanged names how to retry."""
+    from daecore.daemon.update import journal as update_journal
+
+    if pending:
+        update_journal.active_path().parent.mkdir(parents=True, exist_ok=True)
+        update_journal.active_path().write_text('{}', encoding='utf-8')
+    outcome = SimpleNamespace(status=status, detail='the recorded outcome', repair='daecore update')
     monkeypatch.setattr(update_dispatch, 'recover_pending', lambda: outcome)
     assert entry.main(['finish-update']) == code
     captured = capsys.readouterr()
     assert 'the recorded outcome' in (captured.err if code else captured.out)
+    assert ('daecore update' in captured.out) is (status == 'failed')

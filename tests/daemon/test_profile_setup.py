@@ -120,6 +120,11 @@ def test_same_release_uses_transaction_and_reports_recovery(environment, monkeyp
 
 
 def test_pending_recovery_failure_prevents_a_fresh_candidate(environment, monkeypatch, capsys):
+    from daecore.daemon.update import journal as update_journal
+
+    # A recovery that could not finish keeps its update pending.
+    update_journal.active_path().parent.mkdir(parents=True, exist_ok=True)
+    update_journal.active_path().write_text('{}', encoding='utf-8')
     monkeypatch.setattr(update_dispatch, 'recover_pending',
                         lambda **kw: SimpleNamespace(status='restoration-failed', detail='still fenced'))
     monkeypatch.setattr(setup, 'capture_packages', lambda *a: pytest.fail('must finish recovery first'))

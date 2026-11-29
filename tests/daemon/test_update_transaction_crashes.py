@@ -78,7 +78,8 @@ if sys.argv[1] == 'accepted-write':
     record_id = seed_installed_memory('Record after reopening chose Postgres for the ledger.')
     print(json.dumps({'record_id':record_id}))
 else:
-    tx._execute(request, directory)
+    # Only a starting service runs recovery without restarting the service itself.
+    tx._execute(request, directory, restart_service=sys.argv[1] != 'run-as-starting-service')
     print((directory/'result.json').read_text())
 """
 
@@ -229,6 +230,30 @@ def test_interrupted_preparation_recovers_without_requiring_a_snapshot(installat
     assert json.loads((item.directory / "result.json").read_text())["status"] == "failed-restored"
     assert runtime.current_target() == item.old
     assert not read_maintenance_status().active
+
+
+@pytest.mark.parametrize("boundary", ["update-checkpoint-sealed", "update-projection-converged"])
+def test_a_starting_service_rolls_back_an_undecided_update_instead_of_finishing_it(installation, boundary):
+    """Finishing forward can take minutes, longer than a start may wait; a person's command still finishes it."""
+    from daecore.daemon import runtime
+    from daecore.daemon.maintenance.status import read_maintenance_status
+    from daecore.daemon.update import journal as update_journal
+
+    item = installation
+    crashed = run(item, "run", boundary=boundary)
+    assert crashed.returncode == 97, crashed.stdout + crashed.stderr
+    state = update_journal.read_state(item.directory)
+    assert state.get("preimage_sha256") and not state.get("decided")
+
+    recovered = run(item, "run-as-starting-service")
+
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    result = json.loads((item.directory / "result.json").read_text())
+    assert result["status"] == "failed-restored"
+    assert "run `daecore update` to try again" in result["detail"]
+    assert runtime.current_target() == item.old
+    assert not read_maintenance_status().active
+    assert not update_journal.active_path().exists()
 
 
 def test_failed_forward_recovery_selects_a_new_rollback_adjudication(installation):

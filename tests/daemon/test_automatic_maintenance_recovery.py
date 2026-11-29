@@ -157,6 +157,27 @@ def test_boot_update_recovery_defers_service_start_to_its_caller(monkeypatch):
     assert calls == [False]
 
 
+@pytest.mark.parametrize('pending', [False, True])
+def test_an_update_recovery_closed_unchanged_counts_as_recovered(tmp_path, monkeypatch, pending):
+    """A closed update leaves nothing to recover, so its failed result is news, not a blocked barrier."""
+    from daecore.daemon.update import journal as update_journal
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    if pending:
+        update_journal.active_path().write_text('{}', encoding='utf-8')
+    monkeypatch.setattr('daecore.daemon.automatic_recovery.read_maintenance_status', lambda: _status())
+    monkeypatch.setattr(
+        'daecore.daemon.maintenance.manifest.read_maintenance_manifest',
+        lambda: SimpleNamespace(operation_journal_kind='runtime-update-v1', operation_type='update'),
+    )
+    detail = 'the interrupted update was undone before it changed anything: the pause failed'
+    monkeypatch.setattr('daecore.daemon.update.dispatch.recover_pending',
+                        lambda *, restart_service: SimpleNamespace(status='failed', detail=detail))
+    result = attempt_automatic_maintenance_recovery(restart_daemon=False)
+    assert result.state is (AutomaticRecoveryState.BLOCKED if pending else AutomaticRecoveryState.RECOVERED)
+    assert result.reason == detail
+
+
 @pytest.mark.parametrize('running', [False, True])
 def test_model_recovery_pins_accepted_settings_or_reuses_the_running_daemon(tmp_path, monkeypatch, running):
     from daecore.config import load_config, pin_daemon_config

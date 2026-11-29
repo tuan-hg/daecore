@@ -140,9 +140,16 @@ def recover_pending(*, update_lock=None, restart_service: bool = True):
             lock.release()
 
 
+def recovery_settled(outcome) -> bool:
+    """Whether a recovery left no update pending: it finished one, restored the old version, or closed one
+    that had changed nothing (a ``failed`` result whose request is gone)."""
+    return outcome.status in update_journal.RESOLVED_RECOVERY or not file_probe.path_exists(
+        update_journal.active_path())
+
+
 def unresolved_recovery(update_lock) -> str | None:
     """Finish an interrupted runtime change first; return why it still blocks a new one."""
     recovered = recover_pending(update_lock=update_lock)
-    if recovered is not None and recovered.status not in update_journal.RESOLVED_RECOVERY:
+    if recovered is not None and not recovery_settled(recovered):
         return recovered.detail
     return None
