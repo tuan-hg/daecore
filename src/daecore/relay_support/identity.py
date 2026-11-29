@@ -464,6 +464,12 @@ def _resolve_daemon_url() -> tuple[str, str, int, bool]:
     return resolve_daemon_url(home_location.daecore_home())
 
 
+#: The connect wait for an endpoint where nothing is published. A closed port can
+#: use up the whole wait, about two seconds on Windows, while any listener
+#: answers within milliseconds.
+UNPUBLISHED_PROBE_SEC = 0.25
+
+
 def tcp_alive(host: str, port: int, timeout: float = 2.0) -> bool:
     """Whether a listener accepts a connection within ``timeout``, name resolution included."""
     attempt = pinned_http.HttpAttempt(time.monotonic() + timeout)

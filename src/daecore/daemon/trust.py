@@ -20,7 +20,6 @@ from daecore.relay_support import identity, processes, protocol, runtime_selecti
 # so a daemon busy with startup work is waited out rather than left unproven.
 IDENTITY_PROOF_TIMEOUT_SEC = 5.0
 _HEALTH_TIMEOUT_SEC = 2.0
-_UNPUBLISHED_PROBE_SEC = 0.25
 
 
 def pidfile_path() -> Path:
@@ -108,7 +107,7 @@ def endpoint_taken(host: str, port: int) -> bool:
     published = None if record is None else _pid_published_for(record.fields, host, port)
     if published is not None and processes.pid_is_alive(published):
         return identity.tcp_alive(host, port)
-    return identity.tcp_alive(host, port, timeout=_UNPUBLISHED_PROBE_SEC)
+    return identity.tcp_alive(host, port, timeout=identity.UNPUBLISHED_PROBE_SEC)
 
 
 def _paths_match(left: str | Path, right: str | Path) -> bool:

@@ -541,20 +541,20 @@ class EndpointTakenTests:
 
     def test_nothing_published_takes_the_short_wait(self, waits):
         assert trust.endpoint_taken(HOST, PORT) is False
-        assert waits == [trust._UNPUBLISHED_PROBE_SEC]
+        assert waits == [identity.UNPUBLISHED_PROBE_SEC]
 
     def test_a_process_that_is_gone_takes_the_short_wait(self, home, monkeypatch, waits):
         _publish_pidfile(home)
         monkeypatch.setattr(processes, "pid_is_alive", lambda _pid: False)
 
         assert trust.endpoint_taken(HOST, PORT) is False
-        assert waits == [trust._UNPUBLISHED_PROBE_SEC]
+        assert waits == [identity.UNPUBLISHED_PROBE_SEC]
 
     def test_a_daemon_published_elsewhere_takes_the_short_wait(self, home, waits):
         _publish_pidfile(home, port=PORT + 1)
 
         assert trust.endpoint_taken(HOST, PORT) is False
-        assert waits == [trust._UNPUBLISHED_PROBE_SEC]
+        assert waits == [identity.UNPUBLISHED_PROBE_SEC]
 
     def test_a_real_unpublished_listener_answers_inside_the_short_wait(self, monkeypatch, tmp_path):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))

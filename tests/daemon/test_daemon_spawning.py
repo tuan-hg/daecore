@@ -430,7 +430,7 @@ class SpawnAndWaitBackoffTests:
         monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: True)
 
         assert spawning.spawn_and_wait(HOST, PORT, False) is True
-        probe.assert_called_once_with(HOST, PORT, timeout=trust._UNPUBLISHED_PROBE_SEC)
+        probe.assert_called_once_with(HOST, PORT, timeout=identity.UNPUBLISHED_PROBE_SEC)
 
     @pytest.mark.parametrize('caller_deadline', [False, True])
     def test_graceful_recovery_preserves_the_default_startup_allowance(self, monkeypatch, caller_deadline):
