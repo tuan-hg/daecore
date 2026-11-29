@@ -21,6 +21,7 @@ from daecore.paths import home
 from daecore.relay_support import (
     identity,
     runtime_selection,
+    spawn_records,
     spawn_tracking,
     startup,
     startup_files,
@@ -348,6 +349,25 @@ def spawn_lock(timeout_sec: float = 5.0) -> Iterator[bool]:
         yield False
 
 
+#: How long a settled start's endpoint may take to close after its process exited.
+_SETTLED_ENDPOINT_DOWN_SEC = 2.0
+
+
+def settle_abandoned_start(host: str, port: int) -> bool:
+    """Whether settling a recorded start left the endpoint free.
+
+    A start whose spawner is gone can leave its process on the endpoint
+    without a published identity, which no ownership proof can name.
+    Settlement under the spawn election stops only such processes; a
+    published daemon, or a listener no start recorded, keeps the endpoint.
+    """
+    if not spawn_records.pending_spawn_path(home()).exists():
+        return False
+    with spawn_lock() as settled:
+        pass
+    return settled and replacement.wait_for_endpoint_down(host, port, _SETTLED_ENDPOINT_DOWN_SEC)
+
+
 def _spawn_timeout() -> float:
     """``DAECORE_SPAWN_TIMEOUT`` read as the relay reads it: anything but a finite number means the default."""
     try:
@@ -611,6 +631,7 @@ __all__ = [
     'daemon_interpreter',
     'daemon_spawn_env',
     'peer_spawn_wait_timeout',
+    'settle_abandoned_start',
     'spawn_and_wait',
     'spawn_detached',
     'spawn_lock',

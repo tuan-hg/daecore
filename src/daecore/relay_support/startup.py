@@ -525,6 +525,9 @@ def spawn_daemon_process(
 
 _DAEMON_SPAWN_ELECTION = threading.Lock()
 _DAEMON_SPAWN_POLL_SEC = 0.1
+# How long a listener without a proven identity may take to prove one before
+# a start treats it as occupied: the wait the relay's launch gave it before.
+_OCCUPIED_GRACE_SEC = 5.0
 
 
 def spawn_in_flight() -> bool:
@@ -597,15 +600,22 @@ def _spawn_turn(
     *,
     deadline: float,
 ) -> str:
-    """Return ``ready``, ``lead``, or ``refused`` for one cold-start attempt.
+    """Return ``ready``, ``lead``, ``occupied`` or ``refused`` for one cold-start attempt.
 
     The lifecycle lease is transient coordination. ``daecore enable`` can
     still own it after removing the disable sentinel, and another relay can
     own it while its daemon is starting. Neither case is a failed first call:
     wait inside this caller's existing spawn budget, adopt the peer daemon if
     it appears, or become the spawn leader after the lease clears.
+
+    ``occupied`` is a listener that answers without a published identity and
+    that the election's settlement left in place: a process no start recorded,
+    or another program. A ``serve`` started into it could not bind. A daemon
+    that did publish can answer ``/health`` slowly just after it starts, so a
+    listener first gets ``_OCCUPIED_GRACE_SEC`` to prove its identity.
     """
     last_lifecycle_refusal: dict | None = None
+    occupied_since: float | None = None
     while True:
         refusal = _native_uninstall_spawn_refusal()
         if refusal is not None:
@@ -632,7 +642,14 @@ def _spawn_turn(
             return "ready"
         refusal = _native_lifecycle_spawn_refusal()
         if refusal is None:
-            return "lead"
+            if not identity.tcp_alive(host, port, timeout=identity.UNPUBLISHED_PROBE_SEC):
+                return "lead"
+            now = time.monotonic()
+            occupied_since = now if occupied_since is None else occupied_since
+            if now - occupied_since >= _OCCUPIED_GRACE_SEC or now >= deadline:
+                return "occupied"
+            time.sleep(min(_DAEMON_SPAWN_POLL_SEC, deadline - now))
+            continue
         last_lifecycle_refusal = refusal
         remaining = deadline - time.monotonic()
         if remaining <= 0:

@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -18,7 +19,7 @@ from daecore.daemon import spawning
 from tests._helpers.processes import require_breakaway
 from tests._helpers.runtime_targets import make_runtime_target
 from tests.relay._settlement_trace import traced_settlement
-from tests.relay._support import load_relay
+from tests.relay._support import LOOPBACK, load_relay
 
 relay = load_relay('daecore_relay_settlement')
 
@@ -155,6 +156,87 @@ def _cleanup(attempt):
     if attempt.process is not None:
         attempt.process.wait(timeout=5)
     attempt.close()
+
+
+_LISTENER = (
+    "import socket, sys, time\n"
+    "s = socket.socket()\n"
+    "s.bind(('127.0.0.1', 0))\n"
+    "s.listen()\n"
+    "with open(sys.argv[1] + '.tmp', 'w') as f:\n"
+    "    f.write(str(s.getsockname()[1]))\n"
+    "import os; os.replace(sys.argv[1] + '.tmp', sys.argv[1])\n"
+    "time.sleep(60)\n"
+)
+
+
+def _listening_attempt(tmp_path, *, abandoned):
+    """A recorded start whose child holds a port and never publishes an identity."""
+    port_file = tmp_path / 'port'
+    command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', _LISTENER, str(port_file)]
+    accepted, attempt = relay.spawn_daemon_process(command, env=dict(os.environ), cwd=None, boot_log=None)
+    assert accepted
+    deadline = time.monotonic() + 15
+    while not port_file.exists():
+        assert time.monotonic() < deadline and attempt.process.poll() is None, 'the listener never bound'
+        time.sleep(.05)
+    port = int(port_file.read_text())
+    if abandoned:
+        # The spawner is gone: its recorded start token no longer names a live process.
+        pending = json.loads(attempt.pending_path.read_text())
+        pending['owner'] = {**pending['owner'], 'start': f"gone-{pending['owner']['start']}"}
+        attempt.pending_path.write_text(json.dumps(pending))
+    return attempt, port
+
+
+def test_relay_election_replaces_an_abandoned_start_holding_the_port(isolated_home, tmp_path, monkeypatch):
+    require_breakaway()
+    attempt, port = _listening_attempt(tmp_path, abandoned=True)
+    child = attempt.process
+    started = []
+
+    def start(*_args, **_kwargs):
+        started.append((child.poll() is not None, relay.tcp_alive(LOOPBACK, port)))
+        return True, object()
+
+    for name in (
+        '_native_uninstall_spawn_refusal', '_native_maintenance_artifact_refusal',
+        '_native_lifecycle_spawn_refusal', 'native_home_refusal',
+    ):
+        monkeypatch.setattr(relay, name, lambda *_a, **_k: None)
+    monkeypatch.setattr(relay, 'native_lifecycle_state', lambda: 'enabled')
+    monkeypatch.setattr(relay, '_update_in_progress', lambda: False)
+    monkeypatch.setattr(relay, '_local_daemon_identity', lambda *_a, **_k: bool(started))
+    monkeypatch.setattr(relay, '_daecore_serve_commands', lambda _selection: [['daecore']])
+    monkeypatch.setattr(relay, '_open_daemon_boot_log', lambda _cmd: None)
+    monkeypatch.setattr(relay, 'spawn_daemon_process', start)
+    monkeypatch.setattr(relay, '_wait_local_daemon_identity', lambda *_a, **_k: True)
+    try:
+        assert relay.tcp_alive(LOOPBACK, port)
+        assert relay.maybe_spawn_daemon(LOOPBACK, port, timeout=10.0) is True
+        # Settlement stopped the abandoned process and freed its port before the new start.
+        assert started == [(True, False)]
+        assert not attempt.pending_path.exists()
+    finally:
+        _cleanup(attempt)
+
+
+@pytest.mark.parametrize('abandoned', [True, False])
+def test_package_settlement_frees_only_an_abandoned_starts_port(isolated_home, tmp_path, abandoned):
+    require_breakaway()
+    with socket.socket() as unrecorded:
+        unrecorded.bind((LOOPBACK, 0))
+        unrecorded.listen()
+        # No start recorded this listener: nothing may stop it.
+        assert not spawning.settle_abandoned_start(LOOPBACK, unrecorded.getsockname()[1])
+    attempt, port = _listening_attempt(tmp_path, abandoned=abandoned)
+    try:
+        # A live spawner's start is still in progress and is never stopped.
+        assert spawning.settle_abandoned_start(LOOPBACK, port) is abandoned
+        assert (attempt.process.poll() is not None) is abandoned
+        assert relay.tcp_alive(LOOPBACK, port) is not abandoned
+    finally:
+        _cleanup(attempt)
 
 
 @pytest.mark.parametrize('owned', [True, False])

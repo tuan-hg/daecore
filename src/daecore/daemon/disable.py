@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from daecore import envconf
-from daecore.daemon import replacement, trust
+from daecore.daemon import replacement, spawning, trust
 from daecore.relay_support import processes
 
 
@@ -132,6 +132,13 @@ def stop_disabled_daemon() -> DaemonControlResult:
             else None
         )
         if pid is None:
+            if spawning.settle_abandoned_start(host, port):
+                _drop_stale_pidfile()
+                return DaemonControlResult(
+                    'stopped',
+                    f'{host}:{port} is down; a Daecore start that never '
+                    'published its identity was stopped',
+                )
             if replacement.wait_for_endpoint_down(
                 host, port, _IDENTITY_SETTLE_TIMEOUT_SEC,
             ):

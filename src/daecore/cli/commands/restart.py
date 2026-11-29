@@ -6,9 +6,10 @@ connection. Relays running the reconnect loop ride the swap and the next
 tool call lands on the fresh daemon — no `/mcp` reconnect, no host restart.
 
 The verb composes the launcher's own lifecycle primitives (graceful drain
-request, pidfile-proven termination, spawn-with-backoff, fingerprint-validated
-health) so restart can never drift from what the launcher itself trusts when
-it decides whether a daemon is healthy.
+request, pidfile-proven termination, abandoned-start settlement,
+spawn-with-backoff, fingerprint-validated health) so restart can never drift
+from what the launcher itself trusts when it decides whether a daemon is
+healthy.
 """
 from __future__ import annotations
 
@@ -90,9 +91,8 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
             return is_peer_startup(decision)
         return trust.daemon_trusted(host, port, explicit_url=explicit_url)
 
-    if peer_starting:
-        term.step('info', 'Another Daecore start is in progress', stream=sys.stdout)
-    elif trust.endpoint_taken(host, port):
+    pid: int | None = None
+    if not peer_starting and trust.endpoint_taken(host, port):
         was_running = True
         # Destructive control requires two observations of the same process:
         # the endpoint must answer as Daecore and the trusted local pidfile
@@ -105,19 +105,36 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
             if claims_daecore
             else None
         )
-        if pid is None:
+        # Without that proof, only the spawn election's settlement may stop
+        # a process: one an abandoned start left without a published identity.
+        if pid is None and not spawning.settle_abandoned_start(host, port):
             term.step(
                 'fail', 'Daecore ownership not proven',
                 detail=(
                     f'{host}:{port} is bound, but /health and this '
                     'installation pidfile do not identify the same Daecore '
-                    'process; no process was terminated. Inspect `daecore '
-                    'status`, or set a free [setup.daemon] port in daecore.toml '
-                    'and run `daecore setup`'
+                    'process, and no abandoned Daecore start holds it; no '
+                    'process was terminated. '
+                    + (
+                        "If it is this installation's Daecore, run `daecore "
+                        'disable`, then `daecore enable`'
+                        if claims_daecore
+                        else 'Stop the program using it, or set a free '
+                        '[setup.daemon] port in daecore.toml and run `daecore setup`'
+                    )
                 ),
                 stream=sys.stderr,
             )
             return exit_codes.FAILED
+        if pid is None:
+            term.step(
+                'info', 'Stopped a Daecore start that never published its identity',
+                detail=f'{host}:{port} is free', stream=sys.stdout,
+            )
+
+    if peer_starting:
+        term.step('info', 'Another Daecore start is in progress', stream=sys.stdout)
+    elif pid is not None:
         start = trust.published_start_token(pid)
         flow.stage('apply', 'Draining and stopping Daecore', detail=f'{host}:{port}')
         with term.task('Draining and stopping Daecore', stream=sys.stdout) as step:

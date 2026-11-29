@@ -92,9 +92,17 @@ class RestartFlowTests:
             ),
         }
 
+    def _patches_with_settlement(self, tmp, *, settled=None, **kw):
+        patches = self._patches(tmp, **kw)
+        if settled is not None:
+            patches['_settle_abandoned_start'] = mock.patch(
+                'daecore.daemon.spawning.settle_abandoned_start', return_value=settled,
+            )
+        return patches
+
     def _run(self, *, handler=rc.cmd_restart, **kw):
         with tempfile.TemporaryDirectory() as tmp:
-            patches = self._patches(tmp, **kw)
+            patches = self._patches_with_settlement(tmp, **kw)
             mocks = {name: p.start() for name, p in patches.items()}
             try:
                 code = handler(Namespace())
@@ -128,7 +136,7 @@ class RestartFlowTests:
         """
         out, err = io.StringIO(), io.StringIO()
         with tempfile.TemporaryDirectory() as tmp:
-            patches = self._patches(tmp, **kw)
+            patches = self._patches_with_settlement(tmp, **kw)
             for p in patches.values():
                 p.start()
             try:
@@ -467,6 +475,31 @@ class RestartFlowTests:
         mocks['_request_daemon_replace'].assert_not_called()
         mocks['_terminate_pid'].assert_not_called()
         mocks['_spawn_and_wait_with_backoff'].assert_not_called()
+
+    def test_an_abandoned_start_holding_the_port_is_settled_then_started(self):
+        # No pidfile names the listener, so no signal is licensed; the spawn
+        # election's settlement stopped the process an abandoned start left.
+        code, mocks = self._run(pid=None, settled=True)
+        assert code == 0
+        mocks['_settle_abandoned_start'].assert_called_once_with('127.0.0.1', 7424)
+        mocks['_request_daemon_replace'].assert_not_called()
+        mocks['_terminate_pid'].assert_not_called()
+        mocks['_spawn_and_wait_with_backoff'].assert_called_once()
+
+    def test_an_unowned_daecore_listener_is_refused_with_the_repair_that_works(self):
+        code, _out, err = self._run_streams(pid=None, settled=False)
+        text = ' '.join(err.split())
+        assert code == 1
+        assert 'no abandoned Daecore start holds it' in text
+        assert 'run `daecore disable`, then `daecore enable`' in text
+        assert 'daecore setup' not in text
+
+    def test_a_foreign_listener_is_refused_with_the_port_advice(self):
+        code, _out, err = self._run_streams(daecore_health=False, settled=False)
+        text = ' '.join(err.split())
+        assert code == 1
+        assert 'Stop the program using it' in text
+        assert 'daecore disable' not in text
 
     def test_pidfile_identity_alone_never_licenses_a_signal(self):
         code, mocks = self._run(daecore_health=False)

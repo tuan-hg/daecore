@@ -121,10 +121,10 @@ def test_main_starts_the_pump_without_waiting_for_readiness(relay, monkeypatch):
         lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
     monkeypatch.setattr(relay, "tcp_alive", lambda *a, **k: True)
+    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: True)
     monkeypatch.setattr(
-        relay,
-        "_wait_local_daemon_identity",
-        lambda *_a, **_k: True,
+        relay, "maybe_spawn_daemon",
+        lambda *_a, **_k: pytest.fail("a published daemon needs no start"),
     )
     monkeypatch.setattr(
         relay,
@@ -170,10 +170,10 @@ def test_diagnostic_thread_start_failure_does_not_kill_the_pump(relay, monkeypat
         lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
+    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: True)
     monkeypatch.setattr(
-        relay,
-        "_wait_local_daemon_identity",
-        lambda *_a, **_k: True,
+        relay, "maybe_spawn_daemon",
+        lambda *_a, **_k: pytest.fail("a published daemon needs no start"),
     )
     monkeypatch.setattr(relay.threading, "Thread", _UnstartableThread)
     monkeypatch.setattr(relay, "run_relay", lambda **_kwargs: pumped.append(True))
@@ -321,6 +321,38 @@ def test_main_keeps_the_relay_up_when_the_daemon_is_unavailable(relay, monkeypat
     assert len(pumped) == 1
 
 
+def test_main_stays_up_and_elects_when_the_port_has_no_published_identity(relay, monkeypatch):
+    """A listener that never published, such as a process an abandoned start
+    left behind, goes through the start's election, whose settlement can stop
+    it; the relay never exits on it, so its tools can still appear later."""
+    spawned = []
+    pumped = []
+    monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
+    monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
+    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
+    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
+    monkeypatch.setattr(
+        relay,
+        "_resolve_daemon_url",
+        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+    )
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
+    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: False)
+    monkeypatch.setattr(
+        relay, "maybe_spawn_daemon", lambda *args: bool(spawned.append(args)),
+    )
+    monkeypatch.setattr(
+        relay, "start_readiness_reporter",
+        lambda *_a, **_k: pytest.fail("no daemon to report readiness for"),
+    )
+    monkeypatch.setattr(relay, "run_relay", lambda **kwargs: pumped.append(kwargs))
+
+    relay.main()
+
+    assert spawned == [("127.0.0.1", 7424, 60.0)]
+    assert len(pumped) == 1 and pumped[0]["allow_spawn"] is True
+
+
 def test_main_answers_the_handshake_while_a_slow_start_continues(relay, monkeypatch):
     """The host's handshake deadline starts at launch: a daemon start that
     outlasts the allowance keeps running while the pump answers."""
@@ -402,6 +434,8 @@ def _spawn_guards_open(relay, monkeypatch):
     monkeypatch.setattr(relay, "_native_maintenance_artifact_refusal", lambda: None)
     monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
     monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
+    # Nothing listens yet: a listener without identity would refuse the start.
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
 
 
 def test_native_maintenance_delegates_recovery_to_package_serve(
@@ -422,6 +456,36 @@ def test_native_maintenance_delegates_recovery_to_package_serve(
     monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
 
     assert relay._spawn_turn(LOOPBACK, 7424, deadline=time.monotonic() + 1) == "lead"
+
+
+def test_a_listener_without_identity_is_never_started_into(relay, monkeypatch):
+    """Settlement already ran for the elected caller; whatever still listens
+    unidentified is no start's to replace, and a new `serve` could not bind."""
+    _spawn_guards_open(relay, monkeypatch)
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
+    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: False)
+    monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
+    monkeypatch.setattr(relay, "_OCCUPIED_GRACE_SEC", 0.2)
+    monkeypatch.setattr(
+        relay, "spawn_daemon_process",
+        lambda *_a, **_k: pytest.fail("serve must not be started into an occupied port"),
+    )
+
+    assert relay._spawn_turn(LOOPBACK, 7424, deadline=time.monotonic() + 5) == "occupied"
+    assert relay.maybe_spawn_daemon(LOOPBACK, 7424, timeout=5.0) is False
+
+
+def test_a_listener_that_proves_its_identity_within_the_grace_is_adopted(relay, monkeypatch):
+    """A published daemon can answer /health slowly just after it starts; that
+    is not an occupied port, and its tools belong in the handshake."""
+    _spawn_guards_open(relay, monkeypatch)
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
+    monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
+    answers = iter((False, False, False, True))
+    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: next(answers, True))
+    monkeypatch.setattr(relay.time, "sleep", lambda _seconds: None)
+
+    assert relay._spawn_turn(LOOPBACK, 7424, deadline=time.monotonic() + 10) == "ready"
 
 
 @pytest.mark.parametrize('stream_state', ['open', 'closed', 'broken-pipe'])

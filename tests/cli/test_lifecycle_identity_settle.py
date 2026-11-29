@@ -35,6 +35,25 @@ def test_stop_helper_leaves_a_persistent_anonymous_listener_running(
     assert calls.get('released') is True
 
 
+def test_stop_helper_stops_an_abandoned_start_holding_the_endpoint(tmp_path, monkeypatch):
+    """Settlement, not an ownership proof, stops what an abandoned start left unpublished."""
+    calls = _stop_helper_seams(monkeypatch, tmp_path, tcp_down_ok=False)
+    _anonymous_endpoint(monkeypatch)
+    settled = []
+    monkeypatch.setattr(
+        daemon_control.spawning, 'settle_abandoned_start',
+        lambda host, port: settled.append((host, port)) or True,
+    )
+
+    result = daemon_control.stop_disabled_daemon()
+
+    assert result.status == 'stopped'
+    assert 'never published its identity' in result.detail
+    assert settled == [('127.0.0.1', 7424)]
+    assert calls.get('terminated') is None
+    assert calls.get('released') is True
+
+
 def test_stop_helper_accepts_an_endpoint_that_disappears_during_identity_probe(
     tmp_path, monkeypatch,
 ):

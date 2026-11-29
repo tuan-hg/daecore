@@ -5830,6 +5830,9 @@ def spawn_daemon_process(
 
 _DAEMON_SPAWN_ELECTION = threading.Lock()
 _DAEMON_SPAWN_POLL_SEC = 0.1
+# How long a listener without a proven identity may take to prove one before
+# a start treats it as occupied: the wait the relay's launch gave it before.
+_OCCUPIED_GRACE_SEC = 5.0
 
 
 def spawn_in_flight() -> bool:
@@ -5902,15 +5905,22 @@ def _spawn_turn(
     *,
     deadline: float,
 ) -> str:
-    """Return ``ready``, ``lead``, or ``refused`` for one cold-start attempt.
+    """Return ``ready``, ``lead``, ``occupied`` or ``refused`` for one cold-start attempt.
 
     The lifecycle lease is transient coordination. ``daecore enable`` can
     still own it after removing the disable sentinel, and another relay can
     own it while its daemon is starting. Neither case is a failed first call:
     wait inside this caller's existing spawn budget, adopt the peer daemon if
     it appears, or become the spawn leader after the lease clears.
+
+    ``occupied`` is a listener that answers without a published identity and
+    that the election's settlement left in place: a process no start recorded,
+    or another program. A ``serve`` started into it could not bind. A daemon
+    that did publish can answer ``/health`` slowly just after it starts, so a
+    listener first gets ``_OCCUPIED_GRACE_SEC`` to prove its identity.
     """
     last_lifecycle_refusal: dict | None = None
+    occupied_since: float | None = None
     while True:
         refusal = _native_uninstall_spawn_refusal()
         if refusal is not None:
@@ -5937,7 +5947,14 @@ def _spawn_turn(
             return "ready"
         refusal = _native_lifecycle_spawn_refusal()
         if refusal is None:
-            return "lead"
+            if not tcp_alive(host, port, timeout=UNPUBLISHED_PROBE_SEC):
+                return "lead"
+            now = time.monotonic()
+            occupied_since = now if occupied_since is None else occupied_since
+            if now - occupied_since >= _OCCUPIED_GRACE_SEC or now >= deadline:
+                return "occupied"
+            time.sleep(min(_DAEMON_SPAWN_POLL_SEC, deadline - now))
+            continue
         last_lifecycle_refusal = refusal
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -8465,8 +8482,8 @@ def main() -> None:
 
     available = False
     # Nothing this process can wait for cures a folder Daecore moved away from: the app's entry has
-    # to change. Stopping here also keeps the checks below from blaming Daecore's own service, which
-    # runs from the new folder on the same port, as "another program".
+    # to change. Stopping here also keeps the start below from acting on the old folder while
+    # Daecore's own service runs from the new one on the same port.
     moved = native_home_refusal(missing=False)
     if moved is not None:
         stderr_note(refusal_note(moved), bounded=True)
@@ -8480,14 +8497,22 @@ def main() -> None:
             "daecore relay: Daecore is updating; some tools may be unavailable.",
             bounded=True,
         )
-    elif not tcp_alive(host, port):
-        if explicit:
+    elif explicit:
+        if not tcp_alive(host, port):
             stderr_note(
                 f"daecore relay: nothing answers at the configured Daecore address "
                 f"{host}:{port}; start Daecore there and retry.",
                 bounded=True,
             )
             sys.exit(2)
+        available = True
+    elif _local_daemon_identity(host, port):
+        available = True
+    else:
+        # Not started, or a listener without a published identity. The start's
+        # election first settles a start whose spawner is gone, stopping the
+        # process it left unpublished, and never starts `serve` into a listener
+        # it cannot identify; the conversation worker announces tools later.
         available = _start_daemon_for_handshake(host, port, spawn_timeout)
         if not available:
             stderr_note(
@@ -8495,17 +8520,6 @@ def main() -> None:
                 "tools appear once it starts (run `daecore restart` if they do not).",
                 bounded=True,
             )
-    elif not explicit and not _wait_local_daemon_identity(
-        host, port, min(5.0, max(0.0, spawn_timeout)),
-    ):
-        stderr_note(
-            f"daecore relay: another program is using Daecore's port {host}:{port}; "
-            "stop it, then run `daecore restart`.",
-            bounded=True,
-        )
-        sys.exit(2)
-    else:
-        available = True
 
     if available:
         # Observe the daemon's authenticated readiness boundary WITHOUT

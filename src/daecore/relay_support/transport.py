@@ -435,8 +435,8 @@ def main() -> None:
 
     available = False
     # Nothing this process can wait for cures a folder Daecore moved away from: the app's entry has
-    # to change. Stopping here also keeps the checks below from blaming Daecore's own service, which
-    # runs from the new folder on the same port, as "another program".
+    # to change. Stopping here also keeps the start below from acting on the old folder while
+    # Daecore's own service runs from the new one on the same port.
     moved = startup.native_home_refusal(missing=False)
     if moved is not None:
         diagnostics.stderr_note(startup.refusal_note(moved), bounded=True)
@@ -450,14 +450,22 @@ def main() -> None:
             "daecore relay: Daecore is updating; some tools may be unavailable.",
             bounded=True,
         )
-    elif not identity.tcp_alive(host, port):
-        if explicit:
+    elif explicit:
+        if not identity.tcp_alive(host, port):
             diagnostics.stderr_note(
                 f"daecore relay: nothing answers at the configured Daecore address "
                 f"{host}:{port}; start Daecore there and retry.",
                 bounded=True,
             )
             sys.exit(2)
+        available = True
+    elif identity._local_daemon_identity(host, port):
+        available = True
+    else:
+        # Not started, or a listener without a published identity. The start's
+        # election first settles a start whose spawner is gone, stopping the
+        # process it left unpublished, and never starts `serve` into a listener
+        # it cannot identify; the conversation worker announces tools later.
         available = _start_daemon_for_handshake(host, port, spawn_timeout)
         if not available:
             diagnostics.stderr_note(
@@ -465,17 +473,6 @@ def main() -> None:
                 "tools appear once it starts (run `daecore restart` if they do not).",
                 bounded=True,
             )
-    elif not explicit and not startup._wait_local_daemon_identity(
-        host, port, min(5.0, max(0.0, spawn_timeout)),
-    ):
-        diagnostics.stderr_note(
-            f"daecore relay: another program is using Daecore's port {host}:{port}; "
-            "stop it, then run `daecore restart`.",
-            bounded=True,
-        )
-        sys.exit(2)
-    else:
-        available = True
 
     if available:
         # Observe the daemon's authenticated readiness boundary WITHOUT
