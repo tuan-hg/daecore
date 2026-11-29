@@ -435,14 +435,19 @@ class DaemonStartup:
 
     def publish(self):
         try:
-            owned_listener = self._wait_for_listener()
+            from daecore.daemon.spawning import spawn_timeout
+
+            # A spawner waits this long for publication before it stops an
+            # unpublished child; giving up sooner discards a start it still awaits.
+            window = spawn_timeout()
+            owned_listener = self._wait_for_listener(window)
             if self.startup_cancel.is_set():
                 return
             if owned_listener:
                 published = self._publish_pidfile()
             else:
                 published = False
-                daemon_note('warn', f'{self.host}:{self.port} was not live within 30s',
+                daemon_note('warn', f'{self.host}:{self.port} was not live within {window:g}s',
                              detail='skipping pidfile write')
             # Even an unpublished listener needs an exit path. Arm lifetime
             # accounting before noncritical workers can exhaust thread capacity.
@@ -452,10 +457,10 @@ class DaemonStartup:
             # Maintenance waits for publication to settle, not process lifetime.
             self.startup_lease.release()
 
-    def _wait_for_listener(self):
+    def _wait_for_listener(self, window):
         import os as _os
         import time as _time
-        deadline = _time.monotonic() + 30.0
+        deadline = _time.monotonic() + window
         owned_listener = False
         while (
             _time.monotonic() < deadline

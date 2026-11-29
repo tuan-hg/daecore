@@ -355,8 +355,9 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_SPAWN_TIMEOUT': EnvVar(
         'DAECORE_SPAWN_TIMEOUT', float, 60.0,
-        'Daemon spawn /health probe timeout (sec); ONNX cold start can take '
-        '30-60s on first daemon spawn, so 15s was insufficient',
+        'Seconds a spawner waits for a new daemon to answer /health, and the '
+        'daemon waits for its own listener before publishing its pidfile; '
+        'an ONNX cold start can take 30-60s on first daemon spawn',
         OwnerCategory.DAEMON,
     ),
     'DAECORE_LAUNCHER_SPAWN_BUDGET_SEC': EnvVar(

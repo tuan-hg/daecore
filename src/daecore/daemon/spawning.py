@@ -368,7 +368,7 @@ def settle_abandoned_start(host: str, port: int) -> bool:
     return settled and replacement.wait_for_endpoint_down(host, port, _SETTLED_ENDPOINT_DOWN_SEC)
 
 
-def _spawn_timeout() -> float:
+def spawn_timeout() -> float:
     """``DAECORE_SPAWN_TIMEOUT`` read as the relay reads it: anything but a finite number means the default."""
     try:
         seconds = float(_env_get('DAECORE_SPAWN_TIMEOUT'))
@@ -379,7 +379,7 @@ def _spawn_timeout() -> float:
 
 def peer_spawn_wait_timeout() -> float:
     """Bounded wait budget when another spawner owns the spawn lock."""
-    return min(_spawn_timeout(), 300.0)
+    return min(spawn_timeout(), 300.0)
 
 
 def wait_for_peer_daemon(
@@ -452,7 +452,7 @@ class _DaemonStart:
         self.install_transaction_id = install_transaction_id
         self.caller_deadline = budget_sec is not None
         self.cleanup = cleanup
-        self.base_timeout = _spawn_timeout()
+        self.base_timeout = spawn_timeout()
         self.budget = SpawnBudget(
             float(_env_get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC'))
             if budget_sec is None
@@ -635,6 +635,7 @@ __all__ = [
     'spawn_and_wait',
     'spawn_detached',
     'spawn_lock',
+    'spawn_timeout',
     'wait_for_daemon',
     'wait_for_peer_daemon',
 ]

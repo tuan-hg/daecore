@@ -3,6 +3,11 @@ from __future__ import annotations
 
 import http.client
 import json
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
 
 from daecore.daemon_process import start as daemon_start
 
@@ -59,3 +64,33 @@ def test_listener_ownership_retries_during_partial_http_startup(monkeypatch):
     monkeypatch.setattr('daecore.relay_support.identity.urlopen', partial_response)
 
     assert not daemon_start._daemon_listener_owned('127.0.0.1', 7424, expected_pid=42, certificate='fixture certificate')
+
+
+@pytest.mark.parametrize(('window', 'published'), [('0.5', False), ('3', True)])
+def test_publication_waits_as_long_as_a_spawner_does(monkeypatch, window, published):
+    """A daemon slower to listen than a fixed cutoff, but inside the window its
+    spawner waits, must still publish; one past that window publishes nothing."""
+    monkeypatch.setenv('DAECORE_SPAWN_TIMEOUT', window)
+    answers_at = time.monotonic() + 1.0
+    monkeypatch.setattr(
+        daemon_start, '_daemon_listener_owned', lambda *_a, **_k: time.monotonic() >= answers_at,
+    )
+    notes = []
+    monkeypatch.setattr(daemon_start, 'daemon_note', lambda *args, **kwargs: notes.append((args, kwargs)))
+    released = []
+    startup = daemon_start.DaemonStartup(
+        '127.0.0.1', 7424, None, SimpleNamespace(release=lambda: released.append(True)),
+    )
+    startup.startup_cancel = threading.Event()
+    startup.certificate = 'fixture certificate'
+    lifetimes = []
+    monkeypatch.setattr(startup, '_publish_pidfile', lambda: True)
+    monkeypatch.setattr(startup, '_start_lifetime', lambda value: lifetimes.append(value) and False)
+
+    startup.publish()
+
+    assert lifetimes == [published]
+    assert released == [True]
+    assert bool(notes) is not published
+    if notes:
+        assert notes[0][0][1] == f'127.0.0.1:7424 was not live within {float(window):g}s'
