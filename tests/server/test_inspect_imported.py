@@ -28,7 +28,7 @@ from daecore.server.reply_views import InspectionExtras
 from tests._helpers.evidence_ids import shown
 from tests._helpers.native_import import _config, _file_version, _grant_consent, _wire_home
 
-pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+pytestmark = pytest.mark.usefixtures('canonical_store_authority', 'offline_passage_geometry')
 
 NOTE = '# Notes\n\n## First\nAlpha body words.\n\n## Second\nBeta body words.\n\n## Third\nGamma body words.\n'
 

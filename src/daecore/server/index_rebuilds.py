@@ -235,6 +235,7 @@ class IndexRebuilds:
                     # lease an operator refresh is waiting for.
                 )
             except Exception as exc:  # noqa: BLE001 - classified below for durable evidence
+                from daecore.inference.passage_geometry import PassageGeometryError
                 from daecore.inference.residency import ResidencyEscalationRequired
                 from daecore.retrieval.build.identity import BuildIdentityError
                 from daecore.retrieval.build.state import BuildStateIntegrityError
@@ -247,7 +248,7 @@ class IndexRebuilds:
                     raise
                 if isinstance(exc, IndexKeyUnavailable):
                     category = "index key unavailable"
-                elif isinstance(exc, BuildIdentityError | BuildStateIntegrityError):
+                elif isinstance(exc, BuildIdentityError | PassageGeometryError | BuildStateIntegrityError):
                     category = "build identity invalid"
                 else:
                     category = "build failed"

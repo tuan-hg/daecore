@@ -14,7 +14,6 @@ from daecore.documents.import_markdown import read_import_markdown
 from daecore.documents.ranges import TextRange
 from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES, DocumentLimitExceeded, parsing_budget
 from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
-from daecore.parsers.native import native_file
 
 
 @pytest.fixture
@@ -79,8 +78,12 @@ def test_no_member_for_headings_or_metadata_alone(text, counter):
 ])
 def test_repeated_or_blank_fields_and_lower_headings_never_name_the_file(text, title):
     file = read_import_markdown(text.encode(), 'notes.md')
-    legacy = native_file(text, PurePath('notes.md'))
-    assert (file.title, file.description) == (legacy.title, legacy.description) == (title, None)
+    assert (file.title, file.description) == (title, None)
+
+
+def test_title_falls_back_to_first_h1_then_file_stem():
+    assert read_import_markdown(b'# Notes\n\nA fact.\n', 'MEMORY.md').title == 'Notes'
+    assert read_import_markdown(b'No heading at all.\n', 'MEMORY.md').title == 'MEMORY'
 
 
 def test_overlong_heading_is_source_and_never_frames_a_child(counter):
@@ -109,16 +112,18 @@ def test_old_member_fields_survive_a_task_group_inserted_before_equal_words(coun
 
     def project(text):
         file = read_import_markdown(text.encode(), path)
-        items = members(file, counter)
-        legacy = native_file(text, path)
-        assert (legacy.text, legacy.outline, legacy.title, legacy.description) == (
-            file.document.text, file.outline, file.title, file.description)
-        assert [(m.content, m.header_length, m.section_path, m.words_start, m.words_end) for m in items] == [
-            (p.body, p.header_length, ' > '.join(p.headings), p.start, p.end) for p in legacy.passages]
-        return items
+        return members(file, counter)
 
     original = group('A') + group('B')
     prior = project(original)
+    assert [(m.section_path, m.content[m.header_length:]) for m in prior] == [
+        ('# A', 'scope A.'),
+        ('# A > ## Facts', 'same.'),
+        ('# A > ## Facts', 'same.'),
+        ('# B', 'scope B.'),
+        ('# B > ## Facts', 'same.'),
+        ('# B > ## Facts', 'same.'),
+    ]
     assert prior[1].chunk_hash == prior[2].chunk_hash and prior[1].words_end < prior[2].words_start
     inserted = group('Préface')
     after = project(inserted + original)
@@ -227,3 +232,39 @@ def test_many_small_sections_still_spend_the_importers_file_work_budget(counter)
         result = pack_import(file, counter=counter, max_total_tokens=512,
                              member_byte_limit=MAX_MEMORY_CONTENT_BYTES)
     assert not result.members and result.limit.cause == 'file_limit' and 'work limit' in result.limit.reason
+
+
+def test_heading_inside_fence_is_text_and_leading_indentation_is_preserved(counter):
+    fenced = members(read_import_markdown(b'## Usage\n\n```\n# not a heading\n```\n\nAfter the block.\n', 'f.md'), counter)
+    assert len(fenced) == 1 and '# not a heading' in fenced[0].content[fenced[0].header_length:]
+    indented = members(read_import_markdown(b'## Usage\n\n    pip install daecore\n\nThen run it.\n', 'f.md'), counter)
+    assert [m.content[m.header_length:] for m in indented] == ['    pip install daecore\n\nThen run it.']
+
+
+def test_empty_and_eof_front_matter_keep_following_words_and_file_metadata(counter):
+    kept = members(read_import_markdown(b'---\n---\n\n## Keep\n\nKeep this.\n\n---\n\nTail.\n', 'f.md'), counter)
+    assert [(m.section_path, m.content[m.header_length:]) for m in kept] == [
+        ('## Keep', 'Keep this.'),
+        ('## Keep', 'Tail.'),
+    ]
+    ended = read_import_markdown(b'---\nname: trace\ndescription: Where it ran\n---', 'f.md')
+    assert (ended.title, ended.description, members(ended, counter)) == ('trace', 'Where it ran', ())
+
+
+@pytest.mark.parametrize('block', ['```\ncode one\ncode two\n```', '| a | b |\n|---|---|\n| 1 | 2 |'])
+def test_a_fitting_fence_or_table_stays_whole_after_earlier_text(block, counter):
+    line = 'x' * 50
+    file = read_import_markdown(f'## S\n\n{line}\n\n{block}\n'.encode(), 'f.md')
+    first, second = members(file, counter, 70)
+    assert (first.content[first.header_length:], second.content[second.header_length:]) == (line, block)
+
+
+def test_utf8_bom_and_crlf_produce_identical_members(counter):
+    plain = members(read_import_markdown('# Notes\n\n## A\n\nWords with é.\n'.encode(), 'f.md'), counter)
+    windows = members(
+        read_import_markdown(codecs.BOM_UTF8 + '# Notes\r\n\r\n## A\r\n\r\nWords with é.\r\n'.encode(), 'f.md'),
+        counter,
+    )
+    assert [(m.content, m.header_length, m.words_start, m.words_end) for m in windows] == [
+        (m.content, m.header_length, m.words_start, m.words_end) for m in plain
+    ]

@@ -7,9 +7,11 @@ from pathlib import Path
 import pytest
 
 from daecore import input_budget
+from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
 from daecore.parsers import builtin
 from daecore.parsers.auto import parse_auto_outcome
+from tests._helpers.chunk_geometry import subword_geometry
 from tests._helpers.native_import import _import_native_file
 
 _FRONTMATTER = (
@@ -108,13 +110,15 @@ def test_native_passages_open_with_their_headings_and_start_at_paragraphs(tmp_pa
     """A passage opens with the headings above it and then its own words, cut between paragraphs; the file's
     front matter, title and description are the file's, and no passage repeats them."""
     report, records = _import_native_file(tmp_path, monkeypatch, _memory_text())
+    geometry = subword_geometry()
 
     assert report.records_imported == len(records) > 1
     for record in records:
         content = record.content
         assert content.startswith('# Recall-path trace\n\nParagraph '), content[:120]
         assert record.metadata[HEADER_LENGTH_KEY] == len('# Recall-path trace\n\n')
-        assert len(content) <= input_budget.MAX_SECTION_CHARS
+        assert geometry.counter.count_total(content) <= geometry.max_total_tokens
+        assert len(content.encode('utf-8')) <= MAX_MEMORY_CONTENT_BYTES
         assert 'name: retrieval-trace' not in content and 'Where the recall path' not in content
 
 
@@ -151,16 +155,25 @@ def test_a_short_fact_and_a_giant_heading_both_import_within_bounds(tmp_path, mo
         ('# Notes > ## A', '# Notes\n\n## A\n\ntiny'),
     ]
 
+    geometry = subword_geometry()
     _, huge = _import_native_file(
         tmp_path / 'huge', monkeypatch, '# ' + 'T' * 200_000 + '\n\n## Body\n\nshort body line\n',
     )
     assert len(huge) > 1
-    assert all(len(record.content) <= input_budget.MAX_SECTION_CHARS for record in huge)
+    assert all(
+        geometry.counter.count_total(record.content) <= geometry.max_total_tokens
+        and len(record.content.encode('utf-8')) <= MAX_MEMORY_CONTENT_BYTES
+        for record in huge
+    )
     assert '## Body\n\nshort body line' in [record.content for record in huge]
 
     _, bodiless = _import_native_file(tmp_path / 'bodiless', monkeypatch, '# ' + 'T' * 200_000 + '\n')
     assert len(bodiless) > 1
-    assert all(len(record.content) <= input_budget.MAX_SECTION_CHARS for record in bodiless)
+    assert all(
+        geometry.counter.count_total(record.content) <= geometry.max_total_tokens
+        and len(record.content.encode('utf-8')) <= MAX_MEMORY_CONTENT_BYTES
+        for record in bodiless
+    )
 
 
 def test_default_options_keep_the_windowed_geometry(tmp_path) -> None:

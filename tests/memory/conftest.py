@@ -22,6 +22,12 @@ def _isolate_daecore_home(checked_daecore_home):
     return checked_daecore_home
 
 
+@pytest.fixture(autouse=True)
+def _offline_passage_geometry(offline_passage_geometry):
+    """Keep offline memory tests off model staging; packing tests override this with real tokenizers."""
+    return offline_passage_geometry
+
+
 @pytest.fixture
 def store(tmp_path):
     """A canonical store and its governed exclusion key under ``tmp_path``."""

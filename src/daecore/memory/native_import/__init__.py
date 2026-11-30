@@ -9,8 +9,8 @@ the dedicated host memory directories:
 
 It does not scan rule files, instructions, skills or arbitrary project docs.
 
-Imports land as Daecore generated-memory records. The native-memory parser
-cuts each file into passages along its own headings, and each file's accepted
+Imports land as Daecore generated-memory records. Import mode packs each file
+into token-bounded passages along its own headings, and each file's accepted
 version lists them in order, but they are not embedded into the canonical
 corpus SQLite index during import; recall consumes them through the
 generated-memory store.

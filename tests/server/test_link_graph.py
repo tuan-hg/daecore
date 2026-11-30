@@ -652,7 +652,9 @@ RAW_NOTES = (
 SUMMARY_NOTES = '# Summary\n\nThe summary of everything, see [[MEMORY]].\n'
 
 
-def test_imported_memory_files_are_walked_while_their_source_is_admitted(tmp_path, monkeypatch):
+def test_imported_memory_files_are_walked_while_their_source_is_admitted(
+    tmp_path, monkeypatch, offline_passage_geometry,
+):
     home = _wire_home(monkeypatch, tmp_path)
     folder = home / '.codex' / 'memories'
     folder.mkdir(parents=True)
@@ -837,7 +839,9 @@ def test_continuation_never_uses_an_unavailable_earlier_step_as_evidence(tmp_pat
         assert expired.value.code == 'cursor_expired'
 
 
-def test_an_imported_memory_follows_only_the_links_inside_its_own_passage(tmp_path, monkeypatch):
+def test_an_imported_memory_follows_only_the_links_inside_its_own_passage(
+    tmp_path, monkeypatch, offline_passage_geometry,
+):
     """A section long enough to be two memories gives each the links of its own words."""
     filler = 'These words fill out one paragraph of the notes. ' * 60
     home = _wire_home(monkeypatch, tmp_path)
@@ -877,7 +881,9 @@ def test_an_imported_memory_follows_only_the_links_inside_its_own_passage(tmp_pa
         assert heading in reached(beta) and summary not in reached(beta)
 
 
-def test_an_imported_memory_follows_its_own_links_where_the_file_repeats_its_words(tmp_path, monkeypatch):
+def test_an_imported_memory_follows_its_own_links_where_the_file_repeats_its_words(
+    tmp_path, monkeypatch, offline_passage_geometry,
+):
     """Two memories with the same words each follow the links written in their own place of the file."""
     home = _wire_home(monkeypatch, tmp_path)
     folder = home / '.codex' / 'memories'
@@ -905,7 +911,9 @@ def test_an_imported_memory_follows_its_own_links_where_the_file_repeats_its_wor
             assert summary in _items(_walk(conn, native, memory, consent=admitted, workspaces=(), direction='out'))
 
 
-def test_an_imported_memory_does_not_follow_a_link_its_passage_only_starts(tmp_path, monkeypatch):
+def test_an_imported_memory_does_not_follow_a_link_its_passage_only_starts(
+    tmp_path, monkeypatch, offline_passage_geometry,
+):
     """A line too long for one memory is cut between words; a link whose words span the cut belongs to neither
     memory, so the first one does not follow it."""
     home = _wire_home(monkeypatch, tmp_path)
@@ -913,7 +921,7 @@ def test_an_imported_memory_does_not_follow_a_link_its_passage_only_starts(tmp_p
     folder.mkdir(parents=True)
     words = ['abcdefghijklmnopqrstuv'] * 600
     # The link takes the place of the two words either side of the cut, with its space where theirs was.
-    words[259:261] = ['[abcdefghijklmnopqrstu', 'uv](memory_summary.md)']
+    words[253:255] = ['[abcdefghijklmnopqrstu', 'uv](memory_summary.md)']
     text = f'# Notes\n\n## Long\n\n{" ".join(words)}\n'
     (folder / 'MEMORY.md').write_bytes(text.encode())
     (folder / 'memory_summary.md').write_bytes(SUMMARY_NOTES.encode('utf-8'))

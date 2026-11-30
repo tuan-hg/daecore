@@ -18,6 +18,7 @@ from pathlib import Path
 
 from daecore import envconf, file_probe
 from daecore.config import Config
+from daecore.inference import passage_geometry
 from daecore.memory.projection_outbox import journal_generation_withdrawals
 from daecore.retrieval import sweep
 from daecore.retrieval.build import (
@@ -128,10 +129,10 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
     def current_contract():
         for workspace, approval in approved:
             ledger_candidate.check_approval(workspace, approval)
-        bundle = identity.resolve_staged_embedder_bundle(root_config.embedder_model)
+        bundle = passage_geometry.resolve_staged_embedder_bundle(root_config.embedder_model)
         if bundle is None:
             raise identity.BuildIdentityError('the staged embedder bundle is unavailable at publication')
-        geometry = identity.passage_geometry_for_config(root_config, embedder_bundle_path=bundle)
+        geometry = passage_geometry.passage_geometry_for_config(root_config, embedder_bundle_path=bundle)
         return identity.semantic_contract_for_build(
             root_config, encrypted_index=True, resolved_config_sha256=basis['resolved_config_sha256'],
             embedder_bundle_path=bundle, passage_counter_sha256=geometry.counter.identity,

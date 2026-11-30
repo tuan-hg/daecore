@@ -11,11 +11,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 from daecore import exception_text, file_read
+from daecore.chunking import import_packer
+from daecore.documents import import_markdown
 from daecore.evidence_identity import EvidenceKind, derive
 from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES, InputBudgetExceeded
 from daecore.memory.canonical.imported_file_schema import FileMember, ImportedFile
 from daecore.memory.consent import utc_timestamp
-from daecore.memory.mirrored_documents import decode_mirrored_text
 from daecore.memory.native_import.contracts import (
     NativeImportReport,
     NativeMemoryChunk,
@@ -80,6 +81,7 @@ def _import_file(
     *,
     source_id: str,
     reproject_unchanged: bool,
+    geometry: Any,
 ) -> tuple[set[str], bool]:
     """Import one file as one unit: the passages it holds and its accepted version, or nothing of it.
 
@@ -95,36 +97,56 @@ def _import_file(
             item.path, f'over the {MAX_NATIVE_MEMORY_BYTES}-byte limit for one file',
         ))
         return set(), False
-    try:
-        content = decode_mirrored_text(raw)
-    except ValueError as exc:
-        report.errors.append(f'{item.path}: {exc}')
-        return set(), False
-
     digest = hashlib.sha256(raw).hexdigest()
     report.add_stage_ms('read', (time.perf_counter() - t_read) * 1000.0)
     source_path = str(item.path)
-    from daecore.parsers.native import native_file
 
     t_parse = time.perf_counter()
     try:
-        passages = native_file(content, item.path).passages
+        document = import_markdown.read_import_markdown(raw, item.path)
+    except ValueError as exc:
+        report.errors.append(f'{item.path}: {exc}')
+        return set(), False
     except InputBudgetExceeded:
         raise
     except Exception as exc:  # noqa: BLE001 - a file the parser cannot read keeps its previous passages
         report.errors.append(f'{item.path}: could not be read into passages: {exception_text.reason(exc)}')
         return set(), False
-    chunks = [NativeMemoryChunk(content=passage.body, index=index,
-                                chunk_hash='sha256:' + hashlib.sha256(passage.body.encode('utf-8')).hexdigest(),
-                                section_path=' > '.join(passage.headings) or None,
-                                header_length=passage.header_length,
-                                words_start=passage.start, words_end=passage.end)
-              for index, passage in enumerate(passages)]
+    try:
+        packed = import_packer.pack_import(
+            document,
+            counter=geometry.counter,
+            max_total_tokens=geometry.max_total_tokens,
+            member_byte_limit=MAX_MEMORY_CONTENT_BYTES,
+        )
+    except InputBudgetExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a file the packer cannot read keeps its previous passages
+        report.errors.append(f'{item.path}: could not be read into passages: {exception_text.reason(exc)}')
+        return set(), False
     report.add_stage_ms('parse', (time.perf_counter() - t_parse) * 1000.0)
-    # The parser bounds a passage well under the ceiling for one memory. One that
-    # is not valid memory refuses its file before anything is written; content is
-    # never truncated to fit, and a passage over the ceiling stays refused until
-    # the file changes.
+    if packed.limit is not None:
+        if packed.limit.cause == 'file_limit':
+            report.skipped.append(SkippedItem(item.path, packed.limit.reason))
+        else:
+            report.errors.append(f'{item.path}: {packed.limit.reason}')
+        return set(), False
+    chunks = [
+        NativeMemoryChunk(
+            content=member.content,
+            index=member.index,
+            chunk_hash=member.chunk_hash,
+            section_path=member.section_path,
+            header_length=member.header_length,
+            words_start=member.words_start,
+            words_end=member.words_end,
+        )
+        for member in packed.members
+    ]
+    # Import mode bounds every member to the token and stored-byte ceilings.
+    # Anything that still fails memory validation refuses its file before
+    # anything is written; content is never truncated to fit, and a member over
+    # the ceiling stays refused until the file changes.
     for chunk in chunks:
         try:
             validate_memory_content(chunk.content)

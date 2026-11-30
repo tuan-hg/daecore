@@ -204,12 +204,13 @@ def test_a_registry_revision_rejects_a_stopped_candidate_and_a_new_build_publish
 
 @pytest.mark.parametrize('when', ['before publication', 'during validation'])
 def test_publication_refuses_after_the_sealed_models_bytes_change(tmp_path, when):
+    from daecore.inference import passage_geometry
     from daecore.retrieval.build import identity
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     predecessor = _served(workspaces)
     workspaces.candidate('ws-a')
-    bundle = identity.resolve_staged_embedder_bundle(workspaces.config.embedder_model)
+    bundle = passage_geometry.resolve_staged_embedder_bundle(workspaces.config.embedder_model)
 
     def change_bytes(_candidate):
         (bundle / 'model.onnx').write_bytes(b'different model contents')
@@ -226,13 +227,14 @@ def test_publication_refuses_after_the_sealed_models_bytes_change(tmp_path, when
 
 
 def test_a_later_publication_rechecks_the_geometry_a_sealed_candidate_used(tmp_path, monkeypatch):
+    from daecore.inference import passage_geometry
     from daecore.retrieval.build import identity
     from tests._helpers.chunk_geometry import character_geometry
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     predecessor = _served(workspaces)
     workspaces.candidate('ws-a')
-    monkeypatch.setattr(identity, 'passage_geometry_for_config', lambda *args, **kwargs: character_geometry(limit=512))
+    monkeypatch.setattr(passage_geometry, 'passage_geometry_for_config', lambda *args, **kwargs: character_geometry(limit=512))
 
     with pytest.raises(identity.BuildIdentityError, match='semantic inputs changed'):
         _publish(workspaces)

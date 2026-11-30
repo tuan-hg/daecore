@@ -606,7 +606,7 @@ def _passages_by_source(path: Path, source_path: str) -> dict[str, int]:
 
 @pytest.mark.parametrize('start', ['copy', 'cold', 'fresh'])
 def test_a_file_the_predecessor_stored_under_two_declarations_is_read_once_under_its_first(tmp_path, start):
-    from daecore.retrieval.build.identity import passage_geometry_for_config
+    from daecore.inference.passage_geometry import passage_geometry_for_config
     from daecore.retrieval.build.source import parse_source_path
     from tests._authority_fixtures import sync_authority_with_registry
     from tests._helpers.chunks import project_chunks

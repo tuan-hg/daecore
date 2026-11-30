@@ -362,6 +362,7 @@ def test_connect_completes_a_real_import_under_the_nested_source_lock(
     tmp_path,
     monkeypatch,
     canonical_store_authority,
+    offline_passage_geometry,
     rediscovered_before_write,
 ):
     from daecore.memory.native_import import import_native_memory_sources
@@ -436,6 +437,7 @@ def test_connect_names_an_item_too_large_to_mirror_and_still_completes(
     tmp_path,
     monkeypatch,
     canonical_store_authority,
+    offline_passage_geometry,
 ):
     from daecore.memory.native_import import SkippedItem, import_native_memory_sources
     from daecore.sync.discovery import persist_native_discovery

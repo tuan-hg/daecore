@@ -97,7 +97,16 @@ def setup_hardware(monkeypatch):
 
 
 @pytest.fixture
-def install_commands(monkeypatch):
+def setup_passage_geometry(monkeypatch):
+    """One passage geometry for setup's builds and imports, as the product uses one: the build helper's."""
+    from daecore.inference import passage_geometry
+    from tests._helpers.chunk_geometry import character_geometry
+
+    monkeypatch.setattr(passage_geometry, 'passage_geometry_for_config', lambda *_args, **_kwargs: character_geometry())
+
+
+@pytest.fixture
+def install_commands(monkeypatch, setup_passage_geometry):
     """Replace costly external work, keeping plan construction and application real.
 
     Tests choose command faults and SDK responses at their public boundaries.

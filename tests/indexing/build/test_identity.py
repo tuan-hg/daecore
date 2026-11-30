@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.inference import passage_geometry
 from daecore.retrieval.build import identity as build_identity
 from daecore.retrieval.build.identity import semantic_contract_for_build
 
@@ -101,4 +102,4 @@ def test_stage_embedder_bundle_does_not_construct_inference_session(
         lambda _model_id: str(bundle),
     )
 
-    assert build_identity.stage_embedder_bundle("registered/model") == bundle
+    assert passage_geometry.stage_embedder_bundle("registered/model") == bundle

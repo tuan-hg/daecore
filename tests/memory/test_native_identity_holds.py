@@ -447,7 +447,7 @@ def test_refresh_parses_its_own_capture_and_refuses_a_source_changed_meanwhile(m
     from contextlib import closing, contextmanager
 
     from daecore import file_read
-    from daecore.parsers import native
+    from daecore.documents import import_markdown
 
     (record,) = mirror.sync('# Money\n\nUse Decimal for currency.\n')
     mirror.annotate(record.id, 'Keep the source claim.')
@@ -456,7 +456,7 @@ def test_refresh_parses_its_own_capture_and_refuses_a_source_changed_meanwhile(m
     path = mirror.memories / mirror.FILE
     path.write_text('# Money\n\nUse Decimal for currency. Audit monthly.\n', encoding='utf-8')
     sources = [discover_native_memory_sources(mirror.home)[0]]
-    parse, open_file = native.native_file, file_read.open_checked_regular
+    parse, open_file = import_markdown.read_import_markdown, file_read.open_checked_regular
     reads = []
 
     @contextmanager
@@ -467,13 +467,13 @@ def test_refresh_parses_its_own_capture_and_refuses_a_source_changed_meanwhile(m
                 reads.append(opened)
             yield descriptor
 
-    def changed_while_parsed(content, filepath):
-        filepath.write_bytes(content.replace('Decimal', 'dollars').encode('utf-8'))
-        return parse(content, filepath)
+    def changed_while_parsed(raw, filepath):
+        filepath.write_bytes(raw.replace(b'Decimal', b'dollars'))
+        return parse(raw, filepath)
 
     with monkeypatch.context() as patch:
         patch.setattr(file_read, 'open_checked_regular', counted)
-        patch.setattr(native, 'native_file', changed_while_parsed)
+        patch.setattr(import_markdown, 'read_import_markdown', changed_while_parsed)
         report = import_native_memory_sources(mirror.config, sources)
     # The capture and the unchanged-source check; the parser reads neither.
     assert reads == [path, path]
@@ -488,7 +488,7 @@ def test_refresh_parses_its_own_capture_and_refuses_a_source_changed_meanwhile(m
 def test_a_file_the_parser_cannot_read_keeps_its_passages(mirror, monkeypatch, failure):
     """A parse that fails supplies no replacement: the file is reported and its passages stay as they were, never
     collapsed into one passage holding the whole file."""
-    from daecore.parsers import native
+    from daecore.documents import import_markdown
 
     (original,) = mirror.sync('# Money\n\nUse Decimal for currency.\n')
     (mirror.memories / mirror.FILE).write_bytes(b'# Money\n\nUse Decimal for currency. Audit monthly.\n')
@@ -497,7 +497,7 @@ def test_a_file_the_parser_cannot_read_keeps_its_passages(mirror, monkeypatch, f
         raise failure('transient parser failure')
 
     with monkeypatch.context() as patch:
-        patch.setattr(native, 'native_file', failed_parse)
+        patch.setattr(import_markdown, 'read_import_markdown', failed_parse)
         report = import_native_memory_sources(mirror.config, [discover_native_memory_sources(mirror.home)[0]])
     assert len(report.errors) == 1 and 'could not be read into passages' in report.errors[0], report.errors
     with closing(MemoryStore(mirror.config)) as store:

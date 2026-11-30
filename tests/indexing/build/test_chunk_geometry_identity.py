@@ -10,6 +10,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.processors import TemplateProcessing
 
+from daecore.inference import passage_geometry
 from daecore.inference.model import registry
 from daecore.inference.roles import lora_reranker
 from daecore.inference.sequence_budget import (
@@ -65,7 +66,7 @@ def test_passage_geometry_enforces_registered_reranker_envelope(
         reranker_model="reranker-test",
     )
 
-    geometry = build_identity.passage_geometry_for_config(
+    geometry = passage_geometry.passage_geometry_for_config(
         config,
         embedder_bundle_path=bundle,
     )
@@ -93,7 +94,7 @@ def test_passage_geometry_keeps_unregistered_reranker_query_time_only(
         reranker_model="jinaai/jina-reranker-v1-turbo-en",
     )
 
-    geometry = build_identity.passage_geometry_for_config(
+    geometry = passage_geometry.passage_geometry_for_config(
         config,
         embedder_bundle_path=bundle,
     )
@@ -146,11 +147,11 @@ def test_passage_geometry_counts_distinct_registered_reranker_tokenizer(
         reranker_model="reranker-distinct",
     )
 
-    first = build_identity.passage_geometry_for_config(
+    first = passage_geometry.passage_geometry_for_config(
         config,
         embedder_bundle_path=bundle,
     )
-    second = build_identity.passage_geometry_for_config(
+    second = passage_geometry.passage_geometry_for_config(
         config,
         embedder_bundle_path=bundle,
     )

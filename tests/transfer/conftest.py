@@ -11,6 +11,12 @@ def _no_live_daemon(isolated_daemon_endpoint):
     """Every transfer test runs with the daemon endpoint reported down."""
 
 
+@pytest.fixture(autouse=True)
+def _offline_passage_geometry(offline_passage_geometry):
+    """Keep transfer import tests off model staging."""
+    return offline_passage_geometry
+
+
 @pytest.fixture
 def homes(tmp_path) -> TransferHomes:
     return TransferHomes(tmp_path)

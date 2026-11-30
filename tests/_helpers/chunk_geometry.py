@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
-from daecore.chunking.counter import TokenBatch, TokenOffsets
+from daecore.chunking.counter import CompositeTotalTokenCounter, TokenBatch, TokenOffsets
 from daecore.chunking.geometry import HybridChunkGeometry
 from daecore.retrieval.freshness import build_contract_meta_values
 from daecore.storage.index import metadata
@@ -46,6 +47,22 @@ def character_geometry(limit: int = 1024) -> HybridChunkGeometry:
         counter=CharacterCounter(),
         max_total_tokens=limit,
     )
+
+
+@lru_cache(maxsize=4)
+def subword_geometry(limit: int = 1024) -> HybridChunkGeometry:
+    """Offline subword-scale counter for import tests that do not stage model files."""
+    from tokenizers import Regex, Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Sequence, Split, Whitespace
+
+    encoder = Tokenizer(WordLevel(vocab={'?': 0}, unk_token='?'))
+    encoder.pre_tokenizer = Sequence([Whitespace(), Split(Regex('.{1,6}'), behavior='isolated')])
+    counter = CompositeTotalTokenCounter(
+        encoders={'subwords': encoder},
+        artifact_sha256={'subwords': '0' * 64},
+    )
+    return HybridChunkGeometry(counter=counter, max_total_tokens=limit)
 
 
 def stamp_build_contract_meta(conn, geometry: HybridChunkGeometry) -> None:

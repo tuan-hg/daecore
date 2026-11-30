@@ -9,16 +9,16 @@ from daecore.storage.index import schema
 
 def install_controlled_embedder_assets(root: Path, monkeypatch) -> Path:
     """Keep model I/O out of builds that supply their own embedding double."""
-    from daecore.retrieval.build import identity
+    from daecore.inference import passage_geometry
     from tests._helpers.chunk_geometry import character_geometry
 
     bundle = root / 'bundle'
     bundle.mkdir(parents=True, exist_ok=True)
     (bundle / 'model.onnx').write_bytes(b'controlled build model')
     for name in ('stage_embedder_bundle', 'resolve_staged_embedder_bundle'):
-        monkeypatch.setattr(identity, name, lambda *_args, **_kwargs: bundle)
+        monkeypatch.setattr(passage_geometry, name, lambda *_args, **_kwargs: bundle)
     monkeypatch.setattr(
-        identity, 'passage_geometry_for_config', lambda *_args, **_kwargs: character_geometry(),
+        passage_geometry, 'passage_geometry_for_config', lambda *_args, **_kwargs: character_geometry(),
     )
     return bundle
 

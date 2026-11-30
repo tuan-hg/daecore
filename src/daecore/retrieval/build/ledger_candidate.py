@@ -26,6 +26,7 @@ from daecore.config import Config
 from daecore.digests import is_sha256
 from daecore.eligibility import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
+from daecore.inference import passage_geometry
 from daecore.retrieval import embedders, freshness, sweep
 from daecore.retrieval.build import (
     candidate,
@@ -315,7 +316,7 @@ def ledger_start(root_config: Config, *, workspaces: tuple[CandidateWorkspace, .
 
 
 def _geometry_and_contract(root_config, workspaces, bundle):
-    geometry = identity.passage_geometry_for_config(root_config, embedder_bundle_path=bundle)
+    geometry = passage_geometry.passage_geometry_for_config(root_config, embedder_bundle_path=bundle)
     contract = identity.semantic_contract_for_workspaces(
         root_config, (workspace.config for workspace in workspaces if workspace.config is not None),
         geometry=geometry, embedder_bundle_path=bundle)
@@ -333,7 +334,7 @@ def can_copy_served_index(config: Config) -> bool:
         path, broken = global_build.resolve_rebuild_source(config.index_path)
         if broken or not file_probe.path_exists(path):
             return False
-        bundle = identity.resolve_staged_embedder_bundle(config.embedder_model)
+        bundle = passage_geometry.resolve_staged_embedder_bundle(config.embedder_model)
         if bundle is None:
             return False
         # Workspace membership does not affect copy eligibility. Only the build needs that part of the contract.
@@ -349,7 +350,7 @@ def _start(root_config: Config, workspaces: tuple[CandidateWorkspace, ...], serv
            approvals: Mapping[str, Approval] | None, restore: str | None, scope: str | None, requested_workspace: str | None) -> LedgerStart:
     if scope is not None and tuple(ws.workspace_id for ws in workspaces) != (scope,):
         raise ValueError('a scoped build must take exactly the named workspace')
-    bundle = identity.stage_embedder_bundle(root_config.embedder_model)
+    bundle = passage_geometry.stage_embedder_bundle(root_config.embedder_model)
     geometry, contract = _geometry_and_contract(root_config, workspaces, bundle)
     reason = (_copy_refusal(serving, serving_path, contract, geometry, target_encryption_key)
               if reuse_inference_artifacts else None)

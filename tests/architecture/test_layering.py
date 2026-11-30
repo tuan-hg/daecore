@@ -180,7 +180,7 @@ ALLOWED: dict[str, set[str]] = {
                   "request_deadline"},  # Caller expiry cannot become model degradation.
     # operations: guarded store writers require admitted operation authority.
     "memory": {
-        "assurance", "classifier", "evidence_dates",
+        "assurance", "chunking", "classifier", "evidence_dates",
         "observability",  # The store lease records how long each operation held it.
         "operations", "storage", "workspace", "request_deadline",  # Passive reads share the request's stop.
     },

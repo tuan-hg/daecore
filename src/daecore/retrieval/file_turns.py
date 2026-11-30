@@ -51,7 +51,7 @@ class _TurnIndex:
 
     def open(self, config, *, shared):
         from daecore.inference import profile
-        from daecore.retrieval.build.identity import passage_geometry_for_config
+        from daecore.inference.passage_geometry import passage_geometry_for_config
         from daecore.retrieval.file_passages import check_index_contracts
 
         if shared:

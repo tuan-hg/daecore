@@ -105,7 +105,7 @@ def test_delta_does_not_insert_parser_rows_removed_by_canonicalization(
     with (
         _stub_embedder(),
         patch(
-            "daecore.retrieval.build.identity.passage_geometry_for_config",
+            "daecore.inference.passage_geometry.passage_geometry_for_config",
             return_value=_EmptyCanonicalGeometry(),
         ),
     ):

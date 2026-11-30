@@ -1392,8 +1392,8 @@ def test_large_native_file_preserves_parser_chunks(tmp_path, monkeypatch):
         for record in records
     )
     # Cut only at line ends: every line lands whole in exactly one passage.
-    assert all(set(record.content.split('\n')) == {'stable memory line'} for record in records)
-    assert sum(record.content.count('\n') + 1 for record in records) == 5000
+    assert all(set(record.content.splitlines()) == {'stable memory line'} for record in records)
+    assert sum(len(record.content.splitlines()) for record in records) == 5000
 
 
 def test_a_store_names_only_what_its_rules_do_not_cover(tmp_path, monkeypatch):

@@ -59,7 +59,9 @@ def test_the_reference_index_stays_true_to_the_store_through_withdrawal_and_eras
         assert faults() == (0, 0, 0, 0)
 
 
-def test_a_real_import_withdrawn_and_returned_leaves_a_store_with_no_fault(tmp_path, monkeypatch):
+def test_a_real_import_withdrawn_and_returned_leaves_a_store_with_no_fault(
+    tmp_path, monkeypatch, offline_passage_geometry,
+):
     """A withdrawn import had events, a note and absence evidence; all of it goes, and nothing dangles."""
     from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.native_import import (

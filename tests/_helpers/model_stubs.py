@@ -19,18 +19,19 @@ def model_free_release_stack(*, geometry=None, monkeypatch=None, embedder=None):
     in the same stack. Standalone integration drivers use scoped mock patches.
     Mixing those lifetimes can restore a fixture stub after its scope has closed.
     """
-    from daecore.retrieval.build import identity
+    from daecore.inference import passage_geometry
 
     with ExitStack() as stack:
         bundle = Path(stack.enter_context(TemporaryDirectory(prefix='daecore-model-')))
         (bundle / 'model.onnx').write_bytes(b'controlled release-build model')
+        resolved_geometry = character_geometry() if geometry is None else geometry
         replacements = (
             (embedders, 'embedder_providers', ['CPUExecutionProvider']),
             (embedders, 'make_embedder', embedder if embedder is not None else FakeEmbedder()),
             (classifier, 'load_default', None),
-            (identity, 'passage_geometry_for_config', character_geometry() if geometry is None else geometry),
-            (identity, 'stage_embedder_bundle', bundle),
-            (identity, 'resolve_staged_embedder_bundle', bundle),
+            (passage_geometry, 'passage_geometry_for_config', resolved_geometry),
+            (passage_geometry, 'stage_embedder_bundle', bundle),
+            (passage_geometry, 'resolve_staged_embedder_bundle', bundle),
         )
         for target, name, value in replacements:
             replacement = MagicMock(return_value=value)

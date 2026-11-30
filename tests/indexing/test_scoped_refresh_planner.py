@@ -54,11 +54,11 @@ def test_scoped_refresh_planner_never_stages_a_missing_bundle(
         raise AssertionError("planner must remain read-only")
 
     monkeypatch.setattr(
-        "daecore.retrieval.build.identity.resolve_staged_embedder_bundle",
+        "daecore.inference.passage_geometry.resolve_staged_embedder_bundle",
         lambda _model: None,
     )
     monkeypatch.setattr(
-        "daecore.retrieval.build.identity.stage_embedder_bundle",
+        "daecore.inference.passage_geometry.stage_embedder_bundle",
         _unexpected_stage,
     )
 
@@ -84,11 +84,11 @@ def test_scoped_refresh_requires_exact_embedding_and_geometry_identity(
     monkeypatch.setattr("daecore.retrieval.build.identity.semantic_contract_for_workspaces",
                         lambda *args, **kwargs: contract)
     monkeypatch.setattr(
-        "daecore.retrieval.build.identity.resolve_staged_embedder_bundle",
+        "daecore.inference.passage_geometry.resolve_staged_embedder_bundle",
         lambda _model: tmp_path,
     )
     monkeypatch.setattr(
-        "daecore.retrieval.build.identity.passage_geometry_for_config",
+        "daecore.inference.passage_geometry.passage_geometry_for_config",
         lambda _config, **_kwargs: geometry,
     )
     monkeypatch.setattr(

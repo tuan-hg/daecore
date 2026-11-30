@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
 from daecore.documents.identity import document_id
 from daecore.documents.outline import DocumentOutline, outline_document
-from daecore.documents.text import normalize_document_text
+from daecore.documents.ranges import DocumentText
 from daecore.file_read import FileTooLargeError, lexical_path, read_bounded_regular
 from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory.records.origin_rights import SOURCE_PATH_KEY, mirrored_file
@@ -37,7 +37,7 @@ from daecore.storage.index.document_writers import (
     delete_document_by_id,
     write_mirrored_document,
 )
-from daecore.text_decoding import decode_text, require_import_text
+from daecore.text_decoding import require_import_text
 
 if TYPE_CHECKING:
     from daecore.memory.canonical.imported_file_schema import FileMember
@@ -135,20 +135,15 @@ def _accepted_bytes(record: Any, path: str) -> bytes | None:
         raise FilePublicationUnreadable(f'{path} could not be read: {exception_text.reason(exc)}') from exc
 
 
-def decode_mirrored_text(raw: bytes) -> str:
-    """Exact text for import and publication. Their document normalizer consumes one leading mark."""
-    return require_import_text(decode_text(raw, strict=True, keep_bom=True).text)
-
-
 def _mirrored(scope: str, path: str, raw: bytes, digest: str) -> MirroredFile | None:
     try:
-        text = decode_mirrored_text(raw)
+        text = require_import_text(DocumentText.from_bytes(raw, strict=True).text)
     except ValueError:
         return None
     markdown = PurePosixPath(path).suffix.lower() in MARKDOWN_DOCUMENT_SUFFIXES
     return MirroredFile(
         scope, path, digest,
-        outline_document(normalize_document_text(text), markdown=markdown),
+        outline_document(text, markdown=markdown),
     )
 
 
@@ -308,7 +303,6 @@ __all__ = [
     'MAX_CACHED_BYTES',
     'MirroredFile',
     'MirroredFiles',
-    'decode_mirrored_text',
     'publish_imported_files',
     'publish_queued_file',
 ]

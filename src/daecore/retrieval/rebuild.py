@@ -510,6 +510,7 @@ def project_additions(config, records, *, encryption_key, undo, roots, kept=None
     from pathlib import Path
 
     from daecore.config import registry_signature
+    from daecore.inference import passage_geometry
     from daecore.memory.index_projection import (
         project_linked_citations,
         project_selected,
@@ -545,7 +546,7 @@ def project_additions(config, records, *, encryption_key, undo, roots, kept=None
                         contract = identity.semantic_contract_for_build(
                             config, resolved_config_sha256=identity.resolved_config_sha256_from_configs(()),
                             encrypted_index=True, passage_counter_sha256='0' * 64, passage_total_tokens=1,
-                            embedder_bundle_path=identity.stage_embedder_bundle(config.embedder_model),
+                            embedder_bundle_path=passage_geometry.stage_embedder_bundle(config.embedder_model),
                         )
                         empty_signature = registry_signature(Registry(), config.embedder_model, config.reranker_model,
                                                              authority_geometry_hash=config.authority_geometry_hash)

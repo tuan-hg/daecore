@@ -94,7 +94,7 @@ def import_native_memory_sources(
                            for source in sources for item in source.files),
         )
         import_pass = _ImportPass(
-            store, report, reconciliation,
+            config, store, report, reconciliation,
             touch_unchanged=touch_unchanged, complete_source_set=complete_source_set, mutation_scope=mutation_scope,
         )
         for consent_key, source_group in grouped_sources.items():
@@ -140,6 +140,7 @@ class _ImportPass:
 
     def __init__(
         self,
+        config: Any,
         store: Any,
         report: NativeImportReport,
         reconciliation: NativeReconciliation,
@@ -148,12 +149,22 @@ class _ImportPass:
         complete_source_set: bool,
         mutation_scope: MutationScope | None,
     ) -> None:
+        self.config = config
         self.store = store
         self.report = report
         self.reconciliation = reconciliation
         self.touch_unchanged = touch_unchanged
         self.complete_source_set = complete_source_set
         self.mutation_scope = mutation_scope
+        self._geometry: Any = None
+
+    def _passage_geometry(self) -> Any:
+        if self._geometry is None:
+            from daecore.inference import passage_geometry
+
+            # An import never downloads a model; until one is prepared, the pass waits for it.
+            self._geometry = passage_geometry.passage_geometry_for_config(self.config, prepared_only=True)
+        return self._geometry
 
     def import_source(self, consent_key: str, source_group: list[NativeMemorySource]) -> None:
         """Import one source's folders while nothing else may connect or disconnect it."""
@@ -220,12 +231,15 @@ class _ImportPass:
             for item in source.files:
                 if only is not None and _path_identity(item.path) != only:
                     continue
+                # Tokenizers that cannot load are the operation's failure, never a file's: it stops the pass.
+                geometry = self._passage_geometry()
                 with self._unit(source, item):
                     try:
                         skipped_before = len(report.skipped)
                         imported, file_complete = _import_file(
                             self.store, source, item, report, source_id=state.source_id,
                             reproject_unchanged=state.reproject_unchanged,
+                            geometry=geometry,
                         )
                         state.seen_record_ids.update(imported)
                         if file_complete:

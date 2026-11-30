@@ -155,8 +155,8 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     its input; every other failure is the file's. The served writer may pass the geometry it has already checked
     for this connection under the current generation lease.
     """
+    from daecore.inference.passage_geometry import passage_geometry_for_config
     from daecore.parsers import source_text_overrides
-    from daecore.retrieval.build.identity import passage_geometry_for_config
 
     if not config.workspace_id:
         raise ValueError('the ingestion step needs a workspace id')

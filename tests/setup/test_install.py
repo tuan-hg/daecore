@@ -228,6 +228,7 @@ class OrchestratorTests:
         self,
         tmp_path,
         monkeypatch,
+        offline_passage_geometry,
     ):
         from daecore.memory.store import MemoryStore
         from daecore.setup import bootstrap as install

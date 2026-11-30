@@ -173,6 +173,7 @@ LAYERS = {
             'daecore.inference.assurance',
             'daecore.inference.assurance_provider',
             'daecore.inference.model_preparation',
+            'daecore.inference.passage_geometry',
             'daecore.inference.placement',
             'daecore.inference.model_progress',
             'daecore.inference.model_status',

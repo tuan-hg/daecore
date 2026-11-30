@@ -190,7 +190,7 @@ def test_the_labeler_reads_a_saved_memory_as_its_stored_body(tmp_path, monkeypat
     assert classifier.calls == [body]
 
 
-@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.usefixtures('canonical_store_authority', 'offline_passage_geometry')
 def test_the_labeler_reads_an_imported_memory_as_its_stored_body(tmp_path, monkeypatch):
     fake_home = _wire_home(monkeypatch, tmp_path)
     memory_dir = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'

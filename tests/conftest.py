@@ -353,6 +353,19 @@ def model_free_release(monkeypatch):
 
 
 @pytest.fixture
+def offline_passage_geometry(monkeypatch):
+    """Offline subword-scale passage geometry for import tests that do not stage model files."""
+    from daecore.inference import passage_geometry
+    from tests._helpers.chunk_geometry import subword_geometry
+
+    monkeypatch.setattr(
+        passage_geometry,
+        'passage_geometry_for_config',
+        lambda *_args, **_kwargs: subword_geometry(),
+    )
+
+
+@pytest.fixture
 def index_and_store_write_authority():
     """Run index-build tests that also seed store rows under one registered
     policy. The projection-outbox background operation is the production
