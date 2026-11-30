@@ -231,7 +231,7 @@ class _Records:
             yield framed if fit.count(framed.text) <= fit.limit else body
 
 
-def pack_records(reader: ReaderResult, *, counter: CompositeTotalTokenCounter, offset_tokenizer: str,
+def pack_records(reader: ReaderResult, *, counter: CompositeTotalTokenCounter,
                  max_total_tokens: int, workspace_id: str, source_path: str, record_overlap: bool = False,
                  csv_rows_per_chunk: int | None = None) -> PackedFile:
     """Pack CSV, JSON, JSON Lines or logs. Unit ranges index the source-ordered reader units."""
@@ -240,7 +240,7 @@ def pack_records(reader: ReaderResult, *, counter: CompositeTotalTokenCounter, o
         raise ValueError('record packing requires a CSV, JSON, JSON Lines or log reader result')
     if reader.disposition not in ('parsed', 'empty') or max_total_tokens < 1:
         raise ValueError('packing requires a parsed or empty reader result and a positive passage limit')
-    fit = Fit(counter, offset_tokenizer, max_total_tokens, reader.document)
+    fit = Fit(counter, max_total_tokens, reader.document)
 
     def sections():
         records = _Records(reader, fit, suffix)

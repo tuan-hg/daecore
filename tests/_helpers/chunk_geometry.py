@@ -19,8 +19,8 @@ class CharacterCounter:
         return len(text)
 
     @property
-    def artifact_sha256(self):
-        return {"characters": self.identity}
+    def offset_tokenizer(self) -> str:
+        return "characters"
 
     def spans(self, text):
         return tuple((i, i + 1) for i in range(len(text)))

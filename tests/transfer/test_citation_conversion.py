@@ -190,7 +190,7 @@ def test_import_packer_bounds_allow_own_words_and_exclude_the_neighbours_identic
     def placed(quote):
         text = f'## needle\r\n\r\nÉ. {around}needle {around}\r\n\r\nB. {around}{quote} {around}\r\n'
         file = read_import_markdown(text.encode('utf-16'), 'MEMORY.md')
-        packed = pack_import(file, counter=meter, offset_tokenizer='chars', max_total_tokens=180,
+        packed = pack_import(file, counter=meter, max_total_tokens=180,
                              member_byte_limit=MAX_MEMORY_CONTENT_BYTES)
         earlier, cited = packed.members
         assert earlier.words_end < cited.words_start and 'needle' in earlier.content[earlier.header_length:]

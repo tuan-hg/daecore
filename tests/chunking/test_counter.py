@@ -173,3 +173,140 @@ def test_a_rejected_offset_proposal_can_have_a_longer_prefix_that_fits():
     verified = counter.measure_batch(candidates)
     assert verified.totals == (5, 3, 6)
     assert [piece for piece, total in zip(candidates, verified.totals, strict=True) if total <= 3] == ["abcd"]
+
+
+def test_counter_names_offset_tokenizer_by_smallest_artifact_digest(tmp_path):
+    first = _word_tokenizer(WhitespaceSplit())
+    second = _word_tokenizer(Whitespace())
+    counter = CompositeTotalTokenCounter(
+        encoders={"retrieval": first, "reranker": second},
+        artifact_sha256={"retrieval": "b", "reranker": "a"},
+    )
+    swapped = CompositeTotalTokenCounter(
+        encoders={"retrieval": first, "reranker": second},
+        artifact_sha256={"retrieval": "a", "reranker": "b"},
+    )
+    assert counter.offset_tokenizer == "reranker"
+    assert swapped.offset_tokenizer == "retrieval"
+
+    tied_one = CompositeTotalTokenCounter(
+        encoders={"z": first, "a": first},
+        artifact_sha256={"z": "same", "a": "same"},
+    )
+    tied_two = CompositeTotalTokenCounter(
+        encoders={"a": first, "z": first},
+        artifact_sha256={"a": "same", "z": "same"},
+    )
+    assert tied_one.offset_tokenizer == tied_two.offset_tokenizer == "a"
+
+    paths = {}
+    for name, tok in (("retrieval", first), ("reranker", second)):
+        path = tmp_path / f"{name}.json"
+        tok.save(str(path))
+        paths[name] = path
+    from_disk = CompositeTotalTokenCounter.from_files(paths)
+    expected = min(from_disk.artifact_sha256, key=lambda n: (from_disk.artifact_sha256[n], n))
+    assert from_disk.offset_tokenizer == expected
+
+
+def test_fitter_and_every_packer_use_the_counters_offset_tokenizer():
+    from tokenizers.pre_tokenizers import Split
+
+    from daecore.chunking.geometry import split_structured_text_to_token_limit
+    from daecore.chunking.import_packer import pack_import
+    from daecore.chunking.packer import pack_text
+    from daecore.chunking.record_packer import pack_records
+    from daecore.documents.import_markdown import read_import_markdown
+    from daecore.documents.json_reader import read_json
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
+
+    chars = Tokenizer(WordLevel(vocab={"?": 0}, unk_token="?"))
+    chars.pre_tokenizer = Split("", behavior="isolated")
+    words = _word_tokenizer(Whitespace())
+    encoders = {"alpha": chars, "beta": words}
+
+    class RecordingCounter(CompositeTotalTokenCounter):
+        def __init__(self, *, artifact_sha256, forced_offset=None):
+            super().__init__(encoders=encoders, artifact_sha256=artifact_sha256)
+            self._forced_offset = forced_offset
+            self.offset_calls = []
+
+        @property
+        def offset_tokenizer(self) -> str:
+            if self._forced_offset is not None:
+                return self._forced_offset
+            return super().offset_tokenizer
+
+        def measure_batch(self, texts, *, offset_tokenizer=None):
+            if offset_tokenizer is not None:
+                self.offset_calls.append(offset_tokenizer)
+            return super().measure_batch(texts, offset_tokenizer=offset_tokenizer)
+
+    prose_body = b"# Heading\n\n" + b"alpha beta gamma " * 12
+    markdown_reader = read_markdown(prose_body, "guide.md")
+    json_reader = read_json(b'{"body":"' + b"alpha beta gamma " * 12 + b'"}', "rows.jsonl")
+    import_doc = read_import_markdown(prose_body, "MEMORY.md")
+
+    def run_all(counter):
+        observed = {}
+        for label, action in (
+            ("fitter", lambda: split_structured_text_to_token_limit(
+                "alpha beta gamma " * 12, counter=counter, max_total_tokens=24,
+            )),
+            ("text", lambda: pack_text(
+                markdown_reader, counter=counter, max_total_tokens=24,
+                workspace_id="ws", source_path="guide.md",
+            )),
+            ("records", lambda: pack_records(
+                json_reader, counter=counter, max_total_tokens=24,
+                workspace_id="ws", source_path="rows.jsonl",
+            )),
+            ("import", lambda: pack_import(
+                import_doc, counter=counter, max_total_tokens=24,
+                member_byte_limit=MAX_MEMORY_CONTENT_BYTES,
+            )),
+        ):
+            counter.offset_calls.clear()
+            action()
+            assert counter.offset_calls, f"{label} did not request offsets"
+            observed[label] = set(counter.offset_calls)
+        return observed
+
+    first = RecordingCounter(artifact_sha256={"alpha": "111", "beta": "222"})
+    assert first.offset_tokenizer == "alpha"
+    assert run_all(first) == {
+        "fitter": {"alpha"},
+        "text": {"alpha"},
+        "records": {"alpha"},
+        "import": {"alpha"},
+    }
+
+    second = RecordingCounter(artifact_sha256={"alpha": "222", "beta": "111"})
+    assert second.offset_tokenizer == "beta"
+    assert run_all(second) == {
+        "fitter": {"beta"},
+        "text": {"beta"},
+        "records": {"beta"},
+        "import": {"beta"},
+    }
+
+    # Prove the fitter and every packer read counter.offset_tokenizer rather than recomputing from digests.
+    overridden = RecordingCounter(artifact_sha256={"alpha": "111", "beta": "222"}, forced_offset="beta")
+    assert run_all(overridden) == {
+        "fitter": {"beta"},
+        "text": {"beta"},
+        "records": {"beta"},
+        "import": {"beta"},
+    }
+
+    # The packers no longer accept a caller-supplied offset_tokenizer argument.
+    with pytest.raises(TypeError):
+        pack_text(markdown_reader, counter=first, offset_tokenizer="alpha", max_total_tokens=24,
+                  workspace_id="ws", source_path="guide.md")
+    with pytest.raises(TypeError):
+        pack_records(json_reader, counter=first, offset_tokenizer="alpha", max_total_tokens=24,
+                     workspace_id="ws", source_path="rows.jsonl")
+    with pytest.raises(TypeError):
+        pack_import(import_doc, counter=first, offset_tokenizer="alpha", max_total_tokens=24,
+                    member_byte_limit=MAX_MEMORY_CONTENT_BYTES)

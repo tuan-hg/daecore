@@ -202,12 +202,12 @@ class _Members:
         return PackedImport(tuple(members))
 
 
-def pack_import(file: ImportDocument, *, counter: CompositeTotalTokenCounter, offset_tokenizer: str,
+def pack_import(file: ImportDocument, *, counter: CompositeTotalTokenCounter,
                 max_total_tokens: int, member_byte_limit: int) -> PackedImport:
     """Fit every member to the active tokenizers and the store's supplied memory byte ceiling."""
     if min(max_total_tokens, member_byte_limit) < 1:
         raise ValueError('passage token and stored byte limits must be positive')
-    fit = Fit(counter, offset_tokenizer, max_total_tokens, file.document)
+    fit = Fit(counter, max_total_tokens, file.document)
     with parsing_budget(file.path):
         try:
             charge()

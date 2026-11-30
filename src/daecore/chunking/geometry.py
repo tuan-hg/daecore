@@ -34,7 +34,7 @@ class TotalTokenCounter(Protocol):
     identity: str
 
     @property
-    def artifact_sha256(self) -> dict[str, str]: ...
+    def offset_tokenizer(self) -> str: ...
 
     def count_total(self, text: str) -> int: ...
 
@@ -179,10 +179,7 @@ def _fit(parts: Iterable[TextPart], counter: TotalTokenCounter, limit: int) -> F
     texts = list(dict.fromkeys(p.text for p in sources if p.text))
     if not texts:
         return FileFit({p: () for p in sources})
-    artifacts = counter.artifact_sha256
-    # Counter identity depends on the artifacts, regardless of their consumer labels.
-    proposer = min(artifacts, key=artifacts.__getitem__)
-    first = counter.measure_batch(texts, offset_tokenizer=proposer)
+    first = counter.measure_batch(texts, offset_tokenizer=counter.offset_tokenizer)
     assert first.offsets is not None
     counts = dict(zip(texts, first.totals, strict=True))
     offsets = dict(zip(texts, first.offsets, strict=True))

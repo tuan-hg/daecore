@@ -188,7 +188,7 @@ class _Units:
             ordinal += 1
 
 
-def pack_text(reader: ReaderResult, *, counter: CompositeTotalTokenCounter, offset_tokenizer: str,
+def pack_text(reader: ReaderResult, *, counter: CompositeTotalTokenCounter,
               max_total_tokens: int, workspace_id: str, source_path: str) -> PackedFile:
     """Pack a parsed or empty prose capture using the source path spelling from the ledger.
 
@@ -199,7 +199,7 @@ def pack_text(reader: ReaderResult, *, counter: CompositeTotalTokenCounter, offs
         raise ValueError('packing requires a parsed or empty reader result')
     if max_total_tokens < 1:
         raise ValueError('passage token limit must be positive')
-    fit = Fit(counter, offset_tokenizer, max_total_tokens, reader.document)
+    fit = Fit(counter, max_total_tokens, reader.document)
 
     def sections():
         return _Units(reader, fit, PurePath(source_path).suffix.lower()).sections()

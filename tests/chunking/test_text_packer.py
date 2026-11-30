@@ -28,13 +28,14 @@ def counter():
 
 
 def pack(reader, counter, limit, path='sample.md', workspace='library'):
-    return pack_text(reader, counter=counter, offset_tokenizer='chars', max_total_tokens=limit,
+    return pack_text(reader, counter=counter, max_total_tokens=limit,
                      workspace_id=workspace, source_path=path)
 
 
 def test_impossible_prefix_search_spends_the_shared_work_budget(counter):
     class NeverFits:
         calls = 0
+        offset_tokenizer = counter.offset_tokenizer
 
         def measure_batch(self, texts, *, offset_tokenizer=None):
             self.calls += 1

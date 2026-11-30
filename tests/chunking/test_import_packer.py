@@ -25,7 +25,7 @@ def counter():
 
 
 def members(file, counter, limit=512):
-    result = pack_import(file, counter=counter, offset_tokenizer='chars', max_total_tokens=limit,
+    result = pack_import(file, counter=counter, max_total_tokens=limit,
                          member_byte_limit=MAX_MEMORY_CONTENT_BYTES)
     assert result.limit is None
     data = file.outline.text.encode()
@@ -167,13 +167,13 @@ def test_a_late_no_fit_and_an_expired_deadline_expose_no_members(counter):
     byte = Tokenizer(BPE(vocab={c: i for i, c in enumerate(ByteLevel.alphabet())}, merges=[]))
     byte.pre_tokenizer = ByteLevel(add_prefix_space=False)
     meter = CompositeTotalTokenCounter(encoders={'bytes': byte}, artifact_sha256={'bytes': 'b'})
-    bad = pack_import(file, counter=meter, offset_tokenizer='bytes', max_total_tokens=3,
+    bad = pack_import(file, counter=meter, max_total_tokens=3,
                       member_byte_limit=MAX_MEMORY_CONTENT_BYTES)
     assert bad.members == () and bad.limit.cause == 'file_limit'
     assert bad.limit.position == file.document.text.index('🦊')
     with parsing_budget(file.path) as budget:
         budget.deadline = 0
-        timed = pack_import(file, counter=counter, offset_tokenizer='chars', max_total_tokens=80,
+        timed = pack_import(file, counter=counter, max_total_tokens=80,
                             member_byte_limit=MAX_MEMORY_CONTENT_BYTES)
     assert timed.members == () and timed.limit.cause == 'time_limit'
 
@@ -200,7 +200,7 @@ def test_a_member_that_fits_tokens_but_exceeds_the_stored_byte_ceiling_refuses_i
     prefix = '# Earlier\nsound\n## Later\n'
     raw = (prefix + 'é' * (MAX_MEMORY_CONTENT_BYTES // 2 + 1)).encode()
     file = read_import_markdown(raw, 'f.md')
-    result = pack_import(file, counter=meter, offset_tokenizer='one', max_total_tokens=16,
+    result = pack_import(file, counter=meter, max_total_tokens=16,
                          member_byte_limit=MAX_MEMORY_CONTENT_BYTES)
     assert not result.members and result.limit.cause == 'file_limit'
     assert result.limit.position == len(prefix) and 'byte' in result.limit.reason
@@ -211,7 +211,7 @@ def test_stored_byte_limit_includes_the_written_frame(counter):
     size = len('## É\n\nx'.encode())
 
     def packed(cap):
-        return pack_import(file, counter=counter, offset_tokenizer='chars', max_total_tokens=512,
+        return pack_import(file, counter=counter, max_total_tokens=512,
                            member_byte_limit=cap)
 
     assert packed(size).members[0].content == '## É\n\nx'
@@ -224,6 +224,6 @@ def test_many_small_sections_still_spend_the_importers_file_work_budget(counter)
     file = read_import_markdown(raw, 'f.md')
     with parsing_budget(file.path) as budget:
         budget.work = 50
-        result = pack_import(file, counter=counter, offset_tokenizer='chars', max_total_tokens=512,
+        result = pack_import(file, counter=counter, max_total_tokens=512,
                              member_byte_limit=MAX_MEMORY_CONTENT_BYTES)
     assert not result.members and result.limit.cause == 'file_limit' and 'work limit' in result.limit.reason

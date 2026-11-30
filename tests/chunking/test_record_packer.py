@@ -29,7 +29,7 @@ def counter():
 
 
 def pack(reader, name, counter, limit, *, overlap=False, rows=25):
-    return pack_records(reader, counter=counter, offset_tokenizer='chars', max_total_tokens=limit,
+    return pack_records(reader, counter=counter, max_total_tokens=limit,
                         workspace_id='library', source_path=name, record_overlap=overlap, csv_rows_per_chunk=rows)
 
 

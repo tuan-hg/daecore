@@ -71,6 +71,11 @@ class CompositeTotalTokenCounter:
             raise ValueError("encoders and tokenizer identities must be nonempty and aligned")
         self._encoders = dict(encoders)
         self._artifact_sha256 = dict(artifact_sha256)
+        # Counter identity depends on the artifacts, regardless of their consumer labels.
+        self._offset_tokenizer = min(
+            self._artifact_sha256,
+            key=lambda name: (self._artifact_sha256[name], name),
+        )
         material = json.dumps(
             {
                 # Consumer labels do not affect token counts. Deduplicating
@@ -115,6 +120,10 @@ class CompositeTotalTokenCounter:
     @property
     def artifact_sha256(self) -> dict[str, str]:
         return dict(self._artifact_sha256)
+
+    @property
+    def offset_tokenizer(self) -> str:
+        return self._offset_tokenizer
 
     def _count_uncached(self, text: str) -> tuple[tuple[str, int], ...]:
         return tuple(

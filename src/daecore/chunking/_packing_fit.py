@@ -23,9 +23,9 @@ class Frame:
 
 
 class Fit:
-    def __init__(self, counter: CompositeTotalTokenCounter, name: str, limit: int, document: DocumentText):
+    def __init__(self, counter: CompositeTotalTokenCounter, limit: int, document: DocumentText):
         self.counter = counter
-        self.name = name
+        self.name = counter.offset_tokenizer
         self.limit = limit
         self.empty = Passage(document, ())
         self.bare = Frame(self.empty, self.empty)
