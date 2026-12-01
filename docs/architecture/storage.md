@@ -332,7 +332,7 @@ created at a separate destination.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/restore-dark.svg">
-  <img src="../../assets/diagrams/restore-light.svg" alt="Restoring a checkpoint: a preview verifies it without changing anything; after approval, which is rechecked, the saved state is replaced under maintenance, the index is rebuilt and verified, and Daecore reopens with memory and index matching. If the rebuild fails, the restore rolls back." width="914">
+  <img src="../../assets/diagrams/restore-light.svg" alt="Restoring a checkpoint: a preview verifies it without changing anything; after approval, which is rechecked, the saved state is replaced under maintenance, the index is rebuilt and verified, and Daecore reopens with memory and index matching. If any step after approval fails, the restore rolls back." width="914">
 </picture>
 
 Consider a damaged memory database for an installation whose identity, key and
@@ -369,8 +369,9 @@ is the place to follow the executable procedure.
 
 ## Failure returns to the previous state or stays blocked
 
-A failure during replacement or its guarded verification triggers rollback of
-the saved state and index together. If rollback also fails, the recovery
+A failure during replacement, its guarded verification or the required index
+rebuild triggers rollback of the saved state and index together. If rollback
+also fails, the recovery
 snapshot remains and the error names the required recovery action. The maintenance barrier stays closed
 when a safe result cannot be established.
 

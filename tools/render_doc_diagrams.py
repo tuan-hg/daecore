@@ -331,18 +331,18 @@ def diagrams() -> list[Diagram]:
         'restore', 'docs/architecture/storage.md',
         'Restoring a checkpoint: a preview verifies it without changing anything; after approval, which is '
         'rechecked, the saved state is replaced under maintenance, the index is rebuilt and verified, and Daecore '
-        'reopens with memory and index matching. If the rebuild fails, the restore rolls back.')
+        'reopens with memory and index matching. If any step after approval fails, the restore rolls back.')
     restore.node('cp', 0, 0.5, ['Checkpoint', '`memory backup`', 'or automatic'], 'end')
     restore.node('preview', 1, 0.5, ['Preview', 'verifies it,', 'changes nothing'])
     restore.node('approve', 2, 0.5, ['Approve', 'rechecked before', 'anything changes'], 'accent')
     restore.node('replace', 3, 0.5, ['Replace', 'the saved state,', 'under maintenance'])
     restore.node('rebuild', 4, 0.5, ['Rebuild index', 'and verify it'])
     restore.node('open', 5, 0.5, ['Reopen', 'with memory and', 'index matching'], 'end')
-    restore.node('rollback', 4, 2, ['Roll back', 'if the rebuild fails'], 'quiet')
+    restore.node('rollback', 3.5, 2, ['Roll back', 'if any step after', 'approval fails'], 'quiet')
     for a, b in (('cp', 'preview'), ('preview', 'approve'), ('approve', 'replace'), ('replace', 'rebuild'),
                  ('rebuild', 'open')):
         restore.edge(a, b)
-    restore.edge('rebuild', 'rollback', kind='down')
+    restore.edge('replace', 'rollback', kind='down').edge('rebuild', 'rollback', kind='down')
 
     moving = Diagram(
         'moving', 'docs/moving.md',
