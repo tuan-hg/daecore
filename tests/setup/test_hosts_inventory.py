@@ -225,7 +225,7 @@ def test_host_roots_relocate_wholly_with_the_user_environment(
 
     # Every row, Copilot's own skill copy for its relocated home included.
     # Hermes's skill copy waits for a Hermes that has created its own files.
-    assert len(targets) == 34
+    assert len(targets) == 35
     for target in targets:
         assert target.is_relative_to(tmp_path), target
 

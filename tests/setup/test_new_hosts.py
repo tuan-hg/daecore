@@ -4,6 +4,7 @@ import os
 
 import pytest
 
+from daecore.agent_use.constitution import render_constitution
 from daecore.setup.detection import detect_all
 from daecore.setup.hosts import devin_config_home, host_integration, opencode_config_path
 from daecore.setup.merge import jsonc
@@ -257,6 +258,19 @@ def test_devin_rule_is_daecores_own_always_on_file_and_user_instructions_stay_un
     assert payload.startswith('---\ntrigger: always_on\n')
     assert 'devin.rules.continuity@1' in payload
     assert 'Continuity constitution' in payload
+
+
+def test_grok_build_terminal_app_gets_the_instructions_as_a_plain_markdown_rule(tmp_path, params):
+    """Grok Build's terminal app discards what a session-start hook prints, and loads only plain `.md`
+    rules from `~/.cursor/rules/`. Without this file it would get Daecore's tools but not the instructions."""
+    host = next(plan for plan in build_plan(enabled_hosts={'cursor': True}, render_params=params)
+                if plan.host == 'cursor')
+    assert host.planning_error is None
+    rule = next(item for item in host.items
+                if item.target_path == tmp_path / '.cursor' / 'rules' / 'daecore-continuity.md')
+    payload = rule.merge_plan.payload
+    assert payload.startswith('---\n') and 'cursor.rules.continuity@1' in payload
+    assert render_constitution().strip() in payload
 
 
 def test_devin_preserves_servers_and_comments_through_refresh_and_removal(params):

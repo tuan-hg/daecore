@@ -269,7 +269,7 @@ def _detect_claude() -> tuple[bool, str]:
 
 def _detect_cursor() -> tuple[bool, str]:
     if file_probe.path_is_dir(_home() / '.cursor'):
-        return True, 'Detected `~/.cursor` — session hook and user MCP config.'
+        return True, 'Detected `~/.cursor` — session hook, rule and user MCP config.'
     return False, 'No `~/.cursor` directory.'
 
 
@@ -356,7 +356,7 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
     HostIntegration(
         key='cursor',
         title='Grok Build (Cursor)',
-        summary='sessionStart continuity hook + user MCP config in ~/.cursor/',
+        summary='continuity hook and rule + user MCP config in ~/.cursor/',
         root=lambda: _home() / '.cursor',
         detect=_detect_cursor,
         artifacts=(
@@ -385,6 +385,18 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                     json_paths=('/hooks/sessionStart',),
                 ),
                 rationale='Daecore sessionStart hook entry in Grok Build hooks.json',
+            ),
+            # Grok Build's terminal app runs that hook but discards what a
+            # session-start hook prints. It loads plain Markdown rules from
+            # `~/.cursor/rules/` in every session through its Cursor
+            # compatibility settings, which also read `mcp.json`, so turning
+            # that compatibility off drops the instructions with the tools. The
+            # desktop app reads only `.mdc` rules and ignores this file.
+            ArtifactSpec(
+                relpath='rules/daecore-continuity.md', kind='skill-file',
+                template='cursor/continuity.md',
+                removal=RemovalSpec(kind='delete-file', sentinels=('cursor.rules.continuity@1',)),
+                rationale='Daecore continuity rule for the Grok Build terminal app',
             ),
             ArtifactSpec(
                 relpath='mcp.json',

@@ -75,6 +75,7 @@ def _expected_targets(env: dict[str, Path]) -> set[Path]:
         home / '.cursor' / 'hooks' / 'daecore-continuity.js',
         home / '.cursor' / 'hooks.json',
         home / '.cursor' / 'mcp.json',
+        home / '.cursor' / 'rules' / 'daecore-continuity.md',
         codex / 'AGENTS.md',
         codex / 'config.toml',
         copilot / 'instructions' / 'daecore-continuity.instructions.md',
