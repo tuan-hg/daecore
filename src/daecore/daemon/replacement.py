@@ -150,7 +150,7 @@ def wait_for_endpoint_down(host: str, port: int, timeout_sec: float = 10.0) -> b
 def recover_untrusted_daemon(host: str, port: int) -> bool:
     """Replace a live Daecore daemon that fails trust or health checks.
 
-    Auto mode is shared by Codex, Claude Code, Cursor, and other MCP clients.
+    Auto mode is shared by Codex, Claude Code and other MCP clients.
     A daemon from a different interpreter/config must not brick every client
     on the shared port; but this owner also must not touch arbitrary
     localhost services. Recovery therefore requires two independent

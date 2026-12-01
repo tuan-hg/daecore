@@ -255,7 +255,7 @@ def _wire_daemon_verbs(sub, *, classifier_installed: bool = False):
         help='Run the Daecore MCP server as a long-lived local HTTP service',
         description=(
             'Run the Daecore MCP server as a long-lived local HTTP service. MCP '
-            'clients such as Claude Code, Codex and Cursor then share one warm '
+            'clients such as Claude Code and Codex then share one warm '
             'model load and one index.'
         ),
     )

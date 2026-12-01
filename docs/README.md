@@ -11,7 +11,7 @@ reports a problem, it names the next step, usually on a line that starts with
   app, capability discovery and the setup skill.
   - [Claude Code](integrations/claude-code.md)
   - [Codex](integrations/codex.md)
-  - [Cursor](integrations/cursor.md)
+  - [Grok Build (Cursor)](integrations/cursor.md)
   - [GitHub Copilot](integrations/copilot.md)
   - [OpenCode](integrations/opencode.md)
   - [Antigravity CLI](integrations/antigravity.md)

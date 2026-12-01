@@ -35,7 +35,7 @@ project's documents. Any agent can find what another saved, check it against the
 current source and correct it with a reason.
 
 Agents connect through **MCP**, the protocol they use to call external tools, so
-Claude Code, Codex, Cursor and other compatible agents share the same memory.
+Claude Code, Codex and other compatible agents share the same memory.
 Your agents do the remembering; you get answers that build on what your project
 already knows.
 
@@ -169,7 +169,7 @@ your configuration alone.
 |---|---|---|
 | Claude Code | `daecore setup --host claude` | [Claude Code](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/claude-code.md) |
 | Codex | `daecore setup --host codex` | [Codex](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/codex.md) |
-| Cursor | `daecore setup --host cursor` | [Cursor](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/cursor.md) |
+| Grok Build (Cursor) | `daecore setup --host cursor` | [Grok Build](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/cursor.md) |
 | GitHub Copilot | `daecore setup --host copilot` | [Copilot CLI and VS Code](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/copilot.md) |
 | OpenCode | `daecore setup --host opencode` | [OpenCode](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/opencode.md) |
 | Antigravity CLI | `daecore setup --host antigravity` | [Antigravity CLI](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/antigravity.md) |

@@ -262,7 +262,7 @@ def diagrams() -> list[Diagram]:
         f'for GPU sessions and one for CPU sessions, and indexing sends PDF, Word, PowerPoint and HTML files to '
         f'an extraction worker with time and memory limits; both are child processes of the service.', box=136)
     top, middle, below, workers = 0.3, 1.9, 3.5, 5.1
-    system.node('agent', 0, top, ['Agent app', 'Claude Code, Codex,', 'Cursor and others'], 'end')
+    system.node('agent', 0, top, ['Agent app', 'Claude Code, Codex', 'and others'], 'end')
     system.node('relay', 1.15, top, ['Relay', 'MCP over stdio in,', 'pinned TLS out'])
     system.node('cli', 1.15, middle, ['Command line', '`daecore search`', 'asks the service'], 'end')
     system.node('files', 1.15, below, ['Your files', 'in each workspace,', 'read for indexing'], 'end')

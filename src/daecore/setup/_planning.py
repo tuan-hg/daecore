@@ -90,7 +90,7 @@ class _PlanResolution:
         advisory = _cursor_node_advisory(plans)
         advisories = (advisory,) if advisory else ()
         for detail in advisories:
-            term.step('warn', 'Cursor session prerequisite', detail=detail, persistent=True, stream=sys.stdout)
+            term.step('warn', 'Grok Build session prerequisite', detail=detail, persistent=True, stream=sys.stdout)
         for label, detail in _host_sandbox_notes(plans):
             term.step('info', label, detail=detail, persistent=True, stream=sys.stdout)
 
@@ -452,12 +452,12 @@ def _enabled_from_flags(hosts: tuple[str, ...], signals: dict) -> dict[str, bool
 
 
 def _cursor_node_advisory(plans: list[HostPlan]) -> str | None:
-    """One-line warning when Cursor is selected but `node` is not on PATH.
+    """One-line warning when Grok Build is selected but `node` is not on PATH.
 
-    The Cursor continuity hook is the only host surface that needs a runtime
+    The Grok Build continuity hook is the only host surface that needs a runtime
     interpreter at session start; without one the written file is current
     while delivery is dead, so the gap has to be said out loud rather than
-    read back as a green check. PATH here is a heuristic for the PATH Cursor
+    read back as a green check. PATH here is a heuristic for the PATH Grok Build
     spawns hooks under, so this warns and never blocks.
     """
     from daecore.relay_support.spawn_broker import find_executable
@@ -467,7 +467,7 @@ def _cursor_node_advisory(plans: list[HostPlan]) -> str | None:
     if find_executable('node') is not None:
         return None
     return (
-        "'node' was not found on PATH — the Cursor continuity hook runs "
+        "'node' was not found on PATH — the Grok Build continuity hook runs "
         'under Node.js at session start; install Node.js so the installed '
         'hook can deliver'
     )

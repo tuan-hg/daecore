@@ -16,7 +16,7 @@ The seven choices below follow from that.
 
 ## One memory for every agent
 
-Claude Code, Codex, Cursor and the other agent apps you connect all read and write the same memory on your
+Claude Code, Codex and the other agent apps you connect all read and write the same memory on your
 device. A decision one agent saves is there for the next, whichever app or model it runs on, so changing tools or
 models does not reset what your project has learned. The notes an agent app keeps in its own memory files, such
 as Claude Code's and Codex's, are mirrored in as agent memory, so the other agents can read them too. Each saved

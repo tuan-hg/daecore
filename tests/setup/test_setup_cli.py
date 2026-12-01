@@ -850,7 +850,7 @@ def test_cursor_node_advisory_fires_only_for_cursor_without_node(wired, monkeypa
     assert isinstance(plan, cli.ResolvedSetupPlan)
     assert bool(plan.advisories) is warning
     output = capsys.readouterr().out
-    assert ('Cursor session prerequisite' in output) is warning
+    assert ('Grok Build session prerequisite' in output) is warning
     if warning:
         assert "'node' was not found on PATH" in output
 

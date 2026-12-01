@@ -5,6 +5,6 @@ Confirm permanent erasure
 > cancel
 
 Host checklist (static preview)
-  ● Codex     user   Detected
-  ○ Cursor    user   Available
+  ● Codex                user   Detected
+  ○ Grok Build (Cursor)  user   Available
   ↑↓ move  ·  space toggle  ·  enter confirm

@@ -430,8 +430,8 @@ def prompts():
     term.typed_confirm('Confirm permanent erasure', expected='FORGET', input_fn=lambda: 'cancel')
     term.block('cancel')
     term.header('Host checklist (static preview)')
-    for selected, name, detail in [(True, 'Codex', 'Detected'), (False, 'Cursor', 'Available')]:
-        title = checklist_title(name, 'user', detail, name_width=8, meta_width=5)
+    for selected, name, detail in [(True, 'Codex', 'Detected'), (False, 'Grok Build (Cursor)', 'Available')]:
+        title = checklist_title(name, 'user', detail, name_width=19, meta_width=5)
         mark = term.glyph('●' if selected else '○')
         term.paragraph(mark + ' ' + ''.join(text for _role, text in title), indent=2)
     term.block(help_text(CHECKLIST_INSTRUCTION, stream=sys.stdout, indent=2))

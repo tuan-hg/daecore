@@ -355,14 +355,14 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
     ),
     HostIntegration(
         key='cursor',
-        title='Cursor',
+        title='Grok Build (Cursor)',
         summary='sessionStart continuity hook + user MCP config in ~/.cursor/',
         root=lambda: _home() / '.cursor',
         detect=_detect_cursor,
         artifacts=(
-            # Cursor documents no user-scoped instruction file; its one
-            # contract-backed user-scoped model-visible surface is the
-            # sessionStart hook's `additional_context`. The owned script is
+            # Grok Build's desktop app documents no user-scoped instruction
+            # file; its one contract-backed user-scoped model-visible surface
+            # is the sessionStart hook's `additional_context`. The owned script is
             # static — the constitution is baked in at render time, so the
             # rendering needs no Daecore process, CLI, or daemon.
             ArtifactSpec(
@@ -373,7 +373,7 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                     kind='delete-file',
                     sentinels=('cursor.hooks.continuity@1',),
                 ),
-                rationale='Daecore continuity hook script for Cursor',
+                rationale='Daecore continuity hook script for Grok Build',
             ),
             ArtifactSpec(
                 relpath='hooks.json',
@@ -384,7 +384,7 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                     sentinels=('cursor.hooks.continuity@1',),
                     json_paths=('/hooks/sessionStart',),
                 ),
-                rationale='Daecore sessionStart hook entry in Cursor hooks.json',
+                rationale='Daecore sessionStart hook entry in Grok Build hooks.json',
             ),
             ArtifactSpec(
                 relpath='mcp.json',
@@ -395,7 +395,7 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                     sentinels=('cursor.mcp.daecore@1',),
                     json_paths=('/mcpServers/daecore',),
                 ),
-                rationale='Daecore MCP server entry in Cursor mcp.json',
+                rationale='Daecore MCP server entry in Grok Build mcp.json',
             ),
         ),
     ),

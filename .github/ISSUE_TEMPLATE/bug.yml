@@ -44,7 +44,7 @@ body:
       options:
         - Claude Code
         - Codex CLI
-        - Cursor
+        - Grok Build (Cursor)
         - GitHub Copilot
         - OpenCode
         - Antigravity CLI

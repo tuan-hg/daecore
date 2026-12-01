@@ -19,7 +19,7 @@ install the host applications.
 |---|---|---|
 | [Claude Code](claude-code.md) | `--host claude` | Yes |
 | [Codex CLI](codex.md) | `--host codex` | Yes, once Codex's memories are turned on |
-| [Cursor](cursor.md) | `--host cursor` | No: kept on Cursor's servers |
+| [Grok Build (Cursor)](cursor.md) | `--host cursor` | No: only its terminal app keeps one, still experimental |
 | [GitHub Copilot](copilot.md) | `--host copilot` | No: kept on GitHub's servers |
 | [OpenCode](opencode.md) | `--host opencode` | No: OpenCode has no built-in memory |
 | [Antigravity CLI](antigravity.md) | `--host antigravity` | Not yet: an undocumented local format |
