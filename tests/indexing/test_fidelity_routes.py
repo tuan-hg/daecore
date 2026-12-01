@@ -115,4 +115,9 @@ def test_every_authored_file_passes_the_completeness_check_on_each_route(tmp_pat
             # The route stored exactly the packer's passages, and they reach every unit the reader kept.
             assert stored == {(p.passage_id, p.passage.text) for p in packed.passages}, key
             reached = {unit for p in packed.passages for unit in range(*p.unit_range)}
-            assert reached == set(range(len(result.units))), key
+            # A heading with no text of its own reaches a passage through a frame that names it whole.
+            named = {(r.origin, r.text) for p in packed.passages for r in p.passage.runs if r.role == 'heading path'}
+            titles = {entry.span: entry.title + '\n' for entry in result.outline or ()}
+            carried = {n for n, unit in enumerate(result.units) if (unit.span, titles.get(unit.span)) in named}
+            assert reached | carried == set(range(len(result.units))), key
+            assert all(result.units[n].kind == 'heading' for n in carried - reached), key

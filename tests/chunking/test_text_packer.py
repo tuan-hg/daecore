@@ -14,8 +14,9 @@ from daecore.chunking.packer import PackingLimit, pack_text
 from daecore.documents.fidelity import check_completeness
 from daecore.documents.markdown_reader import read_declared_prose, read_markdown
 from daecore.documents.markup_reader import read_markup
+from daecore.documents.model import DocumentUnit, ReaderResult, Section, SourceLocation
 from daecore.documents.plaintext_reader import read_plaintext
-from daecore.documents.ranges import TextRange
+from daecore.documents.ranges import DocumentText, TextRange
 from daecore.input_budget import parsing_budget
 from daecore.storage.index.search_atoms import exact_text_sha256
 
@@ -180,9 +181,10 @@ def test_rejected_shortest_prefix_cannot_prove_no_fit():
 
 def test_only_headings_and_a_lone_title_keep_the_authored_units(counter):
     headings = read_markdown(b'# Title\n## First\n## Second\n', 'sample.md')
-    result = pack(headings, counter, 80)
-    assert [p.section_path for p in result.passages] == [('Title',), ('Title', 'First'), ('Title', 'Second')]
-    verify_projection(headings, result, counter, 80)
+    result = pack(headings, counter, 200)
+    # A heading with no subsection is source. Both frames name the title whole, so it makes no passage of its own.
+    assert [p.passage.text for p in result.passages] == ['Title\nFirst\n## First\n', 'Title\nSecond\n## Second\n']
+    verify_projection(headings, result, counter, 200)
     lone = read_markdown(b'# A\n12345678901234', 'sample.md')
     whole, = pack(lone, counter, 18).passages
     assert whole.passage.text == lone.document.text and whole.unit_range == (0, 2)
@@ -229,10 +231,84 @@ def test_frame_orders_lead_and_heading_path_and_does_not_count_authored_headings
     raw = b'---\ntitle: Map\nsummary: tools\n---\n# Top\n## Tools\nbody\n'
     reader = read_markdown(raw, 'map.md', {'lead_field': 'summary'})
     result = pack(reader, counter, 512)
-    assert [p.section_path for p in result.passages] == [(), ('Top',), ('Top', 'Tools')]
+    assert [p.section_path for p in result.passages] == [(), ('Top', 'Tools')]
     child = result.passages[-1].passage
     assert child.text == 'Map — tools\nTop\nTools\n## Tools\nbody\n'
     assert [r.origin for r in child.runs if r.role == 'heading path'] == [s.span for s in reader.outline]
+
+
+def test_a_title_taken_from_the_first_heading_is_named_once_in_a_frame(counter):
+    reader = read_markdown(b'# Guide\n\nIntro.\n\n## Install\n\nSteps.\n', 'guide.md')
+    first, second = pack(reader, counter, 512).passages
+    assert first.passage.text == 'Guide\n# Guide\n\nIntro.\n'
+    assert second.passage.text == 'Guide\nInstall\n## Install\n\nSteps.\n'
+    assert all(r.role != 'title lead' for item in (first, second) for r in item.passage.runs)
+    # A later top-level heading is not the title, so its frame keeps the title lead.
+    other = pack(read_markdown(b'# Guide\n\nIntro.\n\n# Other\n\nMore.\n', 'guide.md'), counter, 512).passages[-1]
+    assert other.passage.text == 'Guide\nOther\n# Other\n\nMore.\n'
+    assert other.passage.runs[0].role == 'title lead'
+
+
+def test_a_heading_with_no_text_of_its_own_is_carried_by_the_frames_of_its_subsections(counter):
+    raw = ('# Guide\n\nIntro.\n\n## Parent\n\n### One\n\n' + 'alpha ' * 30 + '\n\n### Two\n\n' + 'beta ' * 30 + '\n').encode()
+    reader = read_markdown(raw, 'guide.md')
+    result = pack(reader, counter, 240)
+    # Parent is too large to stay whole, and its own text is its heading alone, which both subsections' frames name.
+    assert [p.section_path for p in result.passages] == [
+        ('Guide',), ('Guide', 'Parent', 'One'), ('Guide', 'Parent', 'Two')]
+    parent = reader.outline[1]
+    for item in result.passages[1:]:
+        assert (parent.span, 'Parent\n') in {(r.origin, r.text) for r in item.passage.runs if r.role == 'heading path'}
+    assert all('## Parent\n' not in item.passage.text for item in result.passages)
+    verify_projection(reader, result, counter, 240)
+
+
+def test_a_heading_whose_written_words_its_title_does_not_show_keeps_its_passage(counter):
+    raw = b'# [Guide](unique-destination-token) {#private-anchor}\n\n### Child\n\nBody.\n'
+    reader = read_markdown(raw, 'guide.md')
+    result = pack(reader, counter, 240)
+    # The subsection's frame names the heading by its title, Guide, but the link target and the anchor are written
+    # in the heading only, so the heading's own passage stays and keeps them searchable.
+    assert [p.section_path for p in result.passages] == [('Guide',), ('Guide', 'Child')]
+    assert 'unique-destination-token' in result.passages[0].passage.text
+    assert 'private-anchor' in result.passages[0].passage.text
+    verify_projection(reader, result, counter, 240)
+
+
+def test_a_heading_no_frame_names_whole_keeps_its_passage(counter):
+    title = 'T' * 40
+    reader = read_markdown(f'# {title}\n## A\nbody\n'.encode(), 'sample.md')
+    result = pack(reader, counter, 120)
+    # A frame is capped at an eighth of the limit, so the subsection's frame cuts the title short.
+    assert [p.section_path for p in result.passages] == [(title,), (title, 'A')]
+    assert f'# {title}\n' in result.passages[0].passage.text
+    verify_projection(reader, result, counter, 120)
+
+
+def test_a_heading_whose_only_subsection_sheds_its_frame_keeps_its_passage(counter):
+    reader = read_markdown(('# Top\n## ' + 'a' * 59 + '\n').encode(), 'sample.md')
+    top, child = pack(reader, counter, 64).passages
+    # The subsection fits only without its frame, so no kept passage names the heading above it.
+    assert child.passage.text == '## ' + 'a' * 59 + '\n'
+    assert top.passage.text == 'Top\n# Top\n'
+    verify_projection(reader, pack(reader, counter, 64), counter, 64)
+
+
+def test_a_section_whose_one_unit_is_not_its_heading_keeps_that_unit(counter):
+    text = 'Top\n\nChild\n\nbody\n'
+    document = DocumentText(text, b'\0' * 32)
+
+    def unit(kind, start, end, level=None):
+        return DocumentUnit(kind, TextRange('document', start, end), SourceLocation((0, 1)), level)
+
+    # A reader may give an outline entry whose words are a unit of another kind; only a heading can ride in a frame.
+    reader = ReaderResult(document, 'markdown', units=(unit('paragraph', 0, 4), unit('heading', 5, 11, 2),
+                                                        unit('paragraph', 12, 17)),
+                          outline=(Section(TextRange('document', 0, 4), 'Top', 1, None, 5, len(text)),
+                                   Section(TextRange('document', 5, 11), 'Child', 2, 0, len(text), len(text))))
+    first, second = pack(reader, counter, 128).passages
+    assert first.passage.text == 'Top\nTop\n' and first.unit_range == (0, 1)
+    assert second.passage.text == 'Top\nChild\nChild\n\nbody\n'
 
 
 @pytest.mark.parametrize(('body', 'expected'), [
@@ -344,8 +420,12 @@ def verify_projection(reader, result, counter, limit):
         assert at == len(passage.text)
         assert max(source_ends) > last_end
         last_end = max(source_ends)
+    named = {(r.origin, r.text) for item in result.passages for r in item.passage.runs if r.role == 'heading path'}
+    titles = {entry.span: entry.title + '\n' for entry in reader.outline or ()}
     for unit in reader.units:
-        assert all(seen[unit.span.start:unit.span.end]), unit
+        # Every unit is source in a passage, but for a heading with no text of its own that a frame names whole.
+        carried = unit.kind == 'heading' and (unit.span, titles.get(unit.span)) in named
+        assert all(seen[unit.span.start:unit.span.end]) or carried, unit
 
 
 @pytest.mark.parametrize('case', CASES, ids=[case['id'] for case in CASES])

@@ -1,6 +1,7 @@
 """Pack an ordered text reader result into source-mapped, token-verified passages."""
 from __future__ import annotations
 
+import re
 from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass
@@ -12,6 +13,10 @@ from daecore.chunking.counter import CompositeTotalTokenCounter
 from daecore.documents.model import ReaderResult
 from daecore.documents.ranges import Passage
 from daecore.input_budget import DocumentLimitExceeded, charge, parsing_budget
+
+# A word for comparing a heading as written with its displayed title: letters and digits, so marks such as `#`,
+# `*` and `_` around the words do not count.
+_WORDS = re.compile(r'[^\W_]+')
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,7 +135,32 @@ class _Units:
         return Passage.join(*parts)
 
     def sections(self):
-        """Walk the explicit outline in order, skipping descendants only after the subtree fits."""
+        """Each section's passages in order, without a passage that holds only a heading its subsections carry."""
+        walked = []
+        for path, duplicate, piece, parent in self._walk():
+            if isinstance(piece, PackingLimit):
+                yield path, duplicate, piece
+                return
+            walked.append((path, duplicate, piece, parent))
+        # A frame names each heading above its section by its displayed title and records where the heading is
+        # written. A frame can be shortened or shed, so a heading counts as carried only where a kept passage names it
+        # whole, and only when its title holds every word written in it: a link target or an explicit anchor is
+        # written in the heading but not displayed.
+        carried = {(run.origin, run.text) for _, _, piece, parent in walked if parent is None
+                   for run in piece.body.runs if run.role == 'heading path'}
+        text = self.reader.document.text
+        for path, duplicate, piece, parent in walked:
+            if (parent is None or (parent.span, parent.title + '\n') not in carried
+                    or not set(_WORDS.findall(text[parent.span.start:parent.span.end]))
+                    <= set(_WORDS.findall(parent.title))):
+                yield path, duplicate, piece
+
+    def _walk(self):
+        """Walk the explicit outline in order, skipping descendants only after the subtree fits.
+
+        The last item is the heading of a section whose own text is that heading alone and whose subsections are
+        packed separately, and nothing otherwise.
+        """
         reader, fit = self.reader, self.fit
         doc, outline = reader.document, reader.outline
         lead = Passage.generated(doc, reader.lead + '\n', 'title lead') if reader.lead else fit.empty
@@ -139,10 +169,10 @@ class _Units:
             frame = fit.frame(lead)
             whole, _ = fit.fresh(self.together(0, bounds[0]), frame) if bounds[0] > 1 else (None, False)
             if whole is not None:
-                yield (), 0, _Piece(whole, 0, bounds[0])
+                yield (), 0, _Piece(whole, 0, bounds[0]), None
             else:
                 for piece in self.packing.fill(0, bounds[0], frame):
-                    yield (), 0, piece
+                    yield (), 0, piece, None
         if not outline:
             return
 
@@ -174,16 +204,21 @@ class _Units:
                 ancestors.append(Passage.generated(doc, heading.title + '\n', 'heading path',
                                                    origin=(heading.span.start, heading.span.end)))
                 index = heading.parent
-            frame = fit.frame(Passage.join(lead, *reversed(ancestors)))
+            # A title that is the outermost heading is named once, by the heading path.
+            named = fit.empty if reader.lead == heading.title else lead
+            frame = fit.frame(Passage.join(named, *reversed(ancestors)))
             path, duplicate = paths[ordinal], occurrences[ordinal]
             if stop - first > 1 and not (ordinal == 0 and opening_title):
                 whole, _ = fit.fresh(self.together(first, stop), frame)
                 if whole is not None:
-                    yield path, duplicate, _Piece(whole, first, stop)
+                    yield path, duplicate, _Piece(whole, first, stop), None
                     ordinal = after_subtree
                     continue
-            for piece in self.packing.fill(first, bounds[ordinal + 1], frame):
-                yield path, duplicate, piece
+            own = bounds[ordinal + 1]
+            heading_alone = (own - first == 1 and after_subtree > ordinal + 1
+                             and reader.units[first].kind == 'heading')
+            for piece in self.packing.fill(first, own, frame):
+                yield path, duplicate, piece, entry if heading_alone else None
             ordinal += 1
 
 
