@@ -277,7 +277,7 @@ daecore update
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/updating-dark.svg">
-  <img src="../assets/diagrams/updating-light.svg" alt="daecore update prepares a new managed runtime from the newest release, verifies it and tries one real search on it. Only if that works do your agents switch to the new version; otherwise the old version keeps running with its data unchanged." width="766">
+  <img src="../assets/diagrams/updating-light.svg" alt="daecore update prepares a new managed runtime from the newest release, verifies it and tries one real search on it. Only if that works do your agents switch to the new version; otherwise the old version keeps running with its data unchanged." width="886">
 </picture>
 
 Update fetches the newest release, prepares and verifies a new managed runtime,

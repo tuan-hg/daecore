@@ -316,12 +316,12 @@ def diagrams() -> list[Diagram]:
         'corrections', 'docs/architecture/memory.md',
         'An agent corrects a saved memory with a reason. The replacement becomes the memory recall returns, the '
         'earlier version is kept and linked in its history with the reason, and the correction can be undone. A '
-        'correction can also retire a memory without a replacement or merge several into one.')
+        'correction can also retire a memory without a replacement or merge several into one.', box=150)
     corrections.node('old', 0, 0.5, ['Saved memory', 'the claim as', 'first saved'])
     corrections.node('fix', 1, 0.5, ['Correction', '`correct_memory`', 'with a reason'], 'accent')
     corrections.node('new', 2, 0.5, ['Current memory', 'the replacement,', 'what recall returns'])
-    corrections.node('history', 2, 2, ['History', 'earlier version kept,', 'linked, with the reason'], 'quiet')
-    corrections.node('ops', 0, 2, ['Other corrections', 'retire: no replacement', 'merge: many into one'],
+    corrections.node('history', 2, 2.4, ['History', 'earlier version kept,', 'linked, with the reason'], 'quiet')
+    corrections.node('ops', 0, 2.4, ['Other corrections', 'retire: no replacement', 'merge: many into one'],
                      'quiet')
     corrections.edge('old', 'fix').edge('fix', 'new').edge('new', 'history', kind='down')
     corrections.edge('fix', 'old', 'undo: revert_correction', 'back')
@@ -351,7 +351,7 @@ def diagrams() -> list[Diagram]:
         'folders.')
     moving.node('export', 0, 0.5, ['Export', '`memory export`'])
     moving.node('file', 1, 0.5, ['File + code', 'keep the six-word', 'code separate'], 'accent')
-    moving.node('import', 2, 0.5, ['Import', '`memory import FILE`', 'enter the code'])
+    moving.node('import', 2, 0.5, ['Import', '`memory import`', 'enter the code'])
     moving.node('preview', 3, 0.5, ['Preview', 'see the counts,', 'then approve'])
     moving.node('added', 4, 0.5, ['Memories added', 'exact matches keep', "this device's copy"])
     moving.node('link', 5, 0.5, ['Link projects', 'to local folders'], 'end')
@@ -367,7 +367,7 @@ def diagrams() -> list[Diagram]:
         "workspace, Daecore keeps a copy in sync that agents search as agent memory in every workspace. "
         'Disconnecting removes the copy; the original files stay untouched.', box=150)
     sync.node('files', 0, 0.5, ['Memory files', 'Claude Code, Codex,', 'owned by each app'], 'end')
-    sync.node('consent', 1, 0.5, ['Connect', 'with your consent, or', 'by adding its project'], 'accent')
+    sync.node('consent', 1, 0.5, ['Connect', 'with your consent, or', 'by adding its workspace'], 'accent')
     sync.node('copy', 2, 0.5, ["Daecore's copy", 'kept in sync;', 'originals untouched'])
     sync.node('search', 3, 0.5, ['Searchable', 'as agent memory,', 'in every workspace'], 'end')
     sync.node('gone', 2, 2, ['Disconnect', 'removes the copy;', 'files stay'], 'quiet')
@@ -382,6 +382,7 @@ def diagrams() -> list[Diagram]:
         f'save. The reply also lists up to {shown} saved memories whose cosine similarity is at least {cosine:.2f}, '
         f'looked up after the save, so the agent can decide whether one states the same fact; nothing is merged '
         f'automatically.')
+    saving.box = 150
     saving.node('remember', 0, 0.5, ['Save', '`remember`'], 'end')
     saving.node('commit', 1, 0.5, ['Commit', 'record, history and', 'search task together'], 'accent')
     saving.node('saved', 2, 0.5, ['Saved', 'the reply gives', 'its id'])
@@ -398,6 +399,7 @@ def diagrams() -> list[Diagram]:
         'daecore update prepares a new managed runtime from the newest release, verifies it and tries one real '
         'search on it. Only if that works do your agents switch to the new version; otherwise the old version keeps '
         'running with its data unchanged.')
+    updating.box = 150
     updating.node('update', 0, 0.5, ['Update', '`daecore update`'], 'end')
     updating.node('prepare', 1, 0.5, ['Prepare', 'a new runtime from', 'the newest release'])
     updating.node('verify', 2, 0.5, ['Verify', 'the new runtime'])
@@ -419,7 +421,7 @@ def diagrams() -> list[Diagram]:
     keys.node('index', 2, 2, ['Index', 'search data'])
     keys.node('checkpoints', 3, 2, ['Checkpoints', 'backups'])
     keys.node('staging', 4, 2, ['Export staging', 'during an export'])
-    keys.node('queries', 5, 2, ['Query logs', 'each entry'])
+    keys.node('queries', 5, 2, ['Query logs', 'each entry encrypted'])
     keys.node('plain', 3.5, 0, ['Not encrypted', 'your files, agent', 'memory files,', 'settings, caches'], 'quiet')
     keys.edge('store', 'master').edge('master', 'memory', 'a key each', 'down')
     for name in ('index', 'checkpoints', 'staging', 'queries'):

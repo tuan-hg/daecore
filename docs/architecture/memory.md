@@ -75,7 +75,7 @@ changing wording only to bypass the refusal does not resolve the conflict.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/saving-dark.svg">
-  <img src="../../assets/diagrams/saving-light.svg" alt="A save commits the record, its history and its search task together, and the reply gives its id. A background worker then updates the index; until it does, recall can show the memory as pending, outside the ranked results. If the index refuses the update, the task is kept and retried rather than undoing the save. The reply also lists up to 3 saved memories whose cosine similarity is at least 0.40, looked up after the save, so the agent can decide whether one states the same fact; nothing is merged automatically." width="766">
+  <img src="../../assets/diagrams/saving-light.svg" alt="A save commits the record, its history and its search task together, and the reply gives its id. A background worker then updates the index; until it does, recall can show the memory as pending, outside the ranked results. If the index refuses the update, the task is kept and retried rather than undoing the save. The reply also lists up to 3 saved memories whose cosine similarity is at least 0.40, looked up after the save, so the agent can decide whether one states the same fact; nothing is merged automatically." width="886">
 </picture>
 
 The memory engine performs the stored change under the writer lock. Creation,
@@ -129,7 +129,7 @@ the index copy alone as sufficient proof that a memory remains eligible.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/corrections-dark.svg">
-  <img src="../../assets/diagrams/corrections-light.svg" alt="An agent corrects a saved memory with a reason. The replacement becomes the memory recall returns, the earlier version is kept and linked in its history with the reason, and the correction can be undone. A correction can also retire a memory without a replacement or merge several into one." width="470">
+  <img src="../../assets/diagrams/corrections-light.svg" alt="An agent corrects a saved memory with a reason. The replacement becomes the memory recall returns, the earlier version is kept and linked in its history with the reason, and the correction can be undone. A correction can also retire a memory without a replacement or merge several into one." width="542">
 </picture>
 
 Memory reads return a `memory_revision` token alongside the observed text or
