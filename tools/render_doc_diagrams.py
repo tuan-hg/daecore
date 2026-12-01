@@ -70,10 +70,15 @@ class Diagram:
         """A box at a grid column and row. The first line is its title; `code` lines are set in monospace.
 
         Kinds: step, accent (the step that matters most), end (where the flow starts or finishes) and
-        quiet (an alternative or side path, drawn dashed).
+        quiet (an alternative or side path, drawn dashed). Boxes in one row take the height of the tallest,
+        with their text centred, so arrows between them run straight.
         """
-        self.nodes[name] = dict(x=24 + col * (self.box + GAP), y=28 + row * ROW, w=self.box, h=22 + 16 * len(lines),
-                                lines=lines, kind=kind)
+        y = 28 + row * ROW
+        self.nodes[name] = dict(x=24 + col * (self.box + GAP), y=y, w=self.box, lines=lines, kind=kind)
+        neighbours = [n for n in self.nodes.values() if n['y'] == y]
+        tallest = max(22 + 16 * len(n['lines']) for n in neighbours)
+        for n in neighbours:
+            n['h'], n['inset'] = tallest, (tallest - 22 - 16 * len(n['lines'])) / 2
         return self
 
     def edge(self, a, b, label=None, kind='solid', via=None):
@@ -132,7 +137,7 @@ class Diagram:
                f'fill="{fill}" stroke="{stroke}" stroke-width="1.25"{dash}/>']
         cx = n['x'] + n['w'] / 2
         for index, line in enumerate(n['lines']):
-            y = n['y'] + 25 + 16 * index
+            y = n['y'] + n['inset'] + 25 + 16 * index
             mono = line.startswith('`') and line.endswith('`')
             body = html.escape(line.strip('`'))
             if index == 0:
