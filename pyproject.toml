@@ -160,7 +160,7 @@ runtime = [
     # it directly so a fresh wheel does not inherit a newer transitive version
     # from fastembed and then require source code to repair its own base
     # provider before first use.
-    "onnxruntime==1.24.4",
+    "onnxruntime==1.32.0",
 ]
 # CUDA replaces the CPU runtime's import namespace; Vulkan adds a separate
 # plugin. `daecore setup --accelerator <mode>` prepares either combination in
