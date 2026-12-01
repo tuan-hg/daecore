@@ -70,7 +70,12 @@ def test_subject_identity_changes_with_configuration_and_store_state(tmp_path) -
     assert second != first
 
     (home / "meta.enc").write_bytes(b"store")
-    assert identity.capture() != second
+    third = identity.capture()
+    assert third != second
+    # A voided scan can say what moved: the parts are named, never their contents.
+    assert identity.changes(first, second) == ("configuration",)
+    assert identity.changes(first, third) == ("configuration", "meta_store")
+    assert identity.changes(third, third) == ()
 
 
 def test_subject_identity_is_stable_for_an_unchanged_absent_home(tmp_path) -> None:

@@ -23,6 +23,7 @@ class _Provider:
         calls=None,
         deferred_events=(),
         scratch_bytes=0,
+        moves=False,
     ):
         self.provider_id = provider_id
         self.outcome = outcome
@@ -30,6 +31,8 @@ class _Provider:
         self.calls = calls if calls is not None else []
         self.deferred_events = deferred_events
         self.scratch_bytes = scratch_bytes
+        # Whether this check's own subject changes between its plan and the recheck.
+        self.moves = moves
 
     def plan(self, health):
         from daecore.assurance.campaign import CampaignWorkPlan
@@ -68,7 +71,7 @@ class _Provider:
         )
 
     def identity_digest(self, _health):
-        return _digest(f"identity:{self.provider_id}")
+        return _digest(f"identity:{self.provider_id}{':moved' if self.moves else ''}")
 
 
 class _Store:
@@ -128,11 +131,15 @@ class _Store:
         return {'findings': [], 'repairs': [], 'breaches': [], 'truncated': False}
 
 class _Identity:
-    def __init__(self, *values):
+    def __init__(self, *values, parts=()):
         self.values = iter(values or ("a" * 64, "a" * 64))
+        self.parts = parts
 
     def capture(self):
         return next(self.values)
+
+    def changes(self, before, after):
+        return self.parts if before != after else ()
 
 
 def _runner(
@@ -143,6 +150,7 @@ def _runner(
     store=None,
     deferred_events=(),
     scratch_bytes=0,
+    moved=(),
     **runner_kwargs,
 ):
     from daecore.assurance.providers import ProviderRegistry
@@ -159,6 +167,7 @@ def _runner(
             calls=calls,
             deferred_events=deferred_events,
             scratch_bytes=scratch_bytes,
+            moves=provider_id in moved,
         )
         for provider_id in catalog.provider_ids
         if provider_id not in missing
@@ -241,11 +250,28 @@ def test_partial_campaign_seals_valid_observations_before_receipt() -> None:
     assert not any(action[0] == "repair" for action in runner.store.actions)
 
 
-def test_changed_identity_invalidates_without_sealing_observation_or_repair() -> None:
-    runner, _catalog, _calls = _runner(identity=_Identity("a" * 64, "b" * 64))
+@pytest.mark.parametrize("what", ["subject", "check", "record"])
+def test_changed_identity_invalidates_without_sealing_and_names_what_moved(what) -> None:
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+
+    catalog = build_builtin_catalog()
+    first = min(catalog.health_contracts.values(),
+                key=lambda item: (tuple(catalog.public_areas).index(item.area), item.health_id))
+    store = _Store()
+    store.quiet = what != "record"
+    runner, _catalog, _calls = _runner(
+        identity=_Identity("a" * 64, "b" * 64, parts=("configuration",)) if what == "subject" else None,
+        moved=(first.provider_id,) if what == "check" else (),
+        store=store,
+    )
 
     result = runner.run()
 
+    # The shared subject, one check's own subject, or the assurance record: whichever moved is named.
+    assert result.scan.changed == {
+        "subject": ("configuration",), "check": (first.health_id,), "record": ("assurance_record",),
+    }[what]
+    assert result.as_dict()["scan"]["changed"] == list(result.scan.changed)
     assert result.scan.completeness.value == "invalidated"
     assert result.completed is False
     assert result.evidence_persisted is False

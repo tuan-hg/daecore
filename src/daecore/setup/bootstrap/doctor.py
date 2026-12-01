@@ -24,13 +24,13 @@ HEALTH_RECORD_WAIT_SECONDS = 30.0
 
 def _inspect(config):
     from daecore.doctor.contracts import DoctorVerdict
-    from daecore.doctor.render import message_for_reason, render_human, tally
+    from daecore.doctor.render import WAITING, message_for_reason, render_human, tally
     from daecore.doctor.session import run_doctor
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
 
     with operation_scope('daecore.cli.doctor', initiator=Initiator.CLI,
-                         on_wait=lambda: term.step('info', 'Waiting for active Daecore work',
+                         on_wait=lambda: term.step('info', WAITING,
                                                    detail='Ctrl-C stops only verification', stream=sys.stderr)) as context:
         result = run_doctor(config_override=config)
         # Setup's own flow and receipt carry the verdict; Doctor adds its rows.

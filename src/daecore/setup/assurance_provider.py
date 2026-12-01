@@ -213,11 +213,12 @@ def inspect_host_integrations() -> HostInspection:
                 }
             )
             paths[key] = item.target_path
+            # Only what the check judges. An agent app rewrites the rest of its own file
+            # during ordinary use, and a whole-file hash would void every scan it overlaps.
             target_facts[key] = {
                 "host": plan.host,
                 "action": item.merge_plan.action.value,
                 "exists": item.expected_exists,
-                "content_hash": item.expected_content_hash,
                 "template_hash": item.template_hash,
                 "preimage_error": bool(item.preimage_error),
                 "inside_home": _launch_names(item.target_path, daecore_home),
@@ -243,7 +244,7 @@ def inspect_host_integrations() -> HostInspection:
         target_paths=tuple(paths[key] for key in sorted(paths)),
         identity_digest=digest_identity(
             {
-                "schema": "daecore.host-assurance.v3",
+                "schema": "daecore.host-assurance.v4",
                 "managed_hosts": sorted(managed),
                 "targets": facts,
                 "planning_failures": failures,

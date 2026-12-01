@@ -11,7 +11,9 @@ from daecore.assurance.contracts import AssuranceArea
 from daecore.assurance.providers import ObservationVerdict, normalize_counts, normalize_details
 from daecore.digests import is_sha256
 
-DOCTOR_JSON_SCHEMA_VERSION = 10
+DOCTOR_JSON_SCHEMA_VERSION = 11
+# The name an invalidated scan gives the assurance record when it moved during the scan.
+ASSURANCE_RECORD_CHANGED = 'assurance_record'
 # The instants ``doctor --json`` shows in local time; observation records and scan digests keep UTC.
 DOCTOR_TIMES = (
     ('areas', '[]', 'checks', '[]', 'observed_at'), ('scan', 'started_at'), ('scan', 'ended_at'),
@@ -240,11 +242,16 @@ class ScanResult:
     providers: tuple[ProviderRecord, ...]
     started_at: datetime
     ended_at: datetime
+    # What moved before the scan could be rechecked, by name: a part of the shared subject,
+    # a check's id, or the assurance record. Empty unless the scan was invalidated.
+    changed: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _require_id(self.scan_id, "scan_id")
         _require_digest(self.baseline_digest, "baseline_digest")
         _require_digest(self.seal_digest, "seal_digest", optional=True)
+        if not isinstance(self.changed, tuple) or not all(isinstance(name, str) and name for name in self.changed):
+            raise ValueError("Doctor scan changes must be a tuple of names")
         started = _aware(self.started_at, "scan started_at")
         ended = _aware(self.ended_at, "scan ended_at")
         if ended < started:
@@ -262,6 +269,21 @@ class ScanResult:
             "providers": [provider.as_dict() for provider in self.providers],
             "started_at": self.started_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
             "ended_at": self.ended_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+            "changed": list(self.changed),
+        }
+
+    @staticmethod
+    def unstarted_dict() -> dict[str, object]:
+        """The scan of a run that stopped before Doctor had a scan identity, in the same shape."""
+        return {
+            "scan_id": None,
+            "completeness": ScanCompleteness.INTERRUPTED.value,
+            "baseline_digest": None,
+            "seal_digest": None,
+            "providers": [],
+            "started_at": None,
+            "ended_at": None,
+            "changed": [],
         }
 
 
@@ -322,7 +344,7 @@ class DoctorResult:
 
 
 __all__ = [
-    'AreaPresentation', 'AreaResult', 'CheckResult', 'CheckSummary',
+    'ASSURANCE_RECORD_CHANGED', 'AreaPresentation', 'AreaResult', 'CheckResult', 'CheckSummary',
     'DOCTOR_JSON_SCHEMA_VERSION', 'DOCTOR_TIMES', 'DoctorVerdict', 'doctor_verdict',
     'DoctorResult', 'ProviderRecord', 'ScanResult',
     'ScanCompleteness', 'ScanTerminal',

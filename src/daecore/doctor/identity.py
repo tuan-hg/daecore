@@ -81,6 +81,15 @@ class SubjectIdentity:
         ).hexdigest()
         self._key_backend = str(key_backend)
         self._index_base = Path(index_base)
+        # Each capture's parts, by its digest, so a voided scan can name what moved.
+        self._parts: dict[str, dict[str, str]] = {}
+
+    def changes(self, before: str, after: str) -> tuple[str, ...]:
+        """The names of the parts that differ between two captures this identity took."""
+        first, second = self._parts.get(before), self._parts.get(after)
+        if first is None or second is None:
+            return ()
+        return tuple(sorted(name for name in first.keys() | second.keys() if first.get(name) != second.get(name)))
 
     def capture(self) -> str:
         from daecore import __file__ as package_file
@@ -163,13 +172,19 @@ class SubjectIdentity:
             "project_stores": projects,
             "generation": generation_identity,
         }
-        encoded = json.dumps(
-            material,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=True,
-        ).encode("utf-8")
-        return hashlib.sha256(encoded).hexdigest()
+        digest = _digest(material)
+        self._parts[digest] = {name: _digest(part) for name, part in material.items()}
+        return digest
+
+
+def _digest(material: object) -> str:
+    encoded = json.dumps(
+        material,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 __all__ = ["SubjectIdentity"]

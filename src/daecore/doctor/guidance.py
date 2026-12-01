@@ -209,7 +209,8 @@ _REASON_ACTIONS = {
         "Preserve the Daecore home for investigation, then restore a trusted "
         "checkpoint with `daecore memory restore`."
     ),
-    "subject_identity_unverified": "Restore access to the reported state, then repeat the diagnosis.",
+    "subject_identity_changed": "Run `daecore doctor` again.",
+    "subject_identity_unverified": "Make sure Daecore's files can be read, then run `daecore doctor` again.",
     "store_locked": "Restore access to this installation's recorded encryption key; do not create a replacement key.",
     'workspace_registry_unavailable': 'Restore read access to the workspace registry before relying on workspace coverage.',
     'workspace_registry_rename_required': 'rename <home>/config.toml to workspaces.toml with the daemon stopped',

@@ -26,6 +26,7 @@ from daecore.assurance.providers import (
 )
 from daecore.assurance_runtime.builtin import NOTHING_ABSENT, AbsentFeatures
 from daecore.doctor.contracts import (
+    ASSURANCE_RECORD_CHANGED,
     CheckResult,
     DoctorResult,
     DoctorVerdict,
@@ -323,6 +324,7 @@ class CampaignRunner:
         evidence_persisted: bool,
         blocker: dict[str, str | None] | None = None,
         diagnostics: dict[str, object] | None = None,
+        changed: tuple[str, ...] = (),
     ) -> DoctorResult:
         by_health = {record.health_id: record for record in records}
         checks = tuple(
@@ -350,6 +352,7 @@ class CampaignRunner:
             providers=records,
             started_at=started_at,
             ended_at=ended_at,
+            changed=changed,
         )
         return DoctorResult(
             completed=valid_terminal,
@@ -571,18 +574,25 @@ class CampaignRunner:
 
             ended_at = self._now()
             identity_reason = "subject_identity_changed"
+            # What moved, by name, so a voided scan can say why it was voided.
+            moved: tuple[str, ...] = ()
             try:
-                identity_changed = self.identity.capture() != baseline
-                if not identity_changed:
-                    identity_changed = any(
-                        providers[health_id].identity_digest(self.catalog.health_contracts[health_id])
-                        != plan.identity_digest for health_id, plan in plans.items()
-                    )
+                current = self.identity.capture()
+                identity_changed = current != baseline
+                if identity_changed:
+                    moved = tuple(self.identity.changes(baseline, current))
+                else:
+                    for health_id, plan in plans.items():
+                        if (providers[health_id].identity_digest(self.catalog.health_contracts[health_id])
+                                != plan.identity_digest):
+                            identity_changed, moved = True, (health_id,)
+                            break
                 if watermark is not None and not self.store.ledger_unchanged(watermark):
-                    identity_changed = True
+                    identity_changed, moved = True, (*moved, ASSURANCE_RECORD_CHANGED)
             except Exception:  # noqa: BLE001 - unreadable identity cannot validate the observations
                 identity_changed = True
                 identity_reason = "subject_identity_unverified"
+                moved = ()
 
             ordered_records = tuple(records[proof.health_id] for proof in ordered)
             if identity_changed:
@@ -607,6 +617,7 @@ class CampaignRunner:
                     providers=invalidated,
                     started_at=started_at,
                     ended_at=ended_at,
+                    changed=moved,
                 )
                 records = {record.health_id: record for record in invalidated}
                 results.clear()
@@ -623,6 +634,7 @@ class CampaignRunner:
                     ended_at=ended_at,
                     started_monotonic=started_monotonic,
                     evidence_persisted=False,
+                    changed=moved,
                 )
 
             observations_validated = True

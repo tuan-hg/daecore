@@ -593,7 +593,7 @@ ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
     'daecore.embed-model.v1': 'current',
     'daecore.encryption-assurance-subject.v2': 'assurance-maintenance',
     'daecore.folder-assurance-subject.v1': 'assurance-maintenance',
-    'daecore.host-assurance.v3': 'assurance-maintenance',
+    'daecore.host-assurance.v4': 'assurance-maintenance',
     'daecore.labeling-assurance-subject.v1': 'assurance-maintenance',
     'daecore.live-updates-assurance-subject.v1': 'assurance-maintenance',
     'daecore.memory-assurance-subject.v2': 'assurance-maintenance',

@@ -11,6 +11,7 @@ from daecore.cli.common import shown_error
 from daecore.doctor.contracts import (
     DOCTOR_JSON_SCHEMA_VERSION,
     DoctorVerdict,
+    ScanResult,
 )
 
 
@@ -39,15 +40,7 @@ def emit_failure(
             "action": action,
         }
     # No scan identity exists before admission or assembly succeeds.
-    payload["scan"] = {
-        "scan_id": None,
-        "completeness": "interrupted",
-        "baseline_digest": None,
-        "seal_digest": None,
-        "providers": [],
-        "started_at": None,
-        "ended_at": None,
-    }
+    payload["scan"] = ScanResult.unstarted_dict()
     data.emit_json(payload, stream=sys.stdout)
 
 
@@ -146,12 +139,13 @@ def waiting_notice():
     def report():
         nonlocal previous
         from daecore.daemon.maintenance.status import read_maintenance_status
+        from daecore.doctor.render import WAITING
 
         status = read_maintenance_status()
-        owner = status.operation if status.active else 'active Daecore work'
-        if owner != previous:
-            previous = owner
-            term.step('info', f'Waiting for {owner}', detail='Ctrl-C stops only Doctor', stream=sys.stderr)
+        label = f'Waiting for {status.operation}' if status.active else WAITING
+        if label != previous:
+            previous = label
+            term.step('info', label, detail='Ctrl-C stops only Doctor', stream=sys.stderr)
 
     return report
 

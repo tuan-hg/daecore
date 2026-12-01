@@ -254,6 +254,49 @@ def test_missing_evidence_does_not_hide_an_incomplete_scan_or_blocker(blocked):
         assert "Restore access." in output.getvalue()
 
 
+@pytest.mark.parametrize("reason,changed,cause", [
+    ("subject_identity_changed", ("configuration",),
+     "Daecore's settings file (daecore.toml) changed while Doctor was reading it."),
+    ("subject_identity_changed", ("host.integrations.health",),
+     "What the Agent app setup check reads changed while Doctor was reading it."),
+    ("subject_identity_changed", ("configuration", "assurance_record"),
+     "Daecore's settings file (daecore.toml) and Daecore's health records changed while Doctor was reading them."),
+    ("subject_identity_changed", (), "Something Doctor was reading changed while it ran."),
+    ("subject_identity_unverified", (), "Doctor could not recheck what it had read"),
+])
+def test_an_unfinished_run_explains_itself_once(monkeypatch, reason, changed, cause) -> None:
+    """Every check shares one cause, so it is said once, with what moved and what to do next."""
+    from dataclasses import replace
+
+    from daecore import term
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.doctor.contracts import CheckResult, DoctorVerdict, ScanCompleteness
+    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.render import TITLE, render_human
+    from tests._helpers.doctor import doctor_result
+
+    checks = tuple(CheckResult(health.health_id, health.public_name, health.area, DoctorVerdict.FAILED,
+                               reason_code=reason, action=action_for_reason(reason), available=False)
+                   for health in build_builtin_catalog().ordered_health_contracts)
+    result = doctor_result(checks=checks, completeness=ScanCompleteness.INVALIDATED, evidence_persisted=False)
+    result = replace(result, scan=replace(result.scan, changed=changed))
+    stream = _Tty()
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr("daecore.term.term_width", lambda _stream=None: 100)
+    with term.lifecycle(TITLE, stream=stream) as flow:
+        render_human(result, flow=flow, stream=stream)
+
+    lines = [line.rstrip() for line in stream.getvalue().splitlines() if line.strip()]
+    text = " ".join(" ".join(lines).split())
+    assert 0 <= text.find("Doctor could not finish") < text.find(cause)
+    assert "Nothing was found wrong." in text
+    assert f"fix: {action_for_reason(reason)}" in text and "daecore doctor" in action_for_reason(reason)
+    # No check or area repeats the cause, and none shows the time of work that was thrown away.
+    assert not any(check.name in text for check in checks if check.name not in cause)
+    assert "could not run" not in text and "seal" not in text and "invalidated" not in text
+    assert lines[-1].startswith("✗ Not finished · no results kept")
+
+
 def test_doctor_check_data_is_escaped_before_styling(monkeypatch):
 
     from daecore.assurance.contracts import AssuranceArea

@@ -11,15 +11,33 @@ from dataclasses import dataclass, field
 
 from daecore import term
 from daecore.doctor.contracts import (
+    ASSURANCE_RECORD_CHANGED,
     AreaPresentation,
     AreaResult,
     CheckResult,
     DoctorResult,
     DoctorVerdict,
+    ScanCompleteness,
 )
+from daecore.doctor.guidance import action_for_reason
 from daecore.term.safety import safe_text
 
 TITLE = 'Checking Daecore'
+# Shown while Doctor waits for other Daecore work to pause, so it reads an unchanging installation.
+WAITING = "Waiting for Daecore's background work to finish"
+# What a voided scan names in words: parts of the shared subject and the assurance record. A check's
+# own subject is named by its check. Each label says whether it takes "them" rather than "it".
+_CHANGED_LABELS = {
+    'runtime': ("the installed program", False),
+    'configuration': ("Daecore's settings file (daecore.toml)", False),
+    'workspace_registry': ("the workspace list (workspaces.toml)", False),
+    'retired_workspace_registry': ("the old settings file (config.toml)", False),
+    'key': ("the encryption key", False),
+    'meta_store': ("Daecore's metadata store (meta.enc)", False),
+    'project_stores': ("the memory store", False),
+    'generation': ("the search index", False),
+    ASSURANCE_RECORD_CHANGED: ("Daecore's health records", True),
+}
 # Each area settles as one row of Doctor's flow; its problems sit beneath it.
 _AREA_ROWS = {
     AreaPresentation.PASS: ('ok', None),
@@ -367,8 +385,8 @@ _REASON_MESSAGES = {
         "Encrypted storage has only the development key, which anyone on this machine can recompute."
     ),
     "store_locked": "The encrypted assurance record could not be opened.",
-    "subject_identity_changed": "The inspected state changed before the scan could seal.",
-    "subject_identity_unverified": "The inspected state could not be rechecked; these results are unavailable.",
+    "subject_identity_changed": "Something Doctor was reading changed while it ran, so this result was discarded.",
+    "subject_identity_unverified": "Doctor could not recheck what it had read, so this result was discarded.",
 }
 
 
@@ -436,8 +454,7 @@ def check_lines(
         for detail in check.details:
             lines.extend('      ' + line for line in term.wrap_text(safe_text(detail), max(1, width - 6)))
     if problem and check.action:
-        command = _SINGLE_COMMAND.fullmatch(check.action)
-        lines.extend(term.fix_lines(command.group(1) if command else check.action, indent="      ",
+        lines.extend(term.fix_lines(_fix_text(check.action), indent="      ",
                                     width=max(23, width), stream=stream))
     if verbose and check.observed_at:
         from daecore.time_utils import parse_time
@@ -610,6 +627,47 @@ def _span(spans: Iterable[tuple[float, float]]) -> float:
     return max(end for _start, end in spans) - min(start for start, _end in spans) if spans else 0.0
 
 
+def _fix_text(action: str) -> str:
+    """A ``fix:`` line's text: guidance that is only "Run `command`." shows as the bare command."""
+    command = _SINGLE_COMMAND.fullmatch(action)
+    return command.group(1) if command else action
+
+
+def _changed_text(result: DoctorResult) -> str:
+    """What moved during a voided scan, as one sentence without its full stop."""
+    checks = {check.check_id: check.name for area in result.areas for check in area.checks}
+    phrases: list[str] = []
+    plural = False
+    for name in result.scan.changed:
+        if name in _CHANGED_LABELS:
+            phrase, many = _CHANGED_LABELS[name]
+        elif name in checks:
+            phrase, many = f"what the {checks[name]} check reads", False
+        else:
+            continue
+        phrases.append(phrase)
+        plural = plural or many
+    if not phrases:
+        return "Something Doctor was reading changed while it ran"
+    joined = phrases[0] if len(phrases) == 1 else f"{', '.join(phrases[:-1])} and {phrases[-1]}"
+    pronoun = 'them' if plural or len(phrases) > 1 else 'it'
+    return f"{joined[0].upper()}{joined[1:]} changed while Doctor was reading {pronoun}"
+
+
+def _render_unfinished(result: DoctorResult, output) -> None:
+    """A voided scan: every check shares one cause, so it is said once, with the way forward."""
+    reason = next((check.reason_code for area in result.areas for check in area.checks if check.reason_code),
+                  'subject_identity_changed')
+    if reason == 'subject_identity_unverified':
+        detail = "Doctor could not recheck what it had read, so it kept no results. Nothing was found wrong."
+    else:
+        detail = (f"{_changed_text(result)}. Doctor discards a run when something it is checking changes, "
+                  "so no result mixes two versions. Nothing was found wrong.")
+    action = action_for_reason(reason)
+    term.step('warn', 'Doctor could not finish', detail=detail, fix=_fix_text(action) if action else None,
+              persistent=True, stream=output)
+
+
 def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=None,
                  times: DoctorTimes | None = None, passing: bool = True) -> None:
     """Close Doctor's flow: each area with its time, its checks beneath it, then the counts.
@@ -622,6 +680,10 @@ def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=No
     setup's final check does, and ``verbose`` adds the checks that do not apply.
     """
     output = stream or sys.stdout
+    if result.scan.completeness is ScanCompleteness.INVALIDATED:
+        _render_unfinished(result, output)
+        flow.finish('failed', title='Not finished · no results kept')
+        return
     spans = times.spans if times is not None else {}
     # A spare column keeps a full-width problem line from wrapping on its own.
     width = term.term_width(output) - 1
@@ -677,5 +739,5 @@ def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=No
                 title=' · '.join(part for part in parts if part) or None)
 
 
-__all__ = ['ANALYZING', 'TITLE', 'CheckProgress', 'CheckTimer', 'DoctorTimes', 'check_lines', 'detail_for_counts', 'message_for_reason',
-           'summary_status', 'tally', 'render_human']
+__all__ = ['ANALYZING', 'TITLE', 'WAITING', 'CheckProgress', 'CheckTimer', 'DoctorTimes', 'check_lines',
+           'detail_for_counts', 'message_for_reason', 'summary_status', 'tally', 'render_human']
