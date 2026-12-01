@@ -280,6 +280,34 @@ def diagrams() -> list[Diagram]:
     system.group('Encrypted stores', ['store', 'index'])
     system.group('Child processes of the service', ['extraction', 'models'], below=True)
 
+    stores = Diagram(
+        'stores', 'docs/architecture/storage.md',
+        'Your workspace files, agent memory files and saved memory are the sources of truth, and the index is '
+        'built from them. Saved memory also keeps the synced copy of agent memory, and each commit to it is on '
+        'disk before the write returns. A full build writes a new index file beside the served one. It is verified, '
+        'with plaintext rejected, before a pointer is replaced to name it and read back; only then do searches '
+        'read it. A failed candidate is set aside for diagnosis, a file update changes the served index in one '
+        'transaction, and the previous index is kept for readers and rollback. A checkpoint holds saved memory, '
+        'encrypted metadata, key envelopes and the home identity, and no index.', box=136)
+    sources, chain, side, kept = 0.3, 1.8, 3.3, 4.8
+    stores.node('files', 0, sources, ['Your files', 'in each workspace,', 'indexed in place'])
+    stores.node('agents', 0, chain, ['Agent memory', 'files owned by', 'each agent app'])
+    stores.node('memory', 0, side, ['Saved memory', 'encrypted store,', 'each commit on disk'])
+    stores.node('checkpoint', 0, kept, ['Checkpoint', 'saved memory, keys,', 'identity; no index'], 'quiet')
+    stores.node('build', 1.4, chain, ['Full build', 'a new index file', 'beside the served one'])
+    stores.node('verify', 2.4, chain, ['Verify', 'contents checked,', 'plaintext rejected'])
+    stores.node('pointer', 3.4, chain, ['Pointer', 'names the new file,', 'then is read back'], 'accent')
+    stores.node('served', 4.6, chain, ['Served index', 'encrypted,', 'what searches read'], 'end')
+    stores.node('rejected', 2.4, side, ['Set aside', 'a failed candidate,', 'kept for diagnosis'], 'quiet')
+    stores.node('update', 3.4, side, ['File update', 'one transaction on', 'the served index'], 'quiet')
+    stores.node('previous', 4.6, sources, ['Previous index', 'kept for readers', 'and rollback'], 'quiet')
+    for a, b in (('files', 'build'), ('agents', 'build'), ('memory', 'build'), ('build', 'verify'),
+                 ('verify', 'pointer'), ('pointer', 'served'), ('update', 'served')):
+        stores.edge(a, b)
+    stores.edge('agents', 'memory', 'synced copy', 'down').edge('memory', 'checkpoint', kind='down')
+    stores.edge('verify', 'rejected', 'if it fails', 'down').edge('served', 'previous', kind='up')
+    stores.group('Sources of truth', ['files', 'agents', 'memory'])
+
     corrections = Diagram(
         'corrections', 'docs/architecture/memory.md',
         'An agent corrects a saved memory with a reason. The replacement becomes the memory recall returns, the '
@@ -392,7 +420,7 @@ def diagrams() -> list[Diagram]:
     keys.edge('store', 'master').edge('master', 'memory', 'a key each', 'down')
     for name in ('index', 'checkpoints', 'staging', 'queries'):
         keys.edge('master', name, kind='down')
-    return [system, search, candidates, corrections, restore, moving, sync, saving, updating, keys]
+    return [system, search, candidates, corrections, stores, restore, moving, sync, saving, updating, keys]
 
 
 def rendered() -> dict[Path, bytes]:

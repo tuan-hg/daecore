@@ -12,6 +12,28 @@ and the [approval reference](../reference/approvals.md).
 
 ## Which files own the data
 
+Three things are sources of truth, and the index is built from them:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/stores-dark.svg">
+  <img src="../../assets/diagrams/stores-light.svg" alt="Your workspace files, agent memory files and saved memory are the sources of truth, and the index is built from them. Saved memory also keeps the synced copy of agent memory, and each commit to it is on disk before the write returns. A full build writes a new index file beside the served one. It is verified, with plaintext rejected, before a pointer is replaced to name it and read back; only then do searches read it. A failed candidate is set aside for diagnosis, a file update changes the served index in one transaction, and the previous index is kept for readers and rollback. A checkpoint holds saved memory, encrypted metadata, key envelopes and the home identity, and no index." width="911">
+</picture>
+
+- **Your workspace files** stay in your folders, where Daecore indexes them in
+  place.
+- **Agent memory files** belong to the agent app that wrote them. Daecore keeps
+  a synced copy of their passages in saved memory, and the index reads each
+  file's text when it publishes that file.
+- **Saved memory** is one installation-wide encrypted store, and each commit is
+  on disk before the write returns. A checkpoint copies it, with the encrypted
+  metadata, the key envelopes and the home identity, so a checkpoint also
+  carries the synced copy of agent memory.
+- **The index** is derived from all three, so it can be rebuilt and no
+  checkpoint includes it. A full build writes a new file beside the served one.
+  Searches read it only after it is verified and a pointer names it, as
+  [selecting the searchable index](#selecting-the-searchable-index) and
+  [the publication boundary](#the-index-publication-boundary) describe.
+
 The [memory location owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/memory/canonical/location.py)
 places saved memory in one installation-wide encrypted store. The same store keeps project names and confirmed links, so a memory retains its original project identity when its folder is removed or linked again. A workspace root
 records where documents come from; it does not select a separate memory database.
