@@ -76,14 +76,17 @@ class Diagram:
                                 lines=lines, kind=kind)
         return self
 
-    def edge(self, a, b, label=None, kind='solid'):
+    def edge(self, a, b, label=None, kind='solid', via=None):
         """An arrow from a to b. Kinds: solid and dashed run left to right; down, up and left say the
-        direction; back returns from a's bottom to b's bottom beneath both."""
-        self.edges.append((a, b, label, kind))
+        direction; back returns from a's bottom to b's bottom beneath both. A solid, dashed or left arrow
+        turns halfway between a and b unless `via` names two grid columns: it then turns in the gap
+        between them, so it can pass the boxes in between."""
+        self.edges.append((a, b, label, kind, via))
         return self
 
-    def group(self, label, names, pad=9):
-        self.groups.append((label, names, pad))
+    def group(self, label, names, pad=9, below=False):
+        """A dashed frame around boxes, labelled at its top, or at its bottom where arrows enter from above."""
+        self.groups.append((label, names, pad, below))
         return self
 
     def svg(self, theme):
@@ -91,25 +94,22 @@ class Diagram:
         boxes = list(self.nodes.values())
         right = max(n['x'] + n['w'] for n in boxes) + 24
         bottom = max(n['y'] + n['h'] for n in boxes) + 24
+        top = min(n['y'] for n in boxes) - 28
         parts = []
-        for label, names, pad in self.groups:
+        for label, names, pad, below in self.groups:
             members = [self.nodes[name] for name in names]
             x0 = min(n['x'] for n in members) - pad
-            y0 = min(n['y'] for n in members) - pad - 14
+            y0 = min(n['y'] for n in members) - pad - (0 if below else 14)
             x1 = max(n['x'] + n['w'] for n in members) + pad
-            y1 = max(n['y'] + n['h'] for n in members) + pad
-            right, bottom = max(right, x1 + 12), max(bottom, y1 + 12)
+            y1 = max(n['y'] + n['h'] for n in members) + pad + (14 if below else 0)
+            top, right, bottom = min(top, y0 - 12), max(right, x1 + 12), max(bottom, y1 + 12)
             parts.append(f'<rect x="{x0}" y="{y0}" width="{x1 - x0}" height="{y1 - y0}" rx="10" fill="none" '
                          f'stroke="{c["group"]}" stroke-width="1.25" stroke-dasharray="4 4"/>')
-            parts.append(f'<text x="{x0 + 10}" y="{y0 + 15}" font-size="11" font-weight="600" '
+            parts.append(f'<text x="{x0 + 10}" y="{y1 - 6 if below else y0 + 15}" font-size="11" font-weight="600" '
                          f'letter-spacing="0.06em" fill="{c["group_text"]}">{html.escape(label.upper())}</text>')
-        parts.extend(self._edge(self.nodes[a], self.nodes[b], label, kind, c, theme)
-                     for a, b, label, kind in self.edges)
+        parts.extend(self._edge(self.nodes[a], self.nodes[b], label, kind, via, c, theme)
+                     for a, b, label, kind, via in self.edges)
         parts.extend(self._box(n, c) for n in boxes)
-        top = min(n['y'] for n in boxes) - 28
-        if self.groups:
-            top = min(top, min(min(self.nodes[name]['y'] for name in names) - pad - 26
-                               for _, names, pad in self.groups))
         marker = (f'<defs><marker id="arrow-{self.key}-{theme}" viewBox="0 0 10 10" refX="9" refY="5" '
                   f'markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
                   f'<path d="M0 1 L9 5 L0 9 z" fill="{c["line"]}"/></marker></defs>')
@@ -144,7 +144,11 @@ class Diagram:
                            f'{family} fill="{sub}">{body}</text>')
         return ''.join(out)
 
-    def _edge(self, a, b, label, kind, c, theme):
+    def _gap(self, left, right):
+        """The x halfway across the gap between two grid columns."""
+        return 24 + (left * (self.box + GAP) + self.box + right * (self.box + GAP)) / 2
+
+    def _edge(self, a, b, label, kind, via, c, theme):
         ax, ay = a['x'] + a['w'], a['y'] + a['h'] / 2
         bx, by = b['x'], b['y'] + b['h'] / 2
         dash = ' stroke-dasharray="5 4"' if kind in ('dashed', 'back') else ''
@@ -159,8 +163,9 @@ class Diagram:
             lx, ly, anchor = bx + 7, by + 15, 'start'
         elif kind == 'left':
             ax, bx = a['x'], b['x'] + b['w']
-            path = f'M{ax:g} {ay:g} H{(ax + bx) / 2:g} V{by:g} H{bx + 1:g}'
-            lx, ly = (ax + bx) / 2, by - 7
+            mid = self._gap(*via) if via else (ax + bx) / 2
+            path = f'M{ax:g} {ay:g} H{mid:g} V{by:g} H{bx + 1:g}'
+            lx, ly = mid, by - 7
         elif kind == 'back':
             ax, ay, bx, by = a['x'] + a['w'] / 2, a['y'] + a['h'], b['x'] + b['w'] / 2, b['y'] + b['h']
             low = max(ay, by) + 22
@@ -170,7 +175,7 @@ class Diagram:
             path = f'M{ax:g} {ay:g} H{bx - 1:g}'
             lx, ly = (ax + bx) / 2, ay - 7
         else:
-            mid = ax + (bx - ax) / 2
+            mid = self._gap(*via) if via else ax + (bx - ax) / 2
             path = f'M{ax:g} {ay:g} H{mid:g} V{by:g} H{bx - 1:g}'
             lx, ly = mid + (bx - mid) / 2, by - 7
         out = (f'<path d="{path}" fill="none" stroke="{c["line"]}" stroke-width="1.25"{dash} '
@@ -240,6 +245,40 @@ def diagrams() -> list[Diagram]:
         candidates.edge(a, b)
     candidates.group('Meaning lane', ['scan', 'head', 'rescore'])
     candidates.group('Word lane', ['terms', 'index', 'bm25'])
+
+    grace = int(constant('daemon/attachments.py', 'FINAL_DETACH_GRACE_SEC'))
+    system = Diagram(
+        'system', 'docs/architecture/README.md',
+        f'The parts of a running installation. Each agent app starts a relay, which speaks MCP over stdio to the '
+        f'app and reaches the service over loopback with pinned TLS; the command line reaches the service the '
+        f'same way, without a relay. One service per installation runs the tools, saved memory, indexing and '
+        f'search, starts on demand and stops {grace} seconds after its last connection ends. Memory writes the '
+        f'encrypted saved-memory store, and the encrypted index holds a copy of saved memory beside the passages '
+        f'indexing takes from your files. Search reads the index. Search and indexing use the model workers, one '
+        f'for GPU sessions and one for CPU sessions, and indexing sends PDF, Word, PowerPoint and HTML files to '
+        f'an extraction worker with time and memory limits; both are child processes of the service.', box=136)
+    top, middle, below, workers = 0.3, 1.9, 3.5, 5.1
+    system.node('agent', 0, top, ['Agent app', 'Claude Code, Codex,', 'Cursor and others'], 'end')
+    system.node('relay', 1.15, top, ['Relay', 'MCP over stdio in,', 'pinned TLS out'])
+    system.node('cli', 1.15, middle, ['Command line', '`daecore search`', 'asks the service'], 'end')
+    system.node('files', 1.15, below, ['Your files', 'in each workspace,', 'read for indexing'], 'end')
+    system.node('tools', 2.3, top, ['Tools', 'checks each request,', 'runs it to a deadline'], 'accent')
+    system.node('memory', 3.3, top, ['Memory', 'saves, corrections,', 'publication'])
+    system.node('search', 3.3, middle, ['Search', 'candidates, rerank,', 'selection'])
+    system.node('indexing', 2.3, below, ['Indexing', 'watches your files,', 'updates the index'])
+    system.node('extraction', 2.3, workers, ['Extraction', 'PDF, Word, PowerPoint', 'and HTML, with limits'])
+    system.node('models', 4.6, workers, ['Model workers', 'one GPU, one CPU:', 'embedding, reranking'])
+    system.node('store', 4.6, top, ['Saved memory', 'encrypted store,', 'the source of truth'])
+    system.node('index', 4.6, middle, ['Index', 'encrypted,', 'rebuilt when needed'])
+    for a, b in (('agent', 'relay'), ('relay', 'tools'), ('cli', 'tools'), ('tools', 'memory'), ('tools', 'search'),
+                 ('memory', 'store'), ('search', 'index'), ('search', 'models'), ('files', 'indexing')):
+        system.edge(a, b)
+    system.edge('store', 'index', 'a copy', 'down')
+    system.edge('indexing', 'index', via=(3.3, 4.6)).edge('indexing', 'models', via=(3.3, 4.6))
+    system.edge('indexing', 'extraction', kind='down')
+    system.group('One service per installation', ['tools', 'memory', 'search', 'indexing'])
+    system.group('Encrypted stores', ['store', 'index'])
+    system.group('Child processes of the service', ['extraction', 'models'], below=True)
 
     corrections = Diagram(
         'corrections', 'docs/architecture/memory.md',
@@ -353,7 +392,7 @@ def diagrams() -> list[Diagram]:
     keys.edge('store', 'master').edge('master', 'memory', 'a key each', 'down')
     for name in ('index', 'checkpoints', 'staging', 'queries'):
         keys.edge('master', name, kind='down')
-    return [search, candidates, corrections, restore, moving, sync, saving, updating, keys]
+    return [system, search, candidates, corrections, restore, moving, sync, saving, updating, keys]
 
 
 def rendered() -> dict[Path, bytes]:

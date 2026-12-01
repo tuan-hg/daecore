@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from daecore.chunking.structural import MAX_SECTION_CHARS, SECTION_SPLIT_OVERLAP_CHARS
+from daecore.daemon.attachments import FINAL_DETACH_GRACE_SEC
 from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS
 from daecore.model_ids import EMBEDDING_DIMENSION
 from daecore.retrieval.channel_fusion import RERANK_MAX
@@ -25,6 +26,7 @@ def _spelled(number: int) -> str:
 
 
 @pytest.mark.parametrize(('guide', 'statement'), [
+    ('README.md', f'stops {FINAL_DETACH_GRACE_SEC:.0f} seconds after its last connection ends'),
     ('chunking.md', f'holds at most {MAX_SECTION_CHARS:,} characters'),
     ('chunking.md', f'the limit is {RETRIEVAL_PASSAGE_TOTAL_TOKENS:,} tokens'),
     ('chunking.md', f'repeat up to {SECTION_SPLIT_OVERLAP_CHARS} characters'),

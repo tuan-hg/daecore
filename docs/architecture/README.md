@@ -9,6 +9,41 @@ ranking while keeping its identity and source visible. Start with
 Continue with the deep dives on [storage](storage.md),
 [documents](documents.md), [discovery](discovery.md) and [chunking](chunking.md).
 
+## The parts of a running installation
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/system-dark.svg">
+  <img src="../../assets/diagrams/system-light.svg" alt="The parts of a running installation. Each agent app starts a relay, which speaks MCP over stdio to the app and reaches the service over loopback with pinned TLS; the command line reaches the service the same way, without a relay. One service per installation runs the tools, saved memory, indexing and search, starts on demand and stops 30 seconds after its last connection ends. Memory writes the encrypted saved-memory store, and the encrypted index holds a copy of saved memory beside the passages indexing takes from your files. Search reads the index. Search and indexing use the model workers, one for GPU sessions and one for CPU sessions, and indexing sends PDF, Word, PowerPoint and HTML files to an extraction worker with time and memory limits; both are child processes of the service." width="911">
+</picture>
+
+- **Agent apps and the relay.** Each agent app starts its own relay when it
+  opens its MCP connection. The relay speaks MCP over stdio to the app and
+  forwards each request to the service. It uses only Python's standard library
+  and is kept outside the versioned runtime, so it stays connected while an
+  update replaces the service.
+- **The connection.** The relay reaches the service on the loopback address
+  over TLS 1.3, pinned to the certificate the running service published. Each
+  request carries a single-use ticket derived from a secret that the service
+  creates for each run and that never crosses the connection. A listener that
+  cannot prove it holds that secret receives no content.
+- **The command line.** `daecore search` asks the running service the same
+  way, without a relay. Maintenance commands such as `daecore update` and
+  `daecore memory restore` pause the service and work on its files.
+- **The service.** One service per installation owns the tools, saved memory,
+  indexing and search. It starts on demand and stops 30 seconds after its last
+  connection ends, unless `[daemon] keep_running` is set.
+- **Child processes.** The embedding model and the reranker run in model
+  workers, one for GPU sessions and one for CPU sessions, so a crash inside a
+  model library ends a worker and not the service. Search, indexing and the
+  publication of saved memory all use them. Indexing sends PDF, Word,
+  PowerPoint and HTML files to an extraction worker, which decodes each with a
+  time limit and a memory limit.
+- **The stores.** Saved memory lives in one encrypted store and is the source
+  of truth for what agents saved. The index is encrypted too. It holds passages
+  from your files and a searchable copy of saved memory, and it can be rebuilt;
+  saved memory cannot. [Storage and recovery](storage.md#which-files-own-the-data)
+  covers both.
+
 ## From your agent to the service
 
 The standard host connection uses a small relay between the host's MCP stream
