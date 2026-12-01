@@ -71,14 +71,62 @@ at most about 80 words; search refuses an overlong question before searching,
 reporting the measured length and the limit. Shorten it while keeping the names,
 dates and conditions that matter, or split independent questions.
 
-Dense candidate search first compares compact sign codes, then rescores a bounded
-shortlist using quantized vectors. This is approximate: later reranking cannot
-recover a passage that never reaches its candidate pool.
+### How each lane finds its candidates
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/candidates-dark.svg">
+  <img src="../../assets/diagrams/candidates-light.svg" alt="Inside the candidate stage. The question is searched in up to 3 forms, and both lanes read only the eligible texts: in scope, current, one per exact text. The meaning lane compares a 768-bit sign code of every eligible text with the query, keeps the 3,200 to 16,384 closest, rescores those with their stored vectors and passes on its best 50 for each form. The word lane takes the first 32 distinct words of each form, reads the keyword index, which is stored encrypted, scores every eligible match with exact BM25 and passes on its best 50 for each form. Fusion merges the lists by rank into one order of up to 50 candidates." width="914">
+</picture>
+
+Both lanes read only eligible texts. Workspace scope, memory eligibility and the
+merging of identical text apply to each text before either lane limits anything.
+A filter therefore never runs over a list that was already cut short, where every
+eligible match could have been lost to texts outside the scope.
+
+The question is searched in up to three forms: itself and at most two
+subquestions. Each lane passes on its best 50 texts for each form.
+
+**The meaning lane scans every eligible text, then rescores a shortlist.**
+
+1. Each indexed text has a sign code: one bit for each of its embedding's 768
+   dimensions, set when that value is positive. A code takes 96 bytes.
+2. The scan counts the bits that differ between the query's code and the code of
+   every eligible text. That count is the Hamming distance. A
+   [compiled kernel](https://github.com/tuan-hg/daecore/blob/main/core/src/hamming.rs)
+   computes it for all query forms in one pass, and no eligible text is sampled
+   or skipped.
+3. The closest texts form a shortlist: 3,200 while fewer than 250,000 texts are
+   eligible, 6,400 below 2.5 million, 12,800 below 25 million and 16,384 beyond.
+4. The shortlist is rescored by cosine similarity against each text's stored
+   vector, which keeps one signed byte per dimension and a scale.
+
+This lane is approximate. A one-bit code is coarser than the vector it stands
+for, so a text whose code falls outside the shortlist is never rescored, and
+later reranking cannot recover a passage that never reaches its candidate pool.
+The codes are kept in a memory cache that shrinks when the host is short of
+memory. That slows a search; it never changes the result.
+
+**The word lane scores every match exactly.**
+
+1. Each form contributes its first 32 distinct words.
+2. The keyword index is a [Tantivy](https://github.com/quickwit-oss/tantivy)
+   index. Its files are stored as pages inside Daecore's encrypted storage and
+   its file list commits with the passages it indexes, so no plaintext search
+   file exists on disk.
+3. Every eligible text that holds a query word is scored with BM25, which
+   rewards rare words and discounts long texts. The
+   [scorer](https://github.com/tuan-hg/daecore/blob/main/core/src/scoring.rs)
+   skips a text only when its best possible score cannot reach the current
+   cutoff, so each score and rank equals that of a full pass.
+
+The word lane searches all eligible texts on its own; the meaning lane's
+shortlist never restricts it.
 
 Each of these searches contributes an ordered list. Reciprocal rank fusion
 combines their positions into a shared order, without treating a lexical score
 as though it were a semantic score. Text that appears in more than one useful
-ranking can gain support from each. The candidate pool is bounded before the
+ranking can gain support from each. Fusion keeps the first 50 texts of that
+order, which bounds the pool before the
 more expensive reranking stage. Documents and memory share that pool; each does
 not receive a reserved quota that must be filled regardless of the question.
 

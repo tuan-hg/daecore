@@ -8,6 +8,7 @@ follows the reader's theme, with the alt text defined here. Run with any Python 
     python tools/render_doc_diagrams.py --check  # fail if a file is out of date
 """
 import argparse
+import ast
 import html
 import re
 import sys
@@ -29,6 +30,16 @@ def constant(module: str, name: str) -> float:
     if match is None:
         raise LookupError(f'{name} is not a plain number in src/daecore/{module}')
     return float(match[1])
+
+
+def literal(module: str, name: str):
+    """A module-level literal on one line, such as a tuple of limits, read the same way as `constant`."""
+    text = (ROOT / 'src' / 'daecore' / module).read_text(encoding='utf-8')
+    match = re.search(rf'^{name}\s*=\s*(.+)$', text, re.MULTILINE)
+    if match is None:
+        raise LookupError(f'{name} is not a one-line literal in src/daecore/{module}')
+    return ast.literal_eval(match[1])
+
 
 THEMES = {
     'light': dict(text='#16281F', muted='#59685E', line='#7A867E', box='#F5F3ED', box_line='#B9C0B9',
@@ -200,6 +211,36 @@ def diagrams() -> list[Diagram]:
         search.edge(a, b)
     search.edge('rerank', 'fallback', kind='dashed')
 
+    forms = int(constant('retrieval/searcher.py', '_QUERY_VARIANT_MAX'))
+    ladder = literal('retrieval/dense.py', '_HEAD_LADDER')
+    head_max = int(constant('retrieval/dense.py', 'HEAD_MAX'))
+    words = int(constant('retrieval/lexical.py', 'MAX_TERMS'))
+    dimension = int(constant('model_ids.py', 'EMBEDDING_DIMENSION'))
+    candidates = Diagram(
+        'candidates', 'docs/architecture/search.md',
+        f'Inside the candidate stage. The question is searched in up to {forms} forms, and both lanes read only '
+        f'the eligible texts: in scope, current, one per exact text. The meaning lane compares a {dimension}-bit '
+        f'sign code of every eligible text with the query, keeps the {ladder[0][1]:,} to {head_max:,} closest, '
+        f'rescores those with their stored vectors and passes on its best {pool} for each form. The word lane takes '
+        f'the first {words} distinct words of each form, reads the keyword index, which is stored encrypted, scores '
+        f'every eligible match with exact BM25 and passes on its best {pool} for each form. Fusion merges the lists '
+        f'by rank into one order of up to {pool} candidates.')
+    candidates.node('forms', 0, 1.1, ['Question', f'and up to {forms - 1}', 'subquestions'], 'end')
+    candidates.node('eligible', 1, 1.1, ['Eligible texts', 'in scope, current,', 'one per exact text'])
+    candidates.node('scan', 2, 0.2, ['Code scan', f'{dimension}-bit sign code', 'of every eligible text'], 'accent')
+    candidates.node('head', 3, 0.2, ['Shortlist', f'the {ladder[0][1]:,} to {head_max:,}', 'closest texts'])
+    candidates.node('rescore', 4, 0.2, ['Rescore', 'stored vectors;', f'best {pool} per form'])
+    candidates.node('terms', 2, 2, ['Query words', f'first {words} distinct', 'words of each form'])
+    candidates.node('index', 3, 2, ['Keyword index', 'stored encrypted,', 'no plaintext files'])
+    candidates.node('bm25', 4, 2, ['Exact BM25', 'every eligible match;', f'best {pool} per form'])
+    candidates.node('fusion', 5, 1.1, ['Fusion', 'one shared order,', f'up to {pool} kept'], 'end')
+    for a, b in (('forms', 'eligible'), ('eligible', 'scan'), ('scan', 'head'), ('head', 'rescore'),
+                 ('rescore', 'fusion'), ('eligible', 'terms'), ('terms', 'index'), ('index', 'bm25'),
+                 ('bm25', 'fusion')):
+        candidates.edge(a, b)
+    candidates.group('Meaning lane', ['scan', 'head', 'rescore'])
+    candidates.group('Word lane', ['terms', 'index', 'bm25'])
+
     corrections = Diagram(
         'corrections', 'docs/architecture/memory.md',
         'An agent corrects a saved memory with a reason. The replacement becomes the memory recall returns, the '
@@ -312,7 +353,7 @@ def diagrams() -> list[Diagram]:
     keys.edge('store', 'master').edge('master', 'memory', 'a key each', 'down')
     for name in ('index', 'checkpoints', 'staging', 'queries'):
         keys.edge('master', name, kind='down')
-    return [search, corrections, restore, moving, sync, saving, updating, keys]
+    return [search, candidates, corrections, restore, moving, sync, saving, updating, keys]
 
 
 def rendered() -> dict[Path, bytes]:
