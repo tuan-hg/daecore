@@ -130,7 +130,10 @@ def _metadata(front, options, stem, sections):
 
 def read_markdown(raw: bytes, filename: str | Path, options: Mapping[str, object] | None = None) -> ReaderResult:
     """Read captured bytes. The filename supplies metadata fallbacks and is never opened."""
-    return _markdown_result(DocumentText.from_bytes(raw), Path(filename), options or {}, 'markdown')
+    document, refusal = inspect_text(raw)
+    if refusal:
+        return ReaderResult(document, 'markdown', disposition='unsupported', reason=refusal)
+    return _markdown_result(document, Path(filename), options or {}, 'markdown')
 
 
 def read_declared_prose(raw: bytes, filename: str | Path, options: Mapping[str, object] | None = None) -> ReaderResult:

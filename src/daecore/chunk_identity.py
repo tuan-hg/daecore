@@ -60,6 +60,29 @@ def passage_id(
     return derive(EvidenceKind.CORPUS, raw)
 
 
+def section_passage_target(
+    *,
+    workspace_id: str,
+    source_path: str,
+    section_path: tuple[str, ...],
+    section_occurrence: int,
+    text_sha256: str,
+) -> str:
+    """The relevance target of a packed passage: its section instance and exact rendered bytes.
+
+    Equal passages in one section instance share it, so a grade stays bound to the text it judged.
+    """
+    return sha256_text(canonical_json(['section-passage-target.v1', workspace_id, source_path,
+                                       list(section_path), section_occurrence, text_sha256]))
+
+
+def section_passage_id(target: str, occurrence: int) -> str:
+    """Identify one packed passage by its relevance target and its occurrence among passages sharing it."""
+    if occurrence < 0:
+        raise ValueError("passage occurrence must be non-negative")
+    return derive(EvidenceKind.CORPUS, canonical_json(['section-passage.v1', target, occurrence]))
+
+
 def canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
@@ -135,6 +158,8 @@ __all__ = [
     "normalize_content",
     "passage_content_hash",
     "passage_id",
+    "section_passage_id",
+    "section_passage_target",
     "sha256_text",
     "stable_qrel_target_id",
 ]

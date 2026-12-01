@@ -69,8 +69,12 @@ def resolve_chunk_id(chunk: dict, *, workspace_id: str | None = None) -> str:
     projected = str(chunk.get("id") or "")
     if projected:
         passage_count = int(chunk.get("passage_count") or 1)
+        # A packed passage names its occurrence among the passages that share its relevance target.
+        occurrence = chunk.get("passage_occurrence")
         expected = (
-            chunk_identity.passage_id(
+            chunk_identity.section_passage_id(str(chunk.get("qrel_target_id") or ""), int(occurrence))
+            if occurrence is not None
+            else chunk_identity.passage_id(
                 parent_id=str(chunk.get("parent_id") or ""),
                 passage_ordinal=int(chunk.get("passage_ordinal") or 0),
                 passage_content_hash=str(chunk.get("passage_content_hash") or ""),

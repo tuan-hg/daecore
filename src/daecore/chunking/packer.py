@@ -6,12 +6,11 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import PurePath
 
-from daecore.chunk_identity import canonical_json, sha256_text
+from daecore.chunk_identity import section_passage_id, section_passage_target, sha256_text
 from daecore.chunking._packing_fit import Fit, split_unit
 from daecore.chunking.counter import CompositeTotalTokenCounter
 from daecore.documents.model import ReaderResult
 from daecore.documents.ranges import Passage
-from daecore.evidence_identity import EvidenceKind, derive
 from daecore.input_budget import DocumentLimitExceeded, charge, parsing_budget
 
 
@@ -233,11 +232,10 @@ def _verified_passages(fit, workspace_id, source_path, sections):
         if total > fit.limit:
             raise AssertionError('finished passage exceeds its verified limit')
         digest = sha256_text(piece.body.text)
-        target = sha256_text(canonical_json(['section-passage-target.v1', workspace_id, source_path,
-                                             path, duplicate, digest]))
+        target = section_passage_target(workspace_id=workspace_id, source_path=source_path, section_path=path,
+                                        section_occurrence=duplicate, text_sha256=digest)
         occurrence = seen[target]
         seen[target] += 1
-        identity = derive(EvidenceKind.CORPUS, canonical_json(['section-passage.v1', target, occurrence]))
         packed.append(PackedPassage(piece.body, path, duplicate, (piece.first, piece.stop), total, digest,
-                                    occurrence, identity, target))
+                                    occurrence, section_passage_id(target, occurrence), target))
     return PackedFile(tuple(packed))

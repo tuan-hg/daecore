@@ -32,7 +32,8 @@ from ._source import (
     source_text_overrides,
 )
 
-PARSER_CONTRACT_VERSION = 11
+# Also names the document readers: version 12 reads Markdown, markup, plain text and declared prose with them.
+PARSER_CONTRACT_VERSION = 12
 
 
 # Import side-effect: auto registers itself through the independent registry.

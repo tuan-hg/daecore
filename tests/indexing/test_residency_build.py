@@ -266,21 +266,21 @@ def _build_recording_events(cfg, monkeypatch, *, snapshot, release_error=False):
 
 
 def test_build_releases_checked_inputs_when_model_release_fails(tmp_path, monkeypatch):
-    from daecore.parsers import captured_source_path
-    from daecore.retrieval.build import source
+    from daecore.retrieval import file_ingest
     from daecore.storage.index import generations
 
     cfg = _register_one(tmp_path)
-    parse = source.parse_source_path
+    store = file_ingest.packed_files.stored_file
     copies = []
 
-    def observe(owner, path, root):
-        checked = captured_source_path(path)
-        assert checked is not None and checked != path and checked.read_bytes() == path.read_bytes()
+    def observe(config, owner, read, **kwargs):
+        # The reader read the step's private copy, never the file itself.
+        checked, path = kwargs['captured'], Path(config.repo_root) / kwargs['source_path']
+        assert checked != path and checked.read_bytes() == path.read_bytes()
         copies.append(checked)
-        return parse(owner, path, root)
+        return store(config, owner, read, **kwargs)
 
-    monkeypatch.setattr(source, 'parse_source_path', observe)
+    monkeypatch.setattr(file_ingest.packed_files, 'stored_file', observe)
     with pytest.raises(RuntimeError, match='embedding release failed'):
         _build_recording_events(cfg, monkeypatch, snapshot=_ROOMY, release_error=True)
     assert copies and all(not path.exists() for path in copies)

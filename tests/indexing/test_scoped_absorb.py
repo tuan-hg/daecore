@@ -483,11 +483,12 @@ def test_a_scoped_build_keeps_each_passage_its_own_vector(tmp_path, monkeypatch)
 
 
 def test_a_scoped_build_gives_a_kept_passage_whose_text_changed_its_new_texts_vector(tmp_path, monkeypatch):
-    """An edit can change a kept passage's exact text without changing its identity, as when an added section makes
-    the parser cut a one-section note into sections. The passage must then take its new text's vector, or vector
-    search matches its old text until a full rebuild."""
+    """On the parser path an edit can change a kept passage's exact text without changing its identity, which leaves
+    out outer whitespace. The passage must then take its new text's vector, or vector search matches its old text
+    until a full rebuild."""
     from contextlib import closing
 
+    from daecore.retrieval.build import source as build_source
     from daecore.storage.index import vector_encoding
     from daecore.storage.index.payloads import hydrate_text_rows
     from daecore.storage.index.search_atoms import chunk_vector_relation
@@ -498,25 +499,36 @@ def test_a_scoped_build_gives_a_kept_passage_whose_text_changed_its_new_texts_ve
             rows = hydrate_text_rows(conn, conn.execute(
                 f"SELECT c.id, c.content_ref, v.embedding_ref FROM chunks c "
                 f"LEFT JOIN {chunk_vector_relation(conn)} v ON v.rowid = c.rowid "
-                "WHERE c.memory_id IS NULL AND c.source_path = 'docs/main.md'").fetchall())
+                "WHERE c.memory_id IS NULL AND c.source_path = 'docs/main.html'").fetchall())
             stored = iter(conn.payloads.read(row['embedding_ref'] for row in rows if row['embedding_ref'] is not None))
             return {row['id']: (row['content'], None if row['embedding_ref'] is None else next(stored))
                     for row in rows}
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
-    note = "# a.md\n\nThe a.md note records a decision and the reason for it, for a person to read.\n"
-    root = _make_ws_root(tmp_path, "ws-a", note)
+    from tests._authority_fixtures import docs_source_stanza
+
+    # A native document keeps the parser path; text formats are packed, and their identity includes every byte.
+    page = "<html><body><h1>Note</h1><p>The note records a decision and the reason for it.</p></body></html>"
+    root = _make_ws_root(tmp_path, "ws-a", "# Other\n\nAnother note.\n")
+    (root / "docs" / "main.html").write_text(page, encoding="utf-8")
     index_path = tmp_path / "home" / "index.db"
     index_path.parent.mkdir(parents=True, exist_ok=True)
     registry = Registry(workspaces=(_make_entry("ws-a", root),))
-    _persist_registry_and_stanzas(registry)
+    _persist_registry_and_stanzas(registry, {"ws-a": docs_source_stanza("ws-a", files=("*.md", "*.html"))})
     # One embedder for both builds, so each text has one vector whichever build stored it.
     with _patch_embedder():
         build_global_index(_load_config(root, index_path), registry)
     before = passages()
-    (root / "docs" / "main.md").write_text(note + "\n## Later\n\nA section added after the first build.\n",
-                                           encoding="utf-8")
+    parse = build_source.parse_source_path
+
+    def spaced(*args, **kwargs):
+        chunks, outcome = parse(*args, **kwargs)
+        chunks[0]["content"] += "\n"
+        return chunks, outcome
+
+    monkeypatch.setattr(build_source, "parse_source_path", spaced)
+    (root / "docs" / "main.html").write_text(page + "\n", encoding="utf-8")
 
     with _patch_embedder():
         build_workspace_index(_load_config(root, index_path), registry, "ws-a")

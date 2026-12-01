@@ -69,7 +69,9 @@
 # waiting file's row what it is owed and how many times it was marked; an index
 # finds the waiting files.
 # Index schema 43 records every selecting declaration and the last known kind of each anchor.
-INDEX_SCHEMA_VERSION = 43
+# Index schema 44 stores text files as their readers and the packer give them: an outline keeps
+# heading levels past six, and equal passages in one section share their relevance target.
+INDEX_SCHEMA_VERSION = 44
 MEMORY_SCHEMA_VERSION = 23
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

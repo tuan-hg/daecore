@@ -26,21 +26,23 @@ from tests._helpers.memory_store import store_config
 from tests._helpers.native_import import _config, _grant_consent, _wire_home
 
 _WORKSPACE = 'ws-parity'
-_GUIDE_PATH = 'docs/guide.md'
+_GUIDE_PATH = 'docs/guide.html'
 
 # One document covering every grouping rule: a short section, one that overflows
 # the passage window into a parent, a record the parser splits into parts, and
-# two identical sections under one heading.
+# two sections under the same heading, which the reader numbers apart. A native
+# document keeps the parser's groups; a text format is packed, each passage a
+# unit of its own.
 _PARAGRAPHS = [f'Paragraph {index} explains one step of the procedure. ' + 'detail ' * 120
                for index in range(16)]
-_GUIDE = '\n'.join((
-    '---', 'type: decision', 'date: 2026-01-02', '---',
-    '# Guide', '',
-    '## Short note', '', 'A short note about cache sizes, with ünïcödé text.', '',
-    '## Overflow', '', 'The overflow section keeps going well past one passage. ' * 45, '',
-    '## Split record', '', '\n\n'.join(_PARAGRAPHS), '',
-    '## Repeated', '', 'The same repeated section body, long enough to chunk.', '',
-    '## Repeated', '', 'The same repeated section body, long enough to chunk.', '',
+_GUIDE = ''.join((
+    '<html><body><h1>Guide</h1>',
+    '<h2>Short note</h2><p>A short note about cache sizes, with ünïcödé text.</p>',
+    '<h2>Overflow</h2><p>', 'The overflow section keeps going well past one passage. ' * 45, '</p>',
+    '<h2>Split record</h2>', ''.join(f'<p>{paragraph}</p>' for paragraph in _PARAGRAPHS),
+    '<h2>Repeated</h2><p>The same repeated section body, long enough to chunk.</p>',
+    '<h2>Repeated</h2><p>The same repeated section body, long enough to chunk.</p>',
+    '</body></html>',
 ))
 # Only the record's first part and the short note change, so the edited part is
 # stored after the unchanged parts that follow it.
@@ -60,7 +62,7 @@ def _workspace(tmp_path: Path, text: str) -> tuple[Config, Path]:
         memory_root=repo / '.daecore' / 'memory',
         embedder_model=model_policy.DEFAULT_EMBED_MODEL,
         reranker_model=model_policy.DEFAULT_RERANKER_MODEL,
-        sources=(SourceConfig(name='docs', path='docs', files=('*.md',), parser='auto'),),
+        sources=(SourceConfig(name='docs', path='docs', files=('*.html',), parser='auto'),),
         live_reindex=LiveReindexConfig(),
         discovery=DiscoveryConfig(enabled=False),
         workspace_id=_WORKSPACE,
@@ -68,7 +70,7 @@ def _workspace(tmp_path: Path, text: str) -> tuple[Config, Path]:
     register_workspace(WorkspaceEntry(workspace_id=_WORKSPACE, display_name=_WORKSPACE,
                                       root_path=str(repo), added_at='2026-10-22T00:00:00Z'))
     sync_authority_with_registry({_WORKSPACE: '[[workspace."ws-parity".sources]]\nname="docs"\npath="docs"\n'
-                                              'files=["*.md"]\n[workspace."ws-parity".discovery]\nenabled=false\n'})
+                                              'files=["*.html"]\n[workspace."ws-parity".discovery]\nenabled=false\n'})
     return config, document
 
 

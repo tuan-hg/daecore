@@ -28,7 +28,7 @@ from daecore.exception_text import type_name
 from daecore.file_read import FileChangedError
 from daecore.inference.failures import INPUT, classify_fault
 from daecore.input_budget import DocumentLimitExceeded, InputBudgetExceeded
-from daecore.retrieval import file_passages
+from daecore.retrieval import file_passages, packed_files
 from daecore.retrieval.build import ledger_rows
 from daecore.retrieval.build import source as build_source
 from daecore.retrieval.corpus_date import GitState
@@ -188,8 +188,10 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
             return step.attempt('input_changed' if isinstance(failure, FileChangedError) else 'input_unreadable')
         if step.reusable(capture):
             return step.confirm(capture)
-        # The parser and the document's dates read the one copy, whose stamp is the read of the file itself.
+        # The reader or parser and the document's dates read the one copy, whose stamp is the read of the file itself.
         step.capture = capture
+        if (reader := packed_files.reader_for(source, step.key)) is not None:
+            return step.read_packed(reader, copy, geometry=geometry, embed=embed)
         logical = build_source.source_path_to_abs(config, step.key)
         with source_text_overrides({path: copy, logical: copy}):
             return _read_and_decide(step, source, path, geometry=geometry, embed=embed)
@@ -219,12 +221,33 @@ def read_document(config, source, path, *, corpus, git_state=None, date_cache=No
     info = file_probe.path_stat(path)
     if info is None or not stat.S_ISREG(info.st_mode) or content_locality(info) == 'nonlocal':
         return None
-    with _captured(path, config.repo_root, info) as (_capture, copy, failure):
+    with _captured(path, config.repo_root, info) as (capture, copy, failure):
         if isinstance(failure, SourceTooLarge):
             return None
         if failure is not None:
             raise failure
-        logical = build_source.source_path_to_abs(config, build_source.normalize_source_path(path, config.repo_root))
+        key = build_source.normalize_source_path(path, config.repo_root)
+        if (reader := packed_files.reader_for(source, key)) is not None:
+            workspace_id = str(config.workspace_id)
+            try:
+                raw = copy.read_bytes()
+            except OSError as exc:
+                raise ReadFailed('input_unreadable') from exc
+            try:
+                read = packed_files.read_file(reader, raw, source=source, source_path=key, workspace_id=workspace_id)
+            except DocumentLimitExceeded as exc:
+                # The step leaves a file out over its own limit, and reads it again after a limit of the moment.
+                if is_moment(exc.cause):
+                    raise ReadFailed(exc.cause) from exc
+                return None
+            if read.outcome.input_content_hash != capture.sha256:
+                raise ReadFailed('input_changed')
+            if read.outcome.disposition != 'parsed':
+                return None
+            return packed_files.file_document(config, read, corpus=corpus, workspace_id=workspace_id,
+                                              source_path=key, git_state=git_state, date_cache=date_cache,
+                                              captured=copy)
+        logical = build_source.source_path_to_abs(config, key)
         # The parser and the document's dates read the one copy, as the ingestion step's do.
         with source_text_overrides({path: copy, logical: copy}):
             outcome, chunks, failure = _read(source, path, config.repo_root)
@@ -382,11 +405,44 @@ class _Step:
 
         return self._settled(cut_and_write, fingerprint=outcome.input_content_hash, embed=embed)
 
+    def read_packed(self, reader, copy: Path, *, geometry, embed: Embed) -> IngestResult:
+        """Read the copy through the file's reader and store its packed passages with the file's verdict, or, when
+        the read gave none to store, withdraw them under the verdict it gives."""
+        fingerprint = self.capture.sha256
+        try:
+            raw = copy.read_bytes()
+        except OSError:
+            return self.attempt('input_unreadable', fingerprint=fingerprint)
+
+        def read_and_write(embedding: Embed) -> IngestResult:
+            read = packed_files.read_file(reader, raw, source=self.source, source_path=self.key,
+                                          workspace_id=self.workspace_id, geometry=geometry)
+            if read.outcome.input_content_hash != fingerprint:
+                # The private copy no longer holds the bytes the capture hashed.
+                return self.attempt('input_changed', fingerprint=fingerprint)
+            passages, document = [], None
+            if read.packed is not None:
+                passages, document = packed_files.stored_file(
+                    self.config, self.source, read, corpus=self._corpus(), workspace_id=self.workspace_id,
+                    source_path=self.key, git_state=self.git_state, captured=copy)
+            change = file_passages.plan_change(
+                self.conn, workspace_id=self.workspace_id, source_path=self.key, passages=passages,
+                overflow_parents=[], document=document, embed=embedding,
+            )
+            row = self._bound(ledger_rows.file_row(self.config, self.source, self.key, read.outcome, len(change.ids)))
+            self._write(row, change)
+            return IngestResult(row.verdict, row, read.outcome.cause)
+
+        return self._settled(read_and_write, fingerprint=fingerprint, embed=embed)
+
+    def _corpus(self) -> CorpusPass:
+        """The pass this file is read in: its history comes from the index, or the one before it."""
+        return CorpusPass.for_file(self.conn, workspace_id=self.workspace_id, source_path=self.key,
+                                   at=self.now.timestamp(), earlier=self.history)
+
     def _cut(self, outcome, chunks: list[dict], geometry) -> tuple[list[dict], list[dict], object | None]:
         """The file's passages, overflow parents and document, cut from the chunks its read gave."""
-        # The file's history comes from the index, or the one before it.
-        corpus = CorpusPass.for_file(self.conn, workspace_id=self.workspace_id, source_path=self.key,
-                                     at=self.now.timestamp(), earlier=self.history)
+        corpus = self._corpus()
         with stage('packing'):
             fitted = geometry.fit_file(chunks)
             canonical = geometry.canonicalize(chunks, fitted=fitted)

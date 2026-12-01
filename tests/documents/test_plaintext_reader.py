@@ -6,9 +6,12 @@ from pathlib import Path
 import pytest
 
 from daecore.document_formats import CONVENTION_DOCUMENT_SUFFIXES
+from daecore.documents.csv_reader import read_csv
 from daecore.documents.fidelity import check_completeness
+from daecore.documents.json_reader import read_json
 from daecore.documents.locators import locate_records_file, read_locator
-from daecore.documents.markdown_reader import read_declared_prose
+from daecore.documents.markdown_reader import read_declared_prose, read_markdown
+from daecore.documents.markup_reader import read_markup
 from daecore.documents.plaintext_reader import read_plaintext
 from daecore.documents.ranges import TextRange
 from daecore.documents.record_units import (
@@ -148,7 +151,10 @@ def test_declared_fallback_requires_a_suffix_outside_the_fixed_table():
 
 
 @pytest.mark.parametrize(('reader', 'filename', 'storage'), [
-    (read_plaintext, 'a.txt', 'text'), (read_plaintext, 'a.log', 'records'), (read_declared_prose, 'a.texinfo', 'records')])
+    (read_plaintext, 'a.txt', 'text'), (read_plaintext, 'a.log', 'records'), (read_declared_prose, 'a.texinfo', 'records'),
+    (read_markdown, 'a.md', 'markdown'), (read_markup, 'a.rst', 'text'), (read_markup, 'a.adoc', 'text'),
+    (read_markup, 'a.org', 'text'), (read_csv, 'a.csv', 'records'), (read_json, 'a.json', 'records'),
+    (read_json, 'a.jsonl', 'records')])
 @pytest.mark.parametrize('raw', [
     b'\t%PDF-1.7\nbody', b' \nPK\x03\x04more', b'a\x00b', 'a\x00b'.encode('utf-16'),
 ])

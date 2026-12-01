@@ -81,7 +81,7 @@ DOCUMENT_DDL = (
     id TEXT PRIMARY KEY CHECK ({_DOCUMENT_CHECK}),
     document_id TEXT NOT NULL,
     ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
-    level INTEGER NOT NULL CHECK (level BETWEEN 0 AND 6),
+    level INTEGER NOT NULL CHECK (level >= 0),
     parent_ordinal INTEGER CHECK (
         parent_ordinal IS NULL OR (parent_ordinal >= 0 AND parent_ordinal < ordinal)
     ),
@@ -105,7 +105,8 @@ DOCUMENT_DDL = (
     CHECK ((ordinal = 0) = (parent_ordinal IS NULL)),
     CHECK ((level = 0) = (title IS NULL)),
     CHECK ((title IS NULL) = (title_key IS NULL)),
-    CHECK ((level = 0) = (slug IS NULL)),
+    -- A heading an explicit outline supplies, as in RST, AsciiDoc or Org, has no slug.
+    CHECK (level > 0 OR slug IS NULL),
     CHECK ((ordinal = 0) = (id = document_id)),
     UNIQUE (document_id, ordinal)
 )""",

@@ -44,7 +44,7 @@ def test_canonical_geometry_bounds_structured_shapes_but_preserves_markdown() ->
         max_total_tokens=8,
     )
 
-    structured = geometry.canonicalize([{"content": "abcdefghijk", "source_path": "data/rows.txt"}])
+    structured = geometry.canonicalize([{"content": "abcdefghijk", "source_path": "data/rows.log"}])
     markdown = geometry.canonicalize([{"content": "abcdefghijk", "source_path": "docs/guide.md"}])
 
     assert [row["content"] for row in structured] == ["abcdefgh", "ijk"]
@@ -55,7 +55,7 @@ def test_canonical_geometry_bounds_structured_shapes_but_preserves_markdown() ->
 @pytest.mark.parametrize('offset', [None, False, True, '', '3', 0.0, 1.5, [], {}, -1, 100])
 def test_geometry_rejects_invalid_header_boundaries_before_splitting(stage, offset):
     geometry = HybridChunkGeometry(counter=_CharacterCounter(), max_total_tokens=8)
-    chunk = _projected_chunk(content='Header\n\nBody words.', source_path='guide.txt')
+    chunk = _projected_chunk(content='Header\n\nBody words.', source_path='guide.log')
     chunk['header_length'] = offset
     with pytest.raises(ValueError, match='header length'):
         getattr(geometry, stage)([chunk])
@@ -72,7 +72,7 @@ def test_exact_cuts_keep_partial_headers_and_never_hide_repeated_body_words(
     stage, content, header_length, limit, expected_bodies,
 ):
     geometry = HybridChunkGeometry(counter=_CharacterCounter(), max_total_tokens=limit)
-    chunk = _projected_chunk(content=content, source_path='guide.txt')
+    chunk = _projected_chunk(content=content, source_path='guide.log')
     chunk['header_length'] = header_length
     result = getattr(geometry, stage)([chunk])
     rows = result if stage == 'canonicalize' else result.passages
@@ -108,7 +108,7 @@ def test_no_piece_starts_or_ends_inside_a_word(shape):
 
 def test_the_last_resort_cut_ends_between_words():
     geometry = HybridChunkGeometry(counter=_CharacterCounter(), max_total_tokens=40)
-    chunk = _projected_chunk(content=' '.join(_WORDS[:40]), source_path='notes.txt')
+    chunk = _projected_chunk(content=' '.join(_WORDS[:40]), source_path='notes.log')
 
     pieces = [str(row['content']) for row in geometry.project([chunk]).passages]
 
@@ -120,7 +120,7 @@ def test_the_last_resort_cut_ends_between_words():
 def test_a_word_longer_than_a_piece_is_cut_where_the_piece_ends():
     geometry = HybridChunkGeometry(counter=_CharacterCounter(), max_total_tokens=40)
     content = 'short ' + 'x' * 100
-    chunk = _projected_chunk(content=content, source_path='notes.txt')
+    chunk = _projected_chunk(content=content, source_path='notes.log')
 
     pieces = [str(row['content']) for row in geometry.project([chunk]).passages]
 
@@ -154,7 +154,7 @@ def test_a_cut_never_leaves_a_piece_only_its_header_or_spaces(shape):
 
     if shape == 'header':
         geometry = HybridChunkGeometry(counter=_CharacterCounter(), max_total_tokens=40)
-        chunk = _projected_chunk(content='Title\n\n' + 'x' * 35, source_path='notes.txt')
+        chunk = _projected_chunk(content='Title\n\n' + 'x' * 35, source_path='notes.log')
         chunk['header_length'] = 7
         bodies = [str(row['content'])[int(row['header_length']):] for row in geometry.project([chunk]).passages]
     else:
@@ -648,7 +648,7 @@ def test_a_bounded_file_cut_while_canonicalizing_projects_from_the_same_fit():
             return super().measure_batch(texts, offset_tokenizer=offset_tokenizer)
 
     geometry = HybridChunkGeometry(counter=Counter(), max_total_tokens=64)
-    chunk = _projected_chunk(content="\n".join(f"entry {i:03} was logged" for i in range(30)), source_path="run.txt")
+    chunk = _projected_chunk(content="\n".join(f"entry {i:03} was logged" for i in range(30)), source_path="run.log")
     fitted = geometry.fit_file([chunk])
     canonical = geometry.canonicalize([chunk], fitted=fitted)
     fitting = len(batches)

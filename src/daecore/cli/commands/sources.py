@@ -70,6 +70,8 @@ def _entry_details(item, dot, since):
                 details.append(f"{term.count(n, 'record')} {label}")
         if isinstance(notes.get('recovered'), str):
             details.append(notes['recovered'])
+    if n := item['notes'].get('replaced_count'):
+        details.append(f"{term.count(n, 'unreadable character')} replaced")
     if item['passage_count'] is not None:
         details.append(term.count(item['passage_count'], 'passage'))
     return f' {dot} '.join(details), item['fix']

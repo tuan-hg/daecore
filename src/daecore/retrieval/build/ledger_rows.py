@@ -60,7 +60,8 @@ def built_under(source, source_path: str) -> dict[str, str | None]:
 
 
 def reader_identity(source, source_path: str) -> str:
-    """The reader a file is read with: the parser, its contract and its options, and a native document's decoder.
+    """The reader a file is read with: its document reader or the parser, the contract and options, and a native
+    document's decoder.
 
     It comes from the file's format, not from a read, so a refused or failed read names the same reader as a
     successful one, and a changed reader can be told without opening the file. The options are part of it, so a
@@ -69,18 +70,23 @@ def reader_identity(source, source_path: str) -> str:
     from daecore.document_extraction.providers import decoder_identity, document_format
     from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
     from daecore.parsers import PARSER_CONTRACT_VERSION
+    from daecore.retrieval.packed_files import reader_for
 
+    options = dict(source.parser_options or {})
+    named = {'options': options} if options else {}
+    if (reader := reader_for(source, source_path)) is not None:
+        return canonical_json({'reader': reader.name, 'contract': PARSER_CONTRACT_VERSION, **named})
     suffix = PurePosixPath(source_path).suffix.lower()
     decoder = decoder_identity(document_format(suffix)) if suffix in DOCUMENT_EXTRACTION_SUFFIXES else None
-    options = dict(source.parser_options or {})
     return canonical_json({
         'parser': source.parser, 'contract': PARSER_CONTRACT_VERSION, **({'decoder': decoder} if decoder else {}),
-        **({'options': options} if options else {}),
+        **named,
     })
 
 
 def _notes(outcome) -> str | None:
-    """What the reader recorded beside the text it kept: omitted native content and skipped or malformed records."""
+    """What the reader recorded beside the text it kept: omitted native content, skipped or malformed records,
+    and characters the decoder replaced, with the first positions in its text."""
     notes = {}
     omissions = (getattr(outcome, 'extraction', None) or {}).get('omissions')
     if omissions:
@@ -88,6 +94,9 @@ def _notes(outcome) -> str | None:
     for name in ('skipped_records', 'malformed_records'):
         if getattr(outcome, name, 0):
             notes[name] = int(getattr(outcome, name))
+    if replaced := getattr(outcome, 'replaced_count', 0):
+        notes['replaced_count'] = int(replaced)
+        notes['first_replacements'] = list(outcome.first_replacements)
     return canonical_json(notes) if notes else None
 
 

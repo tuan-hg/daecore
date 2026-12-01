@@ -195,6 +195,7 @@ ALLOWED: dict[str, set[str]] = {
     # live lane to the offline operation type from the operation registry.
     "retrieval": {
         "assurance",
+        "chunking",  # Builds pack each file a document reader read into passages.
         "classifier",  # What the classifier reads, and what a label means.
         "config",
         "document_extraction",  # Source resolution must propagate decoder faults, preserving membership.

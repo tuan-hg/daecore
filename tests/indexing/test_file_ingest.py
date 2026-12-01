@@ -242,7 +242,7 @@ def test_equal_bytes_are_confirmed_without_a_parse(tmp_path, monkeypatch, conten
     before = _stored(root, 'guide.md')
     touched = path.stat().st_mtime_ns + 5_000_000_000
     os.utime(path, ns=(touched, touched))
-    monkeypatch.setattr(build_source, 'parse_source_path', mock.Mock(side_effect=AssertionError('parsed')))
+    monkeypatch.setattr(file_ingest.packed_files, 'read_file', mock.Mock(side_effect=AssertionError('parsed')))
 
     result = _ingest(root, 'guide.md')
 
@@ -306,7 +306,7 @@ def test_sync_compares_the_failed_capture_before_its_retry_is_due(tmp_path, monk
     path = root / 'docs' / 'guide.md'
     path.write_bytes(_NOTE)
     stamp = path.stat().st_mtime_ns
-    with mock.patch.object(build_source, 'parse_source_path', side_effect=TimeLimitExceeded(path, 'time limit')):
+    with mock.patch.object(file_ingest.packed_files, 'read_file', side_effect=TimeLimitExceeded(path, 'time limit')):
         failed = _ingest(root, path.name, now=datetime.now(UTC))
     assert failed.action == 'attempt'
     if replace_after_attempt:
@@ -343,7 +343,7 @@ def test_a_failed_capture_of_other_bytes_clears_a_same_stamp_refusal(tmp_path):
     assert old.verdict == 'left_out'
     path.write_bytes(_NOTE)
     os.utime(path, ns=(old.verdict_mtime_ns, old.verdict_mtime_ns))
-    with mock.patch.object(build_source, 'parse_source_path', side_effect=TimeLimitExceeded(path, 'time limit')):
+    with mock.patch.object(file_ingest.packed_files, 'read_file', side_effect=TimeLimitExceeded(path, 'time limit')):
         result = _ingest(root, path.name)
     row = _stored(root, path.name)['ledger']
     assert (result.action, row.verdict, row.reason, row.verdict_fingerprint) == ('attempt', None, None, None)
@@ -416,7 +416,7 @@ def test_a_watched_edit_that_fails_unexpectedly_waits_the_full_schedule(tmp_path
     def broken(*_args, **_kwargs):
         raise RuntimeError('the passages could not be projected')
 
-    monkeypatch.setattr(file_ingest.file_passages, 'project_file', broken)
+    monkeypatch.setattr(file_ingest.packed_files, 'stored_file', broken)
     result = _ingest(root, 'guide.md', watched_edit=True)
 
     assert (result.action, result.row.attempt_cause) == ('attempt', 'unknown:RuntimeError')
@@ -550,7 +550,6 @@ def test_two_fresh_decoder_crashes_on_the_same_bytes_leave_a_document_out(tmp_pa
 @pytest.mark.parametrize('limit', ['objects', 'time_limit', 'memory_limit'])
 def test_a_limit_while_fitting_one_file_does_not_stop_the_drain(tmp_path, monkeypatch, limit):
     from daecore import input_budget
-    from daecore.chunking.geometry import HybridChunkGeometry
     from tests.indexing.test_sweep import _T0, _Workspace
 
     first, next_file = 'docs/a.md', 'docs/b.md'
@@ -559,19 +558,18 @@ def test_a_limit_while_fitting_one_file_does_not_stop_the_drain(tmp_path, monkey
     work.write(first, changed)
     work.write(next_file, _NOTE)
     work.sweep(_T0)
-    fit = HybridChunkGeometry.fit_file
+    pack = file_ingest.packed_files.pack_text
 
-    def limited(self, chunks):
-        if chunks[0]['source_path'] != first:
-            return fit(self, chunks)
+    def limited(result, **kwargs):
+        if kwargs['source_path'] != first:
+            return pack(result, **kwargs)
         if limit == 'objects':
-            with monkeypatch.context() as guard:
-                guard.setattr(input_budget, 'PARSE_OBJECTS', 1)
-                return fit(self, chunks)
+            # More objects than the file's parse budget holds.
+            input_budget.charge(objects=input_budget.PARSE_OBJECTS + 1)
         error = input_budget.TimeLimitExceeded if limit == 'time_limit' else input_budget.MemoryLimitExceeded
         raise error(first, limit)
 
-    monkeypatch.setattr(HybridChunkGeometry, 'fit_file', limited)
+    monkeypatch.setattr(file_ingest.packed_files, 'pack_text', limited)
     actions = work.drain(_T0)
     row = work.row(first)
     digest = hashlib.sha256(changed).hexdigest()
@@ -668,14 +666,14 @@ def test_a_file_saved_again_after_its_read_is_stored_as_it_was_read(tmp_path, mo
     root = _workspaces(tmp_path, **{'ws-a': {'guide.md': _NOTE}})['ws-a']
     path = root / 'docs' / 'guide.md'
     path.write_bytes(read_version)
-    parse = build_source.parse_source_path
+    read = file_ingest.packed_files.read_file
 
     def saved_meanwhile(*args, **kwargs):
         # Saved again after the step read the file and before the reader parses what it read.
         path.write_bytes(later_version)
-        return parse(*args, **kwargs)
+        return read(*args, **kwargs)
 
-    monkeypatch.setattr(build_source, 'parse_source_path', saved_meanwhile)
+    monkeypatch.setattr(file_ingest.packed_files, 'read_file', saved_meanwhile)
     result = _ingest(root, 'guide.md')
 
     with closing(connections.open_db(load_config(repo_root=root).index_path)) as conn:
@@ -901,18 +899,16 @@ def test_one_files_update_finds_every_row_by_key(tmp_path):
     assert len(queries) > 50 and {table for table, _sql in walks} <= {'sqlite_master', 'lexical_pending'}, walks
 
 
-def test_a_kept_passage_whose_text_an_edit_changed_is_searchable_by_its_new_text(tmp_path):
-    root = _workspaces(tmp_path, **{'ws-a': {'guide.md': _NOTE}})['ws-a']
+def _passage_texts(root: Path, name: str) -> dict[str, tuple[str, int | None]]:
+    """Each passage of docs/<name>: the digest of its exact text, and the vector that text has."""
+    with closing(connections.open_db(load_config(repo_root=root).index_path)) as conn:
+        return {str(row[0]): (str(row[1]), row[2]) for row in conn.execute(
+            'SELECT c.id, c.content_ref, v.rowid FROM chunks c JOIN chunk_search_atoms r ON r.chunk_id = c.id '
+            'LEFT JOIN vec_chunks v ON v.rowid = r.atom_id WHERE c.source_path = ?', (f'docs/{name}',))}
 
-    def texts() -> dict[str, tuple[str, int | None]]:
-        """Each passage of the file: the digest of its exact text, and the vector that text has."""
-        with closing(connections.open_db(load_config(repo_root=root).index_path)) as conn:
-            return {str(row[0]): (str(row[1]), row[2]) for row in conn.execute(
-                'SELECT c.id, c.content_ref, v.rowid FROM chunks c JOIN chunk_search_atoms r ON r.chunk_id = c.id '
-                "LEFT JOIN vec_chunks v ON v.rowid = r.atom_id WHERE c.source_path = 'docs/guide.md'")}
 
-    before = texts()
-    (root / 'docs' / 'guide.md').write_bytes(_LATER)
+def _ingest_counting(root: Path, name: str) -> tuple[file_ingest.IngestResult, list[str]]:
+    """Run the step for docs/<name>, returning what it embedded."""
     embedded = []
 
     def counted(chunks: list[dict]) -> dict[str, bytes]:
@@ -922,16 +918,54 @@ def test_a_kept_passage_whose_text_an_edit_changed_is_searchable_by_its_new_text
     config = _served(root)
     source = next(source for source in config.sources if source.name == 'docs')
     with closing(connections.open_db(config.index_path)) as conn:
-        result = file_ingest.ingest_file(config, source, root / 'docs' / 'guide.md', conn=conn, embed=counted,
-                                         now=_NOW)
+        return file_ingest.ingest_file(config, source, root / 'docs' / name, conn=conn, embed=counted,
+                                       now=_NOW), embedded
+
+
+def test_a_kept_passage_whose_text_an_edit_changed_is_searchable_by_its_new_text(tmp_path, monkeypatch):
+    # A native document keeps the parser path, whose passage identity leaves out outer whitespace.
+    page = (b'<html><body><h1>Guide</h1><p>This page records a decision and the reason for it, written for a '
+            b'person to read.</p></body></html>')
+    root = _workspaces(tmp_path, **{'ws-a': {'guide.html': page}})['ws-a']
+    before = _passage_texts(root, 'guide.html')
+    parse = build_source.parse_source_path
+
+    def spaced(*args, **kwargs):
+        chunks, outcome = parse(*args, **kwargs)
+        chunks[0]['content'] += '\n'
+        return chunks, outcome
+
+    monkeypatch.setattr(build_source, 'parse_source_path', spaced)
+    (root / 'docs' / 'guide.html').write_bytes(page + b'\n')
+
+    result, embedded = _ingest_counting(root, 'guide.html')
 
     assert result.action == 'indexed'
-    after = texts()
-    # The added section cuts the file differently: the first passage keeps its identity but not its exact text.
+    after = _passage_texts(root, 'guide.html')
+    # The edit changes only outer whitespace: the passage keeps its identity but not its exact text.
     kept = [chunk_id for chunk_id in before if chunk_id in after and before[chunk_id][0] != after[chunk_id][0]]
     assert kept
     assert all(vector is not None for _text, vector in after.values())
     assert len(embedded) == len(after)
+
+
+def test_a_packed_passage_keeps_its_identity_only_while_its_exact_text_stays(tmp_path):
+    notes = b'## Notes\n\nA note that stays.\n'
+    root = _workspaces(tmp_path, **{'ws-a': {'guide.md': _NOTE + b'\n' + notes}})['ws-a']
+    before = _passage_texts(root, 'guide.md')
+    # A space at the end of one line changes one passage's exact text and no other's.
+    (root / 'docs' / 'guide.md').write_bytes(_NOTE + b'\n' + notes.replace(b'stays.', b'stays. '))
+
+    result, embedded = _ingest_counting(root, 'guide.md')
+
+    assert result.action == 'indexed'
+    after = _passage_texts(root, 'guide.md')
+    kept, replaced = before.keys() & after.keys(), before.keys() - after.keys()
+    # The other passage keeps its identifier and text; the changed one takes a new identifier, the only text embedded.
+    assert kept and replaced and len(after) == len(before)
+    assert all(before[chunk_id][0] == after[chunk_id][0] for chunk_id in kept)
+    assert len(embedded) == len(after.keys() - before.keys()) == len(replaced)
+    assert all(vector is not None for _text, vector in after.values())
 
 
 def test_a_passage_whose_exact_text_the_index_holds_is_not_embedded_again(tmp_path):

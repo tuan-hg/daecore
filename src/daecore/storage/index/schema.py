@@ -81,11 +81,10 @@ def digest_bytes(name: str, value: object) -> bytes:
     return bytes.fromhex(value)
 
 
-def _digest_column_ddl(name: str, *, unique: bool = False) -> str:
+def _digest_column_ddl(name: str) -> str:
     stored = digest_column(name)
-    constraint = " UNIQUE" if unique else ""
     return (
-        f"{stored:<28} BLOB NOT NULL{constraint} CHECK (\n"
+        f"{stored:<28} BLOB NOT NULL CHECK (\n"
         f"        typeof({stored}) = 'blob' AND length({stored}) = 32\n"
         f"    ),\n"
         f"    {name:<28} TEXT GENERATED ALWAYS AS (lower(hex({stored}))) VIRTUAL"
@@ -154,7 +153,8 @@ CREATE TABLE {existence}{table} (
     id                           TEXT PRIMARY KEY CHECK (
         {_ID_CHECK}
     ),
-    {_digest_column_ddl("qrel_target_id", unique=True)},
+    -- Equal passages in one section instance share their relevance target.
+    {_digest_column_ddl("qrel_target_id")},
     {_digest_column_ddl("source_uid")},
     {_digest_column_ddl("revision_occurrence_id")},
     {_digest_column_ddl("content_revision_id")},

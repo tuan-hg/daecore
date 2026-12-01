@@ -65,23 +65,20 @@ class _DecoderGone(Exception):
 
 @pytest.mark.parametrize('stop', ['a time limit', 'an error of its own'])
 def test_a_live_proof_refuses_a_file_whose_parse_stopped_for_the_moment(tmp_path, monkeypatch, stop):
-    from dataclasses import replace
-
+    from daecore.input_budget import TimeLimitExceeded
     from daecore.retrieval import file_ingest
-    from daecore.retrieval.build import source as build_source
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md')}})
-    parse = build_source.parse_source_path
+    read = file_ingest.packed_files.read_file
 
-    def stopped(source, path, repo_root):
-        chunks, outcome = parse(source, path, repo_root)
-        if path.name != 'b.md':
-            return chunks, outcome
+    def stopped(*args, **kwargs):
+        if kwargs['source_path'] != 'docs/b.md':
+            return read(*args, **kwargs)
         if stop == 'an error of its own':
             raise _DecoderGone()
-        return [], replace(outcome, chunks=[], disposition='unreadable', cause='time_limit')
+        raise TimeLimitExceeded(kwargs['source_path'], 'parser time limit exceeded')
 
-    monkeypatch.setattr(build_source, 'parse_source_path', stopped)
+    monkeypatch.setattr(file_ingest.packed_files, 'read_file', stopped)
     with pytest.raises(_DecoderGone if stop == 'an error of its own' else file_ingest.ReadFailed):
         _live(workspaces)
 

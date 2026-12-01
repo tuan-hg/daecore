@@ -18,6 +18,7 @@ from daecore.document_extraction.limits import (
     ExtractionLimit,
     ExtractionRefused,
 )
+from daecore.text_decoding import decode_text
 
 
 def literal(text: str) -> str:
@@ -225,7 +226,7 @@ def html(data: bytes) -> dict:
     from lxml import etree
 
     unicode_bom = data.startswith((b'\xff\xfe', b'\xfe\xff'))
-    head = data[:32768].decode('utf-16' if unicode_bom else 'utf-8', errors='replace')
+    head = decode_text(data[:32768], final=len(data) <= 32768).text
     if not re.search(r'<(?:!doctype\s+html|html|head|body|article|main|section|h[1-6]|p|div|table)\b', head, re.I):
         raise ExtractionRefused('format_mismatch', 'malformed')
     encoding = None

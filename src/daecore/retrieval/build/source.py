@@ -13,6 +13,7 @@ from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY
 from daecore.file_read import open_checked_regular
 from daecore.retrieval.corpus_date import GitState, parse_frontmatter, resolve_corpus_date
 from daecore.stage_timings import stage
+from daecore.text_decoding import decode_text
 
 # Generated part labels provide ordering; the parser's identity distinguishes
 # separate records even when their headings and leading fragments are identical.
@@ -200,9 +201,14 @@ def doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tup
         if captured is not None:
             source = captured
         with open_checked_regular(source, root=config.repo_root if captured is None else None) as fd:
-            # Four bytes per UTF-8 character cover the former text prefix,
-            # without rejecting large regular documents or following an alias.
-            head = os.read(fd, min(os.fstat(fd).st_size, 4 * 4096)).decode('utf-8', errors='replace')
+            # Eight bytes per character cover the former text prefix in every
+            # marked encoding, four to a UTF-32 character and twice that where
+            # CRLF line ends are joined, without rejecting large regular
+            # documents or following an alias. The shared decoder reads it as
+            # readers do.
+            size = os.fstat(fd).st_size
+            data = os.read(fd, min(size, 8 * 4096))
+            head = decode_text(data, final=len(data) >= size).text
             head = head.replace('\r\n', '\n').replace('\r', '\n')[:4096]
         fm = parse_frontmatter(head)
     except OSError:

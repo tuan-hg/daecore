@@ -16,9 +16,10 @@ from pathlib import PurePosixPath
 
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
 from daecore.documents.identity import document_id, normalize_path
-from daecore.documents.outline import outline_document
+from daecore.documents.model import ReaderResult
+from daecore.documents.outline import explicit_text_outline, outline_document
 from daecore.documents.text import normalize_document_text
-from daecore.evidence_dates import source_date
+from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY, source_date
 from daecore.retrieval.projection import (
     CorpusProjectionError,
     CorpusProjector,
@@ -50,6 +51,43 @@ def read_previous_document_dates(conn, *, file: tuple[str, str] | None = None,
     return {(row[0], row[1]): PreviousDocumentDate(bytes(row[2]).hex(), row[3])
             for row in conn.execute('SELECT workspace_id, source_path, input_sha256_bytes, first_indexed_at FROM documents '
                                     f"WHERE origin='corpus'{keyed}", values)}
+
+
+def first_indexed(previous_dates: Mapping[tuple[str, str], PreviousDocumentDate] | None, *, workspace_id: str,
+                  source_path: str, input_sha256: str, observed_at: str) -> str:
+    """When these bytes of the file were first indexed: kept while they stay the same, else now."""
+    previous = (previous_dates or {}).get((workspace_id, source_path))
+    return previous.first_indexed_at if previous is not None and previous.input_sha256 == input_sha256 else observed_at
+
+
+def document_for_reader(*, workspace_id: str, source_path: str, result: ReaderResult, corpus_date: str | None,
+                        date_basis: str | None, first_indexed_at: str) -> IndexedDocument:
+    """The document a reader's result gives: stored as the reader says, as text with its outline or as records.
+
+    Its text, outline and digest come from the reader's one decoding of the captured bytes.
+    """
+    if result.storage_kind == 'records':
+        outline = None
+    elif result.storage_kind == 'markdown':
+        outline = outline_document(result.document.text, markdown=True)
+    else:
+        outline = explicit_text_outline(result)
+    dates = source_date({'corpus_date': corpus_date, CORPUS_DATE_BASIS_KEY: date_basis,
+                         'updated_at': first_indexed_at}, document=True)
+    document = IndexedDocument(
+        workspace_id=workspace_id,
+        source_path=source_path,
+        corpus_state='live',
+        input_sha256=result.document.input_digest.hex(),
+        outline=outline,
+        record_units=tuple(result.retained_units) if outline is None else None,
+        recorded_at=dates['recorded_at'],
+        time_basis=dates['time_basis'],
+        first_indexed_at=first_indexed_at,
+    )
+    if document.format != result.storage_kind:
+        raise AssertionError('the stored document format differs from its reader storage kind')
+    return document
 
 
 def document_for_file(
@@ -92,9 +130,8 @@ def document_for_file(
     )
     # File dates are shared across its passages, but their first-seen clock
     # describes parser output, which may omit text the document still shows.
-    previous = (previous_dates or {}).get((str(workspace_id), source_path))
-    first_indexed_at = (previous.first_indexed_at if previous is not None and previous.input_sha256 == input_sha256
-                        else observed_at)
+    first_indexed_at = first_indexed(previous_dates, workspace_id=str(workspace_id), source_path=source_path,
+                                     input_sha256=input_sha256, observed_at=observed_at)
     dates = source_date({**projected_chunks[0], 'updated_at': first_indexed_at}, document=True)
     return IndexedDocument(
         workspace_id=str(workspace_id),
@@ -155,5 +192,10 @@ class CorpusPass:
             observed_at=self.observed_at, previous_dates=self.previous_dates,
         )
 
+    def first_indexed(self, *, workspace_id: str, source_path: str, input_sha256: str) -> str:
+        """When this pass's file bytes were first indexed."""
+        return first_indexed(self.previous_dates, workspace_id=workspace_id, source_path=source_path,
+                             input_sha256=input_sha256, observed_at=self.observed_at)
 
-__all__ = ['CorpusPass', 'document_for_file', 'read_previous_document_dates']
+
+__all__ = ['CorpusPass', 'document_for_file', 'document_for_reader', 'first_indexed', 'read_previous_document_dates']

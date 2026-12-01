@@ -10,9 +10,10 @@ from pathlib import Path
 from typing import Literal
 
 from daecore.documents._reader_metadata import reader_metadata
+from daecore.documents._text_input import inspect_text
 from daecore.documents.links import prose_links
 from daecore.documents.model import DocumentUnit, ReaderLink, ReaderResult, SourceLocation
-from daecore.documents.ranges import DocumentText, TextRange
+from daecore.documents.ranges import TextRange
 from daecore.documents.sections import sections_from_headings
 
 
@@ -183,7 +184,9 @@ def read_markup(raw: bytes, filename: str | Path, options: Mapping[str, object] 
     suffix = path.suffix.lower()
     if suffix not in {'.rst', '.adoc', '.org'}:
         raise ValueError(f'unsupported text markup suffix: {suffix}')
-    document = DocumentText.from_bytes(raw)
+    document, refusal = inspect_text(raw)
+    if refusal:
+        return ReaderResult(document, 'text', disposition='unsupported', reason=refusal)
     lines = document.text.split('\n')
     if not lines[-1]:
         lines.pop()  # An LF terminates the previous line.

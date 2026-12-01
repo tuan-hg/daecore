@@ -584,6 +584,25 @@ def test_only_partial_and_recovered_read_notes_take_attention_rows(source_home):
     assert entry['notes'] == notes['encoding.txt'] and not entry['read_notes']
 
 
+def test_path_shows_the_characters_the_decoder_replaced(source_home, capsys):
+    from argparse import Namespace
+    from contextlib import closing
+
+    from daecore.cli.commands.sources import cmd_sources
+
+    home, root = source_home
+    notes = {'replaced_count': 3, 'first_replacements': [4, 10, 18]}
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        file_ledger.write_files(conn, [replace(_indexed('encoding.txt'), notes=json.dumps(notes))])
+        conn.commit()
+    (root / 'encoding.txt').write_text('a file', encoding='utf-8')
+
+    # Shown when the one file is asked about, never as a problem.
+    assert cmd_sources(Namespace(workspace='Alpha', path='encoding.txt')) == 0
+    shown = ' '.join(capsys.readouterr().out.split())
+    assert 'Indexed' in shown and '3 unreadable characters replaced' in shown and 'damaged' not in shown
+
+
 @pytest.mark.parametrize('kind', ['unreadable', 'malformed', 'unsupported', 'file_limit', 'not_local', 'decoder_crash',
                                   'malformed_records', 'empty', 'queued_empty', 'new_refusal'])
 def test_file_attention_survives_listing_mode_and_clears_after_repair(source_home, capsys, kind):

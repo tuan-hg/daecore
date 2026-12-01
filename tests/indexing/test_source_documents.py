@@ -18,7 +18,7 @@ import pytest
 
 from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.documents.outline import HeadingLocator, match_heading
-from daecore.retrieval import rebuild
+from daecore.retrieval import file_ingest, rebuild
 from daecore.retrieval.build import source as build_source
 from daecore.storage.index import connections, document_writers, metadata, model_policy
 from daecore.storage.index import document_reads as documents
@@ -167,9 +167,11 @@ def test_per_file_and_cold_builds_record_identical_documents(workspace) -> None:
     assert [link.target for link in by_delta['docs/named.md'][0].links if link.kind == 'wiki'] == ['windows']
     assert by_delta['docs/architecture.md'] == first['docs/architecture.md']
 
-    with patch.object(build_source, 'parse_source_path', wraps=build_source.parse_source_path) as reads:
+    with (patch.object(build_source, 'parse_source_path', wraps=build_source.parse_source_path) as parsed,
+          patch.object(file_ingest.packed_files, 'read_file', wraps=file_ingest.packed_files.read_file) as read):
         _build(cfg, cold=True)
-    assert {call.args[1].relative_to(workspace).as_posix() for call in reads.call_args_list} == set(by_delta)
+    assert ({call.args[1].relative_to(workspace).as_posix() for call in parsed.call_args_list}
+            | {call.kwargs['source_path'] for call in read.call_args_list}) == set(by_delta)
     assert _documents(cfg) == by_delta
 
 
@@ -215,20 +217,23 @@ def test_the_freshness_watermark_predates_reading_the_sources(workspace, monkeyp
     _build(cfg)
     (workspace / 'docs' / 'guide.md').write_text('Updated before the build.\n', encoding='utf-8')
     first_read = []
-    parse_source_path = build_source.parse_source_path
 
-    def noting_the_read(source, path, repo_root):
-        first_read.append(time.time())
-        return parse_source_path(source, path, repo_root)
+    def noting_the_read(read):
+        def noted(*args, **kwargs):
+            first_read.append(time.time())
+            return read(*args, **kwargs)
+        return noted
 
-    monkeypatch.setattr(build_source, 'parse_source_path', noting_the_read)
+    monkeypatch.setattr(build_source, 'parse_source_path', noting_the_read(build_source.parse_source_path))
+    monkeypatch.setattr(file_ingest.packed_files, 'read_file',
+                        noting_the_read(file_ingest.packed_files.read_file))
     if scoped:
         rebuild.build_workspace_index(cfg, load_registry(), _WSID)
     else:
         _build(cfg)
 
     with closing(connections.open_db(cfg.index_path)) as conn:
-        assert float(metadata.get_meta(conn, 'indexed_at_micro')) <= first_read[0]
+        assert float(metadata.get_meta(conn, 'indexed_at_micro')) <= min(first_read)
 
 
 def test_a_filename_with_leading_spaces_keeps_its_identity_on_every_build_path(workspace) -> None:
@@ -251,15 +256,19 @@ def test_a_filename_with_leading_spaces_keeps_its_identity_on_every_build_path(w
     assert _documents(cfg) == changed
 
 
-def test_whole_file_clock_tracks_prose_the_parser_does_not_emit(workspace):
+def test_an_edit_moves_the_whole_file_clock_and_keeps_an_unchanged_section_passage(workspace):
     cfg = _config(workspace)
     path = workspace / 'docs' / 'dated.md'
     body = '\n\n## 2026-01-01\n- TRAP (2026-01-01) Keep this bullet unchanged.\n'
     path.write_text('Original prose.' + body, encoding='utf-8')
     _build(cfg)
     first, _ = _documents(cfg)['docs/dated.md']
-    with closing(connections.open_db(cfg.index_path)) as conn:
-        passage_before = tuple(conn.execute("SELECT id, updated_at FROM chunks WHERE source_path='docs/dated.md'").fetchone())
+
+    def passages():
+        with closing(connections.open_db(cfg.index_path)) as conn:
+            return dict(conn.execute("SELECT section_path, id FROM chunks WHERE source_path='docs/dated.md'"))
+
+    before = passages()
     path.write_text('Replacement prose.' + body, encoding='utf-8')
     apply_file_turn(cfg, path)
     changed, text = _documents(cfg)['docs/dated.md']
@@ -267,8 +276,9 @@ def test_whole_file_clock_tracks_prose_the_parser_does_not_emit(workspace):
     assert changed.input_sha256 != first.input_sha256
     assert changed.first_indexed_at > first.first_indexed_at
     assert changed.recorded_at == changed.first_indexed_at and changed.time_basis == 'first_indexed'
-    with closing(connections.open_db(cfg.index_path)) as conn:
-        assert tuple(conn.execute("SELECT id, updated_at FROM chunks WHERE source_path='docs/dated.md'").fetchone()) == passage_before
+    # Every unit reaches a passage: the edited prose replaces its own passage, and the dated section keeps its.
+    after = passages()
+    assert after[None] != before[None] and after['2026-01-01'] == before['2026-01-01']
     _build(cfg, cold=True)
     assert _documents(cfg)['docs/dated.md'] == (changed, text)
 
@@ -407,8 +417,10 @@ def test_split_sections_stay_whole_outline_sections(workspace) -> None:
         ]
     finally:
         conn.close()
-    assert sum('## Long Section > ### Step' in (section or '') for section in sections) == 12
-    assert sum('## Wall of Text (part' in (section or '') for section in sections) > 1
+    # Each step is its own section; an oversized section is cut into passages that keep its one heading path.
+    assert sum((section or '').startswith('Operator Guide > Long Section > Step ') for section in sections) == 12
+    assert sections.count('Operator Guide > Wall of Text') > 2
+    assert not any('(part' in (section or '') for section in sections)
     stored, _text = _documents(cfg)['docs/guide.md']
     assert [entry.title for entry in stored.entries].count('Long Section') == 1
     assert [entry.title for entry in stored.entries].count('Wall of Text') == 1
@@ -462,7 +474,7 @@ def test_a_renamed_heading_is_found_again_by_the_words_beneath_it(workspace) -> 
     assert [entry.title for entry in after.entries if entry.ordinal == deep.ordinal] == ['Renamed Dive']
 
 
-def test_section_passages_record_the_frame_their_parser_prepended(workspace) -> None:
+def test_section_passages_record_the_frame_the_packer_prepended(workspace) -> None:
     cfg = _config(workspace)
     _build(cfg)
     conn = connections.open_db(cfg.index_path)
@@ -470,24 +482,19 @@ def test_section_passages_record_the_frame_their_parser_prepended(workspace) -> 
         from daecore.storage.index.payloads import hydrate_text_rows
 
         rows = hydrate_text_rows(conn, conn.execute(
-            "SELECT id, content_ref, header_length, section_path, passage_ordinal FROM chunks "
-            "WHERE source_path = 'docs/guide.md'",
+            "SELECT id, content_ref, header_length, section_path FROM chunks WHERE source_path = 'docs/guide.md'",
         ).fetchall())
     finally:
         conn.close()
-    install = [row for row in rows if row['section_path'] == '## Install']
-    assert install and install[0]['content'][:install[0]['header_length']] == (
-        'Operator Guide\n\n## Install\n\n'
-    )
-    # Every part of a cut section repeats the frame, so each part's first
-    # passage records it; a later passage cut by the token window starts
-    # mid-body and records none.
-    parts = [row for row in rows if (row['section_path'] or '').startswith('## Wall of Text (part')]
-    first = [row for row in parts if row['passage_ordinal'] == 0]
-    later = [row for row in parts if row['passage_ordinal'] > 0]
-    assert len(first) > 1 and later
-    assert {row['content'][:row['header_length']] for row in first} == {
-        'Operator Guide\n\n## Wall of Text\n\n',
-    }
-    assert all(row['header_length'] == 0 for row in later)
-    assert not any(row['content'].startswith('Operator Guide') for row in later)
+    # Both Install sections open with a frame that ends in their heading, then their own words as written.
+    install = [row for row in rows if row['section_path'] == 'Operator Guide > Install']
+    assert len(install) == 2
+    for row in install:
+        frame, words = row['content'][:row['header_length']], row['content'][row['header_length']:]
+        assert frame.startswith('Operator Guide\n') and frame.endswith('\nInstall\n')
+        assert words.startswith('## Install\n') and words in GUIDE
+    # Every passage of a cut section repeats the frame; the words after it are the document's own.
+    wall = [row for row in rows if row['section_path'] == 'Operator Guide > Wall of Text']
+    assert len(wall) > 2
+    assert all(row['content'][:row['header_length']].endswith('\nWall of Text\n') for row in wall)
+    assert all(row['content'][row['header_length']:] in GUIDE for row in wall)

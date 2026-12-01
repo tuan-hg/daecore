@@ -279,19 +279,19 @@ def test_a_new_file_stays_due_until_it_is_read_even_across_a_restart(tmp_path):
 
 
 def test_a_file_marked_again_while_it_is_read_still_waits_afterwards(tmp_path, monkeypatch):
-    from daecore.retrieval.build import source as build_source
+    from daecore.retrieval import file_ingest
 
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
     workspace.write('docs/a.md', _NOTE + b'edited')
     workspace.sweep(_T0)
-    parse = build_source.parse_source_path
+    read = file_ingest.packed_files.read_file
 
     def edited_while_read(*args, **kwargs):
         workspace.write('docs/a.md', _NOTE + b'edited again')
         workspace.sweep(_T0 + timedelta(minutes=1))
-        return parse(*args, **kwargs)
+        return read(*args, **kwargs)
 
-    monkeypatch.setattr(build_source, 'parse_source_path', edited_while_read)
+    monkeypatch.setattr(file_ingest.packed_files, 'read_file', edited_while_read)
     assert workspace.drain(_T0 + timedelta(minutes=1)) == {'docs/a.md': 'indexed'}
 
     # What it read is stored, and the later mark stands: the step answered only the one it took.
@@ -1751,8 +1751,7 @@ def test_an_ordinary_build_reads_a_file_already_waiting_that_its_own_survey_find
 
 @pytest.mark.parametrize('interrupted', ['before the switch', 'after the switch'])
 def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, monkeypatch, interrupted):
-    from daecore.retrieval import file_turns
-    from daecore.retrieval.build import source
+    from daecore.retrieval import file_ingest, file_turns
     from daecore.server.lifecycle import ServingContext
     from daecore.storage.index import generations
     from daecore.storage.index.pointer import read_pointer
@@ -1770,16 +1769,16 @@ def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, mo
         workspace.write(key, _NOTE + key.encode() + b' edited')
     (workspace.root / 'docs/gone.md').unlink()
 
-    parse = source.parse_source_path
+    read = file_ingest.packed_files.read_file
     revisions = []
     looks = []
     check = sweep.sweep_workspace
 
-    def save_during_parse(reader, path, root):
-        if path == root / restless:
-            revisions.append(path.read_bytes())
+    def save_during_parse(*args, **kwargs):
+        if kwargs['source_path'] == restless:
+            revisions.append((workspace.root / restless).read_bytes())
             workspace.write(restless, revisions[-1] + b' again')
-        return parse(reader, path, root)
+        return read(*args, **kwargs)
 
     def record_look(*args, **kwargs):
         found = check(*args, **kwargs)
@@ -1799,7 +1798,7 @@ def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, mo
             raise Stopped()
 
     with monkeypatch.context() as patch, _held_open(workspace.root / locked), _unlistable(workspace, 'notes/private'):
-        patch.setattr(source, 'parse_source_path', save_during_parse)
+        patch.setattr(file_ingest.packed_files, 'read_file', save_during_parse)
         patch.setattr(embedders, 'make_embedder', lambda **kw: _Embedder())
         patch.setattr(crashpoints, 'crashpoint', interrupt)
         with pytest.raises(Stopped):

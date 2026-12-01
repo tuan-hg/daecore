@@ -87,8 +87,7 @@ def test_an_edit_undone_during_a_build_never_reaches_the_index(tmp_path, monkeyp
     from contextlib import closing
 
     from daecore.config import load_config
-    from daecore.retrieval import rebuild
-    from daecore.retrieval.build import source
+    from daecore.retrieval import file_ingest, rebuild
     from daecore.storage.index import connections, file_ledger
     from daecore.workspace.registry import load_registry
     from tests.indexing.test_file_ingest import _workspaces
@@ -98,20 +97,20 @@ def test_an_edit_undone_during_a_build_never_reaches_the_index(tmp_path, monkeyp
     note = root / 'docs' / 'decision.md'
     revision = b'# Decision\n\nKeep the checked revision throughout the parse.\n'
     note.write_bytes(revision)
-    parse = source.parse_source_path
+    read = file_ingest.packed_files.read_file
     parsed = []
 
-    def parse_during_edit(source, path, repo_root):
-        assert path == note
+    def read_during_edit(*args, **kwargs):
+        assert kwargs['source_path'] == 'docs/decision.md'
         note.write_bytes(b'# Decision\n\nTransient revision.\n')
         try:
-            chunks, outcome = parse(source, path, repo_root)
-            parsed.append(outcome.input_text)
-            return chunks, outcome
+            result = read(*args, **kwargs)
+            parsed.append(result.result.document.text)
+            return result
         finally:
             note.write_bytes(revision)
 
-    monkeypatch.setattr(source, 'parse_source_path', parse_during_edit)
+    monkeypatch.setattr(file_ingest.packed_files, 'read_file', read_during_edit)
     result = rebuild.rebuild_index(config, load_registry(), workspace_id=None if scope == 'all workspaces' else 'ws-a')
     assert result['generation']
     assert parsed == [revision.decode()]

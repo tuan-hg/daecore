@@ -42,6 +42,13 @@ def test_frontmatter_reads_a_bounded_head_of_a_large_file(tmp_path):
     assert len(head) == 4096
 
 
+def test_frontmatter_head_is_full_length_in_marked_utf32_with_crlf_line_ends(tmp_path):
+    # Four bytes to a character, and two characters to each line end that the head joins into one.
+    (tmp_path / 'wide.md').write_bytes(('x\r\n' * 3000).encode('utf-32'))
+    _frontmatter, head = build_source.doc_frontmatter(SimpleNamespace(repo_root=tmp_path), 'wide.md', {})
+    assert head == 'x\n' * 2048
+
+
 def test_preparation_resolves_each_document_once_and_shares_the_build_git_state(tmp_path, monkeypatch):
     from daecore.retrieval.corpus_date import GitState
 

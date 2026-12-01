@@ -17,7 +17,7 @@ def test_a_served_edit_keeps_a_passages_identity_and_uses_the_current_frontmatte
 
     def passage():
         with closing(connections.open_db_readonly(work.served_path())) as conn:
-            row, = conn.execute("SELECT id, corpus_date, corpus_state FROM chunks WHERE section_path='## Note'")
+            row, = conn.execute("SELECT id, corpus_date, corpus_state FROM chunks WHERE section_path='Guide > Note'")
             return tuple(row), file_ledger.read_file(conn, 'ws-a', 'docs/note.md').verdict_fingerprint
 
     work = _Workspaces(tmp_path, {'ws-a': {'note.md': document('2024-01-01')}})

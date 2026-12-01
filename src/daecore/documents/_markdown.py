@@ -161,10 +161,21 @@ def front_matter_scalars(block: str, delimiter: str, *, text_only: bool = True) 
         tags = {'tag:yaml.org,2002:str'}
         if not text_only:
             tags.update('tag:yaml.org,2002:' + kind for kind in ('int', 'float', 'bool', 'timestamp'))
-        return [(key.value, value.value if isinstance(value, ScalarNode)
+        return [(key.value, _joined_surrogates(value.value) if isinstance(value, ScalarNode)
                  and value.tag in tags and value.style not in ('|', '>') else None)
                 for key, value in node.value if isinstance(key, ScalarNode)]
     except (yaml.YAMLError, ValueError, OverflowError, RecursionError):
+        return None
+
+
+def _joined_surrogates(value: str) -> str | None:
+    """A YAML scalar with each escaped surrogate pair, such as ``"\\ud83d\\ude00"``, joined into its character.
+
+    YAML decodes each ``\\u`` escape alone. Half a pair is no character, so such a value is not text.
+    """
+    try:
+        return value.encode('utf-16', 'surrogatepass').decode('utf-16')
+    except UnicodeDecodeError:
         return None
 
 

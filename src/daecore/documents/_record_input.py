@@ -3,6 +3,7 @@ from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
 
+from daecore.documents._text_input import inspect_text
 from daecore.documents.model import ReaderResult
 from daecore.documents.ranges import DocumentText
 from daecore.input_budget import DocumentLimitExceeded, charge, parsing_budget
@@ -16,7 +17,9 @@ def read_record_input(raw: bytes, path: Path, reader: Callable[[DocumentText], R
             if refusal_reason:
                 raise DocumentLimitExceeded(path, refusal_reason)
             charge(allocation=len(raw) * 12 + (raw.count(b'\r') + raw.count(b'\n')) * 40, work=len(raw))
-            document = DocumentText.from_bytes(raw)
+            document, refusal = inspect_text(raw)
+            if refusal:
+                return ReaderResult(document, 'records', disposition='unsupported', reason=refusal)
             result = reader(document)
             charge()  # Include validation of the located units in the file's deadline.
             return result

@@ -65,6 +65,15 @@ def test_marked_utf16_keeps_literal_text_and_unicode_link_and_anchor_positions()
     assert (text[link.span.start:link.span.end], link.target, link.fragment) == ('[voir](guide.md#é)', 'guide.md', 'é')
 
 
+def test_a_front_matter_title_escaped_as_a_surrogate_pair_is_its_character():
+    paired = read_markdown(b'---\ntitle: "\\ud83d\\ude00 Notes"\n---\nWords.\n', 'notes.md')
+    half = read_markdown(b'---\ntitle: "\\ud83d Notes"\n---\nWords.\n', 'notes.md')
+
+    # YAML decodes each escape alone; the pair is one character, and half a pair is no title.
+    assert paired.title == '\U0001F600 Notes'
+    assert half.title == 'notes'
+
+
 def test_a_table_inside_a_quote_keeps_the_written_cells_at_their_occurrences():
     text = '> A | B\n> --- | ---\n> a\\|b | a\\|b\n> |   | 新 | more |\n'
     result = read_markdown(text.encode(), 'quoted.md')

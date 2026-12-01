@@ -118,7 +118,7 @@ def test_scoped_update_leaves_other_workspace_bytes_and_ledger_unchanged(
         after.close()
 
 
-def test_scoped_update_projects_oversized_parent_with_bounded_children(
+def test_scoped_update_packs_an_oversized_section_into_bounded_passages(
     tmp_path,
     monkeypatch,
 ):
@@ -149,27 +149,22 @@ def test_scoped_update_projects_oversized_parent_with_bounded_children(
     assert result.get("scoped") is True
     conn = connections.open_db(str(index_path))
     try:
-        parent = conn.execute(
-            "SELECT id, content_ref FROM chunk_parents WHERE workspace_id = 'ws-a'"
-        ).fetchone()
-        passages = conn.execute(
-            "SELECT content_ref, parent_id, passage_ordinal, passage_count "
-            "FROM chunks WHERE workspace_id = 'ws-a' ORDER BY passage_ordinal"
-        ).fetchall()
         from daecore.storage.index.payloads import hydrate_text_rows
 
-        parent = hydrate_text_rows(conn, [parent])[0]
-        passages = hydrate_text_rows(conn, passages)
-        assert conn.execute(
-            "SELECT COUNT(*) FROM chunk_parents WHERE workspace_id = 'ws-b'"
-        ).fetchone()[0] == 0
+        passages = hydrate_text_rows(conn, conn.execute(
+            "SELECT id, content_ref, parent_id, passage_ordinal, passage_count "
+            "FROM chunks WHERE workspace_id = 'ws-a' AND source_path = 'docs/main.md'"
+        ).fetchall())
+        parents = conn.execute("SELECT COUNT(*) FROM chunk_parents").fetchone()[0]
     finally:
         conn.close()
 
-    assert parent is not None
+    # The section is cut into passages within the limit; each is its own parent, and no parent row is written.
+    assert parents == 0
     assert len(passages) > 1
     assert all(len(row["content"]) <= geometry.max_total_tokens for row in passages)
-    assert {row["parent_id"] for row in passages} == {parent["id"]}
-    assert [row["passage_ordinal"] for row in passages] == list(range(len(passages)))
-    assert {row["passage_count"] for row in passages} == {len(passages)}
-    assert "bounded passage content" in parent["content"]
+    assert all((row["parent_id"], row["passage_ordinal"], row["passage_count"]) == (row["id"], 0, 1)
+               for row in passages)
+    # Cuts fall between words, and every word reaches a passage.
+    assert all(sum(row["content"].count(word) for row in passages) >= 60
+               for word in ("bounded", "passage", "content"))

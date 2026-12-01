@@ -10,16 +10,21 @@ from daecore.storage.index import connections
 from tests._helpers.chunk_geometry import CharacterCounter, character_geometry
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
 from tests._helpers.watching import apply_file_turn
-from tests.indexing.test_ledger_candidate import _note, _Workspaces
+from tests.indexing.test_ledger_candidate import _Workspaces
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
 _WSID = 'ws-a'
 BODY_A = 'A note with enough material for indexing.'
 
 
+def _html(heading: str, body: str) -> str:
+    return f'<html><body><h2>{heading}</h2><p>{body}</p></body></html>'
+
+
 def _workspace(repo):
-    work = _Workspaces(repo, {_WSID: {'notes.md': _note('Small')}})
-    return work.workspace(_WSID).config, work.roots[_WSID] / 'docs/notes.md'
+    # A native document keeps the parser path and its passage geometry; text formats are packed.
+    work = _Workspaces(repo, {_WSID: {'notes.html': _html('Small', BODY_A).encode()}})
+    return work.workspace(_WSID).config, work.roots[_WSID] / 'docs/notes.html'
 
 
 
@@ -29,7 +34,7 @@ def test_delta_reconciles_overflow_parent_and_bounded_passages(
 ) -> None:
     config, source = _workspace(tmp_path)
 
-    source.write_text('## Large\n\n' + ('x' * 3000) + '\n', encoding='utf-8')
+    source.write_text(_html('Large', 'x' * 3000), encoding='utf-8')
     batches = []
     measure = CharacterCounter.measure_batch
 
@@ -47,11 +52,11 @@ def test_delta_reconciles_overflow_parent_and_bounded_passages(
         passages = conn.execute(
             'SELECT content_ref, parent_id, passage_count, qrel_target_id FROM chunks '
             'WHERE workspace_id = ? AND source_path = ? ORDER BY passage_ordinal',
-            (_WSID, 'docs/notes.md'),
+            (_WSID, 'docs/notes.html'),
         ).fetchall()
         parents = conn.execute(
             'SELECT content_ref FROM chunk_parents WHERE workspace_id = ? AND source_path = ?',
-            (_WSID, 'docs/notes.md'),
+            (_WSID, 'docs/notes.html'),
         ).fetchall()
         from daecore.storage.index.payloads import hydrate_text_rows
 
@@ -67,7 +72,7 @@ def test_delta_reconciles_overflow_parent_and_bounded_passages(
     assert len({row['qrel_target_id'] for row in passages}) == len(passages)
     assert 'x' * 2000 in parents[0]['content']
 
-    source.write_text(f'## Small\n\n{BODY_A}\n', encoding='utf-8')
+    source.write_text(_html('Small', BODY_A), encoding='utf-8')
     with _stub_embedder():
         apply_file_turn(config, source)
 
@@ -75,7 +80,7 @@ def test_delta_reconciles_overflow_parent_and_bounded_passages(
     try:
         assert conn.execute(
             'SELECT COUNT(*) FROM chunk_parents WHERE workspace_id = ? AND source_path = ?',
-            (_WSID, 'docs/notes.md'),
+            (_WSID, 'docs/notes.html'),
         ).fetchone()[0] == 0
     finally:
         conn.close()
@@ -86,7 +91,7 @@ def test_delta_does_not_insert_parser_rows_removed_by_canonicalization(
     index_and_store_write_authority,
 ) -> None:
     config, source = _workspace(tmp_path)
-    source.write_text(f"## Filtered\n\n{BODY_A} changed\n", encoding="utf-8")
+    source.write_text(_html('Filtered', f'{BODY_A} changed'), encoding="utf-8")
     base = character_geometry()
 
     class _EmptyCanonicalGeometry:
@@ -115,7 +120,7 @@ def test_delta_does_not_insert_parser_rows_removed_by_canonicalization(
     try:
         count = conn.execute(
             "SELECT COUNT(*) FROM chunks WHERE workspace_id = ? AND source_path = ?",
-            (_WSID, "docs/notes.md"),
+            (_WSID, "docs/notes.html"),
         ).fetchone()[0]
     finally:
         conn.close()
