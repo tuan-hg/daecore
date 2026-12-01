@@ -32,7 +32,8 @@ from ._source import (
     source_text_overrides,
 )
 
-# Also names the document readers: version 12 reads Markdown, markup, plain text and declared prose with them.
+# Also names the document readers: version 12 reads text and record files with them; only native documents,
+# such as PDF and HTML, keep the parser.
 PARSER_CONTRACT_VERSION = 12
 
 

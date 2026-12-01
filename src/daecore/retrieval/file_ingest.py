@@ -25,7 +25,7 @@ from daecore import file_probe
 from daecore.document_extraction.result import DecoderCrashed
 from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
 from daecore.exception_text import type_name
-from daecore.file_read import FileChangedError
+from daecore.file_read import FileChangedError, ReadFailed
 from daecore.inference.failures import INPUT, classify_fault
 from daecore.input_budget import DocumentLimitExceeded, InputBudgetExceeded
 from daecore.retrieval import file_passages, packed_files
@@ -197,15 +197,6 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
             return _read_and_decide(step, source, path, geometry=geometry, embed=embed)
 
 
-class ReadFailed(Exception):
-    """A file's parse stopped for a reason of the moment without an error of its own: what the file says now is
-    unknown. ``cause`` names the reason."""
-
-    def __init__(self, cause: str):
-        super().__init__(f'the file could not be read now ({cause})')
-        self.cause = cause
-
-
 def read_document(config, source, path, *, corpus, git_state=None, date_cache=None):
     """The document one eligible file gives as it is now, read once through the checked reader as the ingestion step
     reads it, with nothing written; None when it gives none.
@@ -230,18 +221,13 @@ def read_document(config, source, path, *, corpus, git_state=None, date_cache=No
         if (reader := packed_files.reader_for(source, key)) is not None:
             workspace_id = str(config.workspace_id)
             try:
-                raw = copy.read_bytes()
-            except OSError as exc:
-                raise ReadFailed('input_unreadable') from exc
-            try:
-                read = packed_files.read_file(reader, raw, source=source, source_path=key, workspace_id=workspace_id)
+                read = packed_files.read_file(reader, copy, size=capture.size, sha256=capture.sha256, source=source,
+                                              source_path=key, workspace_id=workspace_id)
             except DocumentLimitExceeded as exc:
                 # The step leaves a file out over its own limit, and reads it again after a limit of the moment.
                 if is_moment(exc.cause):
                     raise ReadFailed(exc.cause) from exc
                 return None
-            if read.outcome.input_content_hash != capture.sha256:
-                raise ReadFailed('input_changed')
             if read.outcome.disposition != 'parsed':
                 return None
             return packed_files.file_document(config, read, corpus=corpus, workspace_id=workspace_id,
@@ -407,19 +393,13 @@ class _Step:
 
     def read_packed(self, reader, copy: Path, *, geometry, embed: Embed) -> IngestResult:
         """Read the copy through the file's reader and store its packed passages with the file's verdict, or, when
-        the read gave none to store, withdraw them under the verdict it gives."""
+        the read gave none to store, withdraw them under the verdict it gives. A copy that cannot be read now, or no
+        longer holds the bytes the capture hashed, records an attempt and keeps the last good passages."""
         fingerprint = self.capture.sha256
-        try:
-            raw = copy.read_bytes()
-        except OSError:
-            return self.attempt('input_unreadable', fingerprint=fingerprint)
 
         def read_and_write(embedding: Embed) -> IngestResult:
-            read = packed_files.read_file(reader, raw, source=self.source, source_path=self.key,
-                                          workspace_id=self.workspace_id, geometry=geometry)
-            if read.outcome.input_content_hash != fingerprint:
-                # The private copy no longer holds the bytes the capture hashed.
-                return self.attempt('input_changed', fingerprint=fingerprint)
+            read = packed_files.read_file(reader, copy, size=self.capture.size, sha256=fingerprint, source=self.source,
+                                          source_path=self.key, workspace_id=self.workspace_id, geometry=geometry)
             passages, document = [], None
             if read.packed is not None:
                 passages, document = packed_files.stored_file(

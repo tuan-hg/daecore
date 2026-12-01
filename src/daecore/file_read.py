@@ -19,6 +19,15 @@ class FileTooLargeError(OSError):
     """The input holds more bytes than its reader's limit."""
 
 
+class ReadFailed(Exception):
+    """A file's parse stopped for a reason of the moment without an error of its own: what the file says now is
+    unknown. ``cause`` names the reason."""
+
+    def __init__(self, cause: str):
+        super().__init__(f'the file could not be read now ({cause})')
+        self.cause = cause
+
+
 def lexical_path(path: Path | str) -> Path:
     """Stable absolute identity without consulting a mutable filesystem name."""
     text = os.fspath(path)
@@ -244,5 +253,5 @@ def copy_bounded_regular(source: Path | str, target: Path | str, *, max_bytes: i
     return digest.hexdigest()
 
 
-__all__ = ['FileChangedError', 'FileTooLargeError', 'lexical_path', 'regular_file_stamp', 'open_checked_regular', 'open_shared_read',
+__all__ = ['FileChangedError', 'FileTooLargeError', 'ReadFailed', 'lexical_path', 'regular_file_stamp', 'open_checked_regular', 'open_shared_read',
            'read_bounded_regular', 'read_regular_observation', 'copy_bounded_regular']

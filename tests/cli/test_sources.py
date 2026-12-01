@@ -603,6 +603,16 @@ def test_path_shows_the_characters_the_decoder_replaced(source_home, capsys):
     assert 'Indexed' in shown and '3 unreadable characters replaced' in shown and 'damaged' not in shown
 
 
+def test_damaged_parts_a_reader_kept_are_named_in_one_phrase():
+    from daecore.file_status import recovered_text
+
+    assert recovered_text({'wrong width': 2, 'duplicate key': 1, 'nesting limit': 3}) == (
+        '2 rows kept with the wrong number of columns; 1 repeated key kept; '
+        '3 blocks past the nesting limit kept as text')
+    # A reason with no words of its own is still shown, with its count.
+    assert recovered_text({'a new kind of damage': 2}) == 'a new kind of damage (2)'
+
+
 @pytest.mark.parametrize('kind', ['unreadable', 'malformed', 'unsupported', 'file_limit', 'not_local', 'decoder_crash',
                                   'malformed_records', 'empty', 'queued_empty', 'new_refusal'])
 def test_file_attention_survives_listing_mode_and_clears_after_repair(source_home, capsys, kind):

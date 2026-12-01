@@ -6,17 +6,23 @@ bytes. Other formats keep the parser path until they have a reader.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
+from collections import Counter
 from contextlib import closing, nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 
 from daecore.chunk_identity import passage_content_hash
 from daecore.chunking.packer import PackedFile, pack_text
+from daecore.chunking.record_packer import pack_records
 from daecore.classifier.inputs import input_digest, section_input
 from daecore.documents.model import ReaderResult
 from daecore.documents.ranges import Passage
 from daecore.documents.readers import FileReader, file_reader
 from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY
+from daecore.file_read import ReadFailed
+from daecore.file_status import recovered_text
 from daecore.input_budget import DocumentLimitExceeded, charge, parsing_budget
 from daecore.retrieval.build.source import source_path_to_abs
 from daecore.retrieval.corpus_date import GitState, parse_frontmatter, resolve_corpus_date
@@ -33,6 +39,9 @@ from daecore.storage.index.schema import (
 _DATE_HEAD_CHARS = 4096
 # The generated text a passage's frame holds; display shows a file's frame once, not on every passage.
 _FRAME_ROLES = frozenset({'title lead', 'heading path'})
+# Lines a JSON Lines reader leaves out, under the counts the parsers kept for the records they could not read.
+_COUNTED_OMISSIONS = {'malformed JSON line': 'malformed_records', 'non-object JSON line': 'skipped_records'}
+_RECOVERED_REASONS = {'duplicate key': 'duplicate key', 'Markdown nesting limit reached': 'nesting limit'}
 
 
 def reader_for(source, source_path: str) -> FileReader | None:
@@ -50,6 +59,12 @@ class ReadOutcome:
     replaced_count: int = 0
     first_replacements: tuple[int, ...] = ()
     cause: str | None = None
+    # Lines a reader left out, counted as the parsers counted records, and any other part it left out, by reason.
+    malformed_records: int = 0
+    skipped_records: int = 0
+    omissions: tuple[str, ...] = ()
+    # The damaged parts a reader kept, as a phrase.
+    recovered: str | None = None
 
 
 @dataclass(frozen=True)
@@ -61,36 +76,72 @@ class PackedRead:
     outcome: ReadOutcome
 
 
-def read_file(reader: FileReader, raw: bytes, *, source, source_path: str, workspace_id: str,
-              geometry=None) -> PackedRead:
-    """Read captured bytes and, given passage geometry, pack what they give, under one parse budget.
+def read_file(reader: FileReader, copy: Path, *, size: int, sha256: str, source, source_path: str,
+              workspace_id: str, geometry=None) -> PackedRead:
+    """Read a captured copy of ``size`` bytes and, given passage geometry, pack what it gives, under one parse budget.
 
-    A limit, the reader's or the packer's, raises ``DocumentLimitExceeded`` with its cause.
+    The bytes are charged before they are read, and only the bytes the capture hashed (``sha256``) are read. A copy
+    that cannot be read now or holds other bytes raises ``ReadFailed``; a limit, the reader's or the packer's, raises
+    ``DocumentLimitExceeded`` with its cause.
     """
     with parsing_budget(source_path):
-        # The parsers charged as much for the text they kept.
-        charge(allocation=4 * len(raw), output=len(raw))
+        raw = _captured_bytes(reader, copy, size, sha256)
         with stage('structure'):
             result = reader.read(raw, source_path, dict(source.parser_options or {}))
         if result.disposition == 'limit':
             _raise_limit(source_path, result.cause, result.reason)
+        if not reader.charges_input:
+            # The units such a reader made count as the parsers' objects did, and the read so far toward the time.
+            charge(objects=len(result.units))
         packed = None
         if result.disposition == 'parsed' and geometry is not None:
             with stage('packing'):
-                packed = pack_text(result, counter=geometry.counter, max_total_tokens=geometry.max_total_tokens,
-                                   workspace_id=workspace_id, source_path=source_path)
+                packed = _pack(reader, result, source, geometry, workspace_id=workspace_id, source_path=source_path)
     if packed is not None and packed.limit is not None:
         _raise_limit(source_path, packed.limit.cause, packed.limit.reason)
     outcome = _outcome(result, raw)
-    if outcome.disposition != 'parsed':
+    if (outcome.disposition != 'parsed' or outcome.skipped_records or outcome.malformed_records
+            or outcome.omissions):
         logging.getLogger(__name__).warning(
-            'reader-outcome path=%s reader=%s disposition=%s reason=%s hash=%s', source_path, reader.name,
-            outcome.disposition, outcome.reason, outcome.input_content_hash,
+            'reader-outcome path=%s reader=%s disposition=%s reason=%s skipped=%d malformed=%d omissions=%s hash=%s',
+            source_path, reader.name, outcome.disposition, outcome.reason, outcome.skipped_records,
+            outcome.malformed_records, ','.join(outcome.omissions) or '-', outcome.input_content_hash,
             # Counted with the parsers' non-clean files under an active live region, one line per file otherwise.
             extra={'live_aggregate': 'non-clean parser outcomes',
                    'live_aggregate_hint': 'per-file detail via `daecore sources`'},
         )
     return PackedRead(result, packed, outcome)
+
+
+def _captured_bytes(reader: FileReader, copy: Path, size: int, sha256: str) -> bytes:
+    """The copy's bytes, charged before they are held, and only while they are the bytes the capture hashed."""
+    if reader.charges_input:
+        # The reader charges for the text and records it makes from the bytes; the bytes themselves are held here.
+        charge(allocation=size)
+    else:
+        # A reader that charges nothing itself, such as the text and log readers, is charged as much as the parsers
+        # charged for the text they kept.
+        charge(allocation=4 * size, output=size)
+    try:
+        with copy.open('rb') as handle:
+            raw = handle.read(size + 1)
+    except OSError as exc:
+        raise ReadFailed('input_unreadable') from exc
+    if hashlib.sha256(raw).hexdigest() != sha256:
+        # The private copy no longer holds the bytes the capture hashed: what the file says is not known now.
+        raise ReadFailed('input_changed')
+    return raw
+
+
+def _pack(reader: FileReader, result: ReaderResult, source, geometry, *, workspace_id: str,
+          source_path: str) -> PackedFile:
+    """Records by record, keeping a CSV source's rows per passage; any other format section by section."""
+    shared = {'counter': geometry.counter, 'max_total_tokens': geometry.max_total_tokens,
+              'workspace_id': workspace_id, 'source_path': source_path}
+    if reader.records:
+        return pack_records(result, **shared,
+                            csv_rows_per_chunk=(source.parser_options or {}).get('csv_rows_per_chunk'))
+    return pack_text(result, **shared)
 
 
 def _raise_limit(source_path: str, cause: str | None, reason: str | None):
@@ -104,8 +155,28 @@ def _outcome(result: ReaderResult, raw: bytes) -> ReadOutcome:
     if result.disposition == 'empty' and reason is None:
         reason = 'no_indexable_content' if raw else 'empty_input'
     document = result.document
+    counted = Counter()
+    omissions = set()
+    recovered = Counter()
+    for note in result.notes:
+        if note.kind == 'omission':
+            if field := _COUNTED_OMISSIONS.get(note.reason):
+                counted[field] += note.extent or 1
+            else:
+                omissions.add(note.reason)
+        else:
+            recovered[_recovered_reason(note.reason)] += 1
     return ReadOutcome(result.disposition, reason, document.input_digest.hex(), document.replaced_count,
-                       document.first_replacements)
+                       document.first_replacements, malformed_records=counted['malformed_records'],
+                       skipped_records=counted['skipped_records'], omissions=tuple(sorted(omissions)),
+                       recovered=recovered_text(recovered) if recovered else None)
+
+
+def _recovered_reason(reason: str) -> str:
+    """The reason a kept damaged part is shown under: a CSV row's reason names its widths, which vary."""
+    if reason.startswith('expected ') and ' columns, found ' in reason:
+        return 'wrong width'
+    return _RECOVERED_REASONS.get(reason, reason)
 
 
 def file_date(config, source_path: str, result: ReaderResult, *, git_state=None, date_cache=None,

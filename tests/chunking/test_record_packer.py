@@ -159,6 +159,30 @@ def test_giant_field_advances_through_escapes_with_local_labels(suffix, counter)
     assert result == pack(reader, name, counter, 320)
 
 
+@pytest.mark.parametrize('suffix', ['.csv', '.jsonl'])
+def test_a_key_too_long_for_a_frame_keeps_its_written_words_once(suffix, counter):
+    # The CSV reader refuses a header whose rendering is too large, so its key is long only for a frame.
+    key = 'HEAD-KEY-' + 'k' * (300 if suffix == '.csv' else 8_000) + '-TAIL-KEY'
+    name = 'giant-key' + suffix
+    if suffix == '.csv':
+        raw = f'{key}\nfirst-value\nsecond-value\n'.encode()
+    else:
+        raw = (json.dumps({key: 'first-value'}) + '\n' + json.dumps({key: 'second-value'}) + '\n').encode()
+    reader = READERS[suffix](raw, name)
+    result = pack(reader, name, counter, 256)
+    verify_runs(reader, result, counter, 256)
+    # A frame keeps at most an eighth of a passage, so each written key goes into passages of its own, as source
+    # text, before its value: the CSV header once, each JSON Lines key in its own record.
+    written = [''.join(r.text for r in p.passage.runs if r.kind == 'literal' and r.text and 'k' * 50 in r.text
+                       or r.kind == 'literal' and r.text.endswith(('-TAIL-KEY', '-TAIL-KEY"')))
+               for p in result.passages]
+    pieces = ''.join(written)
+    spelling = key if suffix == '.csv' else f'"{key}"'
+    assert pieces == spelling * (1 if suffix == '.csv' else 2)
+    texts = [p.passage.text for p in result.passages]
+    assert result.limit is None and any('first-value' in t for t in texts) and any('second-value' in t for t in texts)
+
+
 def test_record_no_fit_names_the_source_escape_and_discards_earlier_passages():
     chars = Tokenizer(WordLevel(vocab={'?': 0}, unk_token='?'))
     chars.pre_tokenizer = Split('', behavior='isolated')

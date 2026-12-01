@@ -85,10 +85,10 @@ def reader_identity(source, source_path: str) -> str:
 
 
 def _notes(outcome) -> str | None:
-    """What the reader recorded beside the text it kept: omitted native content, skipped or malformed records,
-    and characters the decoder replaced, with the first positions in its text."""
+    """What the reader recorded beside the text it kept: omitted content, skipped or malformed records, damaged
+    parts it kept, and characters the decoder replaced, with the first positions in its text."""
     notes = {}
-    omissions = (getattr(outcome, 'extraction', None) or {}).get('omissions')
+    omissions = (getattr(outcome, 'extraction', None) or {}).get('omissions') or getattr(outcome, 'omissions', ())
     if omissions:
         notes['omissions'] = sorted(omissions)
     for name in ('skipped_records', 'malformed_records'):
@@ -97,6 +97,8 @@ def _notes(outcome) -> str | None:
     if replaced := getattr(outcome, 'replaced_count', 0):
         notes['replaced_count'] = int(replaced)
         notes['first_replacements'] = list(outcome.first_replacements)
+    if recovered := getattr(outcome, 'recovered', None):
+        notes['recovered'] = recovered
     return canonical_json(notes) if notes else None
 
 

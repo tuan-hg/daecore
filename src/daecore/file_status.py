@@ -29,6 +29,26 @@ _CODE_TEXT = {
 }
 
 
+# Damaged parts a document reader kept, by reason: the words for one and for more, and what happened to them.
+_RECOVERED_TEXT = {
+    'wrong width': ('row', 'rows', 'kept with the wrong number of columns'),
+    'duplicate key': ('repeated key', 'repeated keys', 'kept'),
+    'nesting limit': ('block', 'blocks', 'past the nesting limit kept as text'),
+}
+
+
+def recovered_text(counts: dict[str, int]) -> str:
+    """What a reader kept from the damaged parts of one file, as one phrase."""
+    parts = []
+    for reason, count in counts.items():
+        if reason in _RECOVERED_TEXT:
+            one, more, outcome = _RECOVERED_TEXT[reason]
+            parts.append(f'{count} {one if count == 1 else more} {outcome}')
+        else:
+            parts.append(f'{reason} ({count})')
+    return '; '.join(parts)
+
+
 def describe(code: str) -> str:
     """A stored cause or reason code as a phrase; text that is not a known code passes through."""
     if code in _CODE_TEXT:

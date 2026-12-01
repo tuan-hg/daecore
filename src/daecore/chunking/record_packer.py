@@ -37,6 +37,8 @@ class _Records:
         self.newline = Passage.generated(self.doc, '\n', 'separator')
         self.between = Passage.generated(self.doc, '\n\n', 'separator')
         self.columns = fit.empty
+        # The written keys already packed as text of their own, by their spelling's place in the source.
+        self.keys_packed = set()
         if getattr(reader, 'header', ()):
             names = [Passage.generated(self.doc, 'columns: ', 'record label')]
             for i, cell in enumerate(reader.header):
@@ -150,18 +152,38 @@ class _Records:
                     value = Passage.literal(self.doc, span.start, span.end)
                 origin = unit.span
                 name = 'field'
+                cuts = []
                 if len(field.label.runs) == 1:
                     origin = field.label.runs[0].origin
-                    name += ' ' + field.label.text.removesuffix(': ')
-                for piece in self.segments(value, field.label, identity, name, origin):
-                    if isinstance(piece, PackingLimit):
-                        yield piece
-                        return
-                    if pending is not None:
-                        yield pending
-                    pending = Passage.join(piece, field.value) if comma is not None else piece
+                    if self.frames_whole(field.label, identity):
+                        name += ' ' + field.label.text.removesuffix(': ')
+                    elif (origin.start, origin.end) not in self.keys_packed:
+                        # A frame would cut this key short and lose its end, so the key as written is packed once,
+                        # as source text of its own, ahead of its value.
+                        self.keys_packed.add((origin.start, origin.end))
+                        written = Passage.literal(self.doc, origin.start, origin.end)
+                        cuts.append((self.segments(written, fit.empty, identity, 'field key', origin), False))
+                cuts.append((self.segments(value, field.label, identity, name, origin), comma is not None))
+                for segments, detached in cuts:
+                    for piece in segments:
+                        if isinstance(piece, PackingLimit):
+                            yield piece
+                            return
+                        if pending is not None:
+                            yield pending
+                        pending = Passage.join(piece, field.value) if detached else piece
         if pending is not None:
             yield pending
+
+    def frames_whole(self, label, identity):
+        """Whether a segment's frame, which keeps at most an eighth of a passage, holds this field's whole key.
+
+        The frame is built as ``segments`` builds it, with the widest counter, so a key that passes here stays whole
+        in every segment.
+        """
+        key = label.text.removesuffix(': ')
+        marker = Passage.generated(self.doc, f'field {key} segment 99999/99999\n', 'segment label')
+        return key in self.fit.frame(identity, label=Passage.join(marker, label)).before.text
 
     def continuation_fields(self, unit):
         """Give a standalone empty CSV field a written delimiter that it can advance past."""
