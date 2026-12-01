@@ -430,11 +430,6 @@ def atomic_at(idx: int, spans: list[AtomicSpan]) -> AtomicSpan | None:
     return None
 
 
-def split_labeled_value(value: str, max_chars: int, label: str) -> list[str]:
-    """Hard-segment an indivisible value with local ``segment i/n`` identity."""
-    return [part.text for part in _split_labeled_parts(TextPart(value), max_chars, label)]
-
-
 def _split_labeled_parts(value: TextPart, max_chars: int, label: str, *, words: bool = False) -> list[TextPart]:
     """Contiguous labeled segments of ``value``; with ``words``, each ends after a space where it holds one."""
     if max_chars < len(label) + 16:
@@ -937,7 +932,6 @@ __all__ = [
     "atomic_at",
     "atomic_spans",
     "overlap_for_budget",
-    "split_labeled_value",
     "split_long_body",
     "split_plain_value",
     "word_end",

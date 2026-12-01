@@ -36,32 +36,15 @@ def _projected_chunk(*, content: str, source_path: str) -> dict[str, object]:
     }
 
 
-def test_canonical_geometry_bounds_structured_shapes_but_preserves_markdown() -> None:
-    """A global token split would destroy the selected Markdown-parent contract."""
-
-    geometry = HybridChunkGeometry(
-        counter=_CharacterCounter(),
-        max_total_tokens=8,
-    )
-
-    structured = geometry.canonicalize([{"content": "abcdefghijk", "source_path": "data/rows.log"}])
-    markdown = geometry.canonicalize([{"content": "abcdefghijk", "source_path": "docs/guide.md"}])
-
-    assert [row["content"] for row in structured] == ["abcdefgh", "ijk"]
-    assert [row["content"] for row in markdown] == ["abcdefghijk"]
-
-
-@pytest.mark.parametrize('stage', ['canonicalize', 'project'])
 @pytest.mark.parametrize('offset', [None, False, True, '', '3', 0.0, 1.5, [], {}, -1, 100])
-def test_geometry_rejects_invalid_header_boundaries_before_splitting(stage, offset):
+def test_geometry_rejects_invalid_header_boundaries_before_splitting(offset):
     geometry = HybridChunkGeometry(counter=_CharacterCounter(), max_total_tokens=8)
     chunk = _projected_chunk(content='Header\n\nBody words.', source_path='guide.log')
     chunk['header_length'] = offset
     with pytest.raises(ValueError, match='header length'):
-        getattr(geometry, stage)([chunk])
+        geometry.project([chunk])
 
 
-@pytest.mark.parametrize('stage', ['canonicalize', 'project'])
 @pytest.mark.parametrize(('content', 'header_length', 'limit', 'expected_bodies'), [
     ('HEADsameHEADbody', 4, 8, ['same', 'HEADbody']),
     ('LONGHEADERbody', 10, 8, ['', 'body']),
@@ -69,13 +52,12 @@ def test_geometry_rejects_invalid_header_boundaries_before_splitting(stage, offs
     ('🧭Title\n\n🧭Title is body', 8, 8, ['', '🧭Title ', 'is body']),
 ])
 def test_exact_cuts_keep_partial_headers_and_never_hide_repeated_body_words(
-    stage, content, header_length, limit, expected_bodies,
+    content, header_length, limit, expected_bodies,
 ):
     geometry = HybridChunkGeometry(counter=_CharacterCounter(), max_total_tokens=limit)
     chunk = _projected_chunk(content=content, source_path='guide.log')
     chunk['header_length'] = header_length
-    result = getattr(geometry, stage)([chunk])
-    rows = result if stage == 'canonicalize' else result.passages
+    rows = geometry.project([chunk]).passages
     assert [row['content'][row['header_length']:] for row in rows] == expected_bodies
     assert ''.join(row['content'] for row in rows) == content
 
@@ -240,33 +222,6 @@ def test_structural_rendering_transports_header_coordinates(shape):
     assert ''.join(part.text[part.header_length:] for part in parts).count('§') == 20
     assert all('§' not in part.text[:part.header_length] for part in parts)
     assert any(part.header_length for part in parts)
-
-
-@pytest.mark.parametrize("suffix", ["json", "jsonl", "ndjson", "csv"])
-def test_canonical_geometry_drops_detached_parser_frames(suffix: str) -> None:
-    """Generated record labels must not become standalone searchable rows."""
-
-    geometry = HybridChunkGeometry(
-        counter=_CharacterCounter(),
-        max_total_tokens=80,
-    )
-    if suffix == "json":
-        content = "/payload: " + ("x" * 180) + "\nsegment: 1/2"
-    else:
-        content = (
-            "record: 1\nsegment: 1/2\nfield payload segment 1/2\n"
-            + "payload: "
-            + ("x" * 180)
-        )
-
-    rows = geometry.canonicalize(
-        [{"content": content, "source_path": f"data/rows.{suffix}"}]
-    )
-
-    assert rows
-    assert all("x" in str(row["content"]) for row in rows)
-    assert sum(str(row["content"]).count("x") for row in rows) == 180
-    assert all(len(str(row["content"])) <= 80 for row in rows)
 
 
 def test_overflow_parent_projects_to_lossless_bounded_children() -> None:
@@ -508,12 +463,11 @@ def test_file_fitting_verifies_final_strings_in_two_batches_across_projection():
     text = header + "```text\n" + ("café 🌙 e\u0301!\n" * 45) + "```"
     first = _projected_chunk(content=text, source_path="guide.md")
     assert len(encoders["retrieval"].encode(text)) != len(encoders["reranker"].encode(text))
-    chunks = [dict(first, header_length=len(header)), dict(first, atom_identity="2" * 64),
-              _projected_chunk(content="short", source_path="guide.md")]
+    chunks = [dict(first, header_length=len(header)), dict(first, atom_identity="2" * 64, header_length=0),
+              dict(_projected_chunk(content="short", source_path="guide.md"), header_length=0)]
 
     fitted = geometry.fit_file(chunks)
-    canonical = geometry.canonicalize(chunks, fitted=fitted)
-    projected = geometry.project(canonical, fitted=fitted)
+    projected = geometry.project(chunks, fitted=fitted)
 
     assert len(calls) == 2
     assert set(calls[0][0]) == {text, "short"} and calls[0][1] in encoders
@@ -539,8 +493,7 @@ def test_file_fitting_verifies_final_strings_in_two_batches_across_projection():
     swapped_geometry = HybridChunkGeometry(counter=swapped, max_total_tokens=54)
     swapped_fit = swapped_geometry.fit_file(chunks)
     assert swapped.artifact_sha256[calls[0][1]] == "a"
-    swapped_canonical = swapped_geometry.canonicalize(chunks, fitted=swapped_fit)
-    assert swapped_geometry.project(swapped_canonical, fitted=swapped_fit) == projected
+    assert swapped_geometry.project(chunks, fitted=swapped_fit) == projected
 
 
 def test_fitting_reuses_another_original_and_cuts_independently_of_file_order():
@@ -637,25 +590,3 @@ def test_repeated_table_header_is_charged_in_every_verified_rendering():
     assert [line for piece in pieces for line in piece.splitlines() if line.startswith("| row-")] == body
     assert any(counter.count_total(s) > 260 >= counter.count_total(s[len(header):])
                for s in batches[1] if s.startswith(header))
-
-
-def test_a_bounded_file_cut_while_canonicalizing_projects_from_the_same_fit():
-    batches = []
-
-    class Counter(CharacterCounter):
-        def measure_batch(self, texts, *, offset_tokenizer=None):
-            batches.append(list(texts))
-            return super().measure_batch(texts, offset_tokenizer=offset_tokenizer)
-
-    geometry = HybridChunkGeometry(counter=Counter(), max_total_tokens=64)
-    chunk = _projected_chunk(content="\n".join(f"entry {i:03} was logged" for i in range(30)), source_path="run.log")
-    fitted = geometry.fit_file([chunk])
-    canonical = geometry.canonicalize([chunk], fitted=fitted)
-    fitting = len(batches)
-    projected = geometry.project(canonical, fitted=fitted)
-
-    assert len(canonical) > 1
-    # Every canonical piece was already verified, so projection measures nothing new.
-    assert len(batches) == fitting
-    assert [row["content"] for row in projected.passages] == [row["content"] for row in canonical]
-    assert all(len(row["content"]) <= 64 for row in projected.passages)

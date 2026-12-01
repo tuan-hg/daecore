@@ -71,6 +71,7 @@ _RETIRED_KEYS = {
         'purpose', 'examples', 'embedding_eligible', 'parser', 'reconstitute',
         'origin', 'origin_subtype',
     }),
+    'workspace.sources.parser_options': frozenset({'labels'}),
 }
 NEAR_MISS_CUTOFF = 0.75
 _BARE_KEY_RE = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -272,7 +273,7 @@ def _parse_stanza(
                 _drop_unknown(
                     options, PARSER_OPTION_KEYS,
                     where=f'{source_where}.parser_options', source=source,
-                    unknown=unknown,
+                    unknown=unknown, retired=_RETIRED_KEYS['workspace.sources.parser_options'],
                 )
         try:
             sources = parse_sources(raw_sources)

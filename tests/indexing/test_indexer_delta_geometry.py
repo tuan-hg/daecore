@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from daecore.storage.index import connections
-from tests._helpers.chunk_geometry import CharacterCounter, character_geometry
+from tests._helpers.chunk_geometry import CharacterCounter
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
 from tests._helpers.watching import apply_file_turn
 from tests.indexing.test_ledger_candidate import _Workspaces
@@ -84,47 +84,6 @@ def test_delta_reconciles_overflow_parent_and_bounded_passages(
         ).fetchone()[0] == 0
     finally:
         conn.close()
-
-
-def test_delta_does_not_insert_parser_rows_removed_by_canonicalization(
-    tmp_path: Path,
-    index_and_store_write_authority,
-) -> None:
-    config, source = _workspace(tmp_path)
-    source.write_text(_html('Filtered', f'{BODY_A} changed'), encoding="utf-8")
-    base = character_geometry()
-
-    class _EmptyCanonicalGeometry:
-        counter = base.counter
-        max_total_tokens = base.max_total_tokens
-        fit_file = base.fit_file
-
-        @staticmethod
-        def canonicalize(_chunks, *, fitted):
-            return []
-
-        @staticmethod
-        def project(_chunks, *, fitted):
-            raise AssertionError("an empty canonical set must not be projected")
-
-    with (
-        _stub_embedder(),
-        patch(
-            "daecore.inference.passage_geometry.passage_geometry_for_config",
-            return_value=_EmptyCanonicalGeometry(),
-        ),
-    ):
-        apply_file_turn(config, source)
-
-    conn = connections.open_db(str(config.index_path))
-    try:
-        count = conn.execute(
-            "SELECT COUNT(*) FROM chunks WHERE workspace_id = ? AND source_path = ?",
-            (_WSID, "docs/notes.html"),
-        ).fetchone()[0]
-    finally:
-        conn.close()
-    assert count == 0
 
 
 def test_delta_refuses_index_without_geometry_version_metadata(

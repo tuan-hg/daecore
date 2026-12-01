@@ -2,15 +2,12 @@
 the paragraph packing a project file can ask for keeps its own geometry."""
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from daecore import input_budget
 from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
-from daecore.parsers import builtin
-from daecore.parsers.auto import parse_auto_outcome
+from daecore.parsers import parse_sections
 from tests._helpers.chunk_geometry import subword_geometry
 from tests._helpers.native_import import _import_native_file
 
@@ -34,18 +31,12 @@ def _memory_text(paragraphs: int = 20) -> str:
     return _FRONTMATTER + '# Recall-path trace\n\n' + '\n\n'.join(_paragraph(index) for index in range(paragraphs))
 
 
-def _write_memory_file(root: Path) -> Path:
-    path = root / 'project_retrieval_trace.md'
-    path.write_text(_memory_text(), encoding='utf-8')
-    return path
-
-
 def _packed(tmp_path, monkeypatch, body: str, budget: int) -> list[str]:
     """Pack one heading-free note through the paragraph parser at a chosen budget."""
     monkeypatch.setattr(input_budget, 'MAX_SECTION_CHARS', budget)
     path = tmp_path / 'note.md'
     path.write_bytes(body.encode('utf-8'))
-    chunks = builtin.parse_sections(
+    chunks = parse_sections(
         path, 'docs', {'chunking': 'paragraph', 'doc_title_from_first_h1': False}, tmp_path,
     )
     return [chunk['content'] for chunk in chunks]
@@ -137,7 +128,7 @@ def test_frontmatter_lead_ignores_block_scalars_and_empty_values(tmp_path, head,
     path.write_bytes(
         (head + '# T\n\nA retained body with more than thirty characters.\n').encode('utf-8'),
     )
-    chunks = builtin.parse_sections(
+    chunks = parse_sections(
         path, 'docs', {'lead_field': 'description', 'strip_document_head': True}, tmp_path,
     )
     assert chunks and all(chunk['content'].startswith(lead + '\n') for chunk in chunks)
@@ -174,20 +165,6 @@ def test_a_short_fact_and_a_giant_heading_both_import_within_bounds(tmp_path, mo
         and len(record.content.encode('utf-8')) <= MAX_MEMORY_CONTENT_BYTES
         for record in bodiless
     )
-
-
-def test_default_options_keep_the_windowed_geometry(tmp_path) -> None:
-    """Corpus documents are untouched: the same file under default options
-    still opens with the bare title, keeps its head in the body, and pays no
-    description lead."""
-    path = _write_memory_file(tmp_path)
-    chunks = parse_auto_outcome(path, 'docs', {}, tmp_path).chunks
-    assert chunks
-    lead = 'Recall-path trace — Where the recall path was traced and what it found'
-    assert all(chunk['content'].startswith('Recall-path trace\n') for chunk in chunks)
-    assert not any(chunk['content'].startswith(lead) for chunk in chunks)
-    # The frontmatter block is body text under the default geometry.
-    assert 'name: retrieval-trace' in chunks[0]['content']
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

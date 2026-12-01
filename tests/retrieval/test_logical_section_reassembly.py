@@ -11,14 +11,14 @@ def _c(source_path, section_path, content='x'):
     return chunk
 
 
-def test_two_split_incident_records_under_one_heading_stay_independent(tmp_path):
-    from daecore.parsers.builtin import parse_dated_incidents
+def test_two_split_sections_under_one_heading_stay_independent(tmp_path):
+    from daecore.parsers import parse_sections
 
-    path = tmp_path / 'incidents.md'
-    body_a = 'First record retains the rollback evidence. ' * 240
-    body_b = 'Second record checks the deployment settings. ' * 240
-    path.write_text(f'## 2026-10-19 Release\n- **Issue:** {body_a}\n- **Issue:** {body_b}\n', encoding='utf-8')
-    chunks = parse_dated_incidents(path, 'docs', {}, tmp_path)
+    path = tmp_path / 'releases.md'
+    body_a = 'First section retains the rollback evidence. ' * 240
+    body_b = 'Second section checks the deployment settings. ' * 240
+    path.write_text(f'## Release\n\n{body_a}\n\n## Release\n\n{body_b}\n', encoding='utf-8')
+    chunks = parse_sections(path, 'docs', {}, tmp_path)
     starts = [i for i, c in enumerate(chunks) if '(part 1/' in (c.get('section_path') or '')]
     assert len(starts) == 2
     expected = [chunks[starts[0]:starts[1]], chunks[starts[1]:]]
@@ -29,33 +29,33 @@ def test_two_split_incident_records_under_one_heading_stay_independent(tmp_path)
             [[c['content'] for c in group] for group in expected])
 
 
-def test_split_record_identity_survives_edits_elsewhere_and_repeats_share_one_input(tmp_path):
+def test_split_section_identity_survives_edits_elsewhere_and_repeats_share_one_input(tmp_path):
     from daecore.classifier.inputs import input_digest, section_input
-    from daecore.parsers.builtin import parse_dated_incidents
+    from daecore.parsers import parse_sections
     from daecore.retrieval.build.source import prepare_corpus_chunks
 
-    path = tmp_path / 'incidents.md'
-    body = 'This record retains the rollback evidence. ' * 240
-    record = f'## 2026-10-19 Release\n- **Issue:** {body}\n'
+    path = tmp_path / 'releases.md'
+    body = 'This section retains the rollback evidence. ' * 240
+    record = f'## Release\n\n{body}\n\n'
     path.write_text(record, encoding='utf-8')
 
     def groups():
         return {(c.get('metadata') or {}).get('classification_group')
-                for c in parse_dated_incidents(path, 'docs', {}, tmp_path)} - {None}
+                for c in parse_sections(path, 'docs', {}, tmp_path)} - {None}
 
     before = groups()
     assert len(before) == 1
-    path.write_text('## 2026-10-18 Earlier\n- **Issue:** Short note.\n' + record, encoding='utf-8')
-    assert groups() == before  # an earlier insertion does not reclassify the record
+    path.write_text('## Earlier\n\nShort note.\n\n' + record, encoding='utf-8')
+    assert groups() == before  # an earlier insertion does not reclassify the section
     path.write_text(record + record, encoding='utf-8')
-    repeated = parse_dated_incidents(path, 'docs', {}, tmp_path)
+    repeated = parse_sections(path, 'docs', {}, tmp_path)
     assert groups() == before
 
     from daecore.config import Config, SourceConfig
 
     config = Config(repo_root=tmp_path, config_path=None, index_path=tmp_path / 'index.db',
                     embedder_model='test', reranker_model='test',
-                    sources=(SourceConfig(name='docs', path='incidents.md'),))
+                    sources=(SourceConfig(name='docs', path='releases.md'),))
     prepare_corpus_chunks(config, repeated)
     single = '\n\n'.join(c['content'] for c in repeated[:len(repeated) // 2])
     assert {chunk["classifier_input_digest"] for chunk in repeated} == {input_digest(single)}
@@ -116,7 +116,7 @@ class GroupLogicalSectionsTests:
         assert ([c['content'] for c in groups[0]]) == ['pre1', 'pre2']
 
     def test_none_section_chunks_stay_singletons(self):
-        # dated_entries chunks emit no section_path — distinct bullets must NOT merge.
+        # Chunks with no section path are distinct entries and must NOT merge.
         chunks = [
             _c('docs/agents/logs/lessons.md', None, 'TRAP one'),
             _c('docs/agents/logs/lessons.md', None, 'PATTERN two'),

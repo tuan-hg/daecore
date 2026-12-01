@@ -86,21 +86,13 @@ def parse_source_path(source, path: Path, repo_root: Path):
     if (
         outcome.disposition != 'parsed'
         or not outcome.chunks
-        or outcome.malformed_records
-        or outcome.skipped_records
         or (outcome.extraction and outcome.extraction.get('omissions'))
     ):
         logging.getLogger(__name__).warning(
-            'parser-outcome path=%s disposition=%s reason=%s shape=%s '
-            'records=%d emitted=%d skipped=%d malformed=%d hash=%s',
+            'parser-outcome path=%s disposition=%s reason=%s hash=%s',
             path,
             outcome.disposition,
             outcome.reason,
-            outcome.verdict.shape,
-            outcome.records_seen,
-            outcome.records_emitted,
-            outcome.skipped_records,
-            outcome.malformed_records,
             outcome.input_content_hash or '-',
             # One warning per non-clean file: under an active live region the
             # term log bridge collapses these to a single count line; non-TTY

@@ -1,9 +1,7 @@
 """Markdown section geometry, title context and paragraph packing."""
 from __future__ import annotations
 
-import datetime
 import re
-import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +19,7 @@ from daecore.chunking.structural import (
 from daecore.documents._markdown import front_matter
 from daecore.input_budget import bounded_parse, charge
 
-from ._chunks import mark_split_group, to_chunk, written_date
+from ._chunks import mark_split_group, to_chunk
 from ._source import (
     ChunkDict,
     read_source_text,
@@ -171,10 +169,10 @@ class _Sections:
     paragraphs and may strip a document head already represented by that lead.
     """
 
-    def __init__(self, *, source, source_path, title, date=None, lead=None,
+    def __init__(self, *, source, source_path, title, lead=None,
                  paragraph_pack=False, strip_document_head=False):
         self.source, self.source_path = source, source_path
-        self.title, self.date = title, date
+        self.title = title
         self.lead_text = lead if lead is not None else title
         self.paragraph_pack, self.strip_document_head = paragraph_pack, strip_document_head
 
@@ -227,7 +225,7 @@ class _Sections:
                 section_path = f'{base} (part {index}/{len(bodies)})' if base else f'part {index}/{len(bodies)}'
             chunks.append(to_chunk(
                 source=self.source, source_path=self.source_path, content=text,
-                date=self.date, title=self.title, section_path=section_path, header_length=header_length,
+                title=self.title, section_path=section_path, header_length=header_length,
             ))
         mark_split_group(chunks, start)
 
@@ -281,42 +279,14 @@ def _frontmatter_field(content: str, field_name: str) -> str | None:
     return value
 
 
-def _frontmatter_date(content: str, field_name: str) -> str | None:
-    """A date field of the LEADING frontmatter block, whole, or None.
-
-    A TOML (`+++`) block is read by TOML's own rules, so a `date:` line inside
-    one of its strings is text and a bare date or time counts. A YAML (`---`)
-    block's top-level line gives the value after one optional quote, up to the
-    next quote, so a trailing comment does not hide it. The whole value is kept
-    so a timestamp reaches UTC before its day is taken.
-    """
-    block = front_matter(content)
-    if not block:
-        return None
-    if block.group(1) == '+++':
-        try:
-            value = tomllib.loads(block.group(2)).get(field_name)
-        except tomllib.TOMLDecodeError:
-            return None
-        if isinstance(value, datetime.date):
-            value = value.isoformat()
-        return value if isinstance(value, str) and re.match(r'\d{4}-\d{2}-\d{2}', value) else None
-    stated = re.search(rf'^{re.escape(field_name)}[ \t]*[:=][ \t]*["\']?(\d{{4}}-\d{{2}}-\d{{2}}[^"\'\n]*)',
-                       block.group(2), re.M)
-    return stated.group(1) if stated else None
-
-
-def _resolve_title(content: str, filepath: Path, *, title_field: str = "title") -> str | None:
-    """Doc-title precedence shared by both section extractors:
-    a `<title_field>` in a LEADING frontmatter block > first `# H1` > filename stem.
+def _resolve_title(content: str, filepath: Path) -> str | None:
+    """Doc-title precedence: a `title` in a LEADING frontmatter block > first `# H1` > filename stem.
 
     The title is read only from a top-of-file frontmatter block (YAML `---` or
     TOML `+++`, accepting `title:` or `title =`), never a `title:` line buried
-    in body prose or a code fence. Both extractors call this, so a dual-title
-    file resolves to one consistent title regardless of which shape the detector
-    picks — the divergence is removed at the extractor, not in the detector.
+    in body prose or a code fence.
     """
-    from_frontmatter = _frontmatter_field(content, title_field)
+    from_frontmatter = _frontmatter_field(content, 'title')
     if from_frontmatter:
         return from_frontmatter
     h1 = re.search(r'^# (.+)$', content, re.M)
@@ -326,7 +296,7 @@ def _resolve_title(content: str, filepath: Path, *, title_field: str = "title") 
 def _section_chunk_options(
     content: str, title: str | None, options: dict[str, Any],
 ) -> dict[str, Any]:
-    """Resolve the optional lead and packing mode both section extractors share.
+    """Resolve the optional lead and packing mode.
 
     `lead_field` names a frontmatter field whose value follows the title in
     every chunk's opening line; `chunking: paragraph` packs oversized bodies by
@@ -353,7 +323,7 @@ def parse_sections(
     options: dict[str, Any],
     repo_root: Path,
 ) -> list[ChunkDict]:
-    """Generic H2 chunker. Default for plain markdown.
+    """Cut a decoded document at its headings.
 
     Options:
       doc_title_from_first_h1 (bool): if true (default), use first `# H1` as
@@ -373,45 +343,5 @@ def parse_sections(
         source=source_name,
         source_path=relpath(filepath, repo_root),
         title=title,
-        **_section_chunk_options(content, title, options),
-    ).build(content)
-
-
-@bounded_parse
-def parse_titled_sections(
-    filepath: Path,
-    source_name: str,
-    options: dict[str, Any],
-    repo_root: Path,
-) -> list[ChunkDict]:
-    """Section-level chunks with frontmatter title/date detection.
-
-    Options:
-      title_field (str): YAML frontmatter field to use as title (default "title")
-      date_field (str): YAML frontmatter field for date (default "date")
-      date_from_filename (bool): fallback to YYYY-MM-DD prefix in filename (default true)
-    """
-    title_field = options.get("title_field", "title")
-    date_field = options.get("date_field", "date")
-    date_from_filename = bool(options.get("date_from_filename", True))
-
-    try:
-        content = read_source_text(filepath)
-    except OSError:
-        return []
-    if not content.strip():
-        return []
-
-    title = _resolve_title(content, filepath, title_field=title_field)
-
-    stated = _frontmatter_date(content, date_field)
-    named = re.match(r'(\d{4}-\d{2}-\d{2})', Path(filepath).stem) if date_from_filename and not stated else None
-    date = written_date(stated or (named.group(1) if named else None))
-
-    return _Sections(
-        source=source_name,
-        source_path=relpath(filepath, repo_root),
-        title=title,
-        date=date,
         **_section_chunk_options(content, title, options),
     ).build(content)

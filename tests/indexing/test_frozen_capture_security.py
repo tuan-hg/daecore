@@ -7,11 +7,11 @@ from daecore.parsers import auto, resolve_source_path, source_text_overrides
 
 
 def test_frozen_lookup_never_resolves_the_mutable_source_again(tmp_path, monkeypatch):
-    source = tmp_path / 'note.txt'
+    source = tmp_path / 'note.html'
     snapshot = tmp_path / 'approved.snapshot'
-    raw = b'Approved evidence remains exact.\n'
+    raw = b'<p>Approved evidence remains exact.</p>\n'
     snapshot.write_bytes(raw)
-    source.write_bytes(b'unapproved replacement')
+    source.write_bytes(b'<p>Unapproved replacement.</p>')
     original = Path.resolve
 
     def refuse_live_resolve(path, *args, **kwargs):
@@ -22,13 +22,13 @@ def test_frozen_lookup_never_resolves_the_mutable_source_again(tmp_path, monkeyp
     monkeypatch.setattr(Path, 'resolve', refuse_live_resolve)
     with source_text_overrides({source: snapshot}):
         outcome = auto.parse_auto_outcome(source, 'docs', {}, tmp_path)
-    assert outcome.input_text == raw.decode()
+    assert 'Approved evidence remains exact.' in outcome.input_text and 'Unapproved' not in outcome.input_text
     assert outcome.input_content_hash == hashlib.sha256(raw).hexdigest()
 
 
 def test_missing_frozen_membership_cannot_fall_back_to_live_bytes(tmp_path):
-    path = tmp_path / 'note.txt'
-    path.write_text('unapproved evidence', encoding='utf-8')
+    path = tmp_path / 'note.html'
+    path.write_text('<p>Unapproved evidence.</p>', encoding='utf-8')
     with source_text_overrides({}):
         with pytest.raises(OSError, match='absent'):
             resolve_source_path(path)

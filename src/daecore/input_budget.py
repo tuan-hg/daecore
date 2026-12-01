@@ -18,9 +18,6 @@ PARSE_OBJECTS = 250_000
 PARSE_SECONDS = 60.0
 # Character ceiling for canonical parser sections and the header frame they must admit.
 MAX_SECTION_CHARS = 6000
-# A complete-list build holds every chunk until publication, so the text it
-# retains is bounded apart from each file's own parser budget.
-RETAINED_OUTPUT_BYTES = 256 * 1024 * 1024
 JSON_MAX_INPUT_BYTES = 16 * 1024 * 1024
 DOCUMENT_INPUT_BYTES = 64 * 1024 * 1024
 # A complete agent-memory capture, independent of each stored member's byte limit.
@@ -126,22 +123,6 @@ def charge(*, allocation=0, work=0, output=0, objects=0):
         budget.spend(allocation=allocation, work=work, output=output, objects=objects)
 
 
-def allocation_remaining():
-    budget = _CURRENT.get()
-    return budget.allocation if budget is not None else PARSE_ALLOCATION_BYTES
-
-
-def bounded_text_lines(stream):
-    """Never let a newline-free record allocate past the remaining budget."""
-    while True:
-        limit = min(PARSE_ALLOCATION_BYTES, allocation_remaining()) // 8
-        line = stream.readline(limit + 1)
-        if not line:
-            return
-        charge(allocation=len(line) * 8 + 64, work=len(line))
-        yield line
-
-
 def admit_json(text):
     """Charge decoded nodes and nesting before the C JSON decoder allocates."""
     quoted = escaped = False
@@ -186,5 +167,5 @@ def check_disk_reserve(directory, source, *, writing: int = 0) -> None:
 
 
 __all__ = ['MAX_SECTION_CHARS', 'DocumentLimitExceeded', 'InputBudgetExceeded', 'OverLimitInput', 'admit_json',
-           'allocation_remaining', 'bounded_parse', 'bounded_text_lines', 'charge', 'check_disk_reserve',
+           'bounded_parse', 'charge', 'check_disk_reserve',
            'document_input_limit', 'limit_size', 'parsing_budget']

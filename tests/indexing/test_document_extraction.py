@@ -53,7 +53,7 @@ def test_document_text_keeps_original_identity_and_locations(tmp_path, suffix):
     path = factory(tmp_path / f'guide.{suffix}')
     outcome = parse_auto_outcome(path, 'guides', {}, tmp_path)
 
-    assert outcome.disposition == 'parsed', outcome.to_dict()
+    assert outcome.disposition == 'parsed', outcome.reason
     assert outcome.input_content_hash == hashlib.sha256(path.read_bytes()).hexdigest()
     assert outcome.extraction['format'] == ('html' if suffix == 'htm' else suffix)
     assert fixtures.TEXT in outcome.input_text
@@ -147,12 +147,10 @@ def test_document_filename_does_not_authorize_wrong_media(tmp_path, suffix, body
     assert not outcome.chunks
 
 
-def test_wrong_office_family_and_binary_plaintext_are_refused(tmp_path):
+def test_a_wrong_office_family_is_refused(tmp_path):
     path = fixtures.docx(tmp_path / 'wrong.pptx')
     result = parse_auto_outcome(path, 'docs', {}, tmp_path)
     assert result.reason == 'unsupported_Office_variant'
-    renamed = fixtures.pdf(tmp_path / 'renamed.txt')
-    assert parse_auto_outcome(renamed, 'docs', {}, tmp_path).disposition == 'unsupported'
 
 
 @pytest.mark.parametrize('case', ['entity', 'path', 'external', 'large_xml'])
@@ -246,7 +244,8 @@ def test_powerpoint_line_breaks_groups_and_links(tmp_path):
 def test_document_outcome_diagnostics_do_not_include_document_text(tmp_path):
     path = fixtures.docx(tmp_path / 'private.docx')
     result = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    diagnostic = json.dumps(result.to_dict())
+    # Inspection shows a document's extraction without its sections, the one part that holds its text.
+    diagnostic = json.dumps({key: value for key, value in result.extraction.items() if key != 'sections'})
     assert fixtures.TEXT not in diagnostic
     assert 'Release policy' not in diagnostic
 
@@ -276,7 +275,7 @@ def test_html_encoding_and_inline_links_preserve_authored_text(tmp_path, encodin
                       '<table><tr hidden><td>HIDDEN_TABLE_TEXT</td></tr>'
                       '<tr><td><p>Keep</p><p>rollback</p></td></tr></table></body></html>').encode(encoding))
     result = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert result.disposition == 'parsed', result.to_dict()
+    assert result.disposition == 'parsed', result.reason
     assert 'Café Zürich — [deployment policy](<policy.pdf>).' in result.input_text
     assert 'HIDDEN' not in result.input_text
     assert 'Keeprollback' not in result.input_text
@@ -311,7 +310,7 @@ def test_document_literal_syntax_cannot_create_false_headings_or_hide_locations(
                     '<p>Line one<br/>---<br/>Line two<br/>&lt;!-- literal comment</p>'
                     '<h2>Second section</h2><p>Visible current text.</p></body></html>', encoding='utf-8')
     result = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert result.disposition == 'parsed', result.to_dict()
+    assert result.disposition == 'parsed', result.reason
     outline = outline_document(result.input_text, markdown=True, heading_attributes=False)
     assert [entry.title for entry in outline.entries[1:]] == [
         item['heading'] for item in result.extraction['sections']
@@ -367,7 +366,7 @@ def test_html_fragment_targets_survive_without_creating_active_markup(tmp_path):
                     '<a name="legacy"></a><span id="x&quot;&gt;&lt;script&gt;">Safe text.</span>'
                     '<div hidden id="private">HIDDEN_CONTENT</div></body></html>', encoding='utf-8')
     result = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert result.disposition == 'parsed', result.to_dict()
+    assert result.disposition == 'parsed', result.reason
     outline = outline_document(result.input_text, markdown=True, heading_attributes=False)
     anchors = {anchor.name: outline.entries[anchor.entry].title for anchor in outline.anchors}
     assert anchors['install'] == 'Section 1 — Install'
@@ -392,7 +391,7 @@ def test_html5_containers_and_base_urls_keep_link_meaning(tmp_path):
                     '<nav>Navigation</nav><header>Header</header><footer>Footer</footer>'
                     '</body></html>', encoding='utf-8')
     result = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert result.disposition == 'parsed', result.to_dict()
+    assert result.disposition == 'parsed', result.reason
     outline = outline_document(result.input_text, markdown=True, heading_attributes=False)
     assert len(outline.entries) == 2
     anchor = next(item for item in outline.anchors if item.name == 'details')
@@ -429,7 +428,7 @@ def test_pdf_annotations_preserve_uri_and_page_links_without_running_actions(tmp
             NameObject('/S'): NameObject('/JavaScript'), NameObject('/JS'): TextStringObject('NEVER_EXECUTE')})}))
     writer.write(path)
     result = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert result.disposition == 'parsed', result.to_dict()
+    assert result.disposition == 'parsed', result.reason
     outline = outline_document(result.input_text, markdown=True)
     assert any(item.target == 'guide.docx' and item.fragment == 'recovery' for item in outline.links)
     assert any(item.target_kind == 'self' and item.fragment == 'page-2' for item in outline.links)
@@ -468,7 +467,7 @@ def test_word_bookmarks_and_external_hyperlinks_keep_their_targets(tmp_path):
     heading._p.addprevious(bookmark)
     document.save(path)
     result = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert result.disposition == 'parsed', result.to_dict()
+    assert result.disposition == 'parsed', result.reason
     outline = outline_document(result.input_text, markdown=True)
     assert any(item.target == 'guide.pdf' and item.fragment == 'page-1' for item in outline.links)
     assert any(item.target_kind == 'self' and item.fragment == 'recovery' for item in outline.links)
@@ -501,7 +500,7 @@ def test_powerpoint_shape_and_text_slide_links_keep_original_document_targets(tm
     second.shapes.add_textbox(0, 0, Inches(6), Inches(2)).text = 'Restore the previous deployment.'
     presentation.save(path)
     result = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert result.disposition == 'parsed', result.to_dict()
+    assert result.disposition == 'parsed', result.reason
     outline = outline_document(result.input_text, markdown=True)
     assert len([item for item in outline.links if item.target_kind == 'self' and item.fragment == 'slide-2']) == 2
     assert any(entry.slug == 'slide-2' for entry in outline.entries)

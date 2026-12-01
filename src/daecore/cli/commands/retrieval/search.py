@@ -140,11 +140,10 @@ def _request_from_args(args):
 _TYPE_PREFIXES = {'memory': ('mem_', 'imp_'), 'corpus': ('corp_',)}
 
 
-# The counters the indexer appends when it splits a section, and the words a card uses for them.
-_SPLIT_COUNTER = re.compile(r'\s*\((part|passage|segment|token geometry) (\d+)/(\d+)\)$')
+# The counters the indexer appends when it splits a section.
+_SPLIT_COUNTER = re.compile(r'\s*\((part|passage) (\d+)/(\d+)\)$')
 # A split section that had no heading of its own: ``part 2/3``.
 _BARE_PART = re.compile(r'(part) (\d+)/(\d+)')
-_SPLIT_WORDS = {'part': 'part', 'passage': 'passage', 'segment': 'segment', 'token geometry': 'piece'}
 _HEADING_MARKS = re.compile(r'^#{1,6}\s+')
 # The indexer's name for a passage outside any heading.
 _NO_HEADING = 'chunk'
@@ -156,7 +155,7 @@ def section_label(section_path: str, *, verbose: bool, dot: str) -> str:
     counters: list[str] = []
     text = section_path.strip()
     while match := _SPLIT_COUNTER.search(text):
-        counters.insert(0, f'{_SPLIT_WORDS[match[1]]} {match[2]} of {match[3]}')
+        counters.insert(0, f'{match[1]} {match[2]} of {match[3]}')
         text = text[:match.start()].rstrip()
     if bare := _BARE_PART.fullmatch(text):
         counters.insert(0, f'part {bare[2]} of {bare[3]}')

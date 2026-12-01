@@ -180,32 +180,34 @@ def test_a_contribution_window_of_several_spans_keeps_only_their_events(chronolo
 
 
 @pytest.mark.parametrize('fraction', ['', '.999999'])
-def test_a_source_written_late_west_of_utc_is_found_by_its_instant_not_its_written_day(
+def test_a_source_written_late_west_of_utc_is_found_by_its_utc_day_not_its_written_day(
         chronology, tmp_path, fraction):
-    from daecore.parsers import builtin
+    from types import SimpleNamespace
+
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.retrieval import file_ingest
     from daecore.storage.index import chunk_projection
     from tests._helpers.chunks import make_chunk, project_chunks
 
     searcher, _, _, page = chronology
-    source = tmp_path / 'late.md'
-    source.write_bytes(
-        (f'---\ntitle: Late note\ndate: 2026-09-22T23:30:00{fraction}-07:00\n---\n\n'
-         '## Anchor\n\nAn anchor note written late in the evening west of UTC.\n').encode()
-    )
-    [passage] = [chunk for chunk in builtin.parse_titled_sections(source, 'docs', {}, tmp_path)
-                 if chunk.get('section_path') == '## Anchor']
+    raw = (f'---\ntitle: Late note\ndate: 2026-09-22T23:30:00{fraction}-07:00\n---\n\n'
+           '## Anchor\n\nAn anchor note written late in the evening west of UTC.\n').encode()
+    result = read_markdown(raw, 'late.md')
+    corpus_date, basis = file_ingest.packed_files.file_date(SimpleNamespace(repo_root=tmp_path), 'late.md', result)
+    # The written day is the 22nd; the instant falls on the 23rd in UTC.
+    assert (corpus_date, basis) == (f'2026-09-23T06:30:00{fraction}Z', 'dated_in_document')
     chunk = project_chunks([make_chunk(
-        passage['content'], source='docs', source_path='late.md',
-        section_path=passage['section_path'], workspace_id='a', date=passage['date'],
+        'An anchor note written late in the evening west of UTC.', source='docs', source_path='late.md',
+        section_path='Anchor', workspace_id='a', date=result.date,
     )], source_name='docs')[0]
-    # The document date agrees; the passage's own date is what date order reads first.
-    chunk['corpus_date'] = f'2026-09-23T06:30:00{fraction}Z'
+    chunk['corpus_date'] = corpus_date
     chunk_projection.insert_chunk(searcher.conn, chunk=chunk, embedding=(1.0, 0.0, 0.0), now_epoch=1)
     searcher.conn.commit()
 
+    # The reader dates each passage by the instant's UTC day, which date order reads before the document's instant.
     [item] = page(recorded_from='2026-09-23', recorded_to='2026-09-23')['items']
     assert (item['recorded_at'], item['time_basis'], item['time_precision']) == (
-        '2026-09-23T06:30:00Z', 'dated_in_document', 'instant')
+        '2026-09-23', 'dated_in_document', 'day')
     assert page(recorded_from='2026-09-22', recorded_to='2026-09-22')['items'] == []
 
 

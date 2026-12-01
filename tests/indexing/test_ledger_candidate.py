@@ -605,11 +605,12 @@ def _passages_by_source(path: Path, source_path: str) -> dict[str, int]:
 
 
 @pytest.mark.parametrize('start', ['copy', 'cold', 'fresh'])
-def test_a_file_the_predecessor_stored_under_two_declarations_is_read_once_under_its_first(tmp_path, start):
+def test_a_file_the_predecessor_stored_under_two_declarations_is_read_once_under_its_first(tmp_path, monkeypatch,
+                                                                                          start):
+    from daecore.documents.readers import file_reader
     from daecore.inference.passage_geometry import passage_geometry_for_config
-    from daecore.retrieval.build.source import parse_source_path
+    from daecore.retrieval import file_ingest
     from tests._authority_fixtures import sync_authority_with_registry
-    from tests._helpers.chunks import project_chunks
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'rows.csv': _ROWS}})
     sync_authority_with_registry({'ws-a': _TWO_CUTS})
@@ -617,16 +618,16 @@ def test_a_file_the_predecessor_stored_under_two_declarations_is_read_once_under
     # Seed the other cut in the predecessor. A current build creates only the winning owner's cut.
     workspace = workspaces.workspace('ws-a')
     source = next(source for source in workspace.policy.sources if source.name == 'two')
-    path = workspace.root / 'docs/rows.csv'
-    chunks, _ = parse_source_path(source, path, workspace.root)
-    for chunk in chunks:
-        chunk["workspace_id"] = "ws-a"
-    project_chunks(chunks, source_name=source.name, source_path=source.path)
-    cuts = passage_geometry_for_config(workspace.config).project(chunks)
+    key = 'docs/rows.csv'
+    read = file_ingest.packed_files.read_file(
+        file_reader(key, declared=True), workspace.root / key, size=len(_ROWS),
+        sha256=hashlib.sha256(_ROWS).hexdigest(), source=source, source_path=key, workspace_id='ws-a',
+        geometry=passage_geometry_for_config(workspace.config))
     with closing(connections.open_db(workspaces.served_path())) as conn:
-        for parent in cuts.overflow_parents:
-            chunk_projection.stage_chunk_parent(conn, chunk=parent, now_epoch=int(_NOW.timestamp()))
-        for chunk in cuts.passages:
+        corpus = file_ingest.CorpusPass.for_file(conn, workspace_id='ws-a', source_path=key, at=_NOW.timestamp())
+        passages, _document = file_ingest.packed_files.stored_file(workspace.config, source, read, corpus=corpus,
+                                                                   workspace_id='ws-a', source_path=key)
+        for chunk in passages:
             chunk_projection.insert_chunk(conn, chunk=chunk, embedding=_vector(chunk['content']).tolist(),
                                           now_epoch=int(_NOW.timestamp()))
         conn.commit()
@@ -640,9 +641,18 @@ def test_a_file_the_predecessor_stored_under_two_declarations_is_read_once_under
             conn.commit()
     rows = _ROWS + (b'gamma,a third row\n' if start == 'copy' else b'')
     workspaces.write('ws-a', 'rows.csv', rows)
+    reads = []
+    read_file = file_ingest.packed_files.read_file
 
+    def counted(reader, copy, **kwargs):
+        reads.append((kwargs['source_path'], kwargs['source'].name))
+        return read_file(reader, copy, **kwargs)
+
+    monkeypatch.setattr(file_ingest.packed_files, 'read_file', counted)
     candidate, result = workspaces.candidate('ws-a', cold=start == 'cold')
 
+    # The file is read once, under its first declaration, not once per declaration with one result discarded.
+    assert [source for path, source in reads if path == key] == ['one']
     assert result['start'] == start
     if start == 'fresh':
         assert workspaces.embedded == []

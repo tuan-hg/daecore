@@ -1,7 +1,0 @@
-{"file": "corpus/clean/dated_entries.md", "shape": "dated_entries", "source_name": "lessons"}
-{"file": "corpus/clean/dated_incidents.md", "shape": "dated_incidents", "source_name": "mossleaf-preview", "note": "Bold labels under one dated heading yield an incident passage for each bullet."}
-{"file": "corpus/clean/titled_sections.md", "shape": "titled_sections", "source_name": "decisions"}
-{"file": "corpus/clean/sections_plain.md", "shape": "sections", "source_name": "docs"}
-{"file": "corpus/clean/dated_sections.md", "shape": "sections", "source_name": "docs"}
-{"file": "corpus/clean/records.jsonl", "shape": "jsonl_records", "source_name": "events"}
-{"file": "corpus/clean/notes.txt", "shape": "plaintext_blocks", "source_name": "notes"}

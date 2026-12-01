@@ -128,7 +128,7 @@ folder and below it, or `files = ["/*"]` for the folder's own files only.
 | `name` | string | Stable source name matching `^[a-z][a-z0-9_]{0,31}$`; unique within the workspace. |
 | `path` | string | One file or folder relative to the workspace root. |
 | `files` | list of strings | Required for a folder and refused for a file: the files the folder source takes, as `.gitignore` lines relative to that folder. |
-| `parser_options` | table | Options for the detected shape: `labels`, `chunking`, `lead_field`, `title_field`, `date_field`, `date_from_filename`, `doc_title_from_first_h1`, `title_from_filename` and `csv_rows_per_chunk`. |
+| `parser_options` | table | Options for the files' readers: `title_field`, `date_field`, `lead_field`, `title_from_filename`, `date_from_filename`, `doc_title_from_first_h1` and `csv_rows_per_chunk`; `chunking` applies to PDF, Word, PowerPoint and HTML files. An earlier `labels` option is reported and ignored. |
 
 The parser is selected automatically; there is no `parser` setting. Paths must
 stay within the workspace. Avoid overlapping source declarations: incremental

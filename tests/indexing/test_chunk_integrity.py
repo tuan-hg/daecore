@@ -1,14 +1,13 @@
 """Adversarial final-envelope contracts for the canonical text chunker."""
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
 import pytest
 
 from daecore.input_budget import MAX_SECTION_CHARS
-from daecore.parsers import builtin
+from daecore.parsers import parse_sections
 
 
 def _write(path: Path, content: str) -> Path:
@@ -18,7 +17,7 @@ def _write(path: Path, content: str) -> Path:
 
 def _parse_markdown(tmp_path: Path, content: str, name: str = "fixture.md"):
     path = _write(tmp_path / name, content)
-    return builtin.parse_sections(path, "fixtures", {}, tmp_path)
+    return parse_sections(path, "fixtures", {}, tmp_path)
 
 
 def _assert_bounded(chunks) -> None:
@@ -206,45 +205,6 @@ def test_unterminated_fence_recovers_after_one_bounded_balanced_span(tmp_path):
     assert all(line in rendered for line in payload_lines)
 
 
-def test_single_hundred_thousand_character_line_has_segment_identity(tmp_path):
-    source = "HEAD-LINE-" + ("payload " * 14_000) + "TAIL-LINE"
-    path = _write(tmp_path / "huge.txt", source)
-
-    first = builtin.parse_plaintext_blocks(path, "fixtures", {}, tmp_path)
-    second = builtin.parse_plaintext_blocks(path, "fixtures", {}, tmp_path)
-
-    assert first == second
-    _assert_bounded(first)
-    assert len(first) > 10
-    assert all(re.search(r"line 1 segment \d+/\d+", c["content"]) for c in first)
-    assert sum("HEAD-LINE" in c["content"] for c in first) == 1
-    assert sum("TAIL-LINE" in c["content"] for c in first) == 1
-    restored = _ordered_segment_payload(
-        first,
-        r"line 1 segment (\d+)/(\d+)\n([^\n]*)",
-    )
-    assert restored == source
-
-
-def test_multiple_giant_lines_keep_distinct_source_line_identity(tmp_path):
-    first_line = "HEAD-FIRST " + ("alpha " * 2_000) + "TAIL-FIRST"
-    second_line = "HEAD-SECOND " + ("beta " * 2_000) + "TAIL-SECOND"
-    source = f"{first_line}\n{second_line}"
-    path = _write(tmp_path / "two-lines.txt", source)
-
-    chunks = builtin.parse_plaintext_blocks(path, "fixtures", {}, tmp_path)
-
-    _assert_bounded(chunks)
-    assert _ordered_segment_payload(
-        chunks,
-        r"line 1 segment (\d+)/(\d+)\n([^\n]*)",
-    ) == first_line
-    assert _ordered_segment_payload(
-        chunks,
-        r"line 2 segment (\d+)/(\d+)\n([^\n]*)",
-    ) == second_line
-
-
 def test_title_and_breadcrumb_are_counted_before_body_split(tmp_path):
     title = "T" * 240
     heading = "H" * 240
@@ -265,87 +225,3 @@ def test_title_and_breadcrumb_are_counted_before_body_split(tmp_path):
     rendered = "\n".join(chunk["content"] for chunk in section_chunks)
     assert "HEAD-BODY" in rendered
     assert "TAIL-BODY" in rendered
-
-
-def test_structured_continuations_expose_record_pointer_and_segment_identity(tmp_path):
-    giant = "HEAD-STRUCTURED " + ("payload " * 2_000) + "TAIL-STRUCTURED"
-    csv_path = _write(
-        tmp_path / "giant.csv",
-        f'id,detail,status\nA-17,"{giant}",open\n',
-    )
-    json_path = _write(
-        tmp_path / "giant.json",
-        json.dumps({"record": {"detail": giant}}),
-    )
-    jsonl_path = _write(
-        tmp_path / "giant.jsonl",
-        json.dumps({"id": "A-17", "detail": giant}) + "\n",
-    )
-
-    csv_chunks = builtin.parse_csv_records_outcome(csv_path, "fixtures", {}, tmp_path).chunks
-    json_chunks = builtin.parse_json_document_outcome(json_path, "fixtures", {}, tmp_path).chunks
-    jsonl_chunks = builtin.parse_jsonl_records_outcome(jsonl_path, "fixtures", {}, tmp_path).chunks
-
-    for chunks in (csv_chunks, json_chunks, jsonl_chunks):
-        _assert_bounded(chunks)
-        assert len(chunks) > 1
-        assert all(re.search(r"segment[: ]+\d+/\d+", c["content"]) for c in chunks)
-    assert all("row: 1" in chunk["content"] for chunk in csv_chunks)
-    assert all("detail" in chunk["content"] for chunk in csv_chunks)
-    assert all("/record/detail:" in chunk["content"] for chunk in json_chunks)
-    assert all("record: 1" in chunk["content"] for chunk in jsonl_chunks)
-    assert _ordered_segment_payload(
-        csv_chunks,
-        r"field detail segment (\d+)/(\d+)\ndetail: ([^\n]*)",
-    ) == giant
-    assert _ordered_segment_payload(
-        json_chunks,
-        r"/record/detail: ([^\n]*)\nsegment: (\d+)/(\d+)",
-        index_group=2,
-        total_group=3,
-        payload_group=1,
-    ) == giant
-    assert _ordered_segment_payload(
-        jsonl_chunks,
-        r"field detail segment (\d+)/(\d+)\ndetail: ([^\n]*)",
-    ) == giant
-
-
-def test_jsonl_multiple_giant_fields_keep_distinct_field_identity(tmp_path):
-    alpha = "HEAD-ALPHA " + ("alpha " * 1_500) + "TAIL-ALPHA"
-    beta = "HEAD-BETA " + ("beta " * 1_700) + "TAIL-BETA"
-    path = _write(
-        tmp_path / "multi-giant.jsonl",
-        json.dumps({"id": "A-17", "alpha": alpha, "beta": beta}) + "\n",
-    )
-
-    chunks = builtin.parse_jsonl_records_outcome(path, "fixtures", {}, tmp_path).chunks
-
-    _assert_bounded(chunks)
-    assert all("record: 1" in chunk["content"] for chunk in chunks)
-    assert _ordered_segment_payload(
-        chunks,
-        r"field alpha segment (\d+)/(\d+)\nalpha: ([^\n]*)",
-    ) == alpha
-    assert _ordered_segment_payload(
-        chunks,
-        r"field beta segment (\d+)/(\d+)\nbeta: ([^\n]*)",
-    ) == beta
-
-
-def test_jsonl_giant_key_preserves_the_complete_record(tmp_path):
-    key = "HEAD-KEY-" + ("k" * 8_000) + "-TAIL-KEY"
-    flattened = f"{key}: retained-value"
-    path = _write(
-        tmp_path / "giant-key.jsonl",
-        json.dumps({key: "retained-value"}) + "\n",
-    )
-
-    chunks = builtin.parse_jsonl_records_outcome(path, "fixtures", {}, tmp_path).chunks
-
-    _assert_bounded(chunks)
-    assert all("record: 1" in chunk["content"] for chunk in chunks)
-    assert _ordered_segment_payload(
-        chunks,
-        r"field 1 segment (\d+)/(\d+)\n([^\n]*)",
-    ) == flattened

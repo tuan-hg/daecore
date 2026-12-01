@@ -8,11 +8,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from daecore import input_budget
-from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES, TEXT_HEAD_BYTES
+from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
 from daecore.file_read import FileChangedError, open_checked_regular
 from daecore.input_budget import (
     DocumentLimitExceeded,
-    charge,
     check_disk_reserve,
     document_input_limit,
     limit_size,
@@ -34,8 +33,6 @@ class ReadStamp:
 class SourceCapture:
     sha256: str
     size: int
-    head: bytes
-    data: bytes | None
     # Taken from the descriptor the bytes came from, once the checked read has closed it.
     stamp: ReadStamp | None = None
 
@@ -80,8 +77,7 @@ def size_refusal(path, info: os.stat_result, *, max_bytes=None) -> SourceTooLarg
     return SourceTooLarge(path, info, limit) if limit is not None and info.st_size > limit else None
 
 
-def capture_source(path, *, root, destination=None, retain=False,
-                   max_bytes=None) -> SourceCapture:
+def capture_source(path, *, root, destination=None, max_bytes=None) -> SourceCapture:
     """Bound work before reading and never follow growth beyond the opened size.
 
     A destination is an already exclusively created, caller-owned private file.
@@ -89,22 +85,17 @@ def capture_source(path, *, root, destination=None, retain=False,
     """
     with stage('read'), open_checked_regular(path, root=root) as fd:
         info = os.fstat(fd)
-        result = _capture_open(fd, info, path, destination=destination, retain=retain,
-                               max_bytes=max_bytes)
+        result = _capture_open(fd, info, path, destination=destination, max_bytes=max_bytes)
     return replace(result, stamp=ReadStamp(info.st_size, info.st_mtime_ns, file_identity(info), time.time_ns()))
 
 
-def _capture_open(fd, info, path, *, destination, retain, max_bytes) -> SourceCapture:
+def _capture_open(fd, info, path, *, destination, max_bytes) -> SourceCapture:
     if refusal := size_refusal(path, info, max_bytes=max_bytes):
         raise refusal
     directory = Path(destination.name).parent if destination is not None else None
     if directory is not None:
         check_disk_reserve(directory, path, writing=info.st_size)
-    if retain:
-        charge(allocation=info.st_size * 12)
     digest = hashlib.sha256()
-    head = bytearray()
-    kept = bytearray() if retain else None
     position = 0
     while position < info.st_size:
         length = min(64 * 1024, info.st_size - position)
@@ -114,16 +105,12 @@ def _capture_open(fd, info, path, *, destination, retain, max_bytes) -> SourceCa
         if not block:
             raise FileChangedError(f'{path}: source changed during capture')
         digest.update(block)
-        if len(head) < TEXT_HEAD_BYTES:
-            head.extend(block[:TEXT_HEAD_BYTES - len(head)])
-        if kept is not None:
-            kept.extend(block)
         if destination is not None:
             destination.write(block)
         position += len(block)
     if destination is not None:
         destination.flush()
-    return SourceCapture(digest.hexdigest(), info.st_size, bytes(head), bytes(kept) if kept is not None else None)
+    return SourceCapture(digest.hexdigest(), info.st_size)
 
 
 __all__ = ['ReadStamp', 'SourceCapture', 'SourceTooLarge', 'capture_source', 'content_locality', 'file_identity',

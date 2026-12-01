@@ -125,46 +125,50 @@ refuses a build made from an index that is no longer served, and records each
 step of the hand-over, so an interrupted publication is completed instead of
 being taken for a finished one.
 
-## Shape detection chooses an extractor
+## Each format has its own reader
 
-The [automatic parser](https://github.com/tuan-hg/daecore/blob/main/src/daecore/parsers/auto.py)
-uses extensions for record and plain-text formats, and structural evidence for
-Markdown. It distinguishes dated entries, dated incidents, titled sections and
-ordinary sections. Date-like text alone is insufficient for every dated shape;
-the corresponding body structure matters. Low-confidence detection is exposed
-in parser evidence. When detection abstains, the sections extractor provides a
-broad fallback instead of dropping the file for lacking a recognized template.
+A file's suffix chooses its
+[reader](https://github.com/tuan-hg/daecore/blob/main/src/daecore/documents/readers.py):
+Markdown, the other markup formats, plain text, CSV, JSON, JSON Lines and logs
+each have one. Nothing guesses a file's shape from its contents, so a dated log
+and an ordinary note are read by the same rules for their format. A declared
+file in no listed format is read as prose.
 
-Detection and extraction share one captured input. Text documents retain the
-bytes needed for their text and outline; record inputs can use a leased disk
-copy to avoid retaining the whole input in memory. The outcome carries input
-identity, shape, disposition and record counts. Empty, unreadable, malformed,
-skipped and parsed outcomes are distinguishable. Some of these are returned
-outcomes rather than exceptions, so zero passages alone cannot establish that
-reading succeeded.
+A reader returns one document: its text, ordered units such as headings,
+paragraphs, table rows and records, the outline and written links, and an
+account of anything it left out or repaired. Each unit knows where it sits in
+the file. Record readers keep every value with its key or pointer; a CSV row
+whose width differs from its header's is kept with a note, and a JSON Lines line
+that is not an object is counted rather than dropped silently. The reader reads
+the captured copy once, and its result carries the input's identity, its
+disposition and these counts. Empty, unreadable, malformed and parsed outcomes
+are distinguishable. Some of these are returned outcomes rather than exceptions,
+so zero passages alone cannot establish that reading succeeded.
 
-Document projections enter the same sections parser. PDF pages and PowerPoint
-slides become named sections; Word and HTML sections retain source-block
-locations. Authored punctuation stays literal, so it cannot accidentally create
+PDF, Word, PowerPoint and HTML files are decoded first, and the
+[section walker](https://github.com/tuan-hg/daecore/blob/main/src/daecore/parsers/auto.py)
+cuts their projection. PDF pages and PowerPoint slides become named sections;
+Word and HTML sections retain source-block locations. Authored punctuation stays literal, so it cannot accidentally create
 Markdown headings, links or hidden HTML. The projection retains the original
 file hash, provider identity and explicit omissions alongside its text.
 
 ## Parsing has explicit resource limits
 
 The [input-budget owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/input_budget.py)
-bounds parser allocation, work, output, object counts and elapsed work. Capture
-and retained build output have separate budgets. JSON input has an additional
-size limit, and structured extractors bound their record handling. A file over
+bounds a reader's allocation, work, output, object counts and elapsed work,
+and the packer works within the same file's budget. Capture has a separate
+budget. JSON input has an additional size limit, and record readers charge for
+the records they build. A file over
 its own limit is left out as unsupported, with the exact limit recorded, rather
 than published as a truncated replacement. A file over its input size is
-identified by its size and never read. A shared budget, such as capture or
-retained build output, stops the build and keeps the previous index. These
+identified by its size and never read. A shared budget, such as capture, stops
+the build and keeps the previous index. These
 limits bound processing; they are not advice to trim important evidence until a
 quality score improves.
 
-Parsing also records non-clean outcomes in ingestion evidence and diagnostics.
-A record extractor can report malformed or skipped records while emitting the
-valid ones it handled. A returned unreadable or empty outcome is not the same
+Reading also records non-clean outcomes in ingestion evidence and diagnostics.
+A record reader can report malformed or skipped records while keeping the valid
+ones it handled. A returned unreadable or empty outcome is not the same
 as a raised budget error. Read the per-file result through
 [`daecore sources`](../reference/cli.md#daecore-sources) when investigating missing
 content, rather than interpreting an overall chunk count as proof that every
@@ -172,15 +176,17 @@ selected file contributed all of its text.
 
 ## Sections and passages have different jobs
 
-The [section extractors](https://github.com/tuan-hg/daecore/blob/main/src/daecore/parsers/builtin.py)
-preserve useful title and heading context while splitting long bodies. A large
-section can be divided at suitable subheadings or into bounded parts when no
-such boundary is available. Structured records carry their identifying frame.
-That framing is recorded explicitly so later passage splitting knows which
-characters are context supplied by the parser and which are the source body.
+The [packer](https://github.com/tuan-hg/daecore/blob/main/src/daecore/chunking/packer.py)
+cuts a text document along its sections: each passage opens with a short frame,
+the file's title and the headings above it, followed by whole units of the
+document, and every passage records where each of its characters came from.
+Records keep their identifying row, record or line label. The frame is recorded
+explicitly, so display and citation know which characters are context and which
+are the file's own words.
 
-The [passage geometry](https://github.com/tuan-hg/daecore/blob/main/src/daecore/chunking/geometry.py)
-then checks the complete input against the selected tokenizer's envelope,
+PDF, Word, PowerPoint and HTML sections are fitted by the
+[passage geometry](https://github.com/tuan-hg/daecore/blob/main/src/daecore/chunking/geometry.py),
+which checks the complete input against the selected tokenizer's envelope,
 including template overhead. Oversized material becomes bounded passages;
 overflow parents can retain the larger unit for reconstruction. The index records
 the geometry and embedding contract it used. A per-file update refuses a
@@ -192,7 +198,7 @@ explains the order of these steps, each method and the alternatives left out.
 
 The [document builder](https://github.com/tuan-hg/daecore/blob/main/src/daecore/retrieval/document_projection.py)
 creates one indexed document for a file that contributes passages. It binds the
-document to the same parser input hash and text as those passages. Full, cold,
+document to the same input hash and text as those passages. Full, cold,
 workspace and per-file build paths share this function. Text normalization and
 UTF-8 byte positions let the stored text, outline, links and citation spans agree,
 including when the original file has a byte-order mark or Windows line endings.

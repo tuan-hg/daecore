@@ -702,11 +702,12 @@ def test_search_deadline_and_capacity_failures_exit_one(monkeypatch, capsys, jso
     ('## 2. Settled decisions > ### 2.2 Rendering (part 3/3) (passage 1/2)',
      '2. Settled decisions > 2.2 Rendering', '2. Settled decisions > 2.2 Rendering · part 3 of 3, passage 1 of 2'),
     ('Verification', 'Verification', 'Verification'),
-    ('# Notes (token geometry 2/4)', 'Notes', 'Notes · piece 2 of 4'),
     ('part 2/3', '', 'part 2 of 3'),
     ('chunk (passage 1/2)', '', 'passage 1 of 2'),
     ('## chunk', 'chunk', 'chunk'),
-    ('record_1 (segment 2/3)', 'record_1', 'record_1 · segment 2 of 3'),
+    # Nothing writes these counters any more, so where a heading's own words end with one, the card keeps it.
+    ('Release (segment 1/2)', 'Release (segment 1/2)', 'Release (segment 1/2)'),
+    ('Totals (token geometry 2/3)', 'Totals (token geometry 2/3)', 'Totals (token geometry 2/3)'),
     ('', '', ''),
 ])
 def test_a_card_names_its_section_without_markdown_marks_and_counts_parts_only_with_verbose(stored, plain, verbose):
@@ -736,22 +737,18 @@ def test_a_card_labels_its_date_by_what_the_date_is(monkeypatch, fields, shown):
     assert date_label(fields, term.format_when) == shown
 
 
-def test_card_sections_hold_no_counters_from_the_real_parsers(tmp_path):
-    # Every split the parsers write leaves the default card; -v names each piece.
-    import json
+def test_card_sections_hold_no_counters_from_the_section_walker(tmp_path):
+    # Every split the walker writes leaves the default card; -v names each piece.
     import re
 
     from daecore.cli.commands.retrieval.search import section_label
-    from daecore.parsers import builtin
+    from daecore.parsers import parse_sections
 
-    jsonl = tmp_path / 'giant.jsonl'
-    jsonl.write_text(json.dumps({'id': 'A-17', 'body': 'word ' * 4_000}) + '\n', encoding='utf-8')
     markdown = tmp_path / 'long.md'
     markdown.write_text('# Guide\n\n## chunk\n\nA heading named like the placeholder.\n\n## Long\n\n'
                         + ('A sentence that fills the section. ' * 900) + '\n', encoding='utf-8')
-    paths = [chunk['section_path'] for chunk in builtin.parse_jsonl_records_outcome(jsonl, 'fixtures', {}, tmp_path).chunks]
-    paths += [chunk['section_path'] for chunk in builtin.parse_sections(markdown, 'fixtures', {}, tmp_path)]
-    counters = re.compile(r'\((?:part|passage|segment|token geometry) \d+/\d+\)|#')
+    paths = [chunk['section_path'] for chunk in parse_sections(markdown, 'fixtures', {}, tmp_path)]
+    counters = re.compile(r'\((?:part|passage) \d+/\d+\)|#')
     assert any(counters.search(path) for path in paths), paths
     for path in paths:
         shown = section_label(path, verbose=False, dot='·')

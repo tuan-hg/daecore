@@ -144,6 +144,27 @@ def test_csv_cells_exceeding_the_object_budget_leave_no_partial_rows():
     assert result.units == result.retained_units == ()
 
 
+def test_field_storage_is_reserved_before_the_standard_reader_receives_a_line(monkeypatch):
+    import csv
+
+    large_row = ','.join('x' for _ in range(1000)) + '\n'
+    reader = csv.reader
+
+    def guarded_reader(lines, **kwargs):
+        def admitted_lines():
+            for line in lines:
+                assert line != large_row, 'over-budget fields reached CSV allocation'
+                yield line
+        return reader(admitted_lines(), **kwargs)
+
+    monkeypatch.setattr(csv, 'reader', guarded_reader)
+    with parsing_budget('wide.csv') as budget:
+        budget.allocation = 32 * 1024
+        result = read_csv(('heading\n' + large_row).encode(), 'wide.csv')
+    assert (result.disposition, result.cause) == ('limit', 'file_limit')
+    assert 'allocation' in result.reason
+
+
 def test_fifty_thousand_csv_rows_fit_the_existing_six_times_input_gate():
     raw = b'id,summary,status\n' + b''.join(
         f'{i},record {i} carries bounded descriptive content,active\n'.encode() for i in range(50_000)

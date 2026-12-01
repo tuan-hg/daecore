@@ -65,7 +65,7 @@ CURRENT = {
     'workspace."ws-a".sources[0]': ('name', 'path', 'files', 'parser_options'),
     'workspace."ws-a".sources[0].parser_options': (
         'chunking', 'csv_rows_per_chunk', 'date_field', 'date_from_filename',
-        'doc_title_from_first_h1', 'labels', 'lead_field', 'title_field', 'title_from_filename',
+        'doc_title_from_first_h1', 'lead_field', 'title_field', 'title_from_filename',
     ),
 }
 
@@ -81,6 +81,7 @@ RETIRED = {
     'workspace."ws-a".discovery': ('cascade',),
     'workspace."ws-a".sources[0]': ('purpose', 'examples', 'embedding_eligible', 'parser',
                                     'reconstitute', 'origin', 'origin_subtype', 'sealed'),
+    'workspace."ws-a".sources[0].parser_options': ('labels',),
 }
 
 
@@ -138,7 +139,6 @@ csv_rows_per_chunk = 10
 date_field = "date"
 date_from_filename = true
 doc_title_from_first_h1 = true
-labels = []
 lead_field = "summary"
 title_field = "title"
 title_from_filename = true
@@ -159,6 +159,22 @@ def test_a_retired_key_is_ignored_and_reported_by_its_full_path(table: str, key:
     assert doc.unknown_keys == (path,)
 
 
+def test_a_retired_parser_option_is_left_out_of_the_options_a_source_applies() -> None:
+    doc = parse_authority_document(b'''\
+schema_version = 2
+[[workspace."ws-a".sources]]
+name = "notes"
+path = "notes"
+files = ["*.md"]
+[workspace."ws-a".sources.parser_options]
+labels = ["Fix"]
+title_field = "name"
+''', source=None)
+
+    assert doc.unknown_keys == ('workspace."ws-a".sources[0].parser_options.labels',)
+    assert dict(doc.stanzas['ws-a'].sources[0].parser_options) == {'title_field': 'name'}
+
+
 def test_a_leftover_archive_table_and_sealed_source_are_ignored_and_reported() -> None:
     # The shapes an earlier release wrote: a whole table and a source flag.
     doc = parse_authority_document(b'''\
@@ -176,12 +192,16 @@ sealed = true
     assert [source.path for source in doc.stanzas['ws-a'].sources] == ['docs']
 
 
-def test_the_parsers_read_exactly_the_parser_options_a_source_accepts() -> None:
-    parsers = Path(__file__).resolve().parents[2] / 'src' / 'daecore' / 'parsers'
+def test_the_readers_and_the_parser_read_exactly_the_parser_options_a_source_accepts() -> None:
+    package = Path(__file__).resolve().parents[2] / 'src' / 'daecore'
+    # The parser and the text readers read their options by name; the record packer takes its one from the build.
+    files = [*(package / 'parsers').glob('*.py'), *(package / 'documents').glob('*.py'),
+             package / 'retrieval' / 'packed_files.py']
     read = {
         name
-        for path in parsers.glob('*.py')
-        for name in re.findall(r"options\.get\(\s*['\"](\w+)['\"]", path.read_text(encoding='utf-8'))
+        for path in files
+        for name in re.findall(r"(?:options\.get|field|\{\}\)\.get)\(\s*['\"](\w+)['\"]",
+                               path.read_text(encoding='utf-8'))
     }
 
     assert read == PARSER_OPTION_KEYS
@@ -225,7 +245,7 @@ name = "docs"
 path = "docs"
 purpose = "answers setup questions"
 [workspace."ws-a".sources.parser_options]
-labels = ["TRAP"]
+title_field = "name"
 old_option = true
 ''', source=None)
 
@@ -238,7 +258,7 @@ old_option = true
     assert 'old_table' not in doc.raw
     assert doc.raw['setup']['daemon'] == {'port': 7425}
     [source] = doc.stanzas['ws-a'].sources
-    assert (source.name, source.parser_options) == ('docs', {'labels': ['TRAP']})
+    assert (source.name, source.parser_options) == ('docs', {'title_field': 'name'})
 
 
 def test_an_unknown_key_with_control_characters_or_great_length_is_shown_safely() -> None:

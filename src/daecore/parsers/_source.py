@@ -6,12 +6,11 @@ import os
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from daecore.file_read import lexical_path, open_checked_regular
-from daecore.input_budget import DocumentLimitExceeded, OverLimitInput, bounded_text_lines, charge
+from daecore.input_budget import DocumentLimitExceeded, OverLimitInput, charge
 from daecore.stage_timings import stage
 
 ChunkDict = dict[str, Any]
@@ -94,19 +93,6 @@ def extract_source_document(filepath: Path, *, sha256: str):
         return extract(resolve_source_path(filepath), suffix=filepath.suffix, sha256=sha256)
 
 
-@dataclass(frozen=True)
-class ExtractionOutcome:
-    """Extractor result before the auto parser adds shape and byte evidence."""
-
-    chunks: list[ChunkDict]
-    disposition: ParseDisposition
-    reason: str
-    records_seen: int = 0
-    records_emitted: int = 0
-    skipped_records: int = 0
-    malformed_records: int = 0
-
-
 def resolve_source_path(filepath: Path) -> Path:
     """Resolve the bytes parsers must read for a logical source path.
 
@@ -162,19 +148,6 @@ def read_source_text(filepath: Path) -> str:
         with os.fdopen(os.dup(fd), 'rb') as binary:
             with io.TextIOWrapper(binary, encoding='utf-8', errors='replace') as handle:
                 return handle.read(size + 1)
-
-
-@contextmanager
-def open_source_text(filepath: Path, *, newline: str | None = None):
-    """Stream parser text from the same frozen source used by whole-file reads."""
-    resolved = resolve_source_path(filepath)
-    with resolved.open(
-        'r',
-        encoding='utf-8',
-        errors='replace',
-        newline=newline,
-    ) as handle:
-        yield bounded_text_lines(handle)
 
 
 def relpath(filepath: Path, repo_root: Path) -> str:

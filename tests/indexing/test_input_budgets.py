@@ -2,27 +2,30 @@
 
 A file over its own limit is left out as unsupported; a shared budget stops the build.
 """
+import hashlib
 import re
 import time
 import tracemalloc
+from types import SimpleNamespace
 
 import pytest
 
 from daecore import input_budget, source_capture
+from daecore.documents.readers import file_reader
 from daecore.input_budget import DocumentLimitExceeded
 from daecore.parsers import auto
+from daecore.retrieval import file_ingest
+from tests._helpers.chunk_geometry import character_geometry
 
 pytestmark = pytest.mark.usefixtures("index_and_store_write_authority", "model_free_release")
 
 
-def test_text_allocation_budget_is_checked_before_the_first_read(tmp_path, monkeypatch):
-    path = tmp_path / 'large.txt'
-    path.write_bytes(b'x' * 1024)
-    monkeypatch.setattr(input_budget, 'PARSE_ALLOCATION_BYTES', 1024)
-    monkeypatch.setattr(source_capture.os, 'read', lambda *_: pytest.fail('oversized input was read'))
-    outcome = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert (outcome.disposition, outcome.chunks) == ('unsupported', [])
-    assert outcome.reason == 'parser allocation limit exceeded (1,024 bytes)'
+def _read_packed(copy, raw):
+    """Read and pack a copy holding ``raw`` as the build reads a text or record file."""
+    name = f'docs/{copy.name}'
+    return file_ingest.packed_files.read_file(
+        file_reader(name, declared=True), copy, size=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
+        source=SimpleNamespace(parser_options={}), source_path=name, workspace_id='ws-a', geometry=character_geometry())
 
 
 @pytest.mark.parametrize(('limit', 'value', 'cause'), [
@@ -30,21 +33,12 @@ def test_text_allocation_budget_is_checked_before_the_first_read(tmp_path, monke
     ('PARSE_WORK_UNITS', 10, 'file_limit'),
 ])
 def test_a_parser_limit_says_whether_time_or_the_bytes_stopped_it(tmp_path, monkeypatch, limit, value, cause):
-    path = tmp_path / 'notes.md'
-    path.write_text('# Notes\n\n' + 'Words of a note. ' * 200 + '\n', encoding='utf-8')
+    path = tmp_path / 'notes.html'
+    path.write_text('<h1>Notes</h1>\n<p>' + 'Words of a note. ' * 200 + '</p>\n', encoding='utf-8')
     monkeypatch.setattr(input_budget, limit, value)
     outcome = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
     # Both read as the existing routes report them; only the cause tells a deadline from the file's own bytes.
     assert (outcome.disposition, outcome.chunks, outcome.cause) == ('unsupported', [], cause)
-
-
-def test_an_oversized_json_source_is_refused_before_reading(tmp_path, monkeypatch):
-    path = tmp_path / 'large.json'
-    with path.open('wb') as stream:
-        stream.truncate(input_budget.JSON_MAX_INPUT_BYTES + 1)
-    monkeypatch.setattr(source_capture.os, 'read', lambda *_: pytest.fail('oversized JSON was read'))
-    outcome = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert (outcome.disposition, outcome.reason) == ('unsupported', 'input byte limit exceeded (16 MiB)')
 
 
 def test_a_long_pause_while_copying_an_input_does_not_exhaust_a_snapshot_deadline(tmp_path, monkeypatch):
@@ -67,24 +61,31 @@ def test_a_long_pause_while_copying_an_input_does_not_exhaust_a_snapshot_deadlin
     assert captured.size == len(data) and copy.read_bytes() == data
 
 
-@pytest.mark.parametrize('body', [
-    '# ' + 'title' * 100 + '\n\n' + '## Part\n\nEvidence.\n\n' * 500,
-    '{"' + 'path' * 300 + '": [' + ','.join('1' for _ in range(2000)) + ']}',
-    '```' + 'language' * 740 + '\n' + 'x\n' * 6000 + '```\n',
+@pytest.mark.parametrize(('name', 'body', 'refused'), [
+    ('record.md', '# ' + 'title' * 100 + '\n\n' + '## Part\n\nEvidence.\n\n' * 500, False),
+    ('record.json', '{"' + 'path' * 300 + '": [' + ','.join('1' for _ in range(2000)) + ']}', True),
+    ('record.md', '```' + 'language' * 740 + '\n' + 'x\n' * 6000 + '```\n', False),
 ], ids=['repeated-title', 'repeated-json-pointer', 'near-full-fence-frame'])
-def test_small_inputs_cannot_expand_past_the_shared_parser_budget(tmp_path, monkeypatch, body):
-    path = tmp_path / ('record.json' if body.startswith('{') else 'record.md')
-    path.write_text(body, encoding='utf-8')
+def test_small_inputs_cannot_expand_past_the_shared_parser_budget(tmp_path, monkeypatch, name, body, refused):
+    raw = body.encode('utf-8')
+    copy = tmp_path / name
+    copy.write_bytes(raw)
     monkeypatch.setattr(input_budget, 'PARSE_ALLOCATION_BYTES', 2 * 1024 * 1024)
     tracemalloc.start()
     try:
-        outcome = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
+        try:
+            read = _read_packed(copy, raw)
+        except DocumentLimitExceeded as limit:
+            read = limit
         _current, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    assert (outcome.disposition, outcome.chunks) == ('unsupported', [])
-    assert re.fullmatch(r'parser \w+ limit exceeded \(.+\)', outcome.reason)
-    # Refusal must precede the large amplification, not just notice it later.
+    if refused:
+        assert re.search(r'parser \w+ limit exceeded \(.+\)', str(read))
+    else:
+        # A repeated title or fence opener is framed once per passage, within the passage limit.
+        assert read.packed.passages and all(len(p.passage.text) <= 1024 for p in read.packed.passages)
+    # Refusing or packing stays below a large amplification.
     assert peak < 12 * 1024 * 1024
 
 
@@ -101,60 +102,16 @@ def test_each_file_of_a_build_parses_under_its_own_budget(tmp_path, monkeypatch)
     from tests.indexing.test_ledger_candidate import _Workspaces
 
     path = tmp_path / 'sample.md'
-    path.write_text(_GUIDE, encoding='utf-8')
+    path.write_bytes(_GUIDE.encode())
     with input_budget.parsing_budget(path) as budget:
-        single = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert single.chunks
+        single = _read_packed(path, _GUIDE.encode())
+    assert single.packed.passages
     monkeypatch.setattr(input_budget, 'PARSE_OBJECTS', 2 * (input_budget.PARSE_OBJECTS - budget.objects))
     work = _Workspaces(tmp_path, {'ws-a': {f'{n}.md': _GUIDE.encode() for n in range(6)}})
     with closing(connections.open_db_readonly(work.served_path())) as conn:
         rows = file_ledger.read_files(conn, 'ws-a')
     assert len(rows) == 6
     assert all(row.verdict == 'indexed' and row.passage_count > 0 for row in rows.values())
-
-
-def test_numeric_unicode_and_long_authored_labels_do_not_crash_geometry():
-    from daecore.chunking.geometry import HybridChunkGeometry
-    from tests.chunking.test_geometry import _CharacterCounter
-
-    geometry = HybridChunkGeometry(counter=_CharacterCounter(), max_total_tokens=10000)
-    for label in ['²/³', '9' * 5000 + '/1', '000/1']:
-        content = f'segment: {label}'
-        rows = geometry.canonicalize([{'content': content, 'source_path': 'record.jsonl'}])
-        assert [row['content'] for row in rows] == [content]
-
-
-@pytest.mark.parametrize('suffix', ['json', 'jsonl'])
-def test_overlong_integer_is_reported_as_malformed(tmp_path, suffix):
-    path = tmp_path / f'number.{suffix}'
-    path.write_text('{"number":' + '9' * 5000 + '}\n', encoding='utf-8')
-    outcome = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert outcome.malformed_records == 1 and not outcome.chunks
-
-
-def test_csv_cell_allocation_is_reserved_before_the_standard_parser_receives_the_line(tmp_path, monkeypatch):
-    import csv
-
-    from daecore.parsers import builtin
-
-    path = tmp_path / 'wide.csv'
-    large_row = ','.join('x' for _ in range(1000)) + '\n'
-    path.write_text('heading\n' + large_row, encoding='utf-8')
-    monkeypatch.setattr(input_budget, 'PARSE_ALLOCATION_BYTES', 32 * 1024)
-    reader = csv.reader
-
-    def guarded_reader(lines, **kwargs):
-        def admitted_lines():
-            for line in lines:
-                assert line != large_row, 'over-budget fields reached CSV allocation'
-                yield line
-        return reader(admitted_lines(), **kwargs)
-
-    monkeypatch.setattr(csv, 'reader', guarded_reader)
-    with pytest.raises(DocumentLimitExceeded, match='wide.csv.*allocation'):
-        builtin.parse_csv_records_outcome(path, 'docs', {}, tmp_path)
-
-
 
 
 @pytest.mark.parametrize('operation', ['edit', 'refresh'])

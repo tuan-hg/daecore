@@ -26,7 +26,7 @@ def test_source_validation_errors_are_stable(sources, message):
 
 
 def test_internal_provenance_is_opt_in_and_parser_options_are_copied():
-    options = {'labels': ['TRAP']}
+    options = {'title_field': 'name'}
     raw = {'name': 'docs', 'path': 'docs', 'parser_options': options,
            'origin': 'discovered', 'origin_subtype': 'convention'}
     with pytest.raises(ConfigError, match='not configurable fields'):

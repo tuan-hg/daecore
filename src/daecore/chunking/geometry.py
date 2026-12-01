@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import PurePosixPath
 from typing import Protocol
 
 from daecore.chunk_identity import (
@@ -12,9 +11,6 @@ from daecore.chunk_identity import (
     passage_content_hash,
     passage_id,
     stable_qrel_target_id,
-)
-from daecore.chunking.contract import (
-    BOUNDED_CANONICAL_SUFFIXES,
 )
 from daecore.chunking.counter import TokenBatch, TokenOffsets
 from daecore.chunking.structural import (
@@ -24,8 +20,6 @@ from daecore.chunking.structural import (
     word_end,
 )
 from daecore.input_budget import DocumentLimitExceeded
-
-_FRAMED_RECORD_SUFFIXES = frozenset({".csv", ".json", ".jsonl", ".ndjson"})
 
 
 class TotalTokenCounter(Protocol):
@@ -59,10 +53,6 @@ class FileFit:
 def _source_part(row: Mapping[str, object]) -> TextPart:
     content = str(row.get("content") or "")
     return TextPart(content, validate_header_length(content, row.get("header_length", 0)))
-
-
-def _suffix(row: Mapping[str, object]) -> str:
-    return PurePosixPath(str(row.get("source_path") or "")).suffix.lower()
 
 
 def _short_layout(
@@ -224,45 +214,6 @@ def split_structured_text_to_token_limit(
     return [p.text for p in _fit([part], counter, max_total_tokens).pieces[part]]
 
 
-def _is_fraction(value: str) -> bool:
-    numerator, separator, denominator = value.partition("/")
-    return bool(
-        separator
-        and numerator.isascii() and numerator.isdecimal()
-        and denominator.isascii() and denominator.isdecimal()
-        and any(char != '0' for char in numerator)
-        and any(char != '0' for char in denominator)
-    )
-
-
-def _is_detached_parser_frame(text: str) -> bool:
-    """Identify generated record labels that carry no source payload."""
-
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines:
-        return False
-    for line in lines:
-        label, separator, value = line.partition(":")
-        if separator and label in {"record", "row"} and value.strip().isdigit():
-            continue
-        if separator and label == "segment" and _is_fraction(value.strip()):
-            continue
-        if separator and label == "columns" and value.strip():
-            continue
-        field, marker, fraction = line.rpartition(" segment ")
-        if marker and field.startswith("field ") and _is_fraction(fraction):
-            continue
-        return False
-    return True
-
-
-def _drop_detached_parser_frames(parts: Sequence[TextPart]) -> Sequence[TextPart]:
-    """Remove parser-generated labels detached from their bounded payload."""
-
-    payload_parts = [part for part in parts if not _is_detached_parser_frame(part.text)]
-    return payload_parts or parts
-
-
 class HybridChunkGeometry:
     """Bound structured canonical chunks and project only residual overflows."""
 
@@ -280,38 +231,6 @@ class HybridChunkGeometry:
     def fit_file(self, chunks: Sequence[Mapping[str, object]]) -> FileFit:
         """Fit before assigning identities. Projection consumes this same file-local result."""
         return _fit((_source_part(row) for row in chunks), self.counter, self.max_total_tokens)
-
-    def canonicalize(
-        self,
-        chunks: Sequence[Mapping[str, object]],
-        *,
-        fitted: FileFit | None = None,
-    ) -> list[dict[str, object]]:
-        """Apply token-true canonical sizing only to registered data shapes."""
-
-        projected: list[dict[str, object]] = []
-        if fitted is None:
-            fitted = self.fit_file([row for row in chunks if _suffix(row) in BOUNDED_CANONICAL_SUFFIXES])
-        for source in chunks:
-            chunk = dict(source)
-            original = _source_part(chunk)
-            suffix = _suffix(chunk)
-            parts = (
-                fitted.pieces[original]
-                if suffix in BOUNDED_CANONICAL_SUFFIXES
-                else [original]
-            )
-            if suffix in _FRAMED_RECORD_SUFFIXES:
-                parts = _drop_detached_parser_frames(parts)
-            for ordinal, part in enumerate(parts, start=1):
-                row = dict(chunk)
-                row["content"] = part.text
-                row["header_length"] = part.header_length
-                if len(parts) > 1:
-                    base = str(chunk.get("section_path") or "chunk")
-                    row["section_path"] = f"{base} (token geometry {ordinal}/{len(parts)})"
-                projected.append(row)
-        return projected
 
     def project(
         self,
@@ -392,7 +311,6 @@ class HybridChunkGeometry:
 
 
 __all__ = [
-    "BOUNDED_CANONICAL_SUFFIXES",
     "FileFit",
     "HybridChunkGeometry",
     "PassageProjection",

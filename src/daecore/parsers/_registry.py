@@ -9,8 +9,7 @@ _REGISTRY: dict[str, Parser] = {}
 def register(name: str):
     """Decorator: register a parser under `name`.
 
-    `auto` is the sole registered parser; the per-shape extractors in
-    `builtin.py` are plain functions `auto` dispatches to, not registry entries.
+    `auto` is the sole registered parser.
     """
     def _decorator(fn: Parser) -> Parser:
         if name in _REGISTRY:

@@ -1,2 +1,0 @@
-{"date": "2026-03-01", "title": "First record", "type": "note", "body": "This is the first JSONL record with enough rendered text to clear the thirty char floor."}
-{"date": "2026-03-02", "title": "Second record", "type": "note", "body": "This is the second JSONL record, also with sufficient text to be retained as a chunk."}

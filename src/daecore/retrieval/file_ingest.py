@@ -425,9 +425,8 @@ class _Step:
         corpus = self._corpus()
         with stage('packing'):
             fitted = geometry.fit_file(chunks)
-            canonical = geometry.canonicalize(chunks, fitted=fitted)
         return file_passages.project_file(
-            self.config, self.source, canonical, corpus=corpus, geometry=geometry, fitted=fitted,
+            self.config, self.source, chunks, corpus=corpus, geometry=geometry, fitted=fitted,
             workspace_id=self.workspace_id, parse_outcome=outcome, git_state=self.git_state,
         )
 

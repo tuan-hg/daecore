@@ -117,6 +117,15 @@ def test_canonical_empty_containers_and_exact_number_survive_multiline_json():
     assert [value.rendered.text for value in unit.values] == ['{  }', '[\n  ]', '-1.234567890123456789e+02']
 
 
+@pytest.mark.parametrize('suffix', ['json', 'jsonl'])
+def test_an_integer_past_the_conversion_digit_limit_is_kept_as_written(suffix):
+    # Python refuses to convert an integer of more than 4,300 digits; the reader never converts it.
+    digits = '9' * 5000
+    result = read_json(('{"number":' + digits + '}\n').encode(), f'number.{suffix}')
+    assert result.disposition == 'parsed'
+    assert result.retained_units == (f'/number: {digits}',)
+
+
 def test_lines_compare_by_value_without_repeating_the_capture_in_every_field_repr():
     raw = b'{"k":"unique marker"}\n\n{}\n{"k":"last"}'
     first = read_json(raw, 'items.jsonl')

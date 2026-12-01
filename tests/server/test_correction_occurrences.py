@@ -296,17 +296,20 @@ def test_record_source_dependencies_need_whole_retained_text(served, case):
 
 
 @pytest.mark.parametrize('suffix', ['.jsonl', '.json', '.csv'])
-def test_source_link_crossing_canonical_sizing_still_blocks_undo(served, tmp_path, suffix, index_and_store_write_authority):
+def test_source_link_crossing_a_passage_boundary_still_blocks_undo(served, tmp_path, suffix,
+                                                                    index_and_store_write_authority):
     import csv
+    import hashlib
     import json
     from contextlib import closing
-    from copy import deepcopy
     from pathlib import Path
+    from types import SimpleNamespace
 
     from daecore.config import Config, LiveReindexConfig, SourceConfig
     from daecore.documents.identity import document_id
     from daecore.documents.links import written_links
-    from daecore.parsers import get
+    from daecore.documents.readers import file_reader
+    from daecore.retrieval import file_ingest
     from daecore.retrieval.rebuild import build_global_index
     from daecore.server.lifecycle import get_context
     from daecore.storage.index import connections
@@ -324,28 +327,31 @@ def test_source_link_crossing_canonical_sizing_still_blocks_undo(served, tmp_pat
     path = root / ('record' + suffix)
     sync_authority_with_registry({'ws-test': f'[[workspace."ws-test".sources]]\nname = "records"\npath = "{path.name}"\n'})
 
-    def names_target(rows):
-        return any(original.id.startswith(link.target) for row in rows
-                   for link in written_links(row['content'], markdown_text=False, id_mentions=True))
+    def names_target(texts):
+        return any(original.id.startswith(link.target) for text in texts
+                   for link in written_links(text, markdown_text=False, id_mentions=True))
 
-    # Exercise the parser's actual framing, then place the reference across a
-    # canonical boundary. Pieces end between words, so the reference sits in
+    # Exercise the record reader's actual framing, then place the reference across a
+    # passage boundary. Pieces end between words, so the reference sits in
     # one word longer than a piece, the only word cut where the piece ends.
-    # Neither resulting unit can resolve the written ID.
+    # The tail keeps the record longer than one passage while the cut moves
+    # through the reference. Neither resulting passage can resolve the written ID.
     for padding in range(800, 1040):
-        payload = 'x' * padding + '(' + shown(original.id) + ')' + 'z' * 80
+        payload = 'x' * padding + '(' + shown(original.id) + ')' + 'z' * 400
         if suffix == '.csv':
             with path.open('w', newline='', encoding='utf-8') as handle:
                 csv.writer(handle).writerows([['field'], [payload]])
         else:
             path.write_text(json.dumps({'field': payload}), encoding='utf-8')
-        outcome = get('auto')(path, 'records', {}, root)
-        assert outcome.disposition == 'parsed' and names_target(outcome.chunks)
-        bounded = geometry.canonicalize(deepcopy(outcome.chunks))
-        if not names_target(bounded):
+        raw = path.read_bytes()
+        read = file_ingest.packed_files.read_file(
+            file_reader(path.name, declared=True), path, size=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
+            source=SimpleNamespace(parser_options={}), source_path=path.name, workspace_id='ws-test', geometry=geometry)
+        assert read.outcome.disposition == 'parsed' and names_target(read.result.retained_units)
+        if not names_target(packed.passage.text for packed in read.packed.passages):
             break
     else:
-        pytest.fail('the reference did not cross canonical sizing in the exercised parser output')
+        pytest.fail('the reference did not cross a passage boundary in the exercised reader output')
     served_config = get_context().config()
     config = Config(repo_root=root, config_path=None, index_path=base,
                     memory_root=served_config.memory_root, workspace_id='ws-test',

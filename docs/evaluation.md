@@ -43,35 +43,35 @@ artifacts, inputs and hardware; they do not prove every supported device has the
 same latency or ranking. Use [limitations](limitations.md) when interpreting
 those results for a new installation.
 
-## Public parser-equivalence rerun
+## Public reader-fidelity rerun
 
 From a source checkout with the development environment prepared and `src` on
-`PYTHONPATH`, use isolated Daecore home, control and model directories, then run:
+`PYTHONPATH`, run:
 
 ```text
-python -m tests._helpers.equivalence_corpus
+python -m pytest tests/indexing/test_fidelity_routes.py tests/documents/test_fidelity.py
 ```
 
-This uses committed public parser fixtures. It compares the parser Daecore picks
-automatically with the extractor for each fixture's labelled shape:
+These use the committed
+[fidelity set](https://github.com/tuan-hg/daecore/blob/main/tests/fixtures/parser/fidelity/README.md):
+authored inputs with a handwritten key naming what each reader must find in its
+input and what it may leave out.
 
-- chunk content and count must agree;
-- existing metadata must be kept, and permitted missing metadata can be filled;
-- the automatic parser's diagnostic trace is left out of the comparison.
+- Every authored file goes through each build route, and each route must store
+  exactly the passages the file's reader and the packer give.
+- The reader's units, facts and values must pass the key, and every unit must
+  reach a passage.
+- A file its reader does not parse must be left out for the reader's own reason.
+- The checker itself is tested on near misses: the right words at the wrong place,
+  a value from another row, or a fact without its cell must fail.
 
-The check fails on an empty label set, a missing fixture, a parsing exception, a
-failed parse, a malformed record or different chunk output. A successful empty
-parse can match another successful empty parse, but matching chunks cannot hide
-a reported parsing failure.
+The tests run under pytest's isolated homes and need no private evaluation data.
+They are not an installed CLI command.
 
-The command prints each fixture's result and exits successfully only when the
-comparison passes. It needs no model downloads or private evaluation data, and it
-is not an installed CLI command.
-
-This is **parser equivalence**: not a reproduction of private retrieval scores, a
+This is **reader fidelity**: not a reproduction of private retrieval scores, a
 model benchmark or a measurement of agent benefit. The
-[regression tests](https://github.com/tuan-hg/daecore/blob/main/tests/indexing/test_parser_equivalence.py)
-show the comparison, and the
+[route test](https://github.com/tuan-hg/daecore/blob/main/tests/indexing/test_fidelity_routes.py)
+shows the comparison, and the
 [development test guide](https://github.com/tuan-hg/daecore/blob/main/docs/development/tests.md)
 covers the source environment.
 

@@ -18,11 +18,10 @@ configuration input.
     name = "decisions"                          # required ingestion/provenance identifier
     path = "docs/decisions"                     # required: one file, or a folder that lists `files`
     files = ["*.md"]                            # .gitignore lines read from that folder
-    [sources.parser_options]                    # passed verbatim to the shape extractor
-    labels = ["TRAP", "PATTERN"]
+    [sources.parser_options]                    # read by the file's reader
+    title_field = "name"
 
-    # NB: there is no `parser =` field. Every source is chunked by the universal
-    # auto parser, which detects each file's shape internally.
+    # NB: there is no `parser =` field. Each file is read by the reader for its format.
 
 """
 from __future__ import annotations

@@ -5,7 +5,6 @@ import pytest
 from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
 from daecore.eligibility import DiscoveredFile, ExcludedPath, consider_discovered, walk_discovered
 from daecore.ignore_policy import WorkspaceIgnore
-from daecore.parsers.auto import detect_shape
 
 
 @pytest.mark.parametrize("suffix", [".adoc", ".markdown", ".mdx", ".org", ".rst"])
@@ -39,13 +38,3 @@ def test_declaration_only_formats_are_never_discovered(tmp_path, suffix, folder)
 
     selected, _, coverage = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path))
     assert coverage.complete and selected == []
-
-
-@pytest.mark.parametrize("suffix", [".adoc", ".org", ".rst"])
-def test_non_markdown_markup_uses_plaintext_dispatch(tmp_path, suffix):
-    path = tmp_path / f"guide{suffix}"
-
-    verdict = detect_shape(path, "Guide\n=====\n\nUseful prose.\n")
-
-    assert verdict.shape == "plaintext_blocks"
-    assert verdict.band == "CONFIDENT"

@@ -1,3 +1,0 @@
-These are plain text notes with no markdown structure at all. The plaintext
-blocks parser treats this as fixed-size overlapping blocks. There is more than
-thirty characters here so the single block is retained as one chunk.
