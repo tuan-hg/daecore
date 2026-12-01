@@ -204,18 +204,17 @@ def diagrams() -> list[Diagram]:
         f'fused into one order of up to {pool} candidates and reranked when a reranker is serving. With calibrated '
         f'scores, the results at {useful}% or higher are kept, {floor} to {ceiling}; without, up to {unconfirmed} '
         f'return marked unconfirmed.')
-    search.node('q', 0, 1, ['Question', 'recall or CLI search'], 'end')
-    search.node('scope', 1, 1, ['Scope', 'workspace documents', '+ all memory'])
-    search.node('meaning', 2, 0.25, ['Meaning search', 'query embedding'])
-    search.node('words', 2, 1.75, ['Word search', 'keyword index'])
-    search.node('fusion', 3, 1, ['Fusion', 'one shared order,', f'up to {pool} candidates'])
-    search.node('rerank', 4, 1, ['Rerank', 'when a reranker', 'is serving'])
-    search.node('keep', 5, 0.25, [f'Keep if ≥ {useful}%', 'likely to be useful,', f'{floor} to {ceiling} results'],
+    search.node('q', 0, 1, ['Question', 'workspace files', '+ all memory'], 'end')
+    search.node('meaning', 1, 0.25, ['Meaning search', 'query embedding'])
+    search.node('words', 1, 1.75, ['Word search', 'keyword index'])
+    search.node('fusion', 2, 1, ['Fusion', 'one shared order,', f'up to {pool} candidates'])
+    search.node('rerank', 3, 1, ['Rerank', 'when a reranker', 'is serving'])
+    search.node('keep', 4, 0.25, [f'Keep if ≥ {useful}%', 'likely to be useful,', f'{floor} to {ceiling} results'],
                 'accent')
-    search.node('fallback', 5, 1.75, [f'Return up to {unconfirmed}', 'no usable scores,', 'marked unconfirmed'],
+    search.node('fallback', 4, 1.75, [f'Return up to {unconfirmed}', 'no usable scores,', 'marked unconfirmed'],
                 'quiet')
-    search.node('reply', 6, 1, ['Reply', 'evidence with ids,', 'sources, notices'], 'end')
-    for a, b in (('q', 'scope'), ('scope', 'meaning'), ('scope', 'words'), ('meaning', 'fusion'),
+    search.node('reply', 5, 1, ['Reply', 'evidence with ids,', 'sources, notices'], 'end')
+    for a, b in (('q', 'meaning'), ('q', 'words'), ('meaning', 'fusion'),
                  ('words', 'fusion'), ('fusion', 'rerank'), ('rerank', 'keep'), ('keep', 'reply'),
                  ('fallback', 'reply')):
         search.edge(a, b)

@@ -16,7 +16,7 @@ The route a relevance search takes, which the sections below follow:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/search-dark.svg">
-  <img src="../../assets/diagrams/search-light.svg" alt="A question is scoped to the workspace documents and all memory, searched by meaning and by words, fused into one order of up to 50 candidates and reranked when a reranker is serving. With calibrated scores, the results at 75% or higher are kept, 3 to 20; without, up to 10 return marked unconfirmed." width="1062">
+  <img src="../../assets/diagrams/search-light.svg" alt="A question is scoped to the workspace documents and all memory, searched by meaning and by words, fused into one order of up to 50 candidates and reranked when a reranker is serving. With calibrated scores, the results at 75% or higher are kept, 3 to 20; without, up to 10 return marked unconfirmed." width="914">
 </picture>
 
 ## Start with an evidence question
