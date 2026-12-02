@@ -6,6 +6,7 @@ account for what was left out or read past.
 """
 from __future__ import annotations
 
+import codecs
 import io
 import re
 from functools import cache
@@ -218,8 +219,10 @@ def html(data: bytes) -> NativeBuilder:
     """A static page's main region, or its whole body: headings at any depth, blocks, tables with their spans."""
     from lxml import etree
 
-    unicode_bom = data.startswith((b'\xff\xfe', b'\xfe\xff'))
-    head = decode_text(data[:32768], final=len(data) <= 32768).text
+    opening = decode_text(data[:32768], final=len(data) <= 32768)
+    head = opening.text
+    # A byte-order mark names UTF-16 or UTF-32, in either byte order, and the parser reads such a page itself.
+    unicode_bom = (opening.encoding or '').startswith(('utf-16', 'utf-32'))
     if not re.search(r'<(?:!doctype\s+html|html|head|body|article|main|section|h[1-6]|p|div|table)\b', head, re.I):
         raise ExtractionRefused('format_mismatch', 'malformed')
     encoding = None
@@ -230,6 +233,7 @@ def html(data: bytes) -> NativeBuilder:
             encoding = 'utf-8'
         except UnicodeDecodeError:
             pass  # The HTML parser handles declared and legacy encodings.
+    data, encoding, stand_in = _without_nul(data, head, encoding, wide=unicode_bom)
     parser = etree.HTMLParser(encoding=encoding, no_network=True, recover=True, huge_tree=False, remove_comments=True)
     root = etree.fromstring(data, parser)
     if any('Excessive depth' in error.message or 'Resource limit exceeded' in error.message
@@ -238,7 +242,7 @@ def html(data: bytes) -> NativeBuilder:
     if root is None:
         raise ExtractionRefused('malformed_HTML', 'malformed')
     check_tree(root)
-    builder = NativeBuilder('html')
+    builder = NativeBuilder('html', stand_in=stand_in)
     # libxml's HTML4 parser reports valid HTML5 elements as unknown tags; any other error is damage it read past.
     if any(error.level >= 2 and error.type_name != 'HTML_UNKNOWN_TAG' for error in parser.error_log):
         builder.recover('HTML_markup_errors')
@@ -253,6 +257,56 @@ def html(data: bytes) -> NativeBuilder:
     base = next((element.get('href') for element in root.iter('base') if element.get('href') is not None), '')
     _HtmlWalk(builder, base, region).walk(root)
     return builder
+
+
+def _without_nul(data: bytes, head: str, encoding: str | None, *, wide: bool) -> tuple[bytes, str | None, str | None]:
+    """The page, the encoding to parse it in, and the character standing in for its NULs.
+
+    The HTML parser ends an attribute at a NUL and turns one in text into a space, so a NUL in a link would cut
+    every word after it. A page holding one is decoded here and each NUL replaced by a private-use character the
+    page does not use; the builder counts that character as the NUL it stands for. A page in UTF-16 or UTF-32 is
+    full of zero bytes and is left to the parser, as is a page using every private-use character.
+    """
+    if b'\x00' not in data or wide:
+        return data, encoding, None
+    codec = _declared_codec(head) or encoding or _undeclared_codec(data)
+    if codec.startswith(('utf-16', 'utf-32')):
+        return data, encoding, None
+    text = data.decode(codec, errors='replace')
+    # A character reference the parser expands, such as &#xE000;, names a character too.
+    named = {int(hexadecimal, 16) if hexadecimal else int(decimal)
+             for hexadecimal, decimal in _CHARACTER_REFERENCE.findall(text)}
+    stand_in = next((chr(code) for code in range(0xE000, 0xF900) if chr(code) not in text and code not in named),
+                    None)
+    if stand_in is None:
+        return data, encoding, None
+    return text.replace('\x00', stand_in).encode('utf-8'), 'utf-8', stand_in
+
+
+_DECLARED_CHARSET = re.compile(
+    r'<meta\b[^>]*?charset\s*=\s*["\']?\s*([\w.:-]+)|<\?xml\b[^>]*?encoding\s*=\s*["\']?\s*([\w.:-]+)', re.I)
+_CHARACTER_REFERENCE = re.compile(r'&#(?:[xX]([0-9A-Fa-f]{1,6})|([0-9]{1,7}))')
+
+
+def _declared_codec(head: str) -> str | None:
+    """The codec a page's own declaration names, a meta charset or an XML declaration; None for none, or for a
+    label no codec answers to."""
+    found = _DECLARED_CHARSET.search(head)
+    if found is None:
+        return None
+    try:
+        return codecs.lookup(found.group(1) or found.group(2)).name
+    except LookupError:
+        return None
+
+
+def _undeclared_codec(data: bytes) -> str:
+    """The codec of a page that declares none it can use: UTF-8 when its bytes are UTF-8, else Latin-1."""
+    try:
+        data.decode('utf-8')
+    except UnicodeDecodeError:
+        return 'latin-1'
+    return 'utf-8'
 
 
 def _main_region(root):

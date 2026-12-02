@@ -85,10 +85,12 @@ class Cell:
 class NativeBuilder:
     """Assemble one native document in the decoder: its text, units, links, anchors and notes."""
 
-    def __init__(self, format: str):
+    def __init__(self, format: str, *, stand_in: str | None = None):
         if format not in FORMATS:
             raise ValueError(f'unknown native format: {format}')
         self.format = format
+        # A character the decoder put where its input held a NUL its parser cannot keep: it counts as that NUL.
+        self._stand_in = stand_in
         self._parts: list[str] = []
         self._length = 0
         self._bytes = 0
@@ -102,8 +104,13 @@ class NativeBuilder:
 
     # Text ---------------------------------------------------------------------------------------------------
 
+    def _restored(self, text: str) -> str:
+        """The text with each stand-in back as the NUL it stands for."""
+        return text.replace(self._stand_in, '\x00') if self._stand_in and text else text
+
     def _clean(self, text: str, *, single_line: bool) -> str:
         """Normalized line ends, and U+FFFD, counted, for each character the text cannot hold."""
+        text = self._restored(text)
         text, replaced = _UNWRITABLE.subn('�', text.replace('\r\n', '\n').replace('\r', '\n'))
         self._replaced += replaced
         return re.sub(r'\s+', ' ', text) if single_line else text
@@ -139,12 +146,13 @@ class NativeBuilder:
                 text = self._clean(piece, single_line=single_line)
             elif piece[0] == 'link':
                 text = self._clean(piece[1], single_line=single_line)
-                target = piece[2]
+                target = self._restored(piece[2])
                 if text.strip() and target and len(target) <= TARGET_CHARS and not _UNUSABLE.search(target):
                     links.append((length, length + len(text), target))
             elif piece[0] == 'anchor':
-                if piece[1] and not _UNUSABLE.search(piece[1]):
-                    anchors.append((length, piece[1][:NAME_CHARS]))
+                name = self._restored(piece[1])
+                if name and not _UNUSABLE.search(name):
+                    anchors.append((length, name[:NAME_CHARS]))
                 continue
             else:
                 raise ValueError(f'unknown inline piece: {piece[0]}')
@@ -281,6 +289,7 @@ class NativeBuilder:
 
     def anchor(self, name: str) -> None:
         """A named destination between units: it lands at the start of the next unit."""
+        name = self._restored(name)
         if name and not _UNUSABLE.search(name):
             self._pending.append(name[:NAME_CHARS])
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import re
@@ -388,6 +389,64 @@ def test_a_link_around_the_main_region_gives_its_blocks_its_target(tmp_path):
     assert outcome.text == 'Title\n\nWords'
     assert [(outcome.text[link.span.start:link.span.end], link.target) for link in outcome.result.links] == [
         ('Title', 'card.html'), ('Words', 'card.html')]
+
+
+def _replaced(outcome) -> int:
+    return sum(note.extent for note in outcome.result.notes if note.reason == 'replaced_characters')
+
+
+@pytest.mark.parametrize('charset', ['', '<meta charset="windows-1252">'])
+def test_a_nul_in_a_web_page_is_replaced_and_counted_and_cuts_nothing(tmp_path, charset):
+    path = tmp_path / 'nul.html'
+    encoding = 'cp1252' if charset else 'utf-8'
+    path.write_bytes((f'<html><head>{charset}</head><body><p>Caf\u00e9 one\x00two.</p>'
+                      '<p><a href="x\x00y.html">Link words</a> and <a href="kept.html">kept</a>.</p>'
+                      '<p id="t\x00ail">Tail words.</p></body></html>').encode(encoding))
+    outcome = decoded(path)
+    # The NUL in the text is the one replaced character; the page reads on past the NUL in the link.
+    assert outcome.text == 'Caf\u00e9 one\ufffdtwo.\n\nLink words and kept.\n\nTail words.'
+    assert _replaced(outcome) == 1
+    # A link target or anchor name holding a NUL is no target or name; its words stay.
+    assert [link.target for link in outcome.result.links] == ['kept.html']
+    assert outcome.result.anchors == ()
+
+
+def test_a_page_using_a_private_character_keeps_it_beside_a_replaced_nul(tmp_path):
+    path = tmp_path / 'private.html'
+    path.write_bytes('<html><body><p>Icon \ue000 then\x00 end.</p></body></html>'.encode('utf-8'))
+    outcome = decoded(path)
+    assert outcome.text == 'Icon \ue000 then\ufffd end.' and _replaced(outcome) == 1
+
+
+def test_a_private_character_a_reference_names_is_kept_beside_a_replaced_nul(tmp_path):
+    path = tmp_path / 'referenced.html'
+    path.write_bytes(b'<html><body><p>Hex &#xE000; decimal &#57345; bare &#xE002 then\x00 end.</p>'
+                     b'<p><a href="icon\xee\x80\x80.html">kept</a></p></body></html>')
+    outcome = decoded(path)
+    # Each referenced character stays itself; only the NUL is replaced and counted.
+    assert outcome.text == 'Hex \ue000 decimal \ue001 bare \ue002 then\ufffd end.\n\nkept'
+    assert _replaced(outcome) == 1 and [link.target for link in outcome.result.links] == ['icon\ue000.html']
+
+
+@pytest.mark.parametrize('codec', ['utf-16-le', 'utf-16-be', 'utf-32-le', 'utf-32-be'])
+def test_a_page_in_utf16_or_utf32_is_read_whole_by_its_byte_order_mark(tmp_path, codec):
+    path = tmp_path / 'wide.html'
+    mark = {'utf-16-le': codecs.BOM_UTF16_LE, 'utf-16-be': codecs.BOM_UTF16_BE,
+            'utf-32-le': codecs.BOM_UTF32_LE, 'utf-32-be': codecs.BOM_UTF32_BE}[codec]
+    path.write_bytes(mark + '<html><body><p>Caf\u00e9 report.</p></body></html>'.encode(codec))
+    outcome = decoded(path)
+    assert outcome.text == 'Caf\u00e9 report.' and _replaced(outcome) == 0
+
+
+@pytest.mark.parametrize('declaration', ['<meta charset="unknown-x">', ''])
+def test_a_nul_page_is_decoded_by_its_declaration_only(tmp_path, declaration):
+    path = tmp_path / 'declared.html'
+    # A label no codec answers to declares nothing; words that only look like a declaration declare nothing.
+    path.write_bytes((f'<html><head>{declaration}</head><body><p>Example: encoding=ascii, Caf\u00e9.</p>'
+                      '<p>A<a href="x\x00y.html">link</a> and the words after it.</p></body></html>').encode())
+    outcome = decoded(path)
+    assert outcome.text == 'Example: encoding=ascii, Caf\u00e9.\n\nAlink and the words after it.'
+    assert _replaced(outcome) == 0 and outcome.result.links == ()
 
 
 def test_html_row_spans_stay_inside_their_row_group(tmp_path):
