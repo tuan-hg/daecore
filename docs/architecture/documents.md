@@ -30,16 +30,17 @@ a workspace implies it only for Claude Code's memory of that project.
 The [shared format policy](https://github.com/tuan-hg/daecore/blob/main/src/daecore/document_formats.py)
 defines automatic discovery for Markdown, text markup (reStructuredText,
 AsciiDoc and Org), PDF, DOCX and PPTX, the same in every folder. Markdown
-receives structural parsing; the other text markup forms
-are read as plain text rather than through full language-specific renderers.
+receives structural parsing; the other text markup forms keep their headings
+and literal blocks, without the directives and macros a full language-specific
+renderer would expand.
 [Document formats](../reference/document-formats.md) lists the content
 each provider extracts and its limits.
 
 Plain `.txt` files, logs, HTML (`.html` and `.htm`), CSV, JSON, JSONL and NDJSON require declared
-sources. Parser support does not automatically make a file eligible for directory
-discovery. This distinction keeps copied text corpora, run logs, structured
-datasets and other machine output from entering ordinary search merely because
-the parser can read them.
+sources. A format having a reader does not make its files eligible for
+directory discovery. This distinction keeps copied text corpora, run logs,
+structured datasets and other machine output from entering ordinary search
+merely because Daecore can read them.
 
 Document providers validate the captured file's format and extract its text
 before the file is taken. They run in a separate process with a time
@@ -98,17 +99,14 @@ layer has a stored reason explaining why it has no searchable passages.
 
 Every route reads a file the same way: a build, a single-file update and
 `daecore sync`. The [file reader](https://github.com/tuan-hg/daecore/blob/main/src/daecore/retrieval/file_ingest.py)
-copies the file to a private place while checking it, the parser reads that
+copies the file to a private place while checking it, its reader reads that
 copy rather than a later version fetched by name, and the file's record keeps
-the fingerprint of the bytes that were parsed.
+the fingerprint of the bytes that were read.
 
-PDF, HTML, DOCX and PPTX extraction shares one bounded decoder within a build.
-Capture and parsing reuse a disk-backed result only for matching source bytes
-and format. Each document keeps its own 30-second deadline. The memory limit
-belongs to the decoder process, which is recycled after 32 inputs; a memory
-limit or failure in a reused decoder counts only after a fresh decoder repeats
-it. A document over its own limit stops only its decoder, and the next document
-starts a fresh one.
+Each PDF, HTML, DOCX or PPTX file is read by a decoder process of its own,
+which ends with that read, so a document over its limit stops only its own
+decoder. Each read has a 30-second deadline and a 512 MiB allocation limit.
+A decoded result is reused only for the same source bytes and format.
 
 Files can still change while a build runs, and such edits never stop it. A file
 saved while it is read is read once more; one that keeps changing keeps its last
@@ -185,7 +183,8 @@ selected file contributed all of its text.
 The [packer](https://github.com/tuan-hg/daecore/blob/main/src/daecore/chunking/packer.py)
 cuts a document along its sections: each passage opens with a short frame,
 the file's title and the headings above it, followed by whole units of the
-document, and every passage records where each of its characters came from.
+document, and every passage records where each of its own characters lies in
+the file.
 Records keep their identifying row, record or line label. The frame is recorded
 explicitly, so display and citation know which characters are context and which
 are the file's own words.
@@ -214,11 +213,11 @@ headings contribute anchors inside their containing section; they do not become
 ordinary top-level outline entries. Plain-text documents retain a whole-file
 entry rather than invented headings.
 
-Extracted documents store their extraction details separately from this Markdown
-representation. Inspection can therefore identify the original PDF, HTML,
-Word or PowerPoint source and its locations without presenting the projection
-as the original file. Source edits replace the current projection; document
-revision history remains source-owned.
+Extracted documents store their extraction details beside the decoded text.
+Inspection can therefore identify the original PDF, HTML, Word or PowerPoint
+source and its locations without presenting the decoded text as the original
+file. Source edits replace the current decoded text; document revision history
+remains source-owned.
 
 An agent without file access can pass a returned `doc_` id to `inspect` to read
 that indexed file or heading subtree as text. MCP pages stay within 24,000

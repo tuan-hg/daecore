@@ -15,7 +15,7 @@ For file exclusions, see [ignore rules and declared-source exclusions](../config
 | Format | Extensions | Discovery | Content |
 |---|---|---|---|
 | Markdown | `.md`, `.markdown`, `.mdx` | Automatic | Text, headings, lists, tables and written links |
-| Text markup | `.rst`, `.adoc`, `.org` | Automatic | Text; markup-specific rendering is not performed |
+| Text markup | `.rst`, `.adoc`, `.org` | Automatic | Text, headings and literal blocks; directives and macros are not expanded |
 | Plain text | `.txt` | Declared sources | Text |
 | PDF | `.pdf` | Automatic | Existing text, with page locations |
 | Local HTML | `.html`, `.htm` | Declared sources | Static text, headings, lists, tables with merged cells and written links; only the main region of a page that marks one |
@@ -53,7 +53,7 @@ a damaged font map gives, becomes the replacement character (U+FFFD), and
 |---|---|
 | PDF | OCR, images, drawings, non-link annotations and visual layout reconstruction. Multi-column reading order and unusual font encodings can be imperfect. |
 | HTML | Script-generated content, CSS layout, external resources, embedded objects and explicitly hidden content. Stylesheets are not evaluated. When a page marks a `main` or `article` region, the rest of the page, such as navigation and footers, is left out and counted. |
-| Word | Comments and editing history; footnotes, endnotes, text boxes, drawings, equations and embedded objects; text that Word's own setting hides, counted in characters. Automatic list numbering is not reconstructed; list text remains. |
+| Word | Comments and editing history; footnotes, endnotes, text boxes, drawings, equations and embedded objects; text that Word's own setting hides, counted in characters. Where a character style and a paragraph style both set hiding, Word shows the text, but Daecore still leaves it out. Automatic list numbering is not reconstructed; list text remains. |
 | PowerPoint | Images, charts, SmartArt, equations, embedded media and text supplied only by masters or layouts. Text follows stored shape order. |
 
 Word extraction includes inserted text and excludes tracked deletions, including
@@ -89,11 +89,12 @@ inferred from similar wording.
 
 ## Extraction limits
 
-Each document is decoded separately. A document over one of these limits is
-left out as unsupported, with the exact limit recorded, and indexing continues
-with the other files. Truncated text is never published as a complete result,
-and the document's earlier indexed copy is removed so the index matches the
-files. Indexing ends with a count of left-out files that points to
+Each document is decoded separately. A document over its time or memory limit
+records a failed attempt, keeps its earlier passages and is read again later. A
+document over any other limit is left out as unsupported, with the exact limit
+recorded, and indexing continues with the other files. Truncated text is never
+published as a complete result, and the left-out document's earlier indexed copy
+is removed so the index matches the files. Indexing ends with a count of left-out files that points to
 `daecore sources`. A decoder that fails or cannot be stopped records a failed
 attempt for that document, which keeps its earlier passages and is read again
 later. The workspace-wide capture budget still stops the operation and keeps the

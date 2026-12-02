@@ -130,7 +130,7 @@ folder and below it, or `files = ["/*"]` for the folder's own files only.
 | `files` | list of strings | Required for a folder and refused for a file: the files the folder source takes, as `.gitignore` lines relative to that folder. |
 | `parser_options` | table | Options for the files' readers: `title_field`, `date_field`, `lead_field`, `title_from_filename`, `date_from_filename`, `doc_title_from_first_h1` and `csv_rows_per_chunk`. The earlier `labels` and `chunking` options are reported and ignored. |
 
-The parser is selected automatically; there is no `parser` setting. Paths must
+Each file's reader is chosen by its format; there is no `parser` setting. Paths must
 stay within the workspace. Avoid overlapping source declarations: incremental
 updates use first-match ownership, and Doctor reports overlaps.
 

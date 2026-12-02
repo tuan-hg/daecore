@@ -138,6 +138,8 @@ Other identities follow these rules:
   the section's text as the file's stored document holds it. Every passage
   of the instance carries the same digest, so a change to how input is read
   changes the digest, and cutting the section into other passages does not.
+  A CSV, JSON or log file has no sections: each of its passages is an input
+  of its own, digested from its text.
 
 ## Changing a contract
 
