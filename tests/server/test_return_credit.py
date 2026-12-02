@@ -12,6 +12,7 @@ from daecore.memory.store import MemoryStore
 from daecore.server.return_credit import record_against_current_corpus, returned_links
 from daecore.time_utils import format_time
 from tests._helpers.evidence_ids import corp_ref
+from tests.server.test_recall_embedder_degradation import recall_boundary as recall_boundary
 
 NOW = datetime(2026, 9, 8, tzinfo=UTC)
 
@@ -66,6 +67,28 @@ def test_below_threshold_fill_is_recorded_without_lifecycle_credit(store):
     result = store.record_return(response_id='resp_fill', occurrence=_occurrence(), links=list(links), now=NOW)
     assert result['credited'] == []
     assert store.database.query_occurrence_count_for_record(record.id) == 1
+
+
+def test_recall_hands_a_reply_it_did_not_mark_confident_to_the_recorder(recall_boundary, monkeypatch):  # noqa: F811 - imported fixture
+    import asyncio
+
+    from daecore.server import return_credit
+    from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite
+    from daecore.server.tools.recall import recall
+
+    recorded = []
+    monkeypatch.setattr(return_credit, 'record_written', lambda recalled, _serving: recorded.append(recalled))
+    write = ResponseWrite()
+    ctx = SimpleNamespace(request_context=SimpleNamespace(
+        request=SimpleNamespace(scope={RESPONSE_WRITE_SCOPE_KEY: write}), request_id=7))
+    reply = recall('deployment rollback', id_prefix=['corp_'], ctx=ctx)
+    text = reply.content[0].text
+    assert json.loads(text)['relevance'] == 'unconfirmed'  # A confident reply leaves the field out.
+    write.append(json.dumps({'jsonrpc': '2.0', 'id': 7, 'result': {'content': [{'type': 'text', 'text': text}]}}).encode())
+    asyncio.run(write.finish())
+    assert len(recorded) == 1
+    assert [(link['memory_id'], link['final_rank']) for link in recorded[0].links] == [
+        (corp_ref('embedder-degradation'), 1)]
 
 
 def test_written_top_ten_return_moves_lifecycle_once_and_records_atomic_history(store):

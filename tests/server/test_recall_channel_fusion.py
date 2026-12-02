@@ -1106,7 +1106,8 @@ def test_native_recall_repeats_execution_and_focus_changes_only_presentation(fus
     assert len(reranker.calls) == len(FOCUS_VALUES) + 1
     assert all(call == reranker.calls[0] for call in reranker.calls)
     assert embeddings == ['memory and corpus evidence'] * (len(FOCUS_VALUES) + 1)
-    assert all(receipt['eligible'] is False for receipt in receipts), 'uncalibrated results cannot earn relevance credit'
+    assert [receipt['eligible'] for receipt in receipts] == [True] * (len(FOCUS_VALUES) + 1), (
+        'every reply that delivers results is recorded, confident or not')
 
 
 def test_native_query_accounting_includes_every_computed_candidate(fused_recall, monkeypatch):

@@ -113,8 +113,7 @@ async def retrieval(request):
                 request=request, requester='cli',
                 retrieval_identity=(execution.response.ranking or {}).get('identity'),
                 eligible=(execution.response.ok and parsed.mode == 'search'
-                          and execution.bundle is not None
-                          and execution.bundle['selection']['status'] == 'confident'),
+                          and execution.bundle is not None and bool(execution.bundle['items'])),
             )
             # JSONResponse encodes here, inside the same timed and admitted worker.
             status = 200

@@ -834,6 +834,38 @@ asyncio.run(main())
     assert result.stdout.splitlines() == ['body entered', 'timeout returned']
 
 
+def _one_memory_search(parsed, *, confident):
+    """A search that delivers one saved memory, which the selector marks confident or not."""
+    from daecore.server.reads import execution as read_execution
+
+    probability = .9 if confident else .2
+    item = {
+        'reference': 'mem_' + 'a' * 64, 'kind': 'owned_memory', 'channel': 'memory',
+        'memory_revision': ABSENT_REVISION,
+        'rank': 1, 'score': .9, 'score_kind': 'reranker', 'excerpt': 'evidence',
+        'source': None, 'source_path': None, 'section_path': None, 'origin': 'authored',
+        'annotations': [], 'evidence': {},
+        'fused_rank': 0, 'hybrid_rank': 0, 'pending_projection': False,
+        'usefulness_probability': probability, 'selection_confident': confident, 'search_text_id': None,
+        'provenance': [], 'provenance_count': 1, 'original_length': 8,
+        'truncated': False, 'origin_workspace_ids': None, 'recorded_at': None, 'time_basis': None, 'created_at': None,
+    }
+    selection = {'policy': 'relevance-threshold', 'status': 'confident' if confident else 'low_confidence_best_available',
+                 'depth': 1, 'calibration_id': 'b' * 64, 'estimated_precision': probability}
+    response = RetrievalResponse.success_search(
+        parsed, items=[item], pending=[], selection=selection,
+        ranking={'pipeline': 'hybrid_rerank', 'fusion': 'rrf', 'embedder': 'embedder',
+                 'reranker': 'reranker', 'reranker_state': 'served', 'generation': 1,
+                 'index_signature': 'a' * 16, 'memory_pipeline': 'memory_hybrid', 'identity': 'f' * 64},
+        channels={name: {'attempted': True, 'delivered': int(name == 'memory'),
+                         'degraded': False, 'reason': None} for name in ('corpus', 'memory')},
+    )
+    return read_execution.RetrievalExecution(parsed, response, bundle={
+        'query': parsed.query, 'selection': selection,
+        'items': [{**item, 'memory_id': item['reference']}],
+    })
+
+
 @pytest.mark.parametrize('block_at', ['retrieval', 'encoding', 'finished_late'])
 def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_probe, block_at):
     import threading
@@ -869,31 +901,7 @@ def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_p
     def execute(parsed):
         if block_at in ('retrieval', 'finished_late'):
             block()
-        item = {
-            'reference': 'mem_' + 'a' * 64, 'kind': 'owned_memory', 'channel': 'memory',
-            'memory_revision': ABSENT_REVISION,
-            'rank': 1, 'score': .9, 'score_kind': 'reranker', 'excerpt': 'evidence',
-            'source': None, 'source_path': None, 'section_path': None, 'origin': 'authored',
-            'annotations': [], 'evidence': {},
-            'fused_rank': 0, 'hybrid_rank': 0, 'pending_projection': False,
-            'usefulness_probability': .9, 'selection_confident': True, 'search_text_id': None,
-            'provenance': [], 'provenance_count': 1, 'original_length': 8,
-            'truncated': False, 'origin_workspace_ids': None, 'recorded_at': None, 'time_basis': None, 'created_at': None,
-        }
-        selection = {'policy': 'relevance-threshold', 'status': 'confident', 'depth': 1,
-                     'calibration_id': 'b' * 64, 'estimated_precision': .9}
-        response = RetrievalResponse.success_search(
-            parsed, items=[item], pending=[], selection=selection,
-            ranking={'pipeline': 'hybrid_rerank', 'fusion': 'rrf', 'embedder': 'embedder',
-                     'reranker': 'reranker', 'reranker_state': 'served', 'generation': 1,
-                     'index_signature': 'a' * 16, 'memory_pipeline': 'memory_hybrid', 'identity': 'f' * 64},
-            channels={name: {'attempted': True, 'delivered': int(name == 'memory'),
-                             'degraded': False, 'reason': None} for name in ('corpus', 'memory')},
-        )
-        return read_execution.RetrievalExecution(parsed, response, bundle={
-            'query': parsed.query, 'selection': selection,
-            'items': [{**item, 'memory_id': item['reference']}],
-        })
+        return _one_memory_search(parsed, confident=True)
 
     render = JSONResponse.render
 
@@ -921,6 +929,20 @@ def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_p
     assert status == 200 and RetrievalResponse.from_payload(payload).ok
     assert len(recorded) == 1 and recorded[0].requester == 'cli'
     assert recorded[0].links[0]['lifecycle_credit'] is True
+
+
+def test_a_search_the_selector_did_not_mark_confident_is_still_recorded(monkeypatch, registry, runtime_probe):
+    from daecore.server import return_credit
+    from daecore.server.reads import execution as read_execution
+
+    recorded = []
+    monkeypatch.setattr(return_credit, 'record_written', lambda recalled, serving: recorded.append(recalled))
+    monkeypatch.setattr(read_execution, 'execute_retrieval', lambda parsed: _one_memory_search(parsed, confident=False))
+    status, payload = _drive(_build_app(monkeypatch), RetrievalRequest.search('query').to_payload())
+    assert status == 200 and RetrievalResponse.from_payload(payload).selection['status'] == 'low_confidence_best_available'
+    # The reply counts as a recall return; its result is not confident, so it can never count as a distinct one.
+    assert len(recorded) == 1
+    assert [(link['memory_id'], link['lifecycle_credit']) for link in recorded[0].links] == [('mem_' + 'a' * 64, False)]
 
 
 @pytest.mark.parametrize('code,retryable,expected_status', [

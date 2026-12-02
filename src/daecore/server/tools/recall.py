@@ -376,7 +376,7 @@ def recall(
         request_id=getattr(request_context, 'request_id', None),
         requester=agent_runtime,
         retrieval_identity=(execution.response.ranking or {}).get('identity'),
-        eligible=bool(delivered) and bundle['selection']['status'] == 'confident',
+        eligible=bool(delivered),
     )
     return result
 
