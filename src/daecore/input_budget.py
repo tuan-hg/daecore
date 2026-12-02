@@ -57,13 +57,6 @@ class MemoryLimitExceeded(DocumentLimitExceeded):
     cause = 'memory_limit'
 
 
-@dataclass(frozen=True)
-class OverLimitInput:
-    """A planned file over its input limit by size alone; it has no copy to read."""
-
-    reason: str
-
-
 def limit_size(size: int) -> str:
     """A byte limit as configured: whole MiB, otherwise exact bytes."""
     return f'{size >> 20} MiB' if size and not size % (1 << 20) else f'{size:,} bytes'
@@ -166,6 +159,6 @@ def check_disk_reserve(directory, source, *, writing: int = 0) -> None:
         raise InputBudgetExceeded(f'{source}: disk reserve exhausted')
 
 
-__all__ = ['MAX_SECTION_CHARS', 'DocumentLimitExceeded', 'InputBudgetExceeded', 'OverLimitInput', 'admit_json',
+__all__ = ['MAX_SECTION_CHARS', 'DocumentLimitExceeded', 'InputBudgetExceeded', 'admit_json',
            'bounded_parse', 'charge', 'check_disk_reserve',
            'document_input_limit', 'limit_size', 'parsing_budget']
