@@ -21,7 +21,7 @@ from daecore.document_extraction.limits import (
     ExtractionRefused,
 )
 from daecore.document_extraction.providers import check_tree
-from daecore.documents.native import Cell, NativeBuilder
+from daecore.documents.native import PART_CHARS, Cell, NativeBuilder
 
 _W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 _R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
@@ -358,10 +358,18 @@ def _written_notes(part, kind: str) -> int:
     return sum(1 for note in root if note.tag == tag and note.get(_W + 'type', 'normal') == 'normal')
 
 
+def _shown_part(partname: str) -> str:
+    """A part's name as its places show it: its path in the package, any control character percent-encoded as its
+    UTF-8 bytes, and a longer name cut to the parent's bound with a ``~`` that keeps a ``..`` step from forming."""
+    name = re.sub(r'[\x00-\x1f\x7f-\x9f]',
+                  lambda match: ''.join(f'%{byte:02X}' for byte in match.group().encode()), partname.lstrip('/'))
+    return name if len(name) <= PART_CHARS else name[:PART_CHARS - 1] + '~'
+
+
 def _word_part(document, builder: NativeBuilder, part, root, label: str | None, styles: _Styles) -> None:
     from docx.text.paragraph import Paragraph
 
-    name = str(part.partname).lstrip('/')
+    name = _shown_part(str(part.partname))
     word = _Word(builder, part, styles)
     pending = label
 

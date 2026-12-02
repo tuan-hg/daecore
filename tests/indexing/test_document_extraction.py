@@ -496,6 +496,43 @@ def test_a_pdf_whose_uri_entry_is_no_dictionary_keeps_its_page_and_links(tmp_pat
     assert [link.target for link in outcome.result.links] == ['https://example.com/guide.html']
 
 
+@pytest.mark.parametrize(('renamed', 'shown'), [
+    ('word/header%20North.xml', 'word/header%20North.xml'),
+    ('word/en-t\u00eate (1).xml', 'word/en-t\u00eate (1).xml'),
+    # A control character is shown percent-encoded, and a name past the bound is cut to it.
+    ('word/header\t1.xml', 'word/header%091.xml'),
+    ('word/' + 'h' * 300 + '.xml', ('word/' + 'h' * 300)[:255] + '~'),
+    # A cut that would end on a `..` step ends on `~` instead; a C1 control is shown as its UTF-8 bytes.
+    ('word/' + 'a' * 248 + '/..header.xml', 'word/' + 'a' * 248 + '/.~'),
+    ('word/header\x851.xml', 'word/header%C2%851.xml'),
+], ids=['escape', 'accent', 'tab', 'long', 'climb', 'c1'])
+def test_a_word_part_named_as_the_package_allows_is_read(tmp_path, renamed, shown):
+    from docx import Document
+
+    document = Document()
+    document.add_paragraph('Body words.')
+    document.sections[0].header.paragraphs[0].text = 'Header words.'
+    saved = tmp_path / 'plain.docx'
+    document.save(saved)
+    with zipfile.ZipFile(saved) as source:
+        package = {name: source.read(name) for name in source.namelist()}
+    header = next(name for name in package if name.startswith('word/header'))
+    package[renamed] = package.pop(header)
+    written = renamed.replace('\t', '&#9;')
+    package['word/_rels/document.xml.rels'] = package['word/_rels/document.xml.rels'].replace(
+        header.removeprefix('word/').encode(), written.removeprefix('word/').encode())
+    package['[Content_Types].xml'] = package['[Content_Types].xml'].replace(
+        ('/' + header).encode(), ('/' + written).encode())
+    path = tmp_path / 'renamed.docx'
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as target:
+        for name, content in package.items():
+            target.writestr(name, content)
+    outcome = decoded(path)
+    # The header is read under its own name; its name never refuses the document.
+    assert outcome.disposition == 'parsed' and 'Header words.' in outcome.text and 'Body words.' in outcome.text
+    assert shown in {unit.location.part for unit in outcome.result.units}
+
+
 def test_html_row_spans_stay_inside_their_row_group(tmp_path):
     path = tmp_path / 'groups.html'
     path.write_text('<html><body><table><tbody><tr><th>Region</th><th>Total</th></tr>'

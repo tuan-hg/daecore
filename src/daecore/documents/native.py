@@ -51,7 +51,9 @@ ROLES = {'page': 'heading', 'slide': 'heading', 'part': 'heading', 'label': 'par
 MEASURES = frozenset({'characters', 'pages', 'slides', 'elements', 'parts', 'annotations', 'links'})
 _LOCATION = {'page': int, 'slide': int, 'block': int, 'part': str}
 _REASON = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,63}')
-_PART = re.compile(r'[A-Za-z0-9._/\-\[\]]{1,256}')
+# A part name as an Office package admits it: a relative path inside the package, here of printable characters.
+PART_CHARS = 256
+_UNPRINTABLE = re.compile(r'[\x00-\x1f\x7f\\\ud800-\udfff]')
 # A link target or anchor name holding a control character or half a character is no target or name.
 _UNUSABLE = re.compile(r'[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]')
 # What document text cannot hold: NUL, and half a character, such as a damaged PDF font map gives.
@@ -361,6 +363,11 @@ def _list(value, limit: int, what: str) -> list:
     return value
 
 
+def _part_name(value: object) -> bool:
+    return (isinstance(value, str) and 0 < len(value) <= PART_CHARS and not value.startswith('/')
+            and not _UNPRINTABLE.search(value) and '..' not in value.split('/'))
+
+
 def _location(value) -> SourceLocation:
     location = _keys(value, set(), set(_LOCATION), 'location')
     if not location:
@@ -371,7 +378,7 @@ def _location(value) -> SourceLocation:
             continue
         if kind is int:
             fields[key] = _int(location[key], 1, 10_000_000, key)
-        elif not isinstance(location[key], str) or not _PART.fullmatch(location[key]):
+        elif not _part_name(location[key]):
             _refuse('part name out of form')
         else:
             fields[key] = location[key]
