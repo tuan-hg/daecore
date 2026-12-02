@@ -5,6 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from daecore.server.reads import exact
+from daecore.server.reads.bucket_listing import group_listing
 from tests._helpers.evidence_ids import stored
 from tests._helpers.replies import rendered, shown_packet
 from tests.server.test_browse_tools import population as population
@@ -105,6 +106,9 @@ def test_only_lists_reading_returns_restart_after_each_delivery_change(populatio
         ('browse', {'order': 'last_returned_by_recall_first'}, True),
         ('fetch_stats', {'where': where, 'group': ['creator_model']}, False),
         ('fetch_stats', {'where': {'distinct_returns': {'min': 0}}, 'group': ['creator_model']}, True),
+        ('fetch_stats', {'where': where, 'group': ['recall_returns_to_client']}, True),
+        ('fetch_stats', {'where': where, 'group': ['creator_model'],
+                         'measure': {'op': 'sum', 'of': 'distinct_returns'}}, True),
     ]
     for change in ('new', 'backdated', 'remove'):
         first = [shown_packet(pop.tools[tool](query=query, workspaces='all')) for tool, query, _ in reads]
@@ -134,6 +138,101 @@ def test_only_lists_reading_returns_restart_after_each_delivery_change(populatio
         assert 'distinct_returns' in newly_shown['record_facts'][0]
         dropped = shown_packet(pop.tools['browse'](query=reads[0][1], workspaces='all', cursor=first[1]['cursor']))
         assert dropped['code'] == 'cursor_stale'
+
+
+def test_recall_groups_count_and_list_the_same_memories(population, monkeypatch):
+    from datetime import timedelta, timezone
+
+    from daecore.local_zone import tzinfo_zone
+    from daecore.time_utils import LocalCalendar
+
+    local = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr('daecore.time_utils.calendar', lambda: local)
+    pop = population
+    # Ten replies listing A (the last is still in June locally), five listing B. A repeated ID adds no reply.
+    for day in range(1, 11):
+        at = '2026-07-01T02:00:00Z' if day == 10 else f'2026-06-{day:02}T12:00:00Z'
+        deliver(pop, [pop.a, pop.a], name=f'a{day}', at=at, client='App A' if day == 1 else 'App B',
+                confident=day in (1, 4))
+    for day, client in enumerate(('unknown', None, 'App B', 'App B', 'App B'), 1):
+        deliver(pop, [pop.b], name=f'b{day}', at=f'2026-07-{day:02}T12:00:00Z', client=client)
+    where = {'id_prefix': ['mem_', 'imp_']}
+    times, distinct = 'times_returned_by_recall', 'distinct_returns'
+    app, month = 'recall_returns_to_client', 'last_returned_by_recall_month'
+    # Only the stored MCP sentinel, not the SQL NULL on the second day, can match this day.
+    unknown = {'returned_by_recall': {'client': None, 'from': '2026-07-01', 'to': '2026-07-01'}}
+    listed = rendered(pop.tools['browse'](query={'where': unknown}, workspaces='all'))
+    assert [item['id'] for item in listed['items']] == [pop.b]
+    for groups, membership in [
+        ([times, distinct], {('10+', '2-4'): {pop.a}, ('5-9', '5-9'): {pop.b}, ('0', '0'): {pop.d},
+                             ('inapplicable', 'inapplicable'): {pop.e}}),
+        ([app, month], {('App A', '2026-06'): {pop.a}, ('App B', '2026-06'): {pop.a},
+                        ('App B', '2026-07'): {pop.b}, (None, '2026-07'): {pop.b},
+                        ('none', None): {pop.d}, ('inapplicable', 'inapplicable'): {pop.e}}),
+    ]:
+        query = {'where': where, 'group': groups}
+        stats = rendered(pop.tools['fetch_stats'](query=query, workspaces='all'))
+        assert stats.get('complete', True) and stats['totals'] == {'records': 4, 'mem_': 3, 'imp_': 1}
+        assert stats['groups']['overlapping'] == (app in groups)
+        buckets = stats['groups']['buckets']
+        assert {tuple(row['key'][g] for g in groups): row['records'] for row in buckets} == {
+            key: len(ids) for key, ids in membership.items()}
+        for row in buckets:
+            listing, _ = group_listing(query, row['key'])
+            result = rendered(pop.tools['browse'](query=listing, workspaces='all'))
+            assert {item['id'] for item in result['items']} == membership[tuple(row['key'][g] for g in groups)]
+        call, = stats['next']
+        assert call['tool'] == 'browse'
+        listed = rendered(pop.tools['browse'](**call['arguments']))
+        assert {item['id'] for item in listed['items']} == membership[tuple(buckets[0]['key'][g] for g in groups)]
+
+    # The app totals overlap. Overall the three saved values are (10,5,0) or (2,5,0).
+    for field, op, overall, both in [
+        (times, 'sum', 15, 15), (times, 'avg', 5, 7.5), (times, 'min', 0, 5), (times, 'max', 10, 10),
+        (distinct, 'sum', 7, 7), (distinct, 'avg', 2.33, 3.5), (distinct, 'min', 0, 2), (distinct, 'max', 5, 5),
+    ]:
+        query = {'where': where, 'group': [app, 'id_prefix'], 'measure': {'op': op, 'of': field}}
+        stats = shown_packet(pop.tools['fetch_stats'](query=query, workspaces='all'))
+        assert stats['measure'] == {'op': op, 'number': field, 'value': overall, 'records': 3}
+        assert stats['totals'] == {'records': 3, 'mem_': 3}
+        assert {(b['key'][app], b['key']['id_prefix']): (b['records'], b['value']) for b in stats['groups']['buckets']} == {
+            ('App A', 'mem_'): (1, 10 if field == times else 2), ('App B', 'mem_'): (2, both),
+            (None, 'mem_'): (1, 5), ('none', 'mem_'): (1, 0)}
+
+
+def test_return_buckets_preserve_the_original_conditions_and_literal_app_names(population):
+    pop = population
+    for i, client in enumerate(('none', 'inapplicable', 'client:none', 'App')):
+        deliver(pop, [pop.a, pop.b] if i == 0 else [pop.a], name=f'reserved{i}',
+                at=f'2026-06-0{i + 1}T12:00:00Z', client=client)
+    app, times = 'recall_returns_to_client', 'times_returned_by_recall'
+    query = {'where': {times: {'max': 4}, 'returned_by_recall': {'client': 'none'}}, 'group': [app, times]}
+    stats = shown_packet(pop.tools['fetch_stats'](query=query, workspaces='all'))
+    keys = {(row['key'][app], row['key'][times]) for row in stats['groups']['buckets']}
+    assert keys == {('client:none', '1'), ('client:none', '2-4'), ('client:inapplicable', '2-4'),
+                    ('client:client:none', '2-4'), ('App', '2-4')}
+    for row in stats['groups']['buckets']:
+        key = row['key']
+        if key[app] != 'client:none':
+            assert group_listing(query, key) is None
+        else:
+            listing, _ = group_listing(query, key)
+            assert listing['where']['returned_by_recall'] == {'client': 'none'}
+        listing, _ = group_listing({'where': {times: {'max': 3}}}, {app: key[app], times: '2-4'})
+        assert listing['where'] == {'returned_by_recall': {'client': key[app].removeprefix('client:')},
+                                    times: {'min': 2, 'max': 3}}
+    month = 'last_returned_by_recall_month'
+    filtered = {'last_returned_by_recall': {'from': '2026-06-04'}}
+    listing, _ = group_listing({'where': filtered}, {month: '2026-06'})
+    assert listing['where'] == {'last_returned_by_recall': {'from': '2026-06-04', 'to': '2026-06-30'}}
+    original = {'returned_by_recall': {'from': '2026-06-01', 'to': '2026-06-30'}}
+    assert group_listing({'where': original}, {app: 'App'}) is None
+    listing, _ = group_listing({'where': original}, {app: 'App', times: '1'})
+    assert listing['where'] == {times: {'min': 1, 'max': 1}, 'returned_by_recall': {
+        'from': '2026-06-01', 'to': '2026-06-30', 'client': 'App'}}
+    listing, _ = group_listing({'where': original}, {app: 'App', month: '2026-06'})
+    assert listing['where'] == {'last_returned_by_recall': original['returned_by_recall'],
+                                'returned_by_recall': {'client': 'App'}}
 
 
 def test_recall_refuses_each_exact_return_control():

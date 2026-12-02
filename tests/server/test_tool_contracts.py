@@ -141,7 +141,7 @@ def _nullable_arguments(schema: dict, path: tuple[str, ...] = ()):
     for name, spec in schema.get('properties', {}).items():
         here = (*path, name)
         branches = spec.get('anyOf', [spec])
-        if {'type': 'null'} in branches:
+        if {'type': 'null'} in branches or 'null' in spec.get('type', ()):
             yield '.'.join(here)
         for branch in branches:
             yield from _nullable_arguments(branch, here)

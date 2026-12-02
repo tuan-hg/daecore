@@ -26,16 +26,19 @@ def replies_sql(*, database: str = 'main', memory_ids_sql: str) -> str:
     """
     if database not in ('main', 'canonical_memory'):
         raise ValueError('unknown canonical database')
+    # MCP writes "unknown" when its host declares no client. The stored delivery still keeps that spelling.
     return (
         f'SELECT l.memory_id, o.occurrence_id, {padded_time_sql("o.created_at")} AS returned_at, '
-        f'o.requester, SUM(l.counted) AS distinct_returns FROM {database}.query_result_links l '
+        "NULLIF(o.requester, 'unknown') AS requester, SUM(l.counted) AS distinct_returns "
+        f'FROM {database}.query_result_links l '
         f'JOIN {database}.query_occurrences o USING(occurrence_id) '
         f"WHERE l.kind='owned_memory' AND l.final_rank BETWEEN 1 AND 20 AND l.memory_id IN ({memory_ids_sql}) "
         'GROUP BY l.memory_id, o.occurrence_id'
     )
 
 
-def facts_sql(*, database: str = 'main', memory_ids_sql: str, matching_reply: str | None = None) -> str:
+def facts_sql(*, database: str = 'main', memory_ids_sql: str, matching_reply: str | None = None,
+              clients: bool = False) -> str:
     """One row per selected memory with returns. A missing row means no returns.
 
     A caller's predicate on a reply tests whether any reply matches, while all replies
@@ -43,9 +46,10 @@ def facts_sql(*, database: str = 'main', memory_ids_sql: str, matching_reply: st
     """
     replies = replies_sql(database=database, memory_ids_sql=memory_ids_sql)
     matched = f', MAX(CASE WHEN {matching_reply} THEN 1 ELSE 0 END) AS matching_reply' if matching_reply else ''
+    recipients = ', json_group_array(DISTINCT requester) AS return_clients' if clients else ''
     return (
         'SELECT memory_id, MAX(returned_at) AS last_returned_by_recall, COUNT(*) AS times_returned_by_recall, '
-        f'SUM(distinct_returns) AS distinct_returns{matched} FROM ({replies}) GROUP BY memory_id'
+        f'SUM(distinct_returns) AS distinct_returns{matched}{recipients} FROM ({replies}) GROUP BY memory_id'
     )
 
 

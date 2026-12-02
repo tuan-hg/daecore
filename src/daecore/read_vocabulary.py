@@ -46,12 +46,19 @@ RETIRED_HOW = ('replaced', 'merged', 'retired_outright', 'unknown', INAPPLICABLE
 CONTRIBUTION_ACTIONS = ('created', 'reaffirmed', 'readopted', 'reinforced', 'annotated', 'corrected', 'reverted',
                         'cited')
 NAME_MATCHES = ('clear', 'possible')
+RETURN_COUNTS = ('times_returned_by_recall', 'distinct_returns')
+RETURN_MONTH = 'last_returned_by_recall_month'
+RETURN_CLIENT = 'recall_returns_to_client'
+RETURN_GROUPS = (*RETURN_COUNTS, RETURN_MONTH, RETURN_CLIENT)
+NO_RETURNS = 'none'
+RETURN_CLIENT_PREFIX = 'client:'
 # The buckets a count splits a number into: each label with its first value and the value after its last.
+_COUNTS = {'0': (0, 1), '1': (1, 2), '2-4': (2, 5), '5-9': (5, 10), '10+': (10, None)}
 BUCKETS: dict[str, dict[str, tuple[int, int | None]]] = {
     'size': {'<500': (0, 500), '500-1999': (500, 2000), '2000-7999': (2000, 8000), '8000+': (8000, None)},
     'lineage_members': {'1': (1, 2), '2': (2, 3), '3-4': (3, 5), '5-9': (5, 10), '10+': (10, None)},
     # The distinct held items a record links, as a link condition's items and the link_items split name them.
-    'items': {'0': (0, 1), '1': (1, 2), '2-4': (2, 5), '5-9': (5, 10), '10+': (10, None)},
+    **dict.fromkeys(('items', *RETURN_COUNTS), _COUNTS),
 }
 # How a whole document was read into the index.
 FORMATS = ('markdown', 'text', 'records')
@@ -84,7 +91,6 @@ class Field:
     limit: int = 200
 
 
-RETURN_COUNTS = ('times_returned_by_recall', 'distinct_returns')
 LATEST_RETURN = 'last_returned_by_recall'
 LATEST_RETURN_FIRST = 'last_returned_by_recall_first'
 RETURN_DAYS = (Field('from', 'day'), Field('to', 'day'))
@@ -163,14 +169,13 @@ NO_LINK = 'none'
 GROUP: tuple[str, ...] = (
     'id_prefix', 'state', 'retired_how', 'recorded_within', *DATE_GROUPS, 'creator_client', 'creator_model',
     'contributor_client', 'contributor_model', 'contributor_action', 'source_provider', 'origin_workspace', 'size',
-    'lineage_members', *LINK_GROUPS, 'named_file', 'document', 'format',
+    'lineage_members', *LINK_GROUPS, 'named_file', 'document', 'format', *RETURN_GROUPS,
 )
 GROUP_MAX = 2
 
 ORDERS = ('newest_first', 'oldest_first', LATEST_RETURN_FIRST)
 # Numbers accepted by each operation.
 NUMBERS = tuple(row.name for row in WHERE if row.shape == 'number')
-MEASURE_NUMBERS = tuple(name for name in NUMBERS if name not in RETURN_COUNTS)
 # What a count can report of a number in place of how many records there are.
 MEASURES = ('sum', 'avg', 'min', 'max')
 
@@ -202,6 +207,13 @@ def bucket(name: str, value: int) -> str:
     return next(label for label, (first, end) in BUCKETS[name].items() if value >= first and (end is None or value < end))
 
 
+def return_client_bucket(client: str | None) -> str | None:
+    """Keep app names distinct from the never-returned and inapplicable buckets."""
+    if client is not None and (client in (NO_RETURNS, INAPPLICABLE) or client.startswith(RETURN_CLIENT_PREFIX)):
+        return RETURN_CLIENT_PREFIX + client
+    return client
+
+
 def field(rows: Iterable[Field], name: str) -> Field:
     """The row named ``name``."""
     return next(row for row in rows if row.name == name)
@@ -209,6 +221,7 @@ def field(rows: Iterable[Field], name: str) -> Field:
 
 __all__ = ['AUTHOR', 'BUCKETS', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'DATE_GROUPS', 'DOCUMENT', 'GROUP', 'GROUP_MAX',
            'FORMATS', 'INAPPLICABLE', 'KINDS', 'LINK', 'LINKED', 'LINK_GROUPS', 'MEASURES', 'MEMORY', 'NO_LINK',
-           'LATEST_RETURN', 'LATEST_RETURN_FIRST', 'MEASURE_NUMBERS', 'NAME_MATCHES', 'NUMBERS', 'ORDERS',
-           'RECORDED_WINDOWS', 'RECORDS', 'RETURN_COUNTS', 'RETURN_WINDOWS',
-           'REQUEST', 'RETIRED_HOW', 'SOURCES', 'STATES', 'WHERE', 'Field', 'Shape', 'bucket', 'field', 'placed']
+           'LATEST_RETURN', 'LATEST_RETURN_FIRST', 'NAME_MATCHES', 'NO_RETURNS', 'NUMBERS', 'ORDERS',
+           'RECORDED_WINDOWS', 'RECORDS', 'RETURN_CLIENT', 'RETURN_CLIENT_PREFIX', 'RETURN_COUNTS', 'RETURN_GROUPS',
+           'RETURN_MONTH', 'RETURN_WINDOWS', 'REQUEST', 'RETIRED_HOW', 'SOURCES', 'STATES', 'WHERE', 'Field', 'Shape',
+           'bucket', 'field', 'placed', 'return_client_bucket']

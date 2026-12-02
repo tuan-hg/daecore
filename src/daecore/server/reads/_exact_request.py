@@ -71,7 +71,9 @@ class Request:
     @property
     def reads_returns(self) -> bool:
         return (self.where.filters_returns or self.return_order is not None
-                or ('record_facts' in self.include and 'mem_' in self.where.lanes))
+                or ('mem_' in self.where.lanes and (
+                    'record_facts' in self.include or any(group in vocabulary.RETURN_GROUPS for group in self.group)
+                    or (self.measure is not None and self.measure[1] in vocabulary.RETURN_COUNTS))))
 
     @property
     def direction(self) -> str:
@@ -184,10 +186,10 @@ def _order(raw: Any) -> dict[str, Any]:
 
 def _measure(raw: Any) -> tuple[str, str]:
     if (isinstance(raw, dict) and set(raw) == {'op', 'of'} and raw['op'] in vocabulary.MEASURES
-            and raw['of'] in vocabulary.MEASURE_NUMBERS):
+            and raw['of'] in vocabulary.NUMBERS):
         return raw['op'], raw['of']
     raise PageError('invalid_request', 'measure must be an object with op (' + ', '.join(vocabulary.MEASURES)
-                    + ') and of (' + ', '.join(vocabulary.MEASURE_NUMBERS) + ')', field='query.measure')
+                    + ') and of (' + ', '.join(vocabulary.NUMBERS) + ')', field='query.measure')
 
 
 def _carrying(where: Filters, number: str, key: str) -> Filters:

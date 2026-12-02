@@ -38,6 +38,10 @@ def _where(query, key):
     # A value outside the states, retirements or days the count allowed is not a group of it.
     ({'retired_how': ['merged']}, {'retired_how': 'replaced'}),
     ({'recorded_from': '2026-11-20'}, {'week': '2026-11-09'}),
+    ({'times_returned_by_recall': {'min': 9}}, {'times_returned_by_recall': '1'}),
+    ({'last_returned_by_recall': {'to': '2026-10-31'}}, {'last_returned_by_recall_month': '2026-11'}),
+    # The whole return month includes days that browse cannot select.
+    ({}, {'last_returned_by_recall_month': '1601-01'}),
     # A passage whose path is literally the word for a missing field leaves no kind to list.
     ({'id_prefix': ['corp_']}, {'document': 'inapplicable'}),
 ])
@@ -64,6 +68,8 @@ def test_a_group_the_count_s_own_condition_cannot_hold_has_no_listing(where, key
     ({}, {'strict_label': None}, {'scored': False}),
     ({'id_prefix': ['mem_', 'imp_', 'corp_']}, {'source_provider': 'inapplicable'}, {'id_prefix': ['mem_', 'corp_']}),
     ({'links': [{'kind': 'cites'}]}, {'link_kind': 'none'}, {'links': [{'kind': 'cites'}, {'absent': True}]}),
+    ({'last_returned_by_recall': {'from': '1601-01-04'}}, {'last_returned_by_recall_month': '1601-01'},
+     {'last_returned_by_recall': {'from': '1601-01-04', 'to': '1601-01-31'}}),
 ])
 def test_a_group_narrows_what_the_count_selected_and_keeps_the_rest(where, key, expected):
     assert _where({'where': where, 'group': list(key)}, key) == expected
@@ -90,11 +96,11 @@ def test_a_calendar_group_at_either_end_lists_within_the_dates_a_filter_accepts(
 
 
 BASES = [{}, {'size': '<500'}, {'origin_workspace': 'alpha'}, {'label': 'decision'}, {'recorded_within': 'past_week'},
-         {'named_file': 'src/a.py'}, {'source_provider': 'codex'}, {'lifecycle': 'active'}, {'contains': 'pool'},
-         {'tier': 'long'}, {'dated': True}, {'scored': True}, {'strict': False, 'label': 'decision'}]
+         {'named_file': 'src/a.py'}, {'source_provider': 'codex'}, {'times_returned_by_recall': {'max': 7}}, {'contains': 'pool'},
+         {'returned_by_recall': {'client': None}}, {'dated': True}, {'scored': True}, {'strict': False, 'label': 'decision'}]
 KEYS = [{'size': '<500'}, {'size': '8000+'}, {'origin_workspace': 'beta'}, {'label': 'observation'},
         {'recorded_within': 'past_month'}, {'named_file': 'src/b.py'}, {'source_provider': 'claude'},
-        {'lifecycle': 'dormant'}, {'tier': 'short'}, {'strict_label': 'decision'}, {'week': '2026-11-16'},
+        {'times_returned_by_recall': '5-9'}, {'recall_returns_to_client': 'codex'}, {'strict_label': 'decision'}, {'week': '2026-11-16'},
         {'creator_client': 'codex', 'state': 'current'}, {'link_kind': 'cites', 'link_items': '0'}]
 
 

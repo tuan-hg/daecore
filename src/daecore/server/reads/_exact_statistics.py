@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore.memory.filtering import plain_filter, requires_labels
-from daecore.read_vocabulary import DOCUMENT
+from daecore.read_vocabulary import DOCUMENT, RETURN_MONTH
 from daecore.request_deadline import ReadBudgetExceeded, current_read_budget
 from daecore.server.reads.dating import DATE_DIMENSIONS, DateBuckets
 from daecore.server.reads.pagination import (
@@ -97,7 +97,7 @@ class _PopulationCounter:
         self.measured = request.measure[1] if request.measure is not None else None
         self.clock = clock
         self.dates = (DateBuckets(request.calendar, request.today(now_text))
-                      if DATE_DIMENSIONS & set(request.group) else None)
+                      if DATE_DIMENSIONS & set(request.group) or RETURN_MONTH in request.group else None)
         self.count = _Count([], {}, None, None, True, None, unit=request.rows, lanes=request.where.lanes)
 
     def _availability(self):

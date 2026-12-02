@@ -213,6 +213,22 @@ def test_citations_order_and_measure_owned_memory_alone(served):
     assert counted['totals'] == {'records': 3, 'mem_': 3}
 
 
+def test_recall_groups_distinguish_indexed_sources_from_a_saved_zero(served):
+    from daecore.server.reads.bucket_listing import group_listing
+
+    _remember(served, 'A saved memory with no replies.')
+    client, count = 'recall_returns_to_client', 'distinct_returns'
+    query = {'where': {'id_prefix': ['doc_', 'mem_', 'corp_']}, 'group': [client, count]}
+    stats = rendered(served.stats(query=query, workspaces=['test']))
+    assert stats['totals'] == {'records': 5, 'mem_': 1, 'corp_': 1, 'doc_': 3}
+    assert stats['groups']['buckets'] == [
+        {'key': {client: 'inapplicable', count: 'inapplicable'}, 'records': 4},
+        {'key': {client: 'none', count: '0'}, 'records': 1}]
+    listing, _ = group_listing(query, stats['groups']['buckets'][0]['key'])
+    items = rendered(served.browse(query=listing, workspaces=['test']))['items']
+    assert sorted(item['id'].split('_')[0] for item in items) == ['corp', 'doc', 'doc', 'doc']
+
+
 def test_lineage_orders_and_measures_memory_by_its_correction_history(served):
     old = served.store.remember('The former setting.', now=NOW).record
     new = served.store.remember('The replacement setting.', now=NOW).record

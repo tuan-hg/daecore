@@ -9,7 +9,13 @@ from itertools import product
 from typing import Any
 
 from daecore.memory.records.authoring import model_key
-from daecore.read_vocabulary import INAPPLICABLE, LINK_GROUPS, NAME_MATCHES
+from daecore.read_vocabulary import (
+    INAPPLICABLE,
+    LINK_GROUPS,
+    NAME_MATCHES,
+    RETURN_CLIENT,
+    RETURN_GROUPS,
+)
 from daecore.request_deadline import check_read_budget
 from daecore.server.reads.dating import DATE_DIMENSIONS
 
@@ -104,7 +110,7 @@ _FACT_VALUES: dict[str, Callable[[dict[str, Any]], list[Any]]] = {
     # Facts of a file: its passages name their document, and a whole document its format.
     'document': lambda fact: [INAPPLICABLE],
     'format': lambda fact: [INAPPLICABLE],
-    **{dimension: (lambda fact, dimension=dimension: fact[dimension]) for dimension in DATE_DIMENSIONS},
+    **{dimension: (lambda fact, dimension=dimension: fact[dimension]) for dimension in (*DATE_DIMENSIONS, *RETURN_GROUPS)},
 }
 
 
@@ -197,7 +203,7 @@ class _Grouping:
         # is in one bucket of each link split.
         return bool(self.contributor_dims) or (
             self.unit == 'records' and self.link_dims not in ((), ('link_items',))) or bool(
-            {'label', 'strict_label', 'origin_workspace', 'named_file', 'recorded_within'} & set(self.dimensions))
+            {'label', 'strict_label', 'origin_workspace', 'named_file', 'recorded_within', RETURN_CLIENT} & set(self.dimensions))
 
     def _merged(self, source_groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """One bucket per key: several lanes can carry one key, and their records count together."""

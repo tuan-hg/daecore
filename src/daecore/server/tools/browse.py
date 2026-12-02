@@ -244,11 +244,11 @@ def _rows_read(totals: dict) -> int:
 @_describe_returns
 def fetch_stats(
     query: Annotated[StatsQuery | None, Field(description=(
-        'Conditions, groups, measure and reports.'
+        'What to count.'
     ))] = None,
     workspaces: ReadWorkspaces = 'current',
     cursor: Annotated[str | None, Field(description=(
-        "Previous cursor, same query and workspaces."
+        "Same query and workspaces."
     ))] = None,
     ctx: Context | None = None,
 ) -> StatsPacket:
@@ -271,10 +271,11 @@ def fetch_stats(
     query and how to write the others.
 
     What the schema cannot say:
-    - A record counts once per bucket. Buckets of `named_file`,
+    - A record counts once per bucket. Buckets of `recall_returns_to_client`, `named_file`,
       `origin_workspace`, `recorded_within`, contributor and link dimensions
       overlap, so they may sum above the total.
-    - `week`, `month` and `year` split by local date, a week named by its
+    - Recall returns group as 0, 1, 2-4, 5-9, 10+.
+    - `last_returned_by_recall_month`, `week`, `month` and `year` split by local date, a week named by its
       Monday; undated records form a null bucket.
     - Two link dimensions read one link; paired, `link_items` counts held
       items within the other's value. `link_status`, `link_resolution` and

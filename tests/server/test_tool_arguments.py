@@ -83,7 +83,7 @@ def test_a_published_value_set_is_the_one_its_reader_accepts(served):
         (served['recall']['properties']['id_prefix'], vocabulary.RECORDS),
         (listed['order'], vocabulary.ORDERS),
         (_branch(listed['order'], 'object')['properties']['by'], vocabulary.NUMBERS),
-        (counted['measure']['properties']['of'], vocabulary.MEASURE_NUMBERS),
+        (counted['measure']['properties']['of'], vocabulary.NUMBERS),
         (listed['include'], reply_contracts.include_sections('browse')),
         (counted['reports'], reply_contracts.include_sections('fetch_stats')),
         (counted['group'], exact.GROUP_DIMENSIONS),

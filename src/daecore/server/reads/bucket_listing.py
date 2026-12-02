@@ -16,7 +16,20 @@ from datetime import date, timedelta
 from typing import Any
 
 from daecore import read_vocabulary as vocabulary
-from daecore.read_vocabulary import DATE_GROUPS, INAPPLICABLE, LINK_GROUPS, NO_LINK, RECORDS
+from daecore.read_vocabulary import (
+    DATE_GROUPS,
+    INAPPLICABLE,
+    LATEST_RETURN,
+    LINK_GROUPS,
+    NO_LINK,
+    NO_RETURNS,
+    RECORDS,
+    RETURN_CLIENT,
+    RETURN_CLIENT_PREFIX,
+    RETURN_COUNTS,
+    RETURN_GROUPS,
+    RETURN_MONTH,
+)
 from daecore.server.next_calls import NextCall
 from daecore.time_utils import FIRST_FILTER_DATE, LAST_FILTER_DATE
 
@@ -29,13 +42,13 @@ _LISTED_LINK_KEYS = frozenset({'status', 'resolution', 'owner'})
 _OUTGOING_SPLITS = frozenset({'link_status', 'link_resolution', 'link_target'})
 # The dimensions whose null group a condition selects: unknown authors, undated records and unscored ones.
 # A null group of any other dimension, such as memory saved outside any workspace, has no condition.
-_NULL_LISTED = frozenset({*_PARTS, *DATE_GROUPS, 'strict_label'}) - {'contributor_action'}
+_NULL_LISTED = frozenset({*_PARTS, *DATE_GROUPS, 'strict_label', RETURN_MONTH, RETURN_CLIENT}) - {'contributor_action'}
 # The conditions a listing may write although the count already sets them, because a group's value can only
 # narrow them: the kinds read, one state, retirement or format of those allowed, days within the bounds, a part
 # of the same author or contribution, and a link condition beside or inside the count's own. Every other
 # condition the count sets a listing keeps exactly, or the group gets no listing.
 NARROWED = frozenset({'id_prefix', 'state', 'retired_how', 'format', 'recorded_from', 'recorded_to',
-                      'created_by', 'contributed_by', 'links'})
+                      'created_by', 'contributed_by', 'links', *RETURN_COUNTS, LATEST_RETURN, 'returned_by_recall'})
 # What a reason says about each grouped dimension whose values a key cannot carry into where as they are.
 _NOTES = {
     'client': '`exact` true keeps out longer client names that begin with it, and an unknown one is null',
@@ -48,10 +61,16 @@ _NOTES = {
     'strict_label': 'a `strict_label` group lists with `strict` true, its unscored null group `scored` false',
     'inapplicable': '`inapplicable` lists as the kinds of record that cannot carry the field',
     'measure': 'ordering by the measured number keeps only the kinds that carry it',
+    'return_count': "use the count bucket's inclusive min and max, omitting max for 10+",
+    'return_month': "use the local month's days in `last_returned_by_recall`, or `times_returned_by_recall` max 0 for null",
+    'return_client': 'use `returned_by_recall.client` for the app (null for unknown), or `times_returned_by_recall` '
+                     'max 0 for `none`. Remove one leading `client:` from an app key. A bucket requiring a second '
+                     'reply condition has no listing',
 }
 _DIMENSION_NOTES = {'creator_client': 'client', 'contributor_client': 'client', 'document': 'document',
                     'label': 'label', 'strict_label': 'strict_label',
-                    **dict.fromkeys(DATE_GROUPS, 'date'), **dict.fromkeys(LINK_GROUPS, 'link')}
+                    **dict.fromkeys(DATE_GROUPS, 'date'), **dict.fromkeys(LINK_GROUPS, 'link'),
+                    **dict.fromkeys(RETURN_COUNTS, 'return_count'), RETURN_MONTH: 'return_month', RETURN_CLIENT: 'return_client'}
 
 
 class _Unlisted(Exception):
@@ -69,6 +88,8 @@ def _carriers(dimension: str) -> tuple[str, ...]:
     """The kinds of record that carry a value of ``dimension``; the others count as ``inapplicable``."""
     if dimension == 'document':
         return ('corp_',)  # A whole document is not one of its own passages.
+    if dimension in RETURN_GROUPS:
+        return ('mem_',)
     if dimension in LINK_GROUPS:
         return vocabulary.field(vocabulary.LINK, LINK_GROUPS[dimension]).carried_by
     row = _field(_PARTS.get(dimension, ('label' if dimension == 'strict_label' else dimension,))[0])
@@ -81,9 +102,12 @@ def _days(dimension: str, key: str) -> tuple[str, str]:
     if dimension == 'week':
         first = date.fromisoformat(key)
         last = min(first, LAST_FILTER_DATE - timedelta(days=6)) + timedelta(days=6)
-    elif dimension == 'month':
+    elif dimension in ('month', RETURN_MONTH):
         year, month = map(int, key.split('-'))
         first, last = date(year, month, 1), date(year, month, _calendar.monthrange(year, month)[1])
+        if dimension == RETURN_MONTH:
+            # Delivery instants can lie beyond selectable days. Clip only to the count's own conditions.
+            return first.isoformat(), last.isoformat()
     else:
         first, last = date(int(key), 1, 1), date(int(key), 12, 31)
     return max(first, FIRST_FILTER_DATE).isoformat(), min(last, LAST_FILTER_DATE).isoformat()
@@ -148,6 +172,49 @@ class _Listing:
                 merged['exact'] = True
         self.where[condition] = merged
 
+    def return_client(self, key: str | None) -> None:
+        client = key.removeprefix(RETURN_CLIENT_PREFIX) if key is not None else None
+        client_field = vocabulary.field(vocabulary.RETURN_WINDOWS['returned_by_recall'], 'client')
+        if client is not None and (not client or client != client.strip() or len(client) > client_field.limit):
+            raise _Unlisted(RETURN_CLIENT)
+        condition = self.base.get('returned_by_recall', {})
+        if 'client' in condition:
+            given = condition['client']
+            if (given.strip() if given is not None else None) != client:
+                raise _Unlisted(RETURN_CLIENT)
+        elif condition and self.where.get('times_returned_by_recall', {}).get('max') != 1:
+            # With multiple replies the app and date can come from different deliveries.
+            # A latest return already confined to the original days independently satisfies that condition.
+            latest = self.where.get(LATEST_RETURN, {})
+            if any(k not in latest or (latest[k] < day if k == 'from' else latest[k] > day)
+                   for k, day in condition.items()):
+                raise _Unlisted(RETURN_CLIENT)
+            condition = {}
+        self.where['returned_by_recall'] = {**condition, 'client': client}
+
+    def return_bucket(self, dimension: str, value: Any) -> None:
+        if dimension == RETURN_CLIENT and value != NO_RETURNS:
+            self.return_client(value)
+            return
+        if dimension == RETURN_MONTH and value is not None:
+            first, last = _days(dimension, value)
+            given = self.where.get(LATEST_RETURN, {})
+            first, last = max(first, given.get('from', first)), min(last, given.get('to', last))
+            if not FIRST_FILTER_DATE.isoformat() <= first <= last <= LAST_FILTER_DATE.isoformat():
+                raise _Unlisted(dimension)
+            self.where[LATEST_RETURN] = {'from': first, 'to': last}
+            return
+        # A null month or a never-returned app bucket selects a saved memory with zero replies.
+        count = dimension if dimension in RETURN_COUNTS else 'times_returned_by_recall'
+        low, end = vocabulary.BUCKETS[count][value if dimension in RETURN_COUNTS else '0']
+        bounds = {key: n for key, n in self.where.get(count, {}).items() if n is not None}
+        bounds['min'] = max(low, bounds.get('min', 0))
+        if end is not None:
+            bounds['max'] = min(end - 1, bounds.get('max', end - 1))
+        if bounds.get('max', bounds['min']) < bounds['min']:
+            raise _Unlisted(dimension)
+        self.where[count] = bounds
+
     def labels(self, key: dict[str, Any]) -> None:
         loose, strict = key.get('label', ...), key.get('strict_label', ...)
         if loose is not ...:
@@ -187,6 +254,8 @@ class _Listing:
         if value == INAPPLICABLE and not (row is not None and INAPPLICABLE in row.values):
             self.narrow_kinds([kind for kind in self.kinds if kind not in _carriers(dimension)])
             self.notes.add('inapplicable')
+        elif dimension in RETURN_GROUPS:
+            self.return_bucket(dimension, value)
         elif dimension in DATE_GROUPS:
             if value is None:
                 self.put('dated', False)
@@ -232,8 +301,11 @@ def group_listing(query: dict[str, Any] | None, key: dict[str, Any] | None = Non
                 raise _Unlisted('label')
             listing.labels(key)
         for dimension, value in key.items():
-            if dimension not in LINK_GROUPS and dimension not in ('label', 'strict_label'):
+            if dimension not in LINK_GROUPS and dimension not in ('label', 'strict_label', RETURN_CLIENT):
                 listing.value(dimension, value)
+        if RETURN_CLIENT in key:
+            # The paired count or month can determine whether one reply condition suffices.
+            listing.value(RETURN_CLIENT, key[RETURN_CLIENT])
         return listing.built(), listing.notes
     except _Unlisted:
         return None

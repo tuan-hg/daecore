@@ -118,6 +118,8 @@ class MemoryColumns:
     retirement: bool = False
     # The length of the memory's own text.
     size: bool = False
+    # Columns of the per-memory delivery aggregate needed by the count.
+    return_fields: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -143,15 +145,17 @@ class MemoryPopulation:
         direction = 'DESC' if order == 'newest_first' else 'ASC'
         relation, predicate, params = self._candidates(database)
         ctes, key = '', _RECORDED_KEY
-        if filters.filters_returns or return_order is not None:
+        if filters.filters_returns or return_order is not None or columns.return_fields:
             ctes = f'candidates AS MATERIALIZED (SELECT r.id, r.timeline_at FROM {relation} WHERE {predicate}), '
-            relation, predicate, values, key = self._returns(database, return_order)
+            relation, predicate, values, key = self._returns(database, return_order, clients='return_clients' in columns.return_fields)
             params.extend(values)
         if after is not None:
             comparison = '<' if direction == 'DESC' else '>'
             predicate += f' AND ({key}, r.id) {comparison} (?, ?)'
             params.extend(after)
         selected = self._selected(columns, database)
+        page_facts = ''.join(f', f.{name}' for name in columns.return_fields)
+        selected += ''.join(f', page.{name}' for name in columns.return_fields)
         label_join, label_params = _label_join('rec.classifier_input_digest', self.snapshot.label_contract,
                                                database=database)
         # The limit bounds the choice of the page and the read of its rows, either side of the label join.
@@ -163,7 +167,7 @@ class MemoryPopulation:
         # sort to the page's rows.
         retirement_join = f'CROSS JOIN {database}.record_queries r ON r.id = page.id ' if columns.retirement else ''
         sql = (
-            f'WITH {ctes}page AS MATERIALIZED (SELECT r.id, {key} AS recorded_key FROM {relation} '
+            f'WITH {ctes}page AS MATERIALIZED (SELECT r.id, {key} AS recorded_key{page_facts} FROM {relation} '
             f'WHERE {predicate} ORDER BY recorded_key {direction}, r.id {direction}{bound}) '
             f'SELECT {selected} '
             f'FROM page {retirement_join}'
@@ -192,7 +196,7 @@ class MemoryPopulation:
             params.extend(linked_params)
         return ' AND '.join(clauses), params
 
-    def _returns(self, database: str, order: str | None) -> tuple[str, str, list[Any], str]:
+    def _returns(self, database: str, order: str | None, *, clients: bool) -> tuple[str, str, list[Any], str]:
         """Join the candidates to one aggregate, including saved memories with no replies."""
         filters = self.filters
         match = None
@@ -204,7 +208,8 @@ class MemoryPopulation:
                 match = f'({match}) AND requester IS ?'
                 params.append(filters.returned_by_recall['client'])
             clauses.append('f.matching_reply = 1')
-        facts = recall_returns.facts_sql(database=database, memory_ids_sql='SELECT id FROM candidates', matching_reply=match)
+        facts = recall_returns.facts_sql(database=database, memory_ids_sql='SELECT id FROM candidates',
+                                         matching_reply=match, clients=clients)
         if filters.last_returned_by_recall is not None:
             predicate, bounds = filters.last_returned_by_recall.sql('f.last_returned_by_recall')
             clauses.extend(('f.last_returned_by_recall IS NOT NULL', predicate))

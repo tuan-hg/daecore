@@ -18,7 +18,17 @@ from daecore.memory.filter_sql import (
 )
 from daecore.memory.filtering import Filters, within
 from daecore.memory.records.schema import workspace_origins
-from daecore.read_vocabulary import bucket
+from daecore.read_vocabulary import (
+    INAPPLICABLE,
+    LATEST_RETURN,
+    NO_RETURNS,
+    RETURN_CLIENT,
+    RETURN_COUNTS,
+    RETURN_GROUPS,
+    RETURN_MONTH,
+    bucket,
+    return_client_bucket,
+)
 from daecore.server.reads.dating import DATE_DIMENSIONS, DateBuckets
 from daecore.storage.index.text_match import TextMatcher
 
@@ -48,6 +58,27 @@ class _MemoryFactProjection:
         self.citations = 'citations' in include
         self.counts_citations = self.citations or measured == 'citations'
         self.retirement = 'retired_how' in dimensions
+        self.return_groups = [name for name in dimensions if name in RETURN_GROUPS]
+        columns = {RETURN_CLIENT: 'return_clients', RETURN_MONTH: LATEST_RETURN}
+        self.return_fields = tuple(dict.fromkeys(columns.get(name, name) for name in (*self.return_groups, measured)
+                                                 if name in RETURN_GROUPS))
+
+    def return_values(self, row, owned):
+        values = {}
+        for group in self.return_groups:
+            if not owned:
+                values[group] = [INAPPLICABLE]
+            elif group == RETURN_MONTH:
+                at = row[LATEST_RETURN]
+                values[group] = self.dates.keys('month', self.dates.day(at, 'instant') if at else None)
+            elif group == RETURN_CLIENT:
+                clients = json.loads(row['return_clients'] or '[]')
+                values[group] = [return_client_bucket(client) for client in clients] or [NO_RETURNS]
+            else:
+                values[group] = [bucket(group, row[group] or 0)]
+        if self.measured in RETURN_COUNTS:
+            values['measured'] = row[self.measured] or 0
+        return values
 
     def project(self, row):
         from daecore.memory.records.schema import revision_is_current
@@ -78,6 +109,7 @@ class _MemoryFactProjection:
             'labeled': row['label_input_digest'] is not None if self.classification else None,
             'cited': int(row['citation_count'] or 0) > 0 if self.citations else None,
             **{dimension: self.dates.keys(dimension, day) for dimension in self.date_dimensions},
+            **self.return_values(row, owned),
             **({'size': bucket('size', int(row['size']))} if self.size else {}),
             **({'measured': int(row['size'])} if self.measured == 'size' else {}),
             **({'measured': int(row['citation_count'] or 0)} if self.measured == 'citations' else {}),
@@ -117,7 +149,8 @@ class MemoryFacts:
             self.name_read.prepare()
         columns = MemoryColumns(
             payload=link_read is not None, body=filters.query is not None, citations=projection.counts_citations,
-            retirement=projection.retirement, size=projection.reads_size)
+            retirement=projection.retirement, size=projection.reads_size,
+            return_fields=projection.return_fields if 'mem_' in filters.lanes else ())
         with closing(self.population.rows(columns, order='oldest_first')) as cursor, (
                 TextMatcher() if filters.query else nullcontext()
         ) as matcher:

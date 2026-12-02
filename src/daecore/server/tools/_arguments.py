@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Annotated, Literal, NotRequired, TypedDict, get_args
 
-from pydantic import AfterValidator, BeforeValidator, ConfigDict, Field, with_config
+from pydantic import AfterValidator, BeforeValidator, ConfigDict, Field, WithJsonSchema, with_config
 
 from daecore import read_vocabulary as vocabulary
 from daecore.classifier.agent_contract import CLASSIFIER_ONLY_SECTIONS
@@ -35,7 +35,7 @@ from daecore.server.refusals import InvalidField
 from daecore.server.tool_inventory import KEEP_NULL
 
 # A null that matches records whose attribution is unknown.
-_UnknownOrName = Annotated[str | None, Field(json_schema_extra=KEEP_NULL)]
+_UnknownOrName = Annotated[str | None, WithJsonSchema({'type': ['string', 'null'], **KEEP_NULL})]
 
 InspectSection = Literal[tuple(section for section in get_args(reply_contracts.InspectSection)
                                if section not in CLASSIFIER_ONLY_SECTIONS)]
@@ -84,7 +84,7 @@ class NumberOrder(TypedDict):
 @with_config(ConfigDict(extra='forbid'))
 class Measure(TypedDict):
     op: Literal[vocabulary.MEASURES]
-    of: Literal[vocabulary.MEASURE_NUMBERS]
+    of: Literal[vocabulary.NUMBERS]
 
 
 def conditions_type(name: str, rows) -> type:

@@ -29,6 +29,7 @@ from tests.server._link_fixture import (
 from tests.server._link_fixture import (
     served as served,
 )
+from tests.server.test_recall_return_selection import deliver
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -107,16 +108,34 @@ def test_a_link_between_two_selected_records_is_a_row_of_each(served, linked):
 
 
 def test_a_return_condition_selects_the_holder_and_counts_its_links(served, linked):
-    record = served.store.get(linked.chain)
-    served.store.record_return(response_id='chain', occurrence={'schema_version': 1, 'occurrence_id': 'chain',
-                              'created_at': '2026-09-01T12:00:00Z'}, links=[{
-        'memory_id': record.id, 'kind': 'owned_memory', 'final_rank': 1, 'selection_confident': True,
-        'revision_identity': record.correction_revision_identity, 'incarnation_id': record.incarnation_id}])
+    deliver(served, [linked.chain], name='chain', at='2026-09-01T12:00:00Z')
     where = {'links': [{'kind': 'cites', 'direction': 'out'}], 'times_returned_by_recall': {'min': 1}}
     listed = _listed(served, where, order='last_returned_by_recall_first')
     assert (shown(linked.chain), shown(linked.current)) in [(row['from'], row.get('to')) for row in listed['items']]
     assert {row['from'] for row in listed['items']} == {shown(linked.chain)}
     assert _counted(served, where)['totals']['links'] == len(listed['items'])
+
+
+def test_two_recipients_and_two_citations_count_each_selected_unit_once(served, linked):
+    for i, client in enumerate(('App A', 'App B', 'App A'), 1):
+        deliver(served, [linked.plain], name=f'plain{i}', at=f'2026-09-0{i}T12:00:00Z', client=client)
+    app = 'recall_returns_to_client'
+    group = [app, 'link_kind']
+    # Two different memories cite this one. Each recipient gets one record or two incoming links.
+    where = {'returned_by_recall': {'client': 'App A'}, 'links': [{'kind': 'cites', 'direction': 'in'}]}
+    query = {'where': where, 'group': group, 'measure': {'op': 'sum', 'of': 'distinct_returns'}}
+    counted = _call(served.stats, query=query, workspaces='all')
+    assert counted['totals'] == {'records': 1, 'mem_': 1}
+    assert counted['measure']['value'] == 3
+    assert [(b['key'], b['records'], b['value']) for b in counted['groups']['buckets']] == [
+        ({app: client, 'link_kind': 'cites'}, 1, 3) for client in ('App A', 'App B')]
+    links = _counted(served, where, group=group)
+    assert links['totals'] == {'links': 2, 'mem_': 2}
+    assert [(b['key'], b['links']) for b in links['groups']['buckets']] == [
+        ({app: client, 'link_kind': 'cites'}, 2) for client in ('App A', 'App B')]
+    listing, _ = group_listing({'from': 'links', 'where': where}, links['groups']['buckets'][0]['key'])
+    assert {r['from'] for r in _listed(served, listing['where'])['items']} == {
+        shown(linked.cites_memory), shown(linked.second_citer)}
 
 
 def test_a_link_written_as_a_path_is_a_row_of_its_memory_and_of_the_document(served, linked):

@@ -236,13 +236,9 @@ Refusals: fix what `invalid_request` or `invalid_filter` names. Restart without 
                   ]
                 },
                 "client": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
+                  "type": [
+                    "string",
+                    "null"
                   ]
                 },
                 "exact": {
@@ -252,13 +248,9 @@ Refusals: fix what `invalid_request` or `invalid_filter` names. Restart without 
                   "type": "string"
                 },
                 "model": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
+                  "type": [
+                    "string",
+                    "null"
                   ]
                 },
                 "to": {
@@ -271,26 +263,18 @@ Refusals: fix what `invalid_request` or `invalid_filter` names. Restart without 
               "additionalProperties": false,
               "properties": {
                 "client": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
+                  "type": [
+                    "string",
+                    "null"
                   ]
                 },
                 "exact": {
                   "type": "boolean"
                 },
                 "model": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
+                  "type": [
+                    "string",
+                    "null"
                   ]
                 }
               },
@@ -538,13 +522,9 @@ Refusals: fix what `invalid_request` or `invalid_filter` names. Restart without 
               "additionalProperties": false,
               "properties": {
                 "client": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
+                  "type": [
+                    "string",
+                    "null"
                   ]
                 },
                 "from": {
@@ -858,8 +838,9 @@ Recall returns: completed replies that ranked a saved memory 1–20, once per re
 To list what a count counted, call `browse` with the same `from`, `where` and `workspaces`, adding a bucket's values; a bucket of a field `where` already sets must meet both. Where copying would list other records and `browse` can express the bucket, the reply's `next` gives its query and how to write the others.
 
 What the schema cannot say:
-- A record counts once per bucket. Buckets of `named_file`, `origin_workspace`, `recorded_within`, contributor and link dimensions overlap, so they may sum above the total.
-- `week`, `month` and `year` split by local date, a week named by its Monday; undated records form a null bucket.
+- A record counts once per bucket. Buckets of `recall_returns_to_client`, `named_file`, `origin_workspace`, `recorded_within`, contributor and link dimensions overlap, so they may sum above the total.
+- Recall returns group as 0, 1, 2-4, 5-9, 10+.
+- `last_returned_by_recall_month`, `week`, `month` and `year` split by local date, a week named by its Monday; undated records form a null bucket.
 - Two link dimensions read one link; paired, `link_items` counts held items within the other's value. `link_status`, `link_resolution` and `link_target` read links a record writes, the others both directions.
 - With `from` `links`, a link counts once in every bucket of its own and its record's values, under each selected record it joins, so one link can count at both ends.
 - `measure` aggregates its number over the kinds that carry it, overall and per bucket, largest value first.
@@ -879,12 +860,12 @@ Refusals: fix what `invalid_request`, `invalid_filter` or `invalid_group` names.
   "additionalProperties": false,
   "properties": {
     "cursor": {
-      "description": "Previous cursor, same query and workspaces.",
+      "description": "Same query and workspaces.",
       "type": "string"
     },
     "query": {
       "additionalProperties": false,
-      "description": "Conditions, groups, measure and reports.",
+      "description": "What to count.",
       "properties": {
         "from": {
           "description": "records (default) or matching links",
@@ -920,7 +901,11 @@ Refusals: fix what `invalid_request`, `invalid_filter` or `invalid_group` names.
               "link_owner",
               "named_file",
               "document",
-              "format"
+              "format",
+              "times_returned_by_recall",
+              "distinct_returns",
+              "last_returned_by_recall_month",
+              "recall_returns_to_client"
             ]
           },
           "maxItems": 2,
@@ -931,6 +916,8 @@ Refusals: fix what `invalid_request`, `invalid_filter` or `invalid_group` names.
           "properties": {
             "of": {
               "enum": [
+                "times_returned_by_recall",
+                "distinct_returns",
                 "size",
                 "lineage_members",
                 "citations",
@@ -1000,13 +987,9 @@ Refusals: fix what `invalid_request`, `invalid_filter` or `invalid_group` names.
                   ]
                 },
                 "client": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
+                  "type": [
+                    "string",
+                    "null"
                   ]
                 },
                 "exact": {
@@ -1016,13 +999,9 @@ Refusals: fix what `invalid_request`, `invalid_filter` or `invalid_group` names.
                   "type": "string"
                 },
                 "model": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
+                  "type": [
+                    "string",
+                    "null"
                   ]
                 },
                 "to": {
@@ -1035,26 +1014,18 @@ Refusals: fix what `invalid_request`, `invalid_filter` or `invalid_group` names.
               "additionalProperties": false,
               "properties": {
                 "client": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
+                  "type": [
+                    "string",
+                    "null"
                   ]
                 },
                 "exact": {
                   "type": "boolean"
                 },
                 "model": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
+                  "type": [
+                    "string",
+                    "null"
                   ]
                 }
               },
@@ -1302,13 +1273,9 @@ Refusals: fix what `invalid_request`, `invalid_filter` or `invalid_group` names.
               "additionalProperties": false,
               "properties": {
                 "client": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
+                  "type": [
+                    "string",
+                    "null"
                   ]
                 },
                 "from": {
