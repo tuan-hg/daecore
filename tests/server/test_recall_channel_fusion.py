@@ -465,7 +465,7 @@ def test_recall_scores_both_channels_on_a_keyword_query(fused_recall, monkeypatc
 
 
 def test_recall_hands_scored_hits_to_the_store_side_stages(fused_recall, monkeypatch):
-    """Store-side lifecycle gating stays downstream; retrieval must not repeat."""
+    """Store-side eligibility gating stays downstream; retrieval must not repeat it."""
     fused_recall()
     seen = {}
 
@@ -1070,7 +1070,7 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
     srv, reranker = fused_recall()
     monkeypatch.setattr(serving_context(), 'embed', lambda *_: pytest.fail('activity must not embed'))
     monkeypatch.setattr('daecore.server.response_write.prepare_return',
-                        lambda *args, **kwargs: pytest.fail('activity must not issue relevance credit'))
+                        lambda *args, **kwargs: pytest.fail('an activity reply is never recorded as a recall return'))
     tool = recent_context
     assert set(inspect.signature(tool).parameters) == {'id_prefix', 'workspaces', 'since', 'cursor', 'ctx'}, (
         'the activity feed takes its kinds, its workspaces, its oldest change and a continuation, and nothing else')

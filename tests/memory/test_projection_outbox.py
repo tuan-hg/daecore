@@ -160,7 +160,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore.memory.records.contracts import MemoryEventType, memory_id
-from daecore.memory.records.schema import MemoryEvent, MemoryRecord, TierMode
+from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -213,7 +213,7 @@ os._exit(0)
     )
 
 
-def test_current_schema_includes_encrypted_outbox_and_stamp_ledger(tmp_path) -> None:
+def test_current_schema_includes_the_encrypted_outbox(tmp_path) -> None:
     database = _database(tmp_path)
     conn = database._connection()
     tables = {
@@ -222,7 +222,7 @@ def test_current_schema_includes_encrypted_outbox_and_stamp_ledger(tmp_path) -> 
             "SELECT name FROM sqlite_master WHERE type='table'"
         ).fetchall()
     }
-    assert {'projection_outbox', 'stamp_ledger'} <= tables
+    assert 'projection_outbox' in tables
     assert conn.execute(
         "SELECT value FROM daecore_meta WHERE key = 'encrypted_schema_version'"
     ).fetchone()[0] == str(ENCRYPTED_SCHEMA_VERSION)
@@ -286,8 +286,7 @@ def test_record_event_commit_refuses_an_underived_record_atomically(tmp_path) ->
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-@pytest.mark.parametrize('writer', ['annotation', 'delivery'])
-def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path, writer) -> None:
+def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path) -> None:
     database = _database(tmp_path)
     record = _record()
     database.commit_remember(record, _event(record))
@@ -295,37 +294,23 @@ def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path, writer
     database.complete_projection(original.seq)
     revision = database.query_revision()
 
-    def commit(response_id):
-        if writer == 'annotation':
-            database.commit_correction([record], [], enqueue_projection=False)
-        else:
-            database.commit_return(
-                response_id=response_id, committed_at='2026-07-15T00:00:00Z',
-                occurrence={}, links=[], records=[record], events=[],
-            )
-
     # A retrieval-neutral update incurs no embedding or index write.
     record.updated_at = datetime(2026, 7, 16, tzinfo=UTC)
-    commit('neutral')
+    database.commit_correction([record], [], enqueue_projection=False)
     assert database.pending_projection() == []
     assert database.query_revision() == revision
 
-    # Neither delivery nor annotation has a correction decision to authorize retirement.
+    # An annotation has no correction decision to authorize retirement.
     from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
     from daecore.memory.records.succession import TERMINAL_SUCCESSION
 
     record.invalid_at = record.updated_at
     record.succession = TERMINAL_SUCCESSION
-    error, message = ((CorrectionHistoryError, 'correction history') if writer == 'annotation'
-                      else (ValueError, 'return credit'))
-    with pytest.raises(error, match=message):
-        commit('withdrawn')
+    with pytest.raises(CorrectionHistoryError, match='correction history'):
+        database.commit_correction([record], [], enqueue_projection=False)
     assert database.get_record(record.id).is_current
     assert database.pending_projection() == []
     assert database.query_revision() == revision
-    assert database._connection().execute(
-        "SELECT 1 FROM response_writes WHERE response_id='withdrawn'"
-    ).fetchone() is None
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

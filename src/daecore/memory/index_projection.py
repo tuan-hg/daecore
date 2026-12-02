@@ -48,8 +48,8 @@ from daecore.time_utils import format_time, sortable_time
 
 # Increment when canonical memory records project to materially different
 # retrieval rows under otherwise identical record and model artifacts.
-# Lifecycle fields stay out of the current projection: tier and attention are
-# derived store truth, and the index carries no relevance-adjacent state.
+# Recall returns stay out of the projection: they live in the store's
+# delivery records, and the index carries no relevance-adjacent state.
 PROJECTION_CONTRACT_VERSION = 6
 
 

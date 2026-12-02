@@ -2,17 +2,13 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from datetime import timedelta
 
 import numpy as np
 import pytest
 
 from daecore.memory.index_projection import record_to_chunk
 from daecore.memory.records.contracts import memory_id
-from daecore.memory.records.schema import (
-    MemoryRecord,
-    TierMode,
-)
+from daecore.memory.records.schema import MemoryRecord
 from daecore.retrieval.build import memory as build_memory
 from daecore.retrieval.build.memory import project_memory_records
 from daecore.storage.index import chunk_projection, connections, vector_encoding
@@ -24,7 +20,6 @@ def _record(content: str) -> MemoryRecord:
     return MemoryRecord(
         id=memory_id(content),
         content=content,
-        tier_mode=TierMode.AUTO,
     )
 
 
@@ -42,17 +37,14 @@ class _Embedder:
         return iter(np.asarray(_vector(0.8), dtype=np.float32) for _ in texts)
 
 
-@pytest.mark.parametrize('dormant_days', [-1, 30])
-def test_fully_cached_memory_projection_keeps_exact_packed_vectors_without_a_model(tmp_path, dormant_days):
+def test_fully_cached_memory_projection_keeps_exact_packed_vectors_without_a_model(tmp_path):
     from daecore.retrieval.selection import ChunkSelection
-    from daecore.time_utils import utc_now
 
     with closing(connections.open_db(tmp_path / 'served.db')) as serving, \
             closing(connections.open_db(tmp_path / 'candidate.db')) as candidate:
         chunk_projection.init_schema(serving, embed_dim=DIM)
         chunk_projection.init_schema(candidate, embed_dim=DIM)
         record = _record('a sparse cached vector')
-        record.dormant_at = utc_now() + timedelta(days=dormant_days)
         vector = np.zeros(DIM, dtype=np.float32)
         vector[1], vector[7] = 0.1, -0.05
         chunk_projection.upsert_memory_chunk(serving, chunk=record_to_chunk(record), embedding=vector, now_epoch=1)

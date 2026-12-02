@@ -303,9 +303,7 @@ def _plan_passage(
         metadata[HEADER_LENGTH_KEY] = chunk.header_length
     now = datetime.now(tz=UTC)
     # Imported records are mirrored projections: the external source owns
-    # their content and liveness, so they carry no Daecore tier, attention,
-    # or lifecycle deadline. The schema layer enforces that; nothing is
-    # stamped here.
+    # their content and liveness.
     identity = {'incarnation_id': prior.incarnation_id} if same_bytes else {}
     record = MemoryRecord(
         id=record_id,

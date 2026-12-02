@@ -12,7 +12,7 @@ The census reads every source file outside the correction history package and co
   ``correction_id``, through ``.metadata`` or a variable named ``metadata``;
 - any use of the package's key constants.
 
-Generic attribution, session handles and lifecycle credit are ordinary event data. A citation change also
+Generic attribution and session handles are ordinary event data. A citation change also
 retains the correction ID used to calculate its citation revision. Assertions and citation edits are bound
 to the decision that owns them by rows in the effects table.
 A path whose field name is filled in at run time is beyond a static census; today's templates fill in record
@@ -151,7 +151,7 @@ def test_the_census_sees_each_way_of_naming_a_field(tmp_path, monkeypatch) -> No
         'entry = dict(metadata, operation_head=None)\n'
         'capture(operation, canceled_at=now)\n'
         "event.metadata['description']['incoming_before'] = []\n"
-        "manifest = meta['path'] + record.metadata.get('tier_mode')\n"
+        "manifest = meta['path'] + record.metadata.get('import_id')\n"
         'build = dict\n'
         'make = build\n'
         'make(winner_after=None)\n'

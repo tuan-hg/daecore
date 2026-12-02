@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import FrozenInstanceError
-from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,10 +19,8 @@ from daecore.memory.correction import merge_records, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.annotations import active_annotations
 from daecore.memory.records.authorship import MemoryAuthor
-from daecore.memory.records.coordinates import Attention
 from daecore.memory.records.remember import RememberDisposition, RememberWriteResult
 from daecore.memory.store import MemoryStore
-from daecore.time_utils import utc_now as _utc_now
 from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._helpers.memory_revisions import ABSENT_REVISION, reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
@@ -121,7 +118,7 @@ def test_remember_reports_creation_and_reaffirmation(tmp_path: Path) -> None:
 
 
 
-def test_annotate_allows_active_and_dormant_targets(
+def test_annotate_allows_a_current_target(
     tmp_path: Path,
 ) -> None:
     store = MemoryStore(store_config(tmp_path))
@@ -134,18 +131,6 @@ def test_annotate_allows_active_and_dormant_targets(
         content="checked against the deployed config",
     )
     assert isinstance(ready, PreparedMemoryAction)
-
-    # Dormancy is the stored deadline moving into the past, not a flag.
-    target.dormant_at = _utc_now() - timedelta(days=1)
-    set_exact_record_state(store, [target])
-    assert store.get(target.id).attention_state() is Attention.DORMANT
-    dormant = prepare_memory_action(
-        MemoryActionIntent.ANNOTATE,
-        store=store,
-        target_memory_ids=[target.id],
-        content="used during recovery",
-    )
-    assert isinstance(dormant, PreparedMemoryAction)
 
 
 def test_a_note_on_a_superseded_memory_passes_the_preflight_and_is_refused_by_the_write(tmp_path: Path) -> None:
@@ -315,8 +300,6 @@ def test_merge_preparation_allows_different_origins_without_changing_targets(tmp
     # Preparation does not create the winner or rewrite either original.
     assert len(store.list_records()) == 2
     assert (store.get(first.id).workspace_id, store.get(second.id).workspace_id) == ('ws-aaaa', 'ws-bbbb')
-    assert store.get(first.id).attention_state() is Attention.ACTIVE
-    assert store.get(second.id).attention_state() is Attention.ACTIVE
     assert store.get(first.id).is_current
     assert store.get(second.id).is_current
 

@@ -128,13 +128,8 @@ def _project_memories(
             return project_memory_records(
                 conn,
                 serving=cache_source, citation_roots=workspace_roots(store=store),
-                # `include_inactive=True` hands the projector EVERY record and lets
-                # `_projectable` admit current records whose source is consented.
-                # The reader's default drops DORMANT records, and dormancy is an
-                # attention state, not a liveness one: recall exposes dormant rows
-                # through `include_dormant=True`, so filtering them out here left
-                # that flag pointing at rows the index no longer carried. Retired
-                # revisions are still excluded — by `_projectable`, one layer down.
+                # `include_inactive=True` hands the projector EVERY record; `_projectable`,
+                # one layer down, admits current records whose source is consented.
                 record_batches=_erasure_admitted_batches(
                     root_config,
                     store,

@@ -723,7 +723,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         elif name in {
             "inspect",
             # Exact metadata reads and link walks observe the store and index
-            # and mutate nothing; they earn no delivery credit either.
+            # and mutate nothing; they count as no recall return either.
             "browse",
             "explore_link",
             "fetch_stats",

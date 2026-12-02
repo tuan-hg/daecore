@@ -181,8 +181,8 @@ class HistoryReads:
         """Events whose SUBJECT is any of ``record_ids``, grouped by record.
 
         One index-served read for the whole set, in event order per record.
-        Lifecycle, correction, inspection, and composed recall all use this
-        one bounded path; no payload scan is needed. Every requested id is a
+        Correction, inspection, and composed recall all use this one bounded
+        path; no payload scan is needed. Every requested id is a
         key, so a record with no events maps to an empty list.
         """
         ids = list(dict.fromkeys(record_ids))

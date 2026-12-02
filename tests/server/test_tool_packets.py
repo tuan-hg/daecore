@@ -46,18 +46,16 @@ def test_notice_population_count_survives_typed_output_conversion():
 
 
 @pytest.mark.parametrize('confidence', [True, False, 1, 'yes', None])
-def test_packet_credit_matches_the_durable_return_rule(monkeypatch, confidence):
+def test_a_delivery_link_carries_the_confidence_the_packet_shows(confidence):
     from daecore.retrieval.presentation import present_evidence
-    from daecore.server import return_credit
+    from daecore.server import recall_returns
 
-    monkeypatch.setattr(return_credit, 'LIFECYCLE_CREDIT_RANK_MAX', 2)
-    atom = {'memory_id': mem_ref('credit'), 'kind': 'owned_memory', 'selection_confident': confidence, 'usefulness_probability': .8}
-    links = return_credit.returned_links({'items': [{**atom, 'rank': rank} for rank in (1, 2, 3)]})
+    atom = {'memory_id': mem_ref('shown'), 'kind': 'owned_memory', 'selection_confident': confidence, 'usefulness_probability': .8}
+    links = recall_returns.returned_links({'items': [{**atom, 'rank': rank} for rank in (1, 2, 3)]})
     for rank, link in enumerate(links, 1):
         item = present_evidence(atom, rank, 'general')
-        assert link['lifecycle_credit'] is (confidence is True and rank <= 2)
+        assert link['selection_confident'] is (confidence is True)
         assert item.get('below_relevance_threshold', False) is (confidence is not True)
-        assert 'credit_eligible' not in item
 
 
 def test_a_card_carries_source_workspace_and_owned_origin_without_changing_scope():
@@ -1120,23 +1118,7 @@ def test_recall_counts_the_prefix_and_only_displays_exceptional_selection(status
     assert packet['returned'] == len(ranks)
     assert [row['content'] for row in packet['items']] == [f'passage {rank}' for rank in ranks]
     assert packet.get('selection') == label
-    assert bundle['selection']['status'] == status, 'credit and monitoring keep their internal selection state'
-
-
-def test_a_confident_recall_never_advertises_credit():
-    from daecore.server.packets import recall_packet
-    from daecore.server.scoping import CorpusWorkspaceSelection
-
-    execution = SimpleNamespace(response=SimpleNamespace(notices=[], ranking={}),
-                                corpus_selection=CorpusWorkspaceSelection.pinned('test'), query='q',
-                                memory_context={})
-    bundle = {'selection': {'status': 'confident'},
-              'items': [{'kind': 'owned_memory', 'excerpt': 'Selected evidence.', 'selection_confident': True, 'memory_id': mem_ref('credit')}]}
-    from daecore.retrieval.presentation import present_evidence
-    bundle['focus'] = 'general'
-    bundle['items'][0]['presentation'] = present_evidence(bundle['items'][0], 1, 'general')
-    packet = recall_packet(response=execution.response, bundle=bundle, duration_ms=0.)
-    assert 'credit_eligible' not in packet['items'][0]
+    assert bundle['selection']['status'] == status, 'recording and monitoring keep their internal selection state'
 
 
 _DEGRADING = {'code': 'memory_channel_degraded', 'message': 'reduced coverage'}

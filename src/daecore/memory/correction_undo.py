@@ -46,8 +46,6 @@ from daecore.memory.records.contracts import (
 )
 from daecore.memory.records.correction_history.contracts import WinnerDisposition
 from daecore.memory.records.correction_history.recording import undo_entry
-from daecore.memory.records.correction_history.undone_effects import UndoneCorrection
-from daecore.memory.records.lifecycle import materialize_lifecycle
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
@@ -352,14 +350,7 @@ class _InverseRestoration:
         canceled = undo_entry(memory_id=winner.id, event_id=self.decision.inverse_event_id(winner_part), at=self.now)
         events_out.append(canceled)
         # A received cancellation can predate independent later work on a
-        # surviving winner. Retain that work's clock and lifecycle credit;
-        # the undo audit itself still records its actual original instant.
-        horizon = max(self.now, winner.updated_at, *(event.created_at for event in history))
-        pending = UndoneCorrection(self.decision.correction_id, canceled.event_id, self.now,
-                                   tuple(event.event_id for event in assertions),
-                                   tuple(event.event_id for event in citation_effects),
-                                   tuple(event.event_id for event in citation_events))
-        materialize_lifecycle(winner, events=[*history, canceled], undone=undone.with_undo(pending), now=horizon)
+        # surviving winner; that work keeps its later clock.
         winner.updated_at = max(winner.updated_at, self.now)
         return events_out, citations_removed
 

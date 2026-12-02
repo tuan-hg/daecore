@@ -246,8 +246,8 @@ from .packet_contracts import (
 class PendingToolResult:
     """Worker result awaiting final timing and serialization by the tool guard.
 
-    The optional callback binds recall credit to the exact serialized response;
-    only successful transport delivery can subsequently grant that credit.
+    The optional callback binds the recall's delivery record to the exact
+    serialized response; only successful transport delivery can write it.
     ``audit`` holds the content-free facts only the tool body knows, such as
     how many records it read; the request middleware writes them into the
     call's one audit row. ``view`` is what the reply depends on beyond the

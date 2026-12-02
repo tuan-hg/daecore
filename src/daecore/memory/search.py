@@ -3,7 +3,7 @@
 Single-record overlap checks serve the unranked pending-write sidecar. The
 standalone lexical search is retained by memory evaluation; ordinary recall
 uses the fused index and never scans the canonical store for a replacement
-ranking. Lifecycle state and classifier confidence are not score terms.
+ranking. Classifier confidence is not a score term.
 """
 from __future__ import annotations
 
@@ -89,8 +89,8 @@ def score_memory(
     Returns None when the record is structurally ineligible (closed revision
     without ``include_retired``) or shares no term with the query; a query
     with no terms matches nothing. The score is the fraction of query terms
-    the record matches — a pure relevance quantity with no lifecycle or
-    classifier contribution.
+    the record matches — a pure relevance quantity with no classifier
+    contribution.
     """
     # Closed revisions are excluded from normal recall. Historical lookup opts in
     # so a query can find an older revision and resolve its successor chain.

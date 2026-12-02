@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from daecore.classifier.inputs import input_digest, memory_input
 from daecore.memory.annotation_writes import annotate_record, edit_annotation, withdraw_annotation
 from daecore.memory.correction import CorrectionError
 from daecore.memory.correction_request import CorrectionRequest, Replacement
@@ -105,7 +106,9 @@ def test_a_note_is_current_state_named_by_its_own_id(store) -> None:
     assert set(note) == {'note_id', 'revision', 'content', 'client', 'model', 'at'}
     assert _event_types(store, target.id) == events_before, 'no event records a note'
     after = store.get(target.id)
-    assert after.updated_at == target.updated_at and after.citations == [] and after.dormant_at == target.dormant_at
+    assert after.updated_at == target.updated_at and after.citations == []
+    # A label belongs to the exact text it read, which a note leaves alone.
+    assert input_digest(memory_input(after.content)) == input_digest(memory_input(target.content))
     assert store.observe(target.id).memory_revision != reviewed, 'a note changes the reviewed state'
 
 

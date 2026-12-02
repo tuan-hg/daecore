@@ -11,7 +11,6 @@ from daecore.memory.correction import CorrectionDependencyError, revert_correcti
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.lifecycle import derive_lifecycle, is_qualifying_event
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now
 from daecore.transfer.contracts import TransferRefusal
@@ -187,35 +186,30 @@ def test_undo_preserves_an_independent_copy_absorbed_while_adding_memories(homes
             assert_retirements_match_decisions(store)
 
 
-def test_assertions_keep_their_authorship_across_moves_without_crediting_local_use(homes, tmp_path):
+def test_assertions_keep_their_authorship_across_moves(homes, tmp_path):
     homes.seed_source(imported=False, owned=0)
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         at = utc_now() + timedelta(hours=2)
         record = store.remember('The operating procedure.', now=at).record
         store.remember(record.content, now=at, author=MemoryAuthor(client='codex-cli', model='test-model', session='local-session', workspace_id='source-workspace'))
         source_event = store.subject_events_for_record(record.id)[-1]
-        assert is_qualifying_event(source_event)
+        assert source_event.event_type is MemoryEventType.REAFFIRMED
     homes.prepare_destination()
     exported, outcome = homes.move()
     assert exported is not None and exported.ok and outcome.ok, (exported, outcome.to_dict())
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
         events = store.subject_events_for_record(record.id)
         carried = next(event for event in events if event.event_id == source_event.event_id)
+        # The author travels; the session handle stays on the device that wrote it.
         assert carried.to_dict() == {
             **source_event.to_dict(),
-            'metadata': {**source_event.metadata, 'session': None, 'lifecycle_credit': False},
+            'metadata': {**source_event.metadata, 'session': None},
         }
-        assert not is_qualifying_event(carried)
         arrival = events[-1]
         assert arrival.event_type is MemoryEventType.ARRIVED
-        for now in (arrival.created_at, at + timedelta(hours=1)):
-            state = derive_lifecycle(created_at=record.created_at, events=events, undone=store.database.undone_effects_for_record(record.id), now=now)
-            assert state.dormancy_basis_event_id == arrival.event_id
-            assert state.credited_deliveries == 0
         store.remember(record.content, now=arrival.created_at + timedelta(seconds=1))
         local_event = store.subject_events_for_record(record.id)[-1]
-        assert is_qualifying_event(local_event)
-        assert store.get(record.id).dormancy_basis_event_id == local_event.event_id
+        assert local_event.event_type is MemoryEventType.REAFFIRMED
 
     onward = TransferHomes(tmp_path / 'onward', source_user=DESTINATION_USER)
     onward.source = homes.destination
@@ -227,5 +221,4 @@ def test_assertions_keep_their_authorship_across_moves_without_crediting_local_u
         events = store.subject_events_for_record(record.id)
         assertions = [event for event in events if event.event_type is MemoryEventType.REAFFIRMED]
         assert [event.event_id for event in assertions] == [source_event.event_id, local_event.event_id]
-        assert all(event.metadata['lifecycle_credit'] is False for event in assertions)
-        assert store.get(record.id).dormancy_basis_event_id == events[-1].event_id
+        assert events[-1].event_type is MemoryEventType.ARRIVED

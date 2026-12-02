@@ -1,1 +1,1 @@
-"""Memory records: the record and event types, their lifecycle, coordinates and validation."""
+"""Memory records: the record and event types, coordinates and validation."""

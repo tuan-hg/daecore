@@ -55,7 +55,7 @@ def result_rows(delivered: list[dict], corpus_results: list[dict], memory_contex
             item, pipeline=pipeline, degradation_reason=degradation_reason, shown='delivered'))
         # The returned position, restamped here rather than carried from the
         # over-fetch pool: a rank the caller never saw is not a rank, and the
-        # same restamping is what keeps lifecycle credit honest.
+        # delivery records keep the same ranks.
         row['rank'] = rank
         rows.append(row)
     accounted = {evidence_reference(item) for item in delivered}

@@ -137,7 +137,7 @@ def _group(corrections, members, decisions, validator, births, sealed_undos, dev
             if kept_target:
                 explained.add(member)
             if undone:
-                # Detached assertions must not gain credit that the undo revoked.
+                # Detached assertions must not survive an undo that revoked them.
                 # A citation delta participates in the saved revision chain. Leaving
                 # it out breaks replay; keeping it without its undo changes its ownership.
                 if any(validator.timeline[e][2] == 'citations_changed' for e in correction.effects):

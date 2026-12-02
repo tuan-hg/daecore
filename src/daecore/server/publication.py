@@ -1,7 +1,7 @@
 """Generation-bound content tickets checked at the actual transport handoff.
 
 Tickets contain no retained memory text. They are independent of JSON-RPC IDs,
-recall-credit correlation and response size. An expired or stale ticket replaces
+recall-record correlation and response size. An expired or stale ticket replaces
 the prepared disclosure; it never changes a committed mutation into a rollback.
 """
 from __future__ import annotations
@@ -156,7 +156,7 @@ async def handoff_bytes(data, **options):
 
 
 class ASGIContentHandoff:
-    """Frame JSON and SSE content independently of HTTP requests and credit limits."""
+    """Frame JSON and SSE content independently of HTTP requests and recall records."""
 
     def __init__(self, send, observe, *, retrieval=False):
         self.send, self.observe, self.retrieval = send, observe, retrieval
@@ -171,7 +171,7 @@ class ASGIContentHandoff:
         finally:
             if lease is not None:
                 lease.release()
-        # Delivery credit and request teardown are not part of content handoff.
+        # Delivery records and request teardown are not part of content handoff.
         await self.observe(message)
 
     async def forward(self, message):

@@ -1,4 +1,4 @@
-"""Current generated-memory origin, attention, tier, and scope policy."""
+"""Current generated-memory origin and scope policy."""
 from __future__ import annotations
 
 import types
@@ -7,7 +7,6 @@ import pytest
 
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.coordinates import Origin
-from daecore.memory.records.lifecycle import SHORT_DORMANCY, MemoryTier, TierMode
 from daecore.memory.search import search_memory
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_store import store_config
@@ -58,14 +57,6 @@ def test_delivered_query_history_is_receipt_backed_not_recall_counted(
     record = store.remember("A fact that gets surfaced a lot.").record
 
     assert store.database.query_occurrences_for_record(record.id) == []
-
-
-def test_unpinned_writes_take_auto_mode(tmp_path) -> None:
-    record = MemoryStore(store_config(tmp_path)).remember("conservative derivation").record
-    assert record.tier_mode is TierMode.AUTO
-    assert record.effective_tier() is MemoryTier.SHORT
-    # The deadline derives from the tier alone; posteriors never scale it.
-    assert record.dormant_at == record.created_at + SHORT_DORMANCY
 
 
 def test_store_location_uses_one_installation_global_default(tmp_path) -> None:

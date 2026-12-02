@@ -3,7 +3,7 @@
 ``browse`` and ``fetch_stats`` take one ``query`` each, read by one request
 compiler, and share the exact-search engine's confirmed population
 (``daecore.server.reads.exact``). Nothing is ranked: no relevance search, no
-return credit, no automatic context.
+recall return, no automatic context.
 """
 from __future__ import annotations
 

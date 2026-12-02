@@ -1,10 +1,9 @@
 """What the importing device can establish about an arrival.
 
 A memory keeps its authored history; usage belongs to the installation that
-observed it. These are the four places that distinction is load
-bearing: what the destination anchors lifecycle on, which events it is allowed
-to replay, what attribution survives the move, and what it does with an exporting device
-whose clock is wrong.
+observed it. These are the places that distinction is load bearing: which
+events the destination is allowed to replay, what attribution survives the
+move, and what it does with an exporting device whose clock is wrong.
 """
 from __future__ import annotations
 
@@ -14,7 +13,6 @@ from datetime import timedelta
 import pytest
 
 from daecore.memory.correction_request import CorrectionRequest, Replacement
-from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 from daecore.time_utils import utc_now
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests.transfer._harness import DESTINATION_USER, SOURCE_USER, TransferHomes
@@ -29,12 +27,8 @@ def _arrivals(destination) -> list:
     ]
 
 
-def _kinds(destination) -> set[str]:
-    return {event.event_type.value for event in destination['event_list']}
-
-
-def test_memory_arrives_active_and_anchored_here_not_on_the_machine_it_left(homes):
-    """Dormancy is about this installation; creation is about the old one."""
+def test_memory_arrives_here_once_and_keeps_when_it_was_written(homes):
+    """Arrival is about this installation; creation is about the old one."""
     seeded = homes.seed_source()
     homes.retire_on_source(seeded['owned_ids'][0])
     homes.prepare_destination()
@@ -55,16 +49,12 @@ def test_memory_arrives_active_and_anchored_here_not_on_the_machine_it_left(home
     assert len(retired) == 1
     retired_arrival = next(event for event in arrivals if event.record_id == retired[0].id)
     assert retired_arrival.metadata['current'] is False
-    assert retired_arrival.metadata['lifecycle_credit'] is False
     landed = arrivals[0].created_at
     assert all(event.created_at == landed for event in arrivals), 'one publication, one instant'
     assert before <= landed <= utc_now()
 
     for record in current:
-        assert record.dormancy_basis_event_type == 'arrived'
-        assert record.dormancy_basis_event_at == landed
-        assert record.attention_state(utc_now()).value == 'active'
-        # The memory still says when it was written; only its dormancy moved.
+        # The memory still says when it was written.
         assert record.created_at < before
 
     source = homes.read_store(homes.source, homes.source_user)['records']
@@ -78,7 +68,8 @@ def test_what_the_old_machine_served_does_not_travel_as_usage_here(homes):
     """A delivery is a fact about the installation that made it."""
     seeded = homes.seed_source()
     served = seeded['owned_ids'][0]
-    homes.credit_source_deliveries(served, days=3)
+    homes.record_source_deliveries(served, days=3)
+    assert homes.read_store(homes.source, homes.source_user)['deliveries'][served] == 3
     homes.prepare_destination()
     homes.seed_destination_disconnected_consent()
 
@@ -87,33 +78,10 @@ def test_what_the_old_machine_served_does_not_travel_as_usage_here(homes):
     assert outcome.ok is True, outcome.to_dict()
 
     destination = homes.read_store(homes.destination, DESTINATION_USER)
-    assert 'returned' not in _kinds(destination), 'a delivery this machine never made'
+    assert destination['deliveries'][served] == 0, 'a delivery this machine never made'
     # Authored history crossed without claiming local use.
     assert [event.event_type.value for event in destination['event_list']
             if event.record_id == served] == ['created', 'reinforced', 'arrived']
-    carried = next(event for event in destination['event_list'] if event.event_type.value == 'reinforced')
-    assert carried.metadata['lifecycle_credit'] is False
-
-
-def test_earned_long_retention_is_re_earned_here(homes):
-    """The tier a record earned rests on deliveries that stayed behind."""
-    seeded = homes.seed_source()
-    earned = seeded['owned_ids'][0]
-    homes.credit_source_deliveries(earned, days=3)
-
-    source = homes.read_store(homes.source, homes.source_user)['records']
-    assert source[earned].auto_long_until is not None, 'the source earned long retention'
-
-    homes.prepare_destination()
-    homes.seed_destination_disconnected_consent()
-    exported, outcome = homes.move()
-    assert exported is not None and exported.ok is True, exported
-    assert outcome.ok is True, outcome.to_dict()
-
-    destination = homes.read_store(homes.destination, DESTINATION_USER)['records']
-    # The promotion evidence did not cross, so neither did the promotion.
-    assert destination[earned].auto_long_until is None
-    assert destination[earned].effective_tier(utc_now()).value == 'short'
 
 
 def test_a_travelling_event_keeps_its_author_and_loses_its_session(homes):
@@ -262,16 +230,11 @@ def test_a_clock_inside_the_tolerance_is_taken_at_face_value(homes):
     destination = received['records']
     for record_id in moved:
         assert destination[record_id].created_at == source[record_id].created_at
-        from daecore.memory.records.lifecycle import derive_lifecycle
-
         events = [event for event in received['event_list'] if event.record_id == record_id]
         arrival = next(event for event in events if event.event_type.value == 'arrived')
         # A carried creation timestamp slightly ahead of the destination's
-        # clock never resets its timer later or shifts arrival into the future.
-        for at in (utc_now(), source[record_id].created_at + timedelta(hours=1)):
-            state = derive_lifecycle(created_at=destination[record_id].created_at, events=events, undone=UndoneEffects(), now=at)
-            assert state.dormancy_basis_event_at == arrival.created_at
-            assert state.dormancy_basis_event_id == arrival.event_id
+        # clock never shifts arrival into the future.
+        assert arrival.created_at <= utc_now()
 
 
 def test_future_dated_memory_can_be_changed_and_replayed_on_two_devices(homes, tmp_path):

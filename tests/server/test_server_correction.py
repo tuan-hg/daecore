@@ -760,9 +760,6 @@ class AnnotateToolTests(_CorrectionToolCase):
         after = self._fresh_store().get(rec.id)
         assert json.loads(result)['outcome'] == 'annotated'
         assert after.content == rec.content
-        assert after.tier_mode == rec.tier_mode
-        assert after.dormant_at == rec.dormant_at
-        assert after.dormancy_basis_event_type == rec.dormancy_basis_event_type
 
     def test_a_retired_memory_takes_no_new_or_edited_note_but_its_notes_can_be_withdrawn(self):
         rec = self._fresh_store().remember('The old interval was sixty seconds.').record
@@ -1581,15 +1578,11 @@ class ReopenedWinnerTests(_CorrectionToolCase):
 
 
 class RecallReadOnlyTests(_CorrectionToolCase):
-    def test_recall_grants_no_lifecycle_credit(self):
-        # Retrieval commits no lifecycle credit at all, so a read never moves
-        # a record's dormancy or tier deadlines.
+    def test_recall_changes_no_record(self):
         store = self._fresh_store()
         rec = store.remember('Webhook retry uses exponential backoff.').record
+        before = self._fresh_store().get(rec.id).to_dict()
 
         self._recall(query='webhook retry backoff')
 
-        after = self._fresh_store().get(rec.id)
-        assert after.dormant_at == rec.dormant_at
-        assert after.dormancy_basis_event_id == rec.dormancy_basis_event_id
-        assert after.auto_long_until == rec.auto_long_until
+        assert self._fresh_store().get(rec.id).to_dict() == before

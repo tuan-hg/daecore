@@ -171,7 +171,9 @@ _MCP_EVENTS = {
         'retry_after_ms': INT,
         'current_count': INT,
     }),
-    'recall_return': _schema({'outcome': STR, 'credited': INT}),
+    # Whether a recall reply's delivery records were written; the records say
+    # which results counted.
+    'recall_return': _schema({'outcome': STR}),
     'mcp_connection_opened': _schema({
         'connection_id': STR,
         'url': STR,

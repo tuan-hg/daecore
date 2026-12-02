@@ -211,14 +211,14 @@ def inspect_memory_connection(
             correction_faults += 1
 
     # Each result link needs a query occurrence backed by a response write.
-    # Links that granted lifecycle credit also need the record that earned it.
+    # A link counted as a distinct return also needs its memory.
     dangling_result_links = int(
         connection.execute(
             "SELECT COUNT(*) FROM query_result_links l "
             "LEFT JOIN query_occurrences q ON q.occurrence_id=l.occurrence_id "
             "LEFT JOIN records r ON r.id=l.memory_id "
             "WHERE q.occurrence_id IS NULL "
-            "OR (l.lifecycle_credit=1 AND r.id IS NULL)"
+            "OR (l.counted=1 AND r.id IS NULL)"
         ).fetchone()[0]
     )
     unrecorded_response_occurrences = int(

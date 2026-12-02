@@ -20,7 +20,7 @@ from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import prepare_memory_context
 from tests._helpers.read_facts import observed_facts
-from tests._helpers.records import lifecycle_events_for, make_record
+from tests._helpers.records import history_events_for, make_record
 from tests._helpers.stored_corrections import seed_history
 
 _CREATED = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC)
@@ -63,7 +63,7 @@ def _store(tmp_path, records):
     )
     store = MemoryStore(config)
     _OPEN_STORES.append(store)
-    seed_history(store.database, records, lifecycle_events_for(records))
+    seed_history(store.database, records, history_events_for(records))
     return store
 
 

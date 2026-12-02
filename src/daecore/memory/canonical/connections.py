@@ -358,7 +358,7 @@ class StoreConnections(RecordReads, HistoryReads):
         """Read committed canonical records on an independent query connection.
 
         The query revision tracks content, eligibility and historical identity.
-        Usage and attention updates do not restart reactive retrieval. Every
+        Recorded recall returns do not restart reactive retrieval. Every
         reader owns a pooled connection, independent of the writer's transaction.
         A frozen serving owner holds this transaction across calls and performs
         live erasure/access checks itself; later revisions do not invalidate
@@ -471,7 +471,7 @@ class StoreConnections(RecordReads, HistoryReads):
         )
 
     def health_counts(self) -> dict[str, int | float | None]:
-        """One read snapshot of counts; never decode content or lifecycle events.
+        """One read snapshot of counts; never decode content or history events.
 
         An empty outbox proves only that no publication work is queued. It
         does not establish agreement with the separately stored search index.

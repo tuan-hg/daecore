@@ -1,4 +1,4 @@
-"""The real SDK writes creditable responses without an acknowledgement method."""
+"""The real SDK writes recorded responses without an acknowledgement method."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import asyncio, json, threading, time
 import anyio
 from mcp.server.mcpserver import MCPServer, Context
 from daecore.relay_support.relay_state import _stamp_daemon_meta, _RelayState
-from daecore.server import return_credit, response_write
+from daecore.server import recall_returns, response_write
 from daecore.server.packets import ToolPacket, envelope, PendingToolResult
 from daecore.server.response_write import serve_stdio, RESPONSE_WRITE_SCOPE_KEY
 
@@ -30,7 +30,7 @@ def credit(value, serving):
     credit_started.set()
     assert release_credit.wait(8), 'test never released canonical credit'
     credits.append(value)
-return_credit.record_written = credit
+recall_returns.record_written = credit
 
 @server.tool(structured_output=False)
 async def recall(ctx: Context, pause: bool = False) -> ToolPacket:
@@ -120,7 +120,7 @@ def _run(script, tmp_path):
 
 @pytest.mark.smoke
 @pytest.mark.parametrize("protocol", ["2025-06-18", "2026-07-28"])
-def test_real_stdio_cancellation_and_credit_do_not_block_later_responses(tmp_path, protocol):
+def test_real_stdio_cancellation_and_recording_do_not_block_later_responses(tmp_path, protocol):
     assert "stdio-return-ok" in _run("PROTOCOL = " + repr(protocol) + "\n" + _STDIO, tmp_path)
 
 
@@ -132,7 +132,7 @@ from mcp.server.mcpserver import Context
 from daecore.daemon.attachments import AttachmentRegistry, install_registry
 from daecore.memory.store import MemoryStore
 from daecore.security import key_material
-from daecore.server import transport, return_credit, response_write
+from daecore.server import transport, recall_returns, response_write
 from daecore.server.packets import ToolPacket, envelope, PendingToolResult
 from daecore.relay_support.relay_state import _RelayState, _stamp_daemon_meta
 from daecore.relay_support.http_transport import daemon_headers, parse_response_body
@@ -268,11 +268,10 @@ conn=store.database._connection()
 assert conn.execute('SELECT count(*) FROM response_writes').fetchone()[0]==1
 assert conn.execute('SELECT count(*) FROM query_occurrences').fetchone()[0]==1
 assert not any('which gate' in str(value) for row in conn.execute('SELECT * FROM query_occurrences') for value in tuple(row))
-assert conn.execute('SELECT count(*) FROM query_result_links WHERE lifecycle_credit=1').fetchone()[0]==1
-assert conn.execute('SELECT count(*) FROM query_result_links WHERE lifecycle_credit=0').fetchone()[0]==1
-assert conn.execute("SELECT count(*) FROM events WHERE event_type='returned'").fetchone()[0]==1
-assert store.get(record.id).dormancy_basis_event_type=='returned'
-assert store.get(weak_record.id).dormancy_basis_event_type=='created'
+assert conn.execute('SELECT count(*) FROM query_result_links WHERE counted=1').fetchone()[0]==1
+assert conn.execute('SELECT count(*) FROM query_result_links WHERE counted=0').fetchone()[0]==1
+# A recall writes no memory event: the two saves wrote the only ones.
+assert conn.execute('SELECT count(*) FROM events').fetchone()[0]==2
 assert store.observe(record.id).memory_revision==bundle['items'][0]['memory_revision']
 close_serving()
 store.close()
@@ -365,13 +364,13 @@ print('socket-cancel-ok')
 """
 
 
-def test_a_cancel_crosses_a_real_socket_and_earns_no_credit(tmp_path):
+def test_a_cancel_crosses_a_real_socket_and_records_nothing(tmp_path):
     assert "socket-cancel-ok" in _run("ROUTE = '/mcp'\n" + _SOCKET, tmp_path)
 
 
 @pytest.mark.smoke
 @pytest.mark.parametrize("route", ["/mcp", "/retrieval"])
-def test_authenticated_http_response_writes_canonical_credit_after_send(tmp_path, route):
+def test_authenticated_http_response_writes_its_delivery_records_after_send(tmp_path, route):
     assert "http-return-ok" in _run("ROUTE = " + repr(route) + "\n" + _HTTP, tmp_path)
 
 
@@ -383,12 +382,12 @@ def test_real_stdio_descriptors_keep_accidental_prints_out_of_the_response(tmp_p
 import anyio, os, sys
 from pathlib import Path
 from mcp.server.mcpserver import MCPServer, Context
-from daecore.server import return_credit, response_write
+from daecore.server import recall_returns, response_write
 from daecore.server.response_write import serve_stdio, RESPONSE_WRITE_SCOPE_KEY
 server = MCPServer('pipe-probe')
 def credit(value, serving):
     Path(sys.argv[1], 'completed').write_text(value)
-return_credit.record_written = credit
+recall_returns.record_written = credit
 @server.tool()
 def recall(ctx: Context) -> str:
     print('accidental Python output')

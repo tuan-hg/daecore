@@ -95,7 +95,6 @@ def _notice(packet: dict, notice: dict) -> None:
 def _related(packet: dict, record, *, store, context, calendar) -> None:
     """The current memories closest to the new one, found within ``RELATED_SECONDS``."""
     from daecore.inference.execution import bounded_step
-    from daecore.memory.policy import may_earn_lifecycle_events
     from daecore.server._write_packets import memory_neighbors
 
     hints = context.config().memory
@@ -108,9 +107,10 @@ def _related(packet: dict, record, *, store, context, calendar) -> None:
         for memory_id, cosine in found:
             if memory_id == record.id or cosine < RELATED_MIN_COSINE:
                 continue
-            # Read again now: a retired, held or erased memory is never shown, and showing one earns it no credit.
+            # Read again now: a retired, held, erased or imported memory is never shown, and showing one is no
+            # recall return.
             observation = store.observe(memory_id)
-            if observation is not None and may_earn_lifecycle_events(observation.record):
+            if observation is not None and observation.record.is_current and observation.record.is_owned:
                 shown.append((observation, cosine))
             if len(shown) == RELATED_SHOWN:
                 break

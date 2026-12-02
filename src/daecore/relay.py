@@ -7507,8 +7507,8 @@ class _RelayState:
     @staticmethod
     def is_replay_safe(frame: dict) -> bool:
         """True only for protocol-level requests; every ``tools/call`` fails
-        back to the host instead (daecore recalls ACTIVATE returned records, so
-        replaying one that may have already applied would double-count)."""
+        back to the host instead (a recall records its reply, so replaying one
+        that may have already applied would record it twice)."""
         return _frame_method(frame) != "tools/call"
 
 
@@ -8121,8 +8121,8 @@ def _recover_unreachable_daemon(frame, state, *, never_sent=False, draining=Fals
 # nudges the host to re-list tools. When a POST fails instead, the relay mirrors
 # the ``daecore-mcp`` reconnect contract: protocol-level requests are replayed;
 # ``tools/call`` requests fail back to the host with a retry-me error unless the
-# transport proves they never left (daecore recalls ACTIVATE returned records,
-# so a blind replay would double-count lifecycle events).
+# transport proves they never left (a recall records its reply, so a blind replay
+# would record the same question twice).
 #
 # BOUNDED CONCURRENT FORWARDING
 # -----------------------------

@@ -526,51 +526,30 @@ class TransferHomes:
                 store.close()
         return count
 
-    def credit_source_deliveries(self, record_id: str, *, days: int = 3) -> int:
-        """Serve one owned record on ``days`` distinct days, the way recall does.
-
-        Credited top-rank deliveries on enough distinct days are exactly what
-        earns automatic long retention, so this is the only honest way to set
-        up a record whose long tier was earned.
-        """
+    def record_source_deliveries(self, record_id: str, *, days: int = 3) -> int:
+        """Return one owned record through recall on ``days`` distinct days, as the recorder does."""
         from daecore.config import load_config
-        from daecore.memory.records.contracts import MemoryEventType
-        from daecore.memory.records.lifecycle import (
-            RETURN_RANK_METADATA_KEY,
-            materialize_lifecycle,
-        )
-        from daecore.memory.records.schema import MemoryEvent
         from daecore.memory.store import MemoryStore
+        from daecore.time_utils import format_time
 
         with self.as_source():
             store = MemoryStore(load_config())
             try:
                 record = store.get(record_id)
                 assert record is not None
-                events = [
-                    MemoryEvent(
-                        record_id=record_id,
-                        event_type=MemoryEventType.RETURNED,
-                        created_at=record.created_at + timedelta(days=index + 1),
-                        reason='recall response written',
-                        metadata={
-                            'response_id': f'resp-{index}',
-                            'incarnation_id': record.incarnation_id,
-                            'occurrence_id': f'occ-{index}',
-                            RETURN_RANK_METADATA_KEY: 1,
-                        },
-                    )
-                    for index in range(days)
-                ]
-                history = [
-                    *store.subject_events_for_record(record_id), *events,
-                ]
-                materialize_lifecycle(
-                    record, events=history, undone=store.database.undone_effects_for_record(record_id),
-                    now=events[-1].created_at,
-                )
-                with canonical_mutation():
-                    store.database.commit_record_events([record], events)
+                for index in range(days):
+                    at = record.created_at + timedelta(days=index + 1)
+                    with canonical_mutation():
+                        result = store.record_return(
+                            response_id=f'resp-{index}',
+                            occurrence={'schema_version': 1, 'occurrence_id': f'occ-{index}',
+                                        'created_at': format_time(at)},
+                            links=[{'memory_id': record_id, 'revision_identity': record.correction_revision_identity,
+                                    'incarnation_id': record.incarnation_id, 'kind': 'owned_memory',
+                                    'final_rank': 1, 'score_kind': 'hybrid_fused', 'selection_confident': True}],
+                            now=at,
+                        )
+                    assert result == {'outcome': 'committed', 'counted': [record_id]}
             finally:
                 store.close()
         return days
@@ -625,8 +604,8 @@ class TransferHomes:
                 store.close()
         return moved
 
-    def append_source_lifecycle_event(self, record_id: str, *, event_type: str) -> None:
-        """Write an owned-lifecycle event onto a mirror, which cannot earn one."""
+    def append_source_owned_event(self, record_id: str, *, event_type: str) -> None:
+        """Write an owned-history event onto a mirror, which cannot hold one."""
         from daecore.config import load_config
         from daecore.memory.records.contracts import MemoryEventType
         from daecore.memory.records.schema import MemoryEvent
@@ -642,7 +621,7 @@ class TransferHomes:
                         record_id=record_id,
                         event_type=MemoryEventType(event_type),
                         created_at=record.updated_at,
-                        reason='hand-written event a mirror cannot earn',
+                        reason='hand-written event a mirror cannot hold',
                     )])
             finally:
                 store.close()
@@ -893,10 +872,8 @@ class TransferHomes:
                             'kind': 'source_projection',
                             'final_rank': 1,
                         }],
-                        records=[],
-                        events=[],
                     )
-                assert outcome == 'committed', outcome
+                assert outcome == ('committed', []), outcome
             finally:
                 store.close()
 
@@ -1131,6 +1108,8 @@ class TransferHomes:
                     elif kind == 'event':
                         events.append(item)
                 revisions = {record_id: store.observe(record_id).memory_revision for record_id in records}
+                deliveries = {record_id: store.database.query_occurrence_count_for_record(record_id)
+                              for record_id in records}
             finally:
                 store.close()
         return {
@@ -1138,6 +1117,7 @@ class TransferHomes:
             'records': records,
             'event_list': events,
             'memory_revisions': revisions,
+            'deliveries': deliveries,
             'events': meta.get('event_count'),
         }
 

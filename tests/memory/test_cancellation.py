@@ -46,7 +46,7 @@ def test_undo_keeps_a_note_added_after_the_winner_arrived_from_another_clock(sto
     received = _AT - timedelta(hours=1)
     append_historical_events(store, [MemoryEvent(
         record_id=b.id, event_type=MemoryEventType.ARRIVED, created_at=received,
-        metadata={'lifecycle_credit': True, 'current': True, 'tier_mode': 'auto', 'carried_notes': []},
+        metadata={'current': True, 'carried_notes': []},
     )])
     annotate_record(store, b.id, content='Added here after it arrived.', now=received + timedelta(minutes=10),
                     expected_revisions=reviewed_revisions(store, b.id))
@@ -219,7 +219,6 @@ def test_recovery_refuses_an_unexplained_missing_target_without_deleting_the_win
 @pytest.mark.parametrize('with_citation', [False, True])
 def test_recovery_preserves_a_surviving_winners_later_independent_save(store, tmp_path, with_citation):
     from daecore.memory.records.citations import CitationInput
-    from daecore.memory.records.lifecycle import SHORT_DORMANCY
     from daecore.security.key_material import derive_memory_key, resolve_master
 
     a = store.remember('The first policy.', now=_AT).record
@@ -244,7 +243,6 @@ def test_recovery_preserves_a_surviving_winners_later_independent_save(store, tm
         assert recovered.get(a.id).is_current
         winner = recovered.get(b.id)
         assert winner.updated_at == later
-        assert winner.dormant_at == later + SHORT_DORMANCY
         assert winner.citations == []
 
 

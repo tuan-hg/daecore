@@ -38,8 +38,6 @@ def _memory_item(*, memory_id: str, content_type: str) -> dict:
     return with_recording_date({
         "memory_id": memory_id,
         "memory_revision": ABSENT_REVISION,
-        "tier": "long",
-        "attention": "active",
         # Distinct per id: byte-identical bodies collapse as exact duplicates,
         # which is a different disposition from being cut by the budget.
         "text": f"Relevant {content_type} memory from {memory_id}.",
@@ -190,30 +188,6 @@ def test_memory_retrieval_receives_no_workspace_filters(
     assert "foreign_floor" not in calls[0]
 
 
-def test_dormant_memory_is_never_filtered_out_of_a_recall(
-    recall_boundary, monkeypatch,
-) -> None:
-    """There is no dormancy toggle: dormant owned memory is always eligible.
-
-    The retired surface let a caller ask for an established-only view, which
-    made "outside the working set" behave like "not searchable".
-    """
-    calls = []
-
-    def _retrieve(*_args, **kwargs):
-        calls.append(kwargs)
-        return {"items": []}
-
-    monkeypatch.setattr(
-        "daecore.retrieval.context_composer.prepare_memory_context",
-        _retrieve,
-    )
-
-    recall_boundary("deployment failure", ctx=None)
-
-    assert calls[0].get("include_dormant", True) is True
-
-
 @pytest.mark.usefixtures("canonical_store_authority")
 def test_memory_items_carry_the_input_their_label_belongs_to(tmp_path) -> None:
     from daecore.classifier.inputs import input_digest, memory_input
@@ -362,7 +336,7 @@ def test_delivered_ranks_describe_the_delivered_order(
     """Ranks describe delivered order, not the pre-cut over-fetch pool.
 
     An agent that acts on a rank is acting on what it can see. Leaking the
-    over-fetch pool's position would also mint lifecycle credit for a rank the
+    over-fetch pool's position would also record a return at a rank the
     caller never received.
     """
     corpus = [

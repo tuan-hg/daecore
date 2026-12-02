@@ -5,8 +5,6 @@ from __future__ import annotations
 import re
 from enum import Enum
 
-from daecore.memory.records.lifecycle import Attention, MemoryTier, TierMode
-
 
 class Origin(str, Enum):
     """Immutable entry channel for the coordinate model."""
@@ -39,9 +37,6 @@ def _closed_coordinate_vocabularies() -> dict[str, frozenset[str]]:
 
     return {
         "origin": frozenset(member.value for member in Origin),
-        "attention": frozenset(member.value for member in Attention),
-        "tier": frozenset(member.value for member in MemoryTier),
-        "tier_mode": frozenset(member.value for member in TierMode),
         "hold": frozenset(member.value for member in HoldType),
         "corpus_state": frozenset(member.value for member in CorpusState),
         "governance": frozenset(member.value for member in Governance),
@@ -114,13 +109,10 @@ def governance(origin: Origin | str) -> Governance:
 
 
 __all__ = [
-    "Attention",
     "CorpusState",
     "Governance",
     "HoldType",
-    "MemoryTier",
     "Origin",
-    "TierMode",
     "governance",
     "normalize_origin_subtype",
     "validate_coordinate_vocabulary_uniqueness",

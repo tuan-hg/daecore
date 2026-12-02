@@ -1,8 +1,8 @@
 """Converted memory is ordinary owned memory on the new device.
 
 A ``mem_`` spelling proves nothing on its own. These tests drive a converted
-record through the real correction, lifecycle, retrieval, inspection, custody,
-and erasure paths on the destination, so "it became owned memory" means the
+record through the real correction, retrieval, inspection, custody, and
+erasure paths on the destination, so "it became owned memory" means the
 owning authorities actually accept and operate on it.
 """
 from __future__ import annotations
@@ -90,7 +90,7 @@ def test_converted_memory_is_searchable_and_inspectable(homes, added_memories) -
         record.metadata[CONTINUITY_PROVENANCE_KEY], converted=True,
     )
     assert 'converted from native memory on a previous device' in sentence
-    assert 'annotated, superseded, merged, tiered, and forgotten' in sentence
+    assert 'annotated, superseded, merged, and forgotten' in sentence
 
 
 def test_converted_memory_is_counted_by_status(homes, added_memories, capsys) -> None:
@@ -110,11 +110,11 @@ def test_converted_memory_is_counted_by_status(homes, added_memories, capsys) ->
 
 
 # ---------------------------------------------------------------------------
-# The full owned-memory correction and lifecycle surface
+# The full owned-memory correction surface
 # ---------------------------------------------------------------------------
 
 
-def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
+def test_converted_memory_takes_every_owned_correction_and_memory_action(
     homes, added_memories,
 ) -> None:
     from daecore.memory.action_preflight import (
@@ -125,7 +125,6 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
     from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.correction import merge_records, supersede_record
     from daecore.memory.records.contracts import ANNOTATIONS_KEY, memory_id
-    from daecore.memory.records.lifecycle import Attention
     from daecore.memory.writes import MemoryWriter
 
     first, second = added_memories['a'], added_memories['b']
@@ -150,7 +149,7 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
                 writer = MemoryWriter(store)
                 reaffirmed = writer.remember(NATIVE_A, author=MemoryAuthor(producer_id='agent')).record
                 assert reaffirmed.id == first
-                assert reaffirmed.attention_state() is Attention.ACTIVE
+                assert reaffirmed.is_current
                 assert any(
                     event.event_type.value == 'reaffirmed'
                     for event in store.list_events()
@@ -207,22 +206,6 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
                 assert store.get(first).superseded_by == merged['winner_id']
         finally:
             store.close()
-
-
-def test_a_converted_memory_goes_dormant_through_the_ordinary_calculation(
-    homes, added_memories,
-) -> None:
-    from daecore.memory.records.lifecycle import SHORT_DORMANCY, Attention
-
-    record = homes.read_store(homes.destination, DESTINATION_USER)['records'][added_memories['a']]
-    # Creation remains historical; attention starts at this transfer's arrival.
-    assert record.dormancy_basis_event_type == 'arrived'
-    arrived_at = record.dormancy_basis_event_at
-    assert record.dormant_at == arrived_at + SHORT_DORMANCY
-    assert record.attention_state(arrived_at) is Attention.ACTIVE
-    assert record.attention_state(
-        arrived_at + SHORT_DORMANCY + timedelta(seconds=1)
-    ) is Attention.DORMANT
 
 
 def test_a_converted_memory_survives_backup_and_restore_then_final_forget(

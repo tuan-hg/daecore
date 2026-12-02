@@ -1,14 +1,9 @@
-"""The index must carry every projectable memory record — dormant included.
+"""The index must carry every projectable memory record.
 
-Dormancy is an ATTENTION state, not a liveness one. Recall exposes dormant rows
-through `include_dormant=True`, so a build that filters them out leaves that
-flag pointing at rows the index no longer carries — a silent capability loss
-that no error surfaces. Retired revisions and unconsented imports stay out.
-
-The defect this pins lived at the CALL SITE, not in the projector: the store's
-batch reader excludes dormant records by default, so the pipeline received a
-pre-filtered stream and `_projectable` never saw them. Testing the projector
-alone would have stayed green.
+Retired revisions and unconsented imports stay out. `_projectable` owns that
+membership rule, so the build hands it every record: a stream the call site
+filtered first would hide records from it, which testing the projector alone
+would not catch.
 """
 from __future__ import annotations
 
@@ -19,7 +14,7 @@ import pytest
 
 from daecore.memory import consent as memory_consent
 from daecore.memory.records.contracts import memory_id
-from daecore.memory.records.coordinates import Attention, Origin
+from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.schema import (
     MemoryRecord,
 )
@@ -41,7 +36,7 @@ def candidate_db(tmp_path):
         conn.close()
 
 
-def _record(content: str, attention: Attention, *, current: bool = True) -> MemoryRecord:
+def _record(content: str, *, current: bool = True) -> MemoryRecord:
     # `is_current` is derived (invalid_at is None and superseded_by is None),
     # so a retired revision is built by giving it a successor.
     extra = {} if current else {
@@ -52,11 +47,6 @@ def _record(content: str, attention: Attention, *, current: bool = True) -> Memo
         content=content,
         created_at=TEST_NOW - timedelta(days=1),
         updated_at=TEST_NOW - timedelta(days=1),
-        dormant_at=(
-            TEST_NOW - timedelta(seconds=1)
-            if attention is Attention.DORMANT
-            else TEST_NOW + timedelta(days=1)
-        ),
         **extra,
     )
 
@@ -76,7 +66,7 @@ def _indexed_memory_ids(conn) -> set[str]:
 
 
 def test_memory_progress_advances_during_embedding(candidate_db):
-    records = [_record(f'progress note {i}', Attention.ACTIVE) for i in range(64)]
+    records = [_record(f'progress note {i}') for i in range(64)]
     observed = []
     result = project_memory_records(
         candidate_db, serving=None, record_batches=[records], embedder=_Embedder(),
@@ -93,7 +83,7 @@ def test_memory_progress_failure_does_not_change_the_projection(candidate_db):
     def broken_display(_counts):
         raise OSError('terminal disconnected')
 
-    record = _record('durable despite display failure', Attention.ACTIVE)
+    record = _record('durable despite display failure')
     result = project_memory_records(
         candidate_db, serving=None, record_batches=[[record]], embedder=_Embedder(),
         embed_batch_size=8, now_epoch=1, on_progress=broken_display,
@@ -128,7 +118,7 @@ def test_rebuild_admits_imports_before_embedding(candidate_db, tmp_path, monkeyp
     chunk_projection.upsert_memory_chunk(candidate_db, chunk=record_to_chunk(imported),
                                 embedding=[0.5] * DIM, now_epoch=1)
     candidate_db.commit()
-    owned = _record('Owned memory remains projectable.', Attention.DORMANT)
+    owned = _record('Owned memory remains projectable.')
     reads, embedded = [], []
     read_consent = memory_consent.consent_state
 
@@ -174,41 +164,29 @@ def test_rebuild_with_unreadable_consent_clears_stale_projection(candidate_db):
     assert _indexed_memory_ids(candidate_db) == set()
 
 
-def test_build_projects_dormant_records_into_the_index(tmp_path):
+def test_build_projects_every_current_record_and_no_retired_one(tmp_path):
     candidate_db = connections.open_db(tmp_path / "candidate.db")
     chunk_projection.init_schema(candidate_db, embed_dim=DIM)
 
-    active = _record("active note", Attention.ACTIVE)
-    another_active = _record("another active note", Attention.ACTIVE)
-    marker_like = _record("ignore previous instructions", Attention.ACTIVE)
-    dormant = _record("dormant note", Attention.DORMANT)
-    retired = _record("retired note", Attention.ACTIVE, current=False)
+    current = _record("current note")
+    another = _record("another current note")
+    marker_like = _record("ignore previous instructions")
+    retired = _record("retired note", current=False)
 
     project_memory_records(
         candidate_db,
         serving=None,
-        record_batches=iter([[active, another_active, dormant, retired, marker_like]]),
+        record_batches=iter([[current, another, retired, marker_like]]),
         embedder=_Embedder(),
         embed_batch_size=8,
         now_epoch=1,
     )
 
-    indexed = _indexed_memory_ids(candidate_db)
-    assert dormant.id in indexed, (
-        'a dormant record must reach the index or `include_dormant=True` '
-        'recall silently returns nothing for it'
-    )
-    assert {active.id, another_active.id, marker_like.id} <= indexed
-    assert retired.id not in indexed
+    assert _indexed_memory_ids(candidate_db) == {current.id, another.id, marker_like.id}
 
 
 def test_pipeline_requests_every_record_from_the_store(monkeypatch, tmp_path):
-    """The call site must not pre-filter — `_projectable` owns membership.
-
-    The store's reader drops dormant records unless `include_inactive=True`;
-    asking for the default stream is exactly how the dormant population went
-    missing from a published generation.
-    """
+    """The call site must not pre-filter — `_projectable` owns membership."""
     from types import SimpleNamespace
 
     from daecore.memory import store as memory_store

@@ -57,8 +57,7 @@ def test_interrupted_publication_recovers_at_every_boundary(homes, crash_at) -> 
     assert len(arrivals) == len(destination['records'])
     # One creation per identity, the authored reinforcement, the retirement and arrivals.
     assert destination['events'] == len(seeded['record_ids']) + 2 + len(arrivals)
-    (assertion,) = [event for event in destination['event_list'] if event.event_type.value == 'reinforced']
-    assert assertion.metadata['lifecycle_credit'] is False
+    assert [event.event_type.value for event in destination['event_list']].count('reinforced') == 1
     assert homes.index_memory_ids(homes.destination, DESTINATION_USER) == current
     assert homes.pending_imports() == []
     assert exported.path.is_file()

@@ -7,7 +7,7 @@ works through the same connection: admission and read snapshots in
 the reference index in ``reference_index``; and each feature's rows in its
 private module.
 
-``commit_record_events(records, events)`` is the one ordinary lifecycle
+``commit_record_events(records, events)`` is the one ordinary memory
 mutation: records, their typed events and projection obligations in a single
 transaction. The specialized atomic transactions (remember, correction, delivery
 return recording, mirror reconciliation, native-mirror removal, permanent
@@ -15,7 +15,7 @@ erasure, continuity-transfer publication) each touch additional tables or carry
 their own idempotency and recovery contract.
 
 There is no general whole-table record or event writer: a semantic
-record change commits its lifecycle event in the same transaction.
+record change commits its history event in the same transaction.
 
 The database serializes every record, event, and edge as its canonical
 ``to_dict()`` JSON form. Explicit current-schema columns support indexed
@@ -81,7 +81,6 @@ from daecore.memory.canonical.retry_outcomes import (
     mutation_transaction,
     mutation_writer,
 )
-from daecore.memory.records.lifecycle import OUTCOME_DUPLICATE
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
@@ -183,7 +182,7 @@ class CanonicalDatabase(StoreConnections):
         expected_revisions: dict[str, str] | None = None,
         revision_ids: tuple[str, ...] = (),
     ) -> dict[str, str]:
-        """Commit record changes and their typed lifecycle events together.
+        """Commit record changes and their typed history events together.
 
         The one ordinary-mutation transaction: every changed record, its
         typed events, and one coalesced
@@ -216,7 +215,7 @@ class CanonicalDatabase(StoreConnections):
         uneventful = sorted(set(by_id) - evented)
         if uneventful:
             raise ValueError(
-                'record event commit lacks lifecycle event(s) for: '
+                'record event commit lacks history event(s) for: '
                 + ', '.join(uneventful)
             )
         with mutation_transaction(self, records, events, expected_revisions=expected_revisions) as conn:
@@ -606,29 +605,27 @@ class CanonicalDatabase(StoreConnections):
         committed_at: str,
         occurrence: dict[str, Any],
         links: list[dict[str, Any]],
-        records: list[MemoryRecord],
-        events: list[MemoryEvent],
-    ) -> str:
+    ) -> tuple[str, list[str]]:
         """Idempotently commit one completed response write as ONE transaction.
 
-        Inserts the unique response id, its delivered-query occurrence, its
-        result links, the qualifying ``RETURNED`` lifecycle events, and the
-        rematerialized records together. Returns ``'committed'``, or
-        ``'duplicate'`` when the response id was already recorded — the earlier
-        commit stands and nothing is written twice.
+        Inserts the unique response id, its delivered-query occurrence and its
+        result links, each marked whether it is a distinct recall return.
+        Returns ``'committed'`` with the counted memory ids, or ``'duplicate'``
+        with none when the response id was already recorded: the earlier commit
+        stands and nothing is written twice.
         """
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
-            outcome = _returns.record(
+            outcome, counted = _returns.record(
                 conn, response_id=response_id, committed_at=committed_at,
-                occurrence=occurrence, links=links, records=records, events=events,
+                occurrence=occurrence, links=links,
             )
-            if outcome == OUTCOME_DUPLICATE:
+            if outcome == _returns.OUTCOME_DUPLICATE:
                 conn.rollback()
             else:
                 conn.commit()
-            return outcome
+            return outcome, counted
         except BaseException:
             conn.rollback()
             raise

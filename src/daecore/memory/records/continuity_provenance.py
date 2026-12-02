@@ -11,8 +11,8 @@ parser paths, workspace ids, and watcher state are deliberately absent: the
 destination's own Claude and Codex installations are different sources that
 enter the ordinary consent flow on their own. The shape is descriptive, so it
 never creates a different rights class -- a converted record is corrected,
-annotated, superseded, merged, tiered, and forgotten exactly like any other
-owned memory.
+annotated, superseded, merged and forgotten exactly like any other owned
+memory.
 """
 from __future__ import annotations
 
@@ -61,9 +61,8 @@ def is_native_absorption(event: Any) -> bool:
     count = metadata.get(CONTINUITY_NATIVE_RECORDS_KEY)
     return (
         event.event_type is MemoryEventType.REINFORCED
-        and set(metadata) == {CONTINUITY_NATIVE_RECORDS_KEY, 'lifecycle_credit'}
+        and set(metadata) == {CONTINUITY_NATIVE_RECORDS_KEY}
         and type(count) is int and count > 0
-        and metadata['lifecycle_credit'] is False
     )
 
 
@@ -142,7 +141,7 @@ def describe_continuity_provenance(
         f'{subject} ({kinds}):{folded} first seen '
         f'{seen("first_seen_at")}, last seen {seen("last_seen_at")}. '
         'It is ordinary owned memory here and can be annotated, superseded, '
-        'merged, tiered, and forgotten.'
+        'merged, and forgotten.'
     )
 
 

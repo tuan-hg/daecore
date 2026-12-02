@@ -1150,19 +1150,8 @@ def test_consent_write_guard_acquires_its_owner_lock(tmp_path, monkeypatch):
     assert recorder.entered == 1, 'guard did not serialize on the package lock'
 
 
-def test_an_imported_mirror_carries_no_daecore_lifecycle_to_be_trapped_in(
-    tmp_path, monkeypatch,
-):
-    """The dormancy trap this used to guard is now structurally impossible.
-
-    An unchanged source once had to be re-imported anyway, because a mirrored
-    record could be stamped DORMANT and nothing else would clear it: the
-    unchanged fast path skipped it forever and it stayed invisible to recall.
-    Mirrored content now has no Daecore lifecycle at all — the external source
-    owns its liveness — so there is no state to be trapped in, and an unchanged
-    chunk can be skipped on identity alone. This pins BOTH halves: the absent
-    lifecycle, and the fast path that absence licenses.
-    """
+def test_an_unchanged_resync_skips_the_mirror_and_leaves_it_current(tmp_path, monkeypatch):
+    """The external source owns a mirror's liveness, so an unchanged chunk is skipped on identity alone."""
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
@@ -1176,10 +1165,6 @@ def test_an_imported_mirror_carries_no_daecore_lifecycle_to_be_trapped_in(
     store = MemoryStore(cfg)
     record = store.list_records(include_inactive=True)[0]
     assert not record.is_owned
-    assert record.tier_mode is None
-    assert record.dormant_at is None
-    assert record.attention_state() is None
-    assert record.effective_tier() is None
 
     # Same file, byte-identical, rediscovered exactly as a real re-sync would.
     resync = import_native_memory_sources(
@@ -1192,25 +1177,7 @@ def test_an_imported_mirror_carries_no_daecore_lifecycle_to_be_trapped_in(
     assert resync.skipped_unchanged == 1, (
         'an unchanged mirrored chunk has nothing to re-derive'
     )
-
-
-def test_resync_still_skips_an_unchanged_non_dormant_record(tmp_path, monkeypatch):
-    """The dormancy carve-out must not turn every re-sync into a rewrite."""
-    fake_home = _wire_home(monkeypatch, tmp_path)
-    codex_memory = fake_home / '.codex' / 'memories'
-    codex_memory.mkdir(parents=True)
-    (codex_memory / 'MEMORY.md').write_text('Durable note.', encoding='utf-8')
-    cfg = _config(tmp_path)
-
-    source = discover_native_memory_sources(fake_home)[0]
-    _grant_consent(source)
-    import_native_memory_sources(cfg, [source])
-    again = import_native_memory_sources(
-        cfg, [discover_native_memory_sources(fake_home)[0]],
-    )
-
-    assert again.skipped_unchanged == 1
-    assert again.records_updated == 0
+    assert resync.records_updated == 0
 
 
 def test_resync_deletes_notes_when_the_body_changed(tmp_path, monkeypatch):

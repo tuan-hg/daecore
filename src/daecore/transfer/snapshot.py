@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 from daecore import disk_capacity, file_probe, term
-from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 from daecore.transfer.citations import CitationConversion, OwnedCopy
 from daecore.transfer.contracts import (
     DISK_SAFETY_MARGIN_BYTES,
@@ -29,7 +28,6 @@ from daecore.transfer.convert import (
     absorbed_native_event,
     build_converted_record,
     converted_creation_event,
-    lifecycle_input_event_types,
     merge_native_into_owned,
     native_target_id,
     owned_event_metadata,
@@ -169,26 +167,15 @@ class ExportStaging:
         if group:
             yield group
 
-    def iter_events(
-        self, event_types: frozenset[str], *, target_id: str | None = None,
-    ) -> Iterator[dict[str, Any]]:
-        """Decode only requested event types, using the target index when scoped."""
+    def iter_events(self, event_types: frozenset[str]) -> Iterator[dict[str, Any]]:
+        """Decode only requested event types, in member order."""
         if not event_types:
             return
-        conditions = ['kind = ?']
-        parameters: list[Any] = [MEMBER_EVENT]
-        if target_id is not None:
-            conditions.append('target_id = ?')
-            parameters.append(target_id)
-        conditions.append(
-            "json_extract(CAST(line AS TEXT), '$.event.event_type') IN ("
-            + ','.join('?' for _ in event_types) + ')'
-        )
-        parameters.extend(sorted(event_types))
-        index = 'members_by_group' if target_id is not None else 'members_by_order'
         cursor = self._conn.execute(
-            f'SELECT line FROM members INDEXED BY {index} WHERE ' + ' AND '.join(conditions)
-            + ' ORDER BY sort_key, target_id, seq', parameters,
+            'SELECT line FROM members INDEXED BY members_by_order WHERE kind = ? '
+            "AND json_extract(CAST(line AS TEXT), '$.event.event_type') IN ("
+            + ','.join('?' for _ in event_types) + ') ORDER BY sort_key, target_id, seq',
+            [MEMBER_EVENT, *sorted(event_types)],
         )
         try:
             for row in cursor:
@@ -724,9 +711,8 @@ def _stage_body_members(
                     if mapping[item.record_id] not in withheld:
                         require_local_native_event(item.event_type.value, item.record_id)
                     continue
-                # Authored history crosses without local lifecycle credit.
-                # Deliveries and classifier work stay on their installation;
-                # the destination anchors its attention on arrival.
+                # Authored history crosses. Classifier work stays on its
+                # installation, as do delivery records, which are not events.
                 if not owned_event_transfers(item):
                     continue
                 data = item.to_dict()
@@ -834,16 +820,11 @@ def _published_members(
                     native,
                     winner=_winner(group, native),
                     contributors=contributors,
-                    export_id=export_id,
                 )
         published = citations.record(published)
         published = rewrite_record_references(published, mapping)
         if erased:
             published, _changed = scrub_record_references(published, erased)
-        published = _restamp_lifecycle(
-            published, staging, export_id=export_id, created_at=created_at,
-            native=natives.get(str(published['id'])),
-        )
         yield (MEMBER_RECORD, published)
 
     # A converted record's birth precedes the history of its imported source.
@@ -922,46 +903,6 @@ __all__ = [
     'pending_forget_refusal',
     'refuse_erasure_after_snapshot',
 ]
-
-
-def _restamp_lifecycle(payload, staging, *, export_id, created_at, native):
-    """Re-derive one owned record's lifecycle from the events that CROSS.
-
-    A stored lifecycle projection is only as true as the events behind it, and
-    the deliveries that earned this one stay on the machine that made them.
-    Sending the old projection would both overstate the memory's standing on a
-    device that never served it and leave ``dormancy_basis_event_id`` naming an
-    event the destination never receives.
-
-    Only the derived projections are replaced. The caller has already re-keyed
-    this payload's citations and rewritten its references, and a
-    ``from_dict``/``to_dict`` round trip normalizes a payload rather than
-    preserving it, so the rest is copied through untouched.
-    """
-    from daecore.memory.records.lifecycle import LIFECYCLE_RECORD_FIELDS, materialize_lifecycle
-    from daecore.memory.records.schema import MemoryEvent, MemoryRecord
-
-    record = MemoryRecord.from_dict(payload)
-    if not record.is_owned:
-        return payload
-    # The existing (kind, target_id) index bounds this read to one record's
-    # lifecycle events. Notes and citation bodies are not decoded or retained.
-    events = []
-    if native is not None and not native.owned_canonical:
-        events.append(MemoryEvent.from_dict(
-            converted_creation_event(native, export_id=export_id),
-        ))
-    events.extend(
-        MemoryEvent.from_dict({**event, 'record_id': record.id})
-        for event in staging.iter_events(lifecycle_input_event_types(), target_id=record.id)
-    )
-    # Creation and arrival are the only inputs here. Carried assertions grant no
-    # credit, so there are no assertion effects for a correction undo to withdraw.
-    # Include a source clock ahead of the export time. Receipt resets the local timer.
-    horizon = max([created_at, *(event.created_at for event in events)])
-    materialize_lifecycle(record, events=events, undone=UndoneEffects(), now=horizon)
-    stamped = record.to_dict()
-    return {**payload, **{key: stamped[key] for key in LIFECYCLE_RECORD_FIELDS}}
 
 
 def _citation_conversion(staging: ExportStaging, conversion: _Conversion) -> CitationConversion:

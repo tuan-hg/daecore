@@ -49,7 +49,7 @@ def call(manager, name, **arguments):
 
 def counts(store):
     return tuple(store.database._connection().execute(f'SELECT count(*) FROM {table}').fetchone()[0]
-                 for table in ('records', 'events', 'stamp_ledger', 'projection_outbox'))
+                 for table in ('records', 'events', 'projection_outbox'))
 
 
 # Each mutation tool once, and correct_memory's merge besides its replace.
@@ -146,7 +146,7 @@ def test_an_undo_finished_by_recovery_replays_the_citations_it_removed(harness, 
 
 def domain_rows(store):
     return {table: [tuple(row) for row in store.database._connection().execute(f'SELECT * FROM {table} ORDER BY rowid')]
-            for table in ('records', 'events', 'stamp_ledger', 'projection_outbox')}
+            for table in ('records', 'events', 'projection_outbox')}
 
 
 @pytest.mark.parametrize('case', CASES)

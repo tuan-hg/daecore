@@ -342,7 +342,7 @@ class ServingContext:
 
     @contextmanager
     def frozen_resources(self, view):
-        """Own one frozen view after its caller has drained writers and credit.
+        """Own one frozen view after its caller has drained writers and recall records.
 
         No lazy construction occurs. Shutdown closes this owner before waiting
         for admitted work, so the long-lived read pin cannot deadlock draining.
@@ -379,7 +379,7 @@ class ServingContext:
 
     def capture_read_effect(self):
         # Response construction runs on the event loop. Capture without
-        # waiting for a prior credit write; read_effect rechecks under its
+        # waiting for a prior recall record; read_effect rechecks under its
         # lock. Read the epoch first so a concurrent freeze can only leave
         # an older, ineligible token, never authorize a delayed delivery.
         epoch = self._read_effect_epoch
@@ -387,7 +387,7 @@ class ServingContext:
 
     @contextmanager
     def read_effect(self, epoch):
-        """Serialize capture with actual credit, including a delayed delivery."""
+        """Serialize capture with the actual recall record, including a delayed delivery."""
         with self._read_effect_lock:
             yield not self._closed and self._frozen_reads is None and epoch == self._read_effect_epoch
 

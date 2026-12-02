@@ -41,14 +41,14 @@ def test_a_malformed_record_refuses_export_and_names_the_repair(homes) -> None:
     assert homes.read_store(homes.destination, DESTINATION_USER)['provisioned'] is False
 
 
-def test_an_owned_lifecycle_event_on_a_native_record_refuses_export(homes) -> None:
+def test_an_owned_history_event_on_a_native_record_refuses_export(homes) -> None:
     """A mirror cannot earn reaffirmation, so its history cannot be converted."""
     seeded = homes.seed_source()
     homes.prepare_destination()
     (record_id,) = homes.add_native_records(
         ['A native note carrying an event a mirror cannot earn.'], seeded=seeded,
     )
-    homes.append_source_lifecycle_event(record_id, event_type='reaffirmed')
+    homes.append_source_owned_event(record_id, event_type='reaffirmed')
     before = homes.store_sha256(homes.source)
 
     exported, outcome = homes.move()

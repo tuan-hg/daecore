@@ -875,7 +875,7 @@ def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_p
     from starlette.responses import JSONResponse
 
     from daecore.relay_support import protocol
-    from daecore.server import return_credit, tool_runtime
+    from daecore.server import recall_returns, tool_runtime
     from daecore.server.reads import execution as read_execution
 
     entered, release = threading.Event(), threading.Event()
@@ -883,7 +883,7 @@ def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_p
     slow = [True]
     offset = [0.0]
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', _DEADLINE_SEC)
-    monkeypatch.setattr(return_credit, 'record_written', lambda recalled, serving: recorded.append(recalled))
+    monkeypatch.setattr(recall_returns, 'record_written', lambda recalled, serving: recorded.append(recalled))
     monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: time.perf_counter() + offset[0]))
     from daecore import request_deadline as deadlines
     monkeypatch.setattr(deadlines, 'time', tool_runtime.time)
@@ -928,21 +928,22 @@ def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_p
     status, payload = _drive(app, request)
     assert status == 200 and RetrievalResponse.from_payload(payload).ok
     assert len(recorded) == 1 and recorded[0].requester == 'cli'
-    assert recorded[0].links[0]['lifecycle_credit'] is True
+    assert recorded[0].links[0]['selection_confident'] is True
 
 
 def test_a_search_the_selector_did_not_mark_confident_is_still_recorded(monkeypatch, registry, runtime_probe):
-    from daecore.server import return_credit
+    from daecore.server import recall_returns
     from daecore.server.reads import execution as read_execution
 
     recorded = []
-    monkeypatch.setattr(return_credit, 'record_written', lambda recalled, serving: recorded.append(recalled))
+    monkeypatch.setattr(recall_returns, 'record_written', lambda recalled, serving: recorded.append(recalled))
     monkeypatch.setattr(read_execution, 'execute_retrieval', lambda parsed: _one_memory_search(parsed, confident=False))
     status, payload = _drive(_build_app(monkeypatch), RetrievalRequest.search('query').to_payload())
     assert status == 200 and RetrievalResponse.from_payload(payload).selection['status'] == 'low_confidence_best_available'
     # The reply counts as a recall return; its result is not confident, so it can never count as a distinct one.
     assert len(recorded) == 1
-    assert [(link['memory_id'], link['lifecycle_credit']) for link in recorded[0].links] == [('mem_' + 'a' * 64, False)]
+    assert [(link['memory_id'], link['selection_confident']) for link in recorded[0].links] == [
+        ('mem_' + 'a' * 64, False)]
 
 
 @pytest.mark.parametrize('code,retryable,expected_status', [

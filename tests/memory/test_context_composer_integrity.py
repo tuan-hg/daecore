@@ -32,9 +32,7 @@ def _bundle(items, focus='general'):
     None,
     {},
     note_facts([make_annotation('Related context.')]),
-    {'lifecycle': {'attention': 'dormant', 'dormant_at': '2020-01-01T00:00:00Z',
-                   'credited_deliveries': 0}},
-], ids=['empty', 'complete', 'additive-note', 'long-dormant-unused'])
+], ids=['empty', 'complete', 'additive-note'])
 def test_whole_evidence_carries_no_inspection_pointer_or_correction_label(metadata):
     items = [] if metadata is None else [{
         'memory_id': mem_ref('ordinary'), 'kind': 'owned_memory',

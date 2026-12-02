@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from daecore import file_probe
-from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 from daecore.transfer import verification
 from daecore.transfer.classification import ImportDecisions, decide
 from daecore.transfer.contracts import (
@@ -162,32 +161,11 @@ def _arrival_event(record: Any, arrival: _Arrival, detail: str | None = None) ->
         ).hexdigest(),
         reason=detail or 'added from an export file',
         metadata={
-            'lifecycle_credit': record.is_current, 'current': record.is_current,
-            'tier_mode': record.tier_mode.value,
+            'current': record.is_current,
             # The notes as received: their times come from the source's clock,
             # while a note written or edited here has a new revision.
             'carried_notes': sorted(note['revision'] for note in active_annotations(record)),
         },
-    )
-
-
-def _anchor_here(record: Any, arrival: _Arrival) -> None:
-    """Record receipt and re-anchor a current revision's local lifecycle.
-
-    The record keeps the creation instant it was written at -- that is what it
-    means, and what history reads -- while dormancy runs from arrival. Long
-    retention it had earned is left behind with the deliveries that proved it.
-    """
-    from daecore.memory.records.lifecycle import materialize_lifecycle
-    from daecore.transfer.convert import arrival_is_due
-
-    if not arrival_is_due(record.origin):
-        return
-    event = _arrival_event(record, arrival)
-    materialize_lifecycle(
-        record,
-        events=[event], undone=UndoneEffects(),
-        now=arrival.at,
     )
 
 
@@ -245,7 +223,6 @@ def _arriving_members(store, plan, arrival_ids):
                 item.citations = [entry for entry in item.citations if entry['edge_id'] not in edges]
             detail = _arrival_detail(details.get(item.id), replacement=successions.detach(item, routes.get(item.id)),
                                      citations=edges)
-            _anchor_here(item, arrival)
             if arrival_is_due(item.origin):
                 event = _arrival_event(item, arrival, detail)
                 arrivals.append((MEMBER_EVENT, event))
@@ -425,8 +402,8 @@ def prepare_publication(config, *, home, state, master_key, plan: PublicationPla
     sources = live_sources(config, registry) if registry and registry.enabled_workspaces() else None
     with _converged_candidate(config, home, state, master_key, erasure, validator,
                               sources=sources) as (candidate, work, converged):
-        # No pre-convergence arrival may become later work or grant attention to
-        # the wrong revision. Validate the exact stream that will land instead.
+        # No pre-convergence arrival may become later work or name the wrong
+        # revision. Validate the exact stream that will land instead.
         expected = PublishedMemories(record_ids=[], current_ids=[], counts={})
         admitted = MemberValidator(kept_instances={r.identity: r.kept_incarnation for r in plan.decisions.records
                                                    if r.status == 'already_here'})

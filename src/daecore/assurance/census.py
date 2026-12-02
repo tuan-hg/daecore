@@ -18,7 +18,7 @@ STORE_TABLES = frozenset({
     "notes_fts_config", "notes_fts_content", "notes_fts_data", "notes_fts_docsize", "notes_fts_idx", "projection_outbox",
     "query_occurrences", "query_result_links", "record_holds", "record_queries", "records", "records_fts",
     "records_fts_config", "records_fts_data", "records_fts_docsize", "records_fts_idx", "response_writes",
-    "runtime_state", "stamp_ledger", "workspace_aliases",
+    "runtime_state", "workspace_aliases",
 })
 META_TABLES = frozenset({
     "assurance_breach_state", "assurance_findings", "assurance_heartbeat_journal", "assurance_ledger",

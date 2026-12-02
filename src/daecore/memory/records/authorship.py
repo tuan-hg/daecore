@@ -76,7 +76,7 @@ def reaffirm_provenance(
 ) -> None:
     """Prepare one assertion's evidence and attribution without persisting it.
 
-    The writer owns the fresh record, transaction and lifecycle event. Keeping
+    The writer owns the fresh record, transaction and history event. Keeping
     this preparation separate lets another operation capture its prior state
     before applying the same provenance rules. ``workspace_id`` is the writing
     request's resolved origin; None stays unattributed rather than borrowing

@@ -1,18 +1,14 @@
 """Higher-tier contract tests for the memory module.
 
 Defect classes covered:
-  1. ENUM CONTRACT  — Attention and MemoryTier: every value survives
-     to_dict/from_dict and is handled by all consumer dicts in schema.py.
+  1. CONTENT  — the content ceiling is global and only strings are content.
   2. SCHEMA VERSION  — MEMORY_SCHEMA_VERSION is the sole accepted token on
      Record and Event readers and writers.
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 import pytest
 
-from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 from tests._helpers.evidence_ids import mem_ref
 
 # Every test runs under the registered production capability for the surfaces
@@ -25,17 +21,8 @@ pytestmark = pytest.mark.usefixtures('forget_executor_authority')
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _minimal_record_dict(
-    *,
-    tier_mode: str = 'auto',
-    record_id: str | None = None,
-) -> dict:
-    """Build the minimum valid current record dict for round-trip tests.
-
-    Carries the lifecycle INPUTS only. Tier and attention are derived at read
-    time from the mode and the deadlines, so neither appears here — a stored
-    copy of a derived value is exactly the drift this schema removed.
-    """
+def _minimal_record_dict(*, record_id: str | None = None) -> dict:
+    """Build the minimum valid current record dict for round-trip tests."""
     from daecore.memory.records.contracts import memory_id
     from daecore.memory.records.schema import MEMORY_SCHEMA_VERSION
     content = 'test content for round-trip'
@@ -46,7 +33,6 @@ def _minimal_record_dict(
         'content': content,
         'created_at': '2026-01-01T00:00:00Z',
         'updated_at': '2026-01-01T00:00:00Z',
-        'tier_mode': tier_mode,
         'origin': 'authored',
         'origin_subtype': 'agent',
         'evidence': {},
@@ -60,14 +46,14 @@ def _minimal_record_dict(
 
 
 # ---------------------------------------------------------------------------
-# Defect class 1: ENUM CONTRACT — Attention and MemoryTier
+# Defect class 1: CONTENT
 # ---------------------------------------------------------------------------
 
 @pytest.mark.contract
-class MemoryTierContractTests:
-    """Every MemoryTier value is handled by all consumer dicts in schema.py."""
+class MemoryContentContractTests:
+    """The content ceiling and type hold for every memory."""
 
-    def test_content_byte_limit_is_global_not_tier_dependent(self) -> None:
+    def test_content_byte_limit_is_global(self) -> None:
         from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
         assert MAX_MEMORY_CONTENT_BYTES == 200 * 1024
 
@@ -77,141 +63,9 @@ class MemoryTierContractTests:
         with pytest.raises(TypeError):
             validate_memory_content({'content': 'not a string'})
 
-    def test_tier_mode_round_trips_through_record_to_dict_from_dict(self) -> None:
-        """The stored lifecycle input is the MODE; tier is derived from it."""
-        from daecore.memory.records.schema import MemoryRecord, TierMode
-        for mode in TierMode:
-            d = _minimal_record_dict(tier_mode=mode.value)
-            rec = MemoryRecord.from_dict(d)
-            assert rec.tier_mode == mode
-            restored = MemoryRecord.from_dict(rec.to_dict())
-            assert restored.tier_mode == mode
-            assert restored.effective_tier() is not None
-
-
-@pytest.mark.contract
-class AttentionContractTests:
-    """Attention is derived from the dormancy deadline, never stored."""
-
-    def test_attention_is_derived_from_the_deadline_not_a_stored_field(self) -> None:
-        from datetime import timedelta
-
-        from daecore.memory.records.coordinates import Attention
-        from daecore.memory.records.schema import MemoryRecord
-        from daecore.time_utils import utc_now
-
-        now = utc_now()
-        d = _minimal_record_dict()
-        rec = MemoryRecord.from_dict(d)
-        assert not hasattr(rec, 'attention')
-
-        rec.dormant_at = now + timedelta(days=1)
-        assert rec.attention_state(now) is Attention.ACTIVE
-        rec.dormant_at = now - timedelta(seconds=1)
-        assert rec.attention_state(now) is Attention.DORMANT
-        # The boundary itself is dormant: `active` is strictly before it.
-        rec.dormant_at = now
-        assert rec.attention_state(now) is Attention.DORMANT
-
 
 # ---------------------------------------------------------------------------
-# Defect class 2: FORGET STATE-MACHINE / pure-helper determinism
-# ---------------------------------------------------------------------------
-
-@pytest.mark.contract
-class LifecycleDerivationRobustnessTests:
-    """Derivation reads stored event metadata, which this build did not
-    necessarily write. It must neither be fooled by a forged value nor made
-    fatal by an unknown one."""
-
-    def _events(self, **delivery_metadata):
-        from daecore.memory.records.contracts import MemoryEventType
-        from daecore.memory.records.schema import MemoryEvent
-        record_id = mem_ref('lifecycle-derivation')
-        created = MemoryEvent(
-            record_id=record_id, event_type=MemoryEventType.CREATED,
-            created_at=datetime(2026, 1, 1, tzinfo=UTC),
-        )
-        if not delivery_metadata:
-            return [created]
-        return [created, MemoryEvent(
-            record_id=record_id, event_type=MemoryEventType.RETURNED,
-            created_at=datetime(2026, 1, 2, tzinfo=UTC),
-            metadata=delivery_metadata,
-        )]
-
-    def test_a_boolean_rank_cannot_mint_delivery_credit(self) -> None:
-        """`bool` subclasses `int`, so an `isinstance` rank check accepts
-        `rank: true` and `True <= 5` passes — the forged event would earn a
-        dormancy reset through the very re-check meant to prevent it. JSON
-        `true` decodes to `True`, so this survives a ledger round trip."""
-        from daecore.memory.records.lifecycle import (
-            RETURN_RANK_METADATA_KEY,
-            derive_lifecycle,
-        )
-        created_at = datetime(2026, 1, 1, tzinfo=UTC)
-        now = datetime(2026, 1, 3, tzinfo=UTC)
-
-        baseline = derive_lifecycle(
-            created_at=created_at, events=self._events(), undone=UndoneEffects(), now=now,
-        )
-        forged = derive_lifecycle(
-            created_at=created_at,
-            events=self._events(**{
-                RETURN_RANK_METADATA_KEY: True, 'response_id': 'r',
-            }),
-            undone=UndoneEffects(), now=now,
-        )
-        genuine = derive_lifecycle(
-            created_at=created_at,
-            events=self._events(**{
-                RETURN_RANK_METADATA_KEY: 1, 'response_id': 'r',
-            }),
-            undone=UndoneEffects(), now=now,
-        )
-        assert forged.dormant_at == baseline.dormant_at
-        assert genuine.dormant_at != baseline.dormant_at
-
-    def test_a_boolean_response_identity_cannot_mint_delivery_credit(self) -> None:
-        from daecore.memory.records.lifecycle import (
-            RETURN_RANK_METADATA_KEY,
-            derive_lifecycle,
-        )
-        created_at = datetime(2026, 1, 1, tzinfo=UTC)
-        now = datetime(2026, 1, 3, tzinfo=UTC)
-
-        baseline = derive_lifecycle(
-            created_at=created_at, events=self._events(), undone=UndoneEffects(), now=now,
-        )
-        forged = derive_lifecycle(
-            created_at=created_at,
-            events=self._events(**{
-                RETURN_RANK_METADATA_KEY: 1, 'response_id': True,
-            }),
-            undone=UndoneEffects(), now=now,
-        )
-
-        assert forged.dormant_at == baseline.dormant_at
-
-    def test_an_unrecognized_tier_mode_is_refused(self) -> None:
-        """The current schema has no compatibility reader for retired modes."""
-        from daecore.memory.records.contracts import MemoryEventType
-        from daecore.memory.records.schema import MemoryEvent
-        created_at = datetime(2026, 1, 1, tzinfo=UTC)
-
-        for event_type in (
-            MemoryEventType.CREATED,
-            MemoryEventType.TIER_MODE_CHANGED,
-        ):
-            with pytest.raises(ValueError):
-                MemoryEvent(
-                    record_id=mem_ref('tier-mode'), event_type=event_type,
-                    created_at=created_at, metadata={'tier_mode': 'garbage'},
-                )
-
-
-# ---------------------------------------------------------------------------
-# Defect class 3: SCHEMA VERSION — stamped on all three serializable types
+# Defect class 2: SCHEMA VERSION — stamped on all three serializable types
 # ---------------------------------------------------------------------------
 
 @pytest.mark.contract
@@ -222,12 +76,10 @@ class SchemaVersionStampingTests:
         from daecore.memory.records.schema import (
             MEMORY_SCHEMA_VERSION,
             MemoryRecord,
-            TierMode,
         )
         rec = MemoryRecord(
             id=mem_ref('aabbccddeeff00112233'),
             content='test',
-            tier_mode=TierMode.AUTO,
         )
         d = rec.to_dict()
         assert d['schema_version'] == MEMORY_SCHEMA_VERSION
@@ -327,14 +179,12 @@ class SchemaVersionStampingTests:
             MEMORY_SCHEMA_VERSION,
             MemoryEvent,
             MemoryRecord,
-            TierMode,
         )
 
         constructors = (
             lambda token: MemoryRecord(
                 id=mem_ref('aabbccddeeff00112233'),
                 content='test',
-                tier_mode=TierMode.AUTO,
                 schema_version=token,
             ),
             lambda token: MemoryEvent(

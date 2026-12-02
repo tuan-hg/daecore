@@ -314,7 +314,7 @@ def _prepare_replacement(store, content, prospective_winner, targets, *, author:
     """Retain an existing winner's preimage; stage only a genuinely new body.
 
     The correction writer owns every change to a retained winner. Calling ordinary
-    remember first would change its provenance and lifecycle before the snapshot.
+    remember first would change its provenance and history before the snapshot.
     The invocation's absence precondition still refuses a concurrent exact insert.
     """
     from daecore.memory.records.authorship import (

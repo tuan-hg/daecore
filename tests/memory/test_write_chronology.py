@@ -67,8 +67,7 @@ def test_after_a_transfer_only_a_note_still_as_carried_keeps_its_source_time_out
     (note,) = active_annotations(store.get(record.id))
     append_historical_events(store, [MemoryEvent(
         record_id=record.id, event_type=MemoryEventType.ARRIVED, created_at=received,
-        metadata={'lifecycle_credit': True, 'current': True, 'tier_mode': 'auto',
-                  'carried_notes': [note['revision']]},
+        metadata={'current': True, 'carried_notes': [note['revision']]},
     )])
     edited = edit_annotation(store, record.id, note_id=carried['note_id'],
                              content='Restated here.', now=received + timedelta(minutes=10),
@@ -211,7 +210,7 @@ def test_a_receipt_starts_a_new_clock_for_everything_dated_before_it(store):
     record = store.remember('Received from a machine whose clock ran ahead.', now=received + timedelta(days=1)).record
     append_historical_events(store, [MemoryEvent(
         record_id=record.id, event_type=MemoryEventType.ARRIVED, created_at=received,
-        metadata={'lifecycle_credit': True, 'current': True, 'tier_mode': 'auto', 'carried_notes': []},
+        metadata={'current': True, 'carried_notes': []},
     )])
     note = annotate_record(store, record.id, content='Written here.', now=received + timedelta(minutes=1),
                            expected_revisions=reviewed_revisions(store, record.id))

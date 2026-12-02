@@ -62,7 +62,7 @@ def test_converted_attribution_requires_every_contributor(scopes, expected):
     pieces = [record.to_dict() | {'id': 'imp_' + f'{n:064x}', 'workspace_id': key} for n, key in enumerate(scopes)]
     target = NativeTarget(target_id=record.id, kinds={'claude_code'}, first_seen=record.created_at,
                           last_seen=record.created_at, count=len(pieces), winner_id=pieces[0]['id'])
-    converted = build_converted_record(target, winner=pieces[0], contributors=pieces, export_id='f' * 32)
+    converted = build_converted_record(target, winner=pieces[0], contributors=pieces)
     assert (converted['workspace_id'], converted['id'], converted['content']) == (expected, record.id, record.content)
 
 

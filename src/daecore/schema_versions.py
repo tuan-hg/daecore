@@ -75,6 +75,8 @@
 # the document, and no parent rows are stored.
 # Index schema 45 drops a passage's own date: a passage is dated by its file.
 INDEX_SCHEMA_VERSION = 45
-MEMORY_SCHEMA_VERSION = 23
+# Memory payload 24 has no state fields on a record, and no credit or tier
+# marks in event metadata.
+MEMORY_SCHEMA_VERSION = 24
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

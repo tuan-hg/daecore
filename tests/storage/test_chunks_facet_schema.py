@@ -30,10 +30,8 @@ COORDINATE_COLUMNS = {
 DISSOLVED_COLUMNS = {
     'lifecycle_state', 'authority', 'action_vector', 'memory_class',
     'epistemic_class', 'validation_status',
-    # `attention` is derived from the owning record's dormancy deadline
-    # against the clock, so a value stamped into a projected chunk is stale
-    # the moment the deadline passes. The index carries `memory_id`; the
-    # state is read from the record.
+    # `attention` was a record state that changed with the clock, so a value
+    # stamped into a projected chunk went stale; records no longer have it.
     'attention',
     # Retired source-time and never-read axes: git owns source history, a
     # revision's first-seen time is `updated_at`, and a source's directory is

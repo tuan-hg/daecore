@@ -31,7 +31,7 @@ def test_late_write_uses_its_original_lifetime_without_opening_a_replacement(mon
     write.prepare(7, 'evidence', 'bound evidence')
     write.append(json.dumps(_frame()).encode())
     lifecycle.close_serving()
-    monkeypatch.setattr(lifecycle, 'get_context', lambda: pytest.fail('late credit opened another serving lifetime'))
+    monkeypatch.setattr(lifecycle, 'get_context', lambda: pytest.fail('a late reply record opened another serving lifetime'))
     asyncio.run(write.finish())
 
 
@@ -53,7 +53,7 @@ def test_credit_worker_keeps_resources_owned_until_the_write_finishes(monkeypatc
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from daecore.server import lifecycle, return_credit
+    from daecore.server import lifecycle, recall_returns
 
     serving = lifecycle.get_context()
     entered, release = threading.Event(), threading.Event()
@@ -64,9 +64,9 @@ def test_credit_worker_keeps_resources_owned_until_the_write_finishes(monkeypatc
         assert release.wait(5)
         return {'outcome': 'recorded', 'credited': []}
 
-    monkeypatch.setattr(return_credit, 'record_against_current_corpus', record)
+    monkeypatch.setattr(recall_returns, 'record_against_current_corpus', record)
     write = ResponseWrite()
-    recalled = return_credit.ReturnedRecall(write.response_id, None, None, None, ())
+    recalled = recall_returns.ReturnedRecall(write.response_id, None, None, None, ())
     write.prepare(7, 'evidence', recalled)
     write.append(json.dumps(_frame()).encode())
     with ThreadPoolExecutor(1) as workers:
@@ -93,10 +93,10 @@ def test_credit_worker_keeps_resources_owned_until_the_write_finishes(monkeypatc
     ],
 )
 def test_exact_success_consumes_credit_once(monkeypatch, wire, status, expected):
-    from daecore.server import return_credit
+    from daecore.server import recall_returns
 
     credits = []
-    monkeypatch.setattr(return_credit, "record_written", lambda recalled, _serving: credits.append(recalled))
+    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: credits.append(recalled))
     write = ResponseWrite()
     write.prepare(7, "evidence", "bound evidence")
     write.append(json.dumps(wire).encode())
@@ -108,12 +108,12 @@ def test_exact_success_consumes_credit_once(monkeypatch, wire, status, expected)
 
 @BROKEN_STREAM_ERRORS
 def test_a_failed_credit_note_never_fails_the_written_response(monkeypatch, stream_error):
-    from daecore.server import return_credit
+    from daecore.server import recall_returns
 
     def refuse(_recalled, _serving):
         raise RuntimeError('credit store unavailable')
 
-    monkeypatch.setattr(return_credit, "record_written", refuse)
+    monkeypatch.setattr(recall_returns, "record_written", refuse)
     monkeypatch.setattr(sys, "stderr", BrokenStream(stream_error))
     write = ResponseWrite()
     write.prepare(7, "evidence", "bound evidence")
@@ -123,10 +123,10 @@ def test_a_failed_credit_note_never_fails_the_written_response(monkeypatch, stre
 
 
 def test_split_sse_frame_and_notifications_preserve_the_exact_response(monkeypatch):
-    from daecore.server import return_credit
+    from daecore.server import recall_returns
 
     credits = []
-    monkeypatch.setattr(return_credit, "record_written", lambda recalled, _serving: credits.append(recalled))
+    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: credits.append(recalled))
     write = ResponseWrite()
     write.prepare(7, "evidence", "bound evidence")
     wire = (
@@ -140,10 +140,10 @@ def test_split_sse_frame_and_notifications_preserve_the_exact_response(monkeypat
 
 
 def test_cancelled_request_rejects_a_late_worker(monkeypatch):
-    from daecore.server import return_credit
+    from daecore.server import recall_returns
 
     credits = []
-    monkeypatch.setattr(return_credit, "record_written", lambda recalled, _serving: credits.append(recalled))
+    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: credits.append(recalled))
     write = ResponseWrite()
     write.close()
     write.prepare(7, "evidence", "late")
@@ -154,10 +154,10 @@ def test_cancelled_request_rejects_a_late_worker(monkeypatch):
 
 @pytest.mark.parametrize("failure", ["write", "flush", None])
 def test_stdio_handoff_and_failed_flush_never_credit(monkeypatch, failure):
-    from daecore.server import return_credit
+    from daecore.server import recall_returns
 
     credits = []
-    monkeypatch.setattr(return_credit, "record_written", lambda recalled, _serving: credits.append(recalled))
+    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: credits.append(recalled))
 
     class Stream:
         async def write(self, value):
@@ -187,10 +187,10 @@ def test_stdio_handoff_and_failed_flush_never_credit(monkeypatch, failure):
 
 
 def test_cancellation_after_success_cannot_skip_the_completed_response(monkeypatch):
-    from daecore.server import return_credit
+    from daecore.server import recall_returns
 
     credits = []
-    monkeypatch.setattr(return_credit, "record_written", lambda recalled, _serving: credits.append(recalled))
+    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: credits.append(recalled))
     write = ResponseWrite()
     write.prepare(7, "evidence", "written")
     write.append(json.dumps(_frame()).encode())
@@ -208,10 +208,10 @@ def test_cancellation_after_success_cannot_skip_the_completed_response(monkeypat
 def test_oversized_stdout_releases_pending_credit_without_retaining_the_frame(
     monkeypatch, body, cap
 ):
-    from daecore.server import response_write, return_credit
+    from daecore.server import recall_returns, response_write
 
     credits = []
-    monkeypatch.setattr(return_credit, "record_written", lambda recalled, _serving: credits.append(recalled))
+    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: credits.append(recalled))
     monkeypatch.setattr(response_write, "_MAX_WIRE_BYTES", cap)
 
     class Stream:

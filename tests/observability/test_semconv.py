@@ -140,11 +140,11 @@ def test_return_outcome_is_registered_and_persisted(tmp_path, monkeypatch):
     from daecore.observability.semconv import validate_event_record
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    assert event_log.append_mcp_event('recall_return', 'info', outcome='committed', credited=1)
+    assert event_log.append_mcp_event('recall_return', 'info', outcome='committed')
     row = json.loads((tmp_path / 'mcp_events.jsonl').read_text(encoding='utf-8'))
-    assert (row['kind'], row['outcome'], row['credited']) == ('recall_return', 'committed', 1)
+    assert (row['kind'], row['outcome']) == ('recall_return', 'committed')
     assert validate_event_record('mcp_events', row) == []
-    del row['credited']
+    del row['outcome']
     assert validate_event_record('mcp_events', row)
 
 

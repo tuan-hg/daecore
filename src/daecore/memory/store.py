@@ -584,9 +584,8 @@ class MemoryStore:
     def list_records(self, *, include_inactive: bool = False) -> list[MemoryRecord]:
         """Stored records; the default view is every CURRENT revision.
 
-        Reactive search is lossless across attention states, so dormancy does
-        not narrow the default read — only retired correction revisions do.
-        ``include_inactive=True`` adds those retired revisions.
+        Only retired correction revisions leave the default read;
+        ``include_inactive=True`` adds them.
         """
         records = list(self._database.read_records().values())
         if include_inactive:
@@ -661,7 +660,7 @@ class MemoryStore:
         withdrawn_source_ids: set[str] | None = None,
         now=None,
     ) -> dict[str, Any]:
-        """Commit one completed response write (evidence + credit) atomically."""
+        """Commit one completed response write and its delivery records atomically."""
         return self._writer.record_return(
             response_id=response_id,
             occurrence=occurrence,

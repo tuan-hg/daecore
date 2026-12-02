@@ -346,7 +346,6 @@ def apply(conn, prepared: PreparedErasure, *, erasure_generation) -> ErasureComm
             'events',
             'mirror_reconcile_state',
             'record_holds',
-            'stamp_ledger',
         ):
             cursor = conn.execute(
                 f'DELETE FROM "{table}" WHERE record_id IN ({placeholders})',

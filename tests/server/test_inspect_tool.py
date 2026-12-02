@@ -206,7 +206,7 @@ def test_a_delivered_memory_offers_its_delivery_history_from_the_count_alone(ser
         occurrence={'schema_version': 1, 'occurrence_id': 'occ_delivered', 'created_at': format_time(at)},
         links=[{'memory_id': memory.id, 'revision_identity': memory.correction_revision_identity,
                 'incarnation_id': memory.incarnation_id, 'kind': 'owned_memory', 'final_rank': 1,
-                'score_kind': 'hybrid_fused', 'lifecycle_credit': True}],
+                'score_kind': 'hybrid_fused', 'selection_confident': True}],
     )
     assert 'delivered_queries' in rendered(tools['inspect'](id=memory.id))['more']
     history = rendered(tools['inspect'](id=memory.id, include=['delivered_queries']))['delivered_queries']

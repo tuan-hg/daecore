@@ -179,7 +179,7 @@ def _delete(conn, ordered):
             f'AND owner_id IN ({placeholders})',
             batch,
         )
-        for table in ('events', 'mirror_reconcile_state', 'record_holds', 'stamp_ledger'):
+        for table in ('events', 'mirror_reconcile_state', 'record_holds'):
             conn.execute(
                 f'DELETE FROM "{table}" WHERE record_id IN ({placeholders})',
                 batch,

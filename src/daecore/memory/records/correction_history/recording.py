@@ -102,7 +102,7 @@ def prepare_readoption(*, memory_id: str, path: Sequence[MemoryRecord], at: date
 
 
 def readoption_entries(operation: Operation) -> tuple[MemoryEvent, ...]:
-    """Record the adoption once on its subject and a non-crediting entry on every other reviewed memory."""
+    """Record the adoption once on its subject and a participant entry on every other reviewed memory."""
     adoption = MemoryEvent(event_id=operation.public_id, record_id=operation.recorded_on,
                            event_type=MemoryEventType.READOPTED, created_at=operation.at)
     return (adoption, *(_participant_entry(operation, part) for part in operation.path[1:] if part.event_id is not None))

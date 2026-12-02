@@ -22,16 +22,13 @@ from daecore.memory.records.continuity_provenance import (
 )
 from daecore.memory.records.contracts import (
     ALTERNATE_PHRASINGS_KEY,
-    MemoryEventType,
     correction_revision_identity,
     memory_id,
 )
 from daecore.memory.records.coordinates import (
     Origin,
-    TierMode,
     normalize_origin_subtype,
 )
-from daecore.memory.records.lifecycle import LIFECYCLE_POLICY_ID
 from daecore.memory.records.metadata import (
     validate_alternate_phrasings,
     validate_annotation_collections,
@@ -162,59 +159,9 @@ def validate_record(record: MemoryRecord) -> None:
                 EvidenceKind.MEMORY,
                 operation='durable supersession storage',
             )
-        if record.dormancy_basis_event_id is not None:
-            require_canonical_kind(
-                record.dormancy_basis_event_id,
-                EvidenceKind.EVENT,
-                operation='durable lifecycle materialization',
-            )
     except EvidenceIdentityError as exc:
         raise RecordValidationError(str(exc)) from exc
-    if record.is_owned:
-        try:
-            TierMode(record.tier_mode)
-        except ValueError as exc:
-            raise RecordValidationError(str(exc)) from exc
-        if record.dormant_at is None:
-            raise RecordValidationError(
-                'owned memory requires a materialized dormancy deadline'
-            )
-        if not record.dormancy_basis_event_type:
-            raise RecordValidationError(
-                'owned memory requires its dormancy basis event type'
-            )
-        try:
-            MemoryEventType(record.dormancy_basis_event_type)
-        except ValueError as exc:
-            raise RecordValidationError(
-                'owned memory dormancy basis must name a current event type'
-            ) from exc
-        if record.dormancy_basis_event_at is None:
-            raise RecordValidationError(
-                'owned memory requires its dormancy basis event timestamp'
-            )
-        if record.lifecycle_policy_id != LIFECYCLE_POLICY_ID:
-            raise RecordValidationError(
-                'owned memory requires the current lifecycle policy identity '
-                f'{LIFECYCLE_POLICY_ID!r}'
-            )
-    else:
-        # Mirrored content carries no Daecore lifecycle; the schema layer
-        # strips these on construction, so any survivor is a producer bug.
-        for field_name in (
-            'tier_mode',
-            'dormant_at',
-            'auto_long_until',
-            'dormancy_basis_event_id',
-            'dormancy_basis_event_type',
-            'dormancy_basis_event_at',
-            'lifecycle_policy_id',
-        ):
-            if getattr(record, field_name) is not None:
-                raise RecordValidationError(
-                    'mirrored memory must not carry owned lifecycle field '
-                    f'{field_name!r}'
-                )
+    if not record.is_owned:
         if record.metadata.get(ALTERNATE_PHRASINGS_KEY):
             # Phrasings record suppressed owned writes and folded native
             # duplicates; a mirror has neither, so a survivor is a producer bug.

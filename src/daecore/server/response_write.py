@@ -128,7 +128,7 @@ class ResponseWrite:
         await self._record(prepared[2])
 
     async def _record(self, recalled):
-        from daecore.server.return_credit import record_written
+        from daecore.server.recall_returns import record_written
 
         def record():
             if self._serving is None:
@@ -143,7 +143,7 @@ class ResponseWrite:
                 await anyio.to_thread.run_sync(record)
         except Exception as exc:  # noqa: BLE001 - a failed admission cannot retract the transport write
             # The response is already written.
-            stderr_note(f"daecore: recall credit was not recorded ({exception_text.reason(exc)})")
+            stderr_note(f"daecore: the recall reply was not recorded ({exception_text.reason(exc)})")
 
 
 class _StdioRequests:
@@ -312,7 +312,7 @@ def prepare_return(
     if not eligible or request is None or read_posture.active():
         return body
 
-    from daecore.server.return_credit import ReturnedRecall, returned_links
+    from daecore.server.recall_returns import ReturnedRecall, returned_links
 
     scope = getattr(request, "scope", {})
     write = scope.get(RESPONSE_WRITE_SCOPE_KEY)

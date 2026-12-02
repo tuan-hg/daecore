@@ -14,7 +14,10 @@ from daecore.memory.canonical.reference_cleanup import (
     map_record_metadata_references,
     owned_references,
 )
-from daecore.memory.records.continuity_provenance import CONTINUITY_NATIVE_RECORDS_KEY
+from daecore.memory.records.continuity_provenance import (
+    CONTINUITY_NATIVE_RECORDS_KEY,
+    is_native_absorption,
+)
 from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES
 from daecore.memory.records.origin_rights import (
     CHUNK_HASH_KEY,
@@ -573,9 +576,6 @@ class MemberValidator:
         if record.superseded_by and record.succession.state != 'unavailable':
             self._pending_typed_refs.append((record.id, 'record', record.superseded_by))
             self._add_facts()
-        if record.dormancy_basis_event_id:
-            self._pending_typed_refs.append((record.id, 'event', record.dormancy_basis_event_id))
-            self._add_facts()
         return record
 
     def _observe_event(self, data: dict[str, Any]) -> Any:
@@ -665,10 +665,11 @@ class MemberValidator:
             )
             if event.event_id != expected:
                 return  # a preserved event from an earlier transfer
-            if (event.metadata or {}).get('lifecycle_credit') is not False:
+            # Name history and undo read only the exact shape as an absorption.
+            if not is_native_absorption(event):
                 raise TransferRefusal(
                     'payload_invalid',
-                    'native-memory absorption must carry no lifecycle credit',
+                    'a native-memory absorption from this export carries more than its record count',
                 )
             combined = raw_count
         else:

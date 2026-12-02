@@ -1,7 +1,7 @@
 """The owned-memory write path exposes no general record-write bypass.
 
 Every ordinary mutation of a stored record commits that record, its typed
-lifecycle event, and its projection obligation in one transaction. The
+history event, and its projection obligation in one transaction. The
 whole-table writers and the retired-database reflection fallbacks that used to
 sit beside that contract are gone, and this census refuses their return —
 including through a test fixture, which is how the last ones survived.
@@ -24,7 +24,7 @@ from tests.architecture import _census
 
 # Names retired by the atomic-restamp pass. Each was a whole-table writer, a
 # private alias for one, or a caller-supplied predicate/patch callback that
-# could change a record without emitting its lifecycle event.
+# could change a record without emitting its history event.
 RETIRED_WRITE_SURFACE = (
     'commit_activation',
     'patch_matching_under_lock',
@@ -65,7 +65,7 @@ def test_no_general_record_write_bypass_in_source() -> None:
             offenders[path.relative_to(_census.REPO).as_posix()] = sorted(names)
     assert not offenders, (
         'a retired general record-write surface reappeared in production; a '
-        'record change must commit with its lifecycle event through '
+        'record change must commit with its history event through '
         f'CanonicalDatabase.commit_record_events: {offenders}'
     )
 
@@ -80,7 +80,7 @@ def test_no_general_record_write_bypass_in_tests() -> None:
             offenders[path.relative_to(_census.REPO).as_posix()] = sorted(names)
     assert not offenders, (
         'a test reintroduced a retired record-write bypass; build ordinary '
-        'state through MemoryStore lifecycle verbs, and exact historical '
+        'state through MemoryStore write verbs, and exact historical '
         f'state through tests/_helpers/memory_state.py: {offenders}'
     )
 

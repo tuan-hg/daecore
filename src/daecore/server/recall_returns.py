@@ -1,11 +1,10 @@
-"""Canonical history and lifecycle credit for an exact written recall response."""
+"""The delivery records of an exact written recall response."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
 
-from daecore.memory.records.lifecycle import LIFECYCLE_CREDIT_RANK_MAX
 from daecore.retrieval.presentation import evidence_reference
 from daecore.time_utils import format_time, utc_now
 
@@ -19,17 +18,12 @@ class ReturnedRecall:
     links: tuple[dict[str, Any], ...]
 
 
-def credit_eligible(atom: dict[str, Any], rank: int) -> bool:
-    """The item-level rule for durable return credit; presentation never grants it."""
-    return (atom.get('kind') == 'owned_memory' and 1 <= rank <= LIFECYCLE_CREDIT_RANK_MAX
-            and atom.get('selection_confident') is True)
-
-
 def returned_links(bundle: dict[str, Any]) -> tuple[dict[str, Any], ...]:
-    """Keep the final visible order, including non-creditable source links.
+    """Every delivered result in its final visible order, with what recording it needs.
 
     Each link keeps the rank the composer gave its item, so a cursor page's
-    results stay at the ranks they were shown at, from 21, and earn no credit.
+    results stay at the ranks they were shown at, from 21. The store decides
+    which results count as distinct returns when it records them.
     """
     return tuple(
         {
@@ -39,7 +33,7 @@ def returned_links(bundle: dict[str, Any]) -> tuple[dict[str, Any], ...]:
             "kind": atom.get("kind", "source_projection"),
             "final_rank": atom["rank"],
             "score_kind": atom.get("score_kind"),
-            "lifecycle_credit": credit_eligible(atom, atom["rank"]),
+            "selection_confident": atom.get("selection_confident") is True,
         }
         for atom in bundle.get("items") or ()
     )
@@ -49,10 +43,8 @@ def record_written(recalled: ReturnedRecall, serving) -> None:
     """Best-effort canonical write after transport success, never agent-use proof."""
     from daecore.daemon.quiescence import background_mutation_unit
 
-    outcome, credited = "unavailable", 0
+    outcome = "unavailable"
     try:
-
-
         with serving.request(), background_mutation_unit("recall-return") as admitted:
             if admitted:
                 at = utc_now()
@@ -72,8 +64,8 @@ def record_written(recalled: ReturnedRecall, serving) -> None:
                     links=list(recalled.links),
                     now=at,
                 )
-                outcome, credited = result["outcome"], len(result["credited"])
-    except Exception:  # noqa: BLE001 - credit cannot retract a written response; the event below records it
+                outcome = result["outcome"]
+    except Exception:  # noqa: BLE001 - a failed record cannot retract a written response; the event below says so
         pass
     try:
         from daecore.observability.event_log import append_mcp_event
@@ -82,7 +74,6 @@ def record_written(recalled: ReturnedRecall, serving) -> None:
             "recall_return",
             "warn" if outcome == "unavailable" else "info",
             outcome=outcome,
-            credited=credited,
         )
     except Exception:  # noqa: BLE001 - telemetry cannot break a completed response
         pass

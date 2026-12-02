@@ -274,7 +274,7 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
 
 
 _AUTOMATIC_EVENTS = frozenset({
-    MemoryEventType.RETURNED, MemoryEventType.CLASSIFIED, MemoryEventType.RESTAMPED,
+    MemoryEventType.CLASSIFIED, MemoryEventType.RESTAMPED,
     MemoryEventType.ARRIVED, MemoryEventType.HOLD_CREATED, MemoryEventType.HOLD_RELEASED,
     MemoryEventType.HOLD_REVALIDATION_FAILED,
 })

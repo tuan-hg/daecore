@@ -211,5 +211,5 @@ def test_a_prepared_readoption_shares_no_state_with_its_path_or_its_entry(store)
     facts = deepcopy(recording.operation)
     path[0].closed_by, path[-1].invalid_at = None, None
     assertion['workspace_id'] = 'changed'
-    recording.entries[0].metadata['lifecycle_credit'] = False
+    recording.entries[0].metadata['changed'] = True
     assert recording.operation == facts

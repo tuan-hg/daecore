@@ -26,21 +26,21 @@ from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
 )
 
 
-def test_restore_refuses_a_checkpoint_taken_with_layout_36_and_payload_23(tmp_path, monkeypatch):
+def test_restore_refuses_a_checkpoint_taken_with_the_previous_store_layout(tmp_path, monkeypatch):
     from daecore.backup.checkpoint.contracts import CheckpointError
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.memory.canonical import store_schema
 
     source, destination, checkpoint = (tmp_path / name for name in ('source', 'destination', 'checkpoint'))
     with _canonical_mutation():
+        # Only the layout can be faked: the table definitions carry the payload version from import.
         with monkeypatch.context() as writer:
-            writer.setattr(store_schema, 'ENCRYPTED_SCHEMA_VERSION', 36)
-            writer.setattr(store_schema, 'MEMORY_SCHEMA_VERSION', 23)
+            writer.setattr(store_schema, 'ENCRYPTED_SCHEMA_VERSION', 39)
             _seed_project(source, 'old-record', 'From the previous layout.')
             CanonicalCheckpointEngine(source, MASTER_KEY).create_explicit(checkpoint)
         _share_home_identity(source, destination)
         _seed_project(destination, 'current-record', 'Keep this record.')
-    with pytest.raises(CheckpointError, match='store=36'):
+    with pytest.raises(CheckpointError, match='store=39'):
         CanonicalCheckpointEngine(destination, MASTER_KEY).plan_explicit_restore(checkpoint)
     assert set(_read_project(destination)) == {seeded_reference('Keep this record.')}
 

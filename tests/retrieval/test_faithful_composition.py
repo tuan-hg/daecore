@@ -310,9 +310,7 @@ def test_twenty_memory_passages_do_not_overflow_from_repeated_framing(monkeypatc
                     kind='owned_memory', origin='owned', source_path=None,
                     created_at='2026-01-01T00:00:00Z',
                     correction=correction_facts(mem_ref(f'primary-{i}'), [mem_ref(f'prior-{i}')], 'Corrected.'),
-                    corrected=True,
-                    lifecycle={'effective_tier': 'long', 'attention': 'active',
-                               'credited_deliveries': 23, 'last_credited_at': '2026-09-07T00:00:00Z'})
+                    corrected=True)
         item['provenance'] = [
             {'id': evidence_reference(item), 'memory_id': evidence_reference(item)},
             {'id': mem_ref(f'copy-{i}'), 'memory_id': mem_ref(f'copy-{i}')},

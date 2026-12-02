@@ -56,8 +56,8 @@ def test_open_subtype_normalization_rejects_reserved_and_closed_tokens() -> None
         == "system"
     )
     # The closed set is derived from the coordinate enums, so it tracks them:
-    # `candidate` stopped being an attention value and stopped colliding,
-    # while the surviving two-state axis still does.
+    # a retired value such as `candidate` stops colliding, while a current
+    # closed value still does.
     with pytest.raises(ValueError, match="collides"):
-        normalize_origin_subtype(Origin.IMPORTED, "dormant")
+        normalize_origin_subtype(Origin.IMPORTED, "quarantined")
     assert normalize_origin_subtype(Origin.IMPORTED, "candidate") == "candidate"

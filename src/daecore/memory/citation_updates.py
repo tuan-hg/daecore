@@ -124,7 +124,7 @@ def update_citations(
     once, or a source gone, refuses it. A citation is named once per call.
     A path to a file no index holds adds nothing, since the text keeps it
     watched, so a call that changes nothing else writes nothing.
-    The body, creator, ``updated_at`` and lifecycle stay untouched; only the
+    The body, creator and ``updated_at`` stay untouched; only the
     citation set, the memory's revision and its event change.
     """
     require_revision_token(memory_revision)

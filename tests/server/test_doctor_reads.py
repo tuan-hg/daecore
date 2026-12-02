@@ -70,13 +70,13 @@ def test_live_doctor_reads_preserve_content_and_suppress_durable_read_effects(fr
         assert world.store.database.activity_revision() == initial_revision
         assert not (paths.home() / 'queries.jsonl').exists()
 
-    # A reply serialized after Doctor still carries its original no-credit decision.
+    # A reply sent after Doctor ends keeps the decision made during Doctor: it is not recorded.
     asyncio.run(write.finish())
     assert world.store.database.activity_revision() == initial_revision
     with operation_scope('daecore.mcp.remember', initiator=Initiator.MCP):
         commit_test_records(world.store.database, [make_record('Writes resume after Doctor.')])
     assert world.store.database.activity_revision() != initial_revision
-    assert append_mcp_event('recall_return', 'info', outcome='unavailable', credited=0)
+    assert append_mcp_event('recall_return', 'info', outcome='unavailable')
 
 
 @pytest.mark.parametrize('deadline', [0.08, 2.0])
@@ -150,13 +150,13 @@ def test_late_transport_telemetry_obeys_doctor_and_offline_exclusion(tmp_path, m
         outcome = []
         try:
             thread = threading.Thread(target=lambda outcome=outcome: outcome.append(
-                append_mcp_event('recall_return', 'info', outcome='unavailable', credited=0)))
+                append_mcp_event('recall_return', 'info', outcome='unavailable')))
             thread.start()
             thread.join(2)
             assert not thread.is_alive() and outcome == [False]
         finally:
             lease.release()
-    assert append_mcp_event('recall_return', 'info', outcome='unavailable', credited=0)
+    assert append_mcp_event('recall_return', 'info', outcome='unavailable')
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

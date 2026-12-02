@@ -70,7 +70,6 @@ def test_records_the_destination_erased_are_withheld_and_their_references_scrubb
     assert '[erased-memory-reference]' in decision.reason
     assert 'decision_reference' not in decision.metadata
     (assertion,) = [row for row in destination['event_list'] if row.event_type.value == 'reinforced']
-    assert assertion.metadata['lifecycle_credit'] is False
     assert erased.id not in assertion.reason and 'peer' not in assertion.metadata
     assert '[erased-memory-reference]' in assertion.reason
     assert not any(event.record_id == erased.id for event in destination['event_list'])

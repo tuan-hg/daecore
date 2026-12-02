@@ -45,8 +45,8 @@ def inspect(
         'Distinct requested sections; [] requests no explicit expansion. Small useful context may appear '
         'automatically; more names available omitted sections. Memory: events (this page\'s '
         'projected history, total and cursor); delivered_queries (recent completed response deliveries, '
-        'not proof of host use, and lifecycle-credit flags); lineage (paged correction relationships across '
-        'the retained component, '
+        'not proof of host use, and whether each was a distinct recall return); lineage (paged correction '
+        'relationships across the retained component, '
         'including merge branches and the dates and reasons of corrections whose predecessors were forgotten); '
         'hashes (revision and citation target bindings, and an '
         "imported memory's file and piece hashes); bodies (exact "

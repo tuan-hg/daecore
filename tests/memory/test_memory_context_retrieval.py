@@ -100,14 +100,12 @@ def test_pending_write_cannot_evict_or_duplicate_ranked_input(store, ranked_coun
     assert context['pending'] == []
 
 
-def test_presentation_is_read_only_and_earns_no_credit(store):
+def test_presentation_is_read_only_and_records_no_return(store):
     record = store.remember('a read must not renew memory', now=_NOW).record
     before = store.read_identity_snapshot()
     context = prepare_memory_context(hits=_hits(store, [(record, .8)]))
     assert [item['memory_id'] for item in context['items']] == [record.id]
-    assert 'lifecycle' not in context['items'][0]
-    # The complete canonical identity, including events, proves no credit was
-    # written. The expensive usage count belongs to explicit inspection.
+    # The complete canonical identity, including events, proves the read wrote nothing.
     assert store.read_identity_snapshot() == before
 
 

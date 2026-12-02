@@ -10,7 +10,7 @@ from daecore.memory.index_projection import record_to_chunk
 from daecore.memory.records.succession import TERMINAL_SUCCESSION, SuccessionEndpoint
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.index import chunk_projection, connections, metadata, vector_encoding
-from daecore.time_utils import utc_now
+from daecore.time_utils import format_time, utc_now
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
 from tests._helpers.records import commit_test_records, make_record
@@ -248,14 +248,6 @@ def test_query_cannot_observe_or_roll_back_an_uncommitted_writer(native_text_sea
         writer.rollback()
 
 
-def test_dormant_current_memory_remains_eligible_for_reactive_recall(native_text_searcher, database):
-    record = make_record('anchor sleeping memory', dormant_at=utc_now() - timedelta(days=1))
-    commit_test_records(database, [record])
-    _project(native_text_searcher, record)
-    result = native_text_searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], memory_database=database)
-    assert [row['memory_id'] for row in result] == [record.id]
-
-
 def test_malformed_memory_is_excluded_without_losing_healthy_corpus(native_text_searcher, database):
     from daecore.retrieval.channel_fusion import RerankChannel
 
@@ -470,7 +462,7 @@ def test_canonical_reader_failure_preserves_native_corpus_recall(
             connection.execute('PRAGMA database_list')
 
 
-def test_lifecycle_and_operational_commits_do_not_rerun_a_healthy_query(native_text_searcher, database, monkeypatch):
+def test_recorded_replies_and_operational_commits_do_not_rerun_a_healthy_query(native_text_searcher, database, monkeypatch):
     record = make_record('anchor memory remains current')
     commit_test_records(database, [record])
     _project(native_text_searcher, record)
@@ -482,9 +474,14 @@ def test_lifecycle_and_operational_commits_do_not_rerun_a_healthy_query(native_t
     class Reranker(RerankerSession):
         def rerank(self, query, passages):
             calls.append(list(passages))
-            record.dormant_at = utc_now() - timedelta(days=1)
-            record.updated_at = utc_now()
-            commit_test_records(database, [record])
+            # Another reply that delivered this memory is recorded mid-query.
+            at = format_time(utc_now())
+            database.commit_return(
+                response_id=f'resp_{len(calls)}', committed_at=at,
+                occurrence={'schema_version': 1, 'occurrence_id': f'occ_{len(calls)}', 'created_at': at},
+                links=[{'memory_id': record.id, 'revision_identity': record.correction_revision_identity,
+                        'incarnation_id': record.incarnation_id, 'kind': 'owned_memory', 'final_rank': 1,
+                        'score_kind': 'hybrid_fused', 'selection_confident': True}])
             metadata.set_meta(index_writer, 'maintenance_progress', str(len(calls)))
             index_writer.commit()
             return [1.0] * len(passages)
@@ -494,6 +491,7 @@ def test_lifecycle_and_operational_commits_do_not_rerun_a_healthy_query(native_t
     assert len(calls) == 1
     assert len(result) == 2
     assert database.query_revision() == query_revision
+    assert database.query_occurrence_count_for_record(record.id) == 1
 
 
 def test_hold_changes_invalidate_an_existing_canonical_query_snapshot(database):

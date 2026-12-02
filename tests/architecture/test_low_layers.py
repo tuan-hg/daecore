@@ -1,8 +1,8 @@
 """The lowest layers of memory, inference and storage import only the Daecore modules their tables record.
 
 Every other module of their package builds on them, so their own imports are a
-contract. Memory's records (the record and event types, their lifecycle,
-coordinates and validation) import nothing else in memory; its consent imports
+contract. Memory's records (the record and event types, their coordinates
+and validation) import nothing else in memory; its consent imports
 only the provider identities and, once a guard runs, records. Inference's
 hardware facts import nothing else in inference, not even the neighbours the
 layer check lets them use. A new import, or one moving from call time to module

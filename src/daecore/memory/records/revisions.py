@@ -16,10 +16,7 @@ REVISION_PREFIX = 'mrv2_'
 REVISION_DIGITS = 32
 _TOKEN = re.compile(rf'{REVISION_PREFIX}[0-9a-f]{{{REVISION_DIGITS}}}\Z')
 _RETIREMENT_TOKEN = re.compile(r'rrv1_[0-9a-f]{64}\Z')
-_BOOKKEEPING_FIELDS = frozenset({
-    'updated_at', 'dormant_at', 'auto_long_until', 'dormancy_basis_event_id',
-    'dormancy_basis_event_type', 'dormancy_basis_event_at', 'lifecycle_policy_id',
-})
+_BOOKKEEPING_FIELDS = frozenset({'updated_at'})
 _BOOKKEEPING_METADATA = frozenset({'_daecore_imported_at'})
 
 
@@ -112,8 +109,8 @@ def require_observed_revision(actual: str | None, expected: str | None) -> None:
 def semantic_state(payload: dict[str, Any]) -> str:
     """Canonical comparison of state an edit can depend on.
 
-    Delivery and derived lifecycle bookkeeping do not invalidate a reviewed
-    body. Authored metadata, notes, citations, origin, validity and source
+    Bookkeeping times do not invalidate a reviewed body. Authored metadata,
+    notes, citations, origin, validity and source
     identity do. Unknown fields remain included so adding state cannot
     silently remove it from the concurrency check.
     """

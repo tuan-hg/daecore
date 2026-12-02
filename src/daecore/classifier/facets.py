@@ -1,7 +1,7 @@
 """The classifier's descriptive facets, in model score order.
 
 Observation is the residual when no facet clears its threshold. These labels
-describe evidence; they never determine ranking, trust, lifecycle or selection.
+describe evidence; they never determine ranking, trust or selection.
 """
 from __future__ import annotations
 

@@ -5,7 +5,7 @@ carries, how it orders them and how a focus reads them. Nothing here runs a
 model. The pinned thresholds and the contract identity belong to the model
 role, and this module is the one reader of them, so a better model changes what
 these functions return without changing any caller. Labels describe evidence;
-they never decide ranking, trust, lifecycle or selection.
+they never decide ranking, trust or selection.
 """
 from __future__ import annotations
 

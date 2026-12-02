@@ -282,9 +282,9 @@ def test_interrupted_forget_watcher_bootstrap_preserves_the_error_and_releases_t
 
 
 @pytest.mark.parametrize('tool', ['recall', 'browse', 'browse_words', 'inspect', 'health'])
-def test_frozen_reads_have_no_telemetry_history_credit_or_persistent_effects(frozen_world, monkeypatch, tool):
+def test_frozen_reads_have_no_telemetry_history_recording_or_persistent_effects(frozen_world, monkeypatch, tool):
     from daecore.observability import event_log, profile_io, query_log, rolling
-    from daecore.server import return_credit
+    from daecore.server import recall_returns
     from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite
 
     world = frozen_world
@@ -294,7 +294,7 @@ def test_frozen_reads_have_no_telemetry_history_credit_or_persistent_effects(fro
     monkeypatch.setattr(event_log, 'append_with_rotation', lambda *_a, **_k: writes.append('event'))
     monkeypatch.setattr(profile_io, 'append_with_rotation', lambda *_a, **_k: writes.append('profile'))
     monkeypatch.setattr(query_log, 'telemetry_key', lambda: writes.append('query-key'))
-    monkeypatch.setattr(return_credit, 'record_written', lambda *_a: writes.append('credit'))
+    monkeypatch.setattr(recall_returns, 'record_written', lambda *_a: writes.append('return'))
     before = (world.store.database.activity_revision(), rolling.MCP_CALLS.entries(), rolling.RECALLS.entries())
     write = ResponseWrite()
     ctx = SimpleNamespace(request_context=SimpleNamespace(
@@ -446,8 +446,8 @@ def test_snapshot_keeps_memory_body_and_index_passage_after_live_changes(frozen_
 
 
 @pytest.mark.parametrize('prepared', ['before', 'during'])
-def test_prepared_credit_never_revives_after_the_frozen_view_closes(monkeypatch, frozen_world, prepared):
-    from daecore.server import return_credit
+def test_a_prepared_reply_record_never_revives_after_the_frozen_view_closes(monkeypatch, frozen_world, prepared):
+    from daecore.server import recall_returns
     from daecore.server.response_write import ResponseWrite
 
     world = frozen_world
@@ -455,19 +455,19 @@ def test_prepared_credit_never_revives_after_the_frozen_view_closes(monkeypatch,
         world.view.close()
     # A delayed delivery from before or during the window cannot revive at thaw.
     write = ResponseWrite()
-    write.prepare(7, 'evidence', 'saved credit')
+    write.prepare(7, 'evidence', 'recorded reply')
     write.append(json.dumps({'jsonrpc': '2.0', 'id': 7,
                              'result': {'content': [{'type': 'text', 'text': 'evidence'}]}}).encode())
-    credits = []
-    monkeypatch.setattr(return_credit, 'record_written', lambda *_a: credits.append('credit'))
+    recorded = []
+    monkeypatch.setattr(recall_returns, 'record_written', lambda *_a: recorded.append('return'))
     if prepared == 'before':
-        capability = FrozenReadCapability('credit-window', 'f' * 64, world.at, None, 20)
+        capability = FrozenReadCapability('return-window', 'f' * 64, world.at, None, 20)
         with FrozenReads.open(world.serving, capability):
             pass
     else:
         world.view.close()
     asyncio.run(write.finish())
-    assert credits == []
+    assert recorded == []
 
 
 def _without_durations(value):
@@ -819,7 +819,7 @@ def test_a_frozen_cursor_cannot_cross_a_source_revision(frozen_world):
         assert (stale['ok'], stale['code']) == (False, 'cursor_stale')
 
 
-def test_response_construction_never_waits_for_a_credit_write(frozen_world):
+def test_response_construction_never_waits_for_a_return_write(frozen_world):
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
@@ -830,14 +830,14 @@ def test_response_construction_never_waits_for_a_credit_write(frozen_world):
     entered, release = threading.Event(), threading.Event()
     epoch = world.serving.capture_read_effect()
 
-    def hold_credit():
+    def hold_write():
         with world.serving.read_effect(epoch) as allowed:
             assert allowed
             entered.set()
             assert release.wait(5)
 
     with ThreadPoolExecutor(2) as workers:
-        holder = workers.submit(hold_credit)
+        holder = workers.submit(hold_write)
         try:
             assert entered.wait(3)
             observer = workers.submit(ResponseWrite).result(timeout=1)

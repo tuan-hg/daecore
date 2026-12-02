@@ -89,8 +89,8 @@ def test_constraint_changes_remain_a_schema_mismatch() -> None:
             'records_candidate',
             if_not_exists=False,
         ).replace(
-            "tier_mode IN ('auto', 'pinned_long')",
-            "tier_mode IN ('auto', 'pinned_long', 'pinned_short')",
+            "route_state IN ('terminal','successor','unavailable')",
+            "route_state IN ('terminal','successor','unavailable','legacy')",
         )
         connection.execute(weakened)
         connection.execute('ALTER TABLE records_candidate RENAME TO records')

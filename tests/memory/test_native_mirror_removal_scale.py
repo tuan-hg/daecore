@@ -88,7 +88,7 @@ def test_disconnect_removes_bounded_batches_in_one_transaction(tmp_path, monkeyp
             assert store.get(survivor.id).evidence['related'] == []
             assert store.delivered_query('mirror-query') is None
             assert connection.execute('SELECT COUNT(*) FROM records').fetchone()[0] == 2
-            for table in ('events', 'mirror_reconcile_state', 'record_holds', 'stamp_ledger'):
+            for table in ('events', 'mirror_reconcile_state', 'record_holds'):
                 assert connection.execute(f'SELECT COUNT(*) FROM {table} WHERE record_id=?', (target.id,)).fetchone()[0] == 0
             assert connection.execute(
                 'SELECT COUNT(*) FROM durable_reference_index WHERE target_id=?', (target.id,),

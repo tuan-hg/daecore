@@ -237,7 +237,7 @@ def test_require_kind_runs_before_any_lookup() -> None:
             CANONICAL[EvidenceKind.CORPUS],
             [CANONICAL[EvidenceKind.CORPUS]],
             expected=EvidenceKind.MEMORY,
-            operation="tier",
+            operation="inspect",
         )
 
 

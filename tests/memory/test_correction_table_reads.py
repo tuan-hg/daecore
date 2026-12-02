@@ -13,7 +13,6 @@ from daecore.memory.correction import merge_records, revert_correction, supersed
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import review_retirement
 from daecore.memory.name_state import ASSERTION_BASIS_EVENT_TYPES
-from daecore.memory.records import lifecycle
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.contracts import (
@@ -385,9 +384,6 @@ def test_what_an_undo_took_back_on_its_replacement_answers_from_the_tables(store
     assert undone[winner.id].owner(assertion.event_id) == undone[winner.id].owner(cited.event_id) == correction
     with pytest.raises(CorrectionHistoryError, match='no undone correction'):
         undone[winner.id].owner(cleanup.event_id)
-    # Until the undo was recorded, the assertion still stood.
-    assert undone[winner.id].assertions(history, at=NOW) == frozenset()
-    assert undone[winner.id].assertions(history, at=NOW + timedelta(seconds=1)) == {assertion.event_id}
     # Name tracking reads only some kinds of entry; the citation changes it leaves out are not asked about.
     selected = [event for event in history if event.event_type in ASSERTION_BASIS_EVENT_TYPES]
     assert cited not in selected and undone[winner.id].assertions(selected) == {assertion.event_id}
@@ -445,15 +441,11 @@ def test_an_undo_takes_back_only_entries_its_replacement_holds_before_it(store, 
             question(history)
 
 
-def test_an_undo_takes_entries_back_from_the_time_its_own_record_holds(store, attach):
+def test_an_undo_whose_stored_time_cannot_be_read_refuses_for_its_own_memory_alone(store, attach):
     tables, _correction, target, winner = _undone_citing_correction(store, attach)
     history = store.subject_events_for_record(winner.id)
     (assertion,) = _entries(store, winner, MemoryEventType.REAFFIRMED)
-    # The undo's stored time, not the time of its entry a second after the correction, decides from when.
-    tables.conn.execute('UPDATE correction_cancellations SET decided_at = ?', (format_time(NOW + timedelta(hours=1)),))
-    later = tables.read('undone_effects', [winner.id])[winner.id]
-    assert later.assertions(history, at=NOW + timedelta(minutes=1)) == frozenset()
-    assert later.assertions(history, at=NOW + timedelta(hours=1)) == {assertion.event_id}
+    assert tables.read('undone_effects', [winner.id])[winner.id].assertions(history) == {assertion.event_id}
     # A stored time that cannot be read refuses for that undo alone: a memory read with it still answers.
     tables.conn.execute("UPDATE correction_cancellations SET decided_at = 'not a time'")
     unreadable = tables.read('undone_effects', [winner.id, target.id])
@@ -461,40 +453,6 @@ def test_an_undo_takes_entries_back_from_the_time_its_own_record_holds(store, at
     for question in (unreadable[winner.id].assertions, unreadable[winner.id].citations):
         with pytest.raises(CorrectionHistoryError, match='cannot be read'):
             question(history)
-
-
-def test_an_undo_being_prepared_takes_back_its_correction_s_entries_before_it_is_stored(store, attach, monkeypatch):
-    evidence = store.remember('Ports are assigned by the network team.', now=NOW).record
-    target = store.remember('The earlier policy.', now=NOW).record
-    winner = store.remember('The current policy.', now=NOW).record
-    tables = attach()
-    correction = _correct(store, target, winner, citations=(CitationInput(evidence.id),))['correction_id']
-    owned = tables.read('correction_history', correction).owned_effects(store.subject_events_for_record(winner.id))
-    prepared = []
-    derive = lifecycle.derive_lifecycle
-
-    def capture(*, created_at, events, now, undone):
-        # The undo derives its replacement's lifecycle from a history ending with the entry it is about to write.
-        if events and events[-1].event_type is MemoryEventType.CORRECTION_REVERTED and not prepared:
-            prepared.append((events, now, tables.read('undone_effects', [winner.id])[winner.id], undone))
-        return derive(created_at=created_at, events=events, now=now, undone=undone)
-
-    monkeypatch.setattr(lifecycle, 'derive_lifecycle', capture)
-    revert_correction(store, correction, now=NOW + timedelta(seconds=1))
-    (events, horizon, stored, prepared_effects), = prepared
-    by_kind = {kind: tuple(event.event_id for event in owned if event.event_type is kind)
-               for kind in (MemoryEventType.REAFFIRMED, MemoryEventType.CITATIONS_CHANGED)}
-    pending = UndoneCorrection(correction, events[-1].event_id, NOW + timedelta(seconds=1),
-                               assertions=by_kind[MemoryEventType.REAFFIRMED],
-                               citations=by_kind[MemoryEventType.CITATIONS_CHANGED])
-    assert stored == UndoneEffects() and stored.assertions(events, at=horizon) == frozenset()
-    assert stored.with_undo(pending).assertions(events, at=horizon) == set(by_kind[MemoryEventType.REAFFIRMED]) != set()
-    assert prepared_effects.assertions(events, at=horizon) == stored.with_undo(pending).assertions(events, at=horizon)
-    # Once the undo is stored, the tables answer what the prepared undo did.
-    after = tables.read('undone_effects', [winner.id])[winner.id]
-    history = store.subject_events_for_record(winner.id)
-    assert after.assertions(history) == stored.with_undo(pending).assertions(events, at=horizon)
-    assert after.citations(history) == set(by_kind[MemoryEventType.CITATIONS_CHANGED]) != set()
 
 
 @pytest.mark.parametrize('shape', UNDONE_SHAPES)
@@ -573,7 +531,7 @@ def test_every_read_from_the_tables_answers_without_what_the_entries_record_abou
     def taken_back(histories) -> dict:
         """What undos took back on every memory, asked over each memory's own entries."""
         undone = tables.read('undone_effects', memories)
-        return {memory: (undone[memory].assertions(history, at=NOW + timedelta(days=1)),
+        return {memory: (undone[memory].assertions(history),
                          undone[memory].citations(history), undone[memory].compensating(history))
                 for memory, history in histories.items()}
 

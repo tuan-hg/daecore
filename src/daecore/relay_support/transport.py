@@ -52,8 +52,8 @@ changed BEFORE the next frame is posted, so the relay re-discovers first and
 nudges the host to re-list tools. When a POST fails instead, the relay mirrors
 the ``daecore-mcp`` reconnect contract: protocol-level requests are replayed;
 ``tools/call`` requests fail back to the host with a retry-me error unless the
-transport proves they never left (daecore recalls ACTIVATE returned records,
-so a blind replay would double-count lifecycle events).
+transport proves they never left (a recall records its reply, so a blind replay
+would record the same question twice).
 
 BOUNDED CONCURRENT FORWARDING
 -----------------------------

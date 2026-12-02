@@ -41,6 +41,7 @@ def _record_return(store: MemoryStore, occurrence_id: str, records) -> None:
                 ),
                 'final_rank': rank,
                 'score_kind': 'hybrid_fused',
+                'selection_confident': False,
             }
             for rank, record in enumerate(records, start=1)
         ],
@@ -92,6 +93,7 @@ def test_historical_corpus_link_preserves_its_delivered_occurrence(tmp_path) -> 
                 'kind': 'owned_memory',
                 'final_rank': 1,
                 'score_kind': 'hybrid_fused',
+                'selection_confident': False,
             },
             {
                 'memory_id': corpus_id,

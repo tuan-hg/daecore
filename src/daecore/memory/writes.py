@@ -1,14 +1,9 @@
-"""Memory writes and their typed lifecycle events.
+"""Memory writes and their typed history events.
 
 The writer operates on a MemoryStore owner for locking and a database adapter
 for file I/O. All locking is acquired via ``store._locked()`` so that tests
 can patch ``store._locked`` or ``store._acquire_file_lock_nonblocking``
 and have the intercept fire correctly.
-
-Owned-memory lifecycle is event- and deadline-based: every lifecycle-relevant
-write appends one typed event and rematerializes the record's derived state
-through the single pure derivation in ``memory/records/lifecycle.py``. There is no
-strength, half-life, decay sweep, working-set cap, or budget-driven dormancy.
 """
 from __future__ import annotations
 
@@ -22,23 +17,12 @@ from typing import TYPE_CHECKING, Any
 from daecore.evidence_identity import EvidenceKind, parse_canonical, require_canonical_kind
 from daecore.memory.citation_resolution import cite_record
 from daecore.memory.correction_errors import CorrectionTargetChangedError
-from daecore.memory.policy import may_earn_lifecycle_events
 from daecore.memory.records.authorship import UNATTRIBUTED, MemoryAuthor, reaffirm_provenance
 from daecore.memory.records.citations import CitationError
 from daecore.memory.records.contracts import (
     MAX_MEMORY_CONTENT_BYTES,
     MemoryEventType,
     memory_id,
-)
-from daecore.memory.records.correction_history.undone_effects import UndoneEffects
-from daecore.memory.records.lifecycle import (
-    LIFECYCLE_CREDIT_RANK_MAX,
-    OUTCOME_COMMITTED,
-    RETURN_RANK_METADATA_KEY,
-    TierMode,
-    derive_lifecycle,
-    materialize_lifecycle,
-    return_credit_due,
 )
 from daecore.memory.records.origin_rights import authored_origin
 from daecore.memory.records.remember import (
@@ -50,7 +34,6 @@ from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
     format_time,
-    parse_time,
     utc_now,
     validate_memory_content,
 )
@@ -99,9 +82,9 @@ def _require_delivered_rank(link: dict[str, Any], expected_rank: int) -> None:
     """Accept only the issuer's numbering: contiguous from the reply's first rank, in delivered order.
 
     A first reply starts at rank 1 and a recall cursor page past it. Requiring
-    that exact shape prevents ``True`` (an ``int`` subclass) or a duplicated or
-    out-of-order rank from making the response ledger claim credit the
-    lifecycle derivation correctly refuses.
+    that exact shape keeps ``True`` (an ``int`` subclass) or a duplicated or
+    out-of-order rank out of the delivery records, where a rank decides
+    whether a result is a recall return and whether it can count as distinct.
     """
     raw_rank = link.get('final_rank')
     if type(raw_rank) is not int or raw_rank != expected_rank:
@@ -109,7 +92,7 @@ def _require_delivered_rank(link: dict[str, Any], expected_rank: int) -> None:
 
 
 class MemoryWriter:
-    """Commits memory writes and their lifecycle events.
+    """Commits memory writes and their history events.
 
     Receives the owning ``MemoryStore`` instance so all locking flows through
     ``store._locked()`` — preserving the invariant that test patches applied
@@ -136,15 +119,15 @@ class MemoryWriter:
     ) -> ObservedMemory:
         """Reaffirm an exact repeat without changing its body.
 
-        A current record earns lifecycle credit. A retry of an uncommitted
+        A current saved memory records a reaffirmation. A retry of an uncommitted
         correction winner only records attribution; it cannot activate it.
         """
         author = request.author
         assertion = author.assertion
         reaffirm_provenance(target, evidence=request.evidence, created_at=created_at, **assertion)
         attribution = {**author.attribution, 'assertion': assertion}
-        earns_credit = may_earn_lifecycle_events(target)
-        if request.citations and not earns_credit:
+        reaffirms = target.is_current and target.is_owned
+        if request.citations and not reaffirms:
             # Only a current owned revision asserts citations; a superseded
             # one keeps the set it retired with.
             raise CitationError(
@@ -153,7 +136,7 @@ class MemoryWriter:
                 memory_id=target.id,
             )
         citation_events: list[MemoryEvent] = []
-        if earns_credit:
+        if reaffirms:
             event = MemoryEvent(
                 record_id=target.id,
                 event_type=MemoryEventType.REAFFIRMED,
@@ -165,18 +148,13 @@ class MemoryWriter:
                 target, request.citations, operation='reaffirm', author=author, store=self._store,
                 corpus_resolver=request.corpus_resolver, now=created_at,
             )
-            # The stored state always equals what the events derive at write time.
-            materialize_lifecycle(
-                target, events=[*self._database.subject_events_for_record(target.id), event], now=created_at,
-                undone=self._database.undone_effects_for_record(target.id),
-            )
         else:
             event = MemoryEvent(
                 record_id=target.id,
                 event_type=MemoryEventType.REINFORCED,
                 created_at=created_at,
                 reason='pending correction creation retried',
-                metadata={'lifecycle_credit': False, **attribution},
+                metadata=attribution,
             )
         target.updated_at = created_at
         revisions = self._database.commit_record_events(
@@ -235,7 +213,6 @@ class MemoryWriter:
             reason='memory created',
             metadata={
                 'content_bytes': len(request.content.encode('utf-8')),
-                'tier_mode': TierMode.AUTO.value,
                 **author.attribution,
                 # This birth fact survives cancellation. The mutable owner
                 # belongs only on the record; creation did not publish it.
@@ -259,10 +236,6 @@ class MemoryWriter:
             # only tags the origin.
             workspace_id=author.workspace_id,
         )
-        # Creation is the first qualifying anchor: materialize through the
-        # shared helper so a new record's stored state is derived from its
-        # own creation event, exactly like every later lifecycle write.
-        materialize_lifecycle(record, events=[created_event], undone=UndoneEffects(), now=created_at)
         citation_events = cite_record(
             record, request.citations, operation='create', author=author, store=self._store,
             corpus_resolver=request.corpus_resolver, now=created_at,
@@ -337,45 +310,16 @@ class MemoryWriter:
     # Delivery returns
     # ------------------------------------------------------------------
 
-    def _delivered_record(
-        self, link: dict[str, Any], link_id: str, kind: EvidenceKind, consent: Callable[[], Any],
-    ) -> MemoryRecord | None:
-        """The record a delivered link names, unless erasure or consent has since withdrawn it."""
+    @staticmethod
+    def _still_delivered(
+        link: dict[str, Any], record: MemoryRecord | None, kind: EvidenceKind, consent: Callable[[], Any],
+    ) -> bool:
+        """Whether a delivered link's memory is still there: not erased, re-created or withdrawn from consent."""
         from daecore.memory.consent import imported_record_is_eligible
 
-        record = self._database.get_record(link_id)
         if record is None or record.incarnation_id != link.get('incarnation_id'):
-            return None
-        if kind is EvidenceKind.IMPORTED and not imported_record_is_eligible(record, consent()):
-            return None
-        return record
-
-    def _credit_history(
-        self, link: dict[str, Any], record: MemoryRecord | None, at: datetime,
-    ) -> tuple[list[MemoryEvent], UndoneEffects] | None:
-        """The record's events and undone effects when this delivered link earns credit, otherwise None."""
-        revision_identity = str(link.get('revision_identity') or '').strip()
-        could_earn = (
-            link.get('lifecycle_credit') is True
-            and str(link.get('kind')) == 'owned_memory'
-            and link['final_rank'] <= LIFECYCLE_CREDIT_RANK_MAX
-            and bool(revision_identity)
-        )
-        # Only top-ten owned links need lifecycle event history.
-        if not (
-            could_earn
-            and record is not None
-            and may_earn_lifecycle_events(record)
-            # A revision identity captured at delivery must still be
-            # the identity in the store; otherwise the excerpt the
-            # caller saw is not the text this record now holds.
-            and revision_identity == record.correction_revision_identity
-        ):
-            return None
-        history = self._database.subject_events_for_record(record.id)
-        undone = self._database.undone_effects_for_record(record.id)
-        current = derive_lifecycle(created_at=record.created_at, events=history, undone=undone, now=at)
-        return (history, undone) if return_credit_due(current.last_credited_at, at) else None
+            return False
+        return kind is not EvidenceKind.IMPORTED or imported_record_is_eligible(record, consent())
 
     def record_return(
         self,
@@ -388,40 +332,27 @@ class MemoryWriter:
     ) -> dict[str, Any]:
         """Commit one completed response write as a single store transaction.
 
-        The response id, its occurrence, result
-        links, qualifying ``RETURNED`` events, and the rematerialized
-        records — lands together or not at all. Committing the evidence in
-        one transaction and the lifecycle credit in another would let a
-        crash leave a record credited for a delivery the store cannot
-        produce, or an occurrence whose credit never landed.
+        The response id, its occurrence and its result links land together or
+        not at all, and the store marks in the same transaction which results
+        are distinct recall returns. A result whose memory was since erased,
+        re-created or withdrawn from consent is left out, so it cannot come back;
+        a withdrawn source passage may be left out. A recall writes no memory
+        event and changes no record.
 
-        A link earns credit only when it names an exact owned CURRENT
-        revision at commit time, the selector marked it confident, and its final rank is within
-        ``LIFECYCLE_CREDIT_RANK_MAX``. Anything else — a source projection,
-        a retired revision, a mirrored record, a rank past the cut — is
-        recorded as delivered evidence with ``lifecycle_credit`` false.
-        Credit is lost, never redirected.
-
-        Returns ``{'outcome': 'committed'|'duplicate', 'credited': [...],
-        'links': [...]}``; ``duplicate`` means this response was already recorded
-        and the earlier commit stands untouched.
+        Returns ``{'outcome': 'committed'|'duplicate', 'counted': [...]}``;
+        ``duplicate`` means this response was already recorded and the earlier
+        commit stands untouched.
         """
         from daecore.memory.consent import consent_state
 
         at = now or utc_now()
-        delivered_at = parse_time(occurrence['created_at'])
         withdrawn_ids = set(withdrawn_source_ids or ())
         seen_withdrawn_ids: set[str] = set()
 
         with self._store._locked(timeout_seconds=0.25):
             # One ledger read at most, and only for an imported link.
             consent = cache(consent_state)
-            # Revalidate every selected memory incarnation with point reads.
-            # Erasure or consent changes must not recreate withdrawn links.
-            retained_links: list[dict[str, Any]] = []
-            events: list[MemoryEvent] = []
-            updated: list[MemoryRecord] = []
-            credited_ids: list[str] = []
+            checked: list[tuple[dict[str, Any], str, EvidenceKind]] = []
             first = links[0].get('final_rank') if links else 1
             # A malformed first rank is checked against 1 and refused like any other.
             for expected_rank, link in enumerate(links, start=first if type(first) is int and first >= 1 else 1):
@@ -435,51 +366,25 @@ class MemoryWriter:
                         )
                     seen_withdrawn_ids.add(link_id)
                     continue
-                kind = parse_canonical(link_id).kind
-                record = None
-                if kind in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
-                    record = self._delivered_record(link, link_id, kind, consent)
-                    if record is None:
-                        continue
-                credit = self._credit_history(link, record, at)
-                retained_links.append({**link, 'lifecycle_credit': credit is not None})
-                if credit is None:
-                    continue
-                history, undone = credit
-                event = MemoryEvent(
-                    record_id=record.id,
-                    event_type=MemoryEventType.RETURNED,
-                    created_at=delivered_at,
-                    reason='recall response written',
-                    metadata={
-                        'response_id': response_id,
-                        'incarnation_id': record.incarnation_id,
-                        'occurrence_id': str(occurrence['occurrence_id']),
-                        # `final_rank` is the link TABLE's column; the event
-                        # metadata key the credit derivation reads is `rank`.
-                        RETURN_RANK_METADATA_KEY: expected_rank,
-                        'score_kind': link.get('score_kind'),
-                    },
-                )
-                materialize_lifecycle(record, events=[*history, event], undone=undone, now=at)
-                record.updated_at = event.created_at
-                events.append(event)
-                updated.append(record)
-                credited_ids.append(record.id)
+                checked.append((link, link_id, parse_canonical(link_id).kind))
             if withdrawn_ids - seen_withdrawn_ids:
                 raise ValueError(
                     'withdrawn source identities must name links in this response'
                 )
-            outcome = self._database.commit_return(
+            # Revalidate every delivered memory incarnation in one read, so erasure or
+            # consent changes cannot recreate withdrawn links. The read leaves a held or
+            # unreadable memory out without holding it: recording a reply writes no record.
+            memories = (EvidenceKind.MEMORY, EvidenceKind.IMPORTED)
+            present = {record.id: record for record in self._database.peek_records(
+                [link_id for _link, link_id, kind in checked if kind in memories])}
+            retained_links = [
+                link for link, link_id, kind in checked
+                if kind not in memories or self._still_delivered(link, present.get(link_id), kind, consent)
+            ]
+            outcome, counted = self._database.commit_return(
                 response_id=response_id,
                 committed_at=format_time(at),
                 occurrence=occurrence,
                 links=retained_links,
-                records=updated,
-                events=events,
             )
-        return {
-            'outcome': outcome,
-            'credited': credited_ids if outcome == OUTCOME_COMMITTED else [],
-            'links': retained_links,
-        }
+        return {'outcome': outcome, 'counted': counted}

@@ -132,7 +132,7 @@ def _erase_decisions(conn, keys, ids, pairs, routes):
             slot['ordinal'] == 0 and slot['slot_key'] in leaving for slot in rows.slots)
         if not survivors or lost_subject:
             if lost_subject:
-                # Surviving path members lose this adoption's non-crediting entries along with its subject.
+                # Surviving path members lose this adoption's participant entries along with its subject.
                 markers = [(slot['entry_id'], slot['memory_id']) for slot in rows.slots
                            if slot['ordinal'] != 0 and slot['entry_id'] is not None and slot['slot_key'] not in leaving]
                 if markers:

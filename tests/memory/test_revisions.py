@@ -66,12 +66,12 @@ def test_completed_delivery_keeps_the_reviewed_state_token(store):
                     'created_at': format_time(delivered)},
         links=[{'memory_id': record.id, 'revision_identity': record.correction_revision_identity,
                 'incarnation_id': record.incarnation_id, 'kind': 'owned_memory',
-                'final_rank': 1, 'score_kind': 'hybrid_fused', 'lifecycle_credit': True}],
+                'final_rank': 1, 'score_kind': 'hybrid_fused', 'selection_confident': True}],
         now=delivered,
     )
 
     after = store.observe(record.id)
-    assert after.record.dormancy_basis_event_at == delivered
+    assert after.record.to_dict() == before.record.to_dict()
     assert after.memory_revision == before.memory_revision
 
 

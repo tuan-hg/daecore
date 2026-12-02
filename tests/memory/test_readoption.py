@@ -64,7 +64,6 @@ def test_isolated_readoption_preserves_dated_context_and_records_a_new_adoption(
     assert result.record.metadata['annotations'] == original.metadata['annotations']
     assert result.record.is_current and result.record.closed_by is None and result.record.superseded_by is None
     assert result.memory_revision != prior.memory_revision
-    assert result.record.dormancy_basis_event_id == result.adoption_event_id
     adoption = next(event for event in store.list_events() if event.event_id == result.adoption_event_id)
     assert adoption.event_type is MemoryEventType.READOPTED
     assert adoption.reason is None and adoption.metadata == {}
@@ -411,7 +410,7 @@ def test_invalid_citation_rolls_back_adoption_and_its_terminal_relationship(stor
     assert store.list_events() == events
 
 
-def test_later_correction_and_its_undo_preserve_the_adoption_period(store):
+def test_later_correction_and_its_undo_keep_the_adoption(store):
     a, b = [store.remember(body, now=NOW).record for body in ('Earlier policy.', 'Later policy.')]
     _retire(store, a, winner=b)
     _retire(store, b, day=2)
@@ -421,7 +420,7 @@ def test_later_correction_and_its_undo_preserve_the_adoption_period(store):
     revert_correction(store, forward['correction_id'], now=NOW + timedelta(days=5))
     assert store.get(a.id).is_current and not store.get(b.id).is_current
     assert store.get(b.id).superseded_by == a.id
-    assert store.get(a.id).dormancy_basis_event_id == adopted.adoption_event_id
+    assert adopted.adoption_event_id in {event.event_id for event in store.subject_events_for_record(a.id)}
     _consistent(store, {a.id})
 
 

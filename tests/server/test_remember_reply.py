@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 from contextlib import closing
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -17,9 +17,8 @@ from daecore.memory.store import MemoryStore
 from daecore.server.packets import NEIGHBOR_EXCERPT_BYTES, memory_neighbors
 from daecore.server.reads import write_reply
 from daecore.server.reads.write_reply import complete_write_reply
-from daecore.time_utils import UTC_CALENDAR, utc_now
+from daecore.time_utils import UTC_CALENDAR
 from tests._helpers.memory_revisions import observation_fixture, reviewed_revisions
-from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.memory_store import store_config
 from tests._helpers.records import make_record
 
@@ -91,17 +90,16 @@ def test_a_new_memory_lists_the_closest_current_memories_once_it_is_saved(store)
     assert 'notices' not in packet
 
 
-def test_listing_a_dormant_memory_leaves_it_unchanged(store):
-    first = store.remember('A dormant current assertion.').record
-    first.dormant_at = utc_now() - timedelta(days=1)
-    set_exact_record_state(store, [first])
+def test_listing_a_neighbor_records_no_return(store):
+    first = store.remember('A current assertion.').record
     before = store.get(first.id).to_dict()
 
     _result, packet = saved(store, Serving([(first.id, 0.99)]), 'A different current assertion.')
 
     assert [item['id'] for item in packet['neighbors']] == [first.id]
-    # Shown, never credited: the listed memory's lifecycle is as it was.
+    # A remember reply is not a recall reply: the listed memory is unchanged and has no delivery.
     assert store.get(first.id).to_dict() == before
+    assert store.database.query_occurrence_count_for_record(first.id) == 0
 
 
 def test_a_memory_retired_while_the_probe_ran_is_left_out(store):

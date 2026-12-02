@@ -14,8 +14,6 @@ from daecore.memory.canonical.access_lock import StoreAccessBusyError
 from daecore.memory.canonical.errors import MemoryStoreLockTimeout
 from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.projection_outbox import OutboxDrainer
-from daecore.memory.records.coordinates import Attention
-from daecore.memory.records.lifecycle import TierMode
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import NEIGHBOR_EXCERPT_BYTES
 from daecore.server.tools import memory, recall
@@ -28,7 +26,6 @@ from tests._helpers.memory_revisions import (
     reviewed_revisions,
     tool_revision_arguments,
 )
-from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.replies import shown_packet
 from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server, text_of
@@ -63,7 +60,7 @@ def test_one_store_belongs_to_the_active_serving_home():
 
 
 @pytest.mark.parametrize('name,subtype', [('Claude Code', 'claude-code'), ('Codex CLI', 'codex-cli')])
-def test_remember_creates_an_active_auto_record_with_request_provenance(name, subtype):
+def test_remember_creates_a_record_with_request_provenance(name, subtype):
     packet = write('A durable observation with known authorship.', name)
     assert packet['ok'] and packet['outcome'] == 'created'
     assert packet['id'].startswith('mem_')
@@ -71,8 +68,6 @@ def test_remember_creates_an_active_auto_record_with_request_provenance(name, su
     records = get_context().memory_store().list_records()
     assert len(records) == 1
     record = records[0]
-    assert record.tier_mode is TierMode.AUTO and record.attention_state() is Attention.ACTIVE
-    assert record.dormant_at is not None
     assert (record.origin.value, record.origin_subtype) == ('authored', subtype)
 
 
@@ -435,17 +430,12 @@ def test_unpersisted_write_errors_cannot_claim_success(monkeypatch, failure):
     assert store.list_records() == []
 
 
-@pytest.mark.parametrize('dormant', [False, True])
-def test_explicit_recall_finds_current_memory_without_granting_credit(monkeypatch, dormant):
+def test_explicit_recall_finds_current_memory_and_changes_nothing(monkeypatch):
     from daecore.memory.index_projection import record_to_chunk
 
     serving = get_context()
     store = serving.memory_store()
     record = store.remember('circuit breaker timeout retry policy zebra').record
-    if dormant:
-        record.dormant_at = utc_now() - timedelta(days=1)
-        set_exact_record_state(store, [record])
-        assert store.get(record.id).attention_state() is Attention.DORMANT
     before = store.get(record.id)
     base = serving.config().index_path
     create_index(base)
@@ -459,10 +449,7 @@ def test_explicit_recall_finds_current_memory_without_granting_credit(monkeypatc
     for query in ('circuit breaker timeout', 'retry policy zebra'):
         body = text_of(recall.recall(query, workspaces='all'))
         assert shown(record.id) in body and before.content in body
-    after = store.get(record.id)
-    assert (after.dormant_at, after.dormancy_basis_event_id, after.auto_long_until) == (
-        before.dormant_at, before.dormancy_basis_event_id, before.auto_long_until,
-    )
+    assert store.get(record.id).to_dict() == before.to_dict()
 
 
 def test_recall_serves_a_fresh_memory_without_running_the_classifier(monkeypatch):

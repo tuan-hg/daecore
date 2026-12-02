@@ -23,7 +23,6 @@ from daecore.memory.records.contracts import (
     ACTIVITY_EVENT_TYPES,
     ASSERTION_EVENT_TYPES,
     MemoryEventType,
-    assertion_credit,
 )
 from daecore.memory.records.origin_rights import recorded_time
 from daecore.memory.records.revisions import semantic_state
@@ -59,14 +58,12 @@ def replace_reference_index(
 
 
 def insert_event(conn: Any, event: MemoryEvent) -> None:
-    if event.event_type in ASSERTION_EVENT_TYPES:
-        assertion_credit(event.metadata)
     payload = event.to_dict()
     rowid = conn.execute(_EVENT_INSERT_SQL, event_row(event, payload=payload)).fetchone()[0]
     write_event_projections(conn, event, rowid, payload)
     if event.event_type in ASSERTION_EVENT_TYPES and not event.is_duplicate_arrival:
         # An intentional assertion is new authored work even when the body
-        # and metadata stay equal. Delivery/classifier events do not do this.
+        # and metadata stay equal. Classifier events do not do this.
         from daecore.memory.canonical import _name_history
         from daecore.memory.canonical._revisions import advance_record
 
@@ -103,9 +100,7 @@ def insert_events(conn: Any, events: list[MemoryEvent]) -> None:
         insert_event(conn, event)
 
 
-def upsert_record(
-    conn: Any, record: MemoryRecord, *, force_projection: bool = False, lifecycle_only: bool = False,
-) -> None:
+def upsert_record(conn: Any, record: MemoryRecord, *, force_projection: bool = False) -> None:
     from daecore.memory.records.validation import validate_record
 
     validate_record(record)
@@ -129,14 +124,6 @@ def upsert_record(
     except (ValueError, TypeError, AttributeError):
         query_changed = links_moved = state_changed = True
         withdrawn = previous is not None
-    if lifecycle_only:
-        from daecore.memory.records.lifecycle import LIFECYCLE_RECORD_FIELDS
-
-        allowed = {*LIFECYCLE_RECORD_FIELDS, 'updated_at'}
-        if (not record.is_owned or not record.is_current or not isinstance(old_payload, dict)
-                or {k: v for k, v in old_payload.items() if k not in allowed}
-                != {k: v for k, v in payload.items() if k not in allowed}):
-            raise ValueError('return credit can only update the lifecycle of an existing current owned memory')
     state_revision = next_revision(previous[1] if previous is not None else None, changed=state_changed)
     if query_changed or links_moved:
         advance_links_revision(conn, (record.id,))
@@ -171,8 +158,8 @@ def upsert_record(
 def query_state(payload):
     """Fields affecting current eligibility, exact text, identity or historical validity.
 
-    Lifecycle usage/attention and presentation-only annotations are a valid
-    part of an earlier read snapshot; they do not require reranking it.
+    Presentation-only annotations are a valid part of an earlier read
+    snapshot; they do not require reranking it.
     """
     if payload is None:
         return None
@@ -411,9 +398,6 @@ def record_row(
         record.succession.state if record.succession else None,
         record.succession.target_incarnation_id if record.succession else None,
         d.get('pending_winner_for'),
-        d.get('tier_mode'),
-        d.get('dormant_at'),
-        d.get('auto_long_until'),
         int(d['schema_version']),
         json.dumps(stored_payload(d), sort_keys=True),
     )

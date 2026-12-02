@@ -10,7 +10,6 @@ import pytest
 from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import MemoryEventType, memory_id
-from daecore.memory.records.lifecycle import SHORT_DORMANCY, Attention, TierMode
 from daecore.memory.store import MemoryStore, MemoryStoreLockTimeout
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
@@ -37,9 +36,6 @@ def test_remember_persists_generated_memory_record(tmp_path) -> None:
         loaded = reopened.get(record.id)
         assert loaded is not None
         assert loaded.content == record.content
-        # A new revision is active under automatic lifecycle policy.
-        assert loaded.attention_state() is Attention.ACTIVE
-        assert loaded.tier_mode is TierMode.AUTO
         assert not {'tags', 'zone', 'code_anchors'} & loaded.to_dict().keys()
 
 
@@ -55,21 +51,7 @@ def test_remember_refuses_retired_coordinates_before_writing(tmp_path, argument,
         assert store.list_events() == []
 
 
-def test_a_new_record_is_active_until_its_derived_deadline(tmp_path) -> None:
-    now = datetime(2026, 5, 7, tzinfo=UTC)
-    with _store(tmp_path) as store:
-        record = store.remember("A durable observation.", now=now).record
-
-        assert record.tier_mode is TierMode.AUTO
-        assert record.dormant_at == now + SHORT_DORMANCY
-        assert record.dormancy_basis_event_type == MemoryEventType.CREATED.value
-        assert record.attention_state(record.dormant_at - timedelta(seconds=1)) is (
-            Attention.ACTIVE
-        )
-        assert record.attention_state(record.dormant_at) is Attention.DORMANT
-
-
-def test_duplicate_remember_reaffirms_and_resets_the_deadline(tmp_path) -> None:
+def test_duplicate_remember_reaffirms_the_existing_memory(tmp_path) -> None:
     now = datetime(2026, 5, 7, tzinfo=UTC)
     later = now + timedelta(days=10)
     with _store(tmp_path) as store:
@@ -80,12 +62,6 @@ def test_duplicate_remember_reaffirms_and_resets_the_deadline(tmp_path) -> None:
 
         assert second.id == first.id
         assert len(store.list_records(include_inactive=True)) == 1
-        # Exact-duplicate reaffirmation is a qualifying event: the anchor moves
-        # to the second write, so the record stays active 30 days from THEN.
-        assert second.dormant_at == later + SHORT_DORMANCY
-        assert second.dormancy_basis_event_type == (
-            MemoryEventType.REAFFIRMED.value
-        )
         kinds = [
             event.event_type
             for event in store.subject_events_for_record(first.id)
@@ -329,33 +305,3 @@ def test_a_store_lock_fault_is_reported_at_once_and_saves_nothing(tmp_path, monk
         assert store.list_records(include_inactive=True) == []
     finally:
         store.close()
-
-
-def test_an_untouched_record_goes_dormant_while_a_reaffirmed_one_stays_active(
-    tmp_path,
-) -> None:
-    """Dormancy is a deadline, not a swept score.
-
-    Nothing runs to demote the weak record: its anchor is simply old. The
-    reaffirmed record's anchor moved, so the same clock reads it as active.
-    """
-    now = datetime(2026, 5, 7, tzinfo=UTC)
-    with _store(tmp_path) as store:
-        weak = store.remember(
-            "Temporary import-order failure.",
-            now=now - timedelta(days=150),
-        ).record
-        strong = store.remember(
-            "Mirror parity check is required after Daecore changes.",
-            now=now - timedelta(days=150),
-        ).record
-        store.remember(
-            strong.content,
-            now=now - timedelta(days=5),
-        )
-        strong = store.get(strong.id)
-        assert strong is not None
-
-        assert store.get(weak.id).attention_state(now) is Attention.DORMANT
-        assert store.get(strong.id).attention_state(now) is Attention.ACTIVE
-        assert strong.dormant_at > weak.dormant_at

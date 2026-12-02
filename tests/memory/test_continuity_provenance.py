@@ -75,7 +75,7 @@ def test_unknown_absorption_shape_cannot_hide_later_author_work(store, canonical
     ), replacement=Replacement(winner))
     store.database.commit_record_events([store.get(winner.id)], [MemoryEvent(
         record_id=winner.id, event_type=MemoryEventType.REINFORCED,
-        metadata={CONTINUITY_NATIVE_RECORDS_KEY: 1, 'lifecycle_credit': False, **change},
+        metadata={CONTINUITY_NATIVE_RECORDS_KEY: 1, **change},
     )])
     before = [record.to_dict() for record in store.list_records(include_inactive=True)]
     events = store.list_events()
@@ -151,7 +151,7 @@ def test_the_rendered_sentence_is_descriptive_and_names_no_source() -> None:
     for sentence in (converted, absorbed):
         assert 'claude-code, codex' in sentence
         assert 'combined from 3 native records' in sentence
-        assert 'annotated, superseded, merged, tiered, and forgotten' in sentence
+        assert 'annotated, superseded, merged, and forgotten' in sentence
         assert 'consent' not in sentence
         assert 'source' not in sentence.replace('sources', '')
 

@@ -14,7 +14,7 @@ from daecore.memory.records.schema import (
 )
 from daecore.memory.records.validation import RecordValidationError, validate_record
 from tests._helpers.annotations import make_annotation
-from tests._helpers.evidence_ids import evt_ref, imp_ref, mem_ref
+from tests._helpers.evidence_ids import imp_ref, mem_ref
 from tests._helpers.records import make_record, source_id_fixture
 
 
@@ -81,30 +81,6 @@ def test_annotation_storage_rejects_a_repeated_note() -> None:
 def test_no_event_records_a_note(kind: str) -> None:
     with pytest.raises(ValueError):
         MemoryEvent(record_id=mem_ref('annotated'), event_type=kind, metadata={'content': 'Checked.'})
-
-
-def test_unknown_tier_mode_raises() -> None:
-    # Attention is no longer a stored field to validate; the stored lifecycle
-    # input is the tier MODE, and an unrecognized one must fail loud rather
-    # than derive a tier from a token nothing owns.
-    rec = _base()
-    rec.tier_mode = 'limbo'
-    with pytest.raises(RecordValidationError, match='TierMode'):
-        validate_record(rec)
-
-
-def test_owned_memory_requires_its_materialized_lifecycle() -> None:
-    for field_name in (
-        'dormant_at',
-        'dormancy_basis_event_type',
-        'dormancy_basis_event_at',
-        'lifecycle_policy_id',
-    ):
-        rec = _base()
-        assert rec.is_owned
-        setattr(rec, field_name, None)
-        with pytest.raises(RecordValidationError, match='owned memory requires'):
-            validate_record(rec)
 
 
 def test_unknown_origin_raises() -> None:
@@ -229,7 +205,7 @@ def test_imported_identity_requires_and_matches_its_source_identity() -> None:
         validate_record(rec)
 
     rec = _base()
-    rec.dormancy_basis_event_id = abbreviate(evt_ref('basis'))
+    rec.superseded_by = abbreviate(mem_ref('abbreviated-winner'))
     with pytest.raises(RecordValidationError, match='abbreviation'):
         validate_record(rec)
 

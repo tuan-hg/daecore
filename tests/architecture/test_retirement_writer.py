@@ -250,7 +250,7 @@ def test_the_census_sees_each_kind_of_write(tmp_path, monkeypatch) -> None:
         'clone(record, invalid_at=now)\n'
         "replace(record, **{'closed_by': None})\n"
         'setattr(record, FIELD, None)\n'
-        "for name in ('tier_mode', 'succession'):\n"
+        "for name in ('content', 'succession'):\n"
         '    setattr(record, name, None)\n'
         'setattr(record, computed, None)\n'
         'replace(record, **changes)\n'

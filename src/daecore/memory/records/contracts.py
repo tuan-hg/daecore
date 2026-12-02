@@ -60,31 +60,23 @@ NEW_MEMORY_TEXT_BYTES = 16 * 1024
 
 
 class MemoryEventType(str, Enum):
-    """Current lifecycle and audit events for one memory revision."""
+    """The history events of one memory revision."""
 
     CREATED = 'created'
-    # Completed response write of this exact revision at its final
-    # visible rank; the sole automatic lifecycle-credit producer. Metadata
-    # carries rank, response_id, occurrence_id, and score identity. Written
-    # only after transport success, never at composition.
-    RETURNED = 'returned'
-    # Exact-duplicate reaffirmation through `remember` — the same content-
-    # addressed insight was written again, which resets the dormancy timer.
+    # Exact-duplicate reaffirmation through `remember`: the same content-
+    # addressed insight was written again.
     REAFFIRMED = 'reaffirmed'
     # A deliberate new adoption after the entire replacement path retired.
     # It preserves the period with no current record; this is not accident undo.
     READOPTED = 'readopted'
-    # Nonqualifying attribution: a pending correction retry or absorption of
-    # an identical native body during transfer. Retained reinforcement history
-    # carries no lifecycle credit either.
+    # Attribution without a new assertion of the body: a pending correction
+    # retry, a duplicate arrival, or absorption of an identical native body
+    # during transfer.
     REINFORCED = 'reinforced'
-    # Retained history can name this type. Nothing writes it since manual tier
-    # pins were removed (2026-10-13), and lifecycle derivation ignores it.
-    TIER_MODE_CHANGED = 'tier_mode_changed'
     # A target's retirement entry. Its participant slot identifies the decision.
     SUPERSEDED = 'superseded'
     # A replacement or reviewed path member took part in a decision. Its slot binds this entry
-    # to the operation and exact instance. The entry grants no assertion or lifecycle credit.
+    # to the operation and exact instance. The entry grants no assertion.
     CORRECTION_PARTICIPANT = 'correction_participant'
     # The original target's timeline position after undo. Its participant slot identifies the canceled decision.
     CANCELED_CORRECTION = 'canceled_correction'
@@ -94,7 +86,7 @@ class MemoryEventType(str, Enum):
     RESTAMPED = 'restamped'
     # Emitted when a free-form owned write receives its first classifier
     # stamp after the canonical commit. Classifier-owned fields only; the
-    # body's updated time, authorship, citations, and lifecycle are untouched.
+    # body's updated time, authorship and citations are untouched.
     CLASSIFIED = 'classified'
     # Marks one participant's restoration by an undo.
     # The winner disposition and complete proof determine its restored state.
@@ -109,28 +101,19 @@ class MemoryEventType(str, Enum):
     CITATIONS_CHANGED = 'citations_changed'
     # Minted by the receiver when a continuity transfer publishes this
     # revision here. Creation belongs to the machine that wrote the
-    # memory; arrival belongs to this one, and it is the anchor a
-    # migrated revision's dormancy runs from — otherwise memory moved
-    # today would land dormant on a date it never spent here.
+    # memory; arrival belongs to this one, and it starts this device's
+    # local history of the revision.
     ARRIVED = 'arrived'
 
 
 # Authored assertions affect provenance, reviewed state and dependency proof.
-# Their history is portable; lifecycle credit is a separate, local decision.
+# Their history is portable.
 ASSERTION_EVENT_TYPES = frozenset({MemoryEventType.REAFFIRMED, MemoryEventType.REINFORCED, MemoryEventType.READOPTED})
 DUPLICATE_ARRIVAL_OUTCOME = 'duplicate_refused'
 
 
 def duplicate_arrival_metadata(kind, metadata: dict) -> bool:
     return kind == MemoryEventType.REINFORCED and metadata.get('outcome') == DUPLICATE_ARRIVAL_OUTCOME
-
-
-def assertion_credit(metadata: dict) -> bool:
-    """Read an assertion's explicit credit flag; its event kind decides eligibility."""
-    credit = metadata.get('lifecycle_credit', True)
-    if type(credit) is not bool:
-        raise ValueError('assertion lifecycle_credit must be a boolean when present')
-    return credit
 
 
 ACTIVITY_EVENT_TYPES = (
@@ -189,19 +172,17 @@ def normalize_content(content: str) -> str:
 def memory_id(content: str) -> str:
     """Content-addressed identity that preserves case and whitespace.
 
-    Deliberately tier-FREE and workspace-FREE: the same insight written
-    across workspaces is ONE memory that reinforces, not N fragments.
-    Workspace attribution lives on `MemoryRecord.workspace_id` as provenance
-    only, never narrowing identity or ranking. Tier is likewise per-revision
-    lifecycle metadata and an id encoding it would orphan the record on any
-    tier change.
+    Deliberately workspace-FREE: the same insight written across workspaces
+    is ONE memory that reinforces, not N fragments. Workspace attribution
+    lives on `MemoryRecord.workspace_id` as provenance only, never narrowing
+    identity or ranking.
     """
     key = 'owned-content.v2\n' + normalize_content(content)
     return derive(EvidenceKind.MEMORY, key)
 
 
 def memory_event_id() -> str:
-    """Mint one typed lifecycle-event identity."""
+    """Mint one typed memory-event identity."""
     return mint(EvidenceKind.EVENT)
 
 

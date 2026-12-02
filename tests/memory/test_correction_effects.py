@@ -19,11 +19,9 @@ def _replace(store, target, winner, **kwargs):
     ), replacement=Replacement(store.get(winner.id)))
 
 
-def _healthy(store, *, deadlines=None):
+def _healthy(store):
     records = store.list_records(include_inactive=True)
     assert store.database.retirement_conflicts({record.id for record in records}) == set()
-    expected = deadlines if deadlines is not None else dict.fromkeys((record.id for record in records), NOW + timedelta(days=30))
-    assert {record.id: record.dormant_at for record in records} == expected
 
 
 def test_undo_recomputes_carried_dates_through_repeated_content_identities(store):
@@ -235,33 +233,32 @@ def test_readopting_old_linked_wording_is_new_work_that_blocks_undo_of_its_targe
     assert [record.to_dict() for record in store.list_records(include_inactive=True)] == before
 
 
-def test_delivery_does_not_block_reopening_undo_or_lose_earned_credit(store):
+def test_delivery_does_not_block_reopening_undo_or_lose_its_record(store):
     from daecore.time_utils import format_time
 
-    original = store.remember('An older policy that may become dormant.', now=NOW - timedelta(days=90)).record
+    original = store.remember('An older policy that a correction reopens.', now=NOW - timedelta(days=90)).record
     replacement = store.remember('A replacement policy.', now=NOW - timedelta(days=60)).record
     _replace(store, original, replacement, now=NOW - timedelta(days=30))
-    replacement_deadline = store.get(replacement.id).dormant_at
     correction = _replace(store, replacement, original)
     at = NOW + timedelta(days=1)
-    store.record_return(
+    delivered = store.record_return(
         response_id='delivered-reopened-policy',
         occurrence={'schema_version': 1, 'occurrence_id': 'delivered-reopened-policy',
                     'created_at': format_time(at)},
         links=[{'memory_id': original.id, 'revision_identity': original.correction_revision_identity,
                 'incarnation_id': original.incarnation_id, 'kind': 'owned_memory', 'final_rank': 1,
-                'score_kind': 'hybrid_fused', 'lifecycle_credit': True}], now=at,
+                'score_kind': 'hybrid_fused', 'selection_confident': True}], now=at,
     )
-    delivered = store.get(original.id)
-    assert delivered.dormancy_basis_event_type == 'returned'
+    assert delivered['counted'] == [original.id]
 
     revert_correction(store, correction['correction_id'], now=at + timedelta(minutes=1))
 
     after = store.get(original.id)
     assert not after.is_current and store.get(replacement.id).is_current
-    assert after.dormancy_basis_event_id == delivered.dormancy_basis_event_id
-    assert after.dormant_at == delivered.dormant_at
-    _healthy(store, deadlines={original.id: at + timedelta(days=30), replacement.id: replacement_deadline})
+    # The undo keeps the memory's id, so its delivery stays in its history.
+    assert [(row['final_rank'], row['counted']) for row in store.database.query_occurrences_for_record(original.id)] == [
+        (1, True)]
+    _healthy(store)
 
 
 @pytest.mark.parametrize('independent', [False, True])

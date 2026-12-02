@@ -330,9 +330,8 @@ def _delivered_queries_payload(store, memory_id: str, *, limit: int, rows: bool 
     """Bounded newest delivered queries plus their exact retained count, or the count alone.
 
     An occurrence proves the daemon completed its response write, not that
-    the host received or used it. ``lifecycle_credit`` marks the top-ten
-    links that earned a qualifying return event;
-    a lower-ranked link is retained evidence without credit.
+    the host received or used it. ``counted`` marks a link that was a
+    distinct recall return.
     """
     empty = {'total': 0, 'returned': 0, 'truncated': False, 'rows': []}
     reader = getattr(store, 'query_occurrences_for_record', None)

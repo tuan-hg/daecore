@@ -1,4 +1,4 @@
-"""Schemas for generated Daecore memory records and typed lifecycle events."""
+"""Schemas for Daecore memory records and their typed events."""
 from __future__ import annotations
 
 import secrets
@@ -11,12 +11,10 @@ from daecore.evidence_identity import (
     require_canonical_kind,
 )
 from daecore.memory.records.contracts import (
-    ASSERTION_EVENT_TYPES,
     DUPLICATE_ARRIVAL_OUTCOME,
     MAX_MEMORY_CONTENT_BYTES,
     NEW_MEMORY_TEXT_BYTES,
     MemoryEventType,
-    assertion_credit,
     correction_revision_identity,
     duplicate_arrival_metadata,
     is_revision_token,
@@ -28,14 +26,6 @@ from daecore.memory.records.coordinates import (
     Origin,
     governance,
     normalize_origin_subtype,
-)
-from daecore.memory.records.lifecycle import (
-    LIFECYCLE_POLICY_ID,
-    Attention,
-    MemoryTier,
-    TierMode,
-    dormancy_deadline,
-    tier_for_mode,
 )
 from daecore.memory.records.succession import SuccessionEndpoint
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
@@ -201,19 +191,6 @@ class MemoryRecord:
     # ``None`` for the token means the set was never changed.
     citations: list[dict[str, Any]] = field(default_factory=list)
     citations_revision: str | None = None
-    # Owned-memory lifecycle materialization — projections of the single
-    # event-derived lifecycle (`memory/records/lifecycle.py`), recomputed by every
-    # lifecycle writer and always revalidatable against the typed events.
-    # ``dormant_at`` is the exact instant dormancy takes (or took) effect;
-    # attention and effective tier derive from these fields plus the clock.
-    # Imported/mirrored records carry no Daecore lifecycle: all None.
-    tier_mode: TierMode | None = None
-    dormant_at: datetime | None = None
-    auto_long_until: datetime | None = None
-    dormancy_basis_event_id: str | None = None
-    dormancy_basis_event_type: str | None = None
-    dormancy_basis_event_at: datetime | None = None
-    lifecycle_policy_id: str | None = None
     schema_version: int = MEMORY_SCHEMA_VERSION
 
     # Read with the body from correction history. A decision captures its participants' prior values.
@@ -238,37 +215,6 @@ class MemoryRecord:
             )
         if self.superseded_by is not None:
             self.invalid_at = self.invalid_at or self.updated_at
-        if self.is_owned:
-            # A new owned revision starts auto, effectively short, and active:
-            # creation is itself the first qualifying anchor. Writers that
-            # replay richer histories overwrite these defaults explicitly.
-            if self.tier_mode is None:
-                self.tier_mode = TierMode.AUTO
-            else:
-                self.tier_mode = TierMode(self.tier_mode)
-            if self.dormant_at is None:
-                # The same deadline `derive_lifecycle` computes from a lone
-                # CREATED anchor, so a new record is never briefly
-                # inconsistent with its own derivation.
-                self.dormant_at = self.created_at + dormancy_deadline(
-                    tier_for_mode(self.tier_mode, auto_long=False),
-                )
-            if self.dormancy_basis_event_type is None:
-                self.dormancy_basis_event_type = MemoryEventType.CREATED.value
-            if self.dormancy_basis_event_at is None:
-                self.dormancy_basis_event_at = self.created_at
-            if self.lifecycle_policy_id is None:
-                self.lifecycle_policy_id = LIFECYCLE_POLICY_ID
-        else:
-            # Mirrored content has no Daecore tier, attention, or lineage;
-            # the external source owns its lifecycle.
-            self.tier_mode = None
-            self.dormant_at = None
-            self.auto_long_until = None
-            self.dormancy_basis_event_id = None
-            self.dormancy_basis_event_type = None
-            self.dormancy_basis_event_at = None
-            self.lifecycle_policy_id = None
 
     @property
     def is_current(self) -> bool:
@@ -280,23 +226,8 @@ class MemoryRecord:
 
     @property
     def is_owned(self) -> bool:
-        """Whether Daecore owns this record's lifecycle and lineage."""
+        """Whether this is saved memory, whose lineage Daecore owns, rather than a mirrored import."""
         return governance(self.origin) is Governance.OWNED
-
-    def effective_tier(self, now: datetime | None = None) -> MemoryTier | None:
-        """Derived short/long tier at ``now``; None for mirrored records."""
-        if self.tier_mode is None:
-            return None
-        at = now or utc_now()
-        auto_long = self.auto_long_until is not None and at < self.auto_long_until
-        return tier_for_mode(self.tier_mode, auto_long=auto_long)
-
-    def attention_state(self, now: datetime | None = None) -> Attention | None:
-        """Derived active/dormant state at ``now``; None for mirrored records."""
-        if self.dormant_at is None:
-            return None
-        at = now or utc_now()
-        return Attention.ACTIVE if at < self.dormant_at else Attention.DORMANT
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -319,19 +250,6 @@ class MemoryRecord:
             'correction_revision_identity': self.correction_revision_identity,
             'citations': [dict(entry) for entry in self.citations],
             'citations_revision': self.citations_revision,
-            'tier_mode': self.tier_mode.value if self.tier_mode else None,
-            'dormant_at': format_time(self.dormant_at) if self.dormant_at else None,
-            'auto_long_until': (
-                format_time(self.auto_long_until) if self.auto_long_until else None
-            ),
-            'dormancy_basis_event_id': self.dormancy_basis_event_id,
-            'dormancy_basis_event_type': self.dormancy_basis_event_type,
-            'dormancy_basis_event_at': (
-                format_time(self.dormancy_basis_event_at)
-                if self.dormancy_basis_event_at
-                else None
-            ),
-            'lifecycle_policy_id': self.lifecycle_policy_id,
         }
 
     @classmethod
@@ -366,25 +284,6 @@ class MemoryRecord:
             correction_revision_identity=data.get('correction_revision_identity'),
             citations=[dict(entry) for entry in (data.get('citations') or [])],
             citations_revision=data.get('citations_revision'),
-            tier_mode=(
-                TierMode(data['tier_mode']) if data.get('tier_mode') else None
-            ),
-            dormant_at=(
-                parse_time(data['dormant_at']) if data.get('dormant_at') else None
-            ),
-            auto_long_until=(
-                parse_time(data['auto_long_until'])
-                if data.get('auto_long_until')
-                else None
-            ),
-            dormancy_basis_event_id=data.get('dormancy_basis_event_id'),
-            dormancy_basis_event_type=data.get('dormancy_basis_event_type'),
-            dormancy_basis_event_at=(
-                parse_time(data['dormancy_basis_event_at'])
-                if data.get('dormancy_basis_event_at')
-                else None
-            ),
-            lifecycle_policy_id=data.get('lifecycle_policy_id'),
             schema_version=schema_version,
         )
         from daecore.memory.records.validation import validate_record
@@ -405,10 +304,9 @@ class MemoryEvent:
 
     @classmethod
     def duplicate_arrival(cls, record_id: str, *, export_id: str, device: str, at: datetime) -> MemoryEvent:
-        """An export offered wording kept on this device. This history grants no assertion credit."""
+        """An export offered wording kept on this device. This history is no new assertion."""
         return cls(record_id, MemoryEventType.REINFORCED, created_at=at,
-                   metadata={'outcome': DUPLICATE_ARRIVAL_OUTCOME, 'import_id': export_id, 'from': device,
-                             'lifecycle_credit': False})
+                   metadata={'outcome': DUPLICATE_ARRIVAL_OUTCOME, 'import_id': export_id, 'from': device})
 
     @property
     def is_duplicate_arrival(self) -> bool:
@@ -427,34 +325,24 @@ class MemoryEvent:
         self.event_type = MemoryEventType(self.event_type)
         self._validate_participation()
         if self.metadata.get('outcome') == DUPLICATE_ARRIVAL_OUTCOME:
-            if (not self.is_duplicate_arrival or self.metadata.keys() != {'outcome', 'import_id', 'from', 'lifecycle_credit'}
-                    or self.metadata['lifecycle_credit'] is not False or not isinstance(self.metadata['from'], str)
+            if (not self.is_duplicate_arrival or self.metadata.keys() != {'outcome', 'import_id', 'from'}
+                    or not isinstance(self.metadata['from'], str)
                     or not self.metadata['from'] or not is_revision_token(self.metadata['import_id'])):
-                raise ValueError('a duplicate arrival requires an export identity, a device and no lifecycle credit')
-        if self.event_type in ASSERTION_EVENT_TYPES:
-            assertion_credit(self.metadata)
+                raise ValueError('a duplicate arrival requires an export identity and a device')
         require_canonical_kind(
             self.event_id,
             EvidenceKind.EVENT,
-            operation='durable lifecycle-event storage',
+            operation='durable memory-event storage',
         )
         require_canonical_kind(
             self.record_id,
             (EvidenceKind.MEMORY, EvidenceKind.IMPORTED),
-            operation='durable lifecycle-event storage',
+            operation='durable memory-event storage',
         )
         if 'created_pending_correction' in self.metadata:
             if (self.event_type is not MemoryEventType.CREATED
                     or type(self.metadata['created_pending_correction']) is not bool):
                 raise ValueError('created_pending_correction must be a boolean on a created event')
-        raw_tier_mode = self.metadata.get('tier_mode')
-        if (
-            self.event_type is MemoryEventType.TIER_MODE_CHANGED
-            and raw_tier_mode is None
-        ):
-            raise ValueError('tier_mode_changed event is missing tier_mode')
-        if raw_tier_mode is not None:
-            TierMode(str(raw_tier_mode))
         if self.event_type is MemoryEventType.CITATIONS_CHANGED:
             from daecore.memory.records.citations import validate_citations_event_metadata
 
@@ -462,13 +350,10 @@ class MemoryEvent:
         elif self.event_type is MemoryEventType.ARRIVED:
             from daecore.memory.records.contracts import ANNOTATIONS_CAP
 
-            if set(self.metadata) != {'lifecycle_credit', 'current', 'tier_mode', 'carried_notes'}:
-                raise ValueError('arrived event must contain its received state, lifecycle credit and carried notes')
-            if any(type(self.metadata[key]) is not bool for key in ('lifecycle_credit', 'current')):
-                raise ValueError('arrived current and lifecycle_credit must be booleans')
-            if self.metadata['lifecycle_credit'] and not self.metadata['current']:
-                raise ValueError('an inactive arrival cannot receive lifecycle credit')
-            TierMode(self.metadata['tier_mode'])
+            if set(self.metadata) != {'current', 'carried_notes'}:
+                raise ValueError('arrived event must contain its received state and carried notes')
+            if type(self.metadata['current']) is not bool:
+                raise ValueError('arrived current must be a boolean')
             carried = self.metadata['carried_notes']
             if (not isinstance(carried, list) or len(carried) > ANNOTATIONS_CAP
                     or not all(is_revision_token(item) for item in carried) or carried != sorted(set(carried))):
@@ -476,9 +361,8 @@ class MemoryEvent:
 
     def _validate_participation(self) -> None:
         if self.event_type is MemoryEventType.READOPTED:
-            if self.reason is not None or self.metadata.keys() - {'lifecycle_credit'}:
+            if self.reason is not None or self.metadata:
                 raise ValueError('readoption facts belong to its decision')
-            assertion_credit(self.metadata)
         elif self.event_type in (MemoryEventType.CORRECTION_PARTICIPANT, MemoryEventType.SUPERSEDED,
                                  MemoryEventType.CANCELED_CORRECTION, MemoryEventType.CORRECTION_REVERTED):
             if self.reason is not None or self.metadata:

@@ -1,6 +1,6 @@
 """Readable, valid evidence references for tests.
 
-A test that needs "the dormant record" wants a name it can read in an
+A test that needs "the retired record" wants a name it can read in an
 assertion, not a literal digest. These factories turn a short label into the
 one canonical reference its kind would really carry, so fixtures stay legible
 while every id under test satisfies the same grammar production does.
@@ -44,7 +44,7 @@ def doc_ref(label: str = "default") -> str:
 
 
 def evt_ref(label: str = "default") -> str:
-    """One lifecycle-event reference for ``label``.
+    """One history-event reference for ``label``.
 
     Real events are minted from entropy; a labelled event id is a fixture
     convenience for tests that must name the same event twice.

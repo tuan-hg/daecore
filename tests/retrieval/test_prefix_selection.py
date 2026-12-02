@@ -115,7 +115,7 @@ def test_limit_disclosure_counts_only_the_qualified_candidate_tail(qualified, to
     selected = select_prefix(rows, calibration=_calibration(), binding=BINDING, healthy=True)
     assert selected.omitted_qualifying == omitted
     assert [row['id'] for row in selected.items] == list(range(max(3, min(20, qualified))))
-    assert 'omitted_qualifying' not in selected.metadata(), 'disclosure is separate from selection credit'
+    assert 'omitted_qualifying' not in selected.metadata(), 'disclosure is kept apart from the selection metadata'
     degraded = select_prefix(rows, calibration=_calibration(), binding=BINDING, healthy=False)
     assert degraded.omitted_qualifying is None
 

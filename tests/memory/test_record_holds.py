@@ -50,7 +50,7 @@ def _damage(store):
     row = store.remember('Keep these exact bytes.').record
     conn = store.database._connection()
     raw = conn.execute('SELECT payload FROM records WHERE id=?', (row.id,)).fetchone()[0]
-    damaged = json.dumps({**json.loads(raw), 'tier_mode': 'invalid'})
+    damaged = json.dumps({**json.loads(raw), 'created_at': 'not a time'})
     with store._locked(), conn:
         conn.execute('UPDATE records SET payload=? WHERE id=?', (damaged, row.id))
     return row.id, damaged
@@ -182,7 +182,8 @@ def test_rollback_of_the_damage_keeps_the_original_record_eligible(store, canoni
     with store._locked():
         conn.execute('BEGIN IMMEDIATE')
         try:
-            conn.execute("UPDATE records SET payload=json_set(payload,'$.tier_mode','broken') WHERE id=?", (saved.id,))
+            conn.execute("UPDATE records SET payload=json_set(payload,'$.created_at','not a time') WHERE id=?",
+                         (saved.id,))
             assert store.get(saved.id) is None and store.database.is_record_held(saved.id)
         finally:
             conn.rollback()
@@ -220,11 +221,11 @@ def test_readers_take_no_transaction_on_the_shared_handle(store, canonical_store
     _assert_isolated(store, damaged_id, damaged)
 
 
-@pytest.mark.parametrize('fault', ['tier_mode', 'imported_header'])
+@pytest.mark.parametrize('fault', ['unreadable_time', 'imported_header'])
 def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path, fault) -> None:
     key = hashlib.sha256(b"record-hold-test-key").digest()
     database = CanonicalDatabase(tmp_path, key)
-    record = _record() if fault == 'tier_mode' else make_record(origin=Origin.IMPORTED, origin_subtype='codex')
+    record = _record() if fault == 'unreadable_time' else make_record(origin=Origin.IMPORTED, origin_subtype='codex')
     scopes = () if record.is_owned else (record.metadata['_daecore_source_id'],)
     with _scope():
         database.commit_remember(record, make_created_event(record.id, at=record.created_at))
@@ -232,8 +233,8 @@ def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path, fault) -> No
         raw = json.loads(
             conn.execute("SELECT payload FROM records WHERE id=?", (record.id,)).fetchone()[0]
         )
-        if fault == 'tier_mode':
-            raw["tier_mode"] = "unknown-mode"
+        if fault == 'unreadable_time':
+            raw['created_at'] = 'not a time'
         else:
             raw['metadata']['_daecore_header_length'] = len(record.content) + 1
         malformed = json.dumps(raw, sort_keys=True)
@@ -466,7 +467,7 @@ def test_a_failed_recheck_records_the_version_the_held_bytes_carry(tmp_path) -> 
         database.commit_remember(record, make_created_event(record.id, at=record.created_at))
         conn = database._connection()
         raw = json.loads(conn.execute('SELECT payload FROM records WHERE id=?', (record.id,)).fetchone()[0])
-        raw['tier_mode'] = 'unknown-mode'
+        raw['created_at'] = 'not a time'
         raw['schema_version'] = 9
         conn.execute('UPDATE records SET payload=? WHERE id=?', (json.dumps(raw), record.id))
         _hold_from_a_prior_runtime(conn, record.id)

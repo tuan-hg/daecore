@@ -31,8 +31,6 @@ pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
 
 def _remember(store: MemoryStore, content: str, **kwargs):
-    # Attention is derived from the dormancy deadline, so it is not something
-    # a writer sets — a freshly written record is active by construction.
     kwargs.setdefault("now", NOW)
     return store.remember(content, **kwargs).record
 
@@ -66,7 +64,7 @@ def test_pending_winner_is_fenced_without_metadata_and_only_its_target_can_retry
     assert store.get(pending.id).to_dict() == before
 
 
-def test_a_pending_winner_is_marked_at_birth_and_its_retry_earns_no_credit(store) -> None:
+def test_a_pending_winner_is_marked_at_birth_and_its_retry_is_no_reaffirmation(store) -> None:
     target = _remember(store, 'Target.')
     pending = _remember(store, 'Replacement.', _pending_winner_for=target.id)
 
@@ -75,7 +73,6 @@ def test_a_pending_winner_is_marked_at_birth_and_its_retry_earns_no_credit(store
     created, retried = store.subject_events_for_record(pending.id)
     assert created.metadata['created_pending_correction'] is True
     assert retried.event_type is MemoryEventType.REINFORCED
-    assert retried.metadata['lifecycle_credit'] is False
     assert not store.get(pending.id).is_current
 
 
@@ -814,7 +811,7 @@ def test_imported_memory_can_be_annotated_but_not_superseded(store) -> None:
         )
 
 
-def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
+def test_annotation_preserves_the_memory(store) -> None:
     target = _remember(store, "Keep this fact.")
     before = store.get(target.id)
     events_before = len(store.list_events())
@@ -833,8 +830,6 @@ def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
     assert after.invalid_at is None
     assert after.content == before.content
     assert after.updated_at == before.updated_at
-    assert after.dormant_at == before.dormant_at
-    assert after.dormancy_basis_event_id == before.dormancy_basis_event_id
     # The note republishes the memory: still exactly one pending publication.
     assert [(item.record_id, item.op, item.attempts) for item in store.database.pending_projection()] == [
         (target.id, 'upsert', 0),

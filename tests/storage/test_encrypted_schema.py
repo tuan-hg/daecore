@@ -16,6 +16,7 @@ from daecore.memory.canonical.store_schema import (
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.sqlite_identity import DatabaseIntegrityError
+from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._helpers.memory_store import store_config
 
 pytestmark = [pytest.mark.usefixtures("canonical_store_authority"), pytest.mark.ci]
@@ -103,13 +104,13 @@ def test_partial_canonical_schema_stays_refused(tmp_path):
         database.close()
     connection = open_encrypted_db(path, b's' * 32)
     try:
-        connection.execute('DROP TABLE stamp_ledger')
+        connection.execute('DROP TABLE response_writes')
         connection.commit()
     finally:
         connection.close()
     database = CanonicalDatabase(tmp_path, b's' * 32)
     try:
-        with pytest.raises(EncryptedSchemaMismatchError, match='stamp_ledger'):
+        with pytest.raises(EncryptedSchemaMismatchError, match='response_writes'):
             database.has_records()
     finally:
         database.close()
@@ -224,7 +225,7 @@ def test_existing_noncurrent_store_is_refused_without_self_migration(damage: str
             "UPDATE daecore_meta SET value = '3' WHERE key = 'encrypted_schema_version'"
         )
     elif damage == "missing_table":
-        conn.execute("DROP TABLE stamp_ledger")
+        conn.execute("DROP TABLE response_writes")
     elif damage == "retired_table":
         conn.execute("CREATE TABLE coactivation_edges (edge_id TEXT PRIMARY KEY)")
     elif damage == "missing_correction_index":
@@ -308,7 +309,6 @@ def test_one_unconstrained_identity_table_fails_validation_by_name(
             "INSERT INTO projection_outbox "
             "(record_id, op, enqueued_at) VALUES ('untyped', 'upsert', 't')"
         ),
-        "INSERT INTO stamp_ledger (ts, record_id, payload) VALUES ('t', 'untyped', '{}')",
         (
             "INSERT INTO record_holds VALUES "
             "('untyped', '" + "a" * 64 + "', 'quarantined', 'bad', 'r', "
@@ -316,7 +316,7 @@ def test_one_unconstrained_identity_table_fails_validation_by_name(
         ),
         (
             "INSERT INTO query_result_links "
-            "(occurrence_id, memory_id, kind, final_rank, lifecycle_credit) "
+            "(occurrence_id, memory_id, kind, final_rank, counted) "
             "VALUES ('o', 'untyped', 'source_projection', 1, 0)"
         ),
         (
@@ -334,6 +334,46 @@ def test_every_satellite_reference_column_rejects_untyped_rows(
 
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute(statement)
+
+
+_LINK_INSERT = (
+    "INSERT INTO query_result_links "
+    "(occurrence_id, memory_id, revision_identity, kind, final_rank, counted) "
+    "VALUES ('o', ?, ?, ?, ?, ?)"
+)
+
+
+@pytest.mark.parametrize(
+    ("kind", "memory_id", "rank", "revision"),
+    [
+        ("source_projection", corp_ref("passage"), 1, "a" * 64),
+        ("owned_memory", mem_ref("memory"), 11, "a" * 64),
+        ("owned_memory", mem_ref("memory"), 1, None),
+        ("owned_memory", mem_ref("memory"), 1, ""),
+        ("owned_memory", mem_ref("memory"), 1, " " * 64),
+        ("owned_memory", mem_ref("memory"), 1, "A" * 64),
+        ("owned_memory", mem_ref("memory"), 1, "a" * 63),
+    ],
+    ids=["source-passage", "past-rank-ten", "no-wording", "blank-wording", "spaces-wording", "uppercase-wording",
+         "short-wording"],
+)
+def test_only_a_top_ranked_saved_memory_wording_can_be_counted(kind, memory_id, rank, revision) -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+    conn.execute(_LINK_INSERT, (mem_ref("counted"), "a" * 64, "owned_memory", 10, 1))
+
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        conn.execute(_LINK_INSERT, (memory_id, revision, kind, rank, 1))
+    # The same result is recorded when it is not counted.
+    conn.execute(_LINK_INSERT, (memory_id, revision, kind, rank, 0))
+
+
+@pytest.mark.parametrize(("rank", "counted"), [(2.5, 0), ("x", 0), (1, "x")], ids=["real-rank", "text-rank", "text-flag"])
+def test_a_delivered_result_keeps_whole_number_rank_and_flag(rank, counted) -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        conn.execute(_LINK_INSERT, (mem_ref("memory"), "a" * 64, "owned_memory", rank, counted))
 
 
 def _insert_event_row(
@@ -413,7 +453,7 @@ def test_unowned_auxiliary_table_is_outside_the_current_store_contract() -> None
             "triggers.*hostile",
         ),
         ("CREATE VIEW leaked_records AS SELECT * FROM records", "views.*leaked_records"),
-        ("CREATE INDEX extra_tier ON records(tier_mode)", "indexes.*extra_tier"),
+        ("CREATE INDEX extra_index ON records(updated_at)", "indexes.*extra_index"),
     ],
 )
 def test_store_refuses_unowned_schema_objects(

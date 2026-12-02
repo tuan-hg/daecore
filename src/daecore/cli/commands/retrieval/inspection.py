@@ -160,10 +160,10 @@ def render_inspection_markdown(payload: dict) -> str:
         elif rows:
             lines += [f"## Delivered queries ({delivered.get('total', 0)} retained)", '']
             for row in rows:
-                credit = 'credit' if row.get('lifecycle_credit') else 'no credit'
+                distinct = ' (distinct return)' if row.get('counted') else ''
                 lines.append(
-                    f"- `{row.get('created_at')}` rank {row.get('final_rank')} "
-                    f"({credit}) focus=`{row.get('focus')}`"
+                    f"- `{row.get('created_at')}` rank {row.get('final_rank')}{distinct} "
+                    f"focus=`{row.get('focus')}`"
                 )
             lines.append('')
         names = payload.get('code_references') or {}

@@ -155,7 +155,7 @@ def test_delivered_query_history_discloses_its_bounded_tail(store):
                         'created_at': format_time(at)},
             links=[{'memory_id': record.id, 'revision_identity': record.correction_revision_identity,
                     'incarnation_id': record.incarnation_id, 'kind': 'owned_memory', 'final_rank': 1,
-                    'score_kind': 'hybrid_fused', 'lifecycle_credit': True}], now=at,
+                    'score_kind': 'hybrid_fused', 'selection_confident': True}], now=at,
         )
 
     payload = inspect_evidence(record.id, store=store)['delivered_queries']

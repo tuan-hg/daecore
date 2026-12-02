@@ -66,10 +66,8 @@ def start_scheduler(
       ``name_observation``        — completed workspace file/code-name scans.
 
     ``DAECORE_ARTIFACT_PRUNE_DISABLED`` is the emergency stop for
-    ``artifact_prune``. There is no memory decay sweep: owned-memory attention
-    derives from typed lifecycle events and exact deadlines, so nothing
-    periodically rewrites lifecycle state and no sweep can hide or delete a
-    memory.
+    ``artifact_prune``. There is no memory decay sweep: nothing periodically
+    rewrites a memory, and no sweep can hide or delete one.
 
     """
     from daecore.config import load_daemon_config

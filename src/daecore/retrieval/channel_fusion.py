@@ -3,7 +3,7 @@
 A recall draws from two structurally distinct channels of one index: corpus
 rows (workspace-scoped) and projected store memory (installation-global).
 Both rank on query/content relevance alone. They are separate because their
-admission and lifecycle rules differ — not because they need separate
+admission and retirement rules differ — not because they need separate
 pipelines or compute allowances. This module carries the per-channel
 membership and post-ranking policies through one fused pass and owns the
 policy that cuts the fused order to one result budget.

@@ -70,14 +70,14 @@ _KIND_LABELS: dict[EvidenceKind, str] = {
     EvidenceKind.MEMORY: "Daecore-owned memory",
     EvidenceKind.IMPORTED: "imported source-owned memory",
     EvidenceKind.CORPUS: "corpus evidence",
-    EvidenceKind.EVENT: "memory lifecycle event",
+    EvidenceKind.EVENT: "memory history event",
     EvidenceKind.CORRECTION: "correction operation",
     EvidenceKind.EDGE: "typed relationship",
     EvidenceKind.DOCUMENT: "indexed document item",
 }
 
 OWNED_MEMORY_KINDS = frozenset({EvidenceKind.MEMORY})
-"""Kinds that may enter correction, tier, and forget operations."""
+"""Kinds that may enter correction and forget operations."""
 
 _BY_VALUE: dict[str, EvidenceKind] = {kind.value: kind for kind in EvidenceKind}
 
@@ -260,7 +260,7 @@ def _redirect(kind: EvidenceKind) -> str:
             "existing authorization; otherwise report the conflict and blocker."
         )
     if kind is EvidenceKind.EVENT:
-        return "A lifecycle event records what happened; it is not a target."
+        return "A history event records what happened; it is not a target."
     if kind is EvidenceKind.CORRECTION:
         return "A correction reference names one reversible operation."
     if kind is EvidenceKind.EDGE:
@@ -335,7 +335,7 @@ def derive(kind: EvidenceKind, preimage: str) -> str:
 def mint(kind: EvidenceKind) -> str:
     """Mint a non-repeating reference for a kind with no stable preimage.
 
-    Ordinary lifecycle events and correction operations are occurrences, not
+    Ordinary history events and correction operations are occurrences, not
     content: two of them may agree in every observable field and still be
     different facts, so their identity is entropy rather than a digest. A
     replayable operation that already owns a unique durable operation id may

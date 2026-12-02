@@ -3,15 +3,14 @@
 ``inspect_evidence(id)`` resolves one exact returned id — an owned memory,
 an imported memory, or a current source-projection occurrence — and returns
 the retained evidence behind it. Owned memory exposes exact revision lineage, classifier
-posteriors, the derived lifecycle state with its basis event and deadlines,
-the typed lifecycle events it earned, and its retained delivered-query
+posteriors, its typed history events, and its retained delivered-query
 occurrences. Source projections expose only the exact current occurrence plus
 its current surrounding source context; Daecore keeps no source revision
 chain, and a reference the serving index no longer carries fails explicitly
 as stale — similar text is never substituted.
 
-Inspection is strictly read-only: it records no delivery, use, tier,
-attention, or query credit, invokes no model, and generates no summary. The
+Inspection is strictly read-only: it records no delivery or use, counts as no
+recall return, invokes no model, and generates no summary. The
 MCP tool and the operator CLI share this one core.
 """
 from __future__ import annotations

@@ -40,7 +40,7 @@ def test_the_acknowledgement_names_no_classification_and_no_repair(harness, monk
     assert 'classification' not in body and 'reclassify' not in body
 
 
-def test_the_acknowledgement_omits_lifecycle_timers_and_internal_durability(harness, monkeypatch) -> None:
+def test_the_acknowledgement_omits_internal_state_and_durability(harness, monkeypatch) -> None:
     packet = json.loads(_body(harness, monkeypatch))
     assert 'lifecycle' not in packet and 'classification' not in packet
     assert 'durability' not in packet

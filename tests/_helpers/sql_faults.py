@@ -40,6 +40,15 @@ def fail_after_write(monkeypatch, database, *, matches, error, occurrence=1):
                     raise error
             return result
 
+        def executemany(self, sql, rows):
+            rows = list(rows)
+            result = connection.executemany(sql, rows)
+            if matches(sql, rows):
+                self.matches += 1
+                if self.matches == occurrence:
+                    raise error
+            return result
+
     proxy = Connection()
     monkeypatch.setattr(database, '_connection', lambda: proxy)
     return proxy

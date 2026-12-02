@@ -272,7 +272,6 @@ PUBLIC_MODULES = {
         'daecore.memory.records.coordinates',
         'daecore.memory.records.exclusion_identity',
         'daecore.memory.records.exclusions',
-        'daecore.memory.records.lifecycle',
         'daecore.memory.records.metadata',
         'daecore.memory.records.origin_rights',
         'daecore.memory.records.remember',

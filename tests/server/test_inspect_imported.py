@@ -175,7 +175,7 @@ def test_provenance_shows_each_stored_fact_once(tmp_path, monkeypatch):
 
 
 def test_sections_only_owned_memory_has_are_absent_and_deliveries_are_shown(tmp_path, monkeypatch):
-    from daecore.server.return_credit import record_against_current_corpus, returned_links
+    from daecore.server.recall_returns import record_against_current_corpus, returned_links
     from daecore.time_utils import format_time, utc_now
 
     _home, config, _note = _import(tmp_path, monkeypatch)
@@ -189,11 +189,13 @@ def test_sections_only_owned_memory_has_are_absent_and_deliveries_are_shown(tmp_
             occurrence={'schema_version': 1, 'occurrence_id': 'occ_piece', 'created_at': format_time(at)},
             links=list(returned_links({'items': [delivered_piece]})), now=at,
         )
-    assert [link['memory_id'] for link in written['links']] == [second.id]
+        stored = store.delivered_query('occ_piece')
+    assert written['counted'] == []
+    assert [link['memory_id'] for link in stored['links']] == [second.id]
 
-    reply = _reply(config, second.id, include=('lineage', 'bodies', 'lifecycle_details', 'delivered_queries'))
+    reply = _reply(config, second.id, include=('lineage', 'bodies', 'code_references', 'delivered_queries'))
 
-    assert not {'lineage', 'bodies', 'lifecycle_details'} & reply.keys()
+    assert not {'lineage', 'bodies', 'code_references'} & reply.keys()
     delivered = reply['delivered_queries']
-    assert delivered['total'] == 1 and delivered['rows'][0]['lifecycle_credit'] is False
-    assert not {'lineage', 'bodies', 'lifecycle_details'} & set(_reply(config, second.id).get('more', ()))
+    assert delivered['total'] == 1 and delivered['rows'][0]['counted'] is False
+    assert not {'lineage', 'bodies', 'code_references'} & set(_reply(config, second.id).get('more', ()))

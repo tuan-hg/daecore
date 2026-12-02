@@ -78,7 +78,7 @@ def test_a_reloading_reader_is_read_again_once_even_within_a_deadline(channel_bo
 
 
 def test_the_index_membership_gate_is_structural_only(channel_boundary):
-    """Attention never removes a current memory from reactive recall."""
+    """Only structure decides which current memories reactive recall searches."""
     stub = channel_boundary(sources=[_source('docs')])
 
     server_search_recall.search_channels(

@@ -2,8 +2,9 @@
 
 Public MCP adapters use this module to normalize one request and reject cheap,
 deterministic failures before a correction replacement is minted.  The prepared
-values are the values the adapter commits.  Authoritative target and lifecycle
-checks still run against the fresh record map inside the correction-store lock.
+values are the values the adapter commits.  Authoritative checks of each target
+and its current state still run against the fresh record map inside the
+correction-store lock.
 Operator maintenance commands do not use this adapter layer.
 """
 from __future__ import annotations

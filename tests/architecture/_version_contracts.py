@@ -711,7 +711,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/security/key_material/_records.py:writer:version=1': 2,
     }),
     **_literal_group(disposition='query-surfaces', rows={
-        'src/daecore/server/return_credit.py:writer:schema_version=1': 1,
+        'src/daecore/server/recall_returns.py:writer:schema_version=1': 1,
         'src/daecore/retrieval/prefix_selection.py:reader:schema=1': 1,
         # Catalog envelope and semantic policy digest each own a schema-1 input.
         # The exact-bound calibration payload is schema 3; predecessor payloads refuse.

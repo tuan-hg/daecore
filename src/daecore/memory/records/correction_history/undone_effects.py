@@ -1,15 +1,15 @@
 """What undos took back on one memory.
 
 A correction can write entries on its replacement: the assertion that adopts it and the citation changes it brings.
-Undoing the correction takes those entries back, and can write citation changes of its own to compensate. Lifecycle,
-name tracking and citation replay pass over all of these. Which corrections were undone, and which entries each one
-and its undo hold, is stored with the corrections; a memory's history says only where each entry sits. The questions
-here take both: the stored facts as ``UndoneEffects``, and a history in append order, which may be a selection of
-the memory's entries by kind.
+Undoing the correction takes those entries back, and can write citation changes of its own to compensate. Name
+tracking and citation replay pass over all of these. Which corrections were undone, and which entries each one and its
+undo hold, is stored with the corrections; a memory's history says only where each entry sits. The questions here
+take both: the stored facts as ``UndoneEffects``, and a history in append order, which may be a selection of the
+memory's entries by kind.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from daecore.memory.records.contracts import MemoryEventType
@@ -47,14 +47,9 @@ class UndoneEffects:
 
     undone: tuple[UndoneCorrection, ...] = ()
 
-    def with_undo(self, undo: UndoneCorrection) -> UndoneEffects:
-        """These facts and an undo that is prepared but not stored yet."""
-        return replace(self, undone=(*self.undone, undo))
-
-    def _applied(self, events: list[MemoryEvent], at: datetime | None,
-                 ) -> Iterator[tuple[UndoneCorrection, int, dict[str, int]]]:
-        """Each undone correction whose undo's entry is among ``events``, decided by ``at`` when given, with that
-        entry's place. An undo whose entry is not among them took nothing back there."""
+    def _applied(self, events: list[MemoryEvent]) -> Iterator[tuple[UndoneCorrection, int, dict[str, int]]]:
+        """Each undone correction whose undo's entry is among ``events``, with that entry's place. An undo whose
+        entry is not among them took nothing back there."""
         places = {event.event_id: place for place, event in enumerate(events)}
         for undone in self.undone:
             place = places.get(undone.undo_entry_id)
@@ -62,19 +57,17 @@ class UndoneEffects:
                 continue
             if undone.undone_at is None:
                 raise CorrectionHistoryError('the rows hold a time that cannot be read')
-            if at is not None and undone.undone_at > at:
-                continue
             if events[place].event_type is not MemoryEventType.CORRECTION_REVERTED:
                 raise CorrectionHistoryError('a canceled assertion lacks its typed inverse')
             if undone.unplaced:
                 raise CorrectionHistoryError('an inverse cannot cancel an unbound assertion')
             yield undone, place, places
 
-    def _taken_back(self, events: list[MemoryEvent], kind: MemoryEventType, at: datetime | None) -> frozenset[str]:
+    def _taken_back(self, events: list[MemoryEvent], kind: MemoryEventType) -> frozenset[str]:
         """The owned entries of ``kind`` that undos took back. Each must be among ``events``, on the undo's memory,
         of that kind, and before the undo's entry in append order."""
         taken = set()
-        for undone, place, places in self._applied(events, at):
+        for undone, place, places in self._applied(events):
             for identity in undone.assertions if kind is MemoryEventType.REAFFIRMED else undone.citations:
                 found = places.get(identity)
                 if (found is None or found >= place or events[found].event_type is not kind
@@ -83,13 +76,13 @@ class UndoneEffects:
                 taken.add(identity)
         return frozenset(taken)
 
-    def assertions(self, events: list[MemoryEvent], *, at: datetime | None = None) -> frozenset[str]:
-        """The assertions among ``events`` that undos took back; with ``at``, only undos decided by then."""
-        return self._taken_back(events, MemoryEventType.REAFFIRMED, at)
+    def assertions(self, events: list[MemoryEvent]) -> frozenset[str]:
+        """The assertions among ``events`` that undos took back."""
+        return self._taken_back(events, MemoryEventType.REAFFIRMED)
 
     def citations(self, events: list[MemoryEvent]) -> frozenset[str]:
         """The citation changes among ``events`` that undos took back."""
-        return self._taken_back(events, MemoryEventType.CITATIONS_CHANGED, None)
+        return self._taken_back(events, MemoryEventType.CITATIONS_CHANGED)
 
     def compensating(self, events: list[MemoryEvent]) -> frozenset[str]:
         """The citation changes that the undos with an undo entry among ``events`` wrote to compensate."""

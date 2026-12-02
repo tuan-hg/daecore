@@ -18,6 +18,7 @@ from daecore.evidence_identity import (
     EvidenceKind,
     sql_reference_check,
 )
+from daecore.memory.canonical._returns import DISTINCT_RANK_MAX
 from daecore.memory.canonical.citation_index import CITATION_INDEX_DDL
 from daecore.memory.canonical.correction_schema import CORRECTION_INDEXES, CORRECTION_TABLES
 from daecore.memory.canonical.imported_file_schema import IMPORTED_FILE_TABLES
@@ -62,7 +63,9 @@ from daecore.sqlite_identity import sql_contract_tokens
 # Store 36 keeps corrections, their participants, effects and cancellations as canonical rows.
 # Store 37 records carried dates on standing corrections, routes on targets and undo time and attribution.
 # Store 38 retains project descriptors and confirmed links across folder removal.
-ENCRYPTED_SCHEMA_VERSION = 39
+# Store 40 keeps no memory states and no return events; each delivered result
+# says whether it counted as a distinct recall return. It requires payload 24.
+ENCRYPTED_SCHEMA_VERSION = 40
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -88,9 +91,6 @@ RECORD_COLUMNS = (
     "route_state",
     "route_incarnation_id",
     "pending_winner_for",
-    "tier_mode",
-    "dormant_at",
-    "auto_long_until",
     "schema_version",
     "payload",
 )
@@ -154,12 +154,6 @@ CREATE TABLE {existence}{table} (
     pending_winner_for           TEXT CHECK (
         pending_winner_for IS NULL OR ({_PENDING_CHECK})
     ),
-    tier_mode                    TEXT CHECK (
-        tier_mode IS NULL
-        OR tier_mode IN ('auto', 'pinned_long')
-    ),
-    dormant_at                   TEXT,
-    auto_long_until              TEXT,
     schema_version               INTEGER NOT NULL CHECK (
         schema_version = {MEMORY_SCHEMA_VERSION}
     ),
@@ -182,19 +176,6 @@ CREATE TABLE {existence}{table} (
     CHECK (
         (origin = 'authored' AND substr(id, 1, 4) = 'mem_')
         OR (origin = 'imported' AND substr(id, 1, 4) = 'imp_')
-    ),
-    CHECK (
-        (
-            origin = 'authored'
-            AND tier_mode IS NOT NULL
-            AND dormant_at IS NOT NULL
-        )
-        OR (
-            origin != 'authored'
-            AND tier_mode IS NULL
-            AND dormant_at IS NULL
-            AND auto_long_until IS NULL
-        )
     ),
     CHECK (pending_winner_for IS NULL OR (invalid_at IS NULL AND superseded_by IS NULL)),
     CHECK (closed_by IS NULL OR (origin = 'authored' AND invalid_at IS NOT NULL AND pending_winner_for IS NULL))
@@ -268,22 +249,6 @@ CREATE TABLE {existence}{table} (
 )
 """
 
-def stamp_ledger_ddl(
-    table: str = "stamp_ledger", *, if_not_exists: bool = True
-) -> str:
-    table = _table_name(table)
-    existence = "IF NOT EXISTS " if if_not_exists else ""
-    return f"""
-CREATE TABLE {existence}{table} (
-    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts         TEXT NOT NULL,
-    record_id  TEXT NOT NULL CHECK (
-        {sql_reference_check("record_id", _MEMORY_KINDS)}
-    ),
-    payload    TEXT NOT NULL
-)
-"""
-
 def record_holds_ddl(
     table: str = "record_holds", *, if_not_exists: bool = True
 ) -> str:
@@ -335,8 +300,8 @@ CREATE TABLE IF NOT EXISTS query_occurrences (
 
 # One row per actually delivered result of an occurrence: exact public
 # memory identity, kind, final visible rank, and score identity.
-# ``lifecycle_credit`` marks the rows that earned a qualifying RETURNED
-# lifecycle event (exact owned current revisions at ranks 1-10).
+# ``counted`` marks a distinct recall return: the current wording of a saved
+# memory, marked confident at a top rank, a day after its previous one.
 def query_result_links_ddl(
     table: str = "query_result_links", *, if_not_exists: bool = True
 ) -> str:
@@ -353,9 +318,14 @@ CREATE TABLE {existence}{table} (
     kind               TEXT NOT NULL CHECK (
         kind IN ('owned_memory', 'source_projection')
     ),
-    final_rank         INTEGER NOT NULL CHECK (final_rank >= 1),
+    final_rank         INTEGER NOT NULL CHECK (typeof(final_rank) = 'integer' AND final_rank >= 1),
     score_kind         TEXT,
-    lifecycle_credit   INTEGER NOT NULL CHECK (lifecycle_credit IN (0, 1)),
+    counted            INTEGER NOT NULL CHECK (typeof(counted) = 'integer' AND counted IN (0, 1)),
+    CHECK (counted = 0 OR (
+        kind = 'owned_memory' AND final_rank <= {DISTINCT_RANK_MAX}
+        AND revision_identity IS NOT NULL AND length(revision_identity) = 64
+        AND revision_identity NOT GLOB '*[^0-9a-f]*'
+    )),
     CHECK (
         (kind = 'owned_memory' AND substr(memory_id, 1, 4) = 'mem_')
         OR (
@@ -374,9 +344,6 @@ QUERY_RESULT_LINKS_DDL = query_result_links_ddl()
 
 
 RECORD_HOLDS_DDL = record_holds_ddl()
-
-
-STAMP_LEDGER_DDL = stamp_ledger_ddl()
 
 
 PROJECTION_OUTBOX_DDL = projection_outbox_ddl()
@@ -517,7 +484,6 @@ CURRENT_DDL = (
     EVENTS_DDL,
     META_DDL,
     PROJECTION_OUTBOX_DDL,
-    STAMP_LEDGER_DDL,
     RECORD_HOLDS_DDL,
     RESPONSE_WRITES_DDL,
     QUERY_OCCURRENCES_DDL,
@@ -555,11 +521,14 @@ INDEX_DDL = (
     "CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at)",
     f"CREATE INDEX IF NOT EXISTS idx_events_record_time ON events(record_id, {padded_time_sql('created_at')} DESC)",
     "CREATE INDEX IF NOT EXISTS idx_projection_outbox_enqueued ON projection_outbox(enqueued_at, seq)",
-    "CREATE INDEX IF NOT EXISTS idx_stamp_ledger_record_id ON stamp_ledger(record_id)",
     "CREATE INDEX IF NOT EXISTS idx_query_result_links_occurrence "
     "ON query_result_links(occurrence_id)",
     "CREATE INDEX IF NOT EXISTS idx_query_result_links_memory "
     "ON query_result_links(memory_id)",
+    # A memory's distinct returns, read inside each recording transaction:
+    # their number stays small however often the memory is returned.
+    "CREATE INDEX IF NOT EXISTS idx_query_result_links_counted "
+    "ON query_result_links(memory_id, occurrence_id) WHERE counted = 1",
 )
 
 EXPECTED_ENCRYPTED_TABLES = frozenset(
@@ -569,7 +538,6 @@ EXPECTED_ENCRYPTED_TABLES = frozenset(
         "events",
         "daecore_meta",
         "projection_outbox",
-        "stamp_ledger",
         "record_holds",
         "response_writes",
         "query_occurrences",
@@ -831,7 +799,6 @@ def validate_encrypted_structure(conn: Any) -> None:
         ("workspace_aliases", WORKSPACE_ALIASES_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("canonical_citations", CITATION_INDEX_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("projection_outbox", projection_outbox_ddl(if_not_exists=False)),
-        ("stamp_ledger", stamp_ledger_ddl(if_not_exists=False)),
         ("facet_labels", FACET_LABELS_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("facet_label_attempts", FACET_LABEL_ATTEMPTS_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("record_holds", record_holds_ddl(if_not_exists=False)),
@@ -947,7 +914,6 @@ __all__ = [
     "RECORD_HOLDS_DDL",
     "RECORDS_DDL",
     "RUNTIME_STATE_DDL",
-    "STAMP_LEDGER_DDL",
     "durable_reference_index_ddl",
     "events_ddl",
     "NON_RESTORABLE_TABLES",
@@ -960,7 +926,6 @@ __all__ = [
     "record_holds_ddl",
     "records_ddl",
     "read_encrypted_store_identity",
-    "stamp_ledger_ddl",
     "validate_encrypted_schema",
     "validate_encrypted_structure",
 ]

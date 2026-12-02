@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from daecore.memory.records.contracts import (
@@ -35,13 +35,7 @@ def make_record(
     successor: MemoryRecord | None = None,
     **overrides: Any,
 ) -> MemoryRecord:
-    """Build one valid current-schema record; ``overrides`` set any field.
-
-    Tier and attention are derived, so construction stamps the deadlines the
-    derivation would. A test that needs a long record sets ``auto_long_until``
-    in the future through ``overrides``; a dormant one sets ``dormant_at`` in
-    the past.
-    """
+    """Build one valid current-schema record; ``overrides`` set any field."""
 
     if successor is not None:
         overrides['superseded_by'] = successor.id
@@ -87,8 +81,7 @@ def make_arrival_event(record: MemoryRecord, *, at: datetime | None = None) -> M
     from daecore.memory.records.annotations import active_annotations
 
     return MemoryEvent(record_id=record.id, event_type=MemoryEventType.ARRIVED, created_at=at or record.created_at,
-                       metadata={'current': record.is_current, 'lifecycle_credit': record.is_current,
-                                 'tier_mode': record.tier_mode.value,
+                       metadata={'current': record.is_current,
                                  'carried_notes': sorted(note['revision'] for note in active_annotations(record))})
 
 
@@ -107,34 +100,6 @@ def make_created_event(
     )
 
 
-def remember_long(store, content: str, *, now=None, **kwargs):
-    """Create through ``remember``, then earn long retention the product's way.
-
-    Automatic promotion needs credited top-rank deliveries on
-    ``AUTO_PROMOTION_DISTINCT_DATES`` distinct UTC days, so the record is
-    written before the first one and the last one lands at ``now``.
-    """
-    from daecore.memory.records.lifecycle import AUTO_PROMOTION_DISTINCT_DATES
-    from daecore.time_utils import format_time
-
-    now = now or utc_now()
-    first = now - timedelta(days=AUTO_PROMOTION_DISTINCT_DATES - 1)
-    record = store.remember(content, now=first - timedelta(hours=1), **kwargs).record
-    for day in range(AUTO_PROMOTION_DISTINCT_DATES):
-        at = first + timedelta(days=day)
-        occurrence_id = f'promotion-{day}-{record.id}'
-        store.record_return(
-            response_id=occurrence_id,
-            occurrence={'schema_version': 1, 'occurrence_id': occurrence_id,
-                        'created_at': format_time(at)},
-            links=[{'memory_id': record.id, 'revision_identity': record.correction_revision_identity,
-                    'incarnation_id': record.incarnation_id, 'kind': 'owned_memory',
-                    'final_rank': 1, 'score_kind': 'hybrid_fused', 'lifecycle_credit': True}],
-            now=at,
-        )
-    return store.get(record.id)
-
-
 def make_old_retirement(
     target_id: str,
     *,
@@ -150,7 +115,7 @@ def make_old_retirement(
                          created=authored, reason='seeded supersession')
 
 
-def lifecycle_events_for(records: list[MemoryRecord]) -> list:
+def history_events_for(records: list[MemoryRecord]) -> list:
     """The creation of each test record and, for one whose retired state is given, its retirement.
 
     A fixture has no correction request to replay. It supplies the replacement's original creation time to
@@ -195,17 +160,16 @@ def commit_test_records(database, records, events=()) -> None:
     from tests._helpers.stored_corrections import seed_history
 
     retired = {(event.record_id, event.created_at) for event in events if event.event_type is MemoryEventType.SUPERSEDED}
-    implied = [event for event in lifecycle_events_for(values) if event.event_type is not MemoryEventType.SUPERSEDED
+    implied = [event for event in history_events_for(values) if event.event_type is not MemoryEventType.SUPERSEDED
                or (event.record_id, event.created_at) not in retired]
     seed_history(database, values, [*implied, *events])
 
 __all__ = [
     "commit_test_records",
-    "lifecycle_events_for",
+    "history_events_for",
     "make_arrival_event",
     "make_created_event",
     "make_record",
     "make_old_retirement",
-    "remember_long",
     "source_id_fixture",
 ]

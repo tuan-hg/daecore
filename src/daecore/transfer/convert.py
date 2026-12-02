@@ -7,8 +7,8 @@ mirrors: they have no source, no consent grant, and no watcher on the new
 device, so they would be evidence nobody could correct. Instead each one
 becomes an ordinary owned ``mem_`` record, derived from its exact body through
 the existing :func:`memory_id` authority, and from then on it behaves like any
-memory the operator wrote: annotate, supersede, merge, tier, reaffirm, go
-dormant, and finally forget.
+memory the operator wrote: annotate, supersede, merge, reaffirm, and finally
+forget.
 
 Because owned identity is content-derived, several native records -- and
 sometimes an owned record the source already had -- collapse onto one target.
@@ -18,7 +18,7 @@ which events remain true afterwards. Citation conversion is
 handled separately over the encrypted transfer staging database.
 Conversion uses the source snapshot and its export id. Opening the same file
 again preserves the conversion event identities. A new export is a distinct
-lifecycle occurrence.
+occurrence.
 """
 from __future__ import annotations
 
@@ -27,7 +27,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from daecore.memory.records.continuity_provenance import CONTINUITY_NATIVE_RECORDS_KEY
-from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 from daecore.memory.records.schema import parse_time
 from daecore.transfer.contracts import (
     MAX_MEMBER_BYTES,
@@ -90,39 +89,16 @@ def owned_event_metadata(event: Any) -> dict[str, Any]:
     "not known here" — the same way ``client`` and ``model`` say it — and it
     keeps one shape for an event whichever device is reading it.
     """
-    from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType
     from daecore.transfer.members import carried_attribution
 
-    carried = carried_attribution(event.metadata or {})
-    if event.event_type in {MemoryEventType.CREATED, MemoryEventType.ARRIVED} | ASSERTION_EVENT_TYPES:
-        # These instants describe prior installations. Preserve them for
-        # history, but only this destination's new arrival anchors dormancy.
-        carried['lifecycle_credit'] = False
-    return carried
-
-
-def lifecycle_input_event_types() -> frozenset[str]:
-    """The travelling events ``derive_lifecycle`` actually acts on.
-
-    The latest receipt bounds local history. Carried assertions explicitly grant
-    no credit, so only creation and receipt can affect this input projection.
-    Deliveries stay on the device where they occurred; earned auto-long does not
-    survive the move.
-    """
-    from daecore.memory.records.contracts import MemoryEventType
-
-    return frozenset({
-        MemoryEventType.CREATED.value,
-        MemoryEventType.ARRIVED.value,
-    })
+    return carried_attribution(event.metadata or {})
 
 
 def arrival_is_due(origin: str | None) -> bool:
     """Whether the destination records receipt of this owned record.
 
     Arrival is a fact for every owned record, including retained inactive
-    records. The destination separately grants lifecycle credit only to a
-    current record. Publication verification uses this same membership rule.
+    records. Publication verification uses this same membership rule.
     """
     from daecore.memory.records.coordinates import Governance, governance
 
@@ -301,13 +277,10 @@ def build_converted_record(
     *,
     winner: dict[str, Any],
     contributors: list[dict[str, Any]],
-    export_id: str,
 ) -> dict[str, Any]:
-    """One native group becomes one owned record with materialized lifecycle.
+    """One native group becomes one owned record.
 
-    Source creation and update dates are preserved. This conversion's creation
-    event carries no lifecycle credit; the destination's arrival anchors its
-    local lifecycle only when the record is current. Native state events remain
+    Source creation and update dates are preserved. Native state events remain
     history and cannot become evidence of local usage.
 
     Metadata is built from an explicit allowed set. Everything the native
@@ -321,11 +294,7 @@ def build_converted_record(
     )
     from daecore.memory.records.contracts import ALTERNATE_PHRASINGS_KEY, ANNOTATIONS_KEY
     from daecore.memory.records.coordinates import Origin
-    from daecore.memory.records.lifecycle import materialize_lifecycle
-    from daecore.memory.records.schema import (
-        MemoryEvent,
-        MemoryRecord,
-    )
+    from daecore.memory.records.schema import MemoryRecord
     from daecore.memory.records.validation import validate_record
     from daecore.workspace.identity import is_workspace_id
 
@@ -361,14 +330,6 @@ def build_converted_record(
         workspace_id=project,
         correction_revision_identity=None,
     )
-    creation = MemoryEvent.from_dict(
-        converted_creation_event(target, export_id=export_id)
-    )
-    materialize_lifecycle(
-        record,
-        events=[creation], undone=UndoneEffects(),
-        now=max(record.created_at, record.updated_at),
-    )
     try:
         validate_record(record)
     except (TypeError, ValueError) as exc:
@@ -389,7 +350,7 @@ def merge_native_into_owned(
 ) -> dict[str, Any]:
     """An owned record the source already had absorbs the native duplicates.
 
-    Its identity, body, lifecycle, correction history, and authorship chain are
+    Its identity, body, correction history, and authorship chain are
     untouched: the source already owned this exact statement. Only the
     descriptive provenance and the notes and wordings the native copies carried
     are added, so nothing the operator wrote is lost by the collapse.
@@ -468,7 +429,7 @@ def converted_creation_event(
         event_type=MemoryEventType.CREATED,
         created_at=target.first_seen,
         reason='native memory from a previous device became owned memory',
-        metadata={CONTINUITY_NATIVE_RECORDS_KEY: int(target.count), 'lifecycle_credit': False},
+        metadata={CONTINUITY_NATIVE_RECORDS_KEY: int(target.count)},
         event_id=converted_creation_event_id(
             export_id,
             target.target_id,
@@ -483,14 +444,13 @@ def absorbed_native_event(
     export_id: str,
     occurred_at: datetime,
 ) -> dict[str, Any]:
-    """A non-qualifying note that an owned record absorbed native duplicates.
+    """A note that an owned record absorbed native duplicates.
 
     ``REINFORCED`` is the existing audit event for "the same insight arrived
-    again without earning lifecycle credit". Transfer reuses it rather than
-    inventing a second vocabulary, and states the absence of credit explicitly.
-    It is written for every absorbing record, including a superseded one, so
-    the provenance a merge added is never metadata nothing explains; carrying
-    no credit, it cannot revive or re-anchor anything.
+    again without a new assertion of its body". Transfer reuses it rather than
+    inventing a second vocabulary. It is written for every absorbing record,
+    including a superseded one, so the provenance a merge added is never
+    metadata nothing explains.
     """
     from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.schema import MemoryEvent
@@ -500,10 +460,7 @@ def absorbed_native_event(
         event_type=MemoryEventType.REINFORCED,
         created_at=occurred_at,
         reason='native memory from a previous device matched this owned memory',
-        metadata={
-            'lifecycle_credit': False,
-            CONTINUITY_NATIVE_RECORDS_KEY: int(target.count),
-        },
+        metadata={CONTINUITY_NATIVE_RECORDS_KEY: int(target.count)},
         event_id=absorbed_native_event_id(
             export_id,
             target.target_id,
@@ -518,7 +475,6 @@ __all__ = [
     'NativeTarget',
     'absorbed_native_event',
     'arrival_is_due',
-    'lifecycle_input_event_types',
     'build_converted_record',
     'converted_creation_event',
     'merge_native_into_owned',

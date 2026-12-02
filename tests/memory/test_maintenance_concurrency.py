@@ -1,9 +1,7 @@
-"""Clobber-safety for concurrent lifecycle writes.
+"""Clobber-safety for concurrent memory writes.
 
-The retired model had two background writers that could overwrite another
-record mutation mid-flight. The successor serializes additive annotations and
-lifecycle changes under the same store lock, so neither writer may clobber the
-other's record fields or event.
+Additive annotations and reaffirmations serialize under the same store lock, so
+neither writer may clobber the other's record fields or event.
 """
 from __future__ import annotations
 
@@ -14,9 +12,6 @@ import pytest
 
 from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.records.contracts import ANNOTATIONS_CAP, MemoryEventType
-from daecore.memory.records.lifecycle import (
-    derive_lifecycle,
-)
 from daecore.memory.records.revisions import MemoryRevisionError
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -25,28 +20,12 @@ from tests._helpers.memory_store import store_config
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
-def _derived_matches_stored(store: MemoryStore, record_id: str, *, now) -> bool:
-    """Whether the stored projection equals what the record's events derive."""
-    record = store.get(record_id)
-    state = derive_lifecycle(
-        created_at=record.created_at,
-        events=store.subject_events_for_record(record_id),
-        undone=store.database.undone_effects_for_record(record_id), now=now,
-    )
-    return (
-        record.dormant_at == state.dormant_at
-        and record.auto_long_until == state.auto_long_until
-        and record.dormancy_basis_event_id == state.dormancy_basis_event_id
-        and record.dormancy_basis_event_at == state.dormancy_basis_event_at
-    )
-
-
 def test_concurrent_annotation_and_reaffirmation_never_lose_accepted_notes_or_state(
     tmp_path,
 ) -> None:
     iterations = 30
     # Fill the new-note admission limit while the reaffirmer keeps writing
-    # lifecycle events past it. Retained older collections may contain more notes.
+    # reaffirmations past it. Retained older collections may contain more notes.
     notes = ANNOTATIONS_CAP
     store = MemoryStore(store_config(tmp_path))
     try:
@@ -94,10 +73,5 @@ def test_concurrent_annotation_and_reaffirmation_never_lose_accepted_notes_or_st
         assert len(accepted) + len(refused) == notes
         assert {note['content'] for note in store.get(record.id).metadata.get('annotations', [])} == set(accepted)
         assert sum(event.event_type is MemoryEventType.REAFFIRMED for event in events) == iterations
-        # Whichever order the two writers interleaved in, the record must end
-        # up storing exactly what its own ledger derives.
-        assert _derived_matches_stored(
-            store, record.id, now=store.get(record.id).updated_at,
-        )
     finally:
         store.close()

@@ -18,7 +18,7 @@ from daecore.server.reads.exact import (
     read_exact_page,
 )
 from tests._helpers.annotations import make_annotation
-from tests._helpers.records import lifecycle_events_for, make_record, source_id_fixture
+from tests._helpers.records import history_events_for, make_record, source_id_fixture
 from tests._helpers.stored_corrections import seed_history
 from tests.server.test_exact_search import add_passage
 from tests.server.test_exact_search import exact_population as exact_population
@@ -56,7 +56,7 @@ def authored(exact_population):
                (('M1', CLAUDE), ('M2', CODEX), ('M4', CLAUDE), ('M5', CLAUDE))}
     events = [replace(event, metadata={**event.metadata, **authors.get(event.record_id, {})})
               if event.event_type is MemoryEventType.CREATED else event
-              for event in lifecycle_events_for(list(records.values()))]
+              for event in history_events_for(list(records.values()))]
     seed_history(database, list(records.values()), events)
     deps['policy_snapshot']()['consent'] = {
         key: {'enabled': True, 'source_id': source_id_fixture(key)} for key in ('imported:claude-code', 'imported:codex')}
@@ -147,7 +147,7 @@ def test_a_bare_client_name_beside_a_longer_one_lists_its_own_bucket_exactly(exa
     by_id = {record.id: clients[name] for name, record in records.items()}
     events = [replace(event, metadata={**event.metadata, 'client': by_id[event.record_id]})
               if event.event_type is MemoryEventType.CREATED else event
-              for event in lifecycle_events_for(list(records.values()))]
+              for event in history_events_for(list(records.values()))]
     seed_history(database, list(records.values()), events)
     names = {record.id: name for name, record in records.items()}
     bare, long = {name for name in clients if name.startswith('bare')}, {name for name in clients if name.startswith('long')}
@@ -170,7 +170,7 @@ def test_a_client_name_matches_whole_words_of_stored_text_only(exact_population)
     by_id = {record.id: clients[name] for name, record in records.items()}
     events = [replace(event, metadata={**event.metadata, 'client': by_id[event.record_id]})
               if event.event_type is MemoryEventType.CREATED else event
-              for event in lifecycle_events_for(list(records.values()))]
+              for event in history_events_for(list(records.values()))]
     seed_history(database, list(records.values()), events)
     # A client stored as a number or a flag, as damage or an old writer could leave it.
     for name, value in (('number', '1.2'), ('flag', 'true')):
@@ -191,7 +191,7 @@ def test_a_dated_contribution_condition_splits_by_the_contributions_inside_its_d
     notes = [make_annotation('First look.', client='cursor-vscode', model='old', at='2026-11-01T09:00:00Z'),
              make_annotation('Second look.', client='cursor-vscode', model='new', at='2026-11-10T09:00:00Z')]
     record = make_record('Looked at twice.', created_at=NOW, metadata={ANNOTATIONS_KEY: notes})
-    database.commit_record_events([record], lifecycle_events_for([record]))
+    database.commit_record_events([record], history_events_for([record]))
     where = {'id_prefix': ['mem_'], 'contributed_by': {'client': 'cursor', 'from': '2026-11-05'}}
     assert _buckets(deps, {'where': where, 'group': ['contributor_model']}, 'contributor_model') == {'new': 1}
     where['contributed_by'].pop('from')

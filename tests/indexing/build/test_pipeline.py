@@ -10,7 +10,6 @@ import pytest
 from daecore.memory import store as memory_store
 from daecore.memory.index_projection import record_to_chunk
 from daecore.memory.records.contracts import memory_id
-from daecore.memory.records.lifecycle import TierMode
 from daecore.memory.records.schema import MemoryRecord
 from daecore.retrieval.build import memory as build_memory
 from daecore.retrieval.build import pipeline
@@ -107,7 +106,6 @@ def _memory_record(content: str) -> MemoryRecord:
     return MemoryRecord(
         id=memory_id(content),
         content=content,
-        tier_mode=TierMode.AUTO,
     )
 
 

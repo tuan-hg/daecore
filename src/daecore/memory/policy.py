@@ -59,18 +59,6 @@ def record_is_consented(record: MemoryRecord, consent: dict) -> bool:
     return imported_record_is_eligible(record, consent)
 
 
-def may_earn_lifecycle_events(record: MemoryRecord) -> bool:
-    """Whether ``record`` is an exact current owned revision.
-
-    Only such revisions may receive current lifecycle events (delivery credit,
-    reaffirmation, qualifying annotations, and tier changes). Mirrored content
-    has no Daecore lifecycle, and a superseded revision's history is frozen
-    on the revision that earned it.
-    """
-
-    return record.is_current and record.is_owned
-
-
 def memory_context_filter_reason(record: MemoryRecord, *, consent: dict | None = None) -> str | None:
     """Revalidate one hydrated memory before reactive agent context.
 

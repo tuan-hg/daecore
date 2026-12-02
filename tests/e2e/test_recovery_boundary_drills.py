@@ -71,7 +71,7 @@ _DRIVER = textwrap.dedent(
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.memory.records.coordinates import Origin
     from daecore.memory.records.contracts import MemoryEventType, memory_id
-    from daecore.memory.records.schema import MemoryEvent, MemoryRecord, TierMode
+    from daecore.memory.records.schema import MemoryEvent, MemoryRecord
     from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES

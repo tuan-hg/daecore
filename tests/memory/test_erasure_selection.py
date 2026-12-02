@@ -46,10 +46,8 @@ def population(tmp_path):
 def test_filters_agree_with_browse_and_statistics_without_an_index(population, filters, expected):
     config, store = population
     records = {
-        'a': make_record('as_of is a literal identifier', created_at=_NOW, updated_at=_NOW,
-                         dormant_at=datetime(2100, 1, 1, tzinfo=UTC)),
-        'b': make_record('as of uses separate words', created_at=_NOW-timedelta(days=1), updated_at=_NOW,
-                         dormant_at=datetime(2100, 1, 1, tzinfo=UTC)),
+        'a': make_record('as_of is a literal identifier', created_at=_NOW, updated_at=_NOW),
+        'b': make_record('as of uses separate words', created_at=_NOW-timedelta(days=1), updated_at=_NOW),
     }
     events = [
         MemoryEvent(record_id=records['a'].id, event_type='created', created_at=_NOW,
@@ -137,8 +135,7 @@ def test_a_forget_date_filter_selects_local_days_as_browse_does(population, monk
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
     # Saved at 21:30 on August 28 there, which is August 29 in UTC.
     saved = datetime(2026, 8, 29, 2, 30, tzinfo=UTC)
-    evening = make_record('saved in the evening there', created_at=saved, updated_at=saved,
-                          dormant_at=datetime(2100, 1, 1, tzinfo=UTC))
+    evening = make_record('saved in the evening there', created_at=saved, updated_at=saved)
     store.database.commit_record_events([evening], [MemoryEvent(record_id=evening.id, event_type='created',
                                                                created_at=saved, metadata={})])
     filters = {'recorded_from': '2026-08-28', 'recorded_to': '2026-08-28'}
@@ -152,8 +149,8 @@ def test_a_forget_date_filter_selects_local_days_as_browse_does(population, monk
         plan_forget(config, filters={'recorded_from': '2026-08-29', 'recorded_to': '2026-08-29'})
 
 
-def test_a_stored_pin_event_is_an_integrity_failure_of_that_record(population):
-    """The retired pin event cannot be read as automatic; its record's history fails as the store's own error."""
+def test_an_unreadable_stored_event_is_an_integrity_failure_of_that_record(population):
+    """An event this runtime cannot read fails its own record's history as the store's own error."""
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from tests._helpers.evidence_ids import evt_ref
 
@@ -165,8 +162,8 @@ def test_a_stored_pin_event_is_an_integrity_failure_of_that_record(population):
     columns = [row[1] for row in conn.execute('PRAGMA table_info(events)') if row[1] != 'rowid']
     row = dict(conn.execute("SELECT * FROM events WHERE record_id=? AND event_type='created'", (pinned.id,)).fetchone())
     payload = json.loads(row['payload'])
-    payload.update(event_id=evt_ref('pin'), event_type='tier_mode_changed', metadata={'tier_mode': 'pinned_long'})
-    row.update(event_id=evt_ref('pin'), event_type='tier_mode_changed', payload=json.dumps(payload))
+    payload.update(event_id=evt_ref('unreadable'), event_type='no_such_event')
+    row.update(event_id=evt_ref('unreadable'), payload=json.dumps(payload))
     conn.execute(f"INSERT INTO events ({','.join(columns)}) VALUES ({','.join('?' * len(columns))})",
                  [row[column] for column in columns])
     conn.commit()

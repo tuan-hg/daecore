@@ -71,16 +71,10 @@ class CanonicalDatabaseTests:
             for rid, orig in recs.items():
                 got = loaded[rid]
                 assert got.content == orig.content
-                # Tier and attention derive from the stored mode and
-                # deadlines; those are what a round trip must preserve.
-                assert got.tier_mode == orig.tier_mode
-                assert got.dormant_at == orig.dormant_at
-                assert got.auto_long_until == orig.auto_long_until
                 # Creation time survives the JSON serialization boundary.
                 assert got.created_at == orig.created_at
                 # multi-axis fields preserved
                 assert got.origin == orig.origin
-                assert got.attention_state() == orig.attention_state()
                 # origin-workspace attribution survives the round trip
                 assert got.workspace_id == orig.workspace_id
         finally:
@@ -96,10 +90,9 @@ class CanonicalDatabaseTests:
 
         database = self._database()
         try:
-            active, dormant, retired = [_make_record(i) for i in range(3)]
-            dormant = replace(dormant, dormant_at=dormant.updated_at)
+            active, current, retired = [_make_record(i) for i in range(3)]
             retired = replace(retired, invalid_at=retired.updated_at, succession=TERMINAL_SUCCESSION)
-            commit_test_records(database, [active, dormant, retired])
+            commit_test_records(database, [active, current, retired])
             conn = database._connection()
             conn.execute("UPDATE records SET payload = '{' WHERE id = ?", (active.id,))
             create_hold(conn, record_id=active.id, raw_payload='{',
@@ -107,7 +100,7 @@ class CanonicalDatabaseTests:
             conn.commit()
             # Set the three distinct obligations the health count must see, including the held deletion.
             database.enqueue_projection(active.id, 'delete')
-            database.enqueue_projection(dormant.id)
+            database.enqueue_projection(current.id)
             database.enqueue_projection(retired.id)
             conn.execute("UPDATE projection_outbox SET attempts = ?, enqueued_at = '2026-01-01T00:00:00Z' WHERE record_id = ?",
                          (MAX_PROJECTION_ATTEMPTS, active.id))
@@ -116,7 +109,7 @@ class CanonicalDatabaseTests:
             with patch.object(type(database), '_decode_or_hold', side_effect=AssertionError('health decoded content')), \
                  patch.object(type(database), 'list_events', side_effect=AssertionError('health decoded events')):
                 counts = database.health_counts()
-            assert counts['current_memories'] == 2  # dormant is current; retired is not
+            assert counts['current_memories'] == 2  # the held one still counts; the retired one does not
             assert counts['held_records'] == 1
             assert counts['pending_updates'] == 3
             assert counts['failed_updates'] == 1

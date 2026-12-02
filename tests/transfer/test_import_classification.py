@@ -505,7 +505,7 @@ def test_another_devices_export_of_arrived_memory_finds_the_same_identity(homes,
 
 
 @pytest.mark.parametrize('reused', [False, True], ids=['created', 'reused'])
-def test_duplicate_audit_preserves_edit_name_lifecycle_and_undo(homes, reused):
+def test_duplicate_audit_preserves_edit_name_and_undo(homes, reused):
     from daecore.memory.name_state import assertion_basis
 
     homes.seed_source(imported=False, owned=0)
@@ -532,7 +532,7 @@ def test_duplicate_audit_preserves_edit_name_lifecycle_and_undo(homes, reused):
         assert history[:-1] == events
         audit = history[-1]
         assert audit.event_type.value == 'reinforced' and audit.is_duplicate_arrival
-        assert audit.metadata['outcome'] == 'duplicate_refused' and audit.metadata['lifecycle_credit'] is False
+        assert audit.metadata['outcome'] == 'duplicate_refused'
         assert len(audit.metadata['import_id']) == 32 and audit.metadata['from']
         assert assertion_basis(kept.record, history, store.database.undone_effects_for_record(winner)) == basis
         assert store.database.pending_projection() == pending

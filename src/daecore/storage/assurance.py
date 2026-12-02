@@ -36,7 +36,6 @@ def assurance_declarations() -> FeatureDeclarations:
         ),
         persisted_authority_refs=(
             "authority:store:daecore_meta",
-            "authority:store:stamp_ledger",
             "authority:meta:daecore_meta",
         ),
     )

@@ -30,7 +30,6 @@ def _response(request: RetrievalRequest) -> RetrievalResponse:
             'source_path': 'guide.md',
             'section_path': None,
             'origin': None,
-            'lifecycle': None,
             'annotations': [],
             'evidence': {},
             'fused_rank': 0,

@@ -9,7 +9,6 @@ from daecore.memory.canonical.store_schema import (
     init_encrypted_schema,
     validate_encrypted_schema,
 )
-from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from tests._helpers.evidence_ids import evt_ref, mem_ref
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -21,39 +20,6 @@ def _connection() -> sqlite3.Connection:
     return conn
 
 
-def test_records_table_accepts_only_current_tier_modes() -> None:
-    conn = _connection()
-    init_encrypted_schema(conn)
-    columns = (
-        'id', 'incarnation_id', 'content', 'origin', 'origin_subtype',
-        'created_at', 'updated_at',
-        'superseded_by', 'correction_revision_identity', 'classifier_input_digest',
-        'invalid_at', 'pending_winner_for', 'tier_mode', 'dormant_at',
-        'auto_long_until', 'schema_version', 'payload',
-    )
-
-    def insert(mode: str, suffix: str) -> None:
-        values = (
-            mem_ref(str(suffix)), str(suffix).encode().hex().ljust(64, '0')[:64],
-            'content', 'authored', 'test',
-            '2026-08-25T00:00:00+00:00', '2026-08-25T00:00:00+00:00',
-            None, 'a' * 64, bytes(32),
-            None, None, mode,
-            '2026-08-25T00:00:00+00:00', None, MEMORY_SCHEMA_VERSION, '{}',
-        )
-        placeholders = ', '.join('?' for _ in columns)
-        conn.execute(
-            f'INSERT INTO records ({", ".join(columns)}) '
-            f'VALUES ({placeholders})',
-            values,
-        )
-
-    insert('auto', 'auto')
-    insert('pinned_long', 'long')
-    with pytest.raises(sqlite3.IntegrityError):
-        insert('pinned_short', 'short')
-
-
 def test_same_columns_with_an_obsolete_constraint_are_refused() -> None:
     conn = _connection()
     init_encrypted_schema(conn)
@@ -61,8 +27,8 @@ def test_same_columns_with_an_obsolete_constraint_are_refused() -> None:
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'records'"
     ).fetchone()[0]
     obsolete = str(current).replace(
-        "OR tier_mode IN ('auto', 'pinned_long')",
-        "OR tier_mode IN ('auto', 'pinned_short', 'pinned_long')",
+        "route_state IN ('terminal','successor','unavailable')",
+        "route_state IN ('terminal','successor','unavailable','legacy')",
     )
     assert obsolete != current
 

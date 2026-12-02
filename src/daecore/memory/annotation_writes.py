@@ -1,4 +1,4 @@
-"""Notes on a memory: additive context that leaves its words, lifecycle and ranking alone.
+"""Notes on a memory: additive context that leaves its words and ranking alone.
 
 A note is current state on the record, named by its own id, and records no
 event. Each write here reads its target under the commit lock and goes through
@@ -118,8 +118,8 @@ def annotate_record(
     The note is current state on the record, named by its own id; no event
     records it. A note identical in text to one already there is reported
     ``unchanged``; a distinct addition at four notes is refused, never
-    evicting an existing note. Content, lifecycle, facet confidence, and
-    ranking are untouched.
+    evicting an existing note. Content, facet confidence, and ranking are
+    untouched.
     """
     content = _note_content(content)
 

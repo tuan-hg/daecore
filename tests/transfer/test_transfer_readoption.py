@@ -9,7 +9,6 @@ from daecore.config import load_config
 from daecore.memory.correction import supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import review_retirement
-from daecore.memory.records.lifecycle import is_qualifying_event
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -31,7 +30,6 @@ def test_export_keeps_the_history_needed_to_explain_a_readopted_chain(homes):
         review = review_retirement(store.database, a.id)
         adopted = store.remember(a.content, readopt=ReadoptionIntent(review.token, 'The earlier policy applies again.'))
         source_event = next(event for event in store.list_events() if event.event_id == adopted.adoption_event_id)
-        assert is_qualifying_event(source_event)
         source = {record.id: record for record in store.list_records(include_inactive=True)}
         # The readoption made A current again and pointed the retired B back at it.
         assert source[a.id].is_current and (source[a.id].closed_by, source[a.id].superseded_by) == (None, None)
@@ -46,12 +44,7 @@ def test_export_keeps_the_history_needed_to_explain_a_readopted_chain(homes):
     assert not destination['records'][b.id].is_current
     assert destination['records'][b.id].superseded_by == a.id
     event = next(event for event in destination['event_list'] if event.event_id == adopted.adoption_event_id)
-    assert event.to_dict() == {
-        **source_event.to_dict(),
-        'metadata': {'lifecycle_credit': False},
-    }
-    assert not is_qualifying_event(event)
-    assert destination['records'][a.id].dormancy_basis_event_type == 'arrived'
+    assert event.to_dict() == source_event.to_dict()
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
         received = store.database.readoption(event.event_id)
         assert received.reviewed_path() == source_decision.reviewed_path()
@@ -100,7 +93,6 @@ def test_export_preserves_partial_paths_after_an_earlier_adoption_is_erased(home
     paths = json.dumps(received_paths)
     assert erased.id not in paths and erased.incarnation_id not in paths
     assert any(row == {'erased': True} for path in received_paths for row in path)
-    assert all(not is_qualifying_event(event) for event in adoptions)
 
 
 def test_import_refuses_a_readoption_that_names_a_later_retirement(homes):

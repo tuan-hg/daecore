@@ -66,7 +66,6 @@ from daecore.memory.records.correction_history.recording import (
     prepare_readoption,
 )
 from daecore.memory.records.correction_history.snapshots import retirement_snapshot, winner_snapshot
-from daecore.memory.records.lifecycle import materialize_lifecycle
 from daecore.memory.records.origin_rights import is_source_anchored
 from daecore.memory.records.remember import (
     ReadoptionIntent,
@@ -362,8 +361,6 @@ class _CorrectionWrite:
         # closes the explicit targets. The winner's preimage retains that edge.
         if change.disposition is WinnerDisposition.REOPENED_RETIRED:
             retirement.reopen(change.winner)
-        # Lifecycle fields stay untouched: they derive from the revision's
-        # events, and closing a validity interval is not one of them.
         for target in change.targets:
             retirement.close(target, at=now, correction_id=self.correction_id, winner=change.winner)
         if change.winner is None:
@@ -389,9 +386,6 @@ class _CorrectionWrite:
             reason='correction deliberately adopted retained memory',
             metadata={**self.request.author.attribution, 'assertion': provenance},
         )
-        materialize_lifecycle(change.winner, events=[*self.store.subject_events_for_record(change.winner.id), assertion],
-                              undone=self.store.database.undone_effects_for_record(change.winner.id),
-                              now=now)
         return [assertion]
 
     def _cited(self, winner: MemoryRecord | None, now) -> list[MemoryEvent]:
@@ -574,8 +568,6 @@ def readopt_record(
                             corpus_resolver=corpus_resolver, now=at)
         # The citation changes commit with the readoption without being its facts.
         recording = replace(adoption, entries=(*adoption.entries, *cited))
-        subject_events = [*store.database.subject_events_for_record(identity), adoption.entries[0], *cited]
-        materialize_lifecycle(target, events=subject_events, undone=store.database.undone_effects_for_record(identity), now=at)
         return recording, {'target_id': identity, 'record': target, 'adoption_event_id': adoption_id}, changed
 
     result = _commit_prepared(store, _prepare, now=now, reviewed_ids=tuple(expected), expected_revisions=expected)

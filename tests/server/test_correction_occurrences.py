@@ -79,7 +79,6 @@ def test_undo_of_reopening_restores_prior_states_without_deleting_either_record(
     assert restored.record.metadata['annotations'] == original.metadata['annotations']
     assert restored.record.citations == original.citations
     assert restored.record.linked_memory_ids == retired.record.linked_memory_ids
-    assert restored.record.dormancy_basis_event_id == retired.record.dormancy_basis_event_id
     assert restored.memory_revision != retired.memory_revision
     assert store.get(replacement.id).is_current
     assert read_citation(citing.citations[0], None, store.get, lambda _record: True).status == 'gone'

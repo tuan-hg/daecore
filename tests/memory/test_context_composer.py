@@ -38,13 +38,6 @@ def store(tmp_path):
         value.close()
 
 
-def _utc_now() -> datetime:
-    """Attention is a stored deadline compared against the wall clock, so a
-    test that wants a specific state anchors on the real clock."""
-    from daecore.memory.records.schema import utc_now
-    return utc_now()
-
-
 def _memory_context(items: list[dict], **overrides) -> dict:
     return {
         'items': items,

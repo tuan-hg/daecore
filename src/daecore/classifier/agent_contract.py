@@ -48,8 +48,8 @@ ARGUMENTS = {'recall': frozenset({'focus'})}
 # Per argument: (exact core clause, installed clause).
 ARGUMENT_TEXT = {
     ('inspect', 'include'): (
-        ('lifecycle-credit flags); lineage',
-         'lifecycle-credit flags); scores (stored scores, labels and classifier identities); lineage'),
+        ('distinct recall return); lineage',
+         'distinct recall return); scores (stored scores, labels and classifier identities); lineage'),
         ('(source occurrence details).', '(source occurrence details), scores.'),
     ),
 }
