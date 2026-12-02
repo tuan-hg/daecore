@@ -4,18 +4,14 @@ The chunks table is a rebuild-only corpus index (no in-place ALTER migration).
 ``init_schema`` accepts only the current layout and refuses mismatches without
 mutating them; fresh generations replace stale indexes. These tests pin that
 contract against the real encrypted storage. Inserts go through
-the same ``CorpusProjector`` stamping the indexer uses, because the writer
-accepts only fully projected rows.
+the shared fixture helper, which stamps a passage as a build does, because the
+writer accepts only fully projected rows.
 """
 from __future__ import annotations
-
-from datetime import UTC, datetime
 
 import pytest
 
 from daecore.classifier.inputs import input_digest
-from daecore.config import SourceConfig
-from daecore.retrieval.projection import CorpusProjector
 from daecore.storage.index import chunk_projection, connections, errors, metadata, profiles, schema
 
 
@@ -70,12 +66,10 @@ def _chunk(content='facet content', **facets):
 
 
 def _project(chunks):
-    """Stamp the full projection identity the way the indexer does."""
-    stamp = datetime.now(UTC).isoformat().replace('+00:00', 'Z')
-    CorpusProjector(
-        updated_at=stamp,
-    ).project_source(chunks, SourceConfig(name='lessons', path='docs'))
-    return chunks
+    """Stamp the full projection identity the way a build does."""
+    from tests._helpers.chunks import project_chunks
+
+    return project_chunks(chunks, source_name='lessons', source_path='docs')
 
 
 class ChunksInputSchemaTests:

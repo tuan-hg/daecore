@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.config import SourceConfig
-from daecore.retrieval.projection import CorpusProjector
 from daecore.storage.index import chunk_projection, connections, vector_encoding
 from daecore.storage.index.payloads import payloads
 from daecore.storage.index.search_atoms import replace_chunk_vector
@@ -22,16 +20,14 @@ def index(tmp_path):
 
 def _projected_chunk(path, text, *, heading='Heading'):
     from daecore.classifier.inputs import input_digest
+    from tests._helpers.chunks import project_chunks
 
     chunks = [{
         'source': 'documents', 'source_path': path, 'section_path': heading,
         'workspace_id': 'workspace', 'content': text,
         'classifier_input_digest': input_digest(text),
     }]
-    CorpusProjector(
-        updated_at='2026-09-01T00:00:00Z',
-    ).project_source(chunks, SourceConfig(name='documents', path='docs'))
-    return chunks[0]
+    return project_chunks(chunks, source_name='documents', source_path='docs')[0]
 
 
 def _put(conn, path, text, *, heading='Heading', vector=(1.0, 0.0, 0.0)):

@@ -45,7 +45,7 @@ def _candidate(path: Path) -> None:
 
 def _staged_chunk() -> dict:
     # The writer accepts only fully projected rows; stamp through the shared
-    # projection helper (the same CorpusProjector the indexer uses).
+    # projection helper, which stamps a passage as a build does.
     from tests._helpers.chunks import make_chunk, project_chunks
 
     chunk = make_chunk(

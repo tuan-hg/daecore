@@ -295,7 +295,7 @@ class InsertChunkFullRebuildFlagTests:
     in-memory database) because the current writer
     accepts only fully projected rows — a hand-built non-current layout can no
     longer host `insert_chunk`. Fixtures go through the shared projected-chunk
-    helper, the same `CorpusProjector` stamping the indexer uses.
+    helper, which stamps a passage as a build does.
     """
 
     _DIM = 4

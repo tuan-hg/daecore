@@ -7,7 +7,6 @@ import sqlite3
 from dataclasses import dataclass
 
 from daecore.chunk_identity import (
-    canonical_json,
     normalize_content,
     sha256_text,
     stable_qrel_target_id,
@@ -298,22 +297,6 @@ def corpus_revision_identity(
     )
 
 
-def normalized_source_projection(chunks: list[dict[str, object]]) -> str:
-    """Canonical content identity for one parser-produced source revision."""
-
-    if not chunks:
-        raise ValueError("a source revision must contain at least one chunk")
-    return canonical_json(
-        [
-            {
-                "section_path": str(chunk.get("section_path") or ""),
-                "content": normalize_content(str(chunk.get("content") or "")),
-            }
-            for chunk in chunks
-        ]
-    )
-
-
 def stable_atom_identity(source_uid: str, section_path: str | None, ordinal: int) -> str:
     return sha256_text(
         f"atom_identity.v1\n{source_uid}\n{str(section_path or '').strip()}\n{ordinal}"
@@ -387,7 +370,6 @@ __all__ = [
     "digest_bytes",
     "digest_column",
     "drop_digest_storage",
-    "normalized_source_projection",
     "memory_projection_identity",
     "stable_atom_identity",
     "stable_source_uid",
