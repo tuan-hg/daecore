@@ -45,7 +45,9 @@ identify omissions, and inspected passages carry the original format, provider
 and source locations. A PDF without extractable text reports `no_text_layer`.
 A PDF whose structure is damaged, or an HTML page with markup errors, is read
 past the damage and reported as recovered; a file the decoder cannot finish is
-left out.
+left out. In a PDF, a character that text cannot hold, such as half of one that
+a damaged font map gives, becomes the replacement character (U+FFFD), and
+`daecore sources` counts it as a replaced character.
 
 | Format | Outside the extraction boundary |
 |---|---|

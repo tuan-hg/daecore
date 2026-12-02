@@ -109,6 +109,8 @@ NEAR_MISSES = {
     'a link leaving its unit': lambda w: w['links'][0].update(end=w['units'][2]['start'] + 1),
     'a link before the one before it': lambda w: w['links'].append(dict(w['links'][0], start=0, end=1)),
     'a link with a control character': _set(['links', 0, 'target'], 'guide\x07.pdf'),
+    'a link with half a character': _set(['links', 0, 'target'], 'guide\ud800.pdf'),
+    'an anchor with half a character': _set(['anchors', 0, 'name'], 'st\udc00art'),
     'a link with no target': _set(['links', 0, 'target'], ''),
     'an anchor without a name': _set(['anchors', 0, 'name'], ''),
     'an anchor past the text': _set(['anchors', 0, 'offset'], 10_000),
@@ -182,6 +184,72 @@ def test_past_the_note_bound_a_note_adds_to_its_reasons_note_with_no_place(monke
     builder.omit('Word_hidden_text', {'part': part, 'block': 1}, extent=3, measure='characters')
     with pytest.raises(NativeLimit, match='note limit'):
         builder.omit('Word_equations', {'part': part, 'block': 9}, measure='elements')
+
+
+def test_the_decoder_replaces_characters_text_cannot_hold_and_counts_them():
+    """Half a character, such as a damaged PDF font map gives, or a NUL becomes U+FFFD, counted in one recovered
+    note; a link target or anchor name holding one is dropped, and its words stay."""
+    import json
+
+    builder = NativeBuilder('pdf')
+    builder.heading('Page 1', 1, {'page': 1}, role='page')
+    builder.block('paragraph', ['Da\ud835maged ', ('link', 'li\x00nk', 'guide.pdf'), ' text.'], {'page': 1})
+    builder.block('paragraph', ['Kept ', ('link', 'words', 'gu\ud800ide.pdf'), ('anchor', 'na\udc00me'),
+                                ('anchor', 'kept')], {'page': 1})
+    builder.anchor('be\udc00tween')
+    builder.table([[Cell(['Ce\ud800ll'])]], {'page': 1})
+    wire = builder.finish()
+    # The decoder's reply is written as UTF-8, which half a character would stop.
+    json.dumps(wire, ensure_ascii=False).encode('utf-8')
+
+    result = _read(wire)
+    assert result.document.text == 'Page 1\n\nDa�maged li�nk text.\n\nKept words\n\nCe�ll'
+    assert [link.target for link in result.links] == ['guide.pdf']
+    assert [anchor.name for anchor in result.anchors] == ['kept']
+    [note] = result.notes
+    assert (note.kind, note.reason, note.extent, note.measure) == (
+        'recovered', native.REPLACED_CHARACTERS, 3, 'characters')
+
+
+def _replaced_wire() -> dict:
+    """A page with one replaced character and one U+FFFD its author wrote."""
+    builder = NativeBuilder('pdf')
+    builder.block('paragraph', ['Da\ud800maged, with an authored � too.'], {'page': 1})
+    return builder.finish()
+
+
+REPLACED_MISSES = {
+    'more than the text holds': lambda note: note.update(extent=3),
+    'none': lambda note: note.update(extent=0),
+    'no count': lambda note: note.update(extent=None),
+    'an omission': lambda note: note.update(kind='omission'),
+    'counted in pages': lambda note: note.update(measure='pages'),
+    'with a place': lambda note: note.update(location={'page': 1}),
+}
+
+
+def test_a_replaced_character_count_may_reach_every_replacement_character_the_text_holds():
+    wire = _replaced_wire()
+    [note] = _read(wire).notes
+    assert (note.reason, note.extent) == (native.REPLACED_CHARACTERS, 1)
+    # The authored one cannot be told from a replaced one, so it may be counted too.
+    wire['notes'][0]['extent'] = 2
+    assert [note.extent for note in _read(wire).notes] == [2]
+
+
+@pytest.mark.parametrize('miss', REPLACED_MISSES, ids=list(REPLACED_MISSES))
+def test_a_replaced_character_count_out_of_form_is_refused(miss):
+    wire = _replaced_wire()
+    REPLACED_MISSES[miss](wire['notes'][0])
+    with pytest.raises(NativeResultRefused, match='replaced character count'):
+        _read(wire)
+
+
+def test_a_second_replaced_character_count_is_refused():
+    wire = _replaced_wire()
+    wire['notes'].append(dict(wire['notes'][0]))
+    with pytest.raises(NativeResultRefused, match='replaced character count'):
+        _read(wire)
 
 
 def test_spanning_cells_count_toward_the_decoders_cell_limit(monkeypatch):

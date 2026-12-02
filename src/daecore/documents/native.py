@@ -51,7 +51,12 @@ MEASURES = frozenset({'characters', 'pages', 'slides', 'elements', 'parts', 'ann
 _LOCATION = {'page': int, 'slide': int, 'block': int, 'part': str}
 _REASON = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,63}')
 _PART = re.compile(r'[A-Za-z0-9._/\-\[\]]{1,256}')
-_CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f]')
+# A link target or anchor name holding a control character or half a character is no target or name.
+_UNUSABLE = re.compile(r'[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]')
+# What document text cannot hold: NUL, and half a character, such as a damaged PDF font map gives.
+_UNWRITABLE = re.compile(r'[\x00\ud800-\udfff]')
+# The recovered note counting the characters a decoder replaced; the ledger shows it as a text file's count.
+REPLACED_CHARACTERS = 'replaced_characters'
 
 
 class NativeLimit(Exception):
@@ -76,11 +81,6 @@ class Cell:
     columns: int = 1
 
 
-def _clean(text: str, *, single_line: bool) -> str:
-    text = text.replace('\r\n', '\n').replace('\r', '\n').replace('\x00', '�')
-    return re.sub(r'\s+', ' ', text) if single_line else text
-
-
 class NativeBuilder:
     """Assemble one native document in the decoder: its text, units, links, anchors and notes."""
 
@@ -97,8 +97,15 @@ class NativeBuilder:
         self.anchors: list[dict] = []
         self._pending: list[str] = []
         self._notes: dict[tuple, dict] = {}
+        self._replaced = 0
 
     # Text ---------------------------------------------------------------------------------------------------
+
+    def _clean(self, text: str, *, single_line: bool) -> str:
+        """Normalized line ends, and U+FFFD, counted, for each character the text cannot hold."""
+        text, replaced = _UNWRITABLE.subn('�', text.replace('\r\n', '\n').replace('\r', '\n'))
+        self._replaced += replaced
+        return re.sub(r'\s+', ' ', text) if single_line else text
 
     def _write(self, text: str) -> int:
         """Append text; return where it starts."""
@@ -128,14 +135,14 @@ class NativeBuilder:
         length = 0
         for piece in pieces:
             if isinstance(piece, str):
-                text = _clean(piece, single_line=single_line)
+                text = self._clean(piece, single_line=single_line)
             elif piece[0] == 'link':
-                text = _clean(piece[1], single_line=single_line)
+                text = self._clean(piece[1], single_line=single_line)
                 target = piece[2]
-                if text.strip() and target and len(target) <= TARGET_CHARS and not _CONTROL.search(target):
+                if text.strip() and target and len(target) <= TARGET_CHARS and not _UNUSABLE.search(target):
                     links.append((length, length + len(text), target))
             elif piece[0] == 'anchor':
-                if piece[1]:
+                if piece[1] and not _UNUSABLE.search(piece[1]):
                     anchors.append((length, piece[1][:NAME_CHARS]))
                 continue
             else:
@@ -273,7 +280,7 @@ class NativeBuilder:
 
     def anchor(self, name: str) -> None:
         """A named destination between units: it lands at the start of the next unit."""
-        if name:
+        if name and not _UNUSABLE.search(name):
             self._pending.append(name[:NAME_CHARS])
 
     # Accounting ---------------------------------------------------------------------------------------------
@@ -312,6 +319,9 @@ class NativeBuilder:
         for name in self._pending:
             self._anchor(name, offset)
         self._pending.clear()
+        if self._replaced:
+            self.recover(REPLACED_CHARACTERS, extent=self._replaced, measure='characters')
+            self._replaced = 0
         return {'format': self.format, 'text': ''.join(self._parts), 'units': self.units, 'links': self.links,
                 'anchors': self.anchors, 'notes': list(self._notes.values())}
 
@@ -433,7 +443,7 @@ def read_native(wire, *, format: str, input_digest: bytes, options: Mapping[str,
         if owner < 0 or end > units[owner].span.end:
             _refuse('a link leaves its unit')
         target = link['target']
-        if not isinstance(target, str) or not target or len(target) > TARGET_CHARS or _CONTROL.search(target):
+        if not isinstance(target, str) or not target or len(target) > TARGET_CHARS or _UNUSABLE.search(target):
             _refuse('link target out of form')
         target_kind, written_target, fragment = link_target(target)
         links.append(ReaderLink(TextRange('document', start, end), 'explicit', 'html', target_kind, written_target,
@@ -445,7 +455,7 @@ def read_native(wire, *, format: str, input_digest: bytes, options: Mapping[str,
     for raw in _list(wire['anchors'], ANCHORS, 'anchors'):
         anchor = _keys(raw, {'name', 'offset'}, set(), 'anchor')
         name = anchor['name']
-        if not isinstance(name, str) or not name or len(name) > NAME_CHARS or _CONTROL.search(name):
+        if not isinstance(name, str) or not name or len(name) > NAME_CHARS or _UNUSABLE.search(name):
             _refuse('anchor name out of form')
         offset = _int(anchor['offset'], 0, size, 'anchor offset')
         section = bisect_right(section_starts, offset) - 1
@@ -458,6 +468,13 @@ def read_native(wire, *, format: str, input_digest: bytes, options: Mapping[str,
                 or not _REASON.fullmatch(note['reason']) or note['measure'] not in MEASURES:
             _refuse('note out of form')
         extent = None if note['extent'] is None else _int(note['extent'], 0, 2 ** 53, 'note extent')
+        if note['reason'] == REPLACED_CHARACTERS:
+            # One count for the whole text, never more than the U+FFFD it holds; an authored U+FFFD can add to those.
+            replaced = text.count('�')
+            if (note['kind'] != 'recovered' or note['measure'] != 'characters' or 'location' in note
+                    or extent is None or not 1 <= extent <= replaced
+                    or any(other.reason == REPLACED_CHARACTERS for other in notes)):
+                _refuse('replaced character count out of form')
         location = _location(note['location']) if 'location' in note else SourceLocation()
         notes.append(ReaderNote(note['kind'], note['reason'], location, extent, note['measure']))
 

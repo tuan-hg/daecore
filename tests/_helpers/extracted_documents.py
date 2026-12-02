@@ -28,6 +28,28 @@ def pdf(path: Path, texts=(TEXT,)) -> Path:
     return path
 
 
+def damaged_map_pdf(path: Path) -> Path:
+    """A PDF whose font map turns the letter X into half a character, as a damaged ToUnicode map does."""
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    cmap = DecodedStreamObject()
+    cmap.set_data(b'begincmap 1 begincodespacerange <00> <FF> endcodespacerange\n'
+                  b'1 beginbfchar <58> <D800> endbfchar endcmap\n')
+    font = DictionaryObject({NameObject('/Type'): NameObject('/Font'), NameObject('/Subtype'): NameObject('/Type1'),
+                             NameObject('/BaseFont'): NameObject('/Helvetica'),
+                             NameObject('/ToUnicode'): writer._add_object(cmap)})
+    page[NameObject('/Resources')] = DictionaryObject({
+        NameObject('/Font'): DictionaryObject({NameObject('/F1'): writer._add_object(font)})})
+    stream = DecodedStreamObject()
+    stream.set_data(b'BT /F1 12 Tf 40 700 Td (Damaged X glyph in a sentence.) Tj ET')
+    page[NameObject('/Contents')] = writer._add_object(stream)
+    writer.write(path)
+    return path
+
+
 def docx(path: Path) -> Path:
     from docx import Document
 

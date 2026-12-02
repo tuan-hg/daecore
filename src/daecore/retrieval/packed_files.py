@@ -18,6 +18,7 @@ from daecore.chunking.packer import PackedFile, pack_text
 from daecore.chunking.record_packer import pack_records
 from daecore.classifier.inputs import input_digest, label_inputs
 from daecore.documents.model import ReaderResult, SourceLocation
+from daecore.documents.native import REPLACED_CHARACTERS
 from daecore.documents.ranges import DocumentText, Passage
 from daecore.documents.readers import FileReader, file_reader
 from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY
@@ -199,15 +200,18 @@ def _outcome(result: ReaderResult, size: int) -> ReadOutcome:
     counted = Counter()
     omissions = set()
     recovered = Counter()
+    replaced = document.replaced_count
     for note in result.notes:
         if note.kind == 'omission':
             if field := _COUNTED_OMISSIONS.get(note.reason):
                 counted[field] += note.extent or 1
             else:
                 omissions.add(note.reason)
+        elif note.reason == REPLACED_CHARACTERS:
+            replaced += note.extent or 0
         else:
             recovered[_recovered_reason(note.reason)] += 1
-    return ReadOutcome(result.disposition, reason, document.input_digest.hex(), document.replaced_count,
+    return ReadOutcome(result.disposition, reason, document.input_digest.hex(), replaced,
                        document.first_replacements, malformed_records=counted['malformed_records'],
                        skipped_records=counted['skipped_records'], omissions=tuple(sorted(omissions)),
                        recovered=recovered_text(recovered) if recovered else None)

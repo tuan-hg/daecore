@@ -244,6 +244,20 @@ def test_replaced_characters_are_counted_in_the_ledger(tmp_path):
     assert json.loads(row.notes) == {'replaced_count': 2, 'first_replacements': [12, 18]}
 
 
+def test_a_pdf_whose_font_map_gives_half_a_character_is_read_with_it_replaced_and_counted(tmp_path):
+    from tests._helpers import extracted_documents as fixtures
+
+    data = fixtures.damaged_map_pdf(tmp_path / 'damaged.pdf').read_bytes()
+    root = _workspaces(tmp_path, **{'ws-a': {'damaged.pdf': data}})['ws-a']
+
+    row = _ledger(root, 'damaged.pdf')
+    _stored, text = _document(root, 'damaged.pdf')
+    # The ledger counts it as a text file's replaced characters, with no positions, which only a byte decoder
+    # gives; nothing is refused.
+    assert row.verdict == 'indexed' and json.loads(row.notes) == {'replaced_count': 1, 'first_replacements': []}
+    assert 'Damaged � glyph in a sentence.' in text
+
+
 def test_a_marked_utf16_file_takes_its_date_from_the_text_its_reader_decoded(tmp_path):
     note = '﻿---\ndate: 2025-03-04\n---\n# Dated\n\nWords in a marked file.\n'.encode('utf-16-le')
     root = _workspaces(tmp_path, **{'ws-a': {'dated.md': note}})['ws-a']
