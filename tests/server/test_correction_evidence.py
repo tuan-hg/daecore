@@ -638,6 +638,95 @@ def test_a_quoted_passage_reindexed_under_a_new_id_renews_in_the_text_that_holds
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
+def test_a_renewed_passage_citation_stays_in_the_section_that_held_its_words(correction_store):
+    from daecore.documents.identity import heading_id
+
+    serving, store, target = correction_store
+    first = _publish_passage(serving, 'Restart the worker after each deploy.', document=(
+        '# Runbook\n\nRestart the worker after each deploy.\n\n# Later\n\nDrain the queue first.\n'))
+    assert _cite(store, target, [{'target_id': first, 'target_quote': 'Restart the worker'}])['ok'] is True
+    (made,) = store.get(target.id).citations
+
+    def renew():
+        return shown_packet(memory.update_citations(
+            target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
+
+    # The passage is indexed again under a new id, and its words now lie only under another heading.
+    _publish_passage(serving, 'Drain the queue first.', document=(
+        '# Runbook\n\nDrain the queue first.\n\n# Later\n\nRestart the worker after each deploy.\n'))
+    refused = renew()
+    assert (refused['ok'], refused['code']) == (False, 'quote_not_found'), refused.get('error')
+    assert 'does not occur in the section that held the quoted words' in refused['error']
+    assert [entry['target_id'] for entry in store.get(target.id).citations] == [made['target_id']]
+
+    _publish_passage(serving, 'Always: Restart the worker after each deploy.', document=(
+        '# Runbook\n\nAlways: Restart the worker after each deploy.\n\n# Later\n\nDrain the queue first.\n'))
+    renewed = renew()
+    assert renewed['ok'] is True, (renewed.get('code'), renewed.get('error'))
+    (now,) = store.get(target.id).citations
+    assert (now['edge_id'], now['target_binding']['heading']['path']) == (made['edge_id'], ['Runbook'])
+    assert now['target_id'] == heading_id('ws-test', 'docs/runbook.md', ('Runbook',), 0)
+
+    # Renewed once, the citation names the heading; a later renewal still keeps the words in it.
+    _publish_passage(serving, 'Drain the queue first.', document=(
+        '# Runbook\n\nDrain the queue first.\n\n# Later\n\nAlways: Restart the worker after each deploy.\n'))
+    again = renew()
+    assert (again['ok'], again['code']) == (False, 'quote_not_found'), again.get('error')
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_renewed_heading_citation_finds_its_heading_by_its_words_when_renamed(correction_store):
+    from daecore.documents.identity import heading_id
+
+    serving, store, target = correction_store
+    _publish_passage(serving, 'Restart the worker after each deploy.', document=(
+        '# Runbook\n\nRestart the worker after each deploy.\n\n# Later\n\nDrain the queue first.\n'))
+    runbook = heading_id('ws-test', 'docs/runbook.md', ('Runbook',), 0)
+    assert _cite(store, target, [{'target_id': runbook, 'target_quote': 'Restart the worker'}])['ok'] is True
+    (made,) = store.get(target.id).citations
+
+    def renew():
+        return shown_packet(memory.update_citations(
+            target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
+
+    # The file changes elsewhere: the heading still holds the words.
+    _publish_passage(serving, 'Restart the worker after each deploy.', document=(
+        '# Runbook\n\nRestart the worker after each deploy.\n\n# Later\n\nDrain the queue first, then check.\n'))
+    first = renew()
+    assert first['ok'] is True, (first.get('code'), first.get('error'))
+    # Renamed with its words unchanged, the heading is the same section, named by its new title.
+    _publish_passage(serving, 'Restart the worker after each deploy.', document=(
+        '# Operations\n\nRestart the worker after each deploy.\n\n# Later\n\nDrain the queue first, then check.\n'))
+    second = renew()
+    assert second['ok'] is True, (second.get('code'), second.get('error'))
+    (now,) = store.get(target.id).citations
+    assert (now['target_id'], now['target_binding']['heading']['path']) == (
+        heading_id('ws-test', 'docs/runbook.md', ('Operations',), 0), ['Operations'])
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_renewed_citation_of_the_whole_file_finds_its_words_anywhere_in_it(correction_store):
+    from daecore.documents.identity import document_id
+
+    serving, store, target = correction_store
+    _publish_passage(serving, 'Restart the worker after each deploy.', document=(
+        '# Runbook\n\nRestart the worker after each deploy.\n\n# Later\n\nDrain the queue first.\n'))
+    whole = document_id('ws-test', 'docs/runbook.md')
+    assert _cite(store, target, [{'target_id': whole, 'target_quote': 'Restart the worker'}])['ok'] is True
+    (made,) = store.get(target.id).citations
+    assert made['target_binding']['heading']['path'] == ['Runbook']
+
+    # The words move under another heading: a citation of the file still holds them.
+    _publish_passage(serving, 'Drain the queue first.', document=(
+        '# Runbook\n\nDrain the queue first.\n\n# Later\n\nRestart the worker after each deploy.\n'))
+    renewed = shown_packet(memory.update_citations(
+        target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
+    assert renewed['ok'] is True, (renewed.get('code'), renewed.get('error'))
+    (now,) = store.get(target.id).citations
+    assert (now['target_id'], now['target_binding']['heading']['path']) == (whole, ['Later'])
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
 def test_an_ambiguous_id_is_refused_for_the_citation_that_names_it(correction_store, monkeypatch):
     from daecore.evidence_identity import resolve as resolve_id
     from daecore.memory import reference

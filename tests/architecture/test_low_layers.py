@@ -43,6 +43,8 @@ MODULE_LEVEL = {
         # Citation locators use the document locator grammar.
         'daecore.documents.locators',
         'daecore.documents.outline',
+        # A renewed citation names the heading now holding its words by that heading's id.
+        'daecore.documents.identity',
         'daecore.digests',  # One spelling of a stored digest; it loads nothing else.
         'daecore.evidence_identity',
         'daecore.evidence_dates',  # Shared date shape; it loads no memory or storage owner.

@@ -359,6 +359,7 @@ def locate_citation(
     entry: int | None = None,
     passage: tuple[int, int] | None = None,
     runs: tuple[tuple[int, int], ...] | None = None,
+    renewing: DocumentLocator | None = None,
 ) -> DocumentLocator:
     """Build the locator for one citation into one document.
 
@@ -368,8 +369,13 @@ def locate_citation(
     quote's words must lie on them, never on a line the decoder wrote.
     Otherwise ``entry`` names a cited heading by outline ordinal (0
     is the whole file), and a quote must occur exactly once in the file, or
-    exactly once in the cited heading's subtree; otherwise it is refused. The
-    locator keeps the quoted words as the document writes them.
+    exactly once in the cited heading's subtree; otherwise it is refused.
+    ``renewing`` is the locator a citation was bound under, when a renewal
+    seeks its words again: they must occur exactly once in the scope it
+    names, its heading found in the current outline by the heading matcher
+    (the text before the first heading when it names none), and only in that
+    heading's own text when it was bound in a section. The locator keeps the
+    quoted words as the document writes them.
     """
     text = outline.text
     positions = TextPositions(text)
@@ -381,6 +387,16 @@ def locate_citation(
         if region_span is None:
             raise LocatorError('stale_id', f'the cited passage is not in the document; {REFIND_PASSAGE}')
         region_entry, cited = _covering(outline, *passage)
+    elif renewing is not None:
+        region_entry = outline.entries[0]
+        if renewing.heading is not None:
+            match = match_heading(outline, renewing.heading)
+            if match.entry is None:
+                raise LocatorError('stale_id', (
+                    'the section that held the quoted words is no longer in the document, or several headings now '
+                    'match it; cite the words where they are now'
+                ))
+            region_entry = match.entry
     elif entry is not None:
         if not 0 <= entry < len(outline.entries):
             raise LocatorError('stale_id', f'the cited heading is not in the document; {REFIND_PASSAGE}')
@@ -396,6 +412,11 @@ def locate_citation(
                 spans = (span for span in spans if _covered(text, span, run_chars))
             found, count = _first_and_count(spans)
             within = 'the cited passage'
+        elif renewing is not None:
+            searched = ((0, len(text)) if renewing.cited == 'file' else
+                        _char_range(positions, region_entry, subtree=renewing.cited == 'subtree'))
+            found, count = _first_and_count(_quotes(outline, quote, *searched))
+            within = 'the section that held the quoted words'
         else:
             found, count = _first_and_count(_quotes(outline, quote))
             within = 'the cited document'

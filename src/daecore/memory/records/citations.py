@@ -23,7 +23,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from daecore.documents.identity import heading_id
 from daecore.documents.locators import (
+    DocumentLocator,
     LocatorError,
     locate_citation,
     locate_records_file,
@@ -106,6 +108,8 @@ class CitationInput:
     entry: str | None = field(default=None, compare=False)
     # A workspace file path naming the target instead of ``target_id``, read as a link root is.
     target_path: str | None = None
+    # For a renewal: the locator the citation was bound under; its words are sought again only where it names.
+    renewing: DocumentLocator | None = None
 
 
 @dataclass(frozen=True)
@@ -133,7 +137,9 @@ class DocumentTarget:
     offsets: the citation's scope and any quote stay inside that passage.
     An indexed passage also carries ``runs``, the ranges of its own text, and a
     quote's words must lie on them; a passage holding only lines its decoder
-    wrote has none, so no quote binds to it.
+    wrote has none, so no quote binds to it. ``renewing``, for a renewal, is
+    the locator the citation was bound under: its words are sought again only
+    where it names, and the citation then names the heading holding them.
     """
 
     scope: str
@@ -143,6 +149,7 @@ class DocumentTarget:
     entry: int | None = None
     passage: tuple[int, int] | None = None
     runs: tuple[tuple[int, int], ...] | None = None
+    renewing: DocumentLocator | None = None
 
 
 @dataclass(frozen=True)
@@ -324,6 +331,7 @@ def _bind(
             locator = locate_citation(
                 document.outline, scope=document.scope, path=document.path,
                 quote=target_quote, entry=document.entry, passage=document.passage, runs=document.runs,
+                renewing=document.renewing,
             )
     except LocatorError as exc:
         if exc.code == 'quote_not_found' and next(quote_spans(target.content, target_quote), None) is not None:
@@ -336,7 +344,13 @@ def _bind(
                 'words as the document writes them'
             )) from exc
         raise CitationError(exc.code, str(exc), field=exc.field) from exc
-    bound = CitationTarget(id=target.id, content=target.content, binding=locator.to_binding())
+    bound_id = target.id
+    if document.renewing is not None:
+        # A renewal names the heading now holding the words, so a passage it renews never reads as the whole file.
+        heading = locator.heading
+        bound_id = heading_id(document.scope, document.path, heading.path if heading else (),
+                              heading.duplicate if heading else 0)
+    bound = CitationTarget(id=bound_id, content=target.content, binding=locator.to_binding())
     return bound, list(locator.span) if locator.span is not None else None, locator.quote
 
 

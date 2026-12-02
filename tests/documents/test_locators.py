@@ -97,6 +97,60 @@ def test_an_ambiguous_quote_is_refused_with_where_it_occurs(outline) -> None:
         locate_citation(plain, scope='ws-a', path='notes.txt', quote='one two')
 
 
+def _renewed(text: str, bound, quote: str):
+    """The locator a renewal of ``bound`` finds for ``quote`` in ``text``."""
+    return _locate(outline_document(text, markdown=True), quote=quote, renewing=bound)
+
+
+_NOT_THERE = 'target_quote does not occur in the section that held the quoted words;'
+
+
+def test_a_renewal_finds_words_only_in_the_heading_own_text_they_were_bound_in(outline) -> None:
+    # A heading citation binds a quote the file holds once wherever it lies; a renewal keeps it where it was bound.
+    assert _locate(outline, quote='Verify the checksum.', entry=4).heading.path == ('Guide', 'Install', 'Checks')
+    bound = _locate(outline, quote='Run the installer once.')
+    assert bound.heading.path == ('Guide', 'Install') and bound.cited == 'section'
+    assert _renewed(GUIDE, bound, 'Run the installer once.').heading.path == ('Guide', 'Install')
+    # Moved to another heading, or into a child of the one it was bound in: not where it was bound.
+    elsewhere = GUIDE.replace('Run the installer once. ', '').replace('Run the upgrade later.',
+                                                                    'Run the upgrade later. Run the installer once.')
+    with pytest.raises(LocatorError, match=_NOT_THERE):
+        _renewed(elsewhere, bound, 'Run the installer once.')
+    child = GUIDE.replace('Run the installer once. ', '').replace('Verify the checksum.',
+                                                               'Verify the checksum. Run the installer once.')
+    with pytest.raises(LocatorError, match=_NOT_THERE):
+        _renewed(child, bound, 'Run the installer once.')
+
+
+def test_a_renewal_of_words_before_the_first_heading_keeps_them_there(outline) -> None:
+    bound = _locate(outline, quote='Opening words before any heading.')
+    assert (bound.heading, bound.cited) == (None, 'section')
+    moved = GUIDE.replace('Opening words before any heading.\n\n', '').replace(
+        'The guide explains the install.', 'The guide explains the install. Opening words before any heading.')
+    with pytest.raises(LocatorError, match=_NOT_THERE):
+        _renewed(moved, bound, 'Opening words before any heading.')
+    # In a file with no headings, the text before the first heading is the whole file.
+    plain = outline_document('First line.\n\nOpening words before any heading.\n', markdown=True)
+    assert _locate(plain, quote='Opening words before any heading.', renewing=bound).cited == 'section'
+
+
+def test_a_renewal_finds_its_heading_by_its_words_and_refuses_one_it_cannot_tell_apart() -> None:
+    text = '# Notes\n\nKeep the backup offsite.\n\n# Later\n\nRotate it weekly.\n'
+    bound = _locate(outline_document(text, markdown=True), quote='Keep the backup offsite.')
+    # A new heading of the same title before it: its unchanged words still name the heading it was.
+    inserted = '# Notes\n\nA newer note.\n\n' + text
+    assert _renewed(inserted, bound, 'Keep the backup offsite.').heading.duplicate == 1
+    # With its words changed too, only the duplicate number is left, and it names the new heading.
+    changed = inserted.replace('Keep the backup offsite.', 'Keep the backup offsite, encrypted.')
+    with pytest.raises(LocatorError, match=_NOT_THERE):
+        _renewed(changed, bound, 'Keep the backup offsite')
+    # A renamed heading whose words stayed is the same section; one gone, with its words changed, refuses.
+    renamed = text.replace('# Notes', '# Backups')
+    assert _renewed(renamed, bound, 'Keep the backup offsite.').heading.path == ('Backups',)
+    with pytest.raises(LocatorError, match='the section that held the quoted words is no longer in the document'):
+        _renewed('# Other\n\nKeep the backup offsite, always.\n', bound, 'Keep the backup offsite')
+
+
 def test_a_quote_repeated_on_one_line_is_placed_with_bounded_work(monkeypatch):
     from daecore.documents.text import TextPositions
 

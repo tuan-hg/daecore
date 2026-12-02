@@ -6,6 +6,7 @@ whole list when any target is missing, stale or ineligible.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from daecore.documents.locators import REFIND_PASSAGE
@@ -192,6 +193,8 @@ def _resolve_entries(
             if isinstance(target, WatchedFile):
                 _require_watchable(item, target, watching=watching)
                 continue
+            if item.renewing is not None and target.document is not None:
+                target = replace(target, document=replace(target.document, renewing=item.renewing))
             entry = build(target=target, source_quote=item.source_quote, target_quote=item.target_quote)
         except CitationError as exc:
             if item.entry is None:

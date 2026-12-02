@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from daecore.evidence_identity import (
     EvidenceIdentityError,
@@ -18,6 +18,9 @@ from daecore.memory.records.citations import CitationError, CitationInput, cites
 from daecore.memory.records.revisions import require_observed_revision, require_revision_token
 from daecore.memory.records.schema import MemoryRecord, utc_now
 from daecore.memory.records.validation import validate_record
+
+if TYPE_CHECKING:
+    from daecore.documents.locators import DocumentLocator
 
 
 def _resolved_edge(edge: str, *, record: MemoryRecord, candidates: list[str], field: str) -> str:
@@ -36,45 +39,63 @@ def _resolved_edge(edge: str, *, record: MemoryRecord, candidates: list[str], fi
 
 
 def renewal_sources(entry: dict[str, Any]) -> tuple[str, ...]:
-    """The targets a renewal of this citation may read: its own, and for a quoted passage the section holding
-    its words."""
-    section = _passage_section(entry)
-    return (entry['target_id'],) if section is None else (entry['target_id'], section)
+    """The targets a renewal of this citation may read: its own, and the file that held quoted words it must find
+    again where they were bound."""
+    place = _bound_place(entry)
+    return (entry['target_id'],) if place is None else (entry['target_id'], _file_of(entry))
 
 
-def _passage_section(entry: dict[str, Any]) -> str | None:
-    """The heading, or file, that holds a quoted passage citation's words.
+def _file_of(entry: dict[str, Any]) -> str:
+    from daecore.documents.identity import document_id
 
-    A passage id names one indexing of its text, so a re-indexed passage has a
-    new one. Its words cited in the section that holds them are the same
-    citation: a document citation is named by its file, section and words.
+    return document_id(entry['target_binding']['scope'], entry['target_binding']['path'])
+
+
+def _bound_place(entry: dict[str, Any]) -> DocumentLocator | None:
+    """Where a quoted passage or heading citation's words were bound, which a renewal keeps them to; None for any
+    other citation.
+
+    A passage id names one indexing of its text, and a heading id its title and duplicate number, so either can
+    name other text after an edit; the stored binding names the heading and scope the words were bound in. A
+    citation of the whole file whose words lay under a heading renews anywhere in the file. One whose words lay
+    before the first heading is held to that text, since a passage renewed there names the file too.
     """
-    from daecore.documents.identity import heading_id
+    from daecore.documents.locators import locator_from_binding
 
-    if not (cites_document(entry) and entry['target_id'].startswith('corp_') and entry.get('target_quote')):
+    if not (cites_document(entry) and entry.get('target_quote') and entry['target_id'].startswith(('corp_', 'doc_'))):
         return None
-    binding = entry['target_binding']
-    heading = binding.get('heading') or {}
-    return heading_id(binding['scope'], binding['path'], tuple(heading.get('path') or ()), heading.get('duplicate') or 0)
+    place = locator_from_binding(entry['target_binding'], quote=entry['target_quote'], span=None)
+    if entry['target_id'] == _file_of(entry) and place.heading is not None:
+        return None
+    return place
 
 
-def _renewal(record: MemoryRecord, edge: str, *, field: str) -> tuple[CitationInput, CitationInput | None]:
-    """One active citation asked for again as it was made: its target and quotes, to bind as its source reads now,
-    and for a quoted passage the same words in the section that holds them."""
+def _renewal(record: MemoryRecord, edge: str, *, field: str) -> tuple[CitationInput | None, CitationInput | None]:
+    """One active citation asked for again: as it was made, its target and quotes bound as its source reads now,
+    and for quoted words bound in a section, those words sought again only there, in its file as it reads now.
+
+    A quoted heading citation is never asked for as made, since a heading binds a quote found anywhere in its
+    file; a quoted passage is, since a passage binds only its own words."""
     entry = next(entry for entry in record.citations if entry['edge_id'] == edge)
     quotes = dict(source_quote=entry.get('source_quote'), target_quote=entry.get('target_quote'), entry=field)
-    section = _passage_section(entry)
-    return CitationInput(entry['target_id'], **quotes), (None if section is None else CitationInput(section, **quotes))
+    place = _bound_place(entry)
+    if place is None:
+        return CitationInput(entry['target_id'], **quotes), None
+    again = CitationInput(_file_of(entry), **quotes, renewing=place)
+    return (CitationInput(entry['target_id'], **quotes) if entry['target_id'].startswith('corp_') else None), again
 
 
-def _bound(resolved_entries, change: CitationInput, section: CitationInput | None) -> dict[str, Any]:
-    """The entry ``change`` resolves to; a quoted passage whose id no longer resolves binds in its section."""
+def _bound(resolved_entries, change: CitationInput | None, again: CitationInput | None) -> dict[str, Any]:
+    """The entry a renewal resolves to: as made, and for quoted words bound in a section, a passage whose id no
+    longer resolves, or a heading, binds them again where they were bound."""
+    if change is None:
+        return resolved_entries((again,), watching=False)[0]
     try:
         return resolved_entries((change,), watching=False)[0]
     except CitationError as exc:
-        if section is None or exc.code not in {'stale_id', 'not_found'}:
+        if again is None or exc.code not in {'stale_id', 'not_found'}:
             raise
-        return resolved_entries((section,), watching=False)[0]
+        return resolved_entries((again,), watching=False)[0]
 
 
 def update_citations(

@@ -296,7 +296,7 @@ def update_citations(
     No `add`, `remove`, `edit` or `renew` (`empty_request`): name a change. An `edge_id` that is not one of this
     memory's citations (`citation_edge_unknown`): copy it from inspect. A
     renewal whose source is gone, or whose quote no longer occurs exactly
-    once: remove or edit that citation instead. A changed memory
+    once in the section that held it: remove or edit that citation instead. A changed memory
     (`memory_changed`): read it again before deciding. A retired memory
     (`target_retired`): if the message names a citation, such as `add[0]`,
     keep this memory and revise or drop that citation, citing the
