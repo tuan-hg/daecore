@@ -146,7 +146,6 @@ class SearchResultRows:
             "source": row["source"],
             "source_path": row["source_path"],
             "section_path": row["section_path"],
-            "date": row["date"],
             "type": row["type"],
             "title": row["title"],
             # Finds this passage's labels once selection is final.

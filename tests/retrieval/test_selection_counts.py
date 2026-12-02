@@ -15,7 +15,7 @@ def test_a_period_keeps_memory_by_its_saved_day_and_passages_by_their_date(nativ
     conn = native_text_searcher.conn
     for name, date in (('dated', '2026-07-16'), ('undated', None)):
         chunk = project_chunks([make_chunk(f'{name} passage', source='docs', source_path=f'docs/{name}.md',
-                                           date=date, workspace_id='a')], source_name='docs')[0]
+                                           corpus_date=date, workspace_id='a')], source_name='docs')[0]
         chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)
     saved = {}
     for day in (16, 20):
@@ -50,7 +50,7 @@ def test_a_period_of_several_spans_keeps_exactly_their_instants(native_text_sear
     for name, written in (('day-of', '2026-07-16'), ('day-after', '2026-07-17'), ('early', '2026-07-16T01:00:00Z'),
                           ('between', '2026-07-16T05:00:00Z'), ('late', '2026-07-16T09:00:00Z')):
         chunk = project_chunks([make_chunk(f'{name} passage', source='docs', source_path=f'docs/{name}.md',
-                                           date=written, workspace_id='a')], source_name='docs')[0]
+                                           corpus_date=written, workspace_id='a')], source_name='docs')[0]
         chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)
     saved = {}
     for hour in (5, 9):
@@ -110,7 +110,7 @@ def test_a_period_applies_before_the_channels_nominate_candidates(native_text_se
     conn = native_text_searcher.conn
 
     def put(text, date, vector):
-        chunk = project_chunks([make_chunk(text, source='docs', source_path=f'docs/{text}.md', date=date,
+        chunk = project_chunks([make_chunk(text, source='docs', source_path=f'docs/{text}.md', corpus_date=date,
                                            workspace_id='a')], source_name='docs')[0]
         chunk_projection.insert_chunk(conn, chunk=chunk, embedding=vector, now_epoch=1)
 

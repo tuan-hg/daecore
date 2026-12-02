@@ -317,7 +317,7 @@ revisions show `retired_at` and, when present, `replaced_by`.
 
 `recorded_at` has a `time_basis`: owned memory uses when it was saved, imported
 memory when its section's text was written (`source_written`), and a passage its
-own or its document's date. A passage without such a date shows `first_indexed`,
+document's date. A passage without such a date shows `first_indexed`,
 sorts last in both directions and falls outside date bounds. A date known only
 to the day carries `time_precision: "day"` and sorts at its local midnight.
 Recall, browse and statistics use the same inclusive local-day bounds,

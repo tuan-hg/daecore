@@ -315,7 +315,7 @@ def test_binder_refuses_missing_chunk_without_leaving_search_text(index):
     ('workspace_id=?', ('another-workspace',)),
     ('source=?', ('another-source',)),
     ('invalid_at=?', ('2026-09-08T00:00:00Z',)),
-    ('date=?', ('2026-09-08',)),
+    ('corpus_date=?', ('2026-09-08',)),
     ('corpus_date=?', ('2026-09-08T10:00:00Z',)),
     ('updated_at=?', ('2026-09-08T00:00:00.000000Z',)),
 ])

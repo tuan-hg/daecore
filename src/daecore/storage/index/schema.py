@@ -108,7 +108,6 @@ CHUNK_COLUMNS = (
     "content_ref_bytes",
     "content_length",
     "header_length",
-    "date",
     "type",
     "title",
     "metadata",
@@ -177,7 +176,6 @@ CREATE TABLE {existence}{table} (
     header_length                INTEGER NOT NULL CHECK(
         typeof(header_length) = 'integer' AND header_length >= 0 AND header_length <= content_length
     ),
-    date                         TEXT,
     type                         TEXT,
     title                        TEXT,
     metadata                     TEXT,

@@ -32,7 +32,7 @@ _ELIGIBILITY_FIELDS = (
     'workspace_id', 'source',
 )
 _OCCURRENCE_FIELDS = (
-    *_ELIGIBILITY_FIELDS, 'date', 'corpus_date', 'updated_at', 'source_uid_bytes', 'position',
+    *_ELIGIBILITY_FIELDS, 'corpus_date', 'updated_at', 'source_uid_bytes', 'position',
 )
 _OCCURRENCE_TYPES = {'source_uid_bytes': 'BLOB', 'position': 'INTEGER'}
 
@@ -56,14 +56,12 @@ def _is_instant_sql(column: str) -> str:
     )
 
 
-def _timeline_choice_sql(day: str, instant: str, otherwise: str, *, columns=('date', 'corpus_date')) -> str:
-    """One CASE over the timeline's sources: the passage's own date, then the
-    document's date, then when the current revision was first seen."""
-    arms = []
-    for column in columns:
-        arms.append(f'WHEN {_is_day_sql(column)} THEN {day.format(column=column)}')
-        arms.append(f'WHEN {_is_instant_sql(column)} THEN {instant.format(column=column)}')
-    return f"CASE {' '.join(arms)} ELSE {otherwise} END"
+def _timeline_choice_sql(day: str, instant: str, otherwise: str) -> str:
+    """One CASE over the timeline's sources: the document's date, then when
+    the current revision was first seen."""
+    column = 'corpus_date'
+    return (f'CASE WHEN {_is_day_sql(column)} THEN {day.format(column=column)} '
+            f'WHEN {_is_instant_sql(column)} THEN {instant.format(column=column)} ELSE {otherwise} END')
 
 
 # Every occurrence has a timeline position. A day sorts at its UTC midnight; a
@@ -127,11 +125,10 @@ def dated_within_sql(alias: str, dates: DateSelection) -> tuple[str, tuple[str, 
         parameters.extend(values)
         return sql
 
-    arms = []
-    for column in (f'{alias}.date', f'{alias}.corpus_date'):
-        arms.append(f'WHEN {_is_day_sql(column)} THEN {within(column, *days)}')
-        arms.append(f'WHEN {_is_instant_sql(column)} THEN {instants(_INSTANT_POSITION.format(column=column))}')
-    arms.append(f'WHEN {alias}.memory_id IS NOT NULL THEN {instants(f"{alias}.updated_at")}')
+    column = f'{alias}.corpus_date'
+    arms = (f'WHEN {_is_day_sql(column)} THEN {within(column, *days)}',
+            f'WHEN {_is_instant_sql(column)} THEN {instants(_INSTANT_POSITION.format(column=column))}',
+            f'WHEN {alias}.memory_id IS NOT NULL THEN {instants(f"{alias}.updated_at")}')
     return f"(CASE {' '.join(arms)} ELSE 0 END)", tuple(parameters)
 
 
@@ -266,7 +263,7 @@ _VECTOR_TRIGGERS = (
 # usage counters and other operational metadata do not change its snapshot.
 _CHUNK_QUERY_FIELDS = (
     'content_ref', *_ELIGIBILITY_FIELDS, 'correction_revision_identity',
-    'date', 'corpus_date', 'updated_at',
+    'corpus_date', 'updated_at',
 )
 
 _DDL = (

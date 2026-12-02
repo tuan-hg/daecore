@@ -16,7 +16,6 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 from daecore.classifier.labels import evidence_roles
-from daecore.evidence_dates import passage_basis
 from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS
 from daecore.memory.read_facts import READ_FACT_TIME_PATHS, MemoryDecisionFacts
 from daecore.memory.records.continuity_provenance import CONTINUITY_PROVENANCE_KEY
@@ -60,7 +59,7 @@ _SHOWN_TIMES = (
     *READ_FACT_TIME_PATHS, ('lineage', 'events', '[]', 'at'), ('lineage', 'corrections_with_forgotten_predecessors', '[]', 'at'),
     *(('retirement', *path) for path in MEMORY_STATE_TIME_PATHS), ('adoption', 'at'),
     ('created_at',), ('first_recorded_at',), ('updated_at',), ('invalid_at',), ('revision_first_seen_at',),
-    ('date',), ('corpus_date',), ('recorded_at',),
+    ('corpus_date',), ('recorded_at',),
     ('body_dates', '*', 'recorded_at'),
     ('context', 'siblings', '[]', 'recorded_at'),
     ('citations', '[]', 'at'), ('notes', '[]', 'at'),
@@ -347,12 +346,10 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
         view['workspace'] = extras.workspace
     view.update(_non_null(occurrence, ('source_path', 'section_path', 'source_document')))
     view['roles'] = inspection_roles(payload)
-    for key in ('date', 'corpus_date'):
-        if occurrence.get(key) is not None:
-            view[key] = occurrence[key]
-            basis = occurrence.get('corpus_date_basis') if key == 'corpus_date' else passage_basis('date', None)
-            if basis is not None:
-                view[key + '_basis'] = basis
+    if occurrence.get('corpus_date') is not None:
+        view['corpus_date'] = occurrence['corpus_date']
+        if occurrence.get('corpus_date_basis') is not None:
+            view['corpus_date_basis'] = occurrence['corpus_date_basis']
     # When the index first saw this revision of the source; its other index
     # time restarts with every rebuild, so it dates nothing and is left out.
     if occurrence.get('updated_at') is not None:

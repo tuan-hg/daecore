@@ -378,8 +378,8 @@ def corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tup
     """Ordered passage rows whose text the caller reads with ``hydrate_text_rows``."""
     conn = searcher.conn
     direction = 'DESC' if order == 'newest_first' else 'ASC'
-    # A passage orders by its own date, else its document's date; one known
-    # only by when its revision was first indexed comes after every date.
+    # A passage orders by its document's date; one known only by when its
+    # revision was first indexed comes after every date.
     key = sort_key_sql('c', descending=direction == 'DESC', calendar=calendar)
     clauses, predicate_params = corpus_predicate(filters, selection, contract=contract)
     params: list[Any] = [*predicate_params]

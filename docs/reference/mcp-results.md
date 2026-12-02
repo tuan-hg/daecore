@@ -136,7 +136,7 @@ full.
 |---|---|
 | Owned memory | Its save date |
 | Imported section | Its source-written date, or a labelled local recording date when that is unavailable |
-| Passage | Its own date, its file's date, or when that revision was first indexed |
+| Passage | Its file's date, or when that revision was first indexed |
 | File and heading views | The file date |
 | Imported whole file | A verified local recording of its exact bytes, labelled `recorded` |
 

@@ -55,7 +55,6 @@ def _chunk(content='facet content', **facets):
         'source_path': 'docs/agents/logs/lessons.md',
         'section_path': '## A Section',
         'content': content,
-        'date': None,
         'type': 'TRAP',
         'title': None,
         'workspace_id': 'ws-test',

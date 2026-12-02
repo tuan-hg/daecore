@@ -158,7 +158,7 @@ def recall_next(query: str, *, workspaces: str | list[str], id_prefix: tuple[str
     if id_prefix is not None:
         where['id_prefix'] = list(id_prefix)
     # Browse reads both bounds as recall does: the day a memory was saved, a
-    # passage's own or document date, undated passages left out.
+    # passage's document date, undated passages left out.
     if recorded_from is not None:
         where['recorded_from'] = recorded_from
     if recorded_to is not None:

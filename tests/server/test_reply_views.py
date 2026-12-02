@@ -95,7 +95,7 @@ def passage_packet():
         'lane': 'source_projection',
         'occurrence': {'id': corp_ref('passage'), 'content': 'Title\nHeading\nThe whole passage.',
                        'source_path': 'docs/a.md', 'section_path': 'Heading', 'workspace_root': 'C:/work',
-                       'date': '2026-01-01', 'corpus_date': '2025-12-31',
+                       'corpus_date': '2025-12-31',
                        'recorded_at': '2026-01-01', 'time_basis': 'dated_in_document',
                        'corpus_date_basis': 'last_committed',
                        'created_at': '2026-03-01T00:00:00+00:00', 'updated_at': _AT.isoformat(),
@@ -191,15 +191,14 @@ def test_inspect_shows_the_times_daecore_wrote_in_the_request_calendar():
             metadata['_daecore_source_written_at'], *metadata['continuity_provenance'].values()) == (evening,) * 5
     assert metadata['provider_updated_at'] == '2026-01-02T00:00:00Z'
     assert packet == before
-    # A passage's dates known only to the day stay as written; a source's timestamp, stored only as its
+    # A passage's date known only to the day stays as written; a source's timestamp, stored only as its
     # UTC instant, shows locally like every other time.
     passage = inspection_view(passage_packet(), include=frozenset(), extras=InspectionExtras(), calendar=local)
-    assert (passage['date'], passage['corpus_date'], passage['revision_first_seen_at']) == (
-        '2026-01-01', '2025-12-31', evening)
+    assert (passage['corpus_date'], passage['revision_first_seen_at']) == ('2025-12-31', evening)
     timed = passage_packet()
-    timed['inspection']['occurrence'].update(date='2026-01-02T00:00:00Z', corpus_date='2026-01-02T00:00:00.5Z')
+    timed['inspection']['occurrence'].update(corpus_date='2026-01-02T00:00:00.5Z')
     timed_view = inspection_view(timed, include=frozenset(), extras=InspectionExtras(), calendar=local)
-    assert (timed_view['date'], timed_view['corpus_date']) == (evening, evening)
+    assert timed_view['corpus_date'] == evening
 
 
 def test_inspect_shows_the_citation_times_retained_events_keep_in_the_request_calendar():
@@ -432,7 +431,7 @@ def test_passage_keeps_full_framing_roots_dates_and_zero_ordinal():
     assert result['content'] == packet['inspection']['occurrence']['content']
     assert result['occurrence']['workspace_root'] == 'C:/work' and 'workspace_root' not in result
     assert result['source_path'] == 'docs/a.md'
-    assert result['date_basis'] == 'dated_in_document' and result['corpus_date_basis'] == 'last_committed'
+    assert 'date' not in result and result['corpus_date_basis'] == 'last_committed'
     # A rebuild restarts the index's own time; only the revision's first sighting is shown.
     assert result['revision_first_seen_at'] == '2026-01-02T00:00:00Z'
     assert not {'created_at', 'updated_at', 'created_at_basis', 'updated_at_basis'} & result.keys()
@@ -440,6 +439,16 @@ def test_passage_keeps_full_framing_roots_dates_and_zero_ordinal():
     packet['inspection']['occurrence']['workspace_root'] = None
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert 'workspace_root' not in result and result['corpus_date_basis'] == 'last_committed'
+
+
+def test_the_public_passage_schema_names_only_the_dates_a_passage_has():
+    from pydantic import TypeAdapter
+
+    from daecore.server.reply_contracts import PassageInspectionView
+
+    properties = TypeAdapter(PassageInspectionView).json_schema()['properties']
+    assert {'corpus_date', 'corpus_date_basis', 'recorded_at', 'time_basis'} <= properties.keys()
+    assert not {'date', 'date_basis'} & properties.keys()
 
 
 def test_event_projection_preserves_unknown_payloads_and_names_held_citations():

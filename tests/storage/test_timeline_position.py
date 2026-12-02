@@ -20,8 +20,8 @@ def index(tmp_path):
         conn.close()
 
 
-def _position(index, *, date=None, corpus_date=None) -> tuple:
-    chunk = project_chunks([make_chunk('timeline passage', date=date)], source_name='lessons')[0]
+def _position(index, *, corpus_date=None) -> tuple:
+    chunk = project_chunks([make_chunk('timeline passage')], source_name='lessons')[0]
     chunk['updated_at'] = FIRST_SEEN
     chunk['corpus_date'] = corpus_date
     rowid = chunk_projection.insert_chunk(index, chunk=chunk, embedding=(1.0, 0.0, 0.0), now_epoch=1)
@@ -34,27 +34,26 @@ def _position(index, *, date=None, corpus_date=None) -> tuple:
     return tuple(row)
 
 
-@pytest.mark.parametrize(('date', 'corpus_date', 'expected'), [
-    ('2026-09-01', '2026-08-01', ('2026-09-01T00:00:00.000000Z', 'date', 'day')),
-    (None, '2026-08-01', ('2026-08-01T00:00:00.000000Z', 'corpus_date', 'day')),
-    (None, '2026-08-01T21:45:10Z', ('2026-08-01T21:45:10.000000Z', 'corpus_date', 'instant')),
+@pytest.mark.parametrize(('corpus_date', 'expected'), [
+    ('2026-08-01', ('2026-08-01T00:00:00.000000Z', 'corpus_date', 'day')),
+    ('2026-08-01T21:45:10Z', ('2026-08-01T21:45:10.000000Z', 'corpus_date', 'instant')),
+    ('2024-02-29T12:00:00Z', ('2024-02-29T12:00:00.000000Z', 'corpus_date', 'instant')),
+    ('2026-09-01T23:59:59.999999Z', ('2026-09-01T23:59:59.999999Z', 'corpus_date', 'instant')),
+    ('2026-08-01T21:45:10.123456Z', ('2026-08-01T21:45:10.123456Z', 'corpus_date', 'instant')),
     # Written text that is not a real day or UTC instant is no date at all.
-    ('2026-02-30', '2026-08-01', ('2026-08-01T00:00:00.000000Z', 'corpus_date', 'day')),
-    ('2026-02-30T12:00:00Z', '2026-08-01', ('2026-08-01T00:00:00.000000Z', 'corpus_date', 'day')),
-    ('2026-08-01T24:00:00Z', None, (FIRST_SEEN, 'updated_at', 'instant')),
-    ('2024-02-29T12:00:00Z', None, ('2024-02-29T12:00:00.000000Z', 'date', 'instant')),
-    ('2026-09-01T23:59:59.999999Z', None, ('2026-09-01T23:59:59.999999Z', 'date', 'instant')),
-    (None, '2026-08-01T21:45:10.123456Z', ('2026-08-01T21:45:10.123456Z', 'corpus_date', 'instant')),
-    ('2026-02-30T12:00:00.123456Z', None, (FIRST_SEEN, 'updated_at', 'instant')),
-    ('2026-09-01T12:00:00.abcdefZ', None, (FIRST_SEEN, 'updated_at', 'instant')),
-    ('0000-01-01', None, (FIRST_SEEN, 'updated_at', 'instant')),
-    (None, '0000-01-01T00:00:00Z', (FIRST_SEEN, 'updated_at', 'instant')),
-    (None, 'soon', (FIRST_SEEN, 'updated_at', 'instant')),
-    (None, '2026-08-01T21:45:10+02:00', (FIRST_SEEN, 'updated_at', 'instant')),
-    (None, None, (FIRST_SEEN, 'updated_at', 'instant')),
+    ('2026-02-30', (FIRST_SEEN, 'updated_at', 'instant')),
+    ('2026-02-30T12:00:00Z', (FIRST_SEEN, 'updated_at', 'instant')),
+    ('2026-08-01T24:00:00Z', (FIRST_SEEN, 'updated_at', 'instant')),
+    ('2026-02-30T12:00:00.123456Z', (FIRST_SEEN, 'updated_at', 'instant')),
+    ('2026-09-01T12:00:00.abcdefZ', (FIRST_SEEN, 'updated_at', 'instant')),
+    ('0000-01-01', (FIRST_SEEN, 'updated_at', 'instant')),
+    ('0000-01-01T00:00:00Z', (FIRST_SEEN, 'updated_at', 'instant')),
+    ('soon', (FIRST_SEEN, 'updated_at', 'instant')),
+    ('2026-08-01T21:45:10+02:00', (FIRST_SEEN, 'updated_at', 'instant')),
+    (None, (FIRST_SEEN, 'updated_at', 'instant')),
 ])
-def test_the_position_falls_back_from_passage_to_document_to_first_seen(index, date, corpus_date, expected):
-    assert _position(index, date=date, corpus_date=corpus_date) == expected
+def test_the_position_falls_back_from_the_document_date_to_first_seen(index, corpus_date, expected):
+    assert _position(index, corpus_date=corpus_date) == expected
 
 
 def test_a_memory_row_is_positioned_when_it_was_written(index):

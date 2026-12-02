@@ -183,7 +183,6 @@ class ToResultContractTests(unittest.TestCase):
             'source': 'lessons',
             'source_path': 'docs/lessons.md',
             'section_path': '## Section',
-            'date': '2025-01-15',
             'type': 'lesson',
             'title': 'A lesson',
             'text_sha256': None,
@@ -195,11 +194,12 @@ class ToResultContractTests(unittest.TestCase):
 
     def test_required_keys_present(self) -> None:
         s = self._searcher()
-        result = s.result_rows.to_result(self._row(), score=0.75)
+        result = s.result_rows.to_result(self._row(corpus_date='2025-01-15', corpus_date_basis='dated_in_document'),
+                                         score=0.75)
         expected_keys = {
             "search_text_id", "provenance", "provenance_count",
             'chunk_id', 'text', 'content', 'header_length', 'source', 'source_path',
-            'section_path', 'date', 'type', 'title', 'score',
+            'section_path', 'type', 'title', 'score',
             # The exact input a label belongs to; labels attach once the
             # selection is final, so ranking never sees them.
             'classifier_input_digest',
@@ -266,12 +266,11 @@ class ToResultContractTests(unittest.TestCase):
         self.assertIsNone(result['score'])
 
     def test_nullable_fields_pass_through(self) -> None:
-        """section_path, date, type, title may legitimately be None."""
+        """section_path, type, title may legitimately be None."""
         s = self._searcher()
-        row = self._row(section_path=None, date=None, type=None, title=None)
+        row = self._row(section_path=None, type=None, title=None)
         result = s.result_rows.to_result(row, score=0.3)
         self.assertIsNone(result['section_path'])
-        self.assertIsNone(result['date'])
         self.assertIsNone(result['type'])
         self.assertIsNone(result['title'])
 

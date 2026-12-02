@@ -34,8 +34,8 @@ def source_time(value):
     return value if len(value) in (20, 27) and value.endswith('Z') and utc_instant(value) else None
 
 
-def source_date(row, *, document=False) -> ContentDate:
-    """Date captured source fields, without borrowing one passage's date for its whole file."""
+def source_date(row) -> ContentDate:
+    """Date captured source fields: by the file's date, else by when the index first saw the current revision."""
     fields = dict(row)
     metadata = fields.get('metadata') or {}
     if isinstance(metadata, str):
@@ -45,11 +45,10 @@ def source_date(row, *, document=False) -> ContentDate:
             metadata = {}
     if not isinstance(metadata, dict):
         metadata = {}
-    for column in (('corpus_date',) if document else ('date', 'corpus_date')):
-        value = source_time(fields.get(column))
-        if value is not None:
-            basis = fields.get(CORPUS_DATE_BASIS_KEY, metadata.get(CORPUS_DATE_BASIS_KEY))
-            return {'recorded_at': value, 'time_basis': passage_basis(column, basis)}
+    value = source_time(fields.get('corpus_date'))
+    if value is not None:
+        basis = fields.get(CORPUS_DATE_BASIS_KEY, metadata.get(CORPUS_DATE_BASIS_KEY))
+        return {'recorded_at': value, 'time_basis': passage_basis('corpus_date', basis)}
     first_seen = utc_instant(fields.get('updated_at'))
     return {'recorded_at': first_seen, 'time_basis': FIRST_INDEXED if first_seen is not None else UNKNOWN}
 
@@ -94,8 +93,6 @@ def date_label(fields, show) -> str:
 
 def passage_basis(timeline_basis: str, stored_basis: object) -> str:
     """Label the source that dates a passage; an unstamped document basis stays unknown."""
-    if timeline_basis == 'date':
-        return DATED_IN_DOCUMENT
     if timeline_basis == 'corpus_date':
         return stored_basis if stored_basis in (DATED_IN_DOCUMENT, LAST_COMMITTED) else UNKNOWN
     return FIRST_INDEXED

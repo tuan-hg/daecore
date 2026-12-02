@@ -1,8 +1,8 @@
 """How a dated record reads and sorts in the exact-search lanes.
 
-A source passage's position comes from its own date, else its document's
-date, else the instant the index first saw its current revision. Only the
-first two are dates in the reader's sense: a passage known only by its first
+A source passage's position comes from its document's date, else the
+instant the index first saw its current revision. Only the first is a date
+in the reader's sense: a passage known only by its first
 indexing sorts after every dated record and falls outside date-bounded
 filters. Each item names where its date came from.
 """
@@ -37,7 +37,7 @@ DATE_DIMENSIONS = frozenset({*DATE_GROUPS, 'recorded_within'})
 
 
 def dated_sql(alias: str) -> str:
-    """Whether a passage has a date of its own or of its document."""
+    """Whether a passage has its document's date."""
     return f"{alias}.timeline_basis <> 'updated_at'"
 
 

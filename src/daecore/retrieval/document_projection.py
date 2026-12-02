@@ -66,7 +66,7 @@ def document_for_reader(*, workspace_id: str, source_path: str, result: ReaderRe
     else:
         outline = explicit_text_outline(result)
     dates = source_date({'corpus_date': corpus_date, CORPUS_DATE_BASIS_KEY: date_basis,
-                         'updated_at': first_indexed_at}, document=True)
+                         'updated_at': first_indexed_at})
     document = IndexedDocument(
         workspace_id=workspace_id,
         source_path=source_path,

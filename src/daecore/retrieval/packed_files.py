@@ -282,7 +282,7 @@ def stored_file(config, source, read: PackedRead, *, corpus: CorpusPass, workspa
         'origin_subtype': source.origin_subtype, 'corpus_state': 'live', 'correction_revision_identity': None,
         'source_uid': source_uid, 'revision_occurrence_id': revision.revision_occurrence_id,
         'content_revision_id': revision.content_revision_id, 'content_blob_id': revision.content_blob_id,
-        'date': None, 'title': result.title, 'updated_at': first_seen,
+        'title': result.title, 'updated_at': first_seen,
     }
     extraction = document.extraction
     ordinals: dict[str, int] = {}

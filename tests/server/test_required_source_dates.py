@@ -20,17 +20,17 @@ from tests.server.test_recall_support import served as served
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
-@pytest.mark.parametrize(('own_date', 'file_date', 'basis'), [
-    ('2026-01-02', '2025-12-01', 'dated_in_document'),
-    (None, '2025-12-01', 'last_committed'),
-    (None, None, 'first_indexed'),
+@pytest.mark.parametrize(('file_date', 'basis'), [
+    ('2025-12-01', 'dated_in_document'),
+    ('2025-12-01', 'last_committed'),
+    (None, 'first_indexed'),
 ])
-def test_all_source_reads_use_their_own_date_scope(served, own_date, file_date, basis):
+def test_every_source_read_dates_a_passage_and_its_file_alike(served, file_date, basis):
     tools, base, _store = served
     path = 'docs/date-evidence.md'
     text = '# Dates\nUse the date evidence policy.\n'
     chunks = project_chunks([make_chunk(text, source_path=path, section_path='Dates',
-                                        date=own_date, corpus_date=file_date, corpus_date_basis=basis)])
+                                        corpus_date=file_date, corpus_date_basis=basis)])
     for chunk in chunks:
         chunk['updated_at'] = '2026-09-03T00:00:00Z'
     with closing(connections.open_db(base)) as conn:
@@ -44,9 +44,8 @@ def test_all_source_reads_use_their_own_date_scope(served, own_date, file_date, 
         conn.commit()
         passage = conn.execute('SELECT id FROM chunks WHERE source_path=?', (path,)).fetchone()[0]
 
-    passage_date = own_date or file_date or '2026-09-03T00:00:00+00:00'
-    document_date = file_date or '2026-09-03T00:00:00+00:00'
-    passage_basis = 'dated_in_document' if own_date else basis
+    passage_date = document_date = file_date or '2026-09-03T00:00:00+00:00'
+    passage_basis = basis
     reads = [rendered(tools['inspect'](id=passage))]
     for tool, packet in (('recall', rendered(tools['recall']('date evidence policy', workspaces='all'))),
                          ('browse', rendered(tools['browse'](query={'where': {'id_prefix': ['corp_']}}, workspaces='all'))),

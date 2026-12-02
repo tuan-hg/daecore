@@ -8,7 +8,7 @@ Two search modes:
     bounded dense block pass for all forms, RRF fusion, then optional reranking.
 
 Result shape:
-    {text, source, date, type, title, source_path, section_path, score}
+    {text, source, type, title, source_path, section_path, score}
 
 `text` is the public result-field name for `chunks.content`.
 """
@@ -604,7 +604,6 @@ class SemanticSearcher:
                 'section_path': r['section_path'],
                 'text': r['content'],
                 'content': r['content'],
-                'date': r['date'],
                 'type': r['type'],
                 'title': r['title'],
                 'origin': r['origin'],

@@ -122,7 +122,7 @@ def recall(
     ))] = RECORDS,
     recorded_from: Annotated[str | None, Field(description=(
         'Inclusive YYYY-MM-DD local day of when text was written, not of what it describes: owned memory when '
-        "saved, imported text its source write time, passages their own or document date; undated passages "
+        "saved, imported text its source write time, passages their document's date; undated passages "
         'fall outside. Omit for none.'
     ))] = None,
     recorded_to: Annotated[str | None, Field(description=(
@@ -161,7 +161,7 @@ def recall(
     straight into `correct_memory`, `annotate_memory` or `update_citations`
     when it arrived whole; inspect a shortened one first. Every item keeps
     `recorded_at` and `time_basis`: memory save or source-written time,
-    a passage's own or document date, else `first_indexed`. A replacement keeps
+    a passage's document date, else `first_indexed`. A replacement keeps
     `first_recorded_at`; `corrected` and `correction` name what it replaced
     and why, `older_history` that more lies further back; `annotations` (only
     with notes): `total`, dated `items` shown, `hint` if some are cut.

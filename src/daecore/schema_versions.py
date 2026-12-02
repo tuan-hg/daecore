@@ -73,7 +73,8 @@
 # heading levels past six, and equal passages in one section share their relevance target.
 # A passage keeps its section, its place among its file's passages and where its words lie in
 # the document, and no parent rows are stored.
-INDEX_SCHEMA_VERSION = 44
+# Index schema 45 drops a passage's own date: a passage is dated by its file.
+INDEX_SCHEMA_VERSION = 45
 MEMORY_SCHEMA_VERSION = 23
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

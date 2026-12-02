@@ -32,7 +32,7 @@ INSPECTION_TIMES = (
     ('lifecycle', 'dormant_at'), ('lifecycle', 'auto_long_until'), ('lifecycle', 'basis_event_at'),
     ('lifecycle', 'last_credited_at'),
     ('occurrence', 'created_at'), ('occurrence', 'updated_at'),
-    ('occurrence', 'date'), ('occurrence', 'corpus_date'),
+    ('occurrence', 'corpus_date'),
     # Stored metadata: the times Daecore wrote into it.
     ('record', 'metadata', 'authors', '[]', 'at'), ('record', 'metadata', '_daecore_imported_at'),
     ('record', 'metadata', '_daecore_source_written_at'),

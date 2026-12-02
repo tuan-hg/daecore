@@ -121,7 +121,7 @@ def _section_context(index_conn, row) -> dict[str, Any]:
     workspace_id, source_uid, chunk_id = _source_scope(row)
     if row_get(row, 'source_path'):
         neighbors = index_conn.execute(
-            'SELECT id, position, section_path, content_ref, date, corpus_date, metadata, updated_at FROM chunks '
+            'SELECT id, position, section_path, content_ref, corpus_date, metadata, updated_at FROM chunks '
             'WHERE workspace_id IS ? AND source_uid_bytes IS ? AND id != ? AND memory_id IS NULL '
             'ORDER BY ABS(position - ?), position LIMIT ?',
             (workspace_id, source_uid, chunk_id, row_get(row, 'position') or 0, _SIBLING_LIMIT),
@@ -205,10 +205,8 @@ def inspect_corpus_occurrence(index_conn, row, *, store, contract: str | None,
             'governance': _row_governance(origin),
             'workspace_id': row_get(row, 'workspace_id'),
             'corpus_state': row_get(row, 'corpus_state'),
-            # The passage's own date and its document's date, each a day or a
-            # UTC instant; when this text was first indexed; and when the
-            # source's current revision was first seen.
-            'date': row_get(row, 'date'),
+            # The document's date, a day or a UTC instant; when this text was
+            # first indexed; and when the source's current revision was first seen.
             'corpus_date': row_get(row, 'corpus_date'),
             'corpus_date_basis': passage_basis('corpus_date', metadata.get(CORPUS_DATE_BASIS_KEY)),
             'created_at': _row_epoch_time(row, 'created_at'),

@@ -357,7 +357,7 @@ def test_a_passage_inspection_shows_a_source_timestamp_in_local_time(monkeypatch
         'occurrence': {
             'source': 'docs', 'source_path': 'docs/guide.md', 'section_path': 'Guide', 'corpus_state': 'live',
             'workspace_id': 'ws', 'identities': {}, 'content_types': [], 'classifier_version': None,
-            'content': 'The passage.', 'date': '2026-10-22T02:52:00Z', 'corpus_date': '2026-10-21',
+            'content': 'The passage.', 'corpus_date': '2026-10-21',
             'recorded_at': '2026-10-22T02:52:00Z', 'time_basis': 'dated_in_document',
         },
     }
@@ -366,8 +366,7 @@ def test_a_passage_inspection_shows_a_source_timestamp_in_local_time(monkeypatch
     assert cmd_search(_args(query=None, inspect=passage, json=True)) == 0
     occurrence = json.loads(capsys.readouterr().out)['inspection']['occurrence']
     # The timestamp is stored only as its UTC instant; the date known only to the day stays as written.
-    assert (occurrence['date'], occurrence['corpus_date']) == ('2026-10-21T21:52:00-05:00', '2026-10-21')
-    assert occurrence['recorded_at'] == occurrence['date']
+    assert (occurrence['recorded_at'], occurrence['corpus_date']) == ('2026-10-21T21:52:00-05:00', '2026-10-21')
 
 
 def test_nested_inspection_dates_use_the_same_calendar_and_preserve_days(monkeypatch, capsys):

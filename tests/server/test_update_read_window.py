@@ -61,7 +61,7 @@ def window(canonical_store_authority, request, monkeypatch):
             with closing(connections.open_db(world.serving.config().index_path)) as source:
                 with closing(connections.open_db(target)) as destination:
                     source.backup(destination)
-                    destination.execute("UPDATE chunks SET date='2026-01-02' WHERE id=?", (world.chunk_id,))
+                    destination.execute("UPDATE chunks SET corpus_date='2026-01-02' WHERE id=?", (world.chunk_id,))
                     destination.commit()
             generations.commit_generation(world.serving.config().index_path, target)
     monkeypatch.setattr(update_window, 'utc_now', lambda: world.clock[0])
@@ -360,7 +360,7 @@ def test_capture_uses_the_published_generation_and_keeps_resident_models(window)
     assert view.searcher().generation == window.owner.manifest.frozen_identity.index_generation
     assert view.searcher().reranker is window.world.searcher.reranker
     reply = view.call('inspect', id=window.world.chunk_id)
-    assert internal_packet(reply)['ok'] and rendered(reply)['date'] == '2026-01-02'
+    assert internal_packet(reply)['ok'] and rendered(reply)['corpus_date'] == '2026-01-02'
 
 
 @pytest.mark.parametrize('window', ['index-location', 'signature'], indirect=True)

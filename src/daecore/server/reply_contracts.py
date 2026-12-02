@@ -385,8 +385,6 @@ class PassageInspectionView(_EvidenceView, total=False):
     source_path: str
     section_path: str
     source_document: dict[str, Any]
-    date: str
-    date_basis: str
     corpus_date: str
     corpus_date_basis: str
     revision_first_seen_at: str
