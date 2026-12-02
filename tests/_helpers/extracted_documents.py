@@ -73,9 +73,51 @@ def html(path: Path) -> Path:
     return path
 
 
+def decoded(path: Path):
+    """A native document as a build reads it: decoded in a decoder process of its own and checked by the parent.
+
+    ``disposition`` and ``reason`` are the decoder's, or ``limit`` and the limit's reason; ``result`` is the checked
+    reader result when the decoder read the document, with its ``text`` and the reasons of its omissions.
+    """
+    import hashlib
+    from types import SimpleNamespace
+
+    from daecore.document_extraction import extract_document
+    from daecore.document_extraction.providers import document_format
+    from daecore.documents.native import read_native
+    from daecore.input_budget import DocumentLimitExceeded
+
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    try:
+        extracted = extract_document(path, suffix=path.suffix.lower(), sha256=digest)
+    except DocumentLimitExceeded as limit:
+        return SimpleNamespace(disposition='limit', reason=limit.reason, cause=limit.cause, result=None, text='',
+                               omissions=set(), recovered=set())
+    result = None if extracted.document is None else read_native(
+        extracted.document, format=document_format(path.suffix), input_digest=bytes.fromhex(digest), stem=path.stem)
+    notes = result.notes if result is not None else ()
+    return SimpleNamespace(disposition=extracted.disposition, reason=extracted.reason, cause=extracted.cause,
+                           result=result, text=result.document.text if result is not None else '',
+                           omissions={note.reason for note in notes if note.kind == 'omission'},
+                           recovered={note.reason for note in notes if note.kind == 'recovered'})
+
+
+def native_outline(format: str, heading: str, body: str, location: dict):
+    """The outline a native document holding one heading and its body is stored with."""
+    from daecore.documents.native import NativeBuilder, read_native
+    from daecore.documents.outline import explicit_text_outline
+
+    builder = NativeBuilder(format)
+    builder.heading(heading, 1, location)
+    builder.block('paragraph', [body], location)
+    return explicit_text_outline(read_native(builder.finish(), format=format, input_digest=bytes(32), stem='native'))
+
+
 # A stand-in decoder that answers each request in one way, chosen by name: `crash` ends the process, `hang`
 # outlasts the deadline, `memory` reports the memory limit, `reply` answers what the parent refuses,
-# `unavailable` cannot load its reader, and any other name decodes for real.
+# `unavailable` cannot load its reader, `unformed` answers a document outside the native form, `textless` says
+# it read text and gives a document with none, `limit_with_document` reports a limit yet gives the document,
+# and any other name decodes for real.
 ANSWERING_DECODER = '''
 import json, sys, time
 request, mode = sys.argv[1], sys.argv[2]
@@ -93,9 +135,21 @@ while sys.stdin.buffer.read(1) == b'.':
         time.sleep(120)
     if mode in ('memory', 'reply'):
         with open(output, 'x', encoding='utf-8') as result:
-            json.dump({'input_sha256': digest, 'text': '', 'extraction': {}, 'disposition': 'limit',
+            json.dump({'input_sha256': digest, 'document': None, 'disposition': 'limit',
                        'cause': 'memory', 'reason': 'document extraction memory limit exceeded (512 MiB)'}
                       if mode == 'memory' else {'input_sha256': digest, 'disposition': 'parsed'}, result)
+    elif mode in ('unformed', 'textless', 'limit_with_document'):
+        worker.extract(path, suffix, digest, output)
+        with open(output, encoding='utf-8') as result:
+            payload = json.load(result)
+        if mode == 'unformed':
+            payload['document']['units'][0]['end'] = 10 ** 9
+        elif mode == 'textless':
+            payload['document'].update(text='', units=[], links=[], anchors=[], notes=[])
+        else:
+            payload.update(disposition='limit', reason='document page limit exceeded')
+        with open(output, 'w', encoding='utf-8') as result:
+            json.dump(payload, result)
     else:
         worker.extract(path, suffix, digest, output)
     sys.stdout.buffer.write(b'.')

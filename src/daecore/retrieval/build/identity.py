@@ -123,11 +123,11 @@ def semantic_contract_for_build(
     """Bind every semantic input that permits durable inference reuse."""
     from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION
     from daecore.config import effective_embedder_max_seq
+    from daecore.documents.readers import READER_CONTRACT_VERSION
     from daecore.documents.text import RESOLVER_CONTRACT_VERSION
     from daecore.inference.model.registry import EMBEDDING_CONTRACT_VERSION
     from daecore.inference.profile import ModelRole, active_profile
     from daecore.memory.index_projection import PROJECTION_CONTRACT_VERSION
-    from daecore.parsers import PARSER_CONTRACT_VERSION
 
     model_id = str(config.embedder_model)
     bundle = (
@@ -148,7 +148,7 @@ def semantic_contract_for_build(
         build_state_version=BUILD_STATE_VERSION,
         index_schema_version=str(schema.SCHEMA_VERSION),
         resolved_config_sha256=resolved_config_sha256,
-        parser_contract_version=PARSER_CONTRACT_VERSION,
+        reader_contract_version=READER_CONTRACT_VERSION,
         chunking_contract_version=CHUNKING_CONTRACT_VERSION,
         resolver_contract_version=RESOLVER_CONTRACT_VERSION,
         embedding_contract_version=EMBEDDING_CONTRACT_VERSION,

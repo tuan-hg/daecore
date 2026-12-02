@@ -4,7 +4,6 @@ import pytest
 
 from daecore.eligibility import DiscoveredFile, ExcludedPath, consider_discovered
 from daecore.ignore_policy import WorkspaceIgnore
-from daecore.parsers.auto import parse_auto_outcome
 from tests._helpers import extracted_documents as fixtures
 
 pytestmark = pytest.mark.ci
@@ -17,9 +16,9 @@ def test_extracted_documents_keep_the_identity_of_the_original_bytes(tmp_path, s
     path = getattr(fixtures, suffix)(tmp_path / f'guide.{suffix}')
     decision = consider_discovered(tmp_path, path, ignore_rules=WorkspaceIgnore(tmp_path))
     assert isinstance(decision, DiscoveredFile) and decision.rel_path == path.name
-    outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert outcome.disposition == 'parsed' and fixtures.TEXT in outcome.input_text
-    assert outcome.input_content_hash == hashlib.sha256(path.read_bytes()).hexdigest()
+    outcome = fixtures.decoded(path)
+    assert outcome.disposition == 'parsed' and fixtures.TEXT in outcome.text
+    assert outcome.result.document.input_digest == hashlib.sha256(path.read_bytes()).digest()
 
 
 def test_document_reports_obey_repository_ignore_rules(tmp_path):

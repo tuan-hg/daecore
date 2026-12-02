@@ -13,8 +13,9 @@ from daecore.input_budget import DocumentLimitExceeded, MemoryLimitExceeded, cha
 
 @dataclass(frozen=True)
 class ExtractedDocument:
-    text: str
-    extraction: dict
+    # The native form the decoder returned, unchecked until ``daecore.documents.native.read_native`` reads it; None
+    # unless the decoder read the document.
+    document: dict | None
     disposition: str
     reason: str
     # Set when the result says nothing about the document itself: its bytes changed while it was decoded.
@@ -50,7 +51,20 @@ class DecoderStartFailed(DocumentExtractionError):
     cause = 'decoder_start'
 
 
+# Each outcome a decoder may answer: whether its reply holds the document read, and the causes it may name.
+_OUTCOMES = {
+    'parsed': (True, {None}),
+    'empty': (True, {None}),
+    'malformed': (False, {None, 'input_changed'}),
+    'unsupported': (False, {None}),
+    'limit': (False, {None, 'memory'}),
+    'unavailable': (False, {None}),
+}
+
+
 def read_result(result_path: Path, *, source: Path, sha256: str) -> ExtractedDocument:
+    """A decoder's reply, used only once every field fits its outcome; anything else is refused as an answer the
+    parent will not use. A limit or an unavailable reader raises here."""
     with open_checked_regular(result_path) as fd:
         size = os.fstat(fd).st_size
         if size > RESULT_BYTES:
@@ -64,21 +78,20 @@ def read_result(result_path: Path, *, source: Path, sha256: str) -> ExtractedDoc
         payload = json.loads(encoded)
         if payload['input_sha256'] != sha256:
             raise ValueError('worker input changed')
-        if payload['disposition'] == 'limit':
-            if payload.get('cause') == 'memory':
-                raise MemoryLimitExceeded(source, payload['reason'])
-            raise DocumentLimitExceeded(source, payload['reason'])
-        if payload['disposition'] == 'unavailable':
-            raise DecoderStartFailed(f'{source}: {payload["reason"]}', input_sha256=sha256)
+        read, causes = _OUTCOMES[payload['disposition']]
         if (
-            payload['disposition'] not in {'parsed', 'empty', 'malformed', 'unsupported'}
-            or not isinstance(payload['text'], str)
-            or not isinstance(payload['extraction'], dict)
+            not set(payload) <= {'input_sha256', 'document', 'disposition', 'reason', 'cause'}
+            or not (isinstance(payload['document'], dict) if read else payload['document'] is None)
             or not isinstance(payload['reason'], str)
-            or payload.get('cause') not in {None, 'input_changed'}
+            or payload.get('cause') not in causes
         ):
             raise ValueError('invalid worker result')
     except (KeyError, TypeError, ValueError) as exc:
         raise DecoderReplyRefused(f'{source}: invalid document extraction result', input_sha256=sha256) from exc
-    return ExtractedDocument(payload['text'], payload['extraction'], payload['disposition'], payload['reason'],
-                             payload.get('cause'))
+    if payload['disposition'] == 'limit':
+        if payload.get('cause') == 'memory':
+            raise MemoryLimitExceeded(source, payload['reason'])
+        raise DocumentLimitExceeded(source, payload['reason'])
+    if payload['disposition'] == 'unavailable':
+        raise DecoderStartFailed(f'{source}: {payload["reason"]}', input_sha256=sha256)
+    return ExtractedDocument(payload['document'], payload['disposition'], payload['reason'], payload.get('cause'))

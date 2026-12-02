@@ -2,7 +2,7 @@
 
 Inference compatibility and source currency are intentionally separate. A
 candidate may retain content-addressed artifacts when source membership changes,
-but it may never reuse them after the parser, model, schema, or projection
+but it may never reuse them after the reader, model, schema, or projection
 semantics change.
 """
 from __future__ import annotations
@@ -76,7 +76,7 @@ class BuildSemanticContract:
     build_state_version: int
     index_schema_version: str
     resolved_config_sha256: str
-    parser_contract_version: int
+    reader_contract_version: int
     chunking_contract_version: int
     resolver_contract_version: int
     embedding_contract_version: int
@@ -110,7 +110,7 @@ class BuildSemanticContract:
             raise ValueError(f"unsupported build state version: {self.build_state_version}")
         if (
             min(
-                self.parser_contract_version,
+                self.reader_contract_version,
                 self.chunking_contract_version,
                 self.resolver_contract_version,
                 self.embedding_contract_version,
@@ -154,7 +154,7 @@ class BuildSemanticContract:
     def serving_meta(self) -> dict[str, str]:
         """The stamps a published generation carries for this contract.
 
-        Only a whole build stamps the parser rules. Scoped builds and per-file
+        Only a whole build stamps the reader rules. Scoped builds and per-file
         updates leave other files as they were, so the stamp names the rules
         every file not parsed since still carries.
         """
@@ -168,7 +168,7 @@ class BuildSemanticContract:
             "query_embed_realization": self.query_embed_realization,
             "execution_profile": self.execution_profile,
             "chunking_contract_version": str(self.chunking_contract_version),
-            "parser_contract_version": str(self.parser_contract_version),
+            "reader_contract_version": str(self.reader_contract_version),
             "geometry_version": GEOMETRY_VERSION,
             "passage_counter_sha256": self.passage_counter_sha256,
             "passage_total_tokens": str(self.passage_total_tokens),

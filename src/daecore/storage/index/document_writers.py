@@ -31,8 +31,8 @@ class IndexedDocument:
     outline: DocumentOutline | None
     # A workspace file, or a mirrored note file whose scope is its consent unit.
     origin: DocumentOrigin = 'corpus'
-    # The original native format and source locations, separate from the
-    # outline's Markdown representation. None for ordinary text and records.
+    # A native document's decoder, the place of each heading in the original
+    # file and what was left out. None for every other format.
     extraction: dict | None = None
     # Full parser units precede both canonical sizing and passage projection.
     # Search fragments cannot prove that a written reference was absent.

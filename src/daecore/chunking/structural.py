@@ -178,11 +178,17 @@ def _closes_fence(line: str, marker: str, container_depth: int) -> bool:
                 and match['container'].count('>') == container_depth)
 
 
-def continuation_layout(text: str, kind: str, suffix: str, *, cell_ends=(), fence_marker='') -> ContinuationLayout:
-    """Describe cuts for a block already identified by its reader. Offsets are local characters."""
+def continuation_layout(text: str, kind: str, suffix: str, *, cell_ends=(), fence_marker='',
+                        body_start: int | None = None) -> ContinuationLayout:
+    """Describe cuts for a block already identified by its reader. Offsets are local characters.
+
+    A table's header is every line before the one holding ``body_start``, its first cell below the header row, so a
+    Markdown header keeps its separator line; a table with no such cell is all header.
+    """
     lines = tuple(m.end() for m in re.finditer('\n', text))
     if kind == 'table':
-        return ContinuationLayout((lines, tuple(cell_ends)), header_end=lines[1] if len(lines) >= 2 else len(text))
+        header_end = text.rfind('\n', 0, body_start) + 1 if body_start is not None else len(text)
+        return ContinuationLayout((lines, tuple(cell_ends)), header_end=header_end)
     if kind != 'code':
         sentences = tuple(m.end() for m in re.finditer(r'[.!?。！？．]+[^\S\n]*', text))
         words = tuple(m.end() for m in re.finditer(r'\s+', text))

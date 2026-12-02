@@ -1,7 +1,7 @@
 """What the file ledger records for each file the existing routes take in, and for each workspace.
 
-The rows come from the evidence those routes already have: the parser's outcome, the passages stored for the
-file, and discovery's receipt. When the parser read the original file, its outcome carries the file's size,
+The rows come from the evidence those routes already have: the reader's outcome, the passages stored for the
+file, and discovery's receipt. When the reader read the original file, its capture carries the file's size,
 modified time and identity at that read, and the row keeps them with its verdict; a read from a frozen copy
 carries none.
 """
@@ -60,7 +60,7 @@ def built_under(source, source_path: str) -> dict[str, str | None]:
 
 
 def reader_identity(source, source_path: str) -> str:
-    """The reader a file is read with: its document reader or the parser, the contract and options, and a native
+    """The reader a file is read with: its document reader, the readers' contract and the options, and a native
     document's decoder.
 
     It comes from the file's format, not from a read, so a refused or failed read names the same reader as a
@@ -68,27 +68,22 @@ def reader_identity(source, source_path: str) -> str:
     file left out under some options is read again when they change.
     """
     from daecore.document_extraction.providers import decoder_identity, document_format
-    from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
-    from daecore.parsers import PARSER_CONTRACT_VERSION
+    from daecore.documents.readers import READER_CONTRACT_VERSION
     from daecore.retrieval.packed_files import reader_for
 
     options = dict(source.parser_options or {})
     named = {'options': options} if options else {}
-    if (reader := reader_for(source, source_path)) is not None:
-        return canonical_json({'reader': reader.name, 'contract': PARSER_CONTRACT_VERSION, **named})
-    suffix = PurePosixPath(source_path).suffix.lower()
-    decoder = decoder_identity(document_format(suffix)) if suffix in DOCUMENT_EXTRACTION_SUFFIXES else None
-    return canonical_json({
-        'parser': source.parser, 'contract': PARSER_CONTRACT_VERSION, **({'decoder': decoder} if decoder else {}),
-        **named,
-    })
+    reader = reader_for(source, source_path)
+    decoder = ({'decoder': decoder_identity(document_format(PurePosixPath(source_path).suffix))}
+               if reader.decoded else {})
+    return canonical_json({'reader': reader.name, 'contract': READER_CONTRACT_VERSION, **decoder, **named})
 
 
 def _notes(outcome) -> str | None:
     """What the reader recorded beside the text it kept: omitted content, skipped or malformed records, damaged
     parts it kept, and characters the decoder replaced, with the first positions in its text."""
     notes = {}
-    omissions = (getattr(outcome, 'extraction', None) or {}).get('omissions') or getattr(outcome, 'omissions', ())
+    omissions = outcome.omissions
     if omissions:
         notes['omissions'] = sorted(omissions)
     for name in ('skipped_records', 'malformed_records'):

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from daecore.document_formats import (
+    DOCUMENT_EXTRACTION_SUFFIXES,
     MARKDOWN_DOCUMENT_SUFFIXES,
     PARSER_DOCUMENT_SUFFIXES,
 )
@@ -16,16 +17,22 @@ from daecore.documents.markup_reader import read_markup
 from daecore.documents.model import ReaderResult
 from daecore.documents.plaintext_reader import read_plaintext
 
+# The readers' contract. Version 12 reads every format with its own reader, so no file is read by a parser that
+# guesses its shape. A change re-reads every file.
+READER_CONTRACT_VERSION = 12
+
 
 @dataclass(frozen=True, slots=True)
 class FileReader:
-    """A format's reader, whether its file is packed record by record rather than section by section, and whether
-    the reader charges the parse budget for the input it reads and the records it makes."""
+    """A format's reader, whether its file is packed record by record rather than section by section, whether the
+    reader charges the parse budget for the input it reads and the records it makes, and whether a decoder reads the
+    file in a process of its own, in which case ``read`` is None and the decoder's result is checked instead."""
 
     name: str
-    read: Callable[[bytes, str, Mapping[str, object] | None], ReaderResult]
+    read: Callable[[bytes, str, Mapping[str, object] | None], ReaderResult] | None
     records: bool = False
     charges_input: bool = False
+    decoded: bool = False
 
 
 _MARKDOWN = FileReader('markdown', read_markdown)
@@ -35,6 +42,7 @@ _LOG = FileReader('plaintext', read_plaintext, records=True)
 _CSV = FileReader('csv', read_csv, records=True, charges_input=True)
 _JSON = FileReader('json', read_json, records=True, charges_input=True)
 _DECLARED_PROSE = FileReader('declared_prose', read_declared_prose)
+_NATIVE = FileReader('native', None, decoded=True)
 
 _BY_SUFFIX = {
     **dict.fromkeys(MARKDOWN_DOCUMENT_SUFFIXES, _MARKDOWN),
@@ -43,20 +51,22 @@ _BY_SUFFIX = {
     '.log': _LOG,
     '.csv': _CSV,
     **dict.fromkeys(('.json', '.jsonl', '.ndjson'), _JSON),
+    **dict.fromkeys(DOCUMENT_EXTRACTION_SUFFIXES, _NATIVE),
 }
 
 
-def file_reader(source_path: str, *, declared: bool) -> FileReader | None:
-    """The reader for one eligible file, or None while its format keeps the parser path.
+def file_reader(source_path: str, *, declared: bool) -> FileReader:
+    """The reader for one eligible file.
 
-    A declared file in no format of its own is read as prose; discovery admits only listed formats.
+    A declared file in no format of its own is read as prose. Discovery admits only listed formats, so an undeclared
+    file in no listed format has no reader.
     """
     suffix = PurePosixPath(source_path).suffix.lower()
     if reader := _BY_SUFFIX.get(suffix):
         return reader
     if declared and suffix not in PARSER_DOCUMENT_SUFFIXES:
         return _DECLARED_PROSE
-    return None
+    raise ValueError(f'no reader reads an undeclared {suffix or "suffixless"} file: {source_path}')
 
 
-__all__ = ['FileReader', 'file_reader']
+__all__ = ['READER_CONTRACT_VERSION', 'FileReader', 'file_reader']

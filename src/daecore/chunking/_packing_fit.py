@@ -124,7 +124,7 @@ def _table_header(body: Passage, unit: DocumentUnit, header_end: int) -> Passage
     base = unit.span.start
     cuts = [base]
     for cell in unit.cells:
-        if cell.row:
+        if cell.span.start >= base + header_end:
             break
         cuts.extend((cell.span.start, cell.span.end))
     cuts.append(base + header_end)
@@ -148,8 +148,10 @@ def split_unit(fit: Fit, unit: DocumentUnit, body: Passage, offsets: TokenOffset
     text = body.text
     size = len(text)
     marker = unit.marker if isinstance(unit, FencedCodeUnit) else ''
+    header_row = unit.cells[0].row if unit.cells else None
+    body_start = next((c.span.start - unit.span.start for c in unit.cells if c.row > header_row), None)
     layout = continuation_layout(text, unit.kind, suffix, fence_marker=marker,
-                                 cell_ends=(c.span.end - unit.span.start for c in unit.cells))
+                                 cell_ends=(c.span.end - unit.span.start for c in unit.cells), body_start=body_start)
     header = _table_header(body, unit, layout.header_end) if layout.header_end else None
     opening = closing = None
     if layout.opening:

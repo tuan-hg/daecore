@@ -547,7 +547,7 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         )
         result = run.finish(embedder=embedder, count=embedded.count + repaired.embedded, seconds=embedded.seconds,
                             scoped=scope is not None, checkpoint=checkpoint, corpus_proof=proved,
-                            decision=residency_decision, parser_rules=start != 'copy')
+                            decision=residency_decision, reader_rules=start != 'copy')
         return {**result, 'outcomes': outcomes,
                 'start': start, 'start_reason': reason, 'dropped': dropped,
                 'build_id': state.read_finalized_build_receipt(conn).build_id}
@@ -561,9 +561,9 @@ def _begun(conn, contract: BuildSemanticContract, basis: dict, *, start: str, se
     contracts = contract.serving_meta()
     if start == 'copy':
         contracts = freshness.first_passage_sizing(conn, contracts)
-    # The parser stamp advances at the seal after files have been read.
+    # The reader stamp advances at the seal after files have been read.
     for key, value in contracts.items():
-        if key != 'parser_contract_version':
+        if key != 'reader_contract_version':
             metadata.set_meta(conn, key, value)
     # The record keeps what the copy holds before the build writes to it: the served generation may change
     # meanwhile.

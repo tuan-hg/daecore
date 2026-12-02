@@ -327,8 +327,8 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         test_owner='tests/indexing/build/test_contract.py', rows={
             'src/daecore/inference/model/registry.py:EMBEDDING_CONTRACT_VERSION':
                 'retrieval.embedding-contract',
-            'src/daecore/parsers/__init__.py:PARSER_CONTRACT_VERSION':
-                'retrieval.parser-contract',
+            'src/daecore/documents/readers.py:READER_CONTRACT_VERSION':
+                'retrieval.reader-contract',
             'src/daecore/chunking/contract.py:CHUNKING_CONTRACT_VERSION':
                 'retrieval.chunking-contract',
             'src/daecore/chunking/contract.py:GEOMETRY_VERSION':

@@ -207,7 +207,7 @@ class CandidateRun:
     reuse_inference_artifacts: bool
 
 
-    def finish(self, *, embedder, count, seconds, scoped, checkpoint, corpus_proof, decision, parser_rules):
+    def finish(self, *, embedder, count, seconds, scoped, checkpoint, corpus_proof, decision, reader_rules):
         """Finish memory projection, verify the sealed documents and return the recorded build results."""
         checkpoint()
         memory = None if scoped else _project_candidate_memories(self, embedder)
@@ -215,7 +215,7 @@ class CandidateRun:
         embedded = _Embedded(embedder, count, seconds)
         if corpus_proof is not None and state.corpus_payload_sha256(self.conn) != corpus_proof:
             raise state.BuildStateIntegrityError("the candidate's documents changed after its proof read them")
-        _seal_candidate(self, memory=memory, embedded=embedded, decision=decision, parser_rules=parser_rules)
+        _seal_candidate(self, memory=memory, embedded=embedded, decision=decision, reader_rules=reader_rules)
         term.step('ok', 'Corpus checked', detail=f'{term.count(count, "passage text")} embedded', stream=sys.stderr)
         return _candidate_result(self, memory=memory, embedded=embedded)
 
@@ -330,11 +330,11 @@ def _stamp_candidate(
     memory: MemoryProjectionMetrics | None,
     embedded: _Embedded,
     decision,
-    parser_rules: bool = True,
+    reader_rules: bool = True,
 ) -> None:
     """Stamp what serving, later builds and the operator read from this generation's metadata.
 
-    ``parser_rules`` is false for a build that reads only the files that changed: it leaves the parser rules
+    ``reader_rules`` is false for a build that reads only the files that changed: it leaves the reader rules
     stamp as it was, since that stamp names the rules every file not read since still carries.
     """
     conn, contract, root_config = run.conn, run.contract, run.root_config
@@ -352,7 +352,7 @@ def _stamp_candidate(
         config_hash=freshness_signature,
     )
     for key, value in contract.serving_meta().items():
-        if parser_rules or key != "parser_contract_version":
+        if reader_rules or key != "reader_contract_version":
             metadata.set_meta(conn, key, value)
     if memory is not None:
         metadata.set_meta(conn, "memory_projection_status", _compact_json({
@@ -377,12 +377,12 @@ def _seal_candidate(
     memory: MemoryProjectionMetrics | None,
     embedded: _Embedded,
     decision,
-    parser_rules: bool = True,
+    reader_rules: bool = True,
 ) -> None:
     from daecore.testing.crashpoints import crashpoint
 
     with run.metrics.measure("write"):
-        _stamp_candidate(run, memory=memory, embedded=embedded, decision=decision, parser_rules=parser_rules)
+        _stamp_candidate(run, memory=memory, embedded=embedded, decision=decision, reader_rules=reader_rules)
         finalize_build_state(run.conn)
         run.conn.commit()
         crashpoint("build-finalized")

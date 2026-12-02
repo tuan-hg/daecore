@@ -11,57 +11,6 @@ def _c(source_path, section_path, content='x'):
     return chunk
 
 
-def test_two_split_sections_under_one_heading_stay_independent(tmp_path):
-    from daecore.parsers import parse_sections
-
-    path = tmp_path / 'releases.md'
-    body_a = 'First section retains the rollback evidence. ' * 240
-    body_b = 'Second section checks the deployment settings. ' * 240
-    path.write_text(f'## Release\n\n{body_a}\n\n## Release\n\n{body_b}\n', encoding='utf-8')
-    chunks = parse_sections(path, 'docs', {}, tmp_path)
-    starts = [i for i, c in enumerate(chunks) if '(part 1/' in (c.get('section_path') or '')]
-    assert len(starts) == 2
-    expected = [chunks[starts[0]:starts[1]], chunks[starts[1]:]]
-    assert all(len(group) > 1 for group in expected)
-    for ordering in (chunks, chunks[::-1]):
-        groups = group_logical_sections(ordering)
-        assert sorted([[c['content'] for c in group] for group in groups]) == sorted(
-            [[c['content'] for c in group] for group in expected])
-
-
-def test_split_section_identity_survives_edits_elsewhere_and_repeats_share_one_input(tmp_path):
-    from daecore.classifier.inputs import input_digest, section_input
-    from daecore.parsers import parse_sections
-    from daecore.retrieval.build.source import prepare_corpus_chunks
-
-    path = tmp_path / 'releases.md'
-    body = 'This section retains the rollback evidence. ' * 240
-    record = f'## Release\n\n{body}\n\n'
-    path.write_text(record, encoding='utf-8')
-
-    def groups():
-        return {(c.get('metadata') or {}).get('classification_group')
-                for c in parse_sections(path, 'docs', {}, tmp_path)} - {None}
-
-    before = groups()
-    assert len(before) == 1
-    path.write_text('## Earlier\n\nShort note.\n\n' + record, encoding='utf-8')
-    assert groups() == before  # an earlier insertion does not reclassify the section
-    path.write_text(record + record, encoding='utf-8')
-    repeated = parse_sections(path, 'docs', {}, tmp_path)
-    assert groups() == before
-
-    from daecore.config import Config, SourceConfig
-
-    config = Config(repo_root=tmp_path, config_path=None, index_path=tmp_path / 'index.db',
-                    embedder_model='test', reranker_model='test',
-                    sources=(SourceConfig(name='docs', path='releases.md'),))
-    prepare_corpus_chunks(config, repeated)
-    single = '\n\n'.join(c['content'] for c in repeated[:len(repeated) // 2])
-    assert {chunk["classifier_input_digest"] for chunk in repeated} == {input_digest(single)}
-    assert [section_input(group) for group in group_logical_sections(repeated)] == [single]
-
-
 def test_authored_part_labels_without_parser_identity_do_not_merge():
     chunks = [{'source_path': 'note.md', 'section_path': f'Heading (part {i}/2)', 'content': str(i)}
               for i in (1, 2)]

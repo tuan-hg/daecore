@@ -381,6 +381,60 @@ def test_source_link_crossing_a_passage_boundary_still_blocks_undo(served, tmp_p
     assert ([record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()) == before
 
 
+def test_a_native_hyperlink_to_the_replaced_memory_blocks_undo(served, index_and_store_write_authority):
+    """A native document keeps a hyperlink's destination outside its text, yet the link still relies on the memory."""
+    from contextlib import closing
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from daecore.config import Config, LiveReindexConfig, SourceConfig
+    from daecore.documents.identity import document_id
+    from daecore.retrieval.rebuild import build_global_index
+    from daecore.server.lifecycle import get_context
+    from daecore.storage.index import connections
+    from daecore.storage.index.document_reads import retained_document_texts
+    from daecore.workspace.registry import load_registry
+    from tests._authority_fixtures import sync_authority_with_registry
+    from tests._helpers.chunk_geometry import character_geometry
+    from tests._helpers.model_stubs import model_free_release_stack
+
+    tools, base, store = served
+    original, _replacement, _citing, _retired, _first, second = _return_to_retained(tools, store)
+    registry = load_registry()
+    root = Path(registry.get('ws-test').root_path)
+    path = root / 'policy.html'
+    path.write_text(f'<html><body><p>See <a href="{shown(original.id)}">the earlier port policy</a>.</p></body></html>',
+                    encoding='utf-8')
+    sync_authority_with_registry({'ws-test': f'[[workspace."ws-test".sources]]\nname = "docs"\npath = "{path.name}"\n'})
+    served_config = get_context().config()
+    config = Config(repo_root=root, config_path=None, index_path=base,
+                    memory_root=served_config.memory_root, workspace_id='ws-test',
+                    embedder_model=served_config.embedder_model, reranker_model=served_config.reranker_model,
+                    live_reindex=LiveReindexConfig(), sources=(SourceConfig(name='docs', path=path.name),))
+
+    class Embedder:
+        def embed(self, texts, **_options):
+            return [[1., 0., 0.] for _ in texts]
+
+        def close(self):
+            pass
+
+    geometry = character_geometry(1024)
+    with model_free_release_stack(geometry=geometry), patch('daecore.retrieval.embedders.make_embedder',
+                                                            return_value=Embedder()):
+        projected = build_global_index(config, registry, cold=True)
+    assert 'publication_incomplete' not in projected, projected
+    with closing(connections.open_db(base)) as connection:
+        retained = [text for _unit, identity, _format, _digest, text in retained_document_texts(connection)
+                    if identity == document_id('ws-test', path.name)]
+    # The document's text holds the link's words only; its destination is a unit of its own.
+    assert retained and shown(original.id) not in retained[0] and any(shown(original.id) in text for text in retained)
+    before = [record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()
+    result = shown_packet(tools['revert_correction'](correction_id=second['correction_id'], model=None))
+    assert not result['ok'] and result['code'] == 'correction_has_dependents', result
+    assert ([record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()) == before
+
+
 @pytest.mark.parametrize('reject_receipt', [False, True])
 def test_source_publication_stays_pinned_until_the_tool_receipt_finishes(served, monkeypatch, reject_receipt):
     from concurrent.futures import ThreadPoolExecutor

@@ -145,12 +145,18 @@ disposition and these counts. Empty, unreadable, malformed and parsed outcomes
 are distinguishable. Some of these are returned outcomes rather than exceptions,
 so zero passages alone cannot establish that reading succeeded.
 
-PDF, Word, PowerPoint and HTML files are decoded first, and the
-[section walker](https://github.com/tuan-hg/daecore/blob/main/src/daecore/parsers/auto.py)
-cuts their projection. PDF pages and PowerPoint slides become named sections;
-Word and HTML sections retain source-block locations. Authored punctuation stays literal, so it cannot accidentally create
-Markdown headings, links or hidden HTML. The projection retains the original
-file hash, provider identity and explicit omissions alongside its text.
+PDF, Word, PowerPoint and HTML files are read by a
+[decoder](https://github.com/tuan-hg/daecore/blob/main/src/daecore/document_extraction/providers.py)
+in a process of its own, which returns the same document: literal text in
+units, the outline and the written links, and what it left out. PDF pages and
+PowerPoint slides take generated headings; Word and HTML keep their own, and
+every unit keeps its page, slide or source-block location. Nothing in the text
+is markup, so authored punctuation cannot create a heading or a link. The
+[parent](https://github.com/tuan-hg/daecore/blob/main/src/daecore/documents/native.py)
+checks every field of the result against one fixed form, with its counts and
+sizes bounded, before any of it is used, and refuses a result outside it. A
+damaged PDF or HTML page is read past its damage with a note; only an input
+the decoder cannot finish is refused.
 
 ## Parsing has explicit resource limits
 
@@ -177,19 +183,15 @@ selected file contributed all of its text.
 ## Sections and passages have different jobs
 
 The [packer](https://github.com/tuan-hg/daecore/blob/main/src/daecore/chunking/packer.py)
-cuts a text document along its sections: each passage opens with a short frame,
+cuts a document along its sections: each passage opens with a short frame,
 the file's title and the headings above it, followed by whole units of the
 document, and every passage records where each of its characters came from.
 Records keep their identifying row, record or line label. The frame is recorded
 explicitly, so display and citation know which characters are context and which
 are the file's own words.
 
-PDF, Word, PowerPoint and HTML sections are fitted by the
-[passage geometry](https://github.com/tuan-hg/daecore/blob/main/src/daecore/chunking/geometry.py),
-which checks the complete input against the selected tokenizer's envelope,
-including template overhead. Oversized material becomes bounded passages;
-overflow parents can retain the larger unit for reconstruction. The index records
-the geometry and embedding contract it used. A per-file update refuses a
+Every passage is checked against the selected tokenizers' envelope, including
+template overhead. The index records the packing and embedding contract it used. A per-file update refuses a
 mismatched contract and calls for a rebuild instead of mixing incompatible
 passage layouts or vectors in one searchable index. [How chunking works](chunking.md)
 explains the order of these steps, each method and the alternatives left out.
@@ -294,15 +296,10 @@ through parsing and document construction; newly required passages are embedded
 before the database write transaction begins. Deletion and unchanged-content
 paths do not need to load an embedder simply to remove or retain existing rows.
 
-Before projection, row preparation
-assembles each logical section in fragment order and hashes its exact UTF-8
-input. Every fragment, overflow parent and child passage carries that section's
-digest. An edit to an earlier fragment refreshes the digest on surviving rows of
-the same group, while preserving their unchanged text vectors.
-
-Document dates and their basis are also resolved during row preparation, once
-per document with a shared Git state for the build. A file update refreshes the
-date and basis on unchanged rows in the same transaction. Frontmatter `type:`
+Each passage carries the digest of the input its optional label is computed
+from. A file's date and its basis are resolved once per file, from the head of
+the reader's text and the repository's history, with one Git state shared by
+the build. Frontmatter `type:`
 has no structured interpretation; text retained in a passage remains ordinary
 source text.
 

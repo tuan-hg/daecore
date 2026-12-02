@@ -19,7 +19,6 @@ import pytest
 from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.documents.outline import HeadingLocator, match_heading
 from daecore.retrieval import file_ingest, rebuild
-from daecore.retrieval.build import source as build_source
 from daecore.storage.index import connections, document_writers, metadata, model_policy
 from daecore.storage.index import document_reads as documents
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
@@ -167,11 +166,9 @@ def test_per_file_and_cold_builds_record_identical_documents(workspace) -> None:
     assert [link.target for link in by_delta['docs/named.md'][0].links if link.kind == 'wiki'] == ['windows']
     assert by_delta['docs/architecture.md'] == first['docs/architecture.md']
 
-    with (patch.object(build_source, 'parse_source_path', wraps=build_source.parse_source_path) as parsed,
-          patch.object(file_ingest.packed_files, 'read_file', wraps=file_ingest.packed_files.read_file) as read):
+    with patch.object(file_ingest.packed_files, 'read_file', wraps=file_ingest.packed_files.read_file) as read:
         _build(cfg, cold=True)
-    assert ({call.args[1].relative_to(workspace).as_posix() for call in parsed.call_args_list}
-            | {call.kwargs['source_path'] for call in read.call_args_list}) == set(by_delta)
+    assert {call.kwargs['source_path'] for call in read.call_args_list} == set(by_delta)
     assert _documents(cfg) == by_delta
 
 
@@ -224,7 +221,6 @@ def test_the_freshness_watermark_predates_reading_the_sources(workspace, monkeyp
             return read(*args, **kwargs)
         return noted
 
-    monkeypatch.setattr(build_source, 'parse_source_path', noting_the_read(build_source.parse_source_path))
     monkeypatch.setattr(file_ingest.packed_files, 'read_file',
                         noting_the_read(file_ingest.packed_files.read_file))
     if scoped:

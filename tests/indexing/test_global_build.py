@@ -262,7 +262,7 @@ def test_sync_refreshes_only_the_workspace_edited_since_the_build(tmp_path):
 
 
 @pytest.mark.parametrize("change", [
-    "new-folder-document", "backdated-edit", "declared-only-edit", "parser-rules", "chunking-rules",
+    "new-folder-document", "backdated-edit", "declared-only-edit", "reader-rules", "chunking-rules",
     "source-settings",
 ])
 def test_sync_notices_what_a_whole_build_would_change(tmp_path, monkeypatch, change):
@@ -297,10 +297,10 @@ def test_sync_notices_what_a_whole_build_would_change(tmp_path, monkeypatch, cha
             "# Architecture\n\n## Reliability\n\nThe design keeps a durable receipt before replacing data.\n",
             encoding="utf-8",
         )
-    elif change == "parser-rules":
-        from daecore import parsers
+    elif change == "reader-rules":
+        from daecore.documents import readers
 
-        monkeypatch.setattr(parsers, "PARSER_CONTRACT_VERSION", parsers.PARSER_CONTRACT_VERSION + 1)
+        monkeypatch.setattr(readers, "READER_CONTRACT_VERSION", readers.READER_CONTRACT_VERSION + 1)
     elif change == "chunking-rules":
         from daecore.chunking import contract
 
@@ -323,11 +323,11 @@ def test_sync_notices_what_a_whole_build_would_change(tmp_path, monkeypatch, cha
         key = 'design/new.md' if change == 'new-folder-document' else 'docs/a.md'
         row = file_ledger.read_file(conn, 'ws-a', key)
         assert row.stored_fingerprint == sha256((repo / key).read_bytes()).hexdigest()
-        if change in ('parser-rules', 'source-settings'):
+        if change in ('reader-rules', 'source-settings'):
             owner, = resolve_workspace_policy(load_authority_document(), 'ws-a').sources
             assert row.stored_source_name == owner.name
-            from daecore.parsers import PARSER_CONTRACT_VERSION
-            assert json.loads(row.verdict_reader)['contract'] == PARSER_CONTRACT_VERSION
+            from daecore.documents.readers import READER_CONTRACT_VERSION
+            assert json.loads(row.verdict_reader)['contract'] == READER_CONTRACT_VERSION
 
 
 @BROKEN_STREAM_ERRORS

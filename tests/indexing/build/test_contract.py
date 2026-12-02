@@ -71,7 +71,7 @@ def test_each_semantic_field_changes_the_contract_digest() -> None:
     contract = _semantic_contract()
     changed = (
         replace(contract, index_schema_version=str(schema.SCHEMA_VERSION + 1)),
-        replace(contract, parser_contract_version=2),
+        replace(contract, reader_contract_version=2),
         replace(contract, chunking_contract_version=2),
         replace(contract, resolver_contract_version=2),
         replace(contract, resolved_config_sha256="6" * 64),

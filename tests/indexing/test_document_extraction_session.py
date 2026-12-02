@@ -8,12 +8,10 @@ from daecore.document_extraction import DocumentExtractionError, extract_documen
 from daecore.document_extraction import session as extraction
 from daecore.file_hash import sha256_file
 from daecore.input_budget import MemoryLimitExceeded, TimeLimitExceeded
-from daecore.parsers import source_text_overrides
-from daecore.parsers.auto import parse_auto_outcome
 from tests._helpers import extracted_documents as fixtures
 
 
-def test_session_reuses_decoder_and_results_without_merging_source_identity(tmp_path):
+def test_session_reuses_its_decoder_and_the_result_of_equal_bytes(tmp_path):
     first = fixtures.html(tmp_path / 'first.html')
     second = tmp_path / 'second.html'
     second.write_bytes(first.read_bytes())
@@ -22,18 +20,17 @@ def test_session_reuses_decoder_and_results_without_merging_source_identity(tmp_
         expected = extract_document(first, suffix='.html', sha256=sha256_file(first))
         assert session.extract(first, suffix='.html', sha256=sha256_file(first)) == expected
         child = session._resources.worker.child
-        with source_text_overrides(None, extraction_session=session):
-            one = parse_auto_outcome(first, 'docs', {}, tmp_path)
-            two = parse_auto_outcome(second, 'docs', {}, tmp_path)
-            assert one.input_text == two.input_text
-            assert one.chunks[0]['source_path'] != two.chunks[0]['source_path']
-            assert session._resources.worker.completed == 1
-            result = parse_auto_outcome(third, 'docs', {}, tmp_path)
-            assert result.disposition == 'parsed'
-            assert session._resources.worker.child is child
-            assert session._resources.worker.completed == 2
-        assert child.poll() == 0
+        # Another file with the same bytes takes the same result: a decoder's result names no path.
+        assert session.extract(second, suffix='.html', sha256=sha256_file(second)) == expected
+        assert 'path' not in json.dumps(expected.document) and str(first) not in json.dumps(expected.document)
+        assert session._resources.worker.completed == 1
+        result = session.extract(third, suffix='.pdf', sha256=sha256_file(third))
+        assert result.disposition == 'parsed'
+        assert session._resources.worker.child is child
+        assert session._resources.worker.completed == 2
+        assert child.poll() is None
         root = session._root
+    assert child.poll() == 0
     assert not root.exists()
 
 
@@ -48,7 +45,7 @@ def test_session_rejects_modified_bytes_even_with_the_same_claimed_identity(tmp_
         else:
             output, _ = session._results[('.html', digest)]
             data = json.loads(output.read_text(encoding='utf-8'))
-            data['text'] = 'Changed'
+            data['reason'] = 'Changed'
             output.write_text(json.dumps(data), encoding='utf-8')
         with pytest.raises(DocumentExtractionError, match='changed'):
             session.extract(path, suffix='.html', sha256=digest)
@@ -82,8 +79,7 @@ while sys.stdin.buffer.read(1) == b'.':
     path, suffix, digest, output = json.loads(open(request, 'rb').read())
     if served >= limit_from:
         with open(output, 'x', encoding='utf-8') as result:
-            json.dump({'input_sha256': digest, 'text': '',
-                       'extraction': {}, 'disposition': 'limit', 'cause': 'memory',
+            json.dump({'input_sha256': digest, 'document': None, 'disposition': 'limit', 'cause': 'memory',
                        'reason': 'document extraction memory limit exceeded'}, result)
     else:
         worker.extract(path, suffix, digest, output)
@@ -161,8 +157,7 @@ while sys.stdin.buffer.read(1) == b'.':
         time.sleep(120)
     else:
         with open(output, 'x', encoding='utf-8') as result:
-            json.dump({'input_sha256': digest, 'text': '',
-                       'extraction': {}, 'disposition': 'limit',
+            json.dump({'input_sha256': digest, 'document': None, 'disposition': 'limit',
                        'reason': 'PDF page limit exceeded (2,000 pages)'}, result)
     sys.stdout.buffer.write(b'.')
     sys.stdout.buffer.flush()
@@ -221,7 +216,7 @@ while sys.stdin.buffer.read(1) == b'.':
     path, suffix, digest, output = json.loads(open(request, 'rb').read())
     if served >= damaged_from:
         with open(output, 'x', encoding='utf-8') as result:
-            json.dump({'input_sha256': digest, 'text': '', 'extraction': {}, 'disposition': 'malformed',
+            json.dump({'input_sha256': digest, 'document': None, 'disposition': 'malformed',
                        'reason': 'malformed_document'}, result)
     else:
         worker.extract(path, suffix, digest, output)
@@ -258,19 +253,22 @@ def test_bytes_that_change_while_decoded_say_so(tmp_path):
     assert (changed.disposition, changed.reason, changed.cause) == ('malformed', 'source_changed', 'input_changed')
 
 
-def test_parse_cleanup_failure_is_not_hidden_by_a_handled_exception(monkeypatch):
-    session = extraction.ExtractionSession()
-    monkeypatch.setattr(session, 'stop_worker', lambda: (_ for _ in ()).throw(
-        DocumentExtractionError('injected stop refusal')))
+def test_a_copy_cleanup_failure_is_not_hidden_by_a_handled_exception(monkeypatch):
+    from daecore.document_extraction import decoder_copy
+
+    close = extraction.ExtractionSession.close
+
+    def refuse(self):
+        close(self)
+        raise DocumentExtractionError('injected stop refusal')
+
+    monkeypatch.setattr(extraction.ExtractionSession, 'close', refuse)
     try:
-        try:
-            raise RuntimeError('an unrelated failure the caller is handling')
-        except RuntimeError:
-            with pytest.raises(DocumentExtractionError, match='stop refusal'):
-                with source_text_overrides(None, extraction_session=session):
-                    pass
-    finally:
-        session.close()
+        raise RuntimeError('an unrelated failure the caller is handling')
+    except RuntimeError:
+        with pytest.raises(DocumentExtractionError, match='stop refusal'):
+            with decoder_copy():
+                pass
 
 
 def test_distinct_sessions_never_keep_two_decoder_heaps_alive(tmp_path):
@@ -339,9 +337,8 @@ def test_failed_finalizer_keeps_leases_until_the_next_decoder_retries_stop(tmp_p
         worker.close()
 
 
-@pytest.mark.parametrize('entry', ['parser', 'live document'])
 @pytest.mark.parametrize('failed_stop', [False, True])
-def test_a_checked_copy_is_kept_until_its_decoder_finishes(tmp_path, monkeypatch, entry, failed_stop):
+def test_a_checked_copy_is_kept_until_its_decoder_finishes(tmp_path, monkeypatch, failed_stop):
     from daecore.config import load_config
     from daecore.retrieval.build.source_selection import live_sources
     from daecore.subprocesses import python_command
@@ -362,8 +359,7 @@ def test_a_checked_copy_is_kept_until_its_decoder_finishes(tmp_path, monkeypatch
         return extract(self, raw_path, **kwargs)
 
     def read():
-        if entry == 'parser':
-            return parse_auto_outcome(path, 'docs', {}, root).input_text
+        # A proof reads a file through the ingestion step's own capture, as a build does.
         register_workspace(WorkspaceEntry('ws-a', 'Workspace', str(root)))
         sync_authority_with_registry()
         proof = live_sources(load_config(repo_root=root), load_registry())
@@ -403,13 +399,14 @@ def test_cleanup_reclaims_a_checked_parser_input_after_its_process_is_killed(tmp
     area = WorkArea(home)
     guide = fixtures.pdf(tmp_path / 'guide.pdf')
     ready = tmp_path / 'reading'
-    # Stop inside the native parser, after its input has been checked and before it starts a decoder.
+    # Stop after the document's copy has been checked and before a decoder reads it.
     script = """
 import sys
 from pathlib import Path
 from unittest.mock import patch
+from daecore.document_extraction import decode, decoder_copy
 from daecore.document_extraction.session import ExtractionSession
-from daecore.parsers.auto import parse_auto_outcome
+from daecore.source_capture import capture_source
 
 guide, ready = map(Path, sys.argv[1:])
 extract = ExtractionSession.extract
@@ -418,8 +415,10 @@ def reading(self, path, **kwargs):
     ready.touch()
     sys.stdin.buffer.read(1)
     return extract(self, path, **kwargs)
-with patch.object(ExtractionSession, 'extract', reading):
-    parse_auto_outcome(guide, 'docs', {}, guide.parent)
+with patch.object(ExtractionSession, 'extract', reading), decoder_copy() as copy:
+    with copy.open('xb') as target:
+        capture = capture_source(guide, root=guide.parent, destination=target)
+    decode(copy, suffix='.pdf', sha256=capture.sha256)
 """
     with subprocess.Popen([sys.executable, '-c', script, str(guide), str(ready)],
                           env={**os.environ, 'DAECORE_HOME': str(home)}, stdin=subprocess.PIPE) as child:

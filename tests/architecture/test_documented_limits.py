@@ -3,10 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from daecore.chunking.structural import SECTION_SPLIT_OVERLAP_CHARS
 from daecore.daemon.attachments import FINAL_DETACH_GRACE_SEC
 from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS
-from daecore.input_budget import MAX_SECTION_CHARS
 from daecore.model_ids import EMBEDDING_DIMENSION
 from daecore.retrieval.channel_fusion import RERANK_MAX
 from daecore.retrieval.dense import coarse_head
@@ -28,9 +26,7 @@ def _spelled(number: int) -> str:
 
 @pytest.mark.parametrize(('guide', 'statement'), [
     ('README.md', f'stops {FINAL_DETACH_GRACE_SEC:.0f} seconds after its last connection ends'),
-    ('chunking.md', f'holds at most {MAX_SECTION_CHARS:,} characters'),
     ('chunking.md', f'the limit is {RETRIEVAL_PASSAGE_TOTAL_TOKENS:,} tokens'),
-    ('chunking.md', f'repeat up to {SECTION_SPLIT_OVERLAP_CHARS} characters'),
     ('search.md', f"one bit for each of its embedding's {EMBEDDING_DIMENSION} dimensions"),
     ('search.md', f'A code takes {EMBEDDING_DIMENSION // 8} bytes'),
     ('search.md', f'a shortlist: {coarse_head(249_999):,} while fewer than 250,000 texts are eligible, '

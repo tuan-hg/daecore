@@ -61,10 +61,12 @@ def first_indexed(previous_dates: Mapping[tuple[str, str], PreviousDocumentDate]
 
 
 def document_for_reader(*, workspace_id: str, source_path: str, result: ReaderResult, corpus_date: str | None,
-                        date_basis: str | None, first_indexed_at: str) -> IndexedDocument:
+                        date_basis: str | None, first_indexed_at: str, extraction: dict | None = None
+                        ) -> IndexedDocument:
     """The document a reader's result gives: stored as the reader says, as text with its outline or as records.
 
-    Its text, outline and digest come from the reader's one decoding of the captured bytes.
+    Its text, outline and digest come from the reader's one decoding of the captured bytes. ``extraction`` names a
+    native document's decoder, the place of each heading in the original file, and what the decoder left out.
     """
     if result.storage_kind == 'records':
         outline = None
@@ -84,6 +86,7 @@ def document_for_reader(*, workspace_id: str, source_path: str, result: ReaderRe
         recorded_at=dates['recorded_at'],
         time_basis=dates['time_basis'],
         first_indexed_at=first_indexed_at,
+        extraction=extraction,
     )
     if document.format != result.storage_kind:
         raise AssertionError('the stored document format differs from its reader storage kind')

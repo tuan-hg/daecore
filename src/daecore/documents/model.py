@@ -38,11 +38,15 @@ class SourceLocation:
 
 @dataclass(frozen=True, slots=True)
 class TableCell:
+    """A cell's text, and the grid row and column it starts at. An inherited cell is the written copy of a cell that
+    spans rows, in a later row it covers, so its row and column are its origin's."""
+
     span: TextRange
     row: int
     column: int
     row_span: int = 1
     column_span: int = 1
+    inherited: bool = False
 
     def __post_init__(self):
         if min(self.row, self.column) < 0 or min(self.row_span, self.column_span) < 1:

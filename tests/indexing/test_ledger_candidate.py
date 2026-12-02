@@ -239,18 +239,18 @@ def test_a_passage_the_copy_holds_without_a_vector_gets_one(tmp_path):
 
 
 @pytest.mark.parametrize('cold', [False, True], ids=['a copy', 'an empty start'])
-def test_only_a_build_that_reads_every_file_replaces_the_parser_rules_stamp(tmp_path, cold):
+def test_only_a_build_that_reads_every_file_replaces_the_reader_rules_stamp(tmp_path, cold):
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     with closing(connections.open_db(workspaces.served_path())) as conn:
-        current = metadata.get_meta(conn, 'parser_contract_version')
+        current = metadata.get_meta(conn, 'reader_contract_version')
         # Rules some files not read since would still carry: a build that reads only what changed cannot replace them.
-        metadata.set_meta(conn, 'parser_contract_version', 'older')
+        metadata.set_meta(conn, 'reader_contract_version', 'older')
         conn.commit()
 
     candidate, _result = workspaces.candidate('ws-a', cold=cold)
 
     with closing(connections.open_db(candidate)) as conn:
-        assert metadata.get_meta(conn, 'parser_contract_version') == (current if cold else 'older')
+        assert metadata.get_meta(conn, 'reader_contract_version') == (current if cold else 'older')
 
 
 def test_a_deleted_files_passages_are_journaled_for_the_memory_service_to_drop(tmp_path):

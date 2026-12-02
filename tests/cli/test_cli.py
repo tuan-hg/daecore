@@ -38,15 +38,3 @@ class UniversalParserDefaultTests(unittest.TestCase):
         )
         cfg = load_config(toml)
         self.assertEqual(cfg.sources[0].parser, 'auto')
-
-    def test_only_auto_is_registered(self):
-        # `auto` is the only registered parser. The per-shape extractors are
-        # auto's internal dispatch targets, not registry entries a user selects.
-        from daecore.parsers import names as parser_names
-        registered = set(parser_names())
-        self.assertIn('auto', registered)
-        self.assertEqual(registered, {'auto'})
-
-
-if __name__ == '__main__':
-    unittest.main()

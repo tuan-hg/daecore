@@ -39,13 +39,23 @@ def record_dependency_texts(document_id: str, units: tuple[str, ...]):
         yield f'{document_id}/record/{ordinal}', hashlib.sha256(text.encode('utf-8')).hexdigest(), text
 
 
+def text_dependency_texts(document_id: str, text: str, links) -> tuple[tuple[str, str, str], ...]:
+    """A text document's units for a dependency proof: its text, and the targets of written links its text does not
+    hold. A native document's hyperlink keeps its destination outside the text, yet a memory it links to depends on
+    it as much as one the text names."""
+    units = [(document_id, hashlib.sha256(text.encode('utf-8')).hexdigest(), text)]
+    targets = '\n'.join(dict.fromkeys(link.target for link in links if link.target and link.target not in text))
+    if targets:
+        units.append((f'{document_id}/links', hashlib.sha256(targets.encode('utf-8')).hexdigest(), targets))
+    return tuple(units)
+
+
 def document_dependency_texts(document):
     """A parsed document's complete units for a dependency proof, as an index that stores it reads them back: unit
     ID, document ID, format, digest, text."""
     if document.outline is None:
         units = record_dependency_texts(document.id, document.record_units)
     else:
-        text = document.outline.text
-        units = ((document.id, hashlib.sha256(text.encode('utf-8')).hexdigest(), text),)
+        units = text_dependency_texts(document.id, document.outline.text, document.outline.links)
     for identity, digest, text in units:
         yield identity, document.id, document.format, digest, text

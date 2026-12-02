@@ -1,7 +1,6 @@
 """Fixed bounds for deterministic document extraction."""
 from __future__ import annotations
 
-TEXT_BYTES = 8 * 1024 * 1024
 RESULT_BYTES = 16 * 1024 * 1024
 WORKER_BYTES = 512 * 1024 * 1024
 WORKER_SECONDS = 30.0

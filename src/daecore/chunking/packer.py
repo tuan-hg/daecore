@@ -117,7 +117,7 @@ class _Units:
             else:
                 between = fit.empty
             self.gaps.append(between)
-            self.parts.append(Passage.literal(document, lo, hi))
+            self.parts.append(_unit_text(document, unit))
             previous = hi
         self.batch = fit.measure([p.text for p in self.parts], offset_tokenizer=fit.name)
         self.packing = UnitPacking(reader, fit, self.batch.totals, self.parts.__getitem__, self.gaps.__getitem__,
@@ -220,6 +220,27 @@ class _Units:
             for piece in self.packing.fill(first, own, frame):
                 yield path, duplicate, piece, entry if heading_alone else None
             ordinal += 1
+
+
+def _unit_text(document, unit) -> Passage:
+    """A unit's own text. A table cell copied into the rows its origin spans is generated text pointing to that
+    origin, so the passage reads the same while its runs tell the copy from the cell."""
+    inherited = [cell for cell in unit.cells if cell.inherited]
+    if not inherited:
+        return Passage.literal(document, unit.span.start, unit.span.end)
+    origins = {(cell.row, cell.column): cell.span for cell in unit.cells if not cell.inherited}
+    parts, cursor = [], unit.span.start
+    for cell in inherited:
+        origin = origins[(cell.row, cell.column)]
+        if cursor < cell.span.start:
+            parts.append(Passage.literal(document, cursor, cell.span.start))
+        if cell.span.start < cell.span.end:
+            parts.append(Passage.generated(document, document.text[cell.span.start:cell.span.end], 'inherited cell',
+                                           origin=(origin.start, origin.end)))
+        cursor = cell.span.end
+    if cursor < unit.span.end:
+        parts.append(Passage.literal(document, cursor, unit.span.end))
+    return Passage.join(*parts)
 
 
 def pack_text(reader: ReaderResult, *, counter: CompositeTotalTokenCounter,

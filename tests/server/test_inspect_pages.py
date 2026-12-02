@@ -552,10 +552,16 @@ def test_document_lookup_keeps_its_normalized_reference_when_paging(served):
 def test_extracted_document_pages_keep_source_locations(served, extension):
     tools, base, _store = served
     path = f'docs/extracted.{extension}'
-    text = '# Guide\n' + 'Extracted words.\n' * 2500
-    extraction = {'format': extension, 'class': 'native_text', 'contract': 1, 'input_sha256': 'a' * 64,
+    from tests._helpers.extracted_documents import native_outline
+
+    outline = native_outline(extension, 'Guide', 'Extracted words.\n' * 2500, {'page': 1})
+    text = outline.text
+    extraction = {'format': extension, 'class': 'native_text', 'contract': 2, 'input_sha256': 'a' * 64,
                   'sections': [{'heading': 'Guide', 'location': {'page': 1}}]}
-    _write(base, text, path=path, extraction=extraction)
+    with closing(connections.open_db(base)) as conn:
+        write_document(conn, IndexedDocument(workspace_id='ws-test', source_path=path, corpus_state='live',
+                                             input_sha256='a' * 64, outline=outline, extraction=extraction))
+        conn.commit()
     reference = heading_id('ws-test', path, ('Guide',), 0)
     pages = list(_pages(tools['inspect'], reference))
     assert len(pages) > 1 and ''.join(page['content'] for page, _ in pages) == text

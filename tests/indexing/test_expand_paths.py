@@ -11,7 +11,7 @@ from unittest import mock
 
 import pytest
 
-from daecore import eligibility, filesystem_walk, parsers
+from daecore import eligibility, filesystem_walk
 from daecore.filesystem_walk import (
     TraversalIssue,
     TraversalReport,
@@ -127,7 +127,9 @@ class ExpandPathTraversalTests(unittest.TestCase):
                     shutil.rmtree(Path(f"\\\\?\\{root}"), ignore_errors=True)
 
         self.assertEqual([path.name for path in paths], ["knowledge.md"])
-        self.assertNotIn("\\\\?\\", parsers.relpath(paths[0], root))
+        from daecore.retrieval.build.source import normalize_source_path
+
+        self.assertNotIn("\\\\?\\", normalize_source_path(paths[0], root))
 
 
 def _write(path: Path) -> Path:

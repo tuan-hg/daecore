@@ -28,11 +28,10 @@ from tests._helpers.native_import import _config, _grant_consent, _wire_home
 _WORKSPACE = 'ws-parity'
 _GUIDE_PATH = 'docs/guide.html'
 
-# One document covering every grouping rule: a short section, one that overflows
-# the passage window into a parent, a record the parser splits into parts, and
-# two sections under the same heading, which the reader numbers apart. A native
-# document keeps the parser's groups; a text format is packed, each passage a
-# unit of its own.
+# One document covering every grouping case: a short section, one that overflows
+# one passage, a section of many paragraphs, and two sections under the same
+# heading, which the reader numbers apart. Each packed passage is a label input
+# of its own.
 _PARAGRAPHS = [f'Paragraph {index} explains one step of the procedure. ' + 'detail ' * 120
                for index in range(16)]
 _GUIDE = ''.join((
@@ -143,13 +142,13 @@ def test_full_build_and_partial_record_update_bind_every_row_without_loading_the
         _build(config)
         before = _assert_input_digests(config)
         units = _stored_units(config)
-        assert any(unit['kind'] == 'parent' for unit in units)
-        assert sum('(part ' in (unit['section_path'] or '') for unit in units) >= 2
+        assert units and not any(unit['kind'] == 'parent' for unit in units)
 
         _update(config, document, _GUIDE_EDITED)
         updated = _assert_input_digests(config)
-        # An earlier part changed, so surviving rows of its group need a new key.
-        assert any(before[key] != updated[key] for key in before.keys() & updated.keys())
+        # The edited passages are replaced; a passage that kept its text keeps its key.
+        assert before.keys() - updated.keys() and updated.keys() - before.keys()
+        assert all(before[key] == updated[key] for key in before.keys() & updated.keys())
 
         _build(config)
         rebuilt = _assert_input_digests(config)

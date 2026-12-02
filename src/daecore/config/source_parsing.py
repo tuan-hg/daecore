@@ -14,10 +14,9 @@ _SOURCE_NAME_RE = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
 # The keys an operator may write in a source table. Admission provenance
 # (``origin``, ``origin_subtype``) is resolved by the build, never authored.
 SOURCE_KEYS = frozenset({'name', 'path', 'files', 'parser_options'})
-# The options the document readers and the parser read (tests/config/test_unknown_keys.py keeps
-# the two in step).
+# The options the document readers read (tests/config/test_unknown_keys.py keeps the two in step).
 PARSER_OPTION_KEYS = frozenset({
-    'chunking', 'csv_rows_per_chunk', 'date_field', 'date_from_filename',
+    'csv_rows_per_chunk', 'date_field', 'date_from_filename',
     'doc_title_from_first_h1', 'lead_field', 'title_field',
     'title_from_filename',
 })

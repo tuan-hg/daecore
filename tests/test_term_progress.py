@@ -269,7 +269,7 @@ class LiveLogBridgeTests(unittest.TestCase):
             live_region._acquire_live(captured)
             live_region._LIVE_RENDERERS[id(captured)] = SimpleNamespace(console=_FakeConsole())
             try:
-                logging.getLogger('daecore.parsers.auto').warning(
+                logging.getLogger('daecore.retrieval').warning(
                     'shape-detection ABSTAIN for %s', 'x.md')
             finally:
                 live_region._release_live(captured)
@@ -281,7 +281,7 @@ class LiveLogBridgeTests(unittest.TestCase):
         with mock.patch('sys.stderr', captured):
             live_region._acquire_live(captured)  # live slot held, console unavailable
             try:
-                logging.getLogger('daecore.parsers.auto').warning('plain warning')
+                logging.getLogger('daecore.retrieval').warning('plain warning')
             finally:
                 live_region._release_live(captured)
         self.assertEqual(captured.getvalue(), 'plain warning\n')
@@ -315,7 +315,7 @@ class LiveLogBridgeTests(unittest.TestCase):
                     # above the row instead of a raw write landing on it.
                     self.assertIs(
                         live_region._LIVE_RENDERERS.get(id(out)), p._rich[0])
-                    logging.getLogger('daecore.parsers.auto').warning(
+                    logging.getLogger('daecore.retrieval').warning(
                         'shape-detection ABSTAIN for r.md')
                 finally:
                     p.close()
@@ -456,7 +456,7 @@ class LiveLogBridgeTests(unittest.TestCase):
                     self.assertIn('shape-detection non-confident files: 1', errors.getvalue())
                     self.assertNotIn('shape-detection ABSTAIN for x.md', out.getvalue())
 
-    def _tagged(self, logger_name='daecore.parsers.auto'):
+    def _tagged(self, logger_name='daecore.retrieval'):
         """Emit one aggregation-tagged warning (the per-file mirror shape)."""
         logging.getLogger(logger_name).warning(
             'shape-detection ABSTAIN for x.md', extra={

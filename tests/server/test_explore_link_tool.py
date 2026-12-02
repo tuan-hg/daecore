@@ -110,12 +110,15 @@ def test_a_walk_serves_its_page_in_one_validated_packet(tool):
 def test_extracted_document_walk_is_compact_and_inspection_keeps_source_metadata(tool, extension):
     from daecore.memory.evidence_inspection import inspect_evidence
     path = f'docs/extracted.{extension}'
-    extraction = {'format': extension, 'class': 'native_text', 'contract': 1, 'input_sha256': 'a' * 64,
+    from tests._helpers.extracted_documents import native_outline
+
+    extraction = {'format': extension, 'class': 'native_text', 'contract': 2, 'input_sha256': 'a' * 64,
                   'sections': [{'heading': 'Guide', 'location': {'page': 1}}]}
     with closing(connections.open_db(tool.base)) as conn:
         write_document(conn, IndexedDocument(
             workspace_id=WS, source_path=path, corpus_state='live', input_sha256='a' * 64,
-            outline=outline_document(GUIDE, markdown=True), extraction=extraction,
+            outline=native_outline(extension, 'Guide', 'Run the installer twice.', {'page': 1}),
+            extraction=extraction,
         ))
         conn.commit()
     packet = _packet(tool, root=path + '#guide')

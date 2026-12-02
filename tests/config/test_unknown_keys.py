@@ -64,7 +64,7 @@ CURRENT = {
     'workspace."ws-a".discovery': ('enabled',),
     'workspace."ws-a".sources[0]': ('name', 'path', 'files', 'parser_options'),
     'workspace."ws-a".sources[0].parser_options': (
-        'chunking', 'csv_rows_per_chunk', 'date_field', 'date_from_filename',
+        'csv_rows_per_chunk', 'date_field', 'date_from_filename',
         'doc_title_from_first_h1', 'lead_field', 'title_field', 'title_from_filename',
     ),
 }
@@ -81,7 +81,7 @@ RETIRED = {
     'workspace."ws-a".discovery': ('cascade',),
     'workspace."ws-a".sources[0]': ('purpose', 'examples', 'embedding_eligible', 'parser',
                                     'reconstitute', 'origin', 'origin_subtype', 'sealed'),
-    'workspace."ws-a".sources[0].parser_options': ('labels',),
+    'workspace."ws-a".sources[0].parser_options': ('labels', 'chunking'),
 }
 
 
@@ -134,7 +134,6 @@ name = "docs"
 path = "docs"
 files = ["*.md"]
 [workspace."ws-a".sources.parser_options]
-chunking = "paragraph"
 csv_rows_per_chunk = 10
 date_field = "date"
 date_from_filename = true
@@ -168,10 +167,12 @@ path = "notes"
 files = ["*.md"]
 [workspace."ws-a".sources.parser_options]
 labels = ["Fix"]
+chunking = "paragraph"
 title_field = "name"
 ''', source=None)
 
-    assert doc.unknown_keys == ('workspace."ws-a".sources[0].parser_options.labels',)
+    assert doc.unknown_keys == ('workspace."ws-a".sources[0].parser_options.chunking',
+                                'workspace."ws-a".sources[0].parser_options.labels')
     assert dict(doc.stanzas['ws-a'].sources[0].parser_options) == {'title_field': 'name'}
 
 

@@ -1,8 +1,8 @@
 """A file read through its document reader and packed: the passages and document the index stores for it.
 
-The ingestion step reads every file of these formats here, and a proof that needs such a file's document reads it
-the same way, so the file's text, date, notes, passages and document all come from one decoding of the captured
-bytes. Other formats keep the parser path until they have a reader.
+The ingestion step reads every file here, and a proof that needs a file's document reads it the same way, so the
+file's text, date, notes, passages and document all come from one reading of the captured bytes. A PDF, Word,
+PowerPoint or HTML file is read by the decoder, in a process of its own, and its result is checked before use.
 """
 from __future__ import annotations
 
@@ -11,14 +11,14 @@ import logging
 from collections import Counter
 from contextlib import closing, nullcontext
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from daecore.chunk_identity import passage_content_hash
 from daecore.chunking.packer import PackedFile, pack_text
 from daecore.chunking.record_packer import pack_records
 from daecore.classifier.inputs import input_digest, section_input
-from daecore.documents.model import ReaderResult
-from daecore.documents.ranges import Passage
+from daecore.documents.model import ReaderResult, SourceLocation
+from daecore.documents.ranges import DocumentText, Passage
 from daecore.documents.readers import FileReader, file_reader
 from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY
 from daecore.file_read import ReadFailed
@@ -41,11 +41,12 @@ _DATE_HEAD_CHARS = 4096
 _FRAME_ROLES = frozenset({'title lead', 'heading path'})
 # Lines a JSON Lines reader leaves out, under the counts the parsers kept for the records they could not read.
 _COUNTED_OMISSIONS = {'malformed JSON line': 'malformed_records', 'non-object JSON line': 'skipped_records'}
-_RECOVERED_REASONS = {'duplicate key': 'duplicate key', 'Markdown nesting limit reached': 'nesting limit'}
+_RECOVERED_REASONS = {'duplicate key': 'duplicate key', 'Markdown nesting limit reached': 'nesting limit',
+                      'PDF_damaged_structure': 'damaged PDF structure', 'HTML_markup_errors': 'markup errors'}
 
 
-def reader_for(source, source_path: str) -> FileReader | None:
-    """The reader for one file of this source, or None while its format keeps the parser path."""
+def reader_for(source, source_path: str) -> FileReader:
+    """The reader for one file of this source."""
     return file_reader(source_path, declared=source.origin != 'discovered')
 
 
@@ -84,10 +85,14 @@ def read_file(reader: FileReader, copy: Path, *, size: int, sha256: str, source,
     that cannot be read now or holds other bytes raises ``ReadFailed``; a limit, the reader's or the packer's, raises
     ``DocumentLimitExceeded`` with its cause.
     """
+    options = dict(source.parser_options or {})
     with parsing_budget(source_path):
-        raw = _captured_bytes(reader, copy, size, sha256)
-        with stage('structure'):
-            result = reader.read(raw, source_path, dict(source.parser_options or {}))
+        if reader.decoded:
+            result = _decoded(copy, sha256=sha256, source_path=source_path, options=options)
+        else:
+            raw = _captured_bytes(reader, copy, size, sha256)
+            with stage('structure'):
+                result = reader.read(raw, source_path, options)
         if result.disposition == 'limit':
             _raise_limit(source_path, result.cause, result.reason)
         if not reader.charges_input:
@@ -99,7 +104,7 @@ def read_file(reader: FileReader, copy: Path, *, size: int, sha256: str, source,
                 packed = _pack(reader, result, source, geometry, workspace_id=workspace_id, source_path=source_path)
     if packed is not None and packed.limit is not None:
         _raise_limit(source_path, packed.limit.cause, packed.limit.reason)
-    outcome = _outcome(result, raw)
+    outcome = _outcome(result, size)
     if (outcome.disposition != 'parsed' or outcome.skipped_records or outcome.malformed_records
             or outcome.omissions):
         logging.getLogger(__name__).warning(
@@ -133,6 +138,42 @@ def _captured_bytes(reader: FileReader, copy: Path, size: int, sha256: str) -> b
     return raw
 
 
+def _decoded(copy: Path, *, sha256: str, source_path: str, options) -> ReaderResult:
+    """A native document as its decoder read the copy, once its result passed the native form.
+
+    A copy that changed while the decoder read it raises ``ReadFailed``; a result outside the form, or one whose
+    outcome its units contradict, refuses the reply, as an answer the parent will not use. A limit, a crash or a
+    decoder that cannot start raises from the decoder's session.
+    """
+    from daecore.document_extraction import decode
+    from daecore.document_extraction.providers import document_format
+    from daecore.document_extraction.result import DecoderReplyRefused
+    from daecore.documents.native import NativeResultRefused, read_native
+
+    path = PurePosixPath(source_path)
+    digest = bytes.fromhex(sha256)
+    extracted = decode(copy, suffix=path.suffix.lower(), sha256=sha256)
+    if extracted.cause == 'input_changed':
+        raise ReadFailed('input_changed')
+    if extracted.document is None:
+        return ReaderResult(DocumentText.native('', input_digest=digest), 'text', disposition=extracted.disposition,
+                            reason=extracted.reason)
+    with stage('structure'):
+        try:
+            result = read_native(extracted.document, format=document_format(path.suffix), input_digest=digest,
+                                 options=options, stem=path.stem)
+        except NativeResultRefused as exc:
+            raise DecoderReplyRefused(f'{source_path}: {exc}', input_sha256=sha256) from exc
+    if result.disposition != extracted.disposition:
+        # A reply that says it read text yet holds none, or the reverse, says nothing certain about the document.
+        raise DecoderReplyRefused(f'{source_path}: the decoder answered {extracted.disposition} for a document '
+                                  f'its units make {result.disposition}', input_sha256=sha256)
+    # The decoded text is held here, charged as the parser charged it.
+    text = result.document.text
+    charge(allocation=len(text) * 8, work=len(text))
+    return result
+
+
 def _pack(reader: FileReader, result: ReaderResult, source, geometry, *, workspace_id: str,
           source_path: str) -> PackedFile:
     """Records by record, keeping a CSV source's rows per passage; any other format section by section."""
@@ -150,10 +191,10 @@ def _raise_limit(source_path: str, cause: str | None, reason: str | None):
     raise limit
 
 
-def _outcome(result: ReaderResult, raw: bytes) -> ReadOutcome:
+def _outcome(result: ReaderResult, size: int) -> ReadOutcome:
     reason = result.reason
     if result.disposition == 'empty' and reason is None:
-        reason = 'no_indexable_content' if raw else 'empty_input'
+        reason = 'no_indexable_content' if size else 'empty_input'
     document = result.document
     counted = Counter()
     omissions = set()
@@ -207,7 +248,8 @@ def _document(read: PackedRead, dated: tuple[str | None, str | None], *, corpus:
     first_seen = corpus.first_indexed(workspace_id=workspace_id, source_path=source_path,
                                       input_sha256=read.outcome.input_content_hash)
     return document_for_reader(workspace_id=workspace_id, source_path=source_path, result=read.result,
-                               corpus_date=dated[0], date_basis=dated[1], first_indexed_at=first_seen)
+                               corpus_date=dated[0], date_basis=dated[1], first_indexed_at=first_seen,
+                               extraction=_extraction(read.result, source_path))
 
 
 def stored_file(config, source, read: PackedRead, *, corpus: CorpusPass, workspace_id: str, source_path: str,
@@ -235,6 +277,7 @@ def stored_file(config, source, read: PackedRead, *, corpus: CorpusPass, workspa
         'content_revision_id': revision.content_revision_id, 'content_blob_id': revision.content_blob_id,
         'date': result.date, 'title': result.title, 'updated_at': first_seen,
     }
+    extraction = document.extraction
     ordinals: dict[str, int] = {}
     rows = []
     for packed in read.packed.passages:
@@ -254,7 +297,68 @@ def stored_file(config, source, read: PackedRead, *, corpus: CorpusPass, workspa
             'classifier_input_digest': input_digest(section_input([{'section_path': section, 'content': text}])),
             'corpus_date': corpus_date, CORPUS_DATE_BASIS_KEY: basis,
         })
+        if extraction is not None:
+            # Where a native passage's text lies in the original file: its pages, slides, or the blocks of a part.
+            units = result.units[packed.unit_range[0]:packed.unit_range[1]]
+            rows[-1]['metadata'] = {'source_document': {
+                'format': extraction['format'], 'class': extraction['class'], 'provider': extraction['provider'],
+                'input_sha256': read.outcome.input_content_hash,
+                'locations': _locations(unit.location for unit in units), 'omissions': extraction['omissions'],
+            }}
     return rows, document
+
+
+def _extraction(result: ReaderResult, source_path: str) -> dict | None:
+    """A native document's decoder, the place in the file of each of its headings, and what it left out: each reason,
+    and each note with its measure, extent and place. None for a file no decoder reads."""
+    from daecore.document_extraction.providers import decoder_identity, document_format
+    from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
+
+    suffix = PurePosixPath(source_path).suffix.lower()
+    if suffix not in DOCUMENT_EXTRACTION_SUFFIXES:
+        return None
+    format = document_format(suffix)
+    starts = {unit.span.start: unit for unit in result.units if unit.kind == 'heading'}
+    notes = []
+    for note in result.notes:
+        if note.kind == 'omission':
+            place = {name: value for name in ('page', 'slide', 'part', 'block')
+                     if (value := getattr(note.location, name)) is not None}
+            notes.append({'reason': note.reason, 'measure': note.measure, 'extent': note.extent,
+                          **({'location': place} if place else {})})
+    return {
+        'format': format, **decoder_identity(format),
+        'sections': [{'heading': section.title, 'location': _locations([starts[section.span.start].location])[0]}
+                     for section in result.outline],
+        'omissions': sorted({note['reason'] for note in notes}),
+        'omission_notes': notes,
+    }
+
+
+def _locations(locations) -> list[dict]:
+    """Places in a native file, in order, each page or slide once and each part's blocks as one range."""
+    places: list[dict] = []
+    for location in locations:
+        location: SourceLocation
+        if location.page is not None:
+            place = {'page': location.page, 'block': 1}
+        elif location.slide is not None:
+            place = {'slide': location.slide}
+        elif location.part is not None:
+            last = places[-1] if places else None
+            if last is not None and last.get('part') == location.part:
+                last['block_end'] = max(last['block_end'], location.block or 1)
+                continue
+            place = {'part': location.part, 'block_start': location.block or 1, 'block_end': location.block or 1}
+        else:
+            last = places[-1] if places else None
+            if last is not None and 'element_start' in last:
+                last['element_end'] = max(last['element_end'], location.block or 1)
+                continue
+            place = {'element_start': location.block or 1, 'element_end': location.block or 1}
+        if not places or places[-1] != place:
+            places.append(place)
+    return places
 
 
 def _frame_length(passage: Passage) -> int:

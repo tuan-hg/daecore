@@ -117,6 +117,27 @@ def test_each_text_format_is_stored_as_its_reader_and_the_packer_give_it(tmp_pat
         assert whole == result.document.text
 
 
+def test_a_native_documents_record_keeps_each_omission_with_its_measure_extent_and_place(tmp_path):
+    import io
+
+    from docx import Document
+
+    document = Document()
+    document.add_paragraph('Visible words ').add_run('SECRET').font.hidden = True
+    document.add_paragraph('More words ').add_run('HIDDEN_TOO').font.hidden = True
+    saved = io.BytesIO()
+    document.save(saved)
+    root = _workspaces(tmp_path, **{'ws-a': {'hidden.docx': saved.getvalue()}})['ws-a']
+    stored, _whole = _document(root, 'hidden.docx')
+    assert stored.extraction['omissions'] == ['Word_hidden_text']
+    assert stored.extraction['omission_notes'] == [
+        {'reason': 'Word_hidden_text', 'measure': 'characters', 'extent': len('SECRET'),
+         'location': {'part': 'word/document.xml', 'block': 1}},
+        {'reason': 'Word_hidden_text', 'measure': 'characters', 'extent': len('HIDDEN_TOO'),
+         'location': {'part': 'word/document.xml', 'block': 2}},
+    ]
+
+
 def test_a_heading_past_the_sixth_level_keeps_its_level(tmp_path):
     root = _workspaces(tmp_path, **{'ws-a': {'deep.org': _FILES['deep.org']}})['ws-a']
 
@@ -126,13 +147,17 @@ def test_a_heading_past_the_sixth_level_keeps_its_level(tmp_path):
     assert [(entry.level, entry.title, entry.slug) for entry in document.entries[1:]][-1] == (7, 'Seven', 'seven')
 
 
-def test_a_native_document_keeps_its_parser_reader(tmp_path):
+def test_a_native_document_names_its_reader_and_its_decoder(tmp_path):
+    from daecore.document_extraction.providers import decoder_identity
+
     page = b'<html><body><h1>Guide</h1><p>A page the document reader reads.</p></body></html>'
     root = _workspaces(tmp_path, **{'ws-a': {'guide.html': page}})['ws-a']
 
     with closing(connections.open_db(load_config(repo_root=root).index_path)) as conn:
         row = file_ledger.read_file(conn, 'ws-a', 'docs/guide.html')
-    assert row.verdict == 'indexed' and json.loads(row.verdict_reader)['parser'] == 'auto'
+    reader = json.loads(row.verdict_reader)
+    assert row.verdict == 'indexed' and (reader['reader'], reader['decoder']) == ('native', decoder_identity('html'))
+    assert 'parser' not in reader
 
 
 def _ledger(root, name: str):

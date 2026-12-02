@@ -7,8 +7,9 @@ import zipfile
 
 import pytest
 
-from daecore.parsers.auto import parse_auto_outcome
+from daecore.documents.outline import explicit_text_outline
 from tests._helpers import extracted_documents as fixtures
+from tests._helpers.extracted_documents import decoded
 
 pytestmark = pytest.mark.ci
 
@@ -51,26 +52,28 @@ except MemoryError:
 def test_document_text_keeps_original_identity_and_locations(tmp_path, suffix):
     factory = getattr(fixtures, 'html' if suffix == 'htm' else suffix)
     path = factory(tmp_path / f'guide.{suffix}')
-    outcome = parse_auto_outcome(path, 'guides', {}, tmp_path)
+    outcome = decoded(path)
 
     assert outcome.disposition == 'parsed', outcome.reason
-    assert outcome.input_content_hash == hashlib.sha256(path.read_bytes()).hexdigest()
-    assert outcome.extraction['format'] == ('html' if suffix == 'htm' else suffix)
-    assert fixtures.TEXT in outcome.input_text
-    assert outcome.chunks
-    assert all(chunk['source_path'] == path.name for chunk in outcome.chunks)
-    assert all(chunk['metadata']['source_document']['locations'] for chunk in outcome.chunks)
-    assert 'NEVER' not in outcome.input_text
+    assert outcome.result.document.input_digest == hashlib.sha256(path.read_bytes()).digest()
+    assert fixtures.TEXT in outcome.text
+    # Every unit names its place in the original file: a page, a slide, or a block of a part.
+    assert outcome.result.units and all(
+        unit.location.page or unit.location.slide or unit.location.block for unit in outcome.result.units)
+    assert 'NEVER' not in outcome.text
 
 
 def test_office_tables_headers_footers_and_speaker_notes(tmp_path):
-    word = parse_auto_outcome(fixtures.docx(tmp_path / 'word.docx'), 'guides', {}, tmp_path)
-    slides = parse_auto_outcome(fixtures.pptx(tmp_path / 'slides.pptx'), 'guides', {}, tmp_path)
-    assert 'Operations handbook' in word.input_text
-    assert 'Internal procedures' in word.input_text
-    assert 'Restore the previous deployment' in word.input_text
-    assert 'Speaker notes:' in slides.input_text
-    assert 'Confirm the replacement is healthy before switching.' in slides.input_text
+    word = decoded(fixtures.docx(tmp_path / 'word.docx'))
+    slides = decoded(fixtures.pptx(tmp_path / 'slides.pptx'))
+    assert 'Operations handbook' in word.text
+    assert 'Internal procedures' in word.text
+    assert 'Rollback | Restore the previous deployment' in word.text
+    assert [(s.title, s.level) for s in word.result.outline] == [('Release policy', 1), ('Header', 1), ('Footer', 1)]
+    assert 'Speaker notes:' in slides.text
+    assert 'Confirm the replacement is healthy before switching.' in slides.text
+    note = next(unit for unit in slides.result.units if unit.kind == 'note')
+    assert slides.text[note.span.start:note.span.end] == 'Confirm the replacement is healthy before switching.'
 
 
 def _replace_part(path, part, content):
@@ -107,29 +110,107 @@ def test_word_final_text_includes_insertions_and_excludes_deletions(tmp_path):
     document.element.body.insert(1, inserted)
     document.save(path)
 
-    outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert 'Keep the rollback package.' in outcome.input_text
-    assert 'Inserted paragraph remains current.' in outcome.input_text
-    assert 'WITHDRAWN' not in outcome.input_text
+    outcome = decoded(path)
+    assert 'Keep the rollback package.' in outcome.text
+    assert 'Inserted paragraph remains current.' in outcome.text
+    assert 'WITHDRAWN' not in outcome.text
+
+
+def test_word_text_hidden_by_its_own_setting_is_left_out_and_counted(tmp_path):
+    from docx import Document
+
+    path = tmp_path / 'hidden.docx'
+    document = Document()
+    paragraph = document.add_paragraph('Visible words ')
+    paragraph.add_run('SECRET_HIDDEN_WORDS').font.hidden = True
+    paragraph.add_run('and more visible words.')
+    shown = document.add_paragraph('A run hidden and then shown again.')
+    shown.runs[0].font.hidden = False
+    document.save(path)
+
+    outcome = decoded(path)
+    assert 'Visible words and more visible words.' in outcome.text
+    assert 'A run hidden and then shown again.' in outcome.text
+    assert 'SECRET' not in outcome.text
+    [note] = [note for note in outcome.result.notes if note.reason == 'Word_hidden_text']
+    assert (note.kind, note.extent, note.measure) == ('omission', len('SECRET_HIDDEN_WORDS'), 'characters')
+    assert note.location.part == 'word/document.xml' and note.location.block == 1
+
+
+def test_word_text_hidden_by_a_style_is_left_out_unless_its_run_shows_it(tmp_path):
+    from docx import Document
+    from docx.enum.style import WD_STYLE_TYPE
+
+    path = tmp_path / 'styled.docx'
+    document = Document()
+    secret = document.styles.add_style('Secret', WD_STYLE_TYPE.CHARACTER)
+    secret.font.hidden = True
+    # A style based on a hiding style hides its text too.
+    document.styles.add_style('Also secret', WD_STYLE_TYPE.CHARACTER).base_style = secret
+    quiet = document.styles.add_style('Quiet', WD_STYLE_TYPE.PARAGRAPH)
+    quiet.font.hidden = True
+    paragraph = document.add_paragraph('Visible words ')
+    paragraph.add_run('CHARACTER_STYLE_WORDS', style='Secret')
+    paragraph.add_run('BASED_STYLE_WORDS', style='Also secret')
+    document.add_paragraph('PARAGRAPH_STYLE_WORDS', style='Quiet')
+    shown = document.add_paragraph('', style='Quiet').add_run('A run its paragraph style hides, shown again.')
+    shown.font.hidden = False
+    document.save(path)
+
+    outcome = decoded(path)
+    assert outcome.text == 'Visible words\n\nA run its paragraph style hides, shown again.'
+    hidden = sum(note.extent for note in outcome.result.notes if note.reason == 'Word_hidden_text')
+    assert hidden == len('CHARACTER_STYLE_WORDS' 'BASED_STYLE_WORDS' 'PARAGRAPH_STYLE_WORDS')
+
+
+def test_a_word_header_holding_only_hidden_text_is_not_named(tmp_path):
+    from docx import Document
+
+    path = tmp_path / 'header.docx'
+    document = Document()
+    document.add_paragraph('Body words.')
+    header = document.sections[0].header.paragraphs[0]
+    header.add_run('HIDDEN_HEADER_WORDS').font.hidden = True
+    document.save(path)
+
+    outcome = decoded(path)
+    assert outcome.text == 'Body words.' and outcome.result.outline == ()
 
 
 def test_pdf_partial_coverage_empty_text_and_passwords(tmp_path):
     from pypdf import PdfReader, PdfWriter
 
     mixed = fixtures.pdf(tmp_path / 'mixed.pdf', (fixtures.TEXT, ''))
-    result = parse_auto_outcome(mixed, 'docs', {}, tmp_path)
+    result = decoded(mixed)
     assert result.disposition == 'parsed'
-    assert 'pages_without_text' in result.extraction['omissions']
-    assert result.extraction['omitted_locations']['pages'] == [2]
+    [missing] = [note for note in result.result.notes if note.reason == 'pages_without_text']
+    assert (missing.location.page, missing.extent, missing.measure) == (2, 1, 'pages')
+    # A page with no text makes no heading: only page 1 is in the outline.
+    assert [s.title for s in result.result.outline] == ['Page 1']
     empty = fixtures.pdf(tmp_path / 'empty.pdf', ('',))
-    assert parse_auto_outcome(empty, 'docs', {}, tmp_path).reason == 'no_text_layer'
+    assert decoded(empty).reason == 'no_text_layer'
     locked = tmp_path / 'locked.pdf'
     writer = PdfWriter(clone_from=PdfReader(mixed))
     writer.encrypt('test-only-password')
     writer.write(locked)
-    refused = parse_auto_outcome(locked, 'docs', {}, tmp_path)
-    assert (refused.disposition, refused.reason) == ('unsupported', 'password_protected')
-    assert not refused.chunks
+    refused = decoded(locked)
+    assert (refused.disposition, refused.reason, refused.result) == ('unsupported', 'password_protected', None)
+
+
+def test_a_pdf_the_strict_read_refuses_is_read_past_its_damage_with_a_note(tmp_path):
+    path = fixtures.pdf(tmp_path / 'damaged.pdf')
+    data = path.read_bytes()
+    pointer = re.search(rb'startxref\s+(\d+)', data)
+    # The cross-reference table no longer starts where the file says, which a strict read refuses.
+    path.write_bytes(data[:pointer.start(1)] + str(int(pointer[1]) + 7).encode() + data[pointer.end(1):])
+
+    outcome = decoded(path)
+    assert outcome.disposition == 'parsed', outcome.reason
+    assert fixtures.TEXT in outcome.text
+    assert outcome.recovered == {'PDF_damaged_structure'}
+    # An input even a tolerant read cannot finish is still refused.
+    path.write_bytes(data.replace(b'%%EOF', b''))
+    assert (decoded(path).disposition, decoded(path).reason) == ('malformed', 'malformed_document')
 
 
 @pytest.mark.parametrize('suffix,body', [
@@ -141,16 +222,13 @@ def test_pdf_partial_coverage_empty_text_and_passwords(tmp_path):
 def test_document_filename_does_not_authorize_wrong_media(tmp_path, suffix, body):
     path = tmp_path / f'wrong.{suffix}'
     path.write_bytes(body)
-    outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert outcome.disposition == 'malformed'
-    assert outcome.reason == 'format_mismatch'
-    assert not outcome.chunks
+    outcome = decoded(path)
+    assert (outcome.disposition, outcome.reason, outcome.result) == ('malformed', 'format_mismatch', None)
 
 
 def test_a_wrong_office_family_is_refused(tmp_path):
     path = fixtures.docx(tmp_path / 'wrong.pptx')
-    result = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert result.reason == 'unsupported_Office_variant'
+    assert decoded(path).reason == 'unsupported_Office_variant'
 
 
 @pytest.mark.parametrize('case', ['entity', 'path', 'external', 'large_xml'])
@@ -172,14 +250,14 @@ def test_office_container_boundaries(tmp_path, case):
         _replace_part(path, 'word/_rels/document.xml.rels', rels)
     else:
         _replace_part(path, 'word/document.xml', b' ' * (8 * 1024 * 1024 + 1))
-        outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
-        assert (outcome.disposition, outcome.chunks) == ('unsupported', [])
+        outcome = decoded(path)
+        assert (outcome.disposition, outcome.result) == ('limit', None)
         assert outcome.reason == 'Office XML part size limit exceeded (8 MiB)'
         return
-    result = parse_auto_outcome(path, 'docs', {}, tmp_path)
+    result = decoded(path)
     if case == 'external':
         assert result.disposition == 'parsed'
-        assert 'Office_external_resources' in result.extraction['omissions']
+        assert 'Office_external_resources' in result.omissions
     else:
         assert result.disposition == 'malformed'
         assert result.reason == ('Office_DTD_or_entities' if case == 'entity' else 'unsafe_Office_part_path')
@@ -202,8 +280,8 @@ def test_damaged_office_compression_is_malformed(tmp_path, damage):
             central = data.find(b'PK\x01\x02', central + 4)
         data[central + 10:central + 12] = (99).to_bytes(2, 'little')
     path.write_bytes(bytes(data))
-    outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert (outcome.disposition, outcome.reason, outcome.chunks) == ('malformed', 'malformed_document', [])
+    outcome = decoded(path)
+    assert (outcome.disposition, outcome.reason, outcome.result) == ('malformed', 'malformed_document', None)
 
 
 def test_html_keeps_written_links_without_loading_resources(tmp_path):
@@ -214,11 +292,88 @@ def test_html_keeps_written_links_without_loading_resources(tmp_path):
                     f'<iframe src="{secret.as_uri()}"></iframe><object data="{secret.as_uri()}"></object>'
                     f'<img src="{secret.as_uri()}"><p hidden>HIDDEN_WORDS</p>'
                     '<p><a href="guide.pdf#page-1">Deployment guide</a></p></body></html>', encoding='utf-8')
-    outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert 'DO' not in outcome.input_text
-    assert 'HIDDEN' not in outcome.input_text
-    assert '[Deployment guide](<guide.pdf#page-1>)' in outcome.input_text
-    assert 'HTML_nontext_or_hidden_content' in outcome.extraction['omissions']
+    outcome = decoded(path)
+    assert 'DO' not in outcome.text
+    assert 'HIDDEN' not in outcome.text
+    [link] = outcome.result.links
+    assert outcome.text[link.span.start:link.span.end] == 'Deployment guide'
+    assert (link.target_kind, link.target, link.fragment) == ('path', 'guide.pdf', 'page-1')
+    assert 'HTML_nontext_or_hidden_content' in outcome.omissions
+
+
+def test_a_page_with_markup_errors_is_read_with_a_note(tmp_path):
+    path = tmp_path / 'broken.html'
+    # An end tag no element opened is an error libxml reads past.
+    path.write_text('<html><body><h1>Guide</h1><p>Kept words.</p></span></b><p>More words.</body></html>',
+                    encoding='utf-8')
+    outcome = decoded(path)
+    assert outcome.disposition == 'parsed', outcome.reason
+    assert 'Kept words.' in outcome.text and 'More words.' in outcome.text
+    assert outcome.recovered == {'HTML_markup_errors'}
+
+
+def test_a_page_with_a_main_region_reads_only_that_region(tmp_path):
+    path = tmp_path / 'site.html'
+    path.write_text('<html><body><nav>Home | About | NAVIGATION_WORDS</nav>'
+                    '<main><h1>Release</h1><p>The release keeps its rollback.</p></main>'
+                    '<footer>FOOTER_WORDS</footer></body></html>', encoding='utf-8')
+    outcome = decoded(path)
+    assert outcome.text == 'Release\n\nThe release keeps its rollback.'
+    [note] = [note for note in outcome.result.notes if note.reason == 'HTML_outside_main_region']
+    assert (note.kind, note.measure) == ('omission', 'characters')
+    assert note.extent == len('Home | About | NAVIGATION_WORDS') + len('FOOTER_WORDS')
+    # A page that marks no region is read whole.
+    path.write_text('<html><body><nav>Home</nav><h1>Release</h1><p>Words.</p></body></html>', encoding='utf-8')
+    whole = decoded(path)
+    assert 'Home' in whole.text and 'HTML_outside_main_region' not in whole.omissions
+
+
+def test_a_main_region_is_one_the_page_shows_and_its_elements_keep_the_pages_numbers(tmp_path):
+    path = tmp_path / 'site.html'
+    path.write_text('<html><body><nav><ul><li>Home</li><li>About</li></ul></nav>'
+                    '<div hidden><article><h1>Draft</h1></article></div>'
+                    '<article><h1>Topic</h1><p>Words.</p></article></body></html>', encoding='utf-8')
+    outcome = decoded(path)
+    # The hidden draft is no region; the region's elements are numbered over the whole page: html, body, nav,
+    # ul, two items, then the article, its heading and its paragraph.
+    assert outcome.text == 'Topic\n\nWords.'
+    assert [unit.location.block for unit in outcome.result.units] == [8, 9]
+
+
+def test_html_headings_and_blocks_inside_any_element_keep_their_structure(tmp_path):
+    path = tmp_path / 'cards.html'
+    path.write_text('<html><body>'
+                    '<figure><h2>Setup</h2><p>Alpha</p></figure>'
+                    '<details><summary>More</summary><h2>Install</h2><p>Run x</p></details>'
+                    '<a href="notes.html"><h2>Release notes</h2><p>Read them.</p></a>'
+                    '<ul><li><h3>Item title</h3><p>Item words.</p></li><li>Plain item</li></ul>'
+                    '<table><caption>Revenue</caption><tr><td>Total<details><summary>Q1</summary>42</details></td></tr>'
+                    '</table></body></html>', encoding='utf-8')
+    outcome = decoded(path)
+    assert [(s.title, s.level) for s in outcome.result.outline] == [
+        ('Setup', 2), ('Install', 2), ('Release notes', 2), ('Item title', 3)]
+    assert [outcome.text[u.span.start:u.span.end] for u in outcome.result.units if u.kind != 'heading'] == [
+        'Alpha', 'More', 'Run x', 'Read them.', 'Item words.', 'Plain item', 'Revenue', 'Total  Q1 42']
+    # The caption is the page's own words, read before its table's rows.
+    (table,) = [unit for unit in outcome.result.units if unit.kind == 'table']
+    assert outcome.text.index('Revenue') < table.span.start
+
+
+def test_html_row_spans_stay_inside_their_row_group(tmp_path):
+    path = tmp_path / 'groups.html'
+    path.write_text('<html><body><table><tbody><tr><th>Region</th><th>Total</th></tr>'
+                    '<tr><td rowspan="0">North</td><td>40</td></tr><tr><td>55</td></tr></tbody>'
+                    '<tbody><tr><td rowspan="3">South</td><td>9</td></tr></tbody>'
+                    '<tbody><tr><td>East</td><td>7</td></tr></tbody></table></body></html>', encoding='utf-8')
+    outcome = decoded(path)
+    # A span of 0 reaches its group's last row, and no span passes into the next group.
+    assert _cells(outcome) == [
+        ('Region', 0, 0, 1, 1, False), ('Total', 0, 1, 1, 1, False),
+        ('North', 1, 0, 2, 1, False), ('40', 1, 1, 1, 1, False),
+        ('North', 1, 0, 2, 1, True), ('55', 2, 1, 1, 1, False),
+        ('South', 3, 0, 1, 1, False), ('9', 3, 1, 1, 1, False),
+        ('East', 4, 0, 1, 1, False), ('7', 4, 1, 1, 1, False),
+    ]
 
 
 def test_powerpoint_line_breaks_groups_and_links(tmp_path):
@@ -237,17 +392,10 @@ def test_powerpoint_line_breaks_groups_and_links(tmp_path):
     run.text = 'Second line'
     run.hyperlink.address = 'guide.pdf'
     presentation.save(path)
-    outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert 'First line\n[Second line](<guide.pdf>)' in outcome.input_text
-
-
-def test_document_outcome_diagnostics_do_not_include_document_text(tmp_path):
-    path = fixtures.docx(tmp_path / 'private.docx')
-    result = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    # Inspection shows a document's extraction without its sections, the one part that holds its text.
-    diagnostic = json.dumps({key: value for key, value in result.extraction.items() if key != 'sections'})
-    assert fixtures.TEXT not in diagnostic
-    assert 'Release policy' not in diagnostic
+    outcome = decoded(path)
+    assert 'First line\nSecond line' in outcome.text
+    [link] = outcome.result.links
+    assert (outcome.text[link.span.start:link.span.end], link.target) == ('Second line', 'guide.pdf')
 
 
 def test_input_size_and_worker_timeout_leave_only_that_document_out(tmp_path, monkeypatch):
@@ -256,13 +404,13 @@ def test_input_size_and_worker_timeout_leave_only_that_document_out(tmp_path, mo
     path = tmp_path / 'large.pdf'
     with path.open('wb') as output:
         output.truncate(64 * 1024 * 1024 + 1)
-    outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert (outcome.disposition, outcome.chunks) == ('unsupported', [])
+    outcome = decoded(path)
+    assert (outcome.disposition, outcome.result) == ('limit', None)
     assert outcome.reason == 'input byte limit exceeded (64 MiB)'
     path = fixtures.pdf(tmp_path / 'slow.pdf')
     monkeypatch.setattr(limits, 'WORKER_SECONDS', .001)
-    outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert (outcome.disposition, outcome.chunks) == ('unsupported', [])
+    outcome = decoded(path)
+    assert (outcome.disposition, outcome.result, outcome.cause) == ('limit', None, 'time_limit')
     assert outcome.reason == 'document extraction time limit exceeded (0.001 seconds)'
 
 
@@ -274,12 +422,14 @@ def test_html_encoding_and_inline_links_preserve_authored_text(tmp_path, encodin
                       '<div>Café Zürich — <a href="policy.pdf">deployment policy</a>.</div>'
                       '<table><tr hidden><td>HIDDEN_TABLE_TEXT</td></tr>'
                       '<tr><td><p>Keep</p><p>rollback</p></td></tr></table></body></html>').encode(encoding))
-    result = parse_auto_outcome(path, 'docs', {}, tmp_path)
+    result = decoded(path)
     assert result.disposition == 'parsed', result.reason
-    assert 'Café Zürich — [deployment policy](<policy.pdf>).' in result.input_text
-    assert 'HIDDEN' not in result.input_text
-    assert 'Keeprollback' not in result.input_text
-    assert 'Keep' in result.input_text and 'rollback' in result.input_text
+    assert 'Café Zürich — deployment policy.' in result.text
+    [link] = result.result.links
+    assert (result.text[link.span.start:link.span.end], link.target) == ('deployment policy', 'policy.pdf')
+    assert 'HIDDEN' not in result.text
+    assert 'Keeprollback' not in result.text
+    assert 'Keep' in result.text and 'rollback' in result.text
 
 
 def test_word_deleted_rows_and_cells_are_not_current_text(tmp_path):
@@ -297,52 +447,112 @@ def test_word_deleted_rows_and_cells_are_not_current_text(tmp_path):
     table.rows[1]._tr.insert(0, properties)
     table.cell(2, 0)._tc.get_or_add_tcPr().append(OxmlElement('w:cellDel'))
     document.save(path)
-    result = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert 'Current row' in result.input_text
-    assert 'DELETED' not in result.input_text
+    result = decoded(path)
+    assert 'Current row' in result.text
+    assert 'DELETED' not in result.text
+
+
+def _cells(outcome):
+    table = next(unit for unit in outcome.result.units if unit.kind == 'table')
+    return [(outcome.text[c.span.start:c.span.end], c.row, c.column, c.row_span, c.column_span, c.inherited)
+            for c in table.cells]
+
+
+def test_merged_word_cells_keep_their_spans_and_label_the_rows_they_cover(tmp_path):
+    from docx import Document
+
+    path = tmp_path / 'merged.docx'
+    document = Document()
+    table = document.add_table(rows=3, cols=3)
+    for row, values in enumerate((('Region', 'Quarter', 'Total'), ('North', 'Q1', '40'), ('', 'Q2', '55'))):
+        for column, value in enumerate(values):
+            table.cell(row, column).text = value
+    table.cell(1, 0).merge(table.cell(2, 0))  # North spans two rows
+    table.cell(0, 1).merge(table.cell(0, 2))  # one heading over two columns
+    document.save(path)
+
+    outcome = decoded(path)
+    assert _cells(outcome) == [
+        ('Region', 0, 0, 1, 1, False), ('Quarter / Total', 0, 1, 1, 2, False),
+        ('North', 1, 0, 2, 1, False), ('Q1', 1, 1, 1, 1, False), ('40', 1, 2, 1, 1, False),
+        ('North', 1, 0, 2, 1, True), ('Q2', 2, 1, 1, 1, False), ('55', 2, 2, 1, 1, False),
+    ]
+    assert 'North | Q2 | 55' in outcome.text
+
+
+def test_a_word_row_that_skips_its_first_grid_column_keeps_each_cell_under_its_column(tmp_path):
+    from docx import Document
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    path = tmp_path / 'skipped.docx'
+    document = Document()
+    table = document.add_table(rows=2, cols=2)
+    for row, values in enumerate((('Region', 'Total'), ('', '55'))):
+        for column, value in enumerate(values):
+            table.cell(row, column).text = value
+    # The second row leaves out its first grid column: its only cell is the Total column's.
+    row = table.rows[1]._tr
+    row.remove(row.tc_lst[0])
+    skipped = OxmlElement('w:gridBefore')
+    skipped.set(qn('w:val'), '1')
+    row.get_or_add_trPr().append(skipped)
+    document.save(path)
+
+    outcome = decoded(path)
+    assert _cells(outcome) == [('Region', 0, 0, 1, 1, False), ('Total', 0, 1, 1, 1, False),
+                               ('', 1, 0, 1, 1, False), ('55', 1, 1, 1, 1, False)]
+
+
+def test_merged_html_cells_keep_their_spans_and_label_the_rows_they_cover(tmp_path):
+    path = tmp_path / 'merged.html'
+    path.write_text('<html><body><table>'
+                    '<tr><th>Region</th><th colspan="2">Results</th></tr>'
+                    '<tr><td rowspan="2">North</td><td>Q1</td><td>40</td></tr>'
+                    '<tr><td>Q2</td><td>55</td></tr></table></body></html>', encoding='utf-8')
+    outcome = decoded(path)
+    assert _cells(outcome) == [
+        ('Region', 0, 0, 1, 1, False), ('Results', 0, 1, 1, 2, False),
+        ('North', 1, 0, 2, 1, False), ('Q1', 1, 1, 1, 1, False), ('40', 1, 2, 1, 1, False),
+        ('North', 1, 0, 2, 1, True), ('Q2', 2, 1, 1, 1, False), ('55', 2, 2, 1, 1, False),
+    ]
+    assert outcome.text == 'Region | Results\nNorth | Q1 | 40\nNorth | Q2 | 55'
+
+
+def test_merged_powerpoint_cells_keep_their_spans(tmp_path):
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    path = tmp_path / 'merged.pptx'
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(3, 2, Inches(1), Inches(1), Inches(6), Inches(2)).table
+    for row, values in enumerate((('Region', 'Total'), ('North', '40'), ('', '55'))):
+        for column, value in enumerate(values):
+            table.cell(row, column).text = value
+    table.cell(1, 0).merge(table.cell(2, 0))
+    presentation.save(path)
+
+    outcome = decoded(path)
+    assert _cells(outcome) == [
+        ('Region', 0, 0, 1, 1, False), ('Total', 0, 1, 1, 1, False),
+        ('North', 1, 0, 2, 1, False), ('40', 1, 1, 1, 1, False),
+        ('North', 1, 0, 2, 1, True), ('55', 2, 1, 1, 1, False),
+    ]
 
 
 def test_document_literal_syntax_cannot_create_false_headings_or_hide_locations(tmp_path):
-    from daecore.documents.outline import outline_document
-
     path = tmp_path / 'literal.html'
     path.write_text('<html><body><h1>Cost *limit* &lt;value&gt; {#authored} ###</h1>'
                     '<p>Line one<br/>---<br/>Line two<br/>&lt;!-- literal comment</p>'
-                    '<h2>Second section</h2><p>Visible current text.</p></body></html>', encoding='utf-8')
-    result = parse_auto_outcome(path, 'docs', {}, tmp_path)
+                    '<h2>## Second section</h2><p># Visible current text.</p></body></html>', encoding='utf-8')
+    result = decoded(path)
     assert result.disposition == 'parsed', result.reason
-    outline = outline_document(result.input_text, markdown=True, heading_attributes=False)
-    assert [entry.title for entry in outline.entries[1:]] == [
-        item['heading'] for item in result.extraction['sections']
-    ]
-    assert len(outline.entries) == 3
-    assert 'Cost *limit* <value> {#authored} ###' in outline.entries[1].title
-    assert all(chunk['metadata']['source_document']['locations'] for chunk in result.chunks)
-
-
-@pytest.mark.parametrize('suffix', ['html', 'docx'])
-@pytest.mark.parametrize('split', [False, True])
-def test_authored_part_suffix_keeps_locations_before_and_after_chunk_splitting(tmp_path, suffix, split):
-    from daecore.input_budget import MAX_SECTION_CHARS
-
-    heading = 'Recovery (part 1/2)'
-    body = fixtures.TEXT * (2 * MAX_SECTION_CHARS // len(fixtures.TEXT) if split else 1)
-    path = tmp_path / f'parts.{suffix}'
-    if suffix == 'html':
-        path.write_text(f'<html><body><h1>{heading}</h1><p>{body}</p></body></html>', encoding='utf-8')
-    else:
-        from docx import Document
-
-        document = Document()
-        document.add_heading(heading, 1)
-        document.add_paragraph(body)
-        document.save(path)
-    result = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert result.disposition == 'parsed'
-    assert (len(result.chunks) > 1) is split
-    for chunk in result.chunks:
-        assert heading in chunk['section_path']
-        assert chunk['metadata']['source_document']['locations'] == [result.extraction['sections'][0]['location']]
+    # Authored text is stored as written: markup-like words make no heading, and no word is escaped.
+    assert [(s.title, s.level) for s in result.result.outline] == [
+        ('Cost *limit* <value> {#authored} ###', 1), ('## Second section', 2)]
+    assert 'Line one\n---\nLine two\n<!-- literal comment' in result.text
+    assert '# Visible current text.' in result.text
 
 
 @pytest.mark.parametrize('suffix', ['docx', 'pptx'])
@@ -351,36 +561,32 @@ def test_office_xml_depth_is_a_resource_failure(tmp_path, suffix, depth):
     path = getattr(fixtures, suffix)(tmp_path / f'deep.{suffix}')
     with zipfile.ZipFile(path, 'a') as package:
         package.writestr('deep.xml', '<node>' * depth + 'Text' + '</node>' * depth)
-    outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert (outcome.disposition, outcome.chunks) == ('unsupported', [])
+    outcome = decoded(path)
+    assert (outcome.disposition, outcome.result) == ('limit', None)
     assert re.search(r'(?:nesting|XML parser resource) limit exceeded', outcome.reason)
 
 
 def test_html_fragment_targets_survive_without_creating_active_markup(tmp_path):
-    from daecore.documents.outline import outline_document
-
     path = tmp_path / 'anchors.html'
     path.write_text('<html><body><h1 id="install">Install</h1>'
                     '<p>See <a href="#recovery">recovery</a> or <a href="">this file</a>.</p>'
                     '<h2 id="recovery">Recover</h2><p id="step">Keep the old release.</p>'
                     '<a name="legacy"></a><span id="x&quot;&gt;&lt;script&gt;">Safe text.</span>'
                     '<div hidden id="private">HIDDEN_CONTENT</div></body></html>', encoding='utf-8')
-    result = parse_auto_outcome(path, 'docs', {}, tmp_path)
+    result = decoded(path)
     assert result.disposition == 'parsed', result.reason
-    outline = outline_document(result.input_text, markdown=True, heading_attributes=False)
+    outline = explicit_text_outline(result.result)
     anchors = {anchor.name: outline.entries[anchor.entry].title for anchor in outline.anchors}
-    assert anchors['install'] == 'Section 1 — Install'
-    assert anchors['recovery'] == anchors['step'] == anchors['legacy'] == 'Section 2 — Recover'
+    assert anchors['install'] == 'Install'
+    assert anchors['recovery'] == anchors['step'] == anchors['legacy'] == 'Recover'
     assert 'x"><script>' in anchors
-    assert 'private' not in anchors and 'HIDDEN' not in result.input_text
+    assert 'private' not in anchors and 'HIDDEN' not in result.text
     assert any(link.target_kind == 'self' and link.fragment == 'recovery' for link in outline.links)
     assert any(link.target_kind == 'self' and not link.fragment for link in outline.links)
-    assert '<script>' not in result.input_text
+    assert '<script>' not in result.text
 
 
 def test_html5_containers_and_base_urls_keep_link_meaning(tmp_path):
-    from daecore.documents.outline import outline_document
-
     path = tmp_path / 'modern.html'
     path.write_text('<!doctype html><html><head><base href="https://example.com/docs/"></head>'
                     '<body><main><article><section id="details"><h1>Policy</h1>'
@@ -390,13 +596,14 @@ def test_html5_containers_and_base_urls_keep_link_meaning(tmp_path):
                     '<aside>Side note.</aside></section></article></main>'
                     '<nav>Navigation</nav><header>Header</header><footer>Footer</footer>'
                     '</body></html>', encoding='utf-8')
-    result = parse_auto_outcome(path, 'docs', {}, tmp_path)
+    result = decoded(path)
     assert result.disposition == 'parsed', result.reason
-    outline = outline_document(result.input_text, markdown=True, heading_attributes=False)
+    outline = explicit_text_outline(result.result)
     assert len(outline.entries) == 2
     anchor = next(item for item in outline.anchors if item.name == 'details')
-    assert outline.entries[anchor.entry].title == 'Section 1 — Policy'
-    assert 'Current details' in result.input_text
+    assert outline.entries[anchor.entry].title == 'Policy'
+    assert 'Current details' in result.text and 'Written caption.' in result.text
+    assert 'Navigation' not in result.text and 'Footer' not in result.text
     assert any(item.target == 'https://example.com/docs/guide.html' and item.fragment == 'install'
                for item in outline.links)
     assert any(item.target_kind == 'address' and item.target == 'https://example.com/docs/'
@@ -407,8 +614,8 @@ def test_html_parser_depth_failure_never_publishes_recovered_text(tmp_path):
     path = tmp_path / 'deep.html'
     path.write_text('<html><body>' + '<div>' * 300 + 'TRUNCATED_TEXT' + '</div>' * 300
                     + '</body></html>', encoding='utf-8')
-    outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
-    assert (outcome.disposition, outcome.chunks, outcome.input_text) == ('unsupported', [], None)
+    outcome = decoded(path)
+    assert (outcome.disposition, outcome.result, outcome.text) == ('limit', None, '')
     assert outcome.reason.startswith('HTML parser resource limit exceeded')
 
 
@@ -416,8 +623,6 @@ def test_pdf_annotations_preserve_uri_and_page_links_without_running_actions(tmp
     from pypdf import PdfWriter
     from pypdf.annotations import Link
     from pypdf.generic import DictionaryObject, NameObject, TextStringObject
-
-    from daecore.documents.outline import outline_document
 
     path = fixtures.pdf(tmp_path / 'links.pdf', (fixtures.TEXT, 'Recovery uses the previous deployment.'))
     writer = PdfWriter(clone_from=path)
@@ -427,13 +632,15 @@ def test_pdf_annotations_preserve_uri_and_page_links_without_running_actions(tmp
         NameObject('/Subtype'): NameObject('/Link'), NameObject('/A'): DictionaryObject({
             NameObject('/S'): NameObject('/JavaScript'), NameObject('/JS'): TextStringObject('NEVER_EXECUTE')})}))
     writer.write(path)
-    result = parse_auto_outcome(path, 'docs', {}, tmp_path)
+    result = decoded(path)
     assert result.disposition == 'parsed', result.reason
-    outline = outline_document(result.input_text, markdown=True)
+    outline = explicit_text_outline(result.result)
     assert any(item.target == 'guide.docx' and item.fragment == 'recovery' for item in outline.links)
     assert any(item.target_kind == 'self' and item.fragment == 'page-2' for item in outline.links)
-    assert 'PDF_unsupported_link_actions' in result.extraction['omissions']
-    assert 'NEVER' not in result.input_text
+    # The page's own heading takes the anchor a page link names.
+    assert [entry.slug for entry in outline.entries[1:]] == ['page-1', 'page-2']
+    assert 'PDF_unsupported_link_actions' in result.omissions
+    assert 'NEVER' not in result.text
 
 
 def test_word_bookmarks_and_external_hyperlinks_keep_their_targets(tmp_path):
@@ -441,8 +648,6 @@ def test_word_bookmarks_and_external_hyperlinks_keep_their_targets(tmp_path):
     from docx.opc.constants import RELATIONSHIP_TYPE
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
-
-    from daecore.documents.outline import outline_document
 
     path = tmp_path / 'links.docx'
     document = Document()
@@ -466,14 +671,13 @@ def test_word_bookmarks_and_external_hyperlinks_keep_their_targets(tmp_path):
     bookmark.set(qn('w:name'), 'recovery')
     heading._p.addprevious(bookmark)
     document.save(path)
-    result = parse_auto_outcome(path, 'docs', {}, tmp_path)
+    result = decoded(path)
     assert result.disposition == 'parsed', result.reason
-    outline = outline_document(result.input_text, markdown=True)
+    outline = explicit_text_outline(result.result)
     assert any(item.target == 'guide.pdf' and item.fragment == 'page-1' for item in outline.links)
     assert any(item.target_kind == 'self' and item.fragment == 'recovery' for item in outline.links)
     bookmark = next(item for item in outline.anchors if item.name == 'recovery')
-    assert 'Recovery' in outline.entries[bookmark.entry].title
-    assert all(entry.title != 'Section 2' for entry in outline.entries[1:])
+    assert outline.entries[bookmark.entry].title == 'Recovery'
 
 
 def test_powerpoint_shape_and_text_slide_links_keep_original_document_targets(tmp_path):
@@ -481,8 +685,6 @@ def test_powerpoint_shape_and_text_slide_links_keep_original_document_targets(tm
     from pptx.opc.constants import RELATIONSHIP_TYPE
     from pptx.oxml.xmlchemy import OxmlElement
     from pptx.util import Inches
-
-    from daecore.documents.outline import outline_document
 
     path = tmp_path / 'links.pptx'
     presentation = Presentation()
@@ -499,8 +701,8 @@ def test_powerpoint_shape_and_text_slide_links_keep_original_document_targets(tm
     run._r.get_or_add_rPr().append(element)
     second.shapes.add_textbox(0, 0, Inches(6), Inches(2)).text = 'Restore the previous deployment.'
     presentation.save(path)
-    result = parse_auto_outcome(path, 'docs', {}, tmp_path)
+    result = decoded(path)
     assert result.disposition == 'parsed', result.reason
-    outline = outline_document(result.input_text, markdown=True)
+    outline = explicit_text_outline(result.result)
     assert len([item for item in outline.links if item.target_kind == 'self' and item.fragment == 'slide-2']) == 2
     assert any(entry.slug == 'slide-2' for entry in outline.entries)

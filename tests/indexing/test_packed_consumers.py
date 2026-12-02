@@ -71,7 +71,7 @@ def test_inspection_gives_each_packed_passage_its_neighbours_and_section(packed)
 def test_search_shows_a_packed_passage_by_its_heading_titles(packed):
     _index_path, rows, _outline = packed
     # The title has no text of its own, so it makes no passage: each section's label names it.
-    assert {section_label(row['section_path'], verbose=True, dot='·') for row in rows} == {
+    assert {section_label(row['section_path']) for row in rows} == {
         'Guide > Small', 'Guide > Long', 'Guide > Code'}
 
 

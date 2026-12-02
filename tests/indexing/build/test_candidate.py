@@ -23,7 +23,7 @@ from tests._helpers.build_contract import begin_candidate_checkpoint, make_build
 
 def _contract(*, parser_version: int = 1) -> BuildSemanticContract:
     return make_build_semantic_contract(
-        parser_contract_version=parser_version,
+        reader_contract_version=parser_version,
         embedder_artifacts=(ArtifactDigest("model.onnx", "2" * 64),),
         tokenizer_artifacts=(ArtifactDigest("tokenizer.json", "3" * 64),),
     )

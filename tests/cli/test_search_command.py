@@ -698,23 +698,20 @@ def test_search_deadline_and_capacity_failures_exit_one(monkeypatch, capsys, jso
         assert 'Search failed' in streams.err and message in streams.err
 
 
-@pytest.mark.parametrize(('stored', 'plain', 'verbose'), [
-    ('## 2. Settled decisions > ### 2.2 Rendering (part 3/3) (passage 1/2)',
-     '2. Settled decisions > 2.2 Rendering', '2. Settled decisions > 2.2 Rendering · part 3 of 3, passage 1 of 2'),
-    ('Verification', 'Verification', 'Verification'),
-    ('part 2/3', '', 'part 2 of 3'),
-    ('chunk (passage 1/2)', '', 'passage 1 of 2'),
-    ('## chunk', 'chunk', 'chunk'),
-    # Nothing writes these counters any more, so where a heading's own words end with one, the card keeps it.
-    ('Release (segment 1/2)', 'Release (segment 1/2)', 'Release (segment 1/2)'),
-    ('Totals (token geometry 2/3)', 'Totals (token geometry 2/3)', 'Totals (token geometry 2/3)'),
-    ('', '', ''),
+@pytest.mark.parametrize(('stored', 'shown'), [
+    ('2. Settled decisions > 2.2 Rendering', '2. Settled decisions > 2.2 Rendering'),
+    ('Verification', 'Verification'),
+    # Nothing writes split counters, so a heading whose own words look like one is shown as written.
+    ('part 2/3', 'part 2/3'),
+    ('chunk', 'chunk'),
+    ('Release > Notes (part 3/3)', 'Release > Notes (part 3/3)'),
+    ('#Tags > ## Literal marks', '#Tags > ## Literal marks'),
+    ('', ''),
 ])
-def test_a_card_names_its_section_without_markdown_marks_and_counts_parts_only_with_verbose(stored, plain, verbose):
+def test_a_card_names_its_section_by_the_heading_titles_as_written(stored, shown):
     from daecore.cli.commands.retrieval.search import section_label
 
-    assert section_label(stored, verbose=False, dot='·') == plain
-    assert section_label(stored, verbose=True, dot='·') == verbose
+    assert section_label(stored) == shown
 
 
 @pytest.mark.parametrize(('fields', 'shown'), [
@@ -735,23 +732,3 @@ def test_a_card_labels_its_date_by_what_the_date_is(monkeypatch, fields, shown):
     monkeypatch.setattr(time_utils, 'calendar', lambda: time_utils.UTC_CALENDAR)
     monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
     assert date_label(fields, term.format_when) == shown
-
-
-def test_card_sections_hold_no_counters_from_the_section_walker(tmp_path):
-    # Every split the walker writes leaves the default card; -v names each piece.
-    import re
-
-    from daecore.cli.commands.retrieval.search import section_label
-    from daecore.parsers import parse_sections
-
-    markdown = tmp_path / 'long.md'
-    markdown.write_text('# Guide\n\n## chunk\n\nA heading named like the placeholder.\n\n## Long\n\n'
-                        + ('A sentence that fills the section. ' * 900) + '\n', encoding='utf-8')
-    paths = [chunk['section_path'] for chunk in parse_sections(markdown, 'fixtures', {}, tmp_path)]
-    counters = re.compile(r'\((?:part|passage) \d+/\d+\)|#')
-    assert any(counters.search(path) for path in paths), paths
-    for path in paths:
-        shown = section_label(path, verbose=False, dot='·')
-        assert not counters.search(shown), (path, shown)
-    assert any(section_label(path, verbose=False, dot='·').endswith('chunk') for path in paths), paths
-    assert any(' of ' in section_label(path, verbose=True, dot='·') for path in paths), paths

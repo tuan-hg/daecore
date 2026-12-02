@@ -1,7 +1,6 @@
 """The search command and faithful evidence rendering."""
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 
@@ -140,32 +139,10 @@ def _request_from_args(args):
 _TYPE_PREFIXES = {'memory': ('mem_', 'imp_'), 'corpus': ('corp_',)}
 
 
-# The counters the indexer appends when it splits a section.
-_SPLIT_COUNTER = re.compile(r'\s*\((part|passage) (\d+)/(\d+)\)$')
-# A split section that had no heading of its own: ``part 2/3``.
-_BARE_PART = re.compile(r'(part) (\d+)/(\d+)')
-_HEADING_MARKS = re.compile(r'^#{1,6}\s+')
-# The indexer's name for a passage outside any heading.
-_NO_HEADING = 'chunk'
-
-
-def section_label(section_path: str, *, verbose: bool, dot: str) -> str:
-    """Where a passage sits in its file, as a search card shows it: the headings without
-    their Markdown marks, and the indexer's split counters only with ``-v``."""
-    counters: list[str] = []
-    text = section_path.strip()
-    while match := _SPLIT_COUNTER.search(text):
-        counters.insert(0, f'{match[1]} {match[2]} of {match[3]}')
-        text = text[:match.start()].rstrip()
-    if bare := _BARE_PART.fullmatch(text):
-        counters.insert(0, f'part {bare[2]} of {bare[3]}')
-        text = ''
-    if text == _NO_HEADING:
-        text = ''
-    headings = ' > '.join(_HEADING_MARKS.sub('', part.strip()) for part in text.split(' > ')) if text else ''
-    if verbose and counters:
-        return f'{headings} {dot} {", ".join(counters)}' if headings else ', '.join(counters)
-    return headings
+def section_label(section_path: str) -> str:
+    """Where a passage sits in its file, as a search card shows it: the titles of the headings above it, as the
+    file writes them."""
+    return ' > '.join(part.strip() for part in section_path.split(' > ') if part.strip())
 
 
 def _render_search(response, *, verbose: bool) -> None:
@@ -191,7 +168,7 @@ def _render_search(response, *, verbose: bool) -> None:
             term.paragraph(term.style(f'{kind} {dot} {estimate}', 'dim'), indent=4, stream=sys.stdout, styled=True)
             term.paragraph(date_label(item, term.format_when), indent=4, stream=sys.stdout)
             location = item.get('source_path')
-            section = section_label(item.get('section_path') or '', verbose=verbose, dot=dot)
+            section = section_label(item.get('section_path') or '')
             if location:
                 term.block(
                     '    ' + str(location) + (f' {dot} {section}' if section else ''),

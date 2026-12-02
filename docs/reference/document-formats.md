@@ -18,10 +18,10 @@ For file exclusions, see [ignore rules and declared-source exclusions](../config
 | Text markup | `.rst`, `.adoc`, `.org` | Automatic | Text; markup-specific rendering is not performed |
 | Plain text | `.txt` | Declared sources | Text |
 | PDF | `.pdf` | Automatic | Existing text, with page locations |
-| Local HTML | `.html`, `.htm` | Declared sources | Static text, headings, lists, tables and written links |
-| Word | `.docx` | Automatic | Current paragraphs, tables, list text, headers and footers |
-| PowerPoint | `.pptx` | Automatic | Slide text, grouped text, tables and speaker notes |
-| Structured records | `.csv`, `.json`, `.jsonl`, `.ndjson` | Declared sources | Records handled by the existing record parsers |
+| Local HTML | `.html`, `.htm` | Declared sources | Static text, headings, lists, tables with merged cells and written links; only the main region of a page that marks one |
+| Word | `.docx` | Automatic | Current paragraphs, headings, list text, tables with merged cells, headers and footers |
+| PowerPoint | `.pptx` | Automatic | Slide text, grouped text, tables with merged cells and speaker notes |
+| Structured records | `.csv`, `.json`, `.jsonl`, `.ndjson` | Declared sources | Rows, records and lines, each value with its column, key or pointer |
 | Logs | `.log` | Declared sources | Text |
 
 Document extraction is included in the default installation. Microsoft
@@ -43,12 +43,15 @@ still support extraction, links, refresh and removal.
 Useful text is retained when other content cannot be extracted. Source reports
 identify omissions, and inspected passages carry the original format, provider
 and source locations. A PDF without extractable text reports `no_text_layer`.
+A PDF whose structure is damaged, or an HTML page with markup errors, is read
+past the damage and reported as recovered; a file the decoder cannot finish is
+left out.
 
 | Format | Outside the extraction boundary |
 |---|---|
 | PDF | OCR, images, drawings, non-link annotations and visual layout reconstruction. Multi-column reading order and unusual font encodings can be imperfect. |
-| HTML | Script-generated content, CSS layout, external resources, embedded objects and explicitly hidden content. Stylesheets are not evaluated. |
-| Word | Comments and editing history; footnotes, endnotes, text boxes, drawings, equations and embedded objects. Automatic list numbering is not reconstructed; list text remains. |
+| HTML | Script-generated content, CSS layout, external resources, embedded objects and explicitly hidden content. Stylesheets are not evaluated. When a page marks a `main` or `article` region, the rest of the page, such as navigation and footers, is left out and counted. |
+| Word | Comments and editing history; footnotes, endnotes, text boxes, drawings, equations and embedded objects; text that Word's own setting hides, counted in characters. Automatic list numbering is not reconstructed; list text remains. |
 | PowerPoint | Images, charts, SmartArt, equations, embedded media and text supplied only by masters or layouts. Text follows stored shape order. |
 
 Word extraction includes inserted text and excludes tracked deletions, including
@@ -106,8 +109,8 @@ previous published index.
 | Decoder execution | 30 seconds; 512 MiB allocation limit |
 
 Office packages also have limits on entries, relationships and nesting; PDF
-annotations are bounded too. The
-ordinary parser and workspace capture budgets still apply after extraction.
+annotations are bounded too. Each file's reading budget and the workspace
+capture budget still apply after extraction.
 These are processing ceilings, not a promise that every file below them will
 fit all other limits.
 

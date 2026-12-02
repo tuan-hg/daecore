@@ -44,7 +44,6 @@ def test_record_parser_units_keep_links_whole_in_a_proof_without_an_index(tmp_pa
 
 def test_a_failed_proof_releases_its_source_reader(tmp_path, monkeypatch):
     """A proof that stops part-way holds the walk open, which refuses every other read in this process."""
-    from daecore import parsers
     from daecore.memory import correction_dependencies
 
     config, registry, path = _setup(tmp_path / 'workspace', '.md')
@@ -54,11 +53,16 @@ def test_a_failed_proof_releases_its_source_reader(tmp_path, monkeypatch):
         next(iter(texts))
         raise TimeoutError('the proof ran out of budget')
 
+    complete = correction_dependencies.source_dependencies
     monkeypatch.setattr(correction_dependencies, 'source_dependencies', out_of_budget)
     view = live_sources(config, registry)
     # Holding the failure keeps its frames alive, as a caller that logs it would.
     with pytest.raises(TimeoutError, match='out of budget') as failed:
         with view.dependency_view():
             pass
-    parsers.resolve_source_path(path.parent / 'written-later.md')
     assert failed.value is not None
+    # The stopped proof released what it read through, so the next proof reads the same files whole.
+    monkeypatch.setattr(correction_dependencies, 'source_dependencies', complete)
+    (path.parent / 'written-later.md').write_text('# Later\n\nWords written after the failure.\n', encoding='utf-8')
+    with live_sources(config, registry).dependency_view() as (references, _deadline):
+        assert not references(mem_ref('a memory no file cites'))

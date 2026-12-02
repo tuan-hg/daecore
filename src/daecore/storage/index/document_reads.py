@@ -317,12 +317,15 @@ def retained_document_texts(conn) -> Iterator[tuple[str, str, StoredFormat, str,
             'AND c.workspace_id=p.workspace_id AND c.source_path=p.source_path)) LIMIT 1',
         ).fetchone():
             raise ValueError('a retained source parent has no document or child group')
+        from daecore.documents.record_units import text_dependency_texts
+
         for (identity,) in conn.execute('SELECT id FROM documents ORDER BY id'):
-            document = read_document_by_id(conn, identity, include_text=True, include_navigation=False)
+            # A text document's links count too: a native hyperlink keeps its destination outside the text.
+            document = read_document_by_id(conn, identity, include_text=True)
             if document is None or document.format != 'records' and document.text is None:
                 raise ValueError('a retained source could not be read completely')
             units = (_record_document_texts(conn, document) if document.format == 'records'
-                     else [(document.id, document.text_sha256, document.text)])
+                     else text_dependency_texts(document.id, document.text, document.links))
             for unit, digest, text in units:
                 yield unit, document.id, document.format, digest, text
 

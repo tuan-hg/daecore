@@ -192,8 +192,7 @@ def test_a_native_documents_reader_names_its_decoder_whether_or_not_the_read_suc
     guide, scan, note = rows['docs/guide.pdf'], rows['docs/scan.pdf'], rows['docs/guide.md']
     assert (guide.verdict, scan.verdict, scan.reason) == ('indexed', 'left_out', 'unsupported')
     assert scan.verdict_reader == guide.stored_reader
-    decoded = providers.Projection('pdf').finish()['extraction']
-    assert json.loads(scan.verdict_reader)['decoder'] == {key: decoded[key] for key in ('class', 'contract', 'provider')}
+    assert json.loads(scan.verdict_reader)['decoder'] == providers.decoder_identity('pdf')
     assert 'decoder' not in json.loads(note.stored_reader)
 
 

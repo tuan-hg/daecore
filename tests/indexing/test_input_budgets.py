@@ -13,7 +13,6 @@ import pytest
 from daecore import input_budget, source_capture
 from daecore.documents.readers import file_reader
 from daecore.input_budget import DocumentLimitExceeded
-from daecore.parsers import auto
 from daecore.retrieval import file_ingest
 from tests._helpers.chunk_geometry import character_geometry
 
@@ -21,7 +20,7 @@ pytestmark = pytest.mark.usefixtures("index_and_store_write_authority", "model_f
 
 
 def _read_packed(copy, raw):
-    """Read and pack a copy holding ``raw`` as the build reads a text or record file."""
+    """Read and pack a copy holding ``raw`` as the build reads it."""
     name = f'docs/{copy.name}'
     return file_ingest.packed_files.read_file(
         file_reader(name, declared=True), copy, size=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
@@ -32,13 +31,14 @@ def _read_packed(copy, raw):
     ('PARSE_SECONDS', -1.0, 'time_limit'),
     ('PARSE_WORK_UNITS', 10, 'file_limit'),
 ])
-def test_a_parser_limit_says_whether_time_or_the_bytes_stopped_it(tmp_path, monkeypatch, limit, value, cause):
+def test_a_reader_limit_says_whether_time_or_the_bytes_stopped_it(tmp_path, monkeypatch, limit, value, cause):
     path = tmp_path / 'notes.html'
     path.write_text('<h1>Notes</h1>\n<p>' + 'Words of a note. ' * 200 + '</p>\n', encoding='utf-8')
     monkeypatch.setattr(input_budget, limit, value)
-    outcome = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
-    # Both read as the existing routes report them; only the cause tells a deadline from the file's own bytes.
-    assert (outcome.disposition, outcome.chunks, outcome.cause) == ('unsupported', [], cause)
+    # A native document's decoded result is charged as it is read; only the cause tells a deadline from the bytes.
+    with pytest.raises(DocumentLimitExceeded) as stopped:
+        _read_packed(path, path.read_bytes())
+    assert stopped.value.cause == cause
 
 
 def test_a_long_pause_while_copying_an_input_does_not_exhaust_a_snapshot_deadline(tmp_path, monkeypatch):

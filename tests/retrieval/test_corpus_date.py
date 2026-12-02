@@ -815,6 +815,24 @@ def test_dating_a_few_files_reads_the_working_tree_state_of_those_files_alone(tm
     assert len(statuses) == 1 and ("--" in statuses[0]) == (files == 1)
 
 
+def test_frontmatter_reads_only_dates():
+    text = '---\ntype: decision\ndate: "2026-01-02"\nupdated: 2026-01-03T10:00:00Z\n---\nbody'
+    assert cd.parse_frontmatter(text) == {'date': '2026-01-02', 'updated': '2026-01-03t10:00:00z'}
+    assert cd.parse_frontmatter('---\ntype: decision\n---\nbody') == {}
+
+
+def test_an_empty_front_matter_block_reads_no_date_from_the_body():
+    """An empty block closes on the line after it opens: a date line in the body, above a later rule line, is not
+    the document's date."""
+    assert cd.parse_frontmatter('---\n---\n\nShipped notes.\ndate: 2026-01-02\n\n---\n\nTail.\n') == {}
+    assert cd.parse_frontmatter('---\ndate: 2026-01-02\n---') == {'date': '2026-01-02'}
+
+
+def test_a_toml_block_gives_no_date_even_from_a_date_line_in_its_strings():
+    """Only a YAML block's date and updated lines are read: inside a TOML block such a line can be text."""
+    assert cd.parse_frontmatter('+++\ndescription = """\ndate: 1999-02-03\n"""\n+++\nbody') == {}
+
+
 # Resolve this test file's containing git repo once for the "real repo" check.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 

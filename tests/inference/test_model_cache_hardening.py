@@ -197,9 +197,6 @@ def test_retired_custom_and_parser_enrichment_modules_are_absent() -> None:
     for name in (
         "daecore.inference.lora_embedder",
         "daecore.inference.lora_bundle",
-        "daecore.parsers.span_classifier",
-        "daecore.parsers.span_postprocess",
-        "daecore.parsers.induced_rules",
-        "daecore.parsers.inducer",
+        "daecore.parsers",
     ):
         assert importlib.util.find_spec(name) is None

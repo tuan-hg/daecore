@@ -10,7 +10,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import batched
 
-from daecore.retrieval.build import source as build_source
 from daecore.stage_timings import stage
 from daecore.storage.index import chunk_projection
 from daecore.storage.index.payloads import TEXT_BATCH, payloads
@@ -68,36 +67,6 @@ def stored_passages(conn, source_path: str, workspace_id: str) -> tuple[dict[str
         (source_path, workspace_id),
     ).fetchall()
     return {str(row[0]): str(row[1]) for row in rows}, frozenset(str(row[0]) for row in parents)
-
-
-def project_source_chunks(config, source, chunks: list[dict], *, corpus, workspace_id: str, git_state=None,
-                          date_cache=None) -> None:
-    """Prepare one file's canonical inputs and dates, then stamp its workspace and project it, in place.
-
-    A caller reading many files shares ``git_state`` and ``date_cache`` across them.
-    """
-    build_source.prepare_corpus_chunks(config, chunks, git_state=git_state, date_cache=date_cache)
-    for chunk in chunks:
-        chunk["workspace_id"] = workspace_id
-    corpus.projector.project_source(chunks, source)
-
-
-def project_file(config, source, canonical_chunks: list[dict], *, corpus, geometry, workspace_id: str,
-                 parse_outcome, git_state=None, fitted=None) -> tuple[list[dict], list[dict], object | None]:
-    """Prepare canonical inputs and dates, then project and cut passages; return them with the file's document.
-
-    A caller reading many files shares ``git_state``.
-    """
-    project_source_chunks(config, source, canonical_chunks, corpus=corpus, workspace_id=workspace_id,
-                          git_state=git_state)
-    if geometry is None:
-        raise AssertionError("projected source has no passage geometry")
-    document = corpus.document(workspace_id=workspace_id, outcome=parse_outcome, chunks=canonical_chunks)
-    if not canonical_chunks:
-        return [], [], document
-    with stage('packing'):
-        projection = geometry.project(canonical_chunks, fitted=fitted)
-    return projection.passages, projection.overflow_parents, document
 
 
 def plan_change(conn, *, workspace_id: str, source_path: str, passages: list[dict], overflow_parents: list[dict],
@@ -178,5 +147,4 @@ def _prepare_texts(conn, texts: list[str]) -> None:
         payloads(conn).prepare_texts(texts)
 
 
-__all__ = ['PassageChange', 'apply_change', 'check_index_contracts', 'plan_change', 'project_file',
-           'project_source_chunks', 'stored_passages']
+__all__ = ['PassageChange', 'apply_change', 'check_index_contracts', 'plan_change', 'stored_passages']

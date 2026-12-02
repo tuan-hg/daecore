@@ -58,8 +58,8 @@ DOCUMENT_DDL = (
         json_valid(extraction_json) AND json_type(extraction_json) = 'object'
         AND COALESCE(json_extract(extraction_json, '$.class') = 'native_text', 0)
         AND COALESCE(json_extract(extraction_json, '$.format') IN ('pdf', 'html', 'docx', 'pptx'), 0)
-        AND COALESCE(json_extract(extraction_json, '$.contract') = 1, 0)
-        AND format = 'markdown' AND origin = 'corpus'
+        AND COALESCE(json_type(extraction_json, '$.contract') = 'integer', 0)
+        AND format = 'text' AND origin = 'corpus'
     )),
     CHECK ((format = 'records') = (text_sha256_bytes IS NULL)),
     CHECK ((format = 'records') = (record_units_ref_bytes IS NOT NULL)),

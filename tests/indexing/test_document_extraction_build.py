@@ -64,6 +64,9 @@ def test_document_full_delta_cold_citations_and_removal(document_workspace, monk
     for suffix in ('pdf', 'html', 'docx', 'pptx'):
         stored = before[f'docs/guide.{suffix}'][0]
         assert stored.extraction['format'] == suffix
+        # Inspection shows the extraction without its sections, the one part that holds the document's words.
+        diagnostic = json.dumps({key: value for key, value in stored.extraction.items() if key != 'sections'})
+        assert fixtures.TEXT not in diagnostic and 'Release policy' not in diagnostic
         locator = locate_citation(stored.outline(), scope='ws-documents', path=stored.source_path, near=fixtures.TEXT)
         assert locator.heading is not None
         assert locator.path == stored.source_path

@@ -15,6 +15,7 @@ from daecore.document_extraction.limits import (
     ExtractionLimit,
     ExtractionRefused,
 )
+from daecore.documents.native import NativeLimit
 from daecore.input_budget import document_input_limit, limit_size
 
 
@@ -55,8 +56,7 @@ def extract(path, suffix, expected, output) -> None:
     # Strict parsing and explicit coverage carry diagnostics. Decoder warning
     # loops must not fill a parent's diagnostic file with document content.
     logging.disable(logging.CRITICAL)
-    payload = {'input_sha256': expected,
-               'text': '', 'extraction': {}, 'disposition': 'malformed', 'reason': 'malformed_document'}
+    payload = {'input_sha256': expected, 'document': None, 'disposition': 'malformed', 'reason': 'malformed_document'}
     try:
         # A reader that cannot be imported is answered below, never left to end the process.
         if suffix == '.pdf':
@@ -82,17 +82,21 @@ def extract(path, suffix, expected, output) -> None:
         from daecore.document_extraction.providers import html, pdf
 
         if suffix == '.pdf':
-            extracted = pdf(data)
+            builder = pdf(data)
         elif suffix in {'.html', '.htm'}:
-            extracted = html(data)
+            builder = html(data)
         else:
             from daecore.document_extraction.office import office
 
-            extracted = office(data, suffix)
-        payload.update(extracted)
+            builder = office(data, suffix)
+        document = builder.finish()
+        omitted = any(note['kind'] == 'omission' for note in document['notes'])
+        payload.update(document=document, disposition='parsed' if builder.has_text else 'empty',
+                       reason=('extracted_with_omissions' if omitted else 'native_text_extracted')
+                       if builder.has_text else 'no_indexable_content')
     except ExtractionRefused as exc:
         payload.update(disposition=exc.disposition, reason=exc.reason)
-    except ExtractionLimit as exc:
+    except (ExtractionLimit, NativeLimit) as exc:
         payload.update(disposition='limit', reason=str(exc))
     except MemoryError:
         payload.update(disposition='limit', cause='memory',
@@ -104,7 +108,7 @@ def extract(path, suffix, expected, output) -> None:
         payload.update(disposition='malformed', reason='malformed_document')
     encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
     if len(encoded.encode('utf-8')) > RESULT_BYTES:
-        encoded = json.dumps({**payload, 'text': '', 'extraction': {},
+        encoded = json.dumps({**payload, 'document': None,
                               'disposition': 'limit',
                               'reason': f'document result byte limit exceeded ({RESULT_BYTES >> 20} MiB)'})
     with open(output, 'x', encoding='utf-8', newline='\n') as result:

@@ -71,7 +71,7 @@ _RETIRED_KEYS = {
         'purpose', 'examples', 'embedding_eligible', 'parser', 'reconstitute',
         'origin', 'origin_subtype',
     }),
-    'workspace.sources.parser_options': frozenset({'labels'}),
+    'workspace.sources.parser_options': frozenset({'labels', 'chunking'}),
 }
 NEAR_MISS_CUTOFF = 0.75
 _BARE_KEY_RE = re.compile(r'^[A-Za-z0-9_-]+$')

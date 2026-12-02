@@ -156,7 +156,6 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     for this connection under the current generation lease.
     """
     from daecore.inference.passage_geometry import passage_geometry_for_config
-    from daecore.parsers import source_text_overrides
 
     if not config.workspace_id:
         raise ValueError('the ingestion step needs a workspace id')
@@ -188,13 +187,9 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
             return step.attempt('input_changed' if isinstance(failure, FileChangedError) else 'input_unreadable')
         if step.reusable(capture):
             return step.confirm(capture)
-        # The reader or parser and the document's dates read the one copy, whose stamp is the read of the file itself.
+        # The reader and the document's dates read the one copy, whose stamp is the read of the file itself.
         step.capture = capture
-        if (reader := packed_files.reader_for(source, step.key)) is not None:
-            return step.read_packed(reader, copy, geometry=geometry, embed=embed)
-        logical = build_source.source_path_to_abs(config, step.key)
-        with source_text_overrides({path: copy, logical: copy}):
-            return _read_and_decide(step, source, path, geometry=geometry, embed=embed)
+        return step.read_packed(packed_files.reader_for(source, step.key), copy, geometry=geometry, embed=embed)
 
 
 def read_document(config, source, path, *, corpus, git_state=None, date_cache=None):
@@ -203,11 +198,9 @@ def read_document(config, source, path, *, corpus, git_state=None, date_cache=No
 
     A file that is gone or is not a file gives none, as does one the step leaves out unread (its content is not on
     this device, or it is over its format's limit) or leaves out for a property of its own bytes. A read that fails for
-    a reason of the moment raises the reader's own error, or ``ReadFailed`` when the parse names only a cause.
+    a reason of the moment raises the reader's own error, or ``ReadFailed`` when the read names only a cause.
     ``corpus`` projects the file; a caller reading many files shares it, ``git_state`` and ``date_cache``.
     """
-    from daecore.parsers import source_text_overrides
-
     path = Path(path)
     info = file_probe.path_stat(path)
     if info is None or not stat.S_ISREG(info.st_mode) or content_locality(info) == 'nonlocal':
@@ -218,35 +211,21 @@ def read_document(config, source, path, *, corpus, git_state=None, date_cache=No
         if failure is not None:
             raise failure
         key = build_source.normalize_source_path(path, config.repo_root)
-        if (reader := packed_files.reader_for(source, key)) is not None:
-            workspace_id = str(config.workspace_id)
-            try:
-                read = packed_files.read_file(reader, copy, size=capture.size, sha256=capture.sha256, source=source,
-                                              source_path=key, workspace_id=workspace_id)
-            except DocumentLimitExceeded as exc:
-                # The step leaves a file out over its own limit, and reads it again after a limit of the moment.
-                if is_moment(exc.cause):
-                    raise ReadFailed(exc.cause) from exc
-                return None
-            if read.outcome.disposition != 'parsed':
-                return None
-            return packed_files.file_document(config, read, corpus=corpus, workspace_id=workspace_id,
-                                              source_path=key, git_state=git_state, date_cache=date_cache,
-                                              captured=copy)
-        logical = build_source.source_path_to_abs(config, key)
-        # The parser and the document's dates read the one copy, as the ingestion step's do.
-        with source_text_overrides({path: copy, logical: copy}):
-            outcome, chunks, failure = _read(source, path, config.repo_root)
-            if failure is not None:
-                raise failure
-            if outcome.disposition == 'unreadable' or is_moment(outcome.cause):
-                raise ReadFailed(outcome.cause or 'input_unreadable')
-            if outcome.disposition != 'parsed' or not chunks:
-                return None
-            workspace_id = str(config.workspace_id)
-            file_passages.project_source_chunks(config, source, chunks, corpus=corpus, workspace_id=workspace_id,
-                                                git_state=git_state, date_cache=date_cache)
-            return corpus.document(workspace_id=workspace_id, outcome=outcome, chunks=chunks)
+        workspace_id = str(config.workspace_id)
+        try:
+            read = packed_files.read_file(packed_files.reader_for(source, key), copy, size=capture.size,
+                                          sha256=capture.sha256, source=source, source_path=key,
+                                          workspace_id=workspace_id)
+        except DocumentLimitExceeded as exc:
+            # The step leaves a file out over its own limit, and reads it again after a limit of the moment.
+            if is_moment(exc.cause):
+                raise ReadFailed(exc.cause) from exc
+            return None
+        if read.outcome.disposition != 'parsed':
+            return None
+        return packed_files.file_document(config, read, corpus=corpus, workspace_id=workspace_id,
+                                          source_path=key, git_state=git_state, date_cache=date_cache,
+                                          captured=copy)
 
 
 @contextmanager
@@ -254,15 +233,15 @@ def _captured(path: Path, root: Path, info, run: FileRun | None = None):
     """The file read once into a private copy: that read's capture and the copy, or the failure that stopped it.
 
     A file that changes while it is read is read once more. A text file in a run takes the run's copy in turn,
-    since no decoder outlives its parse; a document a decoder reads gets a copy of its own.
+    since no decoder outlives its read; a document a decoder reads gets a copy of its own.
     """
-    from daecore.parsers import parser_input_copy
+    from daecore.document_extraction import decoder_copy
 
     if refusal := size_refusal(path, info):
         yield None, None, refusal
         return
     shared = run is not None and path.suffix.lower() not in DOCUMENT_EXTRACTION_SUFFIXES
-    with nullcontext(run.text_copy()) if shared else parser_input_copy() as copy:
+    with nullcontext(run.text_copy()) if shared else decoder_copy() as copy:
         capture = failure = None
         for mode in ('wb', 'wb') if shared else ('xb', 'wb'):
             try:
@@ -276,33 +255,6 @@ def _captured(path: Path, root: Path, info, run: FileRun | None = None):
                 failure = exc
                 break
         yield capture, copy, failure
-
-
-def _read_and_decide(step: _Step, source, path: Path, *, geometry, embed: Embed) -> IngestResult:
-    outcome, chunks, failure = _read(source, path, step.config.repo_root)
-    if failure is not None:
-        return step.attempt(_failure_cause(failure), fingerprint=step.capture.sha256,
-                            crashed=isinstance(failure, DecoderCrashed))
-    # Even a parser that refuses its private copy before inspecting it ran after the original was read in full.
-    outcome = replace(outcome, input_content_hash=step.capture.sha256, input_bytes=step.capture.size)
-    if outcome.disposition == 'unreadable' or is_moment(outcome.cause):
-        return step.attempt(outcome.cause or 'input_unreadable', fingerprint=outcome.input_content_hash)
-    return step.store(outcome, chunks if outcome.disposition == 'parsed' else [], geometry=geometry, embed=embed)
-
-
-def _read(source, path: Path, repo_root):
-    """Parse the file, once more if it changed while it was read: the outcome and its chunks, or the failure."""
-    outcome, chunks = None, []
-    for _ in range(2):
-        try:
-            chunks, outcome = build_source.parse_source_path(source, path, repo_root)
-        except Exception as exc:  # noqa: BLE001 - a reader's failure is this file's, never the next file's
-            if _failure_cause(exc) is None:
-                raise
-            return None, [], exc
-        if outcome.cause != 'input_changed':
-            break
-    return outcome, chunks, None
 
 
 def _no_vectors(chunks: list[dict]) -> dict[str, bytes]:
@@ -376,21 +328,6 @@ class _Step:
         self._write(row)
         return IngestResult('reused', row)
 
-    def store(self, outcome, chunks: list[dict], *, geometry, embed: Embed) -> IngestResult:
-        """Store the passages the read's chunks give with the file's ``indexed`` verdict, or, when the read gave
-        none to store, withdraw them under the verdict its outcome gives."""
-        def cut_and_write(embedding: Embed) -> IngestResult:
-            passages, overflow, document = self._cut(outcome, chunks, geometry) if chunks else ([], [], None)
-            change = file_passages.plan_change(
-                self.conn, workspace_id=self.workspace_id, source_path=self.key, passages=passages,
-                overflow_parents=list(overflow), document=document, embed=embedding,
-            )
-            row = self._bound(ledger_rows.file_row(self.config, self.source, self.key, outcome, len(change.ids)))
-            self._write(row, change)
-            return IngestResult(row.verdict, row, outcome.cause)
-
-        return self._settled(cut_and_write, fingerprint=outcome.input_content_hash, embed=embed)
-
     def read_packed(self, reader, copy: Path, *, geometry, embed: Embed) -> IngestResult:
         """Read the copy through the file's reader and store its packed passages with the file's verdict, or, when
         the read gave none to store, withdraw them under the verdict it gives. A copy that cannot be read now, or no
@@ -420,16 +357,6 @@ class _Step:
         return CorpusPass.for_file(self.conn, workspace_id=self.workspace_id, source_path=self.key,
                                    at=self.now.timestamp(), earlier=self.history)
 
-    def _cut(self, outcome, chunks: list[dict], geometry) -> tuple[list[dict], list[dict], object | None]:
-        """The file's passages, overflow parents and document, cut from the chunks its read gave."""
-        corpus = self._corpus()
-        with stage('packing'):
-            fitted = geometry.fit_file(chunks)
-        return file_passages.project_file(
-            self.config, self.source, chunks, corpus=corpus, geometry=geometry, fitted=fitted,
-            workspace_id=self.workspace_id, parse_outcome=outcome, git_state=self.git_state,
-        )
-
     def _settled(self, work: Callable[[Embed], IngestResult], *, fingerprint: str | None,
                  embed: Embed = _no_vectors) -> IngestResult:
         """Run the part of the step after the read, ``work``, which embeds through the call it is given, and settle a
@@ -450,7 +377,8 @@ class _Step:
             cause = _failure_cause(exc, after_read=True, from_embedder=exc is embedding.failure)
             if cause is None:
                 raise
-        return self.attempt(cause, fingerprint=fingerprint)
+            crashed = isinstance(exc, DecoderCrashed)
+        return self.attempt(cause, fingerprint=fingerprint, crashed=crashed)
 
     def leave_out(self, reason: str, detail: str, *, fingerprint: str | None) -> IngestResult:
         """Left out on these bytes, or on what was observed when none were read; the passages withdrawn."""

@@ -188,9 +188,6 @@ ALLOWED: dict[str, set[str]] = {
     "observability": {"assurance"},
     # Read models compose persisted source state; observers never own syncing.
     "status": {"sync", "observability", "request_deadline"},  # One stop covers every memory-health section.
-    # Structural atom emission: parsers hand structural units to the chunking
-    # geometry that projects them into passages.
-    "parsers": {"chunking"},
     # operations: resource posture rewrites a refresh that does not fit the
     # live lane to the offline operation type from the operation registry.
     "retrieval": {

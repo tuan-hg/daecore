@@ -1,4 +1,9 @@
-"""Bounded Office containers and current Word/PowerPoint text."""
+"""Bounded Office containers and the current text of Word and PowerPoint files, as native units.
+
+Word headings come from their paragraph styles, and a header or footer reads after the body under a generated
+heading. A PowerPoint slide reads under a generated heading, its speaker notes last. Table cells keep their spans;
+text hidden by Word's own setting is left out with a note.
+"""
 from __future__ import annotations
 
 import io
@@ -15,7 +20,8 @@ from daecore.document_extraction.limits import (
     ExtractionLimit,
     ExtractionRefused,
 )
-from daecore.document_extraction.providers import Projection, anchor, check_tree, link, literal
+from daecore.document_extraction.providers import check_tree
+from daecore.documents.native import Cell, NativeBuilder
 
 _W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 _R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
@@ -135,138 +141,263 @@ def _final_children(element):
             yield child
 
 
-def _word_text(element, part, omissions: set[str]) -> str:
-    if element.tag == _W + 'bookmarkStart':
-        return anchor(element.get(_W + 'name', ''))
-    if element.tag in {_W + 'instrText', _W + 'fldSimple'}:
-        instruction = element.text if element.tag == _W + 'instrText' else element.get(_W + 'instr')
-        if instruction and re.search(r'\bHYPERLINK\b', instruction, re.I):
-            omissions.add('Word_field_hyperlinks')
-    if element.tag in {_W + name for name in ('del', 'moveFrom', 'instrText', 'commentReference',
-                                             'pPr', 'rPr', 'tblPr', 'tcPr', 'trPr', 'sdtPr')}:
-        return ''
-    if element.tag in {_W + 'drawing', _W + 'pict', _W + 'object'}:
-        omissions.add('Word_drawings_textboxes_and_objects')
-        return ''
-    if element.tag in {_M + 'oMath', _M + 'oMathPara'}:
-        omissions.add('Word_equations')
-        return ''
-    if element.tag == _W + 't':
-        return literal(element.text or '')
-    if element.tag == _W + 'tab':
-        return '\t'
-    if element.tag in {_W + 'br', _W + 'cr'}:
-        return '\n'
-    text = ''.join(_word_text(child, part, omissions) for child in _final_children(element))
-    if element.tag == _W + 'hyperlink':
-        relation = part.rels.get(element.get(_R + 'id'))
-        if relation is not None and relation.is_external:
-            target = relation.target_ref
-            if element.get(_W + 'anchor'):
-                target += '#' + element.get(_W + 'anchor')
-            return link(text, target)
-        if element.get(_W + 'anchor'):
-            return link(text, '#' + element.get(_W + 'anchor'))
-    return text
+def _on(value: str | None) -> bool:
+    return value is not None and value.lower() not in {'0', 'false', 'off'}
 
 
-def docx(data: bytes, omissions: set[str]) -> dict:
-    from docx import Document
+class _Styles:
+    """Whether Word hides a run's text with its ``vanish`` setting: as the run's own properties set it, else its
+    character style, else its paragraph's style, each through the styles it is based on, else the document's
+    defaults. The first that says decides; Word's switching of a setting both styles give is not followed."""
 
-    document = Document(io.BytesIO(data))
-    projection = Projection('docx')
-    projection.omissions.update(omissions)
-    parts = [(document.part, document.element.body, 'Section')]
-    seen = {str(document.part.partname)}
-    for relation in document.part.rels.values():
-        if not relation.is_external and relation.reltype.rsplit('/', 1)[-1] in {'header', 'footer'}:
-            part = relation.target_part
-            if str(part.partname) not in seen:
-                seen.add(str(part.partname))
-                parts.append((part, part.element, relation.reltype.rsplit('/', 1)[-1].title()))
-        elif relation.reltype.rsplit('/', 1)[-1] in {'footnotes', 'endnotes'}:
-            projection.omissions.add('Word_footnotes_and_endnotes')
-    for part, root, part_label in parts:
-        _word_part(document, projection, part, root, part_label)
-    return projection.finish()
+    def __init__(self, document):
+        styles = list(document.styles.element.iter(_W + 'style'))
+        self._styles = {style.get(_W + 'styleId'): style for style in styles}
+        # A paragraph that names no style takes the document's default paragraph style.
+        self.paragraph = next((style.get(_W + 'styleId') for style in styles
+                               if style.get(_W + 'type') == 'paragraph' and _on(style.get(_W + 'default'))), None)
+        default = document.styles.element.find(f'{_W}docDefaults/{_W}rPrDefault/{_W}rPr/{_W}vanish')
+        self._default = default is not None and _on(default.get(_W + 'val', 'true'))
+
+    def _says(self, style_id: str | None) -> bool | None:
+        seen = set()
+        while style_id and style_id not in seen:
+            seen.add(style_id)
+            style = self._styles.get(style_id)
+            if style is None:
+                return None
+            vanish = style.find(f'{_W}rPr/{_W}vanish')
+            if vanish is not None:
+                return _on(vanish.get(_W + 'val', 'true'))
+            based = style.find(_W + 'basedOn')
+            style_id = None if based is None else based.get(_W + 'val')
+        return None
+
+    def hidden(self, run, paragraph_style: str | None) -> bool:
+        vanish = run.find(f'{_W}rPr/{_W}vanish')
+        if vanish is not None:
+            return _on(vanish.get(_W + 'val', 'true'))
+        character = run.find(f'{_W}rPr/{_W}rStyle')
+        for says in (self._says(None if character is None else character.get(_W + 'val')),
+                     self._says(paragraph_style)):
+            if says is not None:
+                return says
+        return self._default
 
 
-def _word_part(document, projection, part, root, part_label):
-    from docx.text.paragraph import Paragraph
+class _Word:
+    """The current text of one Word part as pieces: text, written links and bookmarks."""
 
-    blocks: list[str] = []
-    title = part_label
-    start = 1
-    ordinal = 0
-    section = len(projection.sections)
+    def __init__(self, builder: NativeBuilder, part, styles: _Styles):
+        self.builder = builder
+        self.part = part
+        self.styles = styles
+        self.paragraph_style: str | None = None
+        self.location: dict = {}
 
-    def flush(end):
-        nonlocal blocks, section
-        pending = []
-        while blocks and not re.sub(r'<a id="[^"]*"></a>', '', blocks[-1]).strip():
-            pending.insert(0, blocks.pop())
-        if blocks:
-            section += 1
-            label = f'{part_label} {section}' + (f' — {title}' if title != part_label else '')
-            projection.add(label, '\n\n'.join(blocks),
-                           {'part': str(part.partname).lstrip('/'), 'block_start': start,
-                            'block_end': end})
-        blocks = pending
+    def pieces(self, element) -> list:
+        tag = element.tag
+        if tag == _W + 'bookmarkStart':
+            return [('anchor', element.get(_W + 'name', ''))]
+        if tag in {_W + 'instrText', _W + 'fldSimple'}:
+            instruction = element.text if tag == _W + 'instrText' else element.get(_W + 'instr')
+            if instruction and re.search(r'\bHYPERLINK\b', instruction, re.I):
+                self.builder.omit('Word_field_hyperlinks', self.location, measure='links')
+        if tag in {_W + name for name in ('del', 'moveFrom', 'instrText', 'commentReference',
+                                          'pPr', 'rPr', 'tblPr', 'tcPr', 'trPr', 'sdtPr')}:
+            return []
+        if tag in {_W + 'drawing', _W + 'pict', _W + 'object'}:
+            self.builder.omit('Word_drawings_textboxes_and_objects', self.location, measure='elements')
+            return []
+        if tag in {_M + 'oMath', _M + 'oMathPara'}:
+            self.builder.omit('Word_equations', self.location, measure='elements')
+            return []
+        if tag == _W + 't':
+            return [element.text or '']
+        if tag == _W + 'tab':
+            return ['\t']
+        if tag in {_W + 'br', _W + 'cr'}:
+            return ['\n']
+        if tag == _W + 'p':
+            # A paragraph's style can hide its runs.
+            outer = self.paragraph_style
+            style = element.find(f'{_W}pPr/{_W}pStyle')
+            self.paragraph_style = self.styles.paragraph if style is None else style.get(_W + 'val')
+            try:
+                return [piece for child in _final_children(element) for piece in self.pieces(child)]
+            finally:
+                self.paragraph_style = outer
+        if tag == _W + 'r' and self.styles.hidden(element, self.paragraph_style):
+            hidden = sum(len(node.text or '') for node in element.iter(_W + 't'))
+            if hidden:
+                self.builder.omit('Word_hidden_text', self.location, extent=hidden, measure='characters')
+            return []
+        pieces = [piece for child in _final_children(element) for piece in self.pieces(child)]
+        if tag == _W + 'hyperlink':
+            target = None
+            relation = self.part.rels.get(element.get(_R + 'id'))
+            if relation is not None and relation.is_external:
+                target = relation.target_ref
+                if element.get(_W + 'anchor'):
+                    target += '#' + element.get(_W + 'anchor')
+            elif element.get(_W + 'anchor'):
+                target = '#' + element.get(_W + 'anchor')
+            if target:
+                words = ''.join(piece for piece in pieces if isinstance(piece, str))
+                return [*(piece for piece in pieces if not isinstance(piece, str)), ('link', words, target)]
+        return pieces
 
-    def table_text(table):
+    def table(self, table) -> list[list[Cell]]:
+        """Rows of authored cells. A cell that continues a vertical merge is covered by the cell that starts it."""
         rows = []
         for row in _final_children(table):
             if row.tag != _W + 'tr' or row.find(_W + 'trPr/' + _W + 'del') is not None:
                 continue
-            cells = []
+            # A row can leave out its first grid columns; its cells start after them.
+            skipped = row.find(f'{_W}trPr/{_W}gridBefore')
+            column = 0 if skipped is None else _positive(skipped.get(_W + 'val'))
+            cells: list = [(0, column, 'before', [])] if column else []
             for cell in _final_children(row):
-                if cell.tag == _W + 'tc' and cell.find(_W + 'tcPr/' + _W + 'cellDel') is None:
-                    texts = [table_text(child) if child.tag == _W + 'tbl'
-                             else _word_text(child, part, projection.omissions)
-                             for child in _final_children(cell)
-                             if child.tag in {_W + 'p', _W + 'tbl'}]
-                    cells.append(' / '.join(texts).replace('\n', ' '))
-            if cells:
-                rows.append('| ' + ' | '.join(cells) + ' |')
-        return '\n'.join(rows)
+                if cell.tag != _W + 'tc' or cell.find(_W + 'tcPr/' + _W + 'cellDel') is not None:
+                    continue
+                span = cell.find(_W + 'tcPr/' + _W + 'gridSpan')
+                width = _positive(span.get(_W + 'val') if span is not None else None)
+                merge = cell.find(_W + 'tcPr/' + _W + 'vMerge')
+                state = None if merge is None else merge.get(_W + 'val', 'continue')
+                cells.append((column, width, state, self.cell(cell)))
+                column += width
+            rows.append(cells)
+        authored = []
+        for r, cells in enumerate(rows):
+            kept = []
+            for column, width, state, pieces in cells:
+                if state == 'continue':
+                    continue
+                if state == 'before':
+                    kept.append(Cell([], 1, width))
+                    continue
+                height = 1
+                if state == 'restart':
+                    while r + height < len(rows) and any(
+                            c == column and s == 'continue' for c, _w, s, _p in rows[r + height]):
+                        height += 1
+                kept.append(Cell(pieces, height, width))
+            authored.append(kept)
+        return authored
 
+    def cell(self, cell) -> list:
+        """A cell's paragraphs, and the cells of a table inside it, apart by `` / ``; an empty one adds nothing."""
+        parts: list[list] = []
+        for child in _final_children(cell):
+            if child.tag == _W + 'tbl':
+                parts.extend(inner.pieces for row in self.table(child) for inner in row)
+            elif child.tag == _W + 'p':
+                parts.append(self.pieces(child))
+        pieces: list = []
+        for part in parts:
+            if not _has_words(part):
+                pieces.extend(piece for piece in part if not isinstance(piece, str) and piece[0] == 'anchor')
+                continue
+            if any(isinstance(piece, str) or piece[0] == 'link' for piece in pieces):
+                pieces.append(' / ')
+            pieces.extend(part)
+        return pieces
+
+
+def _positive(value) -> int:
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return 1
+
+
+def docx(data: bytes, omissions: set[str]) -> NativeBuilder:
+    from docx import Document
+
+    document = Document(io.BytesIO(data))
+    builder = NativeBuilder('docx')
+    for reason in sorted(omissions):
+        builder.omit(reason)
+    parts = [(document.part, document.element.body, None)]
+    seen = {str(document.part.partname)}
+    for relation in document.part.rels.values():
+        kind = relation.reltype.rsplit('/', 1)[-1]
+        if not relation.is_external and kind in {'header', 'footer'}:
+            part = relation.target_part
+            if str(part.partname) not in seen:
+                seen.add(str(part.partname))
+                parts.append((part, part.element, kind.title()))
+        elif kind in {'footnotes', 'endnotes'}:
+            builder.omit('Word_footnotes_and_endnotes')
+    labels: dict[str, int] = {}
+    styles = _Styles(document)
+    for part, root, label in parts:
+        if label is not None:
+            labels[label] = labels.get(label, 0) + 1
+            label = label if labels[label] == 1 else f'{label} {labels[label]}'
+        _word_part(document, builder, part, root, label, styles)
+    return builder
+
+
+def _word_part(document, builder: NativeBuilder, part, root, label: str | None, styles: _Styles) -> None:
+    from docx.text.paragraph import Paragraph
+
+    name = str(part.partname).lstrip('/')
+    word = _Word(builder, part, styles)
+    pending = label
+
+    def shown(words: bool) -> None:
+        # A header or footer reads after the body, under a generated heading naming the part, once the part
+        # shows words.
+        nonlocal pending
+        if pending is not None and words:
+            builder.heading(pending, 1, {'part': name, 'block': 1}, role='part')
+            pending = None
+
+    ordinal = 0
     for block in _final_children(root):
         if block.tag == _W + 'bookmarkStart':
-            blocks.append(anchor(block.get(_W + 'name', '')))
+            builder.anchor(block.get(_W + 'name', ''))
             continue
         if block.tag not in {_W + 'p', _W + 'tbl'}:
             if block.tag == _W + 'altChunk':
-                projection.omissions.add('Word_embedded_content')
+                builder.omit('Word_embedded_content', {'part': name}, measure='elements')
             continue
         ordinal += 1
+        word.location = {'part': name, 'block': ordinal}
         if block.tag == _W + 'tbl':
-            blocks.append(table_text(block))
+            rows = word.table(block)
+            shown(any(_has_words(cell.pieces) for row in rows for cell in row))
+            builder.table(rows, word.location)
             continue
-        text = _word_text(block, part, projection.omissions).strip()
-        if not text:
-            continue
+        pieces = word.pieces(block)
+        shown(_has_words(pieces))
         paragraph = Paragraph(block, document)
         style = paragraph.style.name if paragraph.style is not None else ''
-        if re.fullmatch(r'Heading [1-9]', style, re.I) or style == 'Title':
-            flush(ordinal - 1)
-            title, start = text, ordinal
+        heading = re.fullmatch(r'Heading ([1-9])', style, re.I)
+        if heading or style == 'Title':
+            if builder.heading(pieces, int(heading[1]) if heading else 1, word.location):
+                continue
         if block.find(_W + 'pPr/' + _W + 'numPr') is not None or style.startswith('List'):
-            text = '- ' + text
-            projection.omissions.add('Word_automatic_list_numbering')
-        blocks.append(text)
-    flush(ordinal)
+            if builder.block('list item', pieces, word.location):
+                builder.omit('Word_automatic_list_numbering', measure='elements')
+            continue
+        builder.block('paragraph', pieces, word.location)
 
 
-def pptx(data: bytes, omissions: set[str]) -> dict:
+def pptx(data: bytes, omissions: set[str]) -> NativeBuilder:
     from pptx import Presentation
     from pptx.enum.shapes import MSO_SHAPE_TYPE
 
     presentation = Presentation(io.BytesIO(data))
     if len(presentation.slides) > PPTX_SLIDES:
         raise ExtractionLimit(f'PowerPoint slide limit exceeded ({PPTX_SLIDES:,} slides)')
-    projection = Projection('pptx')
-    projection.omissions.update(omissions)
+    builder = NativeBuilder('pptx')
+    for reason in sorted(omissions):
+        builder.omit(reason)
     slide_numbers = {str(slide.part.partname): number for number, slide in enumerate(presentation.slides, 1)}
+    ordinal = 0
+    location: dict = {}
 
     def link_target(part, element):
         if element is None:
@@ -285,66 +416,89 @@ def pptx(data: bytes, omissions: set[str]) -> dict:
                       'nextslide': ordinal + 1, 'previousslide': ordinal - 1}.get(action.split('=', 1)[1])
             if number is not None and 1 <= number <= len(presentation.slides):
                 return f'#slide-{number}'
-        projection.omissions.add('PowerPoint_unsupported_link_actions')
+        builder.omit('PowerPoint_unsupported_link_actions', location, measure='links')
         return ''
 
-    def text_frame(frame):
-        paragraphs = []
-        for paragraph in frame.paragraphs:
+    def text_frame(frame) -> list:
+        pieces: list = []
+        for index, paragraph in enumerate(frame.paragraphs):
+            if index:
+                pieces.append('\n')
             runs = iter(paragraph.runs)
-            text = []
             for child in paragraph._p:
                 if child.tag == _A + 'r':
                     run = next(runs)
                     target = link_target(frame.part, child.find(_A + 'rPr/' + _A + 'hlinkClick'))
-                    text.append(link(literal(run.text), target))
+                    pieces.append(('link', run.text, target) if target else run.text)
                     if child.find(_A + 'rPr/' + _A + 'hlinkHover') is not None:
-                        projection.omissions.add('PowerPoint_hover_actions')
+                        builder.omit('PowerPoint_hover_actions', location, measure='links')
                 elif child.tag == _A + 'br':
-                    text.append('\n')
+                    pieces.append('\n')
                 elif child.tag == _A + 'fld':
-                    text.extend(literal(node.text or '') for node in child.iter(_A + 't'))
+                    pieces.extend(node.text or '' for node in child.iter(_A + 't'))
                 elif any(node.tag in {_M + 'oMath', _M + 'oMathPara'} for node in child.iter()):
-                    projection.omissions.add('PowerPoint_equations')
-            paragraphs.append(''.join(text))
-        return '\n'.join(paragraphs)
+                    builder.omit('PowerPoint_equations', location, measure='elements')
+        return pieces
 
-    def shapes_text(shapes):
-        texts = []
-        for shape in shapes:
+    def table_rows(table) -> list[list[Cell]]:
+        rows = []
+        for row in table.rows:
+            rows.append([Cell(text_frame(cell.text_frame), cell.span_height if cell.is_merge_origin else 1,
+                              cell.span_width if cell.is_merge_origin else 1)
+                         for cell in row.cells if not cell.is_spanned])
+        return rows
+
+    def shapes(group, written: list) -> None:
+        for shape in group:
             if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
-                texts.extend(shapes_text(shape.shapes))
+                shapes(shape.shapes, written)
             elif shape.has_text_frame:
-                texts.append(text_frame(shape.text_frame))
+                written.append(('block', text_frame(shape.text_frame)))
             elif shape.has_table:
-                texts.append('\n'.join(
-                    '| ' + ' | '.join(text_frame(cell.text_frame).replace('\n', ' ')
-                                     for cell in row.cells) + ' |'
-                    for row in shape.table.rows))
+                written.append(('table', table_rows(shape.table)))
             else:
-                projection.omissions.add('PowerPoint_images_charts_and_other_objects')
-            properties = next(shape.element.iter('{http://schemas.openxmlformats.org/presentationml/2006/main}cNvPr'), None)
+                builder.omit('PowerPoint_images_charts_and_other_objects', location, measure='elements')
+            properties = next(shape.element.iter('{http://schemas.openxmlformats.org/presentationml/2006/main}cNvPr'),
+                              None)
             if properties is not None:
                 target = link_target(shape.part, properties.find(_A + 'hlinkClick'))
                 if target:
-                    texts.append('Link: ' + link(literal(target), target))
+                    written.append(('link', ['Link: ', ('link', target, target)]))
                 if properties.find(_A + 'hlinkHover') is not None:
-                    projection.omissions.add('PowerPoint_hover_actions')
-        return [text for text in texts if text.strip()]
+                    builder.omit('PowerPoint_hover_actions', location, measure='links')
 
     for ordinal, slide in enumerate(presentation.slides, 1):
-        texts = shapes_text(slide.shapes)
+        location = {'slide': ordinal}
+        written: list = []
+        shapes(slide.shapes, written)
+        notes = None
         if slide.has_notes_slide:
-            notes = slide.notes_slide.notes_text_frame
-            if notes is not None and notes.text.strip():
-                texts.append('Speaker notes:\n' + text_frame(notes))
-        if not texts:
-            projection.omissions.add('slides_without_text')
-            projection.omitted_locations.setdefault('slides', []).append(ordinal)
-        projection.add(f'Slide {ordinal}', '\n\n'.join(texts), {'slide': ordinal})
-    return projection.finish()
+            frame = slide.notes_slide.notes_text_frame
+            if frame is not None and frame.text.strip():
+                notes = text_frame(frame)
+        has_text = notes is not None or any(
+            _has_words(value) if kind != 'table' else any(_has_words(c.pieces) for row in value for c in row)
+            for kind, value in written)
+        if not has_text:
+            builder.omit('slides_without_text', location, extent=1, measure='slides')
+            continue
+        builder.heading(f'Slide {ordinal}', 1, location, role='slide')
+        for kind, value in written:
+            if kind == 'table':
+                builder.table(value, location)
+            else:
+                builder.block('paragraph', value, location, role='links' if kind == 'link' else None)
+        if notes is not None:
+            builder.block('paragraph', ['Speaker notes:'], location, role='label')
+            builder.block('note', notes, location)
+    return builder
 
 
-def office(data: bytes, suffix: str) -> dict:
+def _has_words(pieces) -> bool:
+    return any((piece if isinstance(piece, str) else piece[1] if piece[0] == 'link' else '').strip()
+               for piece in pieces)
+
+
+def office(data: bytes, suffix: str) -> NativeBuilder:
     omissions = check_package(data, suffix)
     return docx(data, omissions) if suffix == '.docx' else pptx(data, omissions)

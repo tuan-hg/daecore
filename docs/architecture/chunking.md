@@ -11,21 +11,16 @@ then.
 This page explains the steps, the methods used and the alternatives left out.
 [Documents and indexing](documents.md) follows a file through the whole path.
 
-**On this page:** [Two paths](#two-paths-by-format) · [Text files](#text-files) · [Record files](#record-files) · [PDF, Word, PowerPoint and HTML](#pdf-word-powerpoint-and-html) · [Results](#what-search-and-inspection-return) · [Why structure](#why-structural-boundaries) · [Alternatives](#alternatives-not-used)
+**On this page:** [The limit](#one-limit) · [Text files](#text-files) · [Record files](#record-files) · [PDF, Word, PowerPoint and HTML](#pdf-word-powerpoint-and-html) · [Results](#what-search-and-inspection-return) · [Why structure](#why-structural-boundaries) · [Alternatives](#alternatives-not-used)
 
-## Two paths, by format
+## One limit
 
-Text and record files (Markdown, reStructuredText, AsciiDoc, Org, plain text,
-CSV, JSON, JSON Lines and logs) are cut by the
-[packer](https://github.com/tuan-hg/daecore/blob/main/src/daecore/chunking/packer.py)
-and the
-[record packer](https://github.com/tuan-hg/daecore/blob/main/src/daecore/chunking/record_packer.py)
-from the units their reader found. PDF, Word, PowerPoint and HTML files are
-decoded into sections first and cut by the older
-[structural cutter](https://github.com/tuan-hg/daecore/blob/main/src/daecore/chunking/structural.py)
-and [passage geometry](https://github.com/tuan-hg/daecore/blob/main/src/daecore/chunking/geometry.py).
+Every file is cut from the units its reader found: by the
+[packer](https://github.com/tuan-hg/daecore/blob/main/src/daecore/chunking/packer.py),
+or for CSV, JSON, JSON Lines and logs by the
+[record packer](https://github.com/tuan-hg/daecore/blob/main/src/daecore/chunking/record_packer.py).
 
-Both paths share one limit. With the default models the limit is 1,024 tokens,
+Every passage meets one limit. With the default models the limit is 1,024 tokens,
 including the model's own template. Daecore counts with the tokenizers of the
 embedding model and the reranker and uses the larger count, so a passage fits
 both. Characters and tokens are different units: a character estimate cannot
@@ -71,35 +66,21 @@ segments, and a key too long for a passage's frame is packed once as written,
 before its value, so none of its words is lost. A CSV row whose width differs from
 its header's is kept as written, with a note.
 
-Text and record passages are stored whole: neither path keeps a larger parent
-unit behind them.
+Passages are stored whole: no larger unit is kept behind them.
 
 ## PDF, Word, PowerPoint and HTML
 
-Until these formats have readers of their own, their decoded projection takes
-three steps:
+A decoder reads these files in a process of its own and returns their units:
+a generated heading for each PDF page and PowerPoint slide, Word headings by
+their paragraph style, HTML headings at any depth, and paragraphs, list items,
+code, speaker notes and tables. The packer then cuts them as it cuts a text file.
 
-1. **Read the structure.** PDF pages and PowerPoint slides become sections; Word
-   and HTML sections keep their source-block locations. A piece from this step
-   holds at most 6,000 characters.
-2. **Fit the passages.** A file's passages are measured together against the
-   limit. A cut looks back for a sentence end, then a paragraph break, then a line
-   break, and ordinary prose windows repeat up to 200 characters across a cut.
-3. **Handle sections still too large.** Daecore keeps the complete section as a
-   parent and stores smaller searchable passages of it. Only those passages are
-   embedded and searched.
-
-For example, an oversized section stored as `section-123` might become three
-searchable passages, each recording `parent_id = section-123`. These IDs are
-illustrative: they show a storage reference, not a title or a graph relationship.
-
-```text
-Retained section: section-123        not embedded
-
-Passage A: parent_id=section-123     embedded
-Passage B: parent_id=section-123     embedded
-Passage C: parent_id=section-123     embedded
-```
+- **Tables:** a table is written one row per line, with ` | ` between its cells.
+  A cell that spans rows is written again in each row it covers, marked as a copy
+  of the cell, so a row cut away from its label still shows it. A table too large
+  for one passage is split by row, with its first row repeated.
+- **Locations:** each passage names where its text lies in the original file: its
+  pages, its slides, or the blocks of a Word part or an HTML page.
 
 ## What search and inspection return
 
@@ -110,13 +91,12 @@ To read around a passage:
 
 | You want | Use | You get |
 |---|---|---|
-| A passage and its surroundings | `inspect` on its `corp_` id, with `context` | The full passage; for a PDF, Word, PowerPoint or HTML file, also excerpts of its retained section and of nearby passages |
+| A passage and its surroundings | `inspect` on its `corp_` id, with `context` | The full passage, and excerpts of the passages beside it in its section |
 | The whole section | `explore_link` from that id with `structure`, then `inspect` on the `doc_` id it reaches | The indexed text of the heading that holds the passage |
 | A whole file | `inspect` on the file's `doc_` id | The indexed text, as [documents and indexing](documents.md#a-document-is-more-than-its-passages) describes |
 
-A retained section is context for its passages, not a result of its own, so no
-reply gives it an id to open. Records files such as CSV, JSON and logs have no
-headings, so their `doc_` ID reads all the record text the index kept, in order.
+Records files such as CSV, JSON and logs have no headings, so their `doc_` ID
+reads all the record text the index kept, in order.
 
 ## Why structural boundaries
 
@@ -155,8 +135,7 @@ tested against the current system and proved worse.
   everywhere.
 - **Late chunking:** embeds a larger document before deriving passage vectors. This
   changes embedding, not just text cutting.
-- **Automatic parent or neighboring-sentence expansion:** would change the text
-  ranked or returned, so it needs its own retrieval justification. Storing a parent
-  does not activate expansion.
+- **Automatic section or neighboring-sentence expansion:** would change the text
+  ranked or returned, so it needs its own retrieval justification.
 
 [Documentation index](../README.md) · [Documents and indexing](documents.md)

@@ -28,7 +28,7 @@ def make_build_semantic_contract(**overrides: Any) -> BuildSemanticContract:
         "build_state_version": BUILD_STATE_VERSION,
         "index_schema_version": str(schema.SCHEMA_VERSION),
         "resolved_config_sha256": "0" * 64,
-        "parser_contract_version": 1,
+        "reader_contract_version": 1,
         "chunking_contract_version": 1,
         "resolver_contract_version": 1,
         "embedding_contract_version": 1,

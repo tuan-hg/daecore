@@ -33,16 +33,27 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix='daecore-formats-') as directory:
         workspace = Path(directory)
         os.environ['DAECORE_HOME'] = str(workspace / 'home')
-        from daecore.parsers.auto import parse_auto_outcome
+        import hashlib
+
+        from daecore.document_extraction import extract_document
+        from daecore.document_extraction.providers import decoder_identity, document_format
+        from daecore.documents.native import read_native
 
         for suffix in ('pdf', 'html', 'htm', 'docx', 'pptx'):
             path = fixtures['html' if suffix == 'htm' else suffix](workspace / f'guide.{suffix}')
-            outcome = parse_auto_outcome(path, 'guides', {}, workspace)
-            if outcome.disposition != 'parsed' or fixtures['TEXT'] not in outcome.input_text:
-                raise RuntimeError(f'{suffix}: {outcome.disposition}: {outcome.reason}')
-            if not outcome.chunks or not all(chunk['metadata']['source_document']['locations'] for chunk in outcome.chunks):
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            extracted = extract_document(path, suffix=path.suffix, sha256=digest)
+            if extracted.disposition != 'parsed':
+                raise RuntimeError(f'{suffix}: {extracted.disposition}: {extracted.reason}')
+            result = read_native(extracted.document, format=document_format(path.suffix),
+                                 input_digest=bytes.fromhex(digest), stem=path.stem)
+            if fixtures['TEXT'] not in result.document.text:
+                raise RuntimeError(f'{suffix}: the document text is missing')
+            located = (unit.location.page or unit.location.slide or unit.location.block for unit in result.units)
+            if not result.units or not all(located):
                 raise RuntimeError(f'{suffix}: source locations are missing')
-            results[suffix] = {'chunks': len(outcome.chunks), 'provider': outcome.extraction['provider']}
+            results[suffix] = {'units': len(result.units),
+                               'provider': decoder_identity(document_format(path.suffix))['provider']}
     packages = ('pypdf', 'lxml', 'python-docx', 'python-pptx', 'Pillow', 'XlsxWriter', 'typing_extensions')
     print(json.dumps({'python': sys.version.split()[0], 'package_root': str(package), 'formats': results,
                       'dependencies': {name: {'version': metadata.version(name),

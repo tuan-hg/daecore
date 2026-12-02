@@ -1,10 +1,14 @@
-"""Deterministic PDF and HTML text projections; no rendering or resource fetching."""
+"""Deterministic PDF and HTML readers in the decoder; no rendering or resource fetching.
+
+Each returns its document in the native form of ``daecore.documents.native``: literal text in units, a generated
+heading per PDF page, the page's headings, lists and tables for HTML, written links and anchors, and the notes that
+account for what was left out or read past.
+"""
 from __future__ import annotations
 
 import io
 import re
 from functools import cache
-from html import escape
 from importlib.metadata import PackageNotFoundError, version
 from urllib.parse import urljoin
 
@@ -12,40 +16,13 @@ from daecore.document_extraction.limits import (
     NESTING,
     PACKAGE_PARTS,
     PDF_PAGES,
-    TEXT_BYTES,
     XML_BYTES,
     XML_NODES,
     ExtractionLimit,
     ExtractionRefused,
 )
+from daecore.documents.native import Cell, NativeBuilder
 from daecore.text_decoding import decode_text
-
-
-def literal(text: str) -> str:
-    """Escape authored inline syntax before adding generated Markdown structure."""
-    return re.sub(r'([\\`*_<>\[\]{}&|~#])', r'\\\1', text)
-
-
-def prose(text: str) -> str:
-    """Keep authored text from creating extra projection headings or fences."""
-    text = text.replace('\r\n', '\n').replace('\r', '\n').replace('\x00', '\ufffd')
-    text = re.sub(r'(?m)^([ \t]*)(#{1,6}(?=\s)|[-+=](?=[-+= \t]*$)|[-+](?=\s))', r'\1\\\2', text)
-    return re.sub(r'(?m)^([ \t]*\d+)([.)])(?=\s)', r'\1\\\2', text).strip()
-
-
-def link(text: str, target: str) -> str:
-    """Wrap an already escaped label; never fetch or interpret the target."""
-    if not target or any(char in target for char in '\r\n\x00'):
-        return text
-    destination = target.replace(' ', '%20').replace('<', '%3C').replace('>', '%3E').replace('&', '&amp;')
-    return f'[{text}](<{destination}>)'
-
-
-def anchor(name: str) -> str:
-    """An inert authored fragment target, with no raw markup or newlines."""
-    value = escape(name, quote=True).replace('\n', '&#10;').replace('\r', '&#13;').replace('\t', '&#9;')
-    return f'<a id="{value}"></a>' if name else ''
-
 
 # The packages each format's decoder reads with. With the decoder's class and contract they name the decoder, so
 # a new version of one re-reads that format's documents and nothing else.
@@ -62,7 +39,7 @@ def decoder_identity(format: str) -> dict:
     """The decoder a document of this format is read with, known before any read.
 
     Its class, contract and the version of each package it reads with; a package that is not installed has
-    none, so installing it changes the identity.
+    none, so installing it changes the identity. Contract 2 returns units instead of a Markdown projection.
     """
     def installed(name: str) -> str | None:
         try:
@@ -70,48 +47,7 @@ def decoder_identity(format: str) -> dict:
         except PackageNotFoundError:
             return None
 
-    return {'class': 'native_text', 'contract': 1, 'provider': {name: installed(name) for name in _PACKAGES[format]}}
-
-
-class Projection:
-    """One current projection and the source location of each synthetic section."""
-
-    def __init__(self, format: str):
-        self.format = format
-        self.provider = dict(decoder_identity(format)['provider'])
-        self.parts: list[str] = []
-        self.sections: list[dict] = []
-        self.omissions: set[str] = set()
-        self.omitted_locations: dict[str, list[int]] = {}
-        self.bytes = 0
-
-    def add(self, label: str, text: str, location: dict) -> None:
-        from daecore.documents.outline import outline_document
-
-        text = prose(text)
-        if not text:
-            return
-        label = ' '.join(label.split())
-        rendered = f'## {label}\n\n{text}\n\n'
-        self.bytes += len(rendered.encode('utf-8'))
-        if self.bytes > TEXT_BYTES or len(self.sections) >= PACKAGE_PARTS:
-            raise ExtractionLimit(f'extracted document text or section limit exceeded '
-                                  f'({TEXT_BYTES >> 20} MiB, {PACKAGE_PARTS:,} sections)')
-        self.parts.append(rendered)
-        heading = outline_document(f'## {label}\n', markdown=True, heading_attributes=False).entries[1].title
-        self.sections.append({'heading': heading, 'projection_heading': label, 'location': location})
-
-    def finish(self) -> dict:
-        text = ''.join(self.parts)
-        return {
-            'text': text,
-            'extraction': {'format': self.format, **decoder_identity(self.format), 'provider': self.provider,
-                           'sections': self.sections,
-                           'omissions': sorted(self.omissions), 'omitted_locations': self.omitted_locations},
-            'disposition': 'parsed' if text else 'empty',
-            'reason': ('extracted_with_omissions' if self.omissions else 'native_text_extracted')
-                      if text else 'no_indexable_content',
-        }
+    return {'class': 'native_text', 'contract': 2, 'provider': {name: installed(name) for name in _PACKAGES[format]}}
 
 
 def check_tree(root) -> None:
@@ -126,30 +62,37 @@ def check_tree(root) -> None:
         pending.extend((child, depth + 1) for child in node)
 
 
-def pdf(data: bytes) -> dict:
-    from pypdf import PdfReader
-
+def pdf(data: bytes) -> NativeBuilder:
+    """A PDF's text page by page, read strictly and, when that fails, read past the damage with a note."""
     if not data.lstrip().startswith(b'%PDF-'):
         raise ExtractionRefused('format_mismatch', 'malformed')
-    reader = PdfReader(io.BytesIO(data), strict=True)
+    try:
+        return _pdf(data, strict=True)
+    except (ExtractionLimit, ExtractionRefused, MemoryError, RecursionError):
+        raise
+    except Exception:  # noqa: BLE001 - any failure of the strict read is retried tolerantly, and classified there
+        return _pdf(data, strict=False)
+
+
+def _pdf(data: bytes, *, strict: bool) -> NativeBuilder:
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(data), strict=strict)
     if reader.is_encrypted:
         raise ExtractionRefused('password_protected')
     if len(reader.pages) > PDF_PAGES:
         raise ExtractionLimit(f'PDF page limit exceeded ({PDF_PAGES:,} pages)')
-    projection = Projection('pdf')
+    builder = NativeBuilder('pdf')
+    if not strict:
+        builder.recover('PDF_damaged_structure')
     annotation_count = 0
     for ordinal, page in enumerate(reader.pages, 1):
+        location = {'page': ordinal}
         contents = page.get_contents()
         if contents is not None and len(contents.get_data()) > XML_BYTES:
             raise ExtractionLimit(f'PDF decoded page stream limit exceeded ({XML_BYTES >> 20} MiB)')
-        if contents is not None and any(operator in {b'Do', b'm', b'l', b'c', b're', b'sh'}
-                                        for _operands, operator in contents.operations):
-            projection.omissions.add('PDF_images_and_drawings')
         text = page.extract_text()
-        if not text.strip():
-            projection.omissions.add('pages_without_text')
-            projection.omitted_locations.setdefault('pages', []).append(ordinal)
-        links = []
+        targets = []
         annotations = page.get('/Annots')
         for reference in annotations.get_object() if annotations is not None else ():
             annotation_count += 1
@@ -157,21 +100,29 @@ def pdf(data: bytes) -> dict:
                 raise ExtractionLimit(f'PDF annotation limit exceeded ({PACKAGE_PARTS:,} annotations)')
             annotation = reference.get_object()
             if annotation.get('/Subtype') != '/Link':
-                projection.omissions.add('PDF_annotations')
+                builder.omit('PDF_annotations', location, extent=1, measure='annotations')
                 continue
             target = _pdf_link_target(reader, annotation)
             if target:
-                links.append(link(literal(target), target))
+                targets.append(target)
             else:
-                projection.omissions.add('PDF_unsupported_link_actions')
-        body = literal(text)
-        if text.strip() and links:
-            body += '\n\nLinks: ' + ' · '.join(links)
-        projection.add(f'Page {ordinal}', body, {'page': ordinal, 'block': 1})
-    result = projection.finish()
-    if not result['text']:
-        result.update(disposition='unsupported', reason='no_text_layer')
-    return result
+                builder.omit('PDF_unsupported_link_actions', location, extent=1, measure='links')
+        if not text.strip():
+            builder.omit('pages_without_text', location, extent=1, measure='pages')
+            continue
+        builder.heading(f'Page {ordinal}', 1, location, role='page')
+        for paragraph in re.split(r'\n[ \t]*\n', text):
+            builder.block('paragraph', [paragraph], location)
+        if targets:
+            pieces: list = ['Links: ']
+            for index, target in enumerate(targets):
+                if index:
+                    pieces.append(' · ')
+                pieces.append(('link', target, target))
+            builder.block('paragraph', pieces, location, role='links')
+    if not builder.has_text:
+        raise ExtractionRefused('no_text_layer')
+    return builder
 
 
 def _pdf_link_target(reader, annotation) -> str | None:
@@ -199,9 +150,18 @@ def _pdf_link_target(reader, annotation) -> str | None:
 
 
 _HTML_SKIP = {'script', 'style', 'template', 'iframe', 'object', 'embed', 'svg', 'canvas', 'input'}
-_HTML_BLOCKS = {'p', 'li', 'pre', 'blockquote', 'dt', 'dd', 'td', 'th'}
+_HTML_BLOCKS = {'p': 'paragraph', 'li': 'list item', 'pre': 'code', 'blockquote': 'paragraph',
+                'dt': 'paragraph', 'dd': 'paragraph', 'td': 'paragraph', 'th': 'paragraph'}
 _HTML_CONTAINERS = {'html', 'body', 'head', 'div', 'section', 'article', 'header', 'footer',
                     'nav', 'main', 'aside', 'ul', 'ol', 'dl', 'table'}
+_HEADING = re.compile('h[1-6]')
+_HEADINGS = tuple(f'h{level}' for level in range(1, 7))
+# Elements the walk gives structure to: a block, a container or a heading. An element holding any of them, such
+# as a figure or a details element around a heading, is read for its structure too.
+_STRUCTURE = tuple(sorted(_HTML_BLOCKS.keys() | _HTML_CONTAINERS - {'html', 'body', 'head'} | set(_HEADINGS)))
+# Elements whose words stand apart from the words around them when an element is read as one line of text.
+_HTML_BREAKS = frozenset(_STRUCTURE) | {'tr', 'caption', 'details', 'summary', 'figure', 'figcaption', 'form',
+                                        'fieldset', 'legend', 'address', 'hgroup'}
 
 
 def _tag(element) -> str:
@@ -214,15 +174,48 @@ def _hidden(element) -> bool:
             or 'display:none' in style or 'visibility:hidden' in style)
 
 
-def _anchors(element) -> str:
-    """Keep authored fragment targets as inert, escaped projection anchors."""
-    names = [element.get('id')]
-    if _tag(element) == 'a':
-        names.append(element.get('name'))
-    return ''.join(anchor(name) for name in dict.fromkeys(names) if name)
+def _span(element, name: str) -> int:
+    try:
+        return max(1, int(element.get(name, '1')))
+    except ValueError:
+        return 1
 
 
-def html(data: bytes) -> dict:
+def _row_span(cell, left: int) -> int:
+    """A cell's row span inside its row group, which has ``left`` rows from the cell's own: a span of 0 reaches
+    the group's last row, and no span passes it."""
+    try:
+        written = int(cell.get('rowspan', '1'))
+    except ValueError:
+        written = 1
+    return left if written == 0 else max(1, min(written, left))
+
+
+def _holds(element, tags) -> bool:
+    return next(element.iterdescendants(*tags), None) is not None
+
+
+def _structural(element) -> bool:
+    """Whether the walk reads an element for its structure: a block, a container or a heading, or one holding any
+    of them."""
+    return _tag(element) in _STRUCTURE or _holds(element, _STRUCTURE)
+
+
+def _entered(element) -> bool:
+    """Whether the walk reads an element's children for their structure: anything but a heading, a table or a
+    block holding no heading, which are read whole."""
+    tag = _tag(element)
+    return not (_HEADING.fullmatch(tag) or tag == 'table' or (tag in _HTML_BLOCKS and not _holds(element, _HEADINGS)))
+
+
+def _walked(element) -> bool:
+    """Whether the walk meets an element at all: it is shown, and is not skipped content."""
+    tag = _tag(element)
+    return bool(tag) and tag not in _HTML_SKIP and tag not in {'head', 'img'} and not _hidden(element)
+
+
+def html(data: bytes) -> NativeBuilder:
+    """A static page's main region, or its whole body: headings at any depth, blocks, tables with their spans."""
     from lxml import etree
 
     unicode_bom = data.startswith((b'\xff\xfe', b'\xfe\xff'))
@@ -237,100 +230,164 @@ def html(data: bytes) -> dict:
             encoding = 'utf-8'
         except UnicodeDecodeError:
             pass  # The HTML parser handles declared and legacy encodings.
-    # libxml's HTML4 parser reports valid HTML5 elements as unknown tags.
-    # Accept those diagnostics only; resource or syntax errors still refuse
-    # the result rather than indexing a silently truncated recovered tree.
     parser = etree.HTMLParser(encoding=encoding, no_network=True, recover=True, huge_tree=False, remove_comments=True)
     root = etree.fromstring(data, parser)
     if any('Excessive depth' in error.message or 'Resource limit exceeded' in error.message
            for error in parser.error_log):
         raise ExtractionLimit('HTML parser resource limit exceeded')
-    if root is None or any(error.level >= 2 and error.type_name != 'HTML_UNKNOWN_TAG' for error in parser.error_log):
+    if root is None:
         raise ExtractionRefused('malformed_HTML', 'malformed')
     check_tree(root)
-    projection = Projection('html')
-    base = next((element.get('href') for element in root.iter('base') if element.get('href') is not None), '')
-    for element in root.iter():
+    builder = NativeBuilder('html')
+    # libxml's HTML4 parser reports valid HTML5 elements as unknown tags; any other error is damage it read past.
+    if any(error.level >= 2 and error.type_name != 'HTML_UNKNOWN_TAG' for error in parser.error_log):
+        builder.recover('HTML_markup_errors')
+    region = _main_region(root)
+    if region is not root:
+        outside = sum(len(t.strip()) for t in root.itertext()) - sum(len(t.strip()) for t in region.itertext())
+        builder.omit('HTML_outside_main_region', extent=max(0, outside), measure='characters')
+    for element in region.iter():
         tag = _tag(element)
         if tag in _HTML_SKIP or tag == 'img' or _hidden(element):
-            projection.omissions.add('HTML_nontext_or_hidden_content')
-    # No CSS evaluation or script execution takes place. External resources
-    # and local file references are only written links, never parser inputs.
+            builder.omit('HTML_nontext_or_hidden_content', measure='elements')
+    base = next((element.get('href') for element in root.iter('base') if element.get('href') is not None), '')
+    _HtmlWalk(builder, base, region).walk(root)
+    return builder
 
-    def inline(element) -> str:
+
+def _main_region(root):
+    """The page's main region when it marks one the walk reaches: its first such ``main``, else its first such
+    ``article``; else the page. The walk reaches an element when it and every element around it are shown, and
+    each element around it is read for its structure."""
+    for tag in ('main', 'article'):
+        for element in root.iter(tag):
+            if _walked(element) and all(_walked(around) and _entered(around) for around in element.iterancestors()):
+                return element
+    return root
+
+
+class _HtmlWalk:
+    """Turn the main region's elements into units in document order. No CSS is evaluated and no script runs;
+    external resources and local file references are only written links, never inputs."""
+
+    def __init__(self, builder: NativeBuilder, base: str, region):
+        self.builder = builder
+        self.base = base
+        self.region = region
+        self.reading = False
+        # Elements are numbered over the whole page, so a block keeps its place when the page marks a region.
+        self.ordinal = 0
+
+    def location(self) -> dict:
+        return {'block': max(1, self.ordinal)}
+
+    def inline(self, element) -> list:
         tag = _tag(element)
         if not tag or tag in _HTML_SKIP or tag == 'img' or _hidden(element):
-            return ''
+            return []
         if tag == 'br':
-            return '\n'
-        text = literal(element.text or '') + ''.join(inline(child) + literal(child.tail or '') for child in element)
+            return ['\n']
+        pieces: list = self.anchors(element)
+        inner: list = [element.text or '']
+        for child in element:
+            inner.extend(self.inline(child))
+            inner.append(child.tail or '')
         if tag == 'a' and element.get('href') is not None:
-            target = element.get('href')
+            target = element.get('href') or '#'
             try:
-                text = link(text, urljoin(base, target) if base else target or '#')
+                target = urljoin(self.base, target) if self.base else target
             except ValueError:
-                projection.omissions.add('HTML_invalid_link_targets')
-        text = _anchors(element) + text
-        return '\n' + text + '\n' if tag in _HTML_BLOCKS | {'ul', 'ol', 'div', 'tr'} else text
+                self.builder.omit('HTML_invalid_link_targets', measure='links')
+                target = None
+            if target is not None:
+                words = ''.join(piece for piece in inner if isinstance(piece, str))
+                pieces.extend(piece for piece in inner if not isinstance(piece, str) and piece[0] == 'anchor')
+                pieces.append(('link', words, target))
+                return pieces
+        pieces.extend(inner)
+        if tag in _HTML_BREAKS:
+            return ['\n', *pieces, '\n']
+        return pieces
 
-    blocks: list[str] = []
-    heading = 'Document'
-    start = 1
-    ordinal = 0
-    section = 0
+    @staticmethod
+    def anchors(element) -> list:
+        names = [element.get('id')]
+        if _tag(element) == 'a':
+            names.append(element.get('name'))
+        return [('anchor', name) for name in dict.fromkeys(names) if name]
 
-    def flush(end: int) -> None:
-        nonlocal blocks, section
-        pending = []
-        while blocks and not re.sub(r'<a id="[^"]*"></a>', '', blocks[-1]).strip():
-            pending.insert(0, blocks.pop())
-        if blocks:
-            section += 1
-            projection.add(f'Section {section} — {heading}', '\n\n'.join(blocks),
-                           {'element_start': start, 'element_end': end})
-        blocks = pending
-
-    def walk(element) -> None:
-        nonlocal heading, start, ordinal
-        tag = _tag(element)
-        if not tag or tag in _HTML_SKIP or tag in {'head', 'img'} or _hidden(element):
+    def walk(self, element) -> None:
+        """Number each element the walk meets in the page, and read those of the main region."""
+        if not _walked(element):
             return
-        ordinal += 1
-        if re.fullmatch('h[1-6]', tag):
-            flush(ordinal - 1)
-            heading, start = inline(element).strip() or 'Untitled section', ordinal
-            # Preserve a heading-only document as text too.
-            blocks.append(heading)
-        elif tag == 'table':
-            rows = [_anchors(element)]
-            for row in element.iter('tr'):
-                if _hidden(row) or any(_hidden(parent) for parent in row.iterancestors()):
-                    continue
-                if next((parent for parent in row.iterancestors() if _tag(parent) == 'table'), None) is not element:
-                    continue
-                cells = [inline(cell).strip().replace('\n', ' ')
-                         for cell in row if _tag(cell) in {'td', 'th'}]
-                if cells:
-                    rows.append(_anchors(row) + '| ' + ' | '.join(cells) + ' |')
-            blocks.append('\n'.join(rows))
-        elif tag in _HTML_BLOCKS:
-            text = inline(element).strip()
-            if text:
-                blocks.append(('- ' if tag == 'li' else '') + text)
-        else:
-            inline_text = [_anchors(element), literal(element.text or '')]
+        self.ordinal += 1
+        if self.reading:
+            self.read(element)
+        elif element is self.region:
+            self.reading = True
+            self.read(element)
+            self.reading = False
+        elif _entered(element):
+            # Outside the region an element is only numbered, on the way to the region.
             for child in element:
-                child_tag = _tag(child)
-                if child_tag in _HTML_BLOCKS | _HTML_CONTAINERS or re.fullmatch('h[1-6]', child_tag):
-                    if ''.join(inline_text).strip():
-                        blocks.append(''.join(inline_text).strip())
-                    walk(child)
-                    inline_text = []
+                if _structural(child):
+                    self.walk(child)
+
+    def read(self, element) -> None:
+        tag = _tag(element)
+        if _HEADING.fullmatch(tag):
+            if not self.builder.heading(self.inline(element), int(tag[1]), self.location()):
+                for _kind, name in self.anchors(element):
+                    self.builder.anchor(name)
+        elif tag == 'table':
+            self.table(element)
+        elif not _entered(element):
+            self.builder.block(_HTML_BLOCKS[tag], self.inline(element), self.location())
+        else:
+            for _kind, name in self.anchors(element):
+                self.builder.anchor(name)
+            loose: list = [element.text or '']
+            for child in element:
+                if _structural(child):
+                    self.builder.block('paragraph', loose, self.location())
+                    self.walk(child)
+                    loose = []
                 else:
-                    inline_text.append(inline(child))
-                inline_text.append(literal(child.tail or ''))
-            if ''.join(inline_text).strip():
-                blocks.append(''.join(inline_text).strip())
-    walk(root)
-    flush(ordinal)
-    return projection.finish()
+                    loose.extend(self.inline(child))
+                loose.append(child.tail or '')
+            self.builder.block('paragraph', loose, self.location())
+
+    def table(self, element) -> None:
+        location = self.location()
+        for _kind, name in self.anchors(element):
+            self.builder.anchor(name)
+        # A caption is read before the table's rows, where a page writes it.
+        for caption in element:
+            if _tag(caption) == 'caption' and not _hidden(caption):
+                self.builder.block('paragraph', self.inline(caption), location)
+        shown = []
+        for row in element.iter('tr'):
+            if _hidden(row) or any(_hidden(parent) for parent in row.iterancestors()):
+                continue
+            if next((parent for parent in row.iterancestors() if _tag(parent) == 'table'), None) is not element:
+                continue
+            group = row.getparent()
+            shown.append((row, group if _tag(group) in {'thead', 'tbody', 'tfoot'} else element))
+        # How many rows of its group each row starts: a cell spans rows only within its row group.
+        left = [1] * len(shown)
+        for index in range(len(shown) - 2, -1, -1):
+            if shown[index + 1][1] is shown[index][1]:
+                left[index] = left[index + 1] + 1
+        rows = []
+        for (row, _group), rows_left in zip(shown, left, strict=True):
+            cells = [Cell(self.inline(cell), _row_span(cell, rows_left), _span(cell, 'colspan'))
+                     for cell in row if _tag(cell) in {'td', 'th'}]
+            if cells and (named := self.anchors(row)):
+                cells[0] = Cell([*named, *cells[0].pieces], cells[0].rows, cells[0].columns)
+            rows.append(cells)
+        if not self.builder.table(rows, location):
+            for row in rows:
+                for cell in row:
+                    for piece in cell.pieces:
+                        if not isinstance(piece, str) and piece[0] == 'anchor':
+                            self.builder.anchor(piece[1])

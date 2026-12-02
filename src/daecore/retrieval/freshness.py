@@ -38,19 +38,19 @@ def index_contracts_current(config: Config) -> bool:
     """Whether the served index exists, is not stale, and was cut by this runtime's document rules.
 
     Passage geometry belongs to the configuration's hard boundary; these are
-    the parser, chunking and resolver rules a release can change. An index
+    the reader, chunking and resolver rules a release can change. An index
     from before a rule change stays behind until a whole rebuild stamps it.
     """
     from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION
+    from daecore.documents.readers import READER_CONTRACT_VERSION
     from daecore.documents.text import RESOLVER_CONTRACT_VERSION
-    from daecore.parsers import PARSER_CONTRACT_VERSION
     from daecore.storage.index.pointer import resolve_index_path
 
     if not file_probe.path_exists(resolve_index_path(Path(config.index_path))):
         return False
     expected = {
         'chunking_contract_version': str(CHUNKING_CONTRACT_VERSION),
-        'parser_contract_version': str(PARSER_CONTRACT_VERSION),
+        'reader_contract_version': str(READER_CONTRACT_VERSION),
         'resolver_contract_version': str(RESOLVER_CONTRACT_VERSION),
     }
     conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)

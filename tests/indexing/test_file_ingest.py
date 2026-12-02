@@ -18,7 +18,6 @@ from daecore import source_capture
 from daecore.config import load_config
 from daecore.inference.failures import AcceleratorError
 from daecore.retrieval import embedders, file_ingest, rebuild
-from daecore.retrieval.build import source as build_source
 from daecore.storage.index import (
     chunk_projection,
     connections,
@@ -932,33 +931,6 @@ def _ingest_counting(root: Path, name: str) -> tuple[file_ingest.IngestResult, l
     with closing(connections.open_db(config.index_path)) as conn:
         return file_ingest.ingest_file(config, source, root / 'docs' / name, conn=conn, embed=counted,
                                        now=_NOW), embedded
-
-
-def test_a_kept_passage_whose_text_an_edit_changed_is_searchable_by_its_new_text(tmp_path, monkeypatch):
-    # A native document keeps the parser path, whose passage identity leaves out outer whitespace.
-    page = (b'<html><body><h1>Guide</h1><p>This page records a decision and the reason for it, written for a '
-            b'person to read.</p></body></html>')
-    root = _workspaces(tmp_path, **{'ws-a': {'guide.html': page}})['ws-a']
-    before = _passage_texts(root, 'guide.html')
-    parse = build_source.parse_source_path
-
-    def spaced(*args, **kwargs):
-        chunks, outcome = parse(*args, **kwargs)
-        chunks[0]['content'] += '\n'
-        return chunks, outcome
-
-    monkeypatch.setattr(build_source, 'parse_source_path', spaced)
-    (root / 'docs' / 'guide.html').write_bytes(page + b'\n')
-
-    result, embedded = _ingest_counting(root, 'guide.html')
-
-    assert result.action == 'indexed'
-    after = _passage_texts(root, 'guide.html')
-    # The edit changes only outer whitespace: the passage keeps its identity but not its exact text.
-    kept = [chunk_id for chunk_id in before if chunk_id in after and before[chunk_id][0] != after[chunk_id][0]]
-    assert kept
-    assert all(vector is not None for _text, vector in after.values())
-    assert len(embedded) == len(after)
 
 
 def test_a_packed_passage_keeps_its_identity_only_while_its_exact_text_stays(tmp_path):
