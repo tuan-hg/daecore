@@ -241,14 +241,14 @@ def open_serving(
 
 def serving_can_seed(serving, serving_path: Path, target_encryption_key: bytes | None) -> bool:
     """Whether a copy of the serving generation can start this candidate."""
-    from daecore.schema_versions import INDEX_SCHEMA_VERSION
     from daecore.storage.index.document_schema import document_schema_faults
     from daecore.storage.index.lexical import require_coverage
     from daecore.storage.index.payloads import retention_schema_faults
+    from daecore.storage.index.schema import current_layout_fault
 
-    if metadata.get_meta(serving, 'schema_version') != str(INDEX_SCHEMA_VERSION):
+    if current_layout_fault(serving):
         return False
-    required = {'vec_chunks', 'lexical_pages', 'search_atoms', 'chunk_parents'}
+    required = {'vec_chunks', 'lexical_pages', 'search_atoms'}
     tables = {row[0] for row in serving.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if (
         not required <= tables or 'build_manifest' in tables

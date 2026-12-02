@@ -26,6 +26,7 @@ indexed text only; it never says the memory is true.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -280,14 +281,6 @@ def _places(outline: DocumentOutline, positions: TextPositions, found: list[tupl
     return listed + (' among others' if len(places) > 3 else '')
 
 
-def _passage_spans(text: str, words: str) -> list[tuple[int, int]]:
-    """Place all a passage's words, ignoring whitespace; two matches establish ambiguity.
-
-    A file's first passage keeps the byte-order mark its normalized text drops.
-    """
-    return list(islice(quote_spans(text, words.lstrip().removeprefix('\ufeff')), 2))
-
-
 def _covering(outline: DocumentOutline, start: int, end: int) -> tuple[OutlineEntry, CitedScope]:
     """The smallest existing scope containing a complete UTF-8 byte span."""
     entry = _holding(outline, start)
@@ -308,6 +301,22 @@ def _char_range(positions: TextPositions, entry: OutlineEntry, *, subtree: bool)
     return positions.byte_to_char(entry.start), positions.byte_to_char(end_byte)
 
 
+def _covered(text: str, span: tuple[int, int], runs: list[tuple[int, int]]) -> bool:
+    """Whether every character of a matched span other than whitespace lies on one of a passage's own runs, given
+    as sorted character ranges: words between the runs, such as a quote marker the passage left out or a copied
+    table cell, are the document's and not the passage's."""
+    at, end = span
+    for run_start, run_end in runs:
+        if run_end <= at:
+            continue
+        if text[at:min(run_start, end)].strip():
+            return False
+        at = max(at, run_end)
+        if at >= end:
+            return True
+    return not text[at:end].strip()
+
+
 def _passage_chars(positions: TextPositions, passage: tuple[int, int]) -> tuple[int, int] | None:
     """A passage's UTF-8 byte offsets as a character range; None unless they bound whole characters of the text."""
     if passage[0] > passage[1]:
@@ -325,19 +334,18 @@ def locate_citation(
     path: str,
     quote: str | None = None,
     entry: int | None = None,
-    near: str | None = None,
     passage: tuple[int, int] | None = None,
+    runs: tuple[tuple[int, int], ...] | None = None,
 ) -> DocumentLocator:
     """Build the locator for one citation into one document.
 
     ``passage`` is where a stored passage's own words lie, as UTF-8 byte
     offsets: it places the cited scope, and a quote must occur exactly once
-    inside it. Otherwise ``entry`` names a cited heading by outline ordinal (0
-    is the whole file), or ``near``, the full own text of a recalled passage,
-    places the cited scope for a quoteless citation and settles a quote the
-    file repeats. A quote must occur exactly once in the file, or exactly once
-    in the cited heading's subtree or the complete passage; otherwise it is
-    refused. The locator keeps the quoted words as the document writes them.
+    inside it. ``runs``, the byte ranges of the passage's own runs, narrows
+    that: the quote's words must lie on them. Otherwise ``entry`` names a cited heading by outline ordinal (0
+    is the whole file), and a quote must occur exactly once in the file, or
+    exactly once in the cited heading's subtree; otherwise it is refused. The
+    locator keeps the quoted words as the document writes them.
     """
     text = outline.text
     positions = TextPositions(text)
@@ -354,29 +362,22 @@ def locate_citation(
             raise LocatorError('stale_id', f'the cited heading is not in the document; {REFIND_PASSAGE}')
         region_entry = outline.entries[entry]
         cited = 'subtree' if entry else 'file'
-    elif near is not None:
-        spans = _passage_spans(text, near)
-        if len(spans) == 1:
-            region_span = spans[0]
-            region_entry, cited = _covering(outline, *(positions.char_to_byte(p) for p in region_span))
-        elif quote is None:
-            raise LocatorError(
-                'stale_id' if not spans else 'ambiguous_quote',
-                f'the cited passage no longer matches the indexed document text; {REFIND_PASSAGE}'
-                if not spans else 'the cited passage occurs more than once in the document; quote the words cited',
-            )
     file_fingerprint = outline.entries[0].subtree_fingerprint
     if quote is not None:
         if passage is not None:
-            found, count = _first_and_count(quote_spans(text, quote, *region_span))
+            spans = quote_spans(text, quote, *region_span)
+            if runs is not None:
+                run_chars = sorted(chars for chars in (_passage_chars(positions, run) for run in runs) if chars)
+                spans = (span for span in spans if _covered(text, span, run_chars))
+            found, count = _first_and_count(spans)
             within = 'the cited passage'
         else:
             found, count = _first_and_count(quote_spans(text, quote))
             within = 'the cited document'
             if count > 1 and region_entry is not None:
-                start, end = region_span or _char_range(positions, region_entry, subtree=True)
+                start, end = _char_range(positions, region_entry, subtree=True)
                 found, count = _first_and_count(quote_spans(text, quote, start, end))
-                within = 'the cited passage' if region_span is not None else 'the cited heading'
+                within = 'the cited heading'
         if not count:
             raise LocatorError('quote_not_found', (
                 f'target_quote does not occur in {within}; quote its words as written there '
@@ -426,20 +427,26 @@ def locate_citation(
     )
 
 
-def passage_span(
-    outline: DocumentOutline, words: str, *, within: OutlineEntry | None = None,
-) -> tuple[int, int] | None:
-    """The byte range a passage's words take in the document, however their
-    whitespace was laid out; None unless they occur there exactly once.
-    ``within`` restricts placement to an identified heading and its children:
-    a passage may contain nested headings without crossing into a sibling."""
-    text = outline.text
-    positions = TextPositions(text)
-    start, end = _char_range(positions, within, subtree=True) if within is not None else (0, len(text))
-    matches = _passage_spans(text[start:end], words)
-    if len(matches) != 1:
+def mapped_runs(outline: DocumentOutline, source_map: str | None) -> tuple[tuple[int, int], ...] | None:
+    """The UTF-8 byte ranges of the document text a stored passage's own runs cover, from its source map, in
+    document order.
+
+    The map is the one the build stored, ``[passage start, passage end, document start, document end]`` per run in
+    characters of the document text; the passage's words are never searched for. None when the passage has no run
+    of its own, or a run lies outside the text.
+    """
+    runs = json.loads(source_map) if source_map is not None else []
+    if not runs or any(not 0 <= run[2] <= run[3] <= len(outline.text) for run in runs):
         return None
-    return positions.char_to_byte(start + matches[0][0]), positions.char_to_byte(start + matches[0][1])
+    positions = TextPositions(outline.text)
+    return tuple(sorted((positions.char_to_byte(run[2]), positions.char_to_byte(run[3])) for run in runs))
+
+
+def mapped_span(outline: DocumentOutline, source_map: str | None) -> tuple[int, int] | None:
+    """The UTF-8 byte range from the start of a stored passage's first own run to the end of its last; None when
+    it has no place (``mapped_runs``)."""
+    runs = mapped_runs(outline, source_map)
+    return None if runs is None else (runs[0][0], max(end for _start, end in runs))
 
 
 def locate_records_file(
@@ -636,7 +643,8 @@ __all__ = [
     'locate_citation',
     'locate_records_file',
     'locator_from_binding',
-    'passage_span',
+    'mapped_runs',
+    'mapped_span',
     'quote_spans',
     'read_locator',
 ]

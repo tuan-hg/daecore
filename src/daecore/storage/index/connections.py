@@ -158,9 +158,9 @@ def open_db_readonly(
         with sql_read_budget((conn,)) if deadline is None else nullcontext():
             if require_current_schema:
                 from daecore.storage.index.errors import SchemaMismatchError
-                from daecore.storage.index.schema import schema_version_fault
+                from daecore.storage.index.schema import current_layout_fault
 
-                fault = schema_version_fault(conn)
+                fault = current_layout_fault(conn)
                 if fault is not None:
                     raise SchemaMismatchError(fault)
             if not metadata_only:

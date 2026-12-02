@@ -13,6 +13,7 @@ from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.records.origin_rights import SOURCE_ID_KEY
 from daecore.memory.records.schema import utc_now
+from tests._helpers.document_targets import placed
 from tests._helpers.records import commit_test_records, make_record
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -30,7 +31,7 @@ def test_the_reference_index_stays_true_to_the_store_through_withdrawal_and_eras
     citer = make_record('The installer has a log we can check.')
     # A citation of an import is written against the note file the import mirrors.
     file = DocumentTarget(imported.metadata[SOURCE_ID_KEY], 'MEMORY.md', outline_document(text, markdown=True),
-                          hashlib.sha256(text.encode()).hexdigest(), near=text)
+                          hashlib.sha256(text.encode()).hexdigest(), passage=placed(text, text))
     citer = replace(citer, citations=[build_citation_entry(
         source_record=citer, source_quote=None, target_quote=None, now=utc_now(),
         target=CitationTarget(id=imported.id, content=text, document=file))])

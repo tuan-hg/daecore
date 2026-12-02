@@ -7,8 +7,9 @@ from unittest import mock
 
 import pytest
 
-from daecore.classifier.inputs import input_digest, section_input
+from daecore.classifier.inputs import input_digest, label_inputs
 from daecore.config import Config, DiscoveryConfig, LiveReindexConfig, SourceConfig
+from daecore.documents.identity import document_id
 from daecore.inference.roles import classifier as classifier_role
 from daecore.memory.native_import import (
     discover_native_memory_sources,
@@ -16,8 +17,7 @@ from daecore.memory.native_import import (
 )
 from daecore.memory.store import MemoryStore
 from daecore.retrieval import rebuild
-from daecore.retrieval.build.source import group_logical_sections
-from daecore.storage.index import connections, model_policy
+from daecore.storage.index import connections, document_reads, model_policy
 from daecore.storage.index.payloads import hydrate_text_rows
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 from tests._authority_fixtures import sync_authority_with_registry
@@ -30,8 +30,8 @@ _GUIDE_PATH = 'docs/guide.html'
 
 # One document covering every grouping case: a short section, one that overflows
 # one passage, a section of many paragraphs, and two sections under the same
-# heading, which the reader numbers apart. Each packed passage is a label input
-# of its own.
+# heading, which the packer numbers apart. Each section instance is one label
+# input: its own text in the document.
 _PARAGRAPHS = [f'Paragraph {index} explains one step of the procedure. ' + 'detail ' * 120
                for index in range(16)]
 _GUIDE = ''.join((
@@ -43,8 +43,8 @@ _GUIDE = ''.join((
     '<h2>Repeated</h2><p>The same repeated section body, long enough to chunk.</p>',
     '</body></html>',
 ))
-# Only the record's first part and the short note change, so the edited part is
-# stored after the unchanged parts that follow it.
+# Only the record's first paragraph and the short note change, so the edited
+# passage is stored after the unchanged passages that follow it.
 _GUIDE_EDITED = (_GUIDE.replace(_PARAGRAPHS[0], _PARAGRAPHS[0].replace('detail', 'change'))
                  .replace('about cache sizes', 'about queue depths'))
 
@@ -91,48 +91,30 @@ def _update(config: Config, document: Path, text: str) -> None:
         model.release()
 
 
-def _stored_units(config: Config) -> list[dict]:
-    """The classified units as the served index stores them, in storage order.
-
-    They are overflow parents and passages that are their own parent; passages
-    under a parent inherit its result and are not read.
-    """
+def _sections(config: Config) -> dict[tuple, tuple[list[dict], str]]:
+    """Each section instance's passages as the served index stores them, in their file's order, with its text in
+    the stored document."""
     conn = connections.open_db(config.index_path)
     try:
-        rows = conn.execute(
-            "SELECT 'parent' AS kind, id, source_path, section_path, metadata, content_ref, classifier_input_digest "
-            'FROM chunk_parents WHERE source_path = ? UNION ALL '
-            "SELECT 'passage', id, source_path, section_path, metadata, content_ref, classifier_input_digest FROM chunks "
-            'WHERE source_path = ? AND memory_id IS NULL AND id = parent_id',
-            (_GUIDE_PATH, _GUIDE_PATH),
-        ).fetchall()
-        units = hydrate_text_rows(conn, rows)
+        passages = hydrate_text_rows(conn, conn.execute(
+            'SELECT id, section_path, section_occurrence, content_ref, source_map, classifier_input_digest '
+            'FROM chunks WHERE source_path = ? AND memory_id IS NULL ORDER BY position', (_GUIDE_PATH,),
+        ).fetchall())
+        text = document_reads.read_document_text(conn, document_id(_WORKSPACE, _GUIDE_PATH))
     finally:
         conn.close()
-    for unit in units:
-        unit['metadata'] = json.loads(unit['metadata']) if unit['metadata'] else None
-    return units
+    passages = [{**passage, 'source_map': json.loads(passage['source_map'])} for passage in passages]
+    return {(members[0]['section_path'], members[0]['section_occurrence']): (members, section)
+            for members, section in label_inputs(passages, records=False, document_text=text)}
 
 
-def _assert_input_digests(config: Config) -> dict[str, bytes]:
-    units = _stored_units(config)
-    expected = {}
-    for group in group_logical_sections(units):
-        digest = input_digest(section_input(group))
-        for unit in group:
-            assert unit['classifier_input_digest'] == digest
-            expected[unit['id']] = digest
-    conn = connections.open_db(config.index_path)
-    try:
-        rows = conn.execute(
-            'SELECT id, parent_id, classifier_input_digest FROM chunks WHERE memory_id IS NULL',
-        ).fetchall()
-        assert rows
-        for row in rows:
-            assert row['classifier_input_digest'] == expected[row['parent_id']]
-        return {row['id']: row['classifier_input_digest'] for row in rows}
-    finally:
-        conn.close()
+def _assert_input_digests(config: Config) -> dict[tuple, bytes]:
+    """Every passage carries the digest of its section instance's text; the digest of each instance."""
+    sections = _sections(config)
+    assert sections
+    for passages, text in sections.values():
+        assert all(passage['classifier_input_digest'] == input_digest(text) for passage in passages)
+    return {section: passages[0]['classifier_input_digest'] for section, (passages, _text) in sections.items()}
 
 
 @pytest.mark.usefixtures('isolated_daecore_home', 'index_and_store_write_authority', 'model_free_release')
@@ -141,14 +123,15 @@ def test_full_build_and_partial_record_update_bind_every_row_without_loading_the
     with mock.patch.object(classifier_role, 'load_default', side_effect=AssertionError('classifier loaded')) as loader:
         _build(config)
         before = _assert_input_digests(config)
-        units = _stored_units(config)
-        assert units and not any(unit['kind'] == 'parent' for unit in units)
+        # Two sections under the same heading are two instances, labeled apart.
+        assert {occurrence for (path, occurrence) in before if path == 'Guide > Repeated'} == {0, 1}
 
         _update(config, document, _GUIDE_EDITED)
         updated = _assert_input_digests(config)
-        # The edited passages are replaced; a passage that kept its text keeps its key.
-        assert before.keys() - updated.keys() and updated.keys() - before.keys()
-        assert all(before[key] == updated[key] for key in before.keys() & updated.keys())
+        # Only the edited sections take a new key, every passage of each; the others keep theirs.
+        assert before.keys() == updated.keys()
+        assert {path for path, occurrence in before if before[path, occurrence] != updated[path, occurrence]} == {
+            'Guide > Short note', 'Guide > Split record'}
 
         _build(config)
         rebuilt = _assert_input_digests(config)
@@ -161,7 +144,7 @@ def test_the_labeler_reads_each_section_exactly_as_the_build_bound_it(tmp_path, 
     config, document = _workspace(tmp_path, _GUIDE)
     _build(config)
     _update(config, document, _GUIDE_EDITED)
-    expected = {section_input(group) for group in group_logical_sections(_stored_units(config))}
+    expected = {text for _passages, text in _sections(config).values()}
     classifier = FakeClassifier()
     use_classifier(monkeypatch, classifier)
     store = MemoryStore(config)
@@ -170,7 +153,7 @@ def test_the_labeler_reads_each_section_exactly_as_the_build_bound_it(tmp_path, 
     finally:
         store.close()
 
-    # Rebuilt from stored rows after an earlier part changed, each section reads
+    # Rebuilt from stored rows after an earlier passage changed, each section reads
     # as the build assembled it, so every passage's fingerprint finds its label.
     assert set(classifier.calls) == expected
     assert labeled == len(expected)

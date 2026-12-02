@@ -211,8 +211,7 @@ Vectors follow the embedding identity:
 - an unchanged identity requires unchanged vectors;
 - a changed identity may replace vectors, but cannot excuse lost saved content;
 - every document passage must have a vector of the right size with finite
-  values. Overflow parents, which keep an oversized unit whole beside its
-  passages, have none by design.
+  values.
 
 ### Hardware and interruptions
 

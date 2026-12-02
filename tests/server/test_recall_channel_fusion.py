@@ -370,7 +370,7 @@ def test_recall_query_log_stamps_the_corpus_embedder_outage(fused_recall, monkey
 def test_separate_passages_keep_valid_query_log_counts(
     fused_recall, monkeypatch, tmp_path,
 ):
-    """A parent never absorbs another selected passage or its delivery row."""
+    """Every selected passage keeps its own delivery row."""
     from daecore.observability.telemetry_seal import configure_telemetry_key
 
     fused_recall()
@@ -379,14 +379,6 @@ def test_separate_passages_keep_valid_query_log_counts(
         'daecore.retrieval.context_composer.prepare_memory_context',
         lambda *_a, **_kw: empty_memory,
     )
-    from contextlib import closing
-
-    from daecore.storage.index import connections
-
-    with closing(connections.open_db(serving_context().searcher().db_path)) as connection:
-        parent = connection.execute('SELECT id FROM chunks WHERE memory_id IS NULL ORDER BY id LIMIT 1').fetchone()[0]
-        connection.execute('UPDATE chunks SET parent_id=? WHERE memory_id IS NULL', (parent,))
-        connection.commit()
     captured: dict = {}
     monkeypatch.setattr(
         'daecore.observability.query_log.append_recall',

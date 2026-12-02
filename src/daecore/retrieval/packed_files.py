@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 from daecore.chunk_identity import passage_content_hash
 from daecore.chunking.packer import PackedFile, pack_text
 from daecore.chunking.record_packer import pack_records
-from daecore.classifier.inputs import input_digest, section_input
+from daecore.classifier.inputs import input_digest, label_inputs
 from daecore.documents.model import ReaderResult, SourceLocation
 from daecore.documents.ranges import DocumentText, Passage
 from daecore.documents.readers import FileReader, file_reader
@@ -279,28 +279,42 @@ def stored_file(config, source, read: PackedRead, *, corpus: CorpusPass, workspa
     }
     extraction = document.extraction
     ordinals: dict[str, int] = {}
+    # A heading titled ``A > B`` and a heading ``B`` under ``A`` store one path, so a section instance is numbered
+    # among the instances that store its path: two sections never read as one.
+    instances: dict[tuple[tuple[str, ...], int], int] = {}
+    stored_instances: dict[str, int] = {}
     rows = []
-    for packed in read.packed.passages:
+    for position, packed in enumerate(read.packed.passages):
         text = packed.passage.text
         section = ' > '.join(packed.section_path) or None
         ordinal = ordinals.get(section or '', 0)
         ordinals[section or ''] = ordinal + 1
-        content_hash = passage_content_hash(text)
+        instance = (tuple(packed.section_path), packed.section_occurrence)
+        if instance not in instances:
+            instances[instance] = stored_instances.get(section or '', 0)
+            stored_instances[section or ''] = instances[instance] + 1
         rows.append({
             **file_fields,
             'id': packed.passage_id, 'passage_occurrence': packed.occurrence,
             'qrel_target_id': packed.relevance_target,
-            'atom_identity': stable_atom_identity(source_uid, section, ordinal), 'passage_content_hash': content_hash,
-            'parent_id': packed.passage_id, 'parent_qrel_target_id': packed.relevance_target,
-            'parent_content_hash': content_hash, 'passage_ordinal': 0, 'passage_count': 1,
-            'section_path': section, 'content': text, 'header_length': _frame_length(packed.passage),
-            'classifier_input_digest': input_digest(section_input([{'section_path': section, 'content': text}])),
+            'atom_identity': stable_atom_identity(source_uid, section, ordinal),
+            'passage_content_hash': passage_content_hash(text),
+            'section_path': section, 'section_occurrence': instances[instance], 'position': position,
+            'source_map': source_map(packed.passage),
+            'content': text, 'header_length': _frame_length(packed.passage),
             'corpus_date': corpus_date, CORPUS_DATE_BASIS_KEY: basis,
         })
+    # Each passage carries the digest of the input it is labeled in: its section instance, or itself in a records file.
+    for members, label_text in label_inputs(rows, records=document.format == 'records',
+                                            document_text=result.document.text):
+        digest = input_digest(label_text)
+        for row in members:
+            row['classifier_input_digest'] = digest
+    for row, packed in zip(rows, read.packed.passages, strict=True):
         if extraction is not None:
             # Where a native passage's text lies in the original file: its pages, slides, or the blocks of a part.
             units = result.units[packed.unit_range[0]:packed.unit_range[1]]
-            rows[-1]['metadata'] = {'source_document': {
+            row['metadata'] = {'source_document': {
                 'format': extraction['format'], 'class': extraction['class'], 'provider': extraction['provider'],
                 'input_sha256': read.outcome.input_content_hash,
                 'locations': _locations(unit.location for unit in units), 'omissions': extraction['omissions'],
@@ -361,6 +375,20 @@ def _locations(locations) -> list[dict]:
     return places
 
 
+def source_map(passage: Passage) -> list[list]:
+    """Where each run of a passage's own text lies in its document text, in characters: ``[passage start, passage
+    end, document start, document end]``, and ``'value'`` after a run whose text is a decoded value. Generated text,
+    such as the frame, a repeated header or a copied cell, has no place of its own and is left out."""
+    runs, at = [], 0
+    for run in passage.runs:
+        end = at + len(run.text)
+        if run.kind != 'generated':
+            entry = [at, end, run.origin.start, run.origin.end]
+            runs.append([*entry, 'value'] if run.kind == 'value' else entry)
+        at = end
+    return runs
+
+
 def _frame_length(passage: Passage) -> int:
     """The characters of the frame that opens a passage: the file's title lead and the section's heading path.
 
@@ -374,4 +402,5 @@ def _frame_length(passage: Passage) -> int:
     return length
 
 
-__all__ = ['PackedRead', 'ReadOutcome', 'file_date', 'file_document', 'read_file', 'reader_for', 'stored_file']
+__all__ = ['PackedRead', 'ReadOutcome', 'file_date', 'file_document', 'read_file', 'reader_for', 'source_map',
+           'stored_file']

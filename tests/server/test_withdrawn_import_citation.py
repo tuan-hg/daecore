@@ -31,6 +31,7 @@ from daecore.memory.records.origin_rights import (
 from daecore.storage.index import connections
 from daecore.sync.consent import grant_install_sources
 from daecore.time_utils import utc_now
+from tests._helpers.document_targets import placed
 from tests._helpers.evidence_ids import shown
 from tests._helpers.memory_revisions import correction_arguments
 from tests._helpers.memory_state import set_exact_record_state
@@ -66,7 +67,8 @@ def cited(served, tmp_path):
     citer = make_record('The installer has a log we can check.')
     citation = build_citation_entry(source_record=citer, source_quote=None, target_quote=None, now=utc_now(),
                                     target=CitationTarget(id=imported.id, content=text, document=DocumentTarget(
-                                        scope, 'MEMORY.md', outline_document(text, markdown=True), digest, near=text)))
+                                        scope, 'MEMORY.md', outline_document(text, markdown=True), digest,
+                                        passage=placed(text, text))))
     citer = replace(citer, citations=[citation])
     # An imported memory is a member of its file's record, which is what publishes the file to search.
     store.database.commit_native_file(

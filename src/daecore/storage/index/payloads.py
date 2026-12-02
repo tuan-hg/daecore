@@ -35,7 +35,6 @@ BINDING_DDL = (
 RETENTION_DDL = (
     'CREATE TABLE IF NOT EXISTS payload_withdrawals ('
     "reference TEXT PRIMARY KEY CHECK(length(reference)=64 AND reference NOT GLOB '*[^0-9a-f]*')) WITHOUT ROWID",
-    'CREATE INDEX IF NOT EXISTS parent_payload_reference ON chunk_parents(content_ref_bytes)',
     'CREATE INDEX IF NOT EXISTS vector_payload_reference ON vec_chunks(embedding_ref)',
     'CREATE INDEX IF NOT EXISTS keyword_payload_reference ON lexical_pages(reference)',
     'CREATE INDEX IF NOT EXISTS pending_payload_reference ON lexical_pending(text_sha256)',
@@ -43,7 +42,7 @@ RETENTION_DDL = (
         f'CREATE TRIGGER IF NOT EXISTS {table}_payload_delete AFTER DELETE ON {table} BEGIN '
         f'INSERT OR IGNORE INTO payload_withdrawals VALUES(lower(hex(OLD.{column}))); END'
         for table, column in (
-            ('search_atoms', 'text_sha256_bytes'), ('chunk_parents', 'content_ref_bytes'),
+            ('search_atoms', 'text_sha256_bytes'),
             ('vec_chunks', 'embedding_ref'), ('lexical_pages', 'reference'),
         )
     ),
@@ -52,7 +51,6 @@ RETENTION_DDL = (
         f'WHEN OLD.{column}<>NEW.{column} BEGIN '
         f'INSERT OR IGNORE INTO payload_withdrawals VALUES(lower(hex(OLD.{column}))); END'
         for table, column in (
-            ('chunk_parents', 'content_ref_bytes'),
             ('vec_chunks', 'embedding_ref'),
             ('lexical_pages', 'reference'),
         )
@@ -101,9 +99,17 @@ def retention_schema_faults(conn) -> list[str]:
 
 
 def require_current_references(conn) -> None:
-    """Recovery and reclamation must not guess an unsupported reference layout."""
-    for table, name in (('search_atoms', 'text_sha256'), ('chunk_parents', 'content_ref'),
-                        ('documents', 'text_sha256'), ('documents', 'record_units_ref')):
+    """Recovery and reclamation must not guess an unsupported reference layout.
+
+    An index from before 2026-12-02, such as a predecessor an update keeps for rollback, holds payload references in
+    parent rows that this runtime does not enumerate: it is refused, so a snapshot keeps its bytes whole and cleanup
+    stops instead of treating what only those rows hold as unused.
+    """
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunk_parents'").fetchone():
+        raise SchemaMismatchError('Index is not the current layout: it keeps parent rows whose payload references are '
+                                  'not read.')
+    for table, name in (('search_atoms', 'text_sha256'), ('documents', 'text_sha256'),
+                        ('documents', 'record_units_ref')):
         columns = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}
         if name + '_bytes' not in columns or name in columns:
             raise SchemaMismatchError(f'Index has no unambiguous current {table}.{name} payload reference.')
@@ -120,7 +126,6 @@ def unreferenced_payloads(conn, keys: list[bytes]) -> set[bytes]:
     rows = conn.execute(
         f'WITH requested(reference) AS (VALUES {values}) SELECT reference FROM requested r '
         'WHERE NOT EXISTS (SELECT 1 FROM search_atoms WHERE text_sha256_bytes=r.reference) '
-        'AND NOT EXISTS (SELECT 1 FROM chunk_parents WHERE content_ref_bytes=r.reference) '
         'AND NOT EXISTS (SELECT 1 FROM vec_chunks WHERE embedding_ref=r.reference) '
         'AND NOT EXISTS (SELECT 1 FROM lexical_pages WHERE reference=r.reference) '
         'AND NOT EXISTS (SELECT 1 FROM documents WHERE text_sha256_bytes=r.reference) '
@@ -411,7 +416,6 @@ def reference_batches(conn):
     require_current_references(conn)
     tables = (
         ('search_atoms', 'text_sha256_bytes', False),
-        ('chunk_parents', 'content_ref_bytes', False),
         ('lexical_pending', 'text_sha256', True),
         ('vec_chunks', 'embedding_ref', False),
         ('lexical_pages', 'reference', False),
@@ -473,7 +477,7 @@ def verify_payloads(conn) -> None:
         ).fetchone()
         if inconsistent:
             raise SchemaMismatchError('Index passage text differs from its shared search identity.')
-        for table, reference in (('search_atoms', 'text_sha256_bytes'), ('chunk_parents', 'content_ref_bytes')):
+        for table, reference in (('search_atoms', 'text_sha256_bytes'),):
             for rows in _within_budget(conn.execute(f'SELECT {reference},content_length FROM {table}')):
                 texts = read_text_payloads(conn, [row[0] for row in rows])
                 if any(len(text) != row[1] for text, row in zip(texts, rows, strict=True)):

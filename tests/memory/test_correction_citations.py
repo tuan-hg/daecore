@@ -145,7 +145,7 @@ def _cited_document(store: MemoryStore, content: str, **kwargs):
 
     sized = corp_ref('sized')
     corpus = {sized: document_target(sized, '# Pools\n\nThe pool size was measured at ten.\n',
-                                     near='The pool size was measured at ten.')}
+                                     words='The pool size was measured at ten.')}
     return sized, _remember(store, content, citations=(CitationInput(sized, **kwargs),), corpus_resolver=corpus.get)
 
 
@@ -203,9 +203,9 @@ def test_another_occurrence_of_a_cited_section_leaves_the_winners_citation_as_ma
 
     old, current = corp_ref('old occurrence'), corp_ref('current occurrence')
     text = '# Guide\n\nRun the command twice.\n'
-    corpus = {old: document_target(old, text, near='Run the command twice.'),
+    corpus = {old: document_target(old, text, words='Run the command twice.'),
               current: document_target(current, text + '\n# Appendix\nUnrelated later words.\n',
-                                       near='Run the command twice.')}
+                                       words='Run the command twice.')}
     target = _remember(store, 'The old instruction.', citations=(CitationInput(old),), corpus_resolver=corpus.get)
     winner = _remember(store, 'The current instruction.', citations=(CitationInput(current),),
                        corpus_resolver=corpus.get)
@@ -232,9 +232,9 @@ def test_a_stale_citation_of_the_same_words_never_shuts_out_a_current_one(store,
 
     old, current = corp_ref('old occurrence'), corp_ref('current occurrence')
     text = '# Guide\n\nRun the command twice.\n'
-    corpus = {old: document_target(old, text, near='Run the command twice.'),
+    corpus = {old: document_target(old, text, words='Run the command twice.'),
               current: document_target(current, text + '\n# Appendix\nUnrelated later words.\n',
-                                       near='Run the command twice.')}
+                                       words='Run the command twice.')}
     other_content = ({'The old instruction.', 'The newer instruction.'} - {stale_content}).pop()
     stale = _remember(store, stale_content, citations=(CitationInput(old),), corpus_resolver=corpus.get)
     valid = _remember(store, other_content, citations=(CitationInput(current),), corpus_resolver=corpus.get)
@@ -265,7 +265,7 @@ def test_a_batch_judges_one_citation_per_edge_so_judging_stays_within_the_room(s
 
     reference = corp_ref('one source')
     body = 'First support. Second support.'
-    corpus = {reference: document_target(reference, f'# Guide\n\n{body}\n', near=body)}
+    corpus = {reference: document_target(reference, f'# Guide\n\n{body}\n', words=body)}
     targets = [
         _remember(store, text, corpus_resolver=corpus.get, citations=tuple(
             CitationInput(reference, target_quote=quote)
@@ -301,10 +301,10 @@ def test_a_citation_judged_in_a_later_batch_still_lands_in_target_order(store) -
 
     old, current, other = corp_ref('old occurrence'), corp_ref('current occurrence'), corp_ref('other section')
     text = '# Guide\n\nRun the command twice.\n'
-    corpus = {old: document_target(old, text, near='Run the command twice.'),
+    corpus = {old: document_target(old, text, words='Run the command twice.'),
               current: document_target(current, text + '\n# Appendix\nUnrelated later words.\n',
-                                       near='Run the command twice.'),
-              other: document_target(other, '# Logs\n\nLogs stay for a week.\n', near='Logs stay for a week.')}
+                                       words='Run the command twice.'),
+              other: document_target(other, '# Logs\n\nLogs stay for a week.\n', words='Logs stay for a week.')}
     cited = {'The old instruction.': old, 'The newer instruction.': current, 'Logs stay for a week.': other}
     # A merge reads its targets in id order; these ids put the stale citation first and the
     # independent one last, so the current citation of the stale words waits for a later batch.
@@ -338,7 +338,7 @@ def test_carry_judges_no_more_documents_than_the_replacement_can_keep(store) -> 
     pools = corp_ref('pools')
     passage = 'The pool was measured at ten. Load raised it to twelve. Idle dropped it to eight. It settled at ten.'
     quotes = ('measured at ten', 'raised it to twelve', 'dropped it to eight', 'It settled at ten')
-    corpus = {pools: document_target(pools, f'# Pools\n\n{passage}\n', near=passage)}
+    corpus = {pools: document_target(pools, f'# Pools\n\n{passage}\n', words=passage)}
     target = _remember(store, 'the pool size is eight', corpus_resolver=corpus.get,
                        citations=tuple(CitationInput(pools, target_quote=quote) for quote in quotes))
     sources = [_remember(store, f'the pool was measured at {n} connections') for n in range(CITATIONS_PER_RECORD_MAX - 2)]
@@ -484,8 +484,8 @@ def test_revert_removes_only_the_document_citations_its_correction_added(store) 
     guide = '# Pools\n\nThe pool size was measured at ten.\n\n# Load\n\nLoad peaks at noon.\n'
     sized, loaded = corp_ref('sized'), corp_ref('loaded')
     corpus = {
-        sized: document_target(sized, guide, near='The pool size was measured at ten.'),
-        loaded: document_target(loaded, guide, near='Load peaks at noon.'),
+        sized: document_target(sized, guide, words='The pool size was measured at ten.'),
+        loaded: document_target(loaded, guide, words='Load peaks at noon.'),
     }
     existing = _remember(store, 'the pool size is ten', citations=(CitationInput(sized),), corpus_resolver=corpus.get)
     target = _remember(store, 'the pool size is eight')

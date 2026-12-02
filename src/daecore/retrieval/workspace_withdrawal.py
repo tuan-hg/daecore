@@ -106,7 +106,6 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
                     'SELECT id FROM chunks WHERE workspace_id = ? AND memory_id IS NULL ORDER BY id', (workspace_id,),
                 )))
                 conn.execute('DELETE FROM chunks WHERE workspace_id = ? AND memory_id IS NULL', (workspace_id,))
-                conn.execute('DELETE FROM chunk_parents WHERE workspace_id = ?', (workspace_id,))
                 replace_workspace_documents(conn, workspace_id, ())
                 remove_workspace_inventory(conn, workspace_id)
                 file_ledger.clear_workspace(conn, workspace_id)

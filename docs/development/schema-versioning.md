@@ -134,9 +134,10 @@ Other identities follow these rules:
 - **Passages** use the index-wide geometry contract rather than repeating a
   version on each row. Separately exported evaluation records keep the geometry
   identity their own readers need.
-- **Document rows** carry the SHA-256 digest of their exact section input.
-  Overflow parents and their passages copy that digest from the unit they came
-  from, so a change to how input is assembled changes the digest.
+- **Document rows** carry the SHA-256 digest of their exact section input:
+  the section's text as the file's stored document holds it. Every passage
+  of the instance carries the same digest, so a change to how input is read
+  changes the digest, and cutting the section into other passages does not.
 
 ## Changing a contract
 

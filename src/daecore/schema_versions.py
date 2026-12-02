@@ -71,6 +71,8 @@
 # Index schema 43 records every selecting declaration and the last known kind of each anchor.
 # Index schema 44 stores text files as their readers and the packer give them: an outline keeps
 # heading levels past six, and equal passages in one section share their relevance target.
+# A passage keeps its section, its place among its file's passages and where its words lie in
+# the document, and no parent rows are stored.
 INDEX_SCHEMA_VERSION = 44
 MEMORY_SCHEMA_VERSION = 23
 

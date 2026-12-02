@@ -652,14 +652,6 @@ def test_warm_global_rebuild_reuses_memory_vectors_without_classification(tmp_pa
     assert mem_text in seen, "cold global build must embed the memory content"
     rows = _chunks_by_workspace(cfg.index_path)
     assert rows.get("ws-a", 0) >= 1
-    conn = connections.open_db(cfg.index_path)
-    try:
-        # A packed text file writes no parent rows, however long its sections.
-        assert conn.execute(
-            "SELECT COUNT(*) FROM chunk_parents WHERE workspace_id='ws-a'"
-        ).fetchone()[0] == 0
-    finally:
-        conn.close()
 
     # Warm build (no content change): the memory vector cache must hit.
     seen.clear()

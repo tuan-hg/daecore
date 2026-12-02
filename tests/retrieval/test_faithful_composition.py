@@ -40,10 +40,8 @@ def _compose(items, **kwargs):
     }, **kwargs)
 
 
-def test_whole_passages_preserve_whitespace_and_do_not_stitch_parents():
+def test_whole_passages_preserve_whitespace():
     items = [_item(0, 'first  sentence\n\nsecond\tline'), _item(1, 'another passage')]
-    for item in items:
-        item['parent_id'] = 'same-source-unit'
     before = copy.deepcopy(items)
     bundle = _compose(items)
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]

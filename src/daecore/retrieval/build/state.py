@@ -610,18 +610,15 @@ def clear_finalized_build_receipt(conn: sqlite3.Connection) -> None:
 def corpus_membership(conn: sqlite3.Connection) -> Iterable[str]:
     """Return the complete, collision-safe canonical row membership.
 
-    Chunks, then source documents, then overflow parents: the item prefixes
-    sort in that order, so the stream stays strictly increasing.
+    Chunks, then source documents: the item prefixes sort in that order, so the stream stays strictly
+    increasing.
     """
 
     chunks = (
         f"chunk:{row[0]}"
         for row in conn.execute("SELECT id FROM chunks WHERE memory_id IS NULL ORDER BY id")
     )
-    parents = (
-        f"parent:{row[0]}" for row in conn.execute("SELECT id FROM chunk_parents ORDER BY id")
-    )
-    return chain(chunks, document_membership(conn), parents)
+    return chain(chunks, document_membership(conn))
 
 
 def vector_membership(conn: sqlite3.Connection) -> Iterable[str]:
@@ -661,13 +658,12 @@ def _corpus_payload_membership(conn: sqlite3.Connection) -> Iterable[str]:
     return chain(
         _chunk_payload_membership(conn, "chunks", "chunk", "WHERE memory_id IS NULL"),
         document_payload_membership(conn),
-        _chunk_payload_membership(conn, "chunk_parents", "parent", ""),
     )
 
 
 def corpus_payload_sha256(conn: sqlite3.Connection) -> str:
-    """A digest of the corpus passages, documents and parents with every value they store: what a proof that
-    reads the candidate's documents relied on."""
+    """A digest of the corpus passages and documents with every value they store: what a proof that reads the
+    candidate's documents relied on."""
     return _ordered_unique_membership(_corpus_payload_membership(conn))[1]
 
 

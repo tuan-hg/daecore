@@ -47,10 +47,6 @@ def memory_only_index_exists(config) -> bool:
                 "SELECT 1 FROM chunks WHERE memory_id IS NULL LIMIT 1"
             ).fetchone()
             if corpus_row is None:
-                corpus_row = conn.execute(
-                    'SELECT 1 FROM chunk_parents WHERE memory_id IS NULL LIMIT 1'
-                ).fetchone()
-            if corpus_row is None:
                 # A workspace whose files all wait or are left out stores no passages, but holds file rows.
                 corpus_row = conn.execute('SELECT 1 FROM ledger_files LIMIT 1').fetchone()
         finally:

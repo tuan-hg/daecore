@@ -226,7 +226,7 @@ def test_fresh_verifier_detects_scoped_damage_even_with_the_same_identity_count(
     kept = homes.seed_destination_record('Same saved wording.')
     homes.remember_on_source('Same saved wording.')
     target = corp_ref('a source passage')
-    passage = document_target(target, '# Details\n\nThe full details.\n', near='The full details.')
+    passage = document_target(target, '# Details\n\nThe full details.\n', words='The full details.')
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         new = store.remember('See [guide](docs/guide.md) for details.', citations=(CitationInput(target),),
                              corpus_resolver={target: passage}.get).record

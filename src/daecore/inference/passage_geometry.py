@@ -96,7 +96,7 @@ def passage_geometry_for_config(
     ``prepared_only`` reads only tokenizers already prepared on this device and never downloads one: agent-memory
     imports use it, so setup's ``--skip models`` stays true and an import waits for the models instead.
     """
-    from daecore.chunking.geometry import HybridChunkGeometry
+    from daecore.chunking.geometry import PassageGeometry
     from daecore.inference.model.registry import get_embed_spec
     from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
     from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS
@@ -180,7 +180,7 @@ def passage_geometry_for_config(
             raise PassageGeometryError(
                 "retrieval and reranker single-passage template costs differ"
             )
-    return HybridChunkGeometry(
+    return PassageGeometry(
         counter=counter,
         max_total_tokens=min(total_token_limits),
     )

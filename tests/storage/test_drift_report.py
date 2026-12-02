@@ -33,13 +33,7 @@ _ALL_COLUMNS = tuple(
      'BLOB' if name.endswith('_bytes') else _COLUMN_TYPES.get(name, 'TEXT'))
     for name in (*schema.CHUNK_COLUMNS, *schema.CHUNK_DIGEST_COLUMNS)
 )
-_PARENT_GEOMETRY_COLUMNS = frozenset({
-    'parent_id',
-    'parent_qrel_target_id_bytes',
-    'parent_content_hash_bytes',
-    'passage_ordinal',
-    'passage_count',
-})
+_PASSAGE_PLACE_COLUMNS = frozenset({'section_occurrence', 'position', 'source_map'})
 
 
 @pytest.fixture
@@ -52,7 +46,7 @@ def conn(tmp_path):
 # `omit_columns` in `_build` drops any of the module-level _ALL_COLUMNS
 # to simulate a partial current-token layout.
 def _build(conn, *, version=None, with_vec=True, with_lexical=True,
-           with_parents=True, with_geometry_meta=True,
+           with_geometry_meta=True,
            embedder_dim=str(_DIM), embedder_model=_MODEL, omit_columns=(),
            extra_columns=()):
     version = str(schema.SCHEMA_VERSION) if version is None else version
@@ -64,15 +58,13 @@ def _build(conn, *, version=None, with_vec=True, with_lexical=True,
         CREATE TABLE chunks ({col_defs});
         CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     ''')
-    if with_parents:
-        conn.execute(f'CREATE TABLE chunk_parents ({col_defs})')
     from daecore.storage.index.search_atoms import code_table_ddl
     from tests._helpers.chunks import VECTOR_REFERENCE_DDL
 
     conn.execute(VECTOR_REFERENCE_DDL)
     for statement in code_table_ddl(_DIM):
         conn.execute(statement)
-    initialize_auxiliary_tables(conn, retain_payloads=with_parents and 'content_ref_bytes' not in omit_columns)
+    initialize_auxiliary_tables(conn, retain_payloads='content_ref_bytes' not in omit_columns)
     if not with_vec:
         conn.execute('DROP TABLE vec_chunks')
     metadata.set_meta(conn, 'schema_version', version)
@@ -112,13 +104,12 @@ def test_retired_schema_version_refuses_both_lanes(conn):
 
 
 def test_pre_geometry_schema_version_refuses_both_lanes(conn):
-    # Schemas predating parent/passage geometry (14-16) get no read lane:
+    # Schemas predating the current passage layout get no read lane:
     # only the current layout serves; `refresh --all` is the sole recovery.
     _build(
         conn,
         version='14',
-        omit_columns=_PARENT_GEOMETRY_COLUMNS,
-        with_parents=False,
+        omit_columns=_PASSAGE_PLACE_COLUMNS,
         with_geometry_meta=False,
     )
 

@@ -92,7 +92,7 @@ def resolve_citation_target(
     resolver, which refuses an id nothing readable carries, returns ``None``
     when the id matched but no current occurrence carries it, and otherwise
     returns the document to place the citation in: ``id``, ``content``,
-    ``scope``, ``path``, ``outline``, ``input_digest``, ``near`` and ``entry``.
+    ``scope``, ``path``, ``outline``, ``input_digest``, ``entry``, ``passage`` and ``runs``.
     A ``path`` names an indexed document or heading, or a workspace file no
     index holds, which is watched instead of cited.
     """
@@ -162,8 +162,9 @@ def _indexed_target(corpus_resolver: Any | None, key: Any, named: str) -> Citati
             path=str(resolved['path']),
             outline=resolved['outline'],
             input_digest=str(resolved['input_digest']),
-            near=resolved.get('near'),
             entry=resolved.get('entry'),
+            passage=resolved.get('passage'),
+            runs=resolved.get('runs'),
         ),
     )
 

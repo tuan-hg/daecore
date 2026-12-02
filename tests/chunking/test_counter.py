@@ -209,10 +209,9 @@ def test_counter_names_offset_tokenizer_by_smallest_artifact_digest(tmp_path):
     assert from_disk.offset_tokenizer == expected
 
 
-def test_fitter_and_every_packer_use_the_counters_offset_tokenizer():
+def test_every_packer_uses_the_counters_offset_tokenizer():
     from tokenizers.pre_tokenizers import Split
 
-    from daecore.chunking.geometry import split_structured_text_to_token_limit
     from daecore.chunking.import_packer import pack_import
     from daecore.chunking.packer import pack_text
     from daecore.chunking.record_packer import pack_records
@@ -251,9 +250,6 @@ def test_fitter_and_every_packer_use_the_counters_offset_tokenizer():
     def run_all(counter):
         observed = {}
         for label, action in (
-            ("fitter", lambda: split_structured_text_to_token_limit(
-                "alpha beta gamma " * 12, counter=counter, max_total_tokens=24,
-            )),
             ("text", lambda: pack_text(
                 markdown_reader, counter=counter, max_total_tokens=24,
                 workspace_id="ws", source_path="guide.md",
@@ -276,7 +272,6 @@ def test_fitter_and_every_packer_use_the_counters_offset_tokenizer():
     first = RecordingCounter(artifact_sha256={"alpha": "111", "beta": "222"})
     assert first.offset_tokenizer == "alpha"
     assert run_all(first) == {
-        "fitter": {"alpha"},
         "text": {"alpha"},
         "records": {"alpha"},
         "import": {"alpha"},
@@ -285,16 +280,14 @@ def test_fitter_and_every_packer_use_the_counters_offset_tokenizer():
     second = RecordingCounter(artifact_sha256={"alpha": "222", "beta": "111"})
     assert second.offset_tokenizer == "beta"
     assert run_all(second) == {
-        "fitter": {"beta"},
         "text": {"beta"},
         "records": {"beta"},
         "import": {"beta"},
     }
 
-    # Prove the fitter and every packer read counter.offset_tokenizer rather than recomputing from digests.
+    # Prove every packer reads counter.offset_tokenizer rather than recomputing from digests.
     overridden = RecordingCounter(artifact_sha256={"alpha": "111", "beta": "222"}, forced_offset="beta")
     assert run_all(overridden) == {
-        "fitter": {"beta"},
         "text": {"beta"},
         "records": {"beta"},
         "import": {"beta"},

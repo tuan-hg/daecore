@@ -351,7 +351,7 @@ def collect_roots(catalog: SharedObjects, key: bytes, *, limit: int = _ROOT_WIND
                                 tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                                 populated = any(
                                     name in tables and connection.execute(f'SELECT 1 FROM {name} LIMIT 1').fetchone()
-                                    for name in ('chunks', 'chunk_parents', 'search_atoms', 'vec_chunks', 'lexical_pages')
+                                    for name in ('chunks', 'search_atoms', 'vec_chunks', 'lexical_pages')
                                 )
                                 if populated:
                                     raise SchemaMismatchError('A populated generation lost its shared binding; its payloads remain protected.')

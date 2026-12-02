@@ -25,8 +25,8 @@ def test_recovery_refuses_ambiguous_digest_storage():
 def test_snapshot_and_reclamation_preserve_every_current_reference(tmp_path, monkeypatch):
     source, snapshot = tmp_path / 'source.db', tmp_path / 'rollback.db'
     monkeypatch.setattr(index_key, 'key_for_open', lambda **_: KEY)
-    tables = ('search_atoms', 'chunk_parents', 'lexical_pending', 'vec_chunks', 'lexical_pages')
-    names = ('text_sha256', 'content_ref', 'text_sha256', 'embedding_ref', 'reference')
+    tables = ('search_atoms', 'lexical_pending', 'vec_chunks', 'lexical_pages')
+    names = ('text_sha256', 'text_sha256', 'embedding_ref', 'reference')
     bodies = [f'retained {table}'.encode() for table in tables]
     with closing(open_encrypted_db(source, KEY, durability='full')) as conn:
         with IndexPayloads(conn, source, KEY, initialize=True) as owner:
@@ -35,8 +35,8 @@ def test_snapshot_and_reclamation_preserve_every_current_reference(tmp_path, mon
             owner.flush()
             catalog_path = owner.catalog.path
             for position, (table, name, key) in enumerate(zip(tables, names, keys, strict=True)):
-                hexadecimal = position == 2
-                stored = name if hexadecimal or position >= 2 else name + '_bytes'
+                hexadecimal = position == 1
+                stored = name if position >= 1 else name + '_bytes'
                 ddl = f'{stored} {"TEXT" if hexadecimal else "BLOB"} PRIMARY KEY'
                 if stored != name:
                     ddl += f', {name} TEXT GENERATED ALWAYS AS (lower(hex({stored}))) VIRTUAL'
@@ -61,8 +61,7 @@ def test_snapshot_and_reclamation_preserve_every_current_reference(tmp_path, mon
             conn.set_trace_callback(None)
             query = next(sql for sql in statements if sql.startswith('WITH requested'))
             plan = [row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + query)]
-            for table in tables[:2]:
-                assert any(f'SEARCH {table} USING' in step for step in plan), plan
+            assert any('SEARCH search_atoms USING' in step for step in plan), plan
 
     connections.snapshot_index_copy(source, snapshot)
     source.unlink()
@@ -75,12 +74,15 @@ def test_snapshot_and_reclamation_preserve_every_current_reference(tmp_path, mon
         assert copied.payloads.read(keys) == bodies
 
 
-@pytest.mark.parametrize('layout', ['hex', 'missing_documents'])
+@pytest.mark.parametrize('layout', ['hex', 'missing_documents', 'parent_rows'])
 def test_recovery_refuses_retired_descriptor_layouts(layout):
     with closing(sqlite3.connect(':memory:')) as conn:
         stored = 'text_sha256 TEXT' if layout == 'hex' else 'text_sha256_bytes BLOB'
         conn.execute(f'CREATE TABLE search_atoms ({stored})')
-        conn.execute('CREATE TABLE chunk_parents(content_ref_bytes BLOB)')
+        if layout == 'parent_rows':
+            # A predecessor's layout: every current reference column, and parent rows holding references of their own.
+            conn.execute('CREATE TABLE documents(text_sha256_bytes BLOB, record_units_ref_bytes BLOB)')
+            conn.execute('CREATE TABLE chunk_parents(content_ref_bytes BLOB)')
         with pytest.raises(errors.SchemaMismatchError, match='current'):
             list(reference_batches(conn))
         with pytest.raises(errors.SchemaMismatchError, match='current'):
@@ -102,7 +104,6 @@ def test_older_index_is_preserved_through_snapshot_sealing_and_rollback(tmp_path
             owner.flush()
             conn.execute('CREATE TABLE search_atoms(text_sha256_bytes BLOB)')
             conn.execute('INSERT INTO search_atoms VALUES(?)', (reference,))
-            conn.execute('CREATE TABLE chunk_parents(content_ref_bytes BLOB)')
             # The predecessor has document text, but no record-unit references.
             conn.execute('CREATE TABLE documents(text_sha256_bytes BLOB)')
             conn.commit()

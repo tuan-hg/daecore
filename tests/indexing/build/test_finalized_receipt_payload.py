@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore.chunking.geometry import HybridChunkGeometry
 from daecore.retrieval.build.candidate import CandidateCompatibility, assess_ledger_candidate
 from daecore.retrieval.build.state import (
     complete_stage,
@@ -16,7 +15,6 @@ from daecore.retrieval.build.state import (
 )
 from daecore.storage.index import chunk_projection, connections, vector_encoding
 from tests._helpers.build_contract import begin_candidate_checkpoint, make_build_semantic_contract
-from tests._helpers.chunk_geometry import CharacterCounter
 from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
 
 
@@ -34,28 +32,23 @@ def _finalized_candidate(path: Path) -> tuple[str, int]:
             build_id="build-1",
             started_at="2026-08-05T00:00:00Z",
         )
-        parent = make_chunk(
-            '# Long\n\n<a id="kept"></a>\n\n[Other](other.md)\n\n' + "parent content " * 80,
-            source="docs",
-            source_path="docs/long.md",
-            workspace_id="ws",
-        )
-        project_chunks([parent], source_name="docs")
-        projection = HybridChunkGeometry(
-            counter=CharacterCounter(identity="character-counter-v1"),
-            max_total_tokens=100,
-        ).project([parent])
-        retained = projection.overflow_parents[0]
-        chunk_projection.stage_chunk_parent(conn, chunk=retained, now_epoch=1)
-        for child in projection.passages:
+        text = '# Long\n\n<a id="kept"></a>\n\n[Other](other.md)\n\n' + "long content " * 80
+        passages = [
+            make_chunk(text[:60], source="docs", source_path="docs/long.md", workspace_id="ws",
+                       source_map=[[0, 60, 0, 60]]),
+            make_chunk(text[60:], source="docs", source_path="docs/long.md", workspace_id="ws",
+                       source_map=[[0, len(text) - 60, 60, len(text)]]),
+        ]
+        project_chunks(passages, source_name="docs")
+        for passage in passages:
             chunk_projection.insert_chunk(
                 conn,
-                chunk=child,
+                chunk=passage,
                 embedding=[0.0, 0.0, 0.0],
                 now_epoch=1,
             )
         write_source_document(
-            conn, workspace_id="ws", source_path="docs/long.md", text=parent['content'],
+            conn, workspace_id="ws", source_path="docs/long.md", text=text,
         )
         complete_stage(
             conn,
@@ -83,8 +76,7 @@ def _finalized_candidate(path: Path) -> tuple[str, int]:
         assert conn.execute(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'build_%' AND name != 'build_handoff'"
         ).fetchone()[0] == 0
-        rowid = int(conn.execute("SELECT rowid FROM chunks ORDER BY id LIMIT 1").fetchone()[0])
-        return str(retained["id"]), rowid
+        return int(conn.execute("SELECT rowid FROM chunks ORDER BY id LIMIT 1").fetchone()[0])
     finally:
         conn.close()
 
@@ -97,26 +89,24 @@ def _assessment(path: Path):
     )
 
 
-@pytest.mark.parametrize('target', ['parent', 'document', 'document_date', 'document_date_basis', 'document_observation',
-                                    'outline', 'anchor', 'link', 'parent_input', 'passage_input'])
+@pytest.mark.parametrize('target', ['passage', 'position', 'source_map', 'document', 'document_date',
+                                    'document_date_basis', 'document_observation', 'outline', 'anchor', 'link',
+                                    'passage_input'])
 def test_finalized_receipt_rejects_changed_source_payload(tmp_path: Path, target) -> None:
     path = tmp_path / "candidate.db"
-    parent_id, rowid = _finalized_candidate(path)
+    rowid = _finalized_candidate(path)
     if target in {'document_date', 'document_date_basis', 'document_observation'}:
         assert _assessment(path).compatibility is not CandidateCompatibility.REJECT
     conn = connections.open_db(path)
     try:
-        if target == 'parent':
-            changed = conn.execute(
-                "UPDATE chunk_parents SET content_ref_bytes = ?,content_length=15 WHERE id = ?",
-                (conn.payloads.stage(b'tampered parent'), parent_id),
-            )
-        elif target in {'parent_input', 'passage_input'}:
-            table = 'chunk_parents' if target == 'parent_input' else 'chunks'
-            column, key = ('id', parent_id) if target == 'parent_input' else ('rowid', rowid)
-            changed = conn.execute(
-                f'UPDATE {table} SET classifier_input_digest=? WHERE {column}=?', (b'x' * 32, key),
-            )
+        if target in {'passage', 'position', 'source_map', 'passage_input'}:
+            assignment, value = {
+                'passage': ('content_ref_bytes = ?, content_length = 15', conn.payloads.stage(b'tampered passage')),
+                'position': ('position = ?', 7),
+                'source_map': ('source_map = ?', '[[0,1,1,2]]'),
+                'passage_input': ('classifier_input_digest = ?', b'x' * 32),
+            }[target]
+            changed = conn.execute(f'UPDATE chunks SET {assignment} WHERE rowid = ?', (value, rowid))
         else:
             statement = {
                 'document': "UPDATE documents SET declared_name = 'tampered', declared_name_key = 'tampered'",
@@ -141,7 +131,7 @@ def test_finalized_receipt_rejects_changed_source_payload(tmp_path: Path, target
 
 def test_finalized_receipt_rejects_changed_vector_bytes(tmp_path: Path) -> None:
     path = tmp_path / "candidate.db"
-    _parent_id, rowid = _finalized_candidate(path)
+    rowid = _finalized_candidate(path)
     conn = connections.open_db(path)
     try:
         conn.execute("DELETE FROM vec_chunks WHERE rowid = ?", (rowid,))

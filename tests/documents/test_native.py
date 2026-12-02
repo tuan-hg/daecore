@@ -209,6 +209,23 @@ def test_a_decoder_result_outside_the_form_records_an_attempt_and_keeps_the_last
     assert result.row.stored_fingerprint == result.row.verdict_fingerprint != result.row.attempt_fingerprint
 
 
+def test_a_generated_page_heading_has_no_place_in_the_passage_map():
+    from daecore.chunking.packer import pack_text
+    from daecore.retrieval import file_ingest
+    from tests._helpers.chunk_geometry import CharacterCounter
+
+    builder = NativeBuilder('pdf')
+    builder.heading('Page 1', 1, {'page': 1}, role='page')
+    builder.block('paragraph', ['Page 1 of the report lists the totals.'], {'page': 1, 'block': 1})
+    result = _read(builder.finish(), format='pdf')
+    (packed,) = pack_text(result, counter=CharacterCounter(), max_total_tokens=240, workspace_id='ws',
+                          source_path='report.pdf').passages
+    placed = [result.document.text[run[2]:run[3]] for run in file_ingest.packed_files.source_map(packed.passage)]
+    # The generated heading has no place: the passage's own words are the authored paragraph and the blank line
+    # the document sets between units.
+    assert [text for text in placed if text.strip()] == ['Page 1 of the report lists the totals.']
+
+
 def test_a_native_table_split_by_row_repeats_its_first_row_and_marks_each_copied_cell():
     from daecore.chunking.packer import pack_text
     from tests._helpers.chunk_geometry import CharacterCounter

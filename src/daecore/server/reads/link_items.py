@@ -10,7 +10,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from daecore.documents.locators import locate_citation, passage_span
+from daecore.documents.locators import locate_citation, mapped_span
 from daecore.documents.outline import OutlineEntry
 from daecore.documents.resolution import VisibleDocument
 from daecore.evidence_dates import ContentDate, source_date
@@ -260,7 +260,8 @@ class WalkItems:
         })
 
     def _passage(self, passage: str) -> str:
-        """The heading holding an admitted passage's words, else its file."""
+        """The heading holding an admitted passage's words, where its stored source map places them, else its
+        file."""
         from daecore.storage.index.payloads import hydrate_text_rows
 
         row = self.conn.execute(_PASSAGE_SQL, (passage,)).fetchone()
@@ -272,14 +273,12 @@ class WalkItems:
         outline = stored.outline() if stored is not None else None
         body = rows[0]['content'][rows[0]['header_length']:]
         self._passages[passage] = (passage, body, source_date(rows[0]))
-        self._passage_bounds[passage] = passage_span(outline, body) if outline is not None else None
-        if outline is None:
+        bounds = mapped_span(outline, rows[0]['source_map']) if outline is not None else None
+        self._passage_bounds[passage] = bounds
+        if bounds is None:
             return visible.id
         try:
-            locator = locate_citation(
-                outline, scope=visible.workspace_id, path=visible.path,
-                near=rows[0]['content'][rows[0]['header_length']:],
-            )
+            locator = locate_citation(outline, scope=visible.workspace_id, path=visible.path, passage=bounds)
         except ValueError:
             return visible.id
         if locator.heading is None:

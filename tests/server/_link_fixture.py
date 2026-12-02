@@ -60,7 +60,7 @@ def served(monkeypatch):
     from daecore.memory.store import MemoryStore
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
-    from tests._helpers.chunks import make_chunk, project_chunks
+    from tests._helpers.chunks import make_chunk, project_chunks, source_map
     from tests._helpers.execution_profile import stamp_embedding_execution
 
     server, _ = configured_server(_BASIC_TOML)
@@ -77,8 +77,10 @@ def served(monkeypatch):
         for (workspace, path), text in TEXTS.items():
             _write(conn, workspace, path, text)
         # One source passage of the guide, which a memory can cite and a passage selection reads.
+        guide = TEXTS[(WS, 'docs/guide.md')]
         passage = project_chunks([make_chunk(
-            TEXTS[(WS, 'docs/guide.md')], source_path='docs/guide.md', section_path='# Guide', workspace_id=WS,
+            guide, source_path='docs/guide.md', section_path='# Guide', workspace_id=WS,
+            source_map=source_map(outline_document(guide, markdown=True).text, guide),
         )])[0]
         chunk_projection.insert_chunk(conn, chunk=passage, embedding=[0.25] * 3, now_epoch=0)
         conn.commit()
@@ -170,7 +172,7 @@ def linked(served, graph):
         'The guide passage says to run it twice.',
         citations=(CitationInput(passage, target_quote=QUOTES['docs/guide.md']),),
         corpus_resolver=lambda reference: document_target(reference, text, scope=WS, path='docs/guide.md',
-                                                          near=QUOTES['docs/guide.md']),
+                                                          words=QUOTES['docs/guide.md']),
     ).record.id
     _project(served, record)
     graph.passage_citer = record

@@ -28,7 +28,7 @@ from daecore.memory.records.contracts import MemoryEventType, memory_id
 from daecore.memory.records.revisions import MemoryRevisionError
 from daecore.memory.records.validation import RecordValidationError, validate_record
 from daecore.memory.store import MemoryStore
-from tests._helpers.document_targets import document_target
+from tests._helpers.document_targets import document_target, placed
 from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._helpers.memory_revisions import ABSENT_REVISION, reviewed_revisions
 from tests._helpers.records import make_record
@@ -46,7 +46,7 @@ def _corpus(passages: dict[str, dict]):
 PASSAGE = corp_ref('deploy-notes')
 PASSAGE_WORDS = 'The deploy failed because the index was stale. Rebuild first.'
 DEPLOY_NOTES = f'# Deploys\n\n{PASSAGE_WORDS}\n'
-CORPUS = {PASSAGE: document_target(PASSAGE, DEPLOY_NOTES, path='docs/deploy.md', near=PASSAGE_WORDS)}
+CORPUS = {PASSAGE: document_target(PASSAGE, DEPLOY_NOTES, path='docs/deploy.md', words=PASSAGE_WORDS)}
 
 
 def test_public_inputs_are_closed_and_typed() -> None:
@@ -93,7 +93,7 @@ def test_a_quote_refusal_names_the_citation_and_the_text_it_searched(tmp_path) -
         store.remember('rebuild first, then rebuild again',
                        citations=(CitationInput(evidence.id, source_quote='rebuild'),))
     assert str(refused.value).startswith(f"the citation of {evidence.id}: source_quote occurs 2 times in the memory's body")
-    with pytest.raises(CitationError, match=f'the citation of {PASSAGE}: target_quote does not occur in the cited document'):
+    with pytest.raises(CitationError, match=f'the citation of {PASSAGE}: target_quote does not occur in the cited passage'):
         store.remember('deploys rebuild first', citations=(CitationInput(PASSAGE, target_quote='not there'),),
                        corpus_resolver=_corpus(CORPUS))
     with pytest.raises(CitationError, match='target_quote does not occur in the cited memory'):
@@ -140,7 +140,7 @@ def test_a_passage_before_any_heading_is_cited_as_that_section(tmp_path) -> None
     citing a passage there without a quote stores and replays like any other."""
     opening = corp_ref('opening')
     words = 'Opening words before any heading.'
-    corpus = {opening: document_target(opening, f'{words}\n\n# Later\n\nMore.\n', near=words)}
+    corpus = {opening: document_target(opening, f'{words}\n\n# Later\n\nMore.\n', words=words)}
     store = MemoryStore(_config(tmp_path))
 
     record = store.remember(
@@ -466,7 +466,7 @@ def test_reciting_rechunked_corpus_refreshes_the_binding(tmp_path, target_quote)
     new_id = corp_ref('rechunked-deploy-notes')
     words = f'New words first. {PASSAGE_WORDS}' if target_quote else PASSAGE_WORDS
     text = f'# Deploys\n\n{words}\n'
-    refreshed = document_target(new_id, text, path='docs/deploy.md', near=words)
+    refreshed = document_target(new_id, text, path='docs/deploy.md', words=words)
     request = (CitationInput(new_id, target_quote=target_quote),)
     resolver = _corpus({new_id: refreshed})
     result = store.update_citations(record.id, add=request, corpus_resolver=resolver,
@@ -478,7 +478,7 @@ def test_reciting_rechunked_corpus_refreshes_the_binding(tmp_path, target_quote)
     assert entry['edge_id'] == edge and entry['target_id'] == new_id
     expected = locate_citation(
         outline_document(text, markdown=True), scope='ws-docs', path='docs/deploy.md',
-        quote=target_quote, near=words,
+        quote=target_quote, passage=placed(text, words),
     )
     assert entry['target_binding'] == expected.to_binding()
     assert entry['target_span'] == (list(expected.span) if target_quote else None)
@@ -491,7 +491,7 @@ def test_reciting_rechunked_corpus_refreshes_the_binding(tmp_path, target_quote)
 def test_a_document_quote_keeps_the_files_spacing_so_retyping_it_renews_the_citation(tmp_path) -> None:
     store = MemoryStore(_config(tmp_path))
     words = 'The deploy failed because\nthe index was stale.'
-    passages = _corpus({PASSAGE: document_target(PASSAGE, f'# Deploys\n\n{words}\n', path='docs/deploy.md', near=words)})
+    passages = _corpus({PASSAGE: document_target(PASSAGE, f'# Deploys\n\n{words}\n', path='docs/deploy.md', words=words)})
     record = store.remember('the deploy failed on a stale index', corpus_resolver=passages,
                             citations=(CitationInput(PASSAGE, target_quote='failed because the index'),)).record
     (entry,) = record.citations

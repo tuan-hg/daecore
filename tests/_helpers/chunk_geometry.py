@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from daecore.chunking.counter import CompositeTotalTokenCounter, TokenBatch, TokenOffsets
-from daecore.chunking.geometry import HybridChunkGeometry
+from daecore.chunking.geometry import PassageGeometry
 from daecore.retrieval.freshness import build_contract_meta_values
 from daecore.storage.index import metadata
 
@@ -42,15 +42,15 @@ class FakeEmbedder:
         """This stateless geometry double owns no native allocation."""
 
 
-def character_geometry(limit: int = 1024) -> HybridChunkGeometry:
-    return HybridChunkGeometry(
+def character_geometry(limit: int = 1024) -> PassageGeometry:
+    return PassageGeometry(
         counter=CharacterCounter(),
         max_total_tokens=limit,
     )
 
 
 @lru_cache(maxsize=4)
-def subword_geometry(limit: int = 1024) -> HybridChunkGeometry:
+def subword_geometry(limit: int = 1024) -> PassageGeometry:
     """Offline subword-scale counter for import tests that do not stage model files."""
     from tokenizers import Regex, Tokenizer
     from tokenizers.models import WordLevel
@@ -62,10 +62,10 @@ def subword_geometry(limit: int = 1024) -> HybridChunkGeometry:
         encoders={'subwords': encoder},
         artifact_sha256={'subwords': '0' * 64},
     )
-    return HybridChunkGeometry(counter=counter, max_total_tokens=limit)
+    return PassageGeometry(counter=counter, max_total_tokens=limit)
 
 
-def stamp_build_contract_meta(conn, geometry: HybridChunkGeometry) -> None:
+def stamp_build_contract_meta(conn, geometry: PassageGeometry) -> None:
     """Record the contract metadata a real build stamps on the index it publishes."""
     for key, value in build_contract_meta_values(geometry).items():
         metadata.set_meta(conn, key, value)

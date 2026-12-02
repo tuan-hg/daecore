@@ -213,8 +213,7 @@ class ToResultContractTests(unittest.TestCase):
             # Identity columns — nullable, projected by the current schema.
             'memory_id', 'qrel_target_id', 'source_uid', 'revision_occurrence_id', 'content_revision_id',
             'content_blob_id', 'atom_identity', 'passage_content_hash',
-            'correction_revision_identity', 'parent_id',
-            'parent_qrel_target_id', 'passage_ordinal', 'passage_count',
+            'correction_revision_identity',
             # Memory validity — nullable.
             'invalid_at',
             # Origin workspace for relevance-first scoped recall (nullable).

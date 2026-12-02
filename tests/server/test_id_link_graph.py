@@ -17,7 +17,7 @@ from daecore.server.reads.link_graph import IndexGraph
 from daecore.server.reads.link_walks import PageLimits, WalkRequest, walk_page
 from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
-from tests._helpers.chunks import make_chunk, project_chunks
+from tests._helpers.chunks import make_chunk, project_chunks, source_map
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import seed_exact_state, set_exact_record_state
 from tests._helpers.memory_store import store_config
@@ -76,7 +76,8 @@ def documents(conn):
                                          outline=outline_document(text, markdown=True)))
     passages = []
     for number, body in enumerate(('First exact passage.', 'Second exact passage.')):
-        chunk, = project_chunks([make_chunk(body, workspace_id=WS, source_path='guide.md', chunk_index=number)])
+        chunk, = project_chunks([make_chunk(body, workspace_id=WS, source_path='guide.md', chunk_index=number,
+                                            source_map=source_map(text, body))])
         rowid = chunk_projection.insert_chunk(conn, chunk=chunk,
                     embedding=[.25] * model_policy.infer_embed_dim(model_policy.EMBED_MODEL), now_epoch=0)
         passages.append(str(conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]))

@@ -17,7 +17,7 @@ SOURCE_CONTEXT_UNAVAILABLE = 'Source context could not be read; surrounding pass
 
 _SIBLING_LIMIT = 8
 _CONTEXT_EXCERPT_CHARS = 400
-_PARENT_EXCERPT_CHARS = 1200
+_SECTION_EXCERPT_CHARS = 1200
 _IDENTITY_COLUMNS = ('qrel_target_id', 'source_uid', 'revision_occurrence_id', 'content_revision_id',
                      'content_blob_id', 'atom_identity', 'passage_content_hash')
 _SOURCE_NOTE = (
@@ -96,9 +96,6 @@ def _shown_text(text: str | None, limit: int) -> dict[str, Any]:
 def _corpus_context(index_conn, row) -> dict[str, Any]:
     """Optional context may be unknown without retracting the exact passage."""
     try:
-        parent_id = row_get(row, 'parent_id')
-        if parent_id and str(parent_id) != str(row['id']):
-            return _parent_context(index_conn, row, str(parent_id))
         return _section_context(index_conn, row)
     except DB_ERRORS as exc:
         if is_database_interruption(exc):
@@ -112,71 +109,24 @@ def _source_scope(row) -> tuple[Any, bytes | None, str]:
     return row_get(row, 'workspace_id'), bytes.fromhex(source_uid) if source_uid else None, str(row['id'])
 
 
-def _parent_context(index_conn, row, parent_id: str) -> dict[str, Any]:
-    """The parent's text and the passages nearest this one inside it."""
-    from daecore.storage.index.payloads import hydrate_text_rows, read_texts
-
-    context: dict[str, Any] = {'siblings': []}
-    workspace_id, source_uid, chunk_id = _source_scope(row)
-    parent = index_conn.execute(
-        'SELECT content_ref, date, corpus_date, metadata, updated_at FROM chunk_parents WHERE id = ?',
-        (parent_id,),
-    ).fetchone()
-    if parent is not None and (shown := _shown_text(
-            read_texts(index_conn, [parent['content_ref']])[0], _PARENT_EXCERPT_CHARS)):
-        context['parent'] = {**shown, **source_date(parent)}
-    # Surrounding, not leading: order by distance from THIS occurrence's
-    # ordinal so a passage deep in a long parent gets its neighbours, then
-    # restore reading order for presentation. Ordering by ordinal alone
-    # would hand back the parent's opening passages every time.
-    ordinal = row_get(row, 'passage_ordinal')
-    siblings = index_conn.execute(
-        'SELECT id, passage_ordinal, content_ref, date, corpus_date, metadata, updated_at FROM chunks '
-        'WHERE parent_id = ? AND workspace_id IS ? AND source_uid_bytes IS ? '
-        'AND id != ? AND memory_id IS NULL '
-        'ORDER BY (passage_ordinal IS NULL), '
-        'ABS(passage_ordinal - ?), passage_ordinal LIMIT ?',
-        (parent_id, workspace_id, source_uid, chunk_id, ordinal or 0, _SIBLING_LIMIT),
-    ).fetchall()
-    siblings = sorted(
-        hydrate_text_rows(index_conn, siblings),
-        key=lambda sibling: (
-            sibling['passage_ordinal'] is None,
-            sibling['passage_ordinal'] or 0,
-        ),
-    )
-    context['siblings'] = [
-        {
-            'id': str(sibling['id']),
-            'passage_ordinal': row_get(sibling, 'passage_ordinal'),
-            **_shown_text(sibling['content'], _CONTEXT_EXCERPT_CHARS),
-            **source_date(sibling),
-        }
-        for sibling in siblings
-    ]
-    return context
-
-
 def _section_context(index_conn, row) -> dict[str, Any]:
-    """Fitting chunks have no parent row: surrounding context is the adjacent
-    sections of the same current source document."""
+    """The passages nearest this one in its file, in the order the file gives them, and the section it is in.
+
+    Nearest by place among the file's passages, not by when a row was written: a passage an edit inserts takes its
+    place in the file's order, so the passages around one stay those its file sets beside it.
+    """
     from daecore.storage.index.payloads import hydrate_text_rows
 
     context: dict[str, Any] = {'siblings': []}
     workspace_id, source_uid, chunk_id = _source_scope(row)
-    source_path = row_get(row, 'source_path')
-    if source_path:
-        # Same rule as the parented branch: centre the window on this row's
-        # document position rather than returning the document's opening.
-        target_rowid = row_get(row, 'rowid') or 0
+    if row_get(row, 'source_path'):
         neighbors = index_conn.execute(
-            'SELECT rowid, id, section_path, content_ref, date, corpus_date, metadata, updated_at FROM chunks '
-            'WHERE source_path = ? AND workspace_id IS ? AND source_uid_bytes IS ? '
-            'AND id != ? AND memory_id IS NULL '
-            'ORDER BY ABS(rowid - ?), rowid LIMIT ?',
-            (str(source_path), workspace_id, source_uid, chunk_id, target_rowid, _SIBLING_LIMIT),
+            'SELECT id, position, section_path, content_ref, date, corpus_date, metadata, updated_at FROM chunks '
+            'WHERE workspace_id IS ? AND source_uid_bytes IS ? AND id != ? AND memory_id IS NULL '
+            'ORDER BY ABS(position - ?), position LIMIT ?',
+            (workspace_id, source_uid, chunk_id, row_get(row, 'position') or 0, _SIBLING_LIMIT),
         ).fetchall()
-        neighbors = sorted(hydrate_text_rows(index_conn, neighbors), key=lambda neighbor: neighbor['rowid'])
+        neighbors = sorted(hydrate_text_rows(index_conn, neighbors), key=lambda neighbor: neighbor['position'])
         context['siblings'] = [
             {
                 'id': str(neighbor['id']),
@@ -186,8 +136,32 @@ def _section_context(index_conn, row) -> dict[str, Any]:
             }
             for neighbor in neighbors
         ]
+        if (section := _section_text(index_conn, row, workspace_id, source_uid)) is not None:
+            context['section'] = _shown_text(section, _SECTION_EXCERPT_CHARS)
     context['section_path'] = row_get(row, 'section_path')
     return context
+
+
+def _section_text(index_conn, row, workspace_id, source_uid: bytes | None) -> str | None:
+    """The text of the section a passage is in, read from its document as the labeler reads it. None when the
+    section is this one passage, which is shown already; in a records file, which has no sections; or when the
+    document is gone."""
+    from daecore.classifier.inputs import section_input
+    from daecore.documents.identity import document_id
+    from daecore.storage.index.document_reads import read_document_text
+
+    maps = index_conn.execute(
+        'SELECT source_map FROM chunks WHERE workspace_id IS ? AND source_uid_bytes IS ? AND memory_id IS NULL '
+        'AND section_path IS ? AND section_occurrence IS ?',
+        (workspace_id, source_uid, row_get(row, 'section_path'), row_get(row, 'section_occurrence')),
+    ).fetchall()
+    if len(maps) < 2:
+        return None
+    doc_id = document_id(workspace_id, row['source_path'])
+    stored = index_conn.execute('SELECT format FROM documents WHERE id = ?', (doc_id,)).fetchone()
+    if stored is None or stored[0] == 'records' or (text := read_document_text(index_conn, doc_id)) is None:
+        return None
+    return section_input(text, [json.loads(found[0] or '[]') for found in maps])
 
 
 def _row_metadata(row) -> dict[str, Any]:
@@ -239,8 +213,6 @@ def inspect_corpus_occurrence(index_conn, row, *, store, contract: str | None,
                if classifier_installed else {}),
             **({'source_document': source_document} if isinstance(source_document, dict) else {}),
             'identities': {column: row_get(row, column) for column in _IDENTITY_COLUMNS},
-            'passage_ordinal': row_get(row, 'passage_ordinal'),
-            'passage_count': row_get(row, 'passage_count'),
         },
         'context': _corpus_context(index_conn, row),
         # Source projections carry no Daecore lifecycle, revision chain, or

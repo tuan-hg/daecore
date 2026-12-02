@@ -19,7 +19,7 @@ INSPECTION_TIMES = (
     ('lineage', 'events', '[]', 'at'),
     ('record', 'created_at'), ('record', 'first_recorded_at'), ('record', 'updated_at'),
     ('record', 'recorded_at'), ('occurrence', 'recorded_at'), ('document', 'recorded_at'),
-    ('body_dates', '*', 'recorded_at'), ('context', 'parent', 'recorded_at'),
+    ('body_dates', '*', 'recorded_at'),
     ('context', 'siblings', '[]', 'recorded_at'),
     ('record', 'invalid_at'), ('record', 'citations', '[]', 'at'),
     ('record', 'continuity', 'first_seen_at'), ('record', 'continuity', 'last_seen_at'),

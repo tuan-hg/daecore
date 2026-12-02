@@ -8,7 +8,7 @@ from contextlib import closing
 import pytest
 
 from daecore.config import Config, LiveReindexConfig, SourceConfig
-from daecore.documents.locators import locate_citation
+from daecore.documents.locators import locate_citation, mapped_span
 from daecore.documents.resolution import LinkSource, resolve_link
 from daecore.memory.evidence_inspection import inspect_evidence
 from daecore.server.packets import inspection_result
@@ -46,6 +46,17 @@ def document_workspace(tmp_path):
                   live_reindex=LiveReindexConfig())
 
 
+def _holding(config, path, words):
+    """The file's one stored passage whose text holds ``words``, however its lines are broken."""
+    from daecore.storage.index.payloads import hydrate_text_rows
+
+    with closing(connections.open_db(config.index_path)) as conn:
+        rows = hydrate_text_rows(conn, conn.execute(
+            'SELECT content_ref, source_map FROM chunks WHERE source_path = ?', (path,)).fetchall())
+    (holder,) = [row for row in rows if words in ' '.join(row['content'].split())]
+    return holder
+
+
 def _passages(config, path=None):
     with closing(connections.open_db(config.index_path)) as conn:
         return [tuple(row) for row in conn.execute(
@@ -67,8 +78,13 @@ def test_document_full_delta_cold_citations_and_removal(document_workspace, monk
         # Inspection shows the extraction without its sections, the one part that holds the document's words.
         diagnostic = json.dumps({key: value for key, value in stored.extraction.items() if key != 'sections'})
         assert fixtures.TEXT not in diagnostic and 'Release policy' not in diagnostic
-        locator = locate_citation(stored.outline(), scope='ws-documents', path=stored.source_path, near=fixtures.TEXT)
-        assert locator.heading is not None
+        # A literal quote binds through the real locator inside the passage that holds it, which its stored map
+        # places in the document.
+        span = mapped_span(stored.outline(), _holding(config, stored.source_path, fixtures.TEXT)['source_map'])
+        locator = locate_citation(stored.outline(), scope='ws-documents', path=stored.source_path, passage=span,
+                                  quote=fixtures.TEXT)
+        assert locator.heading is not None and ' '.join(locator.quote.split()) == fixtures.TEXT
+        assert span[0] <= locator.span[0] < locator.span[1] <= span[1]
         assert locator.path == stored.source_path
         if suffix == 'pdf':
             assert locator.heading.path == ('Page 1',)

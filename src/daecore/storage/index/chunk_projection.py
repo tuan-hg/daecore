@@ -64,34 +64,17 @@ def memory_chunk_id(memory_id: str) -> str:
 
 
 def resolve_chunk_id(chunk: dict, *, workspace_id: str | None = None) -> str:
-    """Validate a geometry-issued id, falling back for unprojected callers."""
+    """Validate a packed passage's id, falling back for unprojected callers."""
 
     projected = str(chunk.get("id") or "")
     if projected:
-        passage_count = int(chunk.get("passage_count") or 1)
         # A packed passage names its occurrence among the passages that share its relevance target.
         occurrence = chunk.get("passage_occurrence")
-        expected = (
-            chunk_identity.section_passage_id(str(chunk.get("qrel_target_id") or ""), int(occurrence))
-            if occurrence is not None
-            else chunk_identity.passage_id(
-                parent_id=str(chunk.get("parent_id") or ""),
-                passage_ordinal=int(chunk.get("passage_ordinal") or 0),
-                passage_content_hash=str(chunk.get("passage_content_hash") or ""),
-            )
-            if passage_count > 1
-            else chunk_identity.canonical_parent_id(
-                source_uid=str(chunk.get("source_uid") or ""),
-                atom_identity=str(chunk.get("atom_identity") or ""),
-                parent_content_hash=str(
-                    chunk.get("parent_content_hash")
-                    or chunk.get("passage_content_hash")
-                    or ""
-                ),
-            )
-        )
+        if occurrence is None:
+            raise ValueError("a passage id needs its occurrence among equal passages")
+        expected = chunk_identity.section_passage_id(str(chunk.get("qrel_target_id") or ""), int(occurrence))
         if projected != expected:
-            raise ValueError("projected chunk id does not match its geometry identity")
+            raise ValueError("projected chunk id does not match its passage identity")
         return projected
     return chunk_identity.chunk_id(
         str(chunk.get("content") or ""),
@@ -141,18 +124,9 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         existing_version = row[0] if row is not None else None
 
     # Inspect before any DDL so an unsupported database is refused unchanged.
-    parents_exists = bool(
-        cur.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_parents'"
-        ).fetchone()
-    )
-    existing_layout = chunks_exists or parents_exists
-    needs_rebuild = existing_layout and (
-        not chunks_exists
-        or not parents_exists
-        or existing_version != str(SCHEMA_VERSION)
+    needs_rebuild = chunks_exists and (
+        existing_version != str(SCHEMA_VERSION)
         or any(chunk_column_diff(cur))
-        or any(chunk_column_diff(cur, 'chunk_parents'))
         or bool(search_schema_faults(conn))
         or bool(document_schema_faults(conn))
         or bool(name_inventory_faults(conn))
@@ -166,7 +140,6 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         )
 
     cur.execute(chunks_ddl())
-    cur.execute(chunks_ddl("chunk_parents"))
     cur.executescript("""
     CREATE INDEX IF NOT EXISTS idx_chunks_memory_id ON chunks(memory_id)
         WHERE memory_id IS NOT NULL;
@@ -178,12 +151,8 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         ON chunks(revision_occurrence_id_bytes, atom_identity_bytes);
     CREATE INDEX IF NOT EXISTS idx_chunks_corpus_state ON chunks(corpus_state)
         WHERE corpus_state IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS idx_chunks_parent_id ON chunks(parent_id);
-    DROP INDEX IF EXISTS idx_chunk_parents_source_uid;
-    CREATE INDEX IF NOT EXISTS idx_chunk_parents_workspace_source
-        ON chunk_parents(workspace_id, source_path);
     CREATE INDEX IF NOT EXISTS idx_chunks_workspace_source
-        ON chunks(workspace_id, source_path);
+        ON chunks(workspace_id, source_path, position);
     """)
 
     cur.execute(_vec_chunks_ddl())
@@ -218,6 +187,27 @@ def insert_vector_batch(
     return insert_chunk_vectors(conn, rows)
 
 
+def _source_map_json(runs, content: str) -> str:
+    """A passage's source map as stored, once every run fits: four whole numbers and at most a ``'value'`` mark,
+    runs in passage order inside the passage, and a literal run as long in the document as in the passage."""
+    if isinstance(runs, str):
+        runs = json.loads(runs)
+    if not isinstance(runs, list):
+        raise ValueError('a source map is a list of runs')
+    at = 0
+    for run in runs:
+        if (not isinstance(run, list) or len(run) not in (4, 5) or (len(run) == 5 and run[4] != 'value')
+                or not all(type(number) is int for number in run[:4])):
+            raise ValueError('a source map run is out of form')
+        start, end, document_start, document_end = run[:4]
+        if not at <= start <= end <= len(content) or not 0 <= document_start <= document_end:
+            raise ValueError('a source map run lies outside its passage or out of order')
+        if len(run) == 4 and end - start != document_end - document_start:
+            raise ValueError("a literal run's text differs in length from the document's")
+        at = end
+    return json.dumps(runs, separators=(",", ":"))
+
+
 def _chunk_row_values(
     chunk: dict,
     *,
@@ -237,11 +227,9 @@ def _chunk_row_values(
     row['content_length'] = len(row['content'])
     row['header_length'] = validate_header_length(row['content'], row.get('header_length', 0))
     row["id"] = chunk_id_value
-    row.setdefault("parent_id", chunk_id_value)
-    row.setdefault("parent_qrel_target_id", row.get("qrel_target_id"))
-    row.setdefault("parent_content_hash", row.get("passage_content_hash"))
-    row.setdefault("passage_ordinal", 0)
-    row.setdefault("passage_count", 1)
+    row.setdefault("position", 0)
+    if row.get("source_map") is not None:
+        row["source_map"] = _source_map_json(row["source_map"], row["content"])
     if CORPUS_DATE_BASIS_KEY in row and isinstance(row.get("metadata") or {}, dict):
         # A stamped chunk stores where its date came from beside the date.
         dated = {key: value for key, value in (row.get("metadata") or {}).items()
@@ -265,11 +253,7 @@ def _chunk_row_values(
         "content_blob_id",
         "atom_identity",
         "passage_content_hash",
-        "parent_id",
-        "parent_qrel_target_id",
-        "parent_content_hash",
-        "passage_ordinal",
-        "passage_count",
+        "position",
         "source",
         "content",
         "classifier_input_digest",
@@ -294,12 +278,8 @@ def _upsert_chunk_row(
     chunk: dict,
     chunk_id_value: str,
     now_epoch: int,
-    table: str = "chunks",
 ) -> int:
     """Upsert the primary row only; callers own FTS/vector sidecars."""
-
-    if table not in {"chunks", "chunk_parents"}:
-        raise ValueError(f"unsupported chunk row table: {table!r}")
 
     from daecore.storage.index.payloads import payloads
 
@@ -318,45 +298,18 @@ def _upsert_chunk_row(
         f"{column}=excluded.{column}" for column in updated_columns
     )
     conn.execute(
-        f"INSERT INTO {table} ({columns}) VALUES ({placeholders}) "
+        f"INSERT INTO chunks ({columns}) VALUES ({placeholders}) "
         f"ON CONFLICT(id) DO UPDATE SET {assignments}",
         values,
     )
     row = conn.execute(
-        f"SELECT rowid FROM {table} WHERE id = ?",
+        "SELECT rowid FROM chunks WHERE id = ?",
         (chunk_id_value,),
     ).fetchone()
     if row is None:
         raise RuntimeError("chunk upsert did not produce a primary row")
-    if table == 'chunks':
-        bind_chunk_text(conn, chunk_id=chunk_id_value, content=str(chunk['content']))
+    bind_chunk_text(conn, chunk_id=chunk_id_value, content=str(chunk['content']))
     return int(row[0])
-
-
-def stage_chunk_parent(
-    conn: sqlite3.Connection,
-    *,
-    chunk: dict,
-    now_epoch: int,
-) -> int:
-    """Upsert one non-searchable canonical parent retained for overflow."""
-    parent_id = str(chunk.get("id") or chunk.get("parent_id") or "")
-    if not parent_id:
-        raise ValueError("overflow parent requires a stable parent id")
-    expected_parent_id = chunk_identity.canonical_parent_id(
-        source_uid=str(chunk.get("source_uid") or ""),
-        atom_identity=str(chunk.get("atom_identity") or ""),
-        parent_content_hash=str(chunk.get("parent_content_hash") or ""),
-    )
-    if parent_id != expected_parent_id:
-        raise ValueError("overflow parent id does not match its geometry identity")
-    return _upsert_chunk_row(
-        conn,
-        chunk=chunk,
-        chunk_id_value=parent_id,
-        now_epoch=now_epoch,
-        table="chunk_parents",
-    )
 
 
 def stage_chunk(
@@ -404,17 +357,12 @@ def refresh_chunk_projection(
     *,
     chunk: dict,
     now_epoch: int,
-    embedding: bytes | None = None,
 ) -> None:
-    """Refresh every projected field while preserving FTS/vector sidecars.
+    """Refresh every projected field of a kept passage while preserving its text and vector.
 
-    Chunk identity excludes derived metadata, so a source-revision or
-    frontmatter-only change can keep the same row/vector while changing stable
-    revision identities, provenance, temporal fields, or classifier input digests.
-    Identity also leaves out part of the exact text a parse gives a passage, so
-    a refresh can bind the row to another text: ``embedding`` is that text's
-    vector, stored unless the text already has one. The ordinary row serializer
-    remains the single writer for both rebuild and delta paths.
+    A passage's identity excludes derived fields, so an edit elsewhere in its file can keep the same row while
+    changing its position, revision identities, provenance, dates or label input digest. The ordinary row
+    serializer remains the single writer.
     """
 
     existing = conn.execute(
@@ -428,8 +376,6 @@ def refresh_chunk_projection(
         chunk_id_value=chunk_id_val,
         now_epoch=now_epoch,
     )
-    if embedding is not None:
-        insert_vector_batch(conn, [(rowid, pack_embedding(embedding))])
     if rowid != int(existing[0]):
         raise RuntimeError("chunk projection refresh changed the SQLite rowid")
 

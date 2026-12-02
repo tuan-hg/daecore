@@ -2,14 +2,15 @@
 
 Every route that classifies content takes its text from here, so a memory or a
 corpus section yields the same input however it is reached: a memory's stored
-body exactly as saved, and a section's logical fragments joined in part order.
+body exactly as saved, a section's text as its document holds it, or in a records
+file each passage alone.
 The memory, retrieval and classifier packages all build on these rules, so this
 leaf imports no Daecore code.
 """
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 
 
 def input_digest(text: str) -> bytes:
@@ -31,16 +32,39 @@ def memory_input(content: str | None) -> str:
     return content or ''
 
 
-def section_input(fragments: Iterable[Mapping[str, object]]) -> str:
-    """One logical section's text, from its fragments in the order given.
+def section_input(document_text: str, source_maps: Iterable[Sequence[Sequence[object]]]) -> str:
+    """One section instance's text as its document holds it: from where its passages' own words first begin to
+    where they last end, given each passage's source map in characters of the document's text.
 
-    `group_logical_sections` supplies the fragments in part order. Each
-    distinct ``(section_path, content)`` pair contributes once, so an identical
-    repeated record sharing the group is read a single time.
+    A passage repeats its frame and a table's header row and can overlap its neighbour; none of that is the
+    section's own text, so cutting a section another way leaves its input the same. A section whose passages hold
+    no words of their own reads as empty.
     """
-    distinct = dict.fromkeys((fragment.get('section_path'), fragment.get('content') or '')
-                             for fragment in fragments)
-    return '\n\n'.join(str(content) for _section, content in distinct)
+    places = [(int(run[2]), int(run[3])) for runs in source_maps for run in runs]
+    if not places:
+        return ''
+    return document_text[min(start for start, _end in places):max(end for _start, end in places)]
 
 
-__all__ = ['input_digest', 'memory_input', 'section_input']
+def label_inputs(passages: Iterable[Mapping[str, object]], *, records: bool,
+                 document_text: str | None) -> list[tuple[list[Mapping[str, object]], str]]:
+    """One file's passages, given in their file's order, grouped as the classifier reads them, each group with its
+    input.
+
+    A text file's section instance, its stored heading path and occurrence, is one input: the section's text in
+    the document (``section_input``), and a file with no headings is one section. A records file has no sections,
+    and separate records are never joined, so each of its passages is an input of its own: its text. A passage
+    gives ``section_path``, ``section_occurrence``, ``content`` and its parsed ``source_map``.
+    """
+    if records:
+        return [([passage], str(passage.get('content') or '')) for passage in passages]
+    if document_text is None:
+        raise ValueError("a text file's label input is read from its document's text")
+    groups: dict[tuple[object, object], list[Mapping[str, object]]] = {}
+    for passage in passages:
+        groups.setdefault((passage.get('section_path'), passage.get('section_occurrence')), []).append(passage)
+    return [(members, section_input(document_text, [member.get('source_map') or () for member in members]))
+            for members in groups.values()]
+
+
+__all__ = ['input_digest', 'label_inputs', 'memory_input', 'section_input']

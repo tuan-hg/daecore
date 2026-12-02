@@ -155,10 +155,13 @@ def test_a_passage_in_an_archive_folder_is_an_ordinary_root(tool, short):
 
 def _indexed_passage(tool, path, words, *, outline):
     """Index one file with a passage of ``words`` and return the passage's id."""
-    from tests._helpers.chunks import make_chunk, project_chunks
+    from tests._helpers.chunks import make_chunk, project_chunks, source_map
 
     with closing(connections.open_db(tool.base)) as conn:
-        (chunk,) = project_chunks([make_chunk(words, source_path=path, workspace_id=WS)])
+        (chunk,) = project_chunks([make_chunk(
+            words, source_path=path, workspace_id=WS,
+            source_map=source_map(outline.text, words) if outline is not None else None,
+        )])
         rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
         passage = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
         write_document(conn, IndexedDocument(workspace_id=WS, source_path=path, corpus_state='live',

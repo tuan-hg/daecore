@@ -24,7 +24,7 @@ def _index_directory(instance_index_path):
 def _current_chunks_ddl() -> str:
     from daecore.storage.index.schema import chunks_ddl
 
-    return chunks_ddl('chunks') + ';' + chunks_ddl('chunk_parents')
+    return chunks_ddl('chunks')
 
 
 class ChunkIdTests:

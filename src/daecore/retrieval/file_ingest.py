@@ -266,7 +266,7 @@ def _no_vectors(chunks: list[dict]) -> dict[str, bytes]:
 def _withdrawal(conn, workspace_id: str, key: str) -> file_passages.PassageChange:
     """The change that removes every passage the file has in the index."""
     return file_passages.plan_change(conn, workspace_id=workspace_id, source_path=key, passages=[],
-                                     overflow_parents=[], document=None, embed=_no_vectors)
+                                     document=None, embed=_no_vectors)
 
 
 class _Embedding:
@@ -344,7 +344,7 @@ class _Step:
                     source_path=self.key, git_state=self.git_state, captured=copy)
             change = file_passages.plan_change(
                 self.conn, workspace_id=self.workspace_id, source_path=self.key, passages=passages,
-                overflow_parents=[], document=document, embed=embedding,
+                document=document, embed=embedding,
             )
             row = self._bound(ledger_rows.file_row(self.config, self.source, self.key, read.outcome, len(change.ids)))
             self._write(row, change)

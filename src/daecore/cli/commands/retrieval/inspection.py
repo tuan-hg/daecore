@@ -264,15 +264,16 @@ def render_inspection_markdown(payload: dict) -> str:
             lines += ['', f'_{SOURCE_CONTEXT_UNAVAILABLE}_']
         siblings = context.get('siblings') or []
         # A preview cut to nothing still exists, so test for the block, not its text.
-        parent = context.get('parent') if 'content' in (context.get('parent') or {}) else None
-        if parent is not None or siblings:
+        section = context.get('section') if 'content' in (context.get('section') or {}) else None
+        if section is not None or siblings:
             lines += ['', f"## Current source context ({term.count(len(siblings), 'sibling')})"]
-            if parent is not None:
-                lines += ['', date_label(parent, str), '', _context_preview(parent, 600)]
+            if section is not None:
+                lines += ['', _context_preview(section, 600)]
             for sibling in siblings:
-                label = sibling.get('section_path') or sibling.get('passage_ordinal')
+                # A passage under no heading, in a records file or before a text file's first heading, has no label.
+                label = f" ({sibling['section_path']})" if sibling.get('section_path') else ''
                 lines.append(
-                    f"- `{shown(sibling.get('id'))}` ({label}): "
+                    f"- `{shown(sibling.get('id'))}`{label}: "
                     f"{date_label(sibling, str)}; "
                     f"{_context_preview(sibling, 160)}"
                 )

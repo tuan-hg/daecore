@@ -92,7 +92,7 @@ def _ingest(root: Path, name: str, *, db=None, now=_NOW, **kwargs) -> file_inges
 
 
 def _stored(root: Path, name: str, *, db=None) -> dict:
-    """Everything the index holds for docs/<name>: passages, overflow parents, document and ledger row."""
+    """Everything the index holds for docs/<name>: passages, document and ledger row."""
     def rows(conn, table: str) -> list[tuple]:
         columns = [row[1] for row in conn.execute(f'PRAGMA table_xinfo({table})') if not row[1].endswith('_at')]
         return sorted(tuple(row) for row in conn.execute(
@@ -101,8 +101,7 @@ def _stored(root: Path, name: str, *, db=None) -> dict:
 
     with closing(connections.open_db(db or load_config(repo_root=root).index_path)) as conn:
         row = file_ledger.read_file(conn, 'ws-a', f'docs/{name}')
-        return {'chunks': rows(conn, 'chunks'), 'chunk_parents': rows(conn, 'chunk_parents'),
-                'documents': rows(conn, 'documents'), 'ledger': row}
+        return {'chunks': rows(conn, 'chunks'), 'documents': rows(conn, 'documents'), 'ledger': row}
 
 
 def _private_candidate(root: Path) -> Path:
@@ -153,9 +152,9 @@ def test_the_step_stores_what_the_per_file_update_stores(tmp_path, monkeypatch, 
     result = _ingest(root, 'guide.md', db=candidate, now=moment)
 
     served, stepped = _stored(root, 'guide.md'), _stored(root, 'guide.md', db=candidate)
-    # The same passages, overflow parents and document from the same bytes, whichever route wrote them.
-    assert {table: stepped[table] for table in ('chunks', 'chunk_parents', 'documents')} == {
-        table: served[table] for table in ('chunks', 'chunk_parents', 'documents')}
+    # The same passages and document from the same bytes, whichever route wrote them.
+    assert {table: stepped[table] for table in ('chunks', 'documents')} == {
+        table: served[table] for table in ('chunks', 'documents')}
     if change == 'edit':
         assert result.action == 'indexed' and stepped['chunks'] != before['chunks']
         settled = {'verdict_at': None, 'observed_at': None, 'recheck': False}

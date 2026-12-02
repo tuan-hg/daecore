@@ -6,7 +6,7 @@ import json
 import logging
 from contextlib import closing
 from datetime import UTC, datetime
-from itertools import takewhile
+from itertools import pairwise, takewhile
 from types import SimpleNamespace
 from unittest import mock
 
@@ -15,6 +15,7 @@ import pytest
 from daecore import input_budget
 from daecore.chunking.packer import PackedFile, PackingLimit, pack_text
 from daecore.chunking.record_packer import pack_records
+from daecore.classifier.inputs import input_digest
 from daecore.config import load_config
 from daecore.documents.identity import document_id
 from daecore.documents.readers import file_reader
@@ -52,8 +53,8 @@ _READ = {
 def _passages(root, name: str) -> list[dict]:
     with closing(connections.open_db(load_config(repo_root=root).index_path)) as conn:
         return hydrate_text_rows(conn, conn.execute(
-            'SELECT id, content_ref, qrel_target_id, parent_id, passage_ordinal, passage_count, header_length, '
-            'section_path FROM chunks WHERE source_path = ?', (f'docs/{name}',)).fetchall())
+            'SELECT id, content_ref, qrel_target_id, header_length, section_path, section_occurrence, position, '
+            'source_map, classifier_input_digest FROM chunks WHERE source_path = ?', (f'docs/{name}',)).fetchall())
 
 
 def _document(root, name: str):
@@ -98,9 +99,20 @@ def test_each_text_format_is_stored_as_its_reader_and_the_packer_give_it(tmp_pat
     assert json.loads(row.verdict_reader)['reader'] == reader
     stored = _passages(root, name)
     result, packed = _fresh_pack(root, name)
-    # Every unit reaches a passage, and the build stores exactly the packer's passages, each its own parent.
+    # Every unit reaches a passage, and the build stores exactly the packer's passages, in the packer's order, each
+    # with its section instance.
     assert {(row['id'], row['content']) for row in stored} == {(p.passage_id, p.passage.text) for p in packed.passages}
-    assert all((row['parent_id'], row['passage_ordinal'], row['passage_count']) == (row['id'], 0, 1) for row in stored)
+    assert [row['id'] for row in sorted(stored, key=lambda row: row['position'])] == [
+        p.passage_id for p in packed.passages]
+    assert {row['id']: row['section_occurrence'] for row in stored} == {
+        p.passage_id: p.section_occurrence for p in packed.passages}
+    # Each passage's map places its own text: a literal run's words are the document's words at the range it names,
+    # and the runs follow one another through the passage.
+    for passage in stored:
+        runs = json.loads(passage['source_map'])
+        assert runs and all(a[1] <= b[0] for a, b in pairwise(runs))
+        assert all(passage['content'][run[0]:run[1]] == result.document.text[run[2]:run[3]]
+                   for run in runs if len(run) == 4)
     # The stored frame is exactly the passage's leading title lead and heading path.
     frames = {p.passage_id: _frame_length(p.passage) for p in packed.passages}
     assert all(row['header_length'] == frames[row['id']] for row in stored)
@@ -110,6 +122,8 @@ def test_each_text_format_is_stored_as_its_reader_and_the_packer_give_it(tmp_pat
     assert document.format == storage
     assert document.input_sha256 == result.document.input_digest.hex() == row.stored_fingerprint
     if storage == 'records':
+        # A records file has no sections and its records are never joined: each passage is a label input of its own.
+        assert all(passage['classifier_input_digest'] == input_digest(passage['content']) for passage in stored)
         # Each retained record is a unit of its own, numbered as correction proofs number them.
         doc = document_id('ws-a', f'docs/{name}')
         assert _retained(root, name) == list(record_dependency_texts(doc, tuple(result.retained_units)))

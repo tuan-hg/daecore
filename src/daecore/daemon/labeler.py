@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore import exception_text
-from daecore.classifier.inputs import input_digest, memory_input, section_input
+from daecore.classifier.inputs import input_digest, label_inputs, memory_input
 from daecore.memory.canonical.database import StoredLabel
 
 logger = logging.getLogger(__name__)
@@ -133,9 +133,10 @@ def _label_from(stamps: Any) -> StoredLabel:
 class _CorpusSections:
     """Corpus sections as the serving index stores them, found by input fingerprint.
 
-    A passage carries its logical section's fingerprint. The section text is
-    rebuilt from the stored units, overflow parents and passages that are their
-    own parent, by the build's grouping rule.
+    A passage carries the fingerprint of the input it is labeled in. The input is
+    read again as the build read it: a section instance's text from the file's
+    stored document, placed by its passages' source maps, or one passage of a
+    records file.
     """
 
     def __init__(self, index_path) -> None:
@@ -168,8 +169,8 @@ class _CorpusSections:
         return {bytes(row[0]): int(row[1]) for row in rows}
 
     def texts(self, wanted: set[bytes]) -> dict[bytes, str]:
-        """The section text for each wanted fingerprint still in the index."""
-        from daecore.retrieval.build.source import group_logical_sections
+        """The input text for each wanted fingerprint still in the index, grouped and read as the build read it."""
+        from daecore.storage.index.document_reads import read_document_text
         from daecore.storage.index.payloads import hydrate_text_rows
 
         found: dict[bytes, str] = {}
@@ -188,18 +189,23 @@ class _CorpusSections:
                 ):
                     sources[(row[0], row[1])] = None
             for workspace_id, source_path in sources:
+                stored = conn.execute(
+                    "SELECT id, format FROM documents WHERE origin = 'corpus' AND workspace_id IS ? AND source_path = ?",
+                    (workspace_id, source_path),
+                ).fetchone()
+                records = stored is not None and stored[1] == 'records'
+                document_text = read_document_text(conn, stored[0]) if stored is not None and not records else None
+                if not records and document_text is None:
+                    # A section's input is read from its document; without one the input cannot be read again.
+                    continue
                 rows = conn.execute(
-                    'SELECT id, source_path, section_path, metadata, content_ref FROM chunk_parents '
-                    'WHERE workspace_id IS ? AND source_path = ? UNION ALL '
-                    'SELECT id, source_path, section_path, metadata, content_ref FROM chunks '
-                    'WHERE workspace_id IS ? AND source_path = ? AND memory_id IS NULL AND id = parent_id',
-                    (workspace_id, source_path, workspace_id, source_path),
+                    'SELECT section_path, section_occurrence, content_ref, source_map FROM chunks '
+                    'WHERE workspace_id IS ? AND source_path = ? AND memory_id IS NULL ORDER BY position',
+                    (workspace_id, source_path),
                 ).fetchall()
-                units = hydrate_text_rows(conn, rows)
-                for unit in units:
-                    unit['metadata'] = json.loads(unit['metadata']) if unit['metadata'] else None
-                for group in group_logical_sections(units):
-                    text = section_input(group)
+                passages = [{**passage, 'source_map': json.loads(passage['source_map'] or '[]')}
+                            for passage in hydrate_text_rows(conn, rows)]
+                for _members, text in label_inputs(passages, records=records, document_text=document_text):
                     digest = input_digest(text)
                     if digest in wanted:
                         found[digest] = text

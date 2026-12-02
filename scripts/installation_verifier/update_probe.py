@@ -185,7 +185,8 @@ def _snapshot(*, probe_models, verify_vectors, expected_additions=None):
                                     vector is not None and len(vector) == encoded_vector_size(dimensions)
                                     and np.isfinite(unpack_embedding(vector)).all()
                                 )
-                            if row["parent_id"] is None or row["parent_id"] == row["id"]:
+                            # A predecessor's passage under a parent row is not an atom; its parent is.
+                            if row.get("parent_id") in (None, row["id"]):
                                 atom = [row["source_uid"], _digest(row["content"])]
                                 corpus_atoms.append(atom)
                                 if row["id"] in expected["passages"]:
@@ -203,9 +204,13 @@ def _snapshot(*, probe_models, verify_vectors, expected_additions=None):
                                     hashlib.sha256(row["_embedding"] or b"").hexdigest(),
                                 ]
                             )
+                # An index from before 2026-12-01, such as the predecessor an update starts from or a rollback
+                # restores, keeps an oversized unit whole as a parent row; a current index has none.
                 parent_rows = list(hydrate(conn.execute(
                     "SELECT * FROM chunk_parents WHERE memory_id IS NULL"
-                )))
+                ))) if conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunk_parents'"
+                ).fetchone() else []
                 for row in parent_rows:
                     atom = [row["source_uid"], _digest(row["content"])]
                     corpus_atoms.append(atom)

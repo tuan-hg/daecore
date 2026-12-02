@@ -32,9 +32,9 @@ _ELIGIBILITY_FIELDS = (
     'workspace_id', 'source',
 )
 _OCCURRENCE_FIELDS = (
-    *_ELIGIBILITY_FIELDS, 'date', 'corpus_date', 'updated_at', 'source_uid_bytes', 'passage_ordinal',
+    *_ELIGIBILITY_FIELDS, 'date', 'corpus_date', 'updated_at', 'source_uid_bytes', 'position',
 )
-_OCCURRENCE_TYPES = {'source_uid_bytes': 'BLOB', 'passage_ordinal': 'INTEGER'}
+_OCCURRENCE_TYPES = {'source_uid_bytes': 'BLOB', 'position': 'INTEGER'}
 
 
 def _is_day_sql(column: str) -> str:
@@ -302,7 +302,7 @@ _DDL = (
     """CREATE INDEX IF NOT EXISTS search_occurrence_activity
         ON chunk_search_atoms(workspace_id, updated_at DESC, chunk_id DESC)""",
     """CREATE INDEX IF NOT EXISTS search_occurrence_source
-        ON chunk_search_atoms(source_uid_bytes, passage_ordinal, chunk_id)""",
+        ON chunk_search_atoms(source_uid_bytes, position, chunk_id)""",
     f"""CREATE VIEW IF NOT EXISTS search_occurrences AS
         SELECT r.atom_id, r.chunk_id AS id, {', '.join('r.' + field for field in _OCCURRENCE_FIELDS)},
             r.timeline_at, r.timeline_basis, r.timeline_precision
@@ -554,10 +554,9 @@ def inference_reuse_compatible(conn) -> bool:
     try:
         row = conn.execute("SELECT value FROM daecore_meta WHERE key='schema_version'").fetchone()
         if row is not None and str(row[0]) == str(INDEX_SCHEMA_VERSION):
-            return True
-        return not schema_contract_faults(conn, _LENDING_CONTRACTS) and all(
-            not any(chunk_column_diff(conn, table)) for table in ('chunks', 'chunk_parents')
-        )
+            # The current number can still name a layout built while it was developed, with other passage columns.
+            return not any(chunk_column_diff(conn))
+        return not schema_contract_faults(conn, _LENDING_CONTRACTS) and not any(chunk_column_diff(conn))
     except DB_ERRORS:
         return False
 

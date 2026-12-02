@@ -152,19 +152,16 @@ def test_scoped_update_packs_an_oversized_section_into_bounded_passages(
         from daecore.storage.index.payloads import hydrate_text_rows
 
         passages = hydrate_text_rows(conn, conn.execute(
-            "SELECT id, content_ref, parent_id, passage_ordinal, passage_count "
+            "SELECT id, content_ref, position "
             "FROM chunks WHERE workspace_id = 'ws-a' AND source_path = 'docs/main.md'"
         ).fetchall())
-        parents = conn.execute("SELECT COUNT(*) FROM chunk_parents").fetchone()[0]
     finally:
         conn.close()
 
-    # The section is cut into passages within the limit; each is its own parent, and no parent row is written.
-    assert parents == 0
+    # The section is cut into passages within the limit, each in its own place in the file.
     assert len(passages) > 1
     assert all(len(row["content"]) <= geometry.max_total_tokens for row in passages)
-    assert all((row["parent_id"], row["passage_ordinal"], row["passage_count"]) == (row["id"], 0, 1)
-               for row in passages)
+    assert sorted(row["position"] for row in passages) == list(range(len(passages)))
     # Cuts fall between words, and every word reaches a passage.
     assert all(sum(row["content"].count(word) for row in passages) >= 60
                for word in ("bounded", "passage", "content"))

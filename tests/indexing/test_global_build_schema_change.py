@@ -71,9 +71,8 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
         if case == "changed-layout":
             conn.execute("ALTER TABLE chunks ADD COLUMN unknown_layout TEXT")
         elif case == 'retired-row-stamps':
-            for table in ('chunks', 'chunk_parents'):
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN projection_version TEXT NOT NULL DEFAULT 'corpus-projection.v1'")
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN geometry_version TEXT NOT NULL DEFAULT 'previous-geometry'")
+            conn.execute("ALTER TABLE chunks ADD COLUMN projection_version TEXT NOT NULL DEFAULT 'corpus-projection.v1'")
+            conn.execute("ALTER TABLE chunks ADD COLUMN geometry_version TEXT NOT NULL DEFAULT 'previous-geometry'")
             metadata.set_meta(conn, 'projection_identity_schema', schema.PROJECTION_IDENTITY_SCHEMA)
         conn.commit()
     finally:

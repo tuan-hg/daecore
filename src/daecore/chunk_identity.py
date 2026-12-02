@@ -28,38 +28,6 @@ def chunk_id(
     return derive(EvidenceKind.CORPUS, raw)
 
 
-def canonical_parent_id(
-    *,
-    source_uid: str,
-    atom_identity: str,
-    parent_content_hash: str,
-) -> str:
-    """Identify one canonical atom without collapsing equal sibling bytes."""
-
-    raw = (
-        "canonical-parent.v1\n"
-        f"{source_uid}\n{atom_identity}\n{parent_content_hash}"
-    )
-    return derive(EvidenceKind.CORPUS, raw)
-
-
-def passage_id(
-    *,
-    parent_id: str,
-    passage_ordinal: int,
-    passage_content_hash: str,
-) -> str:
-    """Identify one bounded child by its parent, position, and exact bytes."""
-
-    if passage_ordinal < 0:
-        raise ValueError("passage ordinal must be non-negative")
-    raw = (
-        "bounded-passage.v1\n"
-        f"{parent_id}\n{passage_ordinal}\n{passage_content_hash}"
-    )
-    return derive(EvidenceKind.CORPUS, raw)
-
-
 def section_passage_target(
     *,
     workspace_id: str,
@@ -153,11 +121,9 @@ def stable_qrel_target_id(
 
 __all__ = [
     "canonical_json",
-    "canonical_parent_id",
     "chunk_id",
     "normalize_content",
     "passage_content_hash",
-    "passage_id",
     "section_passage_id",
     "section_passage_target",
     "sha256_text",

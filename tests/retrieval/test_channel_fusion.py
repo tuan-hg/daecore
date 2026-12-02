@@ -73,16 +73,3 @@ def test_shared_order_keeps_the_exact_rank_on_its_own_item():
         'memory': [{'fused_rank': 3}],
     })
     assert [row['fused_rank'] for row in result] == [2, 3, 9]
-
-
-def test_parent_metadata_does_not_collapse_or_replace_distinct_passages(native_text_searcher):
-    searcher = native_text_searcher
-    first = _put(searcher, 'a.md', 'anchor first passage')
-    _put(searcher, 'b.md', 'anchor second passage')
-    before = searcher.hybrid_search('anchor', None)
-    parent = searcher.conn.execute('SELECT id FROM chunks WHERE rowid=?', (first,)).fetchone()[0]
-    searcher.conn.execute('UPDATE chunks SET parent_id=?', (parent,))
-    searcher.conn.commit()
-    after = searcher.hybrid_search('anchor', None)
-    assert [row['text'] for row in after] == [row['text'] for row in before]
-    assert len(after) == 2

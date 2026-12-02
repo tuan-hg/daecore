@@ -61,7 +61,7 @@ _SHOWN_TIMES = (
     *(('retirement', *path) for path in MEMORY_STATE_TIME_PATHS), ('adoption', 'at'),
     ('created_at',), ('first_recorded_at',), ('updated_at',), ('invalid_at',), ('revision_first_seen_at',),
     ('date',), ('corpus_date',), ('recorded_at',),
-    ('body_dates', '*', 'recorded_at'), ('context', 'parent', 'recorded_at'),
+    ('body_dates', '*', 'recorded_at'),
     ('context', 'siblings', '[]', 'recorded_at'),
     ('citations', '[]', 'at'), ('notes', '[]', 'at'),
     ('events', 'rows', '[]', 'created_at'),
@@ -358,8 +358,7 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
     if occurrence.get('updated_at') is not None:
         view['revision_first_seen_at'] = occurrence['updated_at']
     detail = {key: occurrence[key] for key in (
-        'origin', 'origin_subtype', 'governance', 'corpus_state',
-        'passage_ordinal', 'passage_count', 'title', 'source') if key in occurrence}
+        'origin', 'origin_subtype', 'governance', 'corpus_state', 'title', 'source') if key in occurrence}
     if 'workspace_id' in occurrence:
         detail['workspace'] = extras.workspace
     if 'workspace_root' in occurrence:
@@ -369,7 +368,7 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
         'context': context, 'hashes': occurrence.get('identities'),
         'occurrence': detail,
         'scores': {key: occurrence[key] for key in _SCORE_FIELDS if key in occurrence},
-    }, include, availability={'context': bool(context.get('parent') or context.get('siblings'))})
+    }, include, availability={'context': bool(context.get('siblings'))})
     return view
 
 

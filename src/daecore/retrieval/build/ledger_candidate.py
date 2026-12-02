@@ -935,14 +935,11 @@ def _unproven_losses(conn, serving, workspaces: tuple[CandidateWorkspace, ...], 
 
 
 def _same_passages(conn, serving, workspace_id: str, key: str) -> bool:
-    """Compare both indexed passage tables, including their immutable payload references, while a file is held."""
-    for table in ('chunks', 'chunk_parents'):
-        query = f'SELECT * FROM {table} WHERE workspace_id=? AND source_path=? AND memory_id IS NULL ORDER BY id'
-        before = serving.execute(query, (workspace_id, key))
-        after = conn.execute(query, (workspace_id, key))
-        if any(old != new for old, new in zip_longest(before, after)):
-            return False
-    return True
+    """Compare the file's indexed passages, including their immutable payload references, while it is held."""
+    query = 'SELECT * FROM chunks WHERE workspace_id=? AND source_path=? AND memory_id IS NULL ORDER BY id'
+    before = serving.execute(query, (workspace_id, key))
+    after = conn.execute(query, (workspace_id, key))
+    return not any(old != new for old, new in zip_longest(before, after))
 
 
 def _served(serving, workspace_id: str) -> file_ledger.RecordedMembership:

@@ -16,7 +16,6 @@ from daecore.storage.index.search_atoms import chunk_vector_relation
 # chunks schema must match.
 _VOLATILE_COLUMNS = frozenset({
     digest_column("qrel_target_id"),
-    digest_column("parent_qrel_target_id"),
     digest_column("revision_occurrence_id"),
     "updated_at",
     "created_at",
@@ -76,13 +75,6 @@ def assert_semantic_equivalent(
 
     try:
         assert chunk_rows(actual) == chunk_rows(expected)
-        assert _rows(
-            actual,
-            f"SELECT {columns} FROM chunk_parents ORDER BY id",
-        ) == _rows(
-            expected,
-            f"SELECT {columns} FROM chunk_parents ORDER BY id",
-        )
 
         actual_vectors = _vectors(actual)
         expected_vectors = _vectors(expected)

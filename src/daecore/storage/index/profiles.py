@@ -110,23 +110,6 @@ def verify_schema(
             'Run `daecore refresh --all` to rebuild.'
         )
 
-    parents_exists = bool(
-        cur.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_parents'"
-        ).fetchone()
-    )
-    if not parents_exists:
-        raise SchemaMismatchError(
-            "Index has no chunk_parents table. Run `daecore refresh --all` to rebuild."
-        )
-    missing_parent_columns, unexpected_parent_columns = chunk_column_diff(cur, "chunk_parents")
-    if missing_parent_columns or unexpected_parent_columns:
-        raise SchemaMismatchError(
-            "Index chunk_parents columns do not match the current schema "
-            f"(missing={missing_parent_columns}, "
-            f"unexpected={unexpected_parent_columns}). "
-            "Run `daecore refresh --all` to rebuild."
-        )
 
     vec_exists = bool(
         cur.execute(
@@ -299,23 +282,6 @@ def check_version_drift(
             f'Index chunks columns do not match schema {existing_version} '
             f'(missing={missing_columns}, unexpected={unexpected_columns}); '
             'refusing the non-current layout. Run `daecore refresh --all` to rebuild.',
-        )
-    if not _table_present(cur, "chunk_parents"):
-        return DriftReport(
-            "schema-parents",
-            "Index has no chunk_parents table; refusing the incomplete current "
-            "layout. Run `daecore refresh --all` to rebuild.",
-        )
-    missing_parent_columns, unexpected_parent_columns = chunk_column_diff(
-        cur, "chunk_parents",
-    )
-    if missing_parent_columns or unexpected_parent_columns:
-        return DriftReport(
-            "schema-parents",
-            "Index chunk_parents columns do not match the current schema "
-            f"(missing={missing_parent_columns}, "
-            f"unexpected={unexpected_parent_columns}); refusing the incomplete "
-            "layout. Run `daecore refresh --all` to rebuild.",
         )
     search_faults = _derived_layout_faults(conn)
     if search_faults:

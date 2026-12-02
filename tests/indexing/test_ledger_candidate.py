@@ -555,12 +555,12 @@ def test_an_empty_candidate_publishes_everything_else_around_a_new_file_it_canno
 
 def _history(path: Path, source_path: str) -> dict:
     """What a generation inherits for one file from the builds before it, which the semantic comparison leaves out:
-    each passage's revision occurrence, result targets and first-seen time, and the document's first-indexed date."""
+    each passage's revision occurrence, result target and first-seen time, and the document's first-indexed date."""
     with closing(connections.open_db(path)) as conn:
         return {
             'passages': sorted(tuple(row) for row in conn.execute(
                 f'SELECT id, {digest_column("revision_occurrence_id")}, {digest_column("qrel_target_id")}, '
-                f'{digest_column("parent_qrel_target_id")}, updated_at FROM chunks '
+                'updated_at FROM chunks '
                 'WHERE memory_id IS NULL AND source_path = ?', (source_path,))),
             'documents': sorted(tuple(row) for row in conn.execute(
                 "SELECT workspace_id, first_indexed_at FROM documents WHERE origin = 'corpus' AND source_path = ?",

@@ -309,14 +309,6 @@ def retained_document_texts(conn) -> Iterator[tuple[str, str, StoredFormat, str,
             'AND d.source_path=c.source_path) LIMIT 1',
         ).fetchone():
             raise ValueError('a retained source passage has no document')
-        if conn.execute(
-            'SELECT 1 FROM chunk_parents p WHERE p.memory_id IS NULL AND ('
-            'NOT EXISTS (SELECT 1 FROM documents d WHERE d.workspace_id=p.workspace_id '
-            'AND d.source_path=p.source_path) OR NOT EXISTS ('
-            'SELECT 1 FROM chunks c WHERE c.parent_id=p.id AND c.memory_id IS NULL '
-            'AND c.workspace_id=p.workspace_id AND c.source_path=p.source_path)) LIMIT 1',
-        ).fetchone():
-            raise ValueError('a retained source parent has no document or child group')
         from daecore.documents.record_units import text_dependency_texts
 
         for (identity,) in conn.execute('SELECT id FROM documents ORDER BY id'):

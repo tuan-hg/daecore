@@ -236,29 +236,24 @@ def test_reopening_undo_preserves_later_authored_work_on_the_reopened_memory(ser
     assert ([record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()) == before
 
 
-@pytest.mark.parametrize('case', ['unsplit', 'split', 'missing_parent', 'independent', 'missing_document',
-                                'missing_children', 'partial_children', 'missing_units'])
+@pytest.mark.parametrize('case', ['linked', 'independent', 'missing_document', 'missing_units'])
 def test_record_source_dependencies_need_whole_retained_text(served, case):
     from contextlib import closing
     from hashlib import sha256
 
     from daecore.storage.index import chunk_projection, connections
     from daecore.storage.index.document_writers import IndexedDocument, write_document
-    from tests._helpers.chunk_geometry import character_geometry
     from tests._helpers.chunks import make_chunk, project_chunks
 
     tools, base, store = served
     original, _replacement, _citing, _retired, _first, second = _return_to_retained(tools, store)
-    split = case not in {'unsplit', 'missing_document'}
     linked = case != 'independent'
-    retain_parent = case != 'missing_parent'
     document = case != 'missing_document'
     text = f'{{"policy": "{shown(original.id) if linked else "independent words"}"}}'
-    projection = character_geometry(8 if split else 1024).project(project_chunks([
+    passages = project_chunks([
         make_chunk(text, source_path='docs/policy.json', section_path='policy'),
         make_chunk('Other.', source_path='docs/policy.json', section_path='unrelated'),
-    ]))
-    parent_id = projection.passages[0]['parent_id']
+    ])
     with closing(connections.open_db(base)) as connection:
         if document:
             write_document(connection, IndexedDocument(
@@ -266,13 +261,7 @@ def test_record_source_dependencies_need_whole_retained_text(served, case):
                 input_sha256=sha256(text.encode()).hexdigest(), outline=None,
                 record_units=(text, 'Other.'),
             ))
-        if retain_parent:
-            for parent in projection.overflow_parents:
-                chunk_projection.stage_chunk_parent(connection, chunk=parent, now_epoch=1)
-        for passage in projection.passages:
-            if passage['parent_id'] == parent_id and (case == 'missing_children'
-                                                     or case == 'partial_children' and passage['passage_ordinal'] == 0):
-                continue
+        for passage in passages:
             chunk_projection.stage_chunk(connection, chunk=passage, now_epoch=1)
         if case == 'missing_units':
             from daecore.storage.index.payloads import payloads
@@ -288,9 +277,8 @@ def test_record_source_dependencies_need_whole_retained_text(served, case):
         assert result['ok'], result
     else:
         assert not result['ok'], result
-        # Complete parser units still prove a link when search fragments or an
-        # overflow parent are incomplete. Missing source evidence remains a refusal.
-        assert result['code'] == ('correction_has_dependents' if case in {'unsplit', 'split', 'missing_parent', 'partial_children'}
+        # The document's complete retained units prove a link; missing source evidence remains a refusal.
+        assert result['code'] == ('correction_has_dependents' if case == 'linked'
                                   else 'correction_isolation_unavailable')
         assert ([record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()) == before
 

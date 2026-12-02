@@ -388,13 +388,14 @@ def test_the_probe_separates_added_passages_without_losing_a_retained_vector(tmp
         assert damaged['addition_check']['retained']['corpus_vectors_sha256'] != before['corpus_vectors_sha256']
 
 
-@pytest.mark.parametrize('layout', ['single', 'overflow_parent_only', 'overflow_with_passages'])
+@pytest.mark.parametrize('layout', ['current', 'predecessor_parent_only', 'predecessor_with_passages'])
 def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path, monkeypatch, layout):
+    """A current index has no parent rows. A predecessor's, as an update starts from it and a rollback restores it,
+    keeps an oversized unit whole as a parent row: that row is the atom, and its passages are not."""
     import hashlib
 
     from installation_verifier import update_probe
 
-    from daecore.chunking.geometry import HybridChunkGeometry
     from daecore.config import load_config
     from daecore.storage.index import chunk_projection, connections, model_policy
     from tests._authority_fixtures import write_authority
@@ -404,21 +405,19 @@ def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path
     (tmp_path / 'home').mkdir()
     write_authority(tmp_path / 'home')
     config = load_config()
-    overflow = layout != 'single'
+    overflow = layout != 'current'
     chunk = projected_chunk('abcdefghijk')
     conn = connections.open_db(config.index_path)
     try:
         chunk_projection.init_schema(conn, embed_dim=model_policy.infer_embed_dim(config.embedder_model))
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.125] * model_policy.infer_embed_dim(config.embedder_model), now_epoch=1)
         if overflow:
-            from tests._helpers.chunk_geometry import CharacterCounter
-
-            geometry = HybridChunkGeometry(counter=CharacterCounter(identity='characters'), max_total_tokens=8).project([chunk])
-            chunk_projection.stage_chunk_parent(conn, chunk=geometry.overflow_parents[0], now_epoch=1)
-            if layout == 'overflow_with_passages':
-                for passage in geometry.passages:
-                    chunk_projection.insert_chunk(conn, chunk=passage, embedding=[0.125] * model_policy.infer_embed_dim(config.embedder_model), now_epoch=1)
-        else:
-            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.125] * model_policy.infer_embed_dim(config.embedder_model), now_epoch=1)
+            # The predecessor's layout: the unit kept whole as a parent row, and its passage pointing at it.
+            conn.execute('CREATE TABLE chunk_parents AS SELECT * FROM chunks')
+            conn.execute('ALTER TABLE chunks ADD COLUMN parent_id TEXT')
+            conn.execute("UPDATE chunks SET parent_id = 'parent'")
+            if layout == 'predecessor_parent_only':
+                conn.execute('DELETE FROM chunks')
         conn.commit()
     finally:
         conn.close()

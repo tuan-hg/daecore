@@ -51,8 +51,6 @@ CHUNK_DIGEST_COLUMNS = (
     "content_blob_id",
     "atom_identity",
     "passage_content_hash",
-    "parent_qrel_target_id",
-    "parent_content_hash",
     "content_ref",
 )
 
@@ -102,11 +100,9 @@ CHUNK_COLUMNS = (
     "content_blob_id_bytes",
     "atom_identity_bytes",
     "passage_content_hash_bytes",
-    "parent_id",
-    "parent_qrel_target_id_bytes",
-    "parent_content_hash_bytes",
-    "passage_ordinal",
-    "passage_count",
+    "section_occurrence",
+    "position",
+    "source_map",
     "source",
     "source_path",
     "section_path",
@@ -146,7 +142,6 @@ def chunks_ddl(table: str = "chunks", *, if_not_exists: bool = True) -> str:
     # question for the record's own authority, not for the index.
     _MEMORY_KINDS = (EvidenceKind.MEMORY, EvidenceKind.IMPORTED)
     _ID_CHECK = sql_reference_check("id", (EvidenceKind.CORPUS, *_MEMORY_KINDS))
-    _PARENT_CHECK = sql_reference_check("parent_id", EvidenceKind.CORPUS)
     _MEMORY_CHECK = sql_reference_check("memory_id", _MEMORY_KINDS)
     return f"""
 CREATE TABLE {existence}{table} (
@@ -161,19 +156,24 @@ CREATE TABLE {existence}{table} (
     {_digest_column_ddl("content_blob_id")},
     {_digest_column_ddl("atom_identity")},
     {_digest_column_ddl("passage_content_hash")},
-    parent_id                    TEXT NOT NULL,
-    {_digest_column_ddl("parent_qrel_target_id")},
-    {_digest_column_ddl("parent_content_hash")},
-    passage_ordinal              INTEGER NOT NULL CHECK (passage_ordinal >= 0),
-    passage_count                INTEGER NOT NULL CHECK (
-        passage_count >= 1 AND passage_ordinal < passage_count
+    -- A passage's section instance: its heading path, and which of the equal
+    -- paths in its file it falls under. A memory row has none.
+    section_occurrence           INTEGER CHECK (
+        section_occurrence IS NULL OR (typeof(section_occurrence) = 'integer' AND section_occurrence >= 0)
+    ),
+    -- The passage's place among its file's passages, in reading order.
+    position                     INTEGER NOT NULL CHECK (typeof(position) = 'integer' AND position >= 0),
+    -- Where each run of the passage's own text lies in the document text:
+    -- [passage start, passage end, document start, document end] in characters.
+    source_map                   TEXT CHECK (
+        source_map IS NULL OR (json_valid(source_map) AND json_type(source_map) = 'array')
     ),
     source                       TEXT NOT NULL,
     source_path                  TEXT,
     section_path                 TEXT,
     {_digest_column_ddl("content_ref")},
     content_length               INTEGER NOT NULL CHECK(content_length>=0),
-    -- The frame (title, description, heading lines) the parser prepended to
+    -- The frame (the file's title lead and heading path) the packer prepended to
     -- the passage; the passage's own text starts at this character offset.
     header_length                INTEGER NOT NULL CHECK(
         typeof(header_length) = 'integer' AND header_length >= 0 AND header_length <= content_length
@@ -219,11 +219,8 @@ CREATE TABLE {existence}{table} (
         (memory_id IS NULL AND corpus_state IS NOT NULL
          AND correction_revision_identity IS NULL)
         OR (memory_id IS NOT NULL AND corpus_state IS NULL
-            AND correction_revision_identity IS NOT NULL)
-    ),
-    CHECK (
-        (memory_id IS NULL AND ({_PARENT_CHECK}))
-        OR (memory_id IS NOT NULL AND parent_id = id)
+            AND correction_revision_identity IS NOT NULL
+            AND section_occurrence IS NULL AND source_map IS NULL)
     )
 )
 """
@@ -240,15 +237,22 @@ def schema_version_fault(conn: sqlite3.Connection) -> str | None:
             f'this daecore expects v{SCHEMA_VERSION}. Run `daecore refresh --all` to rebuild.')
 
 
-def chunk_column_diff(
-    cur: sqlite3.Cursor,
-    table: str = 'chunks',
-) -> tuple[list[str], list[str]]:
-    """Required columns absent or in the wrong storage mode, and extra names."""
-    if table not in {"chunks", "chunk_parents"}:
-        raise ValueError(f"unsupported chunk table: {table!r}")
+def current_layout_fault(conn: sqlite3.Connection) -> str | None:
+    """Why a reader may not read this index as the current layout, or None: its version, or passage columns that
+    a layout built while this version was being developed can lack under the same number."""
+    if fault := schema_version_fault(conn):
+        return fault
+    missing, unexpected = chunk_column_diff(conn.cursor())
+    if missing or unexpected:
+        return (f'Index passages do not have the v{SCHEMA_VERSION} columns (missing={missing}, '
+                f'unexpected={unexpected}). Run `daecore refresh --all` to rebuild.')
+    return None
+
+
+def chunk_column_diff(cur: sqlite3.Cursor) -> tuple[list[str], list[str]]:
+    """Required passage columns absent or in the wrong storage mode, and extra names."""
     # Generated hex identities are part of the read contract too.
-    actual = {row[1]: row[6] for row in cur.execute(f"PRAGMA table_xinfo({table})")}
+    actual = {row[1]: row[6] for row in cur.execute("PRAGMA table_xinfo(chunks)")}
     return (
         sorted(name for name in CURRENT_CHUNK_COLUMNS
                if actual.get(name) != (2 if name in CHUNK_DIGEST_COLUMNS else 0)),
@@ -376,6 +380,7 @@ __all__ = [
     "PROJECTION_IDENTITY_SCHEMA",
     "SCHEMA_VERSION",
     "chunk_column_diff",
+    "current_layout_fault",
     "chunks_ddl",
     "schema_version_fault",
     "corpus_revision_identity",

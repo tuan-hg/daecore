@@ -122,24 +122,26 @@ def judge_document_citations(entries: Sequence[dict]) -> list[str | None]:
     )
 
 
-def _document_target(stored, *, target_id: str, content: str, near=None, entry=None) -> dict:
+def _document_target(stored, *, target_id: str, content: str, passage=None, entry=None) -> dict:
     return {
         'id': target_id, 'content': content, 'scope': stored.workspace_id, 'path': stored.source_path,
-        'outline': stored.outline(), 'input_digest': stored.input_sha256, 'near': near, 'entry': entry,
+        'outline': stored.outline(), 'input_digest': stored.input_sha256, 'passage': passage, 'entry': entry,
     }
 
 
 def _missing_document() -> CitationError:
     return CitationError(
         'citation_lookup_failed',
-        'the source index lacks the document of a current passage; rebuild the index',
+        'the source index lacks the document or the place of a current passage; rebuild the index',
         retryable=True,
     )
 
 
 def _passage_targets(conn, rows, read_file) -> dict[str, dict]:
-    """Current passages placed in their files: the passage's own words find its section."""
+    """Current passages placed in their files: a text file's passage by the document range its stored source map
+    gives; a records file is cited whole."""
     from daecore.documents.identity import document_id
+    from daecore.documents.locators import mapped_runs
     from daecore.storage.index.payloads import hydrate_text_rows
 
     targets = {}
@@ -147,10 +149,14 @@ def _passage_targets(conn, rows, read_file) -> dict[str, dict]:
         stored = read_file(document_id(row['workspace_id'], row['source_path']))
         if stored is None:
             raise _missing_document()
-        targets[row['id']] = _document_target(
-            stored, target_id=row['id'], content=row['content'],
-            near=row['content'][row['header_length']:],
-        )
+        target = _document_target(stored, target_id=row['id'], content=row['content'])
+        if target['outline'] is not None:
+            runs = mapped_runs(target['outline'], row['source_map'])
+            if runs is None:
+                raise _missing_document()
+            target['runs'] = runs
+            target['passage'] = (runs[0][0], max(end for _start, end in runs))
+        targets[row['id']] = target
     return targets
 
 

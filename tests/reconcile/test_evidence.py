@@ -94,7 +94,6 @@ def test_old_index_plans_its_schema_rebuild(tmp_path, monkeypatch):
     conn = connections.open_db(config.index_path)
     try:
         chunk_projection.init_schema(conn)
-        conn.execute('DROP TABLE chunk_parents')
         metadata.set_meta(conn, 'schema_version', str(schema.SCHEMA_VERSION - 1))
         conn.commit()
     finally:

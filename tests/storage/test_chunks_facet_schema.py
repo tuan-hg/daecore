@@ -97,11 +97,10 @@ class ChunksInputSchemaTests:
         )
         return chunk
 
-    def test_inputs_replace_labels_on_chunks_and_parents(self):
-        for table in ('chunks', 'chunk_parents'):
-            columns = {row[1] for row in self.conn.execute(f'PRAGMA table_info({table})')}
-            assert 'classifier_input_digest' in columns
-            assert not FACET_COLUMNS & columns
+    def test_inputs_replace_labels_on_chunks(self):
+        columns = self._columns()
+        assert 'classifier_input_digest' in columns
+        assert not FACET_COLUMNS & columns
 
     def test_init_schema_creates_corpus_date_column(self):
         # corpus_date is temporal metadata, not a facet — tracked separately

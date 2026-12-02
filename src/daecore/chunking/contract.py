@@ -1,8 +1,8 @@
 """Stable identities and scope for the production chunking contract."""
 
-# Version 4 packs the formats a document reader reads; the others keep this geometry.
+# Version 4 packs every file's reader units into passages that fit the token limit; no passage has a parent.
 CHUNKING_CONTRACT_VERSION = 4
-GEOMETRY_VERSION = f"hybrid-token-true-parent-child.v{CHUNKING_CONTRACT_VERSION}"
+GEOMETRY_VERSION = f"packed-passages.v{CHUNKING_CONTRACT_VERSION}"
 
 
 def passage_contract_meta() -> dict[str, str]:

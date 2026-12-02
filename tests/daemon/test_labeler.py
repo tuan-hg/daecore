@@ -202,7 +202,7 @@ def test_foreground_and_background_batches_share_pacing_outside_the_writer(store
 
 def test_an_unreconstructable_corpus_input_backs_off_without_starving_later_text(store, monkeypatch):
     from daecore.storage.index import chunk_projection, connections
-    from tests._helpers.chunks import projected_chunk
+    from tests._helpers.chunks import projected_chunk, write_source_document
 
     classifier = FakeClassifier()
     use_classifier(monkeypatch, classifier)
@@ -211,6 +211,7 @@ def test_an_unreconstructable_corpus_input_backs_off_without_starving_later_text
         chunk_projection.init_schema(conn)
         for text in ('A damaged binding.', 'A healthy section.'):
             chunk_projection.stage_chunk(conn, chunk=projected_chunk(text, source_path=text + '.md'), now_epoch=1)
+            write_source_document(conn, workspace_id='ws-test', source_path=text + '.md', text=text)
         conn.execute('UPDATE chunks SET classifier_input_digest=? WHERE source_path=?',
                      (bytes(32), 'A damaged binding..md'))
         conn.commit()

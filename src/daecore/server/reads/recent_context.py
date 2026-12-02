@@ -95,7 +95,7 @@ def _corpus_rows(conn, workspace_ids, *, after=None, since=None, above=None, upt
             f'{resume}'
             'AND NOT EXISTS (SELECT 1 FROM chunk_search_atoms prior '
             'WHERE prior.source_uid_bytes=c.source_uid_bytes '
-            'AND (prior.passage_ordinal,prior.chunk_id)<(c.passage_ordinal,c.id) '
+            'AND (prior.position,prior.chunk_id)<(c.position,c.id) '
             "AND prior.memory_id IS NULL AND prior.corpus_state='live' "
             'AND prior.invalid_at IS NULL) '
             'ORDER BY c.updated_at DESC, c.id DESC LIMIT ?) '

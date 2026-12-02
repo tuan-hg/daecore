@@ -54,6 +54,7 @@ def _config(root):
 def _index_conn(tmp_path):
     from daecore.storage.index import connections as _connections
     from daecore.storage.index import schema
+    from daecore.storage.index.document_schema import init_document_schema
     from daecore.storage.index.schema import digest_column
 
     connections = []
@@ -66,7 +67,9 @@ def _index_conn(tmp_path):
         # the writer's complete projection constraints have separate coverage.
         # Text still crosses the real encrypted shared-payload boundary.
         conn.initialize_payloads()
-        integer_columns = {'passage_ordinal', 'passage_count', 'created_at', 'updated_at', 'provisional'}
+        # A real index keeps its documents beside its passages; these rows have none.
+        init_document_schema(conn)
+        integer_columns = {'section_occurrence', 'position', 'created_at', 'updated_at', 'provisional'}
         digest_columns = {digest_column(name): name for name in schema.CHUNK_DIGEST_COLUMNS}
         columns = ','.join(
             f'{name} BLOB, {digest_columns[name]} TEXT GENERATED ALWAYS AS (lower(hex({name}))) VIRTUAL'
@@ -74,9 +77,9 @@ def _index_conn(tmp_path):
             for name in schema.CHUNK_COLUMNS
         )
         conn.execute(f'CREATE TABLE chunks ({columns})')
-        conn.execute(f'CREATE TABLE chunk_parents ({columns})')
-        for original in rows:
-            row = dict(original)
+        for index, original in enumerate(rows):
+            # Every stored passage has its place in its file; rows given without one keep the order written.
+            row = {'position': index, **original}
             content = row.pop('content')
             row['classifier_input_digest'] = input_digest(content)
             row['content_ref'] = conn.payloads.stage(content.encode('utf-8')).hex()
@@ -382,12 +385,12 @@ def test_corpus_inspection_returns_exact_occurrence_and_context(_index_conn):
             'id': target_id, 'content': 'exact occurrence text',
             'source': 'docs', 'source_path': 'docs/a.md',
             'section_path': '## A', 'origin': 'declared',
-            'passage_content_hash': 'a1' * 32, 'parent_id': None,
+            'passage_content_hash': 'a1' * 32,
         },
         {
             'id': sibling_id, 'content': 'sibling section text',
             'source': 'docs', 'source_path': 'docs/a.md',
-            'section_path': '## B', 'origin': 'declared', 'parent_id': None,
+            'section_path': '## B', 'origin': 'declared',
         },
     ])
 
@@ -450,88 +453,59 @@ def test_corpus_inspection_discloses_snapshot_after_the_source_changes(tmp_path,
     assert 'unresolved conflict' in payload['source_note']
 
 
-def test_corpus_inspection_hydrates_parent_and_passage_siblings(_index_conn):
-    first_id = corp_ref('child-1')
-    second_id = corp_ref('child-2')
-    parent_id = corp_ref('parent-x')
+def test_corpus_context_follows_the_files_order_not_the_order_rows_were_written(_index_conn):
+    """Edits write passages in any order, but the file sets each between its neighbours: the rows here are written
+    in an order unrelated to their places, and the context is still the places nearest the target's."""
+    by_place = {(7 * written) % 20: corp_ref(f'order-{written:02d}') for written in range(20)}
     conn = _index_conn([
-        {
-            'id': first_id, 'content': 'passage one', 'source': 'docs',
-            'source_path': 'docs/long.md', 'origin': 'declared',
-            'parent_id': parent_id, 'passage_ordinal': 1,
-        },
-        {
-            'id': second_id, 'content': 'passage two', 'source': 'docs',
-            'source_path': 'docs/long.md', 'origin': 'declared',
-            'parent_id': parent_id, 'passage_ordinal': 2,
-        },
+        {'id': by_place[(7 * written) % 20], 'content': f'passage at place {(7 * written) % 20}', 'source': 'docs',
+         'source_path': 'docs/long.md', 'origin': 'declared', 'position': (7 * written) % 20}
+        for written in range(20)
     ])
-    conn.execute(
-        'INSERT INTO chunk_parents (id, content_ref_bytes, content_length) VALUES (?, ?, ?)',
-        (parent_id, conn.payloads.stage(b'the retained canonical parent body'), len('the retained canonical parent body')),
-    )
 
-    payload = inspect_evidence(first_id, index_conn=conn)
+    context = inspect_evidence(by_place[10], index_conn=conn)['context']
 
-    assert payload['context']['parent'] == {'content': 'the retained canonical parent body',
-                                            'recorded_at': None, 'time_basis': 'unknown'}
-    assert [s['id'] for s in payload['context']['siblings']] == [second_id]
-    # A retained section is context: no read opens it, so no reply names it.
-    assert 'parent_id' not in payload['occurrence']
+    assert [sibling['id'] for sibling in context['siblings']] == [by_place[place] for place in (6, 7, 8, 9, 11, 12, 13, 14)]
 
 
 def test_cut_context_says_so_with_its_original_length(_index_conn):
-    first_id, second_id, parent_id = corp_ref('cut-1'), corp_ref('cut-2'), corp_ref('cut-parent')
+    first_id, second_id = corp_ref('cut-1'), corp_ref('cut-2')
     sibling_text = 'sibling words ' * 40
-    parent_text = 'parent words ' * 120
     conn = _index_conn([
         {'id': first_id, 'content': 'passage one', 'source': 'docs', 'source_path': 'docs/long.md',
-         'origin': 'declared', 'parent_id': parent_id, 'passage_ordinal': 1},
+         'origin': 'declared'},
         {'id': second_id, 'content': sibling_text, 'source': 'docs', 'source_path': 'docs/long.md',
-         'origin': 'declared', 'parent_id': parent_id, 'passage_ordinal': 2},
+         'origin': 'declared'},
     ])
-    conn.execute(
-        'INSERT INTO chunk_parents (id, content_ref_bytes, content_length) VALUES (?, ?, ?)',
-        (parent_id, conn.payloads.stage(parent_text.encode()), len(parent_text)),
-    )
 
     context = inspect_evidence(first_id, index_conn=conn)['context']
 
-    assert context['parent'] == {'content': ('parent words ' * 92).rstrip(),
-                                 'shortened': True, 'original_chars': len(parent_text),
-                                 'recorded_at': None, 'time_basis': 'unknown'}
+    assert 'parent' not in context
     (sibling,) = context['siblings']
     assert sibling['content'] == 'sibling words ' * 28 + 'sibling'
     assert (sibling['shortened'], sibling['original_chars']) == (True, len(sibling_text))
     assert sibling['recorded_at'] is None and sibling['time_basis'] == 'unknown'
 
 
-@pytest.mark.parametrize('parented', [True, False])
-def test_corpus_context_is_the_neighbourhood_not_the_document_opening(parented, _index_conn):
+def test_corpus_context_is_the_neighbourhood_not_the_document_opening(_index_conn):
     """`context` means SURROUNDING context.
 
-    Ordering by ordinal/rowid alone returns the document's first N chunks for
+    Ordering by position alone returns the document's first N chunks for
     every occurrence, so anything past position N gets unrelated front matter
     presented as its neighbours. A two-chunk fixture cannot catch that; this
     inspects the middle of a 40-passage document.
     """
-    parent_id = corp_ref('parent-y')
     passage_ids = [corp_ref(f'p{i:02d}') for i in range(40)]
     rows = [
         {
             'id': passage_ids[i], 'content': f'passage number {i}',
             'source': 'docs', 'source_path': 'docs/long.md',
             'origin': 'declared', 'section_path': f'## s{i}',
-            'passage_ordinal': i,
-            **({'parent_id': parent_id} if parented else {}),
+            'position': i,
         }
         for i in range(40)
     ]
     conn = _index_conn(rows)
-    conn.execute(
-        'INSERT INTO chunk_parents (id, content_ref_bytes, content_length) VALUES (?, ?, ?)',
-        (parent_id, conn.payloads.stage(b'the retained canonical parent body'), len('the retained canonical parent body')),
-    )
 
     payload = inspect_evidence(passage_ids[30], index_conn=conn)
     siblings = [s['id'] for s in payload['context']['siblings']]
@@ -547,15 +521,13 @@ def test_corpus_context_is_the_neighbourhood_not_the_document_opening(parented, 
     assert positions == sorted(positions)
 
 
-@pytest.mark.parametrize('parented', [False, True])
-def test_source_context_never_mixes_equal_paths_from_other_workspaces(parented, _index_conn):
+def test_source_context_never_mixes_equal_paths_from_other_workspaces(_index_conn):
     target, sibling, foreign = [corp_ref(name) for name in ('context-target', 'context-sibling', 'context-foreign')]
     rows = []
     for index, (reference, workspace) in enumerate(((target, 'a'), (foreign, 'b'), (sibling, 'a'))):
         rows.append({'id': reference, 'content': f'{workspace} passage {index}',
                      'source': 'docs', 'source_path': 'docs/same.md', 'workspace_id': workspace,
-                     'source_uid': workspace.encode().hex() * 32, 'origin': 'declared', 'passage_ordinal': index,
-                     **({'parent_id': corp_ref('same-parent')} if parented else {})})
+                     'source_uid': workspace.encode().hex() * 32, 'origin': 'declared', 'position': index})
     conn = _index_conn(rows)
     try:
         context = inspect_evidence(target, index_conn=conn)['context']

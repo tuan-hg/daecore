@@ -488,24 +488,56 @@ def test_renewing_quoted_words_the_document_respaced_pairs_the_old_id_with_the_n
     assert renewed['reasserted'] == []
 
 
-def _publish_passage(serving, text):
-    """Publish a generation whose one file is indexed as one passage, returning the passage's id."""
+def _publish_passage(serving, text, *, document=None, source_map=None):
+    """Publish a generation whose one file, ``document`` or else ``text`` alone, is indexed as one passage of
+    ``text``, returning the passage's id."""
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
 
     base = serving.config().index_path
     path = gens.begin_generation(base)
     create_index(path)
-    chunk = project_chunks([make_chunk(text, source_path='docs/runbook.md', section_path='')])[0]
+    chunk = project_chunks([make_chunk(text, source_path='docs/runbook.md', section_path='',
+                                       source_map=source_map)])[0]
     with closing(connections.open_db(path)) as conn:
         chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
         write_source_document(conn, workspace_id=chunk['workspace_id'], source_path='docs/runbook.md',
-                              text=f'{text}\n')
+                              text=document or f'{text}\n')
         conn.commit()
         (passage,) = [row['id'] for row in conn.execute('SELECT id FROM chunks')]
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
         gens.commit_generation(base, path)
     return passage
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_quote_binds_only_inside_the_passage_its_source_map_places(correction_store):
+    serving, store, target = correction_store
+    passage = _publish_passage(serving, 'Restart the worker after each deploy.', document=(
+        '# Runbook\n\nRestart the worker after each deploy.\n\n## Later\n\nDrain the queue first.\n'))
+
+    # The file holds these words once, but outside the cited passage.
+    refused = _cite(store, target, [{'target_id': passage, 'target_quote': 'Drain the queue first.'}])
+    assert (refused['ok'], refused['code']) == (False, 'quote_not_found')
+    assert 'does not occur in the cited passage' in refused['error']
+    bound = _cite(store, target, [{'target_id': passage, 'target_quote': 'Restart the worker'}])
+    assert bound['ok'] is True
+    (made,) = store.get(target.id).citations
+    assert made['target_binding']['heading']['path'] == ['Runbook']
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_quote_binds_only_on_the_passages_own_runs(correction_store):
+    """The passage leaves out the quote markers between its paragraphs, so a quote through them is not its own."""
+    serving, store, target = correction_store
+    document = '# Runbook\n\n> Restart the worker.\n>\n> Drain the queue first.\n'
+    first, second = document.index('Restart the worker.'), document.index('Drain the queue first.')
+    passage = _publish_passage(serving, 'Restart the worker.\n\nDrain the queue first.', document=document,
+                               source_map=[[0, 19, first, first + 19], [21, 43, second, second + 22]])
+
+    refused = _cite(store, target, [{'target_id': passage, 'target_quote': 'worker.\n>\n> Drain'}])
+    assert (refused['ok'], refused['code']) == (False, 'quote_not_found')
+    assert _cite(store, target, [{'target_id': passage, 'target_quote': 'Drain the queue first.'}])['ok'] is True
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
@@ -682,7 +714,7 @@ def test_an_unreadable_index_refuses_a_carrying_correction_as_retryable(correcti
     serving, store, _target = correction_store
     pool = corp_ref('pool')
     served = {pool: document_target(pool, '# Pool\n\nThe pool size was measured at ten.\n', scope='ws-test',
-                                    near='The pool size was measured at ten.')}
+                                    words='The pool size was measured at ten.')}
     target = store.remember('The pool size is ten.', citations=(CitationInput(pool),),
                             corpus_resolver=served.get).record
 

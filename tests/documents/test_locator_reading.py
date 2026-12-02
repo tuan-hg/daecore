@@ -14,6 +14,7 @@ from daecore.documents.locators import (
     read_locator,
 )
 from daecore.documents.outline import outline_document
+from tests._helpers.document_targets import placed
 
 GUIDE = (
     'Opening words.\n\n'
@@ -34,7 +35,7 @@ def _read(locator, text):
 
 
 @pytest.mark.parametrize('kwargs', [
-    {'quote': 'Verify the checksum.'}, {'near': 'Run the upgrade later.'}, {'near': 'Opening words.'},
+    {'quote': 'Verify the checksum.'}, {'passage': placed(GUIDE, 'Run the upgrade later.')}, {'passage': placed(GUIDE, 'Opening words.')},
     {'entry': 2}, {},
 ])
 def test_an_unchanged_document_keeps_every_citation_current(kwargs) -> None:
@@ -50,7 +51,7 @@ def test_an_edit_outside_the_cited_scope_leaves_the_citation_current(edit) -> No
     """A sibling section, the parent section's own text and the text before
     the first heading are all outside the Install section."""
     edited = GUIDE.replace(*edit)
-    for kwargs in ({'quote': 'Run the installer once.'}, {'near': 'Run the installer once.'}, {'entry': 2}):
+    for kwargs in ({'quote': 'Run the installer once.'}, {'passage': placed(GUIDE, 'Run the installer once.')}, {'entry': 2}):
         reading = _read(_cite(**kwargs), edited)
         assert (reading.status, reading.heading) == ('current', INSTALL)
 
@@ -64,13 +65,13 @@ def test_an_edit_beside_the_quoted_words_modifies_and_removing_them_stales() -> 
 def test_a_subsection_edit_modifies_a_heading_citation_but_not_the_section_of_a_passage() -> None:
     edited = GUIDE.replace('Verify the checksum.', 'Verify the signature.')
     assert _read(_cite(entry=2), edited).status == 'modified'
-    assert _read(_cite(near='Run the installer once.'), edited).status == 'current'
+    assert _read(_cite(passage=placed(GUIDE, 'Run the installer once.')), edited).status == 'current'
 
 
 @pytest.mark.parametrize('quoted', [False, True])
 def test_a_passage_spanning_sections_tracks_every_section_it_contains(quoted) -> None:
     passage = 'Run the installer once.\n\n### Checks\n\nVerify the checksum.'
-    citation = _cite(**({'quote': passage} if quoted else {'near': passage}))
+    citation = _cite(**({'quote': passage} if quoted else {'passage': placed(GUIDE, passage)}))
     assert citation.cited == 'subtree'
     assert _read(citation, GUIDE).status == 'current'
     assert _read(citation, GUIDE.replace('Verify the checksum.', 'Verify the signature.')).status == (
@@ -84,14 +85,15 @@ def test_a_passage_spanning_sections_tracks_every_section_it_contains(quoted) ->
 def test_a_passage_crossing_top_level_sections_covers_the_file() -> None:
     text = '# First\n\nFirst words.\n\n# Second\n\nSecond words.\n'
     passage = 'First words.\n\n# Second\n\nSecond words.'
-    citation = locate_citation(outline_document(text, markdown=True), scope='ws-a', path='a.md', near=passage)
+    citation = locate_citation(outline_document(text, markdown=True), scope='ws-a', path='a.md',
+                               passage=placed(text, passage))
     assert citation.cited == 'file'
     assert _read(citation, text.replace('Second words.', 'Other words.')).status == 'modified'
 
 
 def test_a_renamed_heading_keeps_quoteless_citations_and_reads_show_the_new_title() -> None:
     renamed = GUIDE.replace('## Install', '## Installation')
-    for kwargs in ({'near': 'Run the installer once.'}, {'entry': 2}):
+    for kwargs in ({'passage': placed(GUIDE, 'Run the installer once.')}, {'entry': 2}):
         reading = _read(_cite(**kwargs), renamed)
         assert (reading.status, reading.heading) == ('current', ('Guide', 'Installation'))
     # The headings above quoted words are part of what they say.
@@ -264,7 +266,7 @@ def test_a_heading_joined_into_the_text_above_modifies_the_section_it_joined() -
     text = '# A\n\nEvidence.\n\n# B\n\nOther.\n'
     outline = outline_document(text, markdown=True)
     joined = text.replace('\n\n# B', ' # B')
-    for kwargs in ({'quote': 'Evidence.'}, {'near': 'Evidence.'}):
+    for kwargs in ({'quote': 'Evidence.'}, {'passage': placed(text, 'Evidence.')}):
         cited = locate_citation(outline, scope='ws-a', path='docs/a.md', **kwargs)
         assert _read(cited, joined).status == 'modified', kwargs
     whole = locate_citation(outline, scope='ws-a', path='docs/a.md')

@@ -160,13 +160,14 @@ def test_a_mirrored_memory_citation_travels_whole_but_an_unconverted_link_refuse
     )
     from daecore.transfer.contracts import TransferRefusal
     from daecore.transfer.members import MemberValidator
+    from tests._helpers.document_targets import placed
     from tests._helpers.records import make_record
 
     imported = 'imp_' + 'd' * 64
     note_file = f'{DECIMAL_NOTE}\n'
     target = CitationTarget(id=imported, content=DECIMAL_NOTE, document=DocumentTarget(
         scope=CODEX_CONSENT_KEY, path='MEMORY.md', outline=outline_document(note_file, markdown=True),
-        input_digest=hashlib.sha256(note_file.encode()).hexdigest(), near=DECIMAL_NOTE,
+        input_digest=hashlib.sha256(note_file.encode()).hexdigest(), passage=placed(note_file, DECIMAL_NOTE),
     ))
 
     def _payload(*, cited: bool, linked: bool = False) -> dict:
@@ -567,7 +568,7 @@ def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None
     # The source has no index behind it here; a stand-in serves the passage.
     citing = homes.remember_on_source(
         'The absorbed design document says the same thing.', citations=(CitationInput(corpus_ref),),
-        corpus_resolver=lambda ref: document_target(ref, 'served corpus passage\n', near='served corpus passage'),
+        corpus_resolver=lambda ref: document_target(ref, 'served corpus passage\n', words='served corpus passage'),
     )
     homes.prepare_destination()
 

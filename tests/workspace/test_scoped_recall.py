@@ -258,7 +258,7 @@ class TestWorkspaceEligibility:
                 f"""UPDATE chunks
                    SET memory_id = '{mem_ref("scoped-recall-stamp")}',
                        correction_revision_identity = 'rev-test',
-                       corpus_state = NULL
+                       corpus_state = NULL, section_occurrence = NULL, source_map = NULL
                    WHERE workspace_id = 'ws-b'"""
             )
             conn.commit()

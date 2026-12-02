@@ -47,8 +47,8 @@ def test_inspection_renderer_tolerates_optional_continuity_details() -> None:
 
 
 def test_inspection_renderer_keeps_a_context_preview_cut_to_nothing_and_says_so() -> None:
-    """A parent or sibling preview cut to nothing still appears with its disclosure; text the
-    command line shortens further is disclosed too."""
+    """A section or sibling preview cut to nothing still appears with its disclosure; text the command
+    line shortens further is disclosed too."""
     from daecore.cli.commands.retrieval.inspection import render_inspection_markdown
 
     rendered = render_inspection_markdown({
@@ -61,15 +61,26 @@ def test_inspection_renderer_keeps_a_context_preview_cut_to_nothing_and_says_so(
         },
         'lineage_note': 'Source passages have no lineage.',
         'context': {
-            'parent': {'content': '', 'shortened': True, 'original_chars': 2000},
-            'siblings': [{'id': 'corp_' + 'e' * 64, 'section_path': 'Guide > Next', 'content': 'word ' * 60}],
+            'section': {'content': '', 'shortened': True, 'original_chars': 1500},
+            'siblings': [
+                {'id': 'corp_' + 'f' * 64, 'section_path': 'Guide > Before', 'content': '', 'shortened': True,
+                 'original_chars': 2000},
+                {'id': 'corp_' + 'e' * 64, 'section_path': 'Guide > Next', 'content': 'word ' * 60},
+                {'id': 'corp_' + 'a' * 64, 'section_path': None, 'content': 'A record.'},
+            ],
         },
     })
 
-    assert '## Current source context (1 sibling)' in rendered
-    assert '_(shortened from 2000 characters)_' in rendered
+    assert '## Current source context (3 siblings)' in rendered
+    # The section's text comes first, on a line of its own.
+    assert '_(shortened from 1500 characters)_' in rendered.splitlines()
+    cut = next(line for line in rendered.splitlines() if 'Guide > Before' in line)
+    assert cut.endswith('; _(shortened from 2000 characters)_')
     sibling = next(line for line in rendered.splitlines() if 'Guide > Next' in line)
     assert sibling.endswith('_(shortened from 300 characters)_') and 'word word' in sibling
+    # A passage under no heading, such as a record, names no section.
+    record = next(line for line in rendered.splitlines() if 'A record.' in line)
+    assert record.split('`')[2].startswith(': ') and sibling.split('`')[2].startswith(' (Guide > Next): ')
 
 
 def _args(**updates):

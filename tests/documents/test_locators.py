@@ -8,9 +8,10 @@ from daecore.documents.locators import (
     LocatorError,
     locate_citation,
     locator_from_binding,
-    passage_span,
+    mapped_span,
 )
 from daecore.documents.outline import outline_document
+from tests._helpers.document_targets import placed
 
 GUIDE = (
     'Opening words before any heading.\n\n'
@@ -47,7 +48,7 @@ def test_a_unique_quote_is_placed_in_the_section_holding_it(outline) -> None:
 
 @pytest.mark.parametrize(('hint', 'expected'), [
     ({'entry': 3}, ('Guide', 'Install', 'Checks')),
-    ({'near': 'Run the installer once. Repeated words.'}, ('Guide', 'Install')),
+    ({'passage': placed(GUIDE, 'Run the installer once. Repeated words.')}, ('Guide', 'Install')),
 ])
 def test_a_repeated_quote_is_placed_by_the_cited_heading_or_passage(outline, hint, expected) -> None:
     assert _locate(outline, quote='Repeated words.', **hint).heading.path == expected
@@ -56,7 +57,7 @@ def test_a_repeated_quote_is_placed_by_the_cited_heading_or_passage(outline, hin
 @pytest.mark.parametrize(('kwargs', 'code'), [
     ({'quote': 'Repeated words.'}, 'ambiguous_quote'),
     ({'quote': 'Not in the guide.'}, 'quote_not_found'),
-    ({'near': 'Words the guide never had.'}, 'stale_id'),
+    ({'passage': (len(GUIDE), len(GUIDE) + 10)}, 'stale_id'),
     ({'entry': 9}, 'stale_id'),
 ])
 def test_words_that_cannot_be_placed_are_refused(outline, kwargs, code) -> None:
@@ -65,7 +66,7 @@ def test_words_that_cannot_be_placed_are_refused(outline, kwargs, code) -> None:
     assert refused.value.code == code
 
 
-@pytest.mark.parametrize('kwargs', [{'near': 'Words the guide never had.'}, {'entry': 9}])
+@pytest.mark.parametrize('kwargs', [{'passage': (len(GUIDE), len(GUIDE) + 10)}, {'entry': 9}])
 def test_words_gone_from_a_document_say_how_to_recover(outline, kwargs) -> None:
     with pytest.raises(LocatorError, match='find the passage again with recall or browse'):
         _locate(outline, **kwargs)
@@ -109,37 +110,45 @@ def test_a_quote_repeated_on_one_line_is_placed_with_bounded_work(monkeypatch):
     assert len(lookups) < 100
 
 
-def test_overlapping_rewrapped_passages_are_not_placed_as_unique():
-    document = outline_document('a\na\na', markdown=False)
-    assert passage_span(document, 'a a') is None
-    with pytest.raises(LocatorError) as refused:
-        _locate(document, near='a a')
-    assert refused.value.code == 'ambiguous_quote'
-
-
-def test_a_repeated_quote_is_narrowed_to_the_whole_recalled_passage(outline) -> None:
+def test_a_quote_the_file_repeats_is_placed_inside_the_cited_passage(outline) -> None:
     passage = 'Run the installer once. Repeated words.\n\n### Checks\n\nVerify the checksum.'
-    located = _locate(outline, near=passage, quote='Verify the checksum.')
-    assert located.heading.path == ('Guide', 'Install', 'Checks')
+    located = _locate(outline, passage=placed(GUIDE, passage), quote='Repeated words.')
+    assert located.heading.path == ('Guide', 'Install')
 
     text = GUIDE + '\n## Appendix\n\nVerify the checksum.\n'
-    located = _locate(outline_document(text, markdown=True), near=passage, quote='Verify the checksum.')
+    located = _locate(outline_document(text, markdown=True), passage=placed(text, passage), quote='Verify the checksum.')
     assert located.heading.path == ('Guide', 'Install', 'Checks')
+    # A quote the file holds only outside the cited passage is not in that passage.
+    with pytest.raises(LocatorError, match='target_quote does not occur in the cited passage'):
+        _locate(outline, passage=placed(GUIDE, passage), quote='Run the upgrade later.')
 
 
-def test_passage_placement_includes_children_but_stops_before_siblings(outline):
-    install = next(entry for entry in outline.headings if entry.title == 'Install')
-    words = 'Run the installer once. Repeated words.\n\n### Checks\n\nVerify the checksum.'
-    start, end = passage_span(outline, words, within=install)
-    assert GUIDE.encode()[start:end].decode() == words
-    assert passage_span(outline, 'Run the upgrade later.', within=install) is None
+def test_a_quote_must_lie_on_the_passages_own_runs() -> None:
+    """A passage that leaves out the quote markers between its paragraphs does not hold them."""
+    text = '# Notes\n\n> first line\n>\n> second line\n'
+    outline = outline_document(text, markdown=True)
+    runs = (placed(text, 'first line'), placed(text, 'second line'))
+    passage = (runs[0][0], runs[1][1])
+    with pytest.raises(LocatorError) as refused:
+        _locate(outline, passage=passage, runs=runs, quote='line\n>\n> second')
+    assert refused.value.code == 'quote_not_found'
+    # Without its runs the passage's range held those words.
+    assert _locate(outline, passage=passage, quote='line\n>\n> second').quote == 'line\n>\n> second'
+    assert _locate(outline, passage=passage, runs=runs, quote='second line').quote == 'second line'
 
 
-def test_passages_with_the_same_opening_words_are_placed_by_their_full_text() -> None:
-    prefix = ' '.join(f'word{number}' for number in range(16))
-    text = f'# First\n\n{prefix} first ending.\n\n# Second\n\n{prefix} second ending.\n'
-    located = _locate(outline_document(text, markdown=True), near=f'{prefix} second ending.')
-    assert located.heading.path == ('Second',)
+def test_a_source_map_gives_the_byte_range_its_runs_cover() -> None:
+    text = 'Café notes.\n\n# Naïve\n\nOne run. Two run.\n'
+    document = outline_document(text, markdown=True)
+    start = text.index('One run.')
+    end = text.index('Two run.') + len('Two run.')
+    # Runs in characters of the document text, a decoded value among them; the range runs from the first to the last.
+    runs = f'[[0,8,{start},{start + 8}],[8,9,{start + 8},{start + 9}],[9,17,{end - 8},{end},"value"]]'
+    assert mapped_span(document, runs) == placed(text, 'One run. Two run.')
+    # No run of its own, no map, or a run past the text: the passage has no place.
+    assert mapped_span(document, '[]') is None
+    assert mapped_span(document, None) is None
+    assert mapped_span(document, f'[[0,4,{len(text) - 2},{len(text) + 2}]]') is None
 
 
 def test_quoteless_citations_cover_a_heading_subtree_a_passage_section_or_the_file(outline) -> None:
@@ -149,10 +158,10 @@ def test_quoteless_citations_cover_a_heading_subtree_a_passage_section_or_the_fi
     assert (heading.cited, heading.heading.path) == ('subtree', ('Guide', 'Install'))
     assert heading.scope_fingerprint == install.subtree_fingerprint
 
-    passage = _locate(outline, near='Run the upgrade later.')
+    passage = _locate(outline, passage=placed(GUIDE, 'Run the upgrade later.'))
     assert (passage.cited, passage.heading.path) == ('section', ('Guide', 'Upgrade'))
 
-    preamble = _locate(outline, near='Opening words before any heading.')
+    preamble = _locate(outline, passage=placed(GUIDE, 'Opening words before any heading.'))
     assert (preamble.cited, preamble.heading) == ('section', None)
     assert preamble.scope_fingerprint == outline.entries[0].body_text_fingerprint
 
@@ -161,26 +170,17 @@ def test_quoteless_citations_cover_a_heading_subtree_a_passage_section_or_the_fi
         assert whole.scope_fingerprint == whole.file_fingerprint
 
 
-def test_a_first_passage_that_kept_the_byte_order_mark_still_finds_its_section() -> None:
-    # The document text drops a file's byte-order mark; its first passage keeps it.
-    document = outline_document('# Windows File\n\nWritten with CRLF line endings.\n', markdown=True)
-    located = locate_citation(
-        document, scope='ws-a', path='docs/windows.md',
-        near='\ufeff# Windows File\n\nWritten with CRLF line endings.',
-    )
-    assert (located.cited, located.heading.path) == ('section', ('Windows File',))
-
-
 def test_a_locator_round_trips_through_its_stored_binding(outline) -> None:
     plain = outline_document('A file with no headings.\n\nIts second paragraph.\n', markdown=True)
     for locator in (
         _locate(outline, quote='Verify the checksum.'),
         _locate(outline, quote='Opening words'),
         _locate(outline, entry=2),
-        _locate(outline, near='Run the upgrade later.'),
+        _locate(outline, passage=placed(GUIDE, 'Run the upgrade later.')),
         # The text before the first heading is a section without a heading.
-        _locate(outline, near='Opening words before any heading.'),
-        locate_citation(plain, scope='ws-a', path='docs/plain.md', near='Its second paragraph.'),
+        _locate(outline, passage=placed(GUIDE, 'Opening words before any heading.')),
+        locate_citation(plain, scope='ws-a', path='docs/plain.md',
+                        passage=placed('A file with no headings.\n\nIts second paragraph.\n', 'Its second paragraph.')),
         _locate(outline),
     ):
         span = list(locator.span) if locator.span is not None else None
@@ -242,5 +242,5 @@ def test_the_durable_identity_ignores_fingerprints_and_positions(outline) -> Non
     assert before.durable_identity == after.durable_identity
     assert _locate(outline, entry=2).durable_identity != _locate(outline, entry=3).durable_identity
     # The text before the first heading is not the whole file.
-    preamble = _locate(outline, near='Opening words before any heading.')
+    preamble = _locate(outline, passage=placed(GUIDE, 'Opening words before any heading.'))
     assert preamble.durable_identity != _locate(outline).durable_identity

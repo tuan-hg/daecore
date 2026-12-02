@@ -100,7 +100,7 @@ def passage_packet():
                        'corpus_date_basis': 'last_committed',
                        'created_at': '2026-03-01T00:00:00+00:00', 'updated_at': _AT.isoformat(),
                        'workspace_id': 'ws-a', 'origin': 'authored', 'governance': 'source',
-                       'corpus_state': 'live', 'passage_ordinal': 0, 'passage_count': 1,
+                       'corpus_state': 'live',
                        'title': 'Title', 'source': 'docs', 'identities': {'passage_content_hash': 'a' * 64},
                        **stamp(trap=1)},
         'context': {'siblings': [{'id': corp_ref('neighbor'), 'content': 'Nearby.'}]},
@@ -436,7 +436,6 @@ def test_passage_keeps_full_framing_roots_dates_and_zero_ordinal():
     # A rebuild restarts the index's own time; only the revision's first sighting is shown.
     assert result['revision_first_seen_at'] == '2026-01-02T00:00:00Z'
     assert not {'created_at', 'updated_at', 'created_at_basis', 'updated_at_basis'} & result.keys()
-    assert result['occurrence']['passage_ordinal'] == 0
     assert not {'declared_types', 'declared_by', 'content_type', 'facet_confidence'} & result['scores'].keys()
     packet['inspection']['occurrence']['workspace_root'] = None
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
@@ -500,11 +499,11 @@ def test_provenance_leaves_out_only_what_the_same_reply_states():
     assert provenance(transferred)['metadata']['continuity_provenance'] == {'schema_version': 1, 'combined': 2}
 
 
-def test_included_occurrence_counts_and_provenance_preserve_explicit_unknowns():
+def test_included_occurrence_and_provenance_preserve_explicit_unknowns():
     packet = passage_packet()
-    packet['inspection']['occurrence'].update(passage_count=None, workspace_id=None)
+    packet['inspection']['occurrence'].update(title=None, workspace_id=None)
     result = inspection_view(packet, include=frozenset({'occurrence'}), extras=InspectionExtras())
-    assert result['occurrence']['passage_count'] is None
+    assert result['occurrence']['title'] is None
     assert result['occurrence']['workspace'] is None
     packet = memory_packet()
     packet['inspection']['record']['workspace_id'] = None

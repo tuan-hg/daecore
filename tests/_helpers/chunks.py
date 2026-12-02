@@ -41,15 +41,28 @@ def project_chunks(
     source_name: str = "lessons",
     source_path: str = "docs",
 ) -> list[dict[str, Any]]:
-    """Stamp the full projection identity the way the indexer does."""
+    """Stamp the full projection identity the way the indexer does.
 
-    from daecore.classifier.inputs import input_digest, section_input
+    Each chunk takes its place among its file's chunks in the order given, in section instance 0 unless it names
+    another; the passages of one section instance share the digest of their text joined, the section's text in a
+    file whose document is its chunks joined.
+    """
+
+    from daecore.classifier.inputs import input_digest
     from daecore.config import SourceConfig
-    from daecore.retrieval.build.source import group_logical_sections
     from daecore.retrieval.projection import CorpusProjector
 
-    for group in group_logical_sections(chunks):
-        digest = input_digest(section_input(group))
+    positions: dict[tuple, int] = {}
+    sections: dict[tuple, list[dict[str, Any]]] = {}
+    for chunk in chunks:
+        file = (chunk.get("workspace_id"), chunk.get("source_path"))
+        chunk.setdefault("position", positions.get(file, 0))
+        positions[file] = chunk["position"] + 1
+        chunk.setdefault("section_occurrence", 0)
+        sections.setdefault((*file, chunk.get("section_path"), chunk["section_occurrence"]), []).append(chunk)
+    for group in sections.values():
+        ordered = sorted(group, key=lambda chunk: chunk["position"])
+        digest = input_digest("\n\n".join(dict.fromkeys(str(chunk["content"]) for chunk in ordered)))
         for chunk in group:
             chunk["classifier_input_digest"] = digest
 
@@ -66,21 +79,45 @@ def projected_chunk(content: str = "fixture content", **overrides: Any) -> dict[
     return project_chunks([make_chunk(content, **overrides)])[0]
 
 
+def source_map(text: str, words: str, *, at: int = 0) -> list[list[int]] | None:
+    """The source map a build stores for a passage whose own words, from character ``at`` of its content, are
+    ``words``: one run placing them where they occur in ``text``; None unless they occur there exactly once."""
+    start = text.find(words)
+    if not words or start < 0 or text.find(words, start + 1) >= 0:
+        return None
+    return [[at, at + len(words), start, start + len(words)]]
+
+
 def write_source_document(conn, *, workspace_id: str, source_path: str, text: str) -> None:
-    """Record the document a real build writes beside a source's passages."""
+    """Record the document a real build writes beside a source's passages.
+
+    Each of the file's stored passages that has no source map yet gets the one a build would store for it, where
+    its own words occur once in the document's text.
+    """
 
     import hashlib
+    import json
 
     from daecore.documents.outline import outline_document
     from daecore.storage.index import document_writers
+    from daecore.storage.index.payloads import hydrate_text_rows
 
+    outline = outline_document(text, markdown=source_path.endswith(".md"))
     document_writers.write_document(conn, document_writers.IndexedDocument(
         workspace_id=workspace_id,
         source_path=source_path,
         corpus_state="live",
         input_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
-        outline=outline_document(text, markdown=source_path.endswith(".md")),
+        outline=outline,
     ))
+    passages = hydrate_text_rows(conn, conn.execute(
+        "SELECT id, content_ref, header_length FROM chunks WHERE workspace_id IS ? AND source_path = ? "
+        "AND memory_id IS NULL AND source_map IS NULL", (workspace_id, source_path),
+    ).fetchall())
+    for passage in passages:
+        runs = source_map(outline.text, passage["content"][passage["header_length"]:], at=passage["header_length"])
+        if runs is not None:
+            conn.execute("UPDATE chunks SET source_map = ? WHERE id = ?", (json.dumps(runs), passage["id"]))
 
 
-__all__ = ["make_chunk", "project_chunks", "projected_chunk", "write_source_document"]
+__all__ = ["make_chunk", "project_chunks", "projected_chunk", "source_map", "write_source_document"]
