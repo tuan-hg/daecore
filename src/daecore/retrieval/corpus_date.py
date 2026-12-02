@@ -5,19 +5,24 @@ chunk of that document: a day (``YYYY-MM-DD``) where only a day is known, or a
 UTC instant (with fractional seconds when present) where a timestamp exists. A
 timestamp keeps its instant: a day filter places it on the day that instant falls
 on in the request's calendar, never on the day written beside its offset. It
-orders corpus hits in browse's date order. Resolution order (first non-None wins) reflects
-descending author intent:
+orders corpus hits in browse's date order. The first valid date of these wins,
+in descending order of author intent:
 
-  1. frontmatter `date:` (or `updated:`) — explicit, authored.
-  2. a design-doc `> **Date:**` header, or an in-body supersession/update
-     marker, near the document head.
-  3. the file's last commit instant, in the repository that actually contains
+  1. the front matter's date field: ``date``, or the field the source's
+     ``date_field`` option names.
+  2. the front matter's ``updated`` field.
+  3. a design-doc `> **Date:**` header, then an in-text supersession/update
+     marker, near the top of the text after any front matter.
+  4. a day the file name starts with, unless the source's
+     ``date_from_filename`` option is false.
+  5. the file's last commit instant, in the repository that actually contains
      it (a nested repository, or one whose top level lies above the workspace,
      included), and only while the file is at HEAD with no uncommitted change,
      so the date describes the text being indexed.
 
-The first two tiers are dated in the document; the third was last committed.
-That basis travels with the date as an optional passage metadata key.
+The first four tiers are dated in the document; the fifth was last committed.
+That basis travels with the date as an optional passage metadata key. A file
+no tier dates is shown with the time it was first indexed.
 
 `corpus_date` is temporal metadata only: it is deliberately NOT part of the
 content identity, so a git-derived date changing across rebuilds (the doc
@@ -32,27 +37,31 @@ import re
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass
+from datetime import date, datetime
 from functools import cached_property
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-from daecore.documents._markdown import front_matter
+import yaml
+
+from daecore.documents._markdown import front_matter, front_matter_scalars
 from daecore.evidence_dates import DATED_IN_DOCUMENT, LAST_COMMITTED
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import executable_path, no_window_kwargs
 from daecore.time_utils import leading_instant, utc_instant
 
-# Anchored YYYY-MM-DD. Used to take the day out of a frontmatter or marker value
-# that names no offset. Not a full calendar check — a structurally-valid date is
-# enough for ordering; date order treats an impossible day as no date.
-_ISO_DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+# A written day, as YYYY-MM-DD; a day the calendar does not hold dates nothing.
+_DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# The top of the text the date lines are searched in: a dated header sits near the top of a file.
+_DATE_HEAD_CHARS = 4096
 
-# In-body marker: an explicit `superseded`/`updated`-prefixed date only. Kept
-# deliberately narrow — scanning the whole body for any date would false-match
-# an unrelated date mentioned in prose. Searched against the document head only.
+# In-text marker: an explicit `superseded`/`updated`-prefixed date only. Kept
+# deliberately narrow — scanning the whole text for any date would false-match
+# an unrelated date mentioned in prose. Searched against the top of the text only.
 _BODY_MARKER_RE = re.compile(
     r"(?im)^\s*(?:>?\s*)?(?:\*{0,2})(?:superseded|updated)\b[^\n]*?"
     r"(\d{4}-\d{2}-\d{2})",
@@ -79,67 +88,61 @@ _REPO_DATES_CACHE: dict[str, tuple[str, dict[str, str] | None]] = {}
 _TRACKED_CACHE: dict[str, tuple[str, dict[str, str]]] = {}
 
 
-def parse_frontmatter(text: str | None) -> dict[str, str]:
-    """Read only date and updated from a leading YAML front matter block.
+def _day(value: str) -> str | None:
+    """The real calendar day a value starts with, or None."""
+    match = _DAY_RE.match(value)
+    if match is None:
+        return None
+    try:
+        return date.fromisoformat(match.group()).isoformat()
+    except ValueError:
+        return None
 
-    Values retain the existing lowercase timestamp convention. Other keys
-    have no structured meaning here; the source text is never changed.
+
+def _stated(value: object) -> str | None:
+    """A written date: the first date a value holds, as the UTC instant of a timestamp that names its offset, else
+    as its day; None when that date is not a real one.
+
+    A timestamp with no offset keeps only its day, since the moment it names depends on a calendar it does not give.
     """
-    if not text:
-        return {}
-    block_match = front_matter(text)
-    # A TOML block's multi-line strings can hold a `date:` line; these YAML-line
-    # reads would take it for the field.
-    if not block_match or block_match.group(1) != '---':
-        return {}
-    block = block_match.group(2)
-    out: dict[str, str] = {}
-    for key in ("date", "updated"):
-        km = re.search(rf'^{key}:\s*["\']?(.+?)["\']?\s*$', block, re.MULTILINE | re.IGNORECASE)
-        if km:
-            out[key] = km.group(1).strip().lower()
-    return out
-
-
-def _normalize_iso_date(raw: str | None) -> str | None:
-    """The UTC instant of a timestamp that names its offset, else its day, else None.
-
-    An author's full timestamp keeps its time; a bare date or a time with no
-    offset keeps only its leading day; anything without a date shape is None.
-    """
-    if not raw or not isinstance(raw, str):
+    found = _DAY_RE.search(value) if isinstance(value, str) else None
+    if found is None:
         return None
-    instant = leading_instant(raw)
-    if instant is not None:
-        return instant
-    m = _ISO_DATE_RE.search(raw)
-    if m is None:
+    written = value[found.start():]
+    return leading_instant(written) or _day(written)
+
+
+def _yaml_time(value: object) -> object:
+    """A YAML timestamp as YAML reads it, such as ``2001-12-14 21:59:43.10 -5``: one that names its offset in ISO
+    form, so its UTC instant is kept; None for one the calendar does not hold; any other value as written."""
+    if not isinstance(value, str) or not yaml.SafeLoader.timestamp_regexp.fullmatch(value.strip()):
+        return value
+    try:
+        parsed = yaml.safe_load(value)
+    except (yaml.YAMLError, ValueError, OverflowError):
         return None
-    return leading_instant(raw[m.start():]) or m.group(1)
+    return parsed.isoformat() if isinstance(parsed, datetime) and parsed.tzinfo is not None else value
 
 
-def _date_from_frontmatter(frontmatter: dict[str, str] | None) -> str | None:
-    """Frontmatter `date:` then `updated:` — explicit author intent.
-
-    Reads the dict produced by `parse_frontmatter`. Values are validated to a date shape so a
-    free-text `date: soon` falls through instead of stamping garbage.
-    """
-    if not frontmatter:
-        return None
-    for key in ("date", "updated"):
-        resolved = _normalize_iso_date(frontmatter.get(key))
-        if resolved is not None:
-            return resolved
-    return None
-
-
-def _date_from_body(content: str | None) -> str | None:
-    """A `> **Date:**` header, else an explicit `superseded`/`updated`-prefixed
-    date, in the document head."""
-    if not content:
-        return None
-    m = _DATE_HEADER_RE.search(content) or _BODY_MARKER_RE.search(content)
-    return (leading_instant(content[m.start(1):]) or m.group(1)) if m else None
+def _written_dates(text: str, *, reads_front_matter: bool, options: Mapping) -> Iterator[object]:
+    """The dates the text states, as written, in the order they count: the front matter's date field and its
+    ``updated`` field, where the reader reads front matter, then each dated header and each marker near the top of
+    the text after it."""
+    block = front_matter(text) if reads_front_matter else None
+    if block is not None:
+        fields: dict[str, object] = {}
+        written = Counter()
+        for key, value in front_matter_scalars(block.group(2), block.group(1), text_only=False) or ():
+            written[key.casefold()] += 1
+            fields.setdefault(key.casefold(), _yaml_time(value) if block.group(1) == '---' else value)
+        named = options.get('date_field', 'date')
+        # A field written more than once, in any case, states no one date.
+        for field in ((named.casefold(),) if isinstance(named, str) else ()) + ('updated',):
+            yield fields.get(field) if written[field] == 1 else None
+    head = text[block.end() if block is not None else 0:][:_DATE_HEAD_CHARS]
+    for pattern in (_DATE_HEADER_RE, _BODY_MARKER_RE):
+        for match in pattern.finditer(head):
+            yield head[match.start(1):]
 
 
 def _git_probe(start: Path, *, with_paths=False, budget=None) -> tuple[Path, str, list[str]] | None:
@@ -515,24 +518,28 @@ def _git_commit_date(
 
 def resolve_corpus_date(
     source_path: str | None,
-    content: str | None,
-    frontmatter: dict[str, str] | None,
+    text: str | None,
     *,
+    reads_front_matter: bool = False,
+    options: Mapping | None = None,
     repo_root: Path | str | None = None,
     git_state: GitState | None = None,
     captured: Path | None = None,
 ) -> tuple[str | None, str | None]:
     """A document's `corpus_date` (a day or a UTC instant) and its basis.
 
-    First of: frontmatter `date:`/`updated:`, then a `> **Date:**` header or
-    supersession/update marker (searched in `content`, expected to be the
-    document head), both `dated_in_document`; then the last commit,
-    `last_committed`. `content` must be the file head text, not a parsed
-    section body, so the head tiers see real markers. ``(None, None)`` when no
-    tier applies.
+    The first valid date of: the date ``text`` states (``reads_front_matter`` when the file's reader takes its
+    leading block as front matter), and the day the file name starts with, both `dated_in_document`; then the last
+    commit, `last_committed`. ``options`` are the source's parser options. ``(None, None)`` when no tier applies.
     """
-    authored = _date_from_frontmatter(frontmatter) or _date_from_body(content)
-    if authored is not None:
-        return authored, DATED_IN_DOCUMENT
+    options = options or {}
+    for written in _written_dates(text or '', reads_front_matter=reads_front_matter, options=options):
+        stated = _stated(written)
+        if stated is not None:
+            return stated, DATED_IN_DOCUMENT
+    if source_path and options.get('date_from_filename', True):
+        named = _day(PurePosixPath(source_path).stem)
+        if named is not None:
+            return named, DATED_IN_DOCUMENT
     committed = _git_commit_date(source_path, repo_root, git_state, captured)
     return (committed, LAST_COMMITTED) if committed is not None else (None, None)

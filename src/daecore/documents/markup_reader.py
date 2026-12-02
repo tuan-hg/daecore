@@ -213,6 +213,6 @@ def read_markup(raw: bytes, filename: str | Path, options: Mapping[str, object] 
     excluded = ((u.span.start, u.span.end) for u in units if u.kind == 'code')
     links = tuple(ReaderLink.from_written(link, document.positions)
                   for link in prose_links(document.positions, excluded=excluded))
-    title, lead, day = reader_metadata({}, options or {}, path.stem, sections)
+    title, lead = reader_metadata({}, options or {}, path.stem, sections)
     return ReaderResult(document, 'text', tuple(units), sections, links, disposition='parsed' if units else 'empty',
-                        title=title, lead=lead, date=day)
+                        title=title, lead=lead)

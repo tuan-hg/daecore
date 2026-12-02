@@ -506,11 +506,11 @@ def read_native(wire, *, format: str, input_digest: bytes, options: Mapping[str,
         notes.append(ReaderNote(note['kind'], note['reason'], location, extent, note['measure']))
 
     authored = [s for s, (_span, _title, _level, own) in zip(outline, headings, strict=True) if own]
-    title, lead, day = reader_metadata({}, options or {}, stem, authored)
+    title, lead = reader_metadata({}, options or {}, stem, authored)
     result = ReaderResult(document, 'text', tuple(units), outline, tuple(links), tuple(notes),
                           disposition='parsed' if units else 'empty',
                           reason=None if units else 'no_indexable_content',
-                          title=title, lead=lead, date=day, anchors=tuple(anchors))
+                          title=title, lead=lead, anchors=tuple(anchors))
     return result
 
 

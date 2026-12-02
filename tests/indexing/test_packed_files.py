@@ -352,6 +352,40 @@ def test_a_marked_utf16_file_takes_its_date_from_the_text_its_reader_decoded(tmp
     assert text.startswith('---\ndate: 2025-03-04\n---\n# Dated')
 
 
+def test_a_sources_date_options_date_the_stored_file_and_its_proof_alike(tmp_path):
+    from tests._authority_fixtures import sync_authority_with_registry
+    from tests.indexing.test_file_ingest import _DOCS, _build
+
+    files = {'2024-05-06-dated.md': b'---\nwhen: 2025-03-04\ndate: 2020-01-01\n---\n# Dated\n\nWords.\n',
+             '2024-05-06-plain.md': b'# Plain\n\nWords.\n',
+             # Only the Markdown reader reads a leading block as front matter; in a text file it is text.
+             'notes.txt': b'---\ndate: 2020-01-01\n---\nWords.\n',
+             # An empty block is front matter too: the date lines are sought after it.
+             'empty.md': b'---\n---\n' + b'x' * 4070 + b'\n\nUpdated 2024-07-08.\n'}
+    root = _workspaces(tmp_path, **{'ws-a': files})['ws-a']
+    assert [_document(root, name)[0].time_basis for name in files] == [
+        'dated_in_document', 'dated_in_document', 'first_indexed', 'dated_in_document']
+    assert _document(root, 'empty.md')[0].recorded_at == '2024-07-08'
+    assert [_document(root, name)[0].recorded_at for name in list(files)[:2]] == ['2020-01-01', '2024-05-06']
+    sync_authority_with_registry({'ws-a': _DOCS.format(id='ws-a') + '[workspace."ws-a".sources.parser_options]\n'
+                                  'date_field = "when"\ndate_from_filename = false\n'})
+
+    _build(root)
+
+    stored = {name: _document(root, name)[0] for name in files}
+    assert (stored['2024-05-06-dated.md'].recorded_at, stored['2024-05-06-dated.md'].time_basis) == (
+        '2025-03-04', 'dated_in_document')
+    assert stored['2024-05-06-plain.md'].time_basis == 'first_indexed'
+    # A proof reads the file under the same options, so it dates the file as the index does.
+    config = _served(root)
+    source = next(source for source in config.sources if source.name == 'docs')
+    corpus = file_ingest.CorpusPass.without_history(at=datetime.now(UTC).timestamp())
+    live = {name: file_ingest.read_document(config, source, root / 'docs' / name, corpus=corpus) for name in files}
+    assert (live['2024-05-06-dated.md'].recorded_at, live['2024-05-06-dated.md'].time_basis) == (
+        '2025-03-04', 'dated_in_document')
+    assert live['2024-05-06-plain.md'].time_basis == 'first_indexed'
+
+
 @pytest.mark.parametrize(('cause', 'action'), [('file_limit', 'left_out'), ('time_limit', 'attempt')])
 def test_a_packing_limit_leaves_the_file_out_or_reads_it_again(tmp_path, cause, action):
     root = _workspaces(tmp_path, **{'ws-a': {'guide.md': _FILES['guide.md']}})['ws-a']

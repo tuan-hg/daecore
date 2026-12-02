@@ -1,7 +1,7 @@
 """Unit tests for the per-document corpus_date resolver.
 
-Pins the three-tier precedence (frontmatter > in-body marker > git commit
-date), the conservative body-marker regex, and — critically — the fail-soft
+Pins the tier precedence (front matter > in-text marker > file name > git
+commit date), the conservative body-marker regex, and — critically — the fail-soft
 contract of the git tier: a non-git root, an untracked file, a missing git
 binary, and a git timeout each resolve to None without an exception escaping
 into the ingest path.
@@ -39,7 +39,7 @@ def test_source_git_configuration_cannot_execute_during_dating(tmp_path, mechani
     _git(tmp_path, 'config', setting, hook.as_posix())
     source.write_bytes(b'undated content\n')
     os.utime(source, (source.stat().st_atime, source.stat().st_mtime + 2))
-    result = _date('notes.md', '', {}, repo_root=tmp_path)
+    result = _date('notes.md', '', repo_root=tmp_path)
     assert not marker.exists(), 'corpus dating executed repository-supplied code'
     assert result == '2026-10-01T00:00:00Z'
 
@@ -77,7 +77,7 @@ def test_signature_configuration_cannot_execute_in_either_history_reader(tmp_pat
         return run(command, **kwargs)
 
     monkeypatch.setattr(cd.subprocess, 'run', inspect)
-    assert _date('note.md', '', {}, repo_root=tmp_path) == '2026-10-01T00:00:00Z'
+    assert _date('note.md', '', repo_root=tmp_path) == '2026-10-01T00:00:00Z'
     assert len(history_calls) == (2 if fallback else 1)
     assert not marker.exists()
 
@@ -152,7 +152,7 @@ def test_git_path_framing_preserves_special_characters(monkeypatch, tmp_path, na
         return _fake_git(walk, tracked=[name])(command, **kwargs)
 
     monkeypatch.setattr(cd.subprocess, 'run', run)
-    assert cd.resolve_corpus_date(name, '', {}, repo_root=tmp_path) == (
+    assert cd.resolve_corpus_date(name, '', repo_root=tmp_path) == (
         '2026-10-01T00:00:00Z', cd.LAST_COMMITTED,
     )
 
@@ -173,7 +173,7 @@ def test_git_pipe_decoding_keeps_cr_crlf_and_lf_paths_distinct(monkeypatch, tmp_
 
     monkeypatch.setattr(cd.subprocess, 'run', piped)
     with closing(cd.GitState()) as state:
-        assert [_date(name, '', {}, repo_root=tmp_path, git_state=state) for name in names] == [
+        assert [_date(name, '', repo_root=tmp_path, git_state=state) for name in names] == [
             f'2026-10-0{i + 1}T00:00:00Z' for i in range(len(names))
         ]
 
@@ -190,59 +190,105 @@ def test_non_utf8_git_path_cannot_alias_a_valid_unicode_filename(monkeypatch, tm
         return run([sys.executable, '-c', f'import sys; sys.stdout.buffer.write({payload!r})'], **kwargs)
 
     monkeypatch.setattr(cd.subprocess, 'run', piped)
-    assert _date(name, '', {}, repo_root=tmp_path) == '2026-10-01T00:00:00Z'
+    assert _date(name, '', repo_root=tmp_path) == '2026-10-01T00:00:00Z'
+
+
+def _front(fields: str, body: str = 'body\n', delimiter: str = '---') -> str:
+    """A text whose front matter holds ``fields``."""
+    return f'{delimiter}\n{fields}\n{delimiter}\n{body}'
+
+
+def _front_date(fields: str, body: str = 'body\n', *, name: str = 'docs/x.md', delimiter: str = '---', **kwargs):
+    """The date of a Markdown file whose front matter holds ``fields``."""
+    kwargs.setdefault('repo_root', None)
+    return _date(name, _front(fields, body, delimiter), reads_front_matter=True, **kwargs)
 
 
 class TestFrontmatterTier:
     def test_frontmatter_date_used(self):
-        assert _date(
-            "docs/x.md", "body", {"date": "2026-05-30"}, repo_root=None,
-        ) == "2026-05-30"
+        assert _front_date('date: 2026-05-30') == '2026-05-30'
 
     def test_updated_is_secondary_key(self):
-        assert _date(
-            "docs/x.md", "body", {"updated": "2025-12-12"}, repo_root=None,
-        ) == "2025-12-12"
+        assert _front_date('updated: 2025-12-12') == '2025-12-12'
 
     def test_date_wins_over_updated(self):
-        assert _date(
-            "docs/x.md", "", {"date": "2024-01-01", "updated": "2025-01-01"},
-            repo_root=None,
-        ) == "2024-01-01"
+        assert _front_date('date: 2024-01-01\nupdated: 2025-01-01') == '2024-01-01'
 
     def test_garbage_frontmatter_date_falls_through(self):
         # A non-date value must not stamp; with no other signal → None.
-        assert _date(
-            "docs/x.md", "no marker", {"date": "soon"}, repo_root=None,
-        ) is None
+        assert _front_date('date: soon', 'no marker\n') is None
 
     def test_frontmatter_wins_over_body_and_git(self):
         # Body marker AND a real repo present, but frontmatter still wins.
-        repo = _REPO_ROOT
-        assert _date(
-            "src/daecore/retrieval/corpus_date.py",
-            "Superseded by ADR-9 on 2019-09-09",
-            {"date": "2026-05-30"},
-            repo_root=repo,
-        ) == "2026-05-30"
+        assert _front_date('date: 2026-05-30', 'Superseded by ADR-9 on 2019-09-09\n',
+                           name='src/daecore/retrieval/corpus_date.py', repo_root=_REPO_ROOT) == '2026-05-30'
+
+    @pytest.mark.parametrize('fields', ['Date: 2024-03-01', '"date": 2024-03-01', "'DATE': '2024-03-01'"])
+    def test_a_field_is_read_whatever_the_case_or_quoting_of_its_name(self, fields):
+        assert _front_date(fields) == '2024-03-01'
+
+    def test_a_long_front_matter_is_read_whole(self):
+        fields = ''.join(f'key{number}: {"words " * 12}\n' for number in range(80)) + 'date: 2024-03-01'
+        assert len(fields) > 4096 and _front_date(fields) == '2024-03-01'
+
+    @pytest.mark.parametrize(('fields', 'expected'), [
+        ('date = 2024-03-01', '2024-03-01'),
+        ('date = "2024-03-01"', '2024-03-01'),
+        ('date = 2024-03-03T23:30:00-03:00', '2024-03-04T02:30:00Z'),
+        ('date = 2024-03-03T23:30:00', '2024-03-03'),
+    ])
+    def test_a_toml_block_gives_its_date(self, fields, expected):
+        assert _front_date(fields, delimiter='+++') == expected
+
+    def test_a_day_the_calendar_does_not_hold_leaves_the_next_date_to_count(self):
+        assert _front_date('date: 2024-02-30\nupdated: 2024-03-01') == '2024-03-01'
+        assert _front_date('date: 2024-02-30', name='docs/2024-01-05-x.md') == '2024-01-05'
+        assert _front_date('date: 2024-02-30') is None
+
+    def test_the_source_names_the_date_field(self):
+        assert _front_date('when: 2024-04-01\ndate: 2024-03-01', options={'date_field': 'when'}) == '2024-04-01'
+        # The named field replaces ``date``; ``updated`` still counts after it.
+        assert _front_date('date: 2024-03-01', options={'date_field': 'when'}) is None
+        assert _front_date('date: 2024-03-01\nupdated: 2024-05-01', options={'date_field': 'when'}) == '2024-05-01'
+
+    def test_front_matter_counts_only_where_the_reader_reads_it(self):
+        assert _date('docs/x.txt', _front('date: 2024-03-01'), repo_root=None) is None
+
+    @pytest.mark.parametrize('fields', ['date: 2024-01-01\ndate: 2022-02-02', 'date: 2024-01-01\nDate: 2022-02-02'])
+    def test_a_field_written_twice_states_no_date_and_the_next_source_counts(self, fields):
+        assert _front_date(fields) is None
+        assert _front_date(fields + '\nupdated: 2024-05-01') == '2024-05-01'
+        assert _front_date('date: 2024-01-01\nupdated: 2024-05-01\nupdated: 2024-06-01') == '2024-01-01'
+
+    @pytest.mark.parametrize(('written', 'expected'), [
+        ('2001-12-14 21:59:43.10 -5', '2001-12-15T02:59:43.100000Z'),
+        ('2001-12-14t21:59:43.10-05:00', '2001-12-15T02:59:43.100000Z'),
+        ('2001-12-14 21:59:43.10', '2001-12-14'),
+        ('2024-02-30 10:00:00 +1', None),
+    ])
+    def test_a_yaml_timestamp_is_read_as_yaml_reads_it(self, written, expected):
+        assert _front_date(f'date: {written}') == expected
+
+    def test_front_matter_that_is_not_valid_gives_no_date(self):
+        assert _front_date('title: Notes: draft\ndate: 2024-03-01') is None
 
 
 class TestBodyMarkerTier:
     def test_superseded_marker(self):
         assert _date(
             "docs/x.md", "# Title\n\nSuperseded by ADR-12 on 2023-07-08.\n",
-            {}, repo_root=None,
+            repo_root=None,
         ) == "2023-07-08"
 
     def test_updated_marker(self):
         assert _date(
-            "docs/x.md", "Updated: 2024-03-04 by the team\n", {}, repo_root=None,
+            "docs/x.md", "Updated: 2024-03-04 by the team\n", repo_root=None,
         ) == "2024-03-04"
 
     def test_body_used_when_no_frontmatter(self):
-        # Empty frontmatter dict, non-git root → body marker is the only signal.
+        # No front matter, non-git root → body marker is the only signal.
         assert _date(
-            "docs/x.md", "**Updated** 2022-02-02", {},
+            "docs/x.md", "**Updated** 2022-02-02",
             repo_root="C:/nonexistent-not-a-repo",
         ) == "2022-02-02"
 
@@ -250,22 +296,52 @@ class TestBodyMarkerTier:
         # A bare date with no superseded/updated prefix must NOT be picked up —
         # the marker regex is deliberately narrow to avoid prose false matches.
         assert _date("docs/x.md", "The incident on 2021-01-01 was unrelated to this note.",
-                     {}, repo_root=None) is None
+                     repo_root=None) is None
 
     def test_no_marker_returns_none(self):
-        assert _date("docs/x.md", "plain text, no dated marker", {}, repo_root=None) is None
+        assert _date("docs/x.md", "plain text, no dated marker", repo_root=None) is None
+
+    def test_a_header_day_the_calendar_does_not_hold_leaves_the_marker_to_count(self):
+        assert _date('docs/plan.md', '# Plan\n\n> **Date:** 2024-02-30\n\nUpdated 2024-03-01.\n', repo_root=None) == (
+            '2024-03-01')
+
+    @pytest.mark.parametrize(('fields', 'delimiter'), [
+        ('body = """\nupdated 2020-01-02\n"""', '+++'), ('updated: 2024-02-30', '---'), ('superseded: 2024-01-01', '---')])
+    def test_a_line_of_the_front_matter_is_no_marker(self, fields, delimiter):
+        assert _front_date(fields, '# Note\n', delimiter=delimiter) is None
+
+    def test_markers_are_read_near_the_top_of_the_text_after_its_front_matter(self):
+        fields = ''.join(f'key{number}: {"words " * 12}\n' for number in range(80)) + 'type: plan'
+        assert _front_date(fields, 'Updated 2024-03-01.\n') == '2024-03-01'
+        assert _date('docs/x.md', 'x' * 4096 + '\nUpdated 2024-03-01.\n', repo_root=None) is None
+
+
+class TestFilenameTier:
+    @pytest.mark.parametrize(('name', 'expected'), [
+        ('notes/2024-03-01-standup.md', '2024-03-01'), ('2024-03-01-export.csv', '2024-03-01'),
+        ('2024-03-03T233000-0300.md', '2024-03-03'), ('2024-02-30-note.md', None), ('note-2024-03-01.md', None)])
+    def test_a_file_name_that_starts_with_a_day_dates_the_file(self, name, expected):
+        assert cd.resolve_corpus_date(name, 'Words.\n', repo_root=None) == (
+            (expected, cd.DATED_IN_DOCUMENT) if expected else (None, None))
+
+    def test_the_source_can_turn_the_file_name_off(self):
+        assert _date('2024-03-01-note.md', 'Words.\n', options={'date_from_filename': False}, repo_root=None) is None
+
+    def test_a_date_the_text_states_wins_over_the_file_name(self):
+        assert _date('2024-01-01-note.md', '# Note\n\n> **Date:** 2024-03-01\n', repo_root=None) == '2024-03-01'
+        assert _front_date('date: 2024-03-01', name='2024-01-01-note.md') == '2024-03-01'
 
 
 class TestTimestamps:
     def test_an_update_marker_keeps_its_utc_instant(self):
         assert _date(
             'docs/x.md', '> **Updated**: 2026-09-22T23:30:00.123456-07:00 # reviewed\nBody.',
-            {}, repo_root=None,
+            repo_root=None,
         ) == '2026-09-23T06:30:00.123456Z'
 
     def test_a_commit_late_in_the_evening_west_of_utc_belongs_to_the_next_utc_day(self, monkeypatch):
         monkeypatch.setattr(cd.subprocess, "run", _fake_git("\x012026-09-22T23:30:00-07:00\ndocs/x.md\n"))
-        assert _date("docs/x.md", "", {}, repo_root="/fake/repo") == "2026-09-23T06:30:00Z"
+        assert _date("docs/x.md", "", repo_root="/fake/repo") == "2026-09-23T06:30:00Z"
 
     def test_the_per_file_fallback_reports_the_same_utc_instant(self, monkeypatch):
         clean = _fake_git("", tracked=["docs/x.md"])
@@ -278,35 +354,28 @@ class TestTimestamps:
             return clean(cmd, **kwargs)
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        assert _date("docs/x.md", "", {}, repo_root="/fake/repo") == "2026-09-23T06:30:00Z"
+        assert _date("docs/x.md", "", repo_root="/fake/repo") == "2026-09-23T06:30:00Z"
 
     @pytest.mark.parametrize(("written", "expected"), [
         ("2026-09-22T10:00:00+02:00", "2026-09-22T08:00:00Z"),
         ("2026-09-22T10:00:00Z", "2026-09-22T10:00:00Z"),
+        ("2024-03-03T23:30:00.25-03:00", "2024-03-04T02:30:00.250000Z"),
         # Words around a timestamp do not keep it from UTC.
         ("2026-09-22T10:00:00+02:00 # draft", "2026-09-22T08:00:00Z"),
+        ('"2024-03-03T23:30:00-03:00 local evening"', "2024-03-04T02:30:00Z"),
         ("updated 2026-09-22T10:00:00+02:00", "2026-09-22T08:00:00Z"),
         # No offset: the instant cannot be placed in UTC, so only the day stands.
         ("2026-09-22 10:00", "2026-09-22"),
+        ("2024-03-03T23:30:00", "2024-03-03"),
         ("2026-09-22", "2026-09-22"),
     ])
     def test_a_frontmatter_timestamp_keeps_its_instant_only_when_it_names_its_offset(
         self, written, expected,
     ):
-        assert _date("docs/x.md", "", {"date": written}, repo_root=None) == expected
-
-    def test_a_utc_timestamp_keeps_its_instant_through_the_frontmatter_reader(self):
-        from daecore.retrieval.corpus_date import parse_frontmatter
-
-        head = "---\ndate: 2026-09-22T23:30:00Z\n---\nbody\n"
-        assert _date(
-            "docs/x.md", head, parse_frontmatter(head), repo_root=None,
-        ) == "2026-09-22T23:30:00Z"
+        assert _front_date(f"date: {written}") == expected
 
     def test_a_timestamp_outside_the_representable_years_keeps_only_its_day(self):
-        assert _date(
-            "docs/x.md", "", {"date": "0001-01-01T00:00:00+01:00"}, repo_root=None,
-        ) == "0001-01-01"
+        assert _front_date("date: '0001-01-01T00:00:00+01:00'") == "0001-01-01"
 
 
 class TestGitTier:
@@ -326,7 +395,7 @@ class TestGitTier:
         )
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
         out = _date(
-            "docs/x.md", "no fm, no marker", {}, repo_root="/fake/repo",
+            "docs/x.md", "no fm, no marker", repo_root="/fake/repo",
         )
         # A commit names its full instant; it is kept, in UTC.
         assert out == "2026-04-15T13:22:01Z"
@@ -341,14 +410,14 @@ class TestGitTier:
             raise subprocess.CalledProcessError(128, cmd)
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        assert _date("docs/x.md", "", {}, repo_root="/not/a/repo") is None
+        assert _date("docs/x.md", "", repo_root="/not/a/repo") is None
 
     def test_untracked_file_returns_none(self, monkeypatch):
         # Inside a work tree, but the path never appears in history.
         fake_run = _fake_git("\x012026-04-15T13:22:01+00:00\nother.md\n")
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        assert _date("untracked.md", "", {}, repo_root="/repo") is None
+        assert _date("untracked.md", "", repo_root="/repo") is None
 
     def test_a_path_absent_from_head_takes_no_date_from_its_history(self, monkeypatch):
         # A deleted path stays in history (its deletion commit names it); a
@@ -356,7 +425,7 @@ class TestGitTier:
         fake_run = _fake_git("\x012026-04-15T13:22:01+00:00\ndocs/x.md\n", tracked=[])
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        assert _date("docs/x.md", "", {}, repo_root="/repo") is None
+        assert _date("docs/x.md", "", repo_root="/repo") is None
 
     def test_git_binary_missing_returns_none(self, monkeypatch):
         def fake_run(cmd, **kwargs):
@@ -364,14 +433,14 @@ class TestGitTier:
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
         # Must not raise — fail-soft into None.
-        assert _date("docs/x.md", "", {}, repo_root="/repo") is None
+        assert _date("docs/x.md", "", repo_root="/repo") is None
 
     def test_git_timeout_returns_none(self, monkeypatch):
         def fake_run(cmd, **kwargs):
             raise subprocess.TimeoutExpired(cmd, cd._GIT_TIMEOUT_SECONDS)
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        assert _date("docs/x.md", "", {}, repo_root="/repo") is None
+        assert _date("docs/x.md", "", repo_root="/repo") is None
 
     def test_unexpected_exception_returns_none(self, monkeypatch):
         # Any unforeseen error must also fail-soft — ingest cannot be broken.
@@ -379,7 +448,7 @@ class TestGitTier:
             raise RuntimeError("unexpected")
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        assert _date("docs/x.md", "", {}, repo_root="/repo") is None
+        assert _date("docs/x.md", "", repo_root="/repo") is None
 
     def test_none_inputs_skip_git(self, monkeypatch):
         # No source_path or no repo_root → never shell out.
@@ -387,8 +456,8 @@ class TestGitTier:
             raise AssertionError("git should not run without path + repo_root")
 
         monkeypatch.setattr(cd.subprocess, "run", boom)
-        assert _date(None, "", {}, repo_root="/repo") is None
-        assert _date("docs/x.md", "", {}, repo_root=None) is None
+        assert _date(None, "", repo_root="/repo") is None
+        assert _date("docs/x.md", "", repo_root=None) is None
 
 
 class TestPrecedenceOrder:
@@ -401,32 +470,35 @@ class TestPrecedenceOrder:
         body = "Updated: 2010-10-10"
         # git only:
         assert _date(
-            "docs/x.md", "plain", {}, repo_root="/repo",
+            "docs/x.md", "plain", repo_root="/repo",
         ) == "2000-01-01T00:00:00Z"
         # body beats git:
         assert _date(
-            "docs/x.md", body, {}, repo_root="/repo",
+            "docs/x.md", body, repo_root="/repo",
         ) == "2010-10-10"
         # frontmatter beats body (and git):
-        assert _date(
-            "docs/x.md", body, {"date": "2020-02-02"}, repo_root="/repo",
-        ) == "2020-02-02"
+        assert _front_date("date: 2020-02-02", body, repo_root="/repo") == "2020-02-02"
+        # the file name beats git, and the body beats the file name:
+        assert _date("docs/2015-05-05-x.md", "plain", repo_root="/repo") == "2015-05-05"
+        assert _date("docs/2015-05-05-x.md", body, repo_root="/repo") == "2010-10-10"
 
 
 class TestBasis:
     def test_each_tier_names_where_its_date_came_from(self, monkeypatch):
         monkeypatch.setattr(cd.subprocess, "run", _fake_git("\x012000-01-01T00:00:00+00:00\ndocs/x.md\n"))
-        assert cd.resolve_corpus_date("docs/x.md", "", {"date": "2020-02-02"}, repo_root="/repo") == (
-            "2020-02-02", cd.DATED_IN_DOCUMENT)
-        assert cd.resolve_corpus_date("docs/x.md", "Updated: 2010-10-10", {}, repo_root="/repo") == (
+        assert cd.resolve_corpus_date("docs/x.md", _front("date: 2020-02-02"), reads_front_matter=True,
+                                      repo_root="/repo") == ("2020-02-02", cd.DATED_IN_DOCUMENT)
+        assert cd.resolve_corpus_date("docs/2015-05-05-x.md", "plain", repo_root="/repo") == (
+            "2015-05-05", cd.DATED_IN_DOCUMENT)
+        assert cd.resolve_corpus_date("docs/x.md", "Updated: 2010-10-10", repo_root="/repo") == (
             "2010-10-10", cd.DATED_IN_DOCUMENT)
-        assert cd.resolve_corpus_date("docs/x.md", "plain", {}, repo_root="/repo") == (
+        assert cd.resolve_corpus_date("docs/x.md", "plain", repo_root="/repo") == (
             "2000-01-01T00:00:00Z", cd.LAST_COMMITTED)
-        assert cd.resolve_corpus_date("docs/x.md", "plain", {}, repo_root=None) == (None, None)
+        assert cd.resolve_corpus_date("docs/x.md", "plain", repo_root=None) == (None, None)
 
     def test_the_design_docs_date_header_dates_the_document(self):
         head = "# Plan\n\n> **Status:** Active plan\n> **Date:** 2026-10-06\n> **Owner:** Maintainers\n"
-        assert cd.resolve_corpus_date("docs/plan.md", head, {}, repo_root=None) == (
+        assert cd.resolve_corpus_date("docs/plan.md", head, repo_root=None) == (
             "2026-10-06", cd.DATED_IN_DOCUMENT)
 
     def test_a_file_with_an_uncommitted_change_takes_no_commit_date(self, monkeypatch):
@@ -436,8 +508,8 @@ class TestBasis:
             return _fake_git("\x012000-01-01T00:00:00+00:00\ndocs/x.md\ndocs/y.md\n")(cmd, **kwargs)
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        assert cd.resolve_corpus_date("docs/x.md", "plain", {}, repo_root="/repo") == (None, None)
-        assert _date("docs/y.md", "plain", {}, repo_root="/repo") == "2000-01-01T00:00:00Z"
+        assert cd.resolve_corpus_date("docs/x.md", "plain", repo_root="/repo") == (None, None)
+        assert _date("docs/y.md", "plain", repo_root="/repo") == "2000-01-01T00:00:00Z"
 
     def test_a_rename_withholds_the_date_of_both_paths_in_either_status_column(self, monkeypatch):
         # Porcelain -z writes a rename's source as the next field, whether the
@@ -453,7 +525,7 @@ class TestBasis:
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
         with closing(cd.GitState()) as state:
-            assert {path: _date(path, "", {}, repo_root="/repo", git_state=state) for path in paths} == {
+            assert {path: _date(path, "", repo_root="/repo", git_state=state) for path in paths} == {
                 **dict.fromkeys(paths[:-1]), "docs/y.md": "2000-01-01T00:00:00Z"}
 
     def test_an_unreadable_working_tree_never_vouches_for_a_commit_date(self, monkeypatch):
@@ -463,7 +535,7 @@ class TestBasis:
             return _fake_git("\x012000-01-01T00:00:00+00:00\ndocs/x.md\n")(cmd, **kwargs)
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        assert _date("docs/x.md", "plain", {}, repo_root="/repo") is None
+        assert _date("docs/x.md", "plain", repo_root="/repo") is None
 
     def test_one_ingest_reads_each_repository_status_once(self, monkeypatch):
         statuses = []
@@ -477,7 +549,7 @@ class TestBasis:
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
         with closing(cd.GitState()) as state:
             for path in ("docs/x.md", "docs/y.md"):
-                cd.resolve_corpus_date(path, "plain", {}, repo_root="/repo", git_state=state)
+                cd.resolve_corpus_date(path, "plain", repo_root="/repo", git_state=state)
             assert len(statuses) == 1
 
     def test_a_nested_repository_dates_its_own_files(self, tmp_path, monkeypatch):
@@ -491,7 +563,7 @@ class TestBasis:
             return _fake_git(walk)(cmd, **kwargs)
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        assert cd.resolve_corpus_date("docs/design/plan.md", "plain", {}, repo_root=tmp_path) == (
+        assert cd.resolve_corpus_date("docs/design/plan.md", "plain", repo_root=tmp_path) == (
             "2026-10-06T09:00:00Z", cd.LAST_COMMITTED)
         assert all(cwd == str(nested) for _cmd, cwd in calls)
 
@@ -512,17 +584,17 @@ def test_date_maps_are_bounded_across_heads_but_owned_by_each_ingest(monkeypatch
 
     monkeypatch.setattr(cd.subprocess, 'run', run)
     with closing(cd.GitState()) as older:
-        assert cd.resolve_corpus_date('a.md', '', {}, repo_root=tmp_path, git_state=older)[0] == '2026-10-01T00:00:00Z'
+        assert cd.resolve_corpus_date('a.md', '', repo_root=tmp_path, git_state=older)[0] == '2026-10-01T00:00:00Z'
         for i in range(1, 20):
             current[0] = f'head-{i}'
             with closing(cd.GitState()) as state:
                 expected = f'2026-10-{i + 1:02d}T00:00:00Z'
                 for path in ('a.md', 'b.md'):
-                    assert cd.resolve_corpus_date(path, '', {}, repo_root=tmp_path, git_state=state)[0] == expected
+                    assert cd.resolve_corpus_date(path, '', repo_root=tmp_path, git_state=state)[0] == expected
                 assert len(cd._REPO_DATES_CACHE) == 1
-        assert cd.resolve_corpus_date('b.md', '', {}, repo_root=tmp_path, git_state=older)[0] == '2026-10-01T00:00:00Z'
+        assert cd.resolve_corpus_date('b.md', '', repo_root=tmp_path, git_state=older)[0] == '2026-10-01T00:00:00Z'
         # A new ingest at the same HEAD shares the retained map without another walk.
-        assert cd.resolve_corpus_date('a.md', '', {}, repo_root=tmp_path)[0] == expected
+        assert cd.resolve_corpus_date('a.md', '', repo_root=tmp_path)[0] == expected
         assert walks == [f'head-{i}' for i in range(20)]
 
 
@@ -538,7 +610,7 @@ def test_first_dirty_edit_after_a_commit_and_warm_repeat_take_fewer_than_five_gi
     clean.write_bytes(b'sibling\n')
     _git(tmp_path, 'add', '.')
     _git(tmp_path, 'commit', '-qm', 'original', date='2026-10-01T00:00:00Z')
-    assert cd.resolve_corpus_date(dirty.name, '', {}, repo_root=tmp_path) == (
+    assert cd.resolve_corpus_date(dirty.name, '', repo_root=tmp_path) == (
         '2026-10-01T00:00:00Z', cd.LAST_COMMITTED)
     clean.write_bytes(b'new sibling revision\n')
     _git(tmp_path, 'commit', '-qam', 'next', date='2026-10-02T00:00:00Z')
@@ -558,12 +630,12 @@ def test_first_dirty_edit_after_a_commit_and_warm_repeat_take_fewer_than_five_gi
     for _ in range(2):
         launches.clear()
         with closing(cd.GitState(paths=[dirty])) as state:
-            assert cd.resolve_corpus_date(dirty.name, '', {}, repo_root=tmp_path, git_state=state) == (None, None)
+            assert cd.resolve_corpus_date(dirty.name, '', repo_root=tmp_path, git_state=state) == (None, None)
         counts.append(len(launches))
 
     # A scoped dirty answer must not hide a clean sibling from a later whole-repository read at the same HEAD.
     with closing(cd.GitState()) as state:
-        assert cd.resolve_corpus_date(clean.name, '', {}, repo_root=tmp_path, git_state=state) == (
+        assert cd.resolve_corpus_date(clean.name, '', repo_root=tmp_path, git_state=state) == (
             '2026-10-02T00:00:00Z', cd.LAST_COMMITTED)
     assert all(0 < count < 5 for count in counts), counts
 
@@ -594,13 +666,13 @@ def test_linked_worktree_dates_use_its_own_index_and_the_shared_objects(tmp_path
     _git(primary, 'commit', '-qm', 'document', date='2026-10-01T00:00:00Z')
     linked = tmp_path / 'linked checkout'
     _git(primary, 'worktree', 'add', '-q', '--detach', str(linked))
-    assert cd.resolve_corpus_date(name, '', {}, repo_root=linked) == ('2026-10-01T00:00:00Z', cd.LAST_COMMITTED)
+    assert cd.resolve_corpus_date(name, '', repo_root=linked) == ('2026-10-01T00:00:00Z', cd.LAST_COMMITTED)
 
     (linked / name).write_bytes(b'staged only in the linked index\n')
     _git(linked, 'add', '.')
     (linked / name).write_bytes(b'committed\n')
-    assert cd.resolve_corpus_date(name, '', {}, repo_root=linked) == (None, None)
-    assert cd.resolve_corpus_date(name, '', {}, repo_root=primary) == ('2026-10-01T00:00:00Z', cd.LAST_COMMITTED)
+    assert cd.resolve_corpus_date(name, '', repo_root=linked) == (None, None)
+    assert cd.resolve_corpus_date(name, '', repo_root=primary) == ('2026-10-01T00:00:00Z', cd.LAST_COMMITTED)
 
 
 @_real_git
@@ -609,7 +681,7 @@ def test_cached_commit_date_still_needs_a_head_check_after_status(tmp_path, monk
     (tmp_path / 'note.md').write_bytes(b'original\n')
     _git(tmp_path, 'add', '.')
     _git(tmp_path, 'commit', '-qm', 'original', date='2026-10-01T00:00:00Z')
-    assert cd.resolve_corpus_date('note.md', '', {}, repo_root=tmp_path) == (
+    assert cd.resolve_corpus_date('note.md', '', repo_root=tmp_path) == (
         '2026-10-01T00:00:00Z', cd.LAST_COMMITTED)
 
     run = subprocess.run
@@ -625,7 +697,7 @@ def test_cached_commit_date_still_needs_a_head_check_after_status(tmp_path, monk
         return result
 
     monkeypatch.setattr(subprocess, 'run', lose_head)
-    assert cd.resolve_corpus_date('note.md', '', {}, repo_root=tmp_path) == (None, None)
+    assert cd.resolve_corpus_date('note.md', '', repo_root=tmp_path) == (None, None)
 
 
 @_real_git
@@ -641,7 +713,7 @@ def test_real_git_preserves_exact_special_filenames(tmp_path):
     _git(tmp_path, 'add', '.')
     _git(tmp_path, 'commit', '-q', '-m', 'names', date='2026-10-01T00:00:00+00:00')
     with closing(cd.GitState()) as state:
-        assert [_date(name, '', {}, repo_root=tmp_path, git_state=state) for name in names] == [
+        assert [_date(name, '', repo_root=tmp_path, git_state=state) for name in names] == [
             '2026-10-01T00:00:00Z',
         ] * len(names)
 
@@ -668,7 +740,7 @@ def test_git_inspection_is_shared_for_one_ingest_and_released_on_exit(tmp_path, 
     with pytest.raises(RuntimeError, match='caller') if failure == 'caller' else nullcontext():
         with closing(cd.GitState()) as state:
             for name in ('a.md', 'b.md'):
-                result = _date(name, '', {}, repo_root=tmp_path, git_state=state)
+                result = _date(name, '', repo_root=tmp_path, git_state=state)
                 assert result == (None if failure in ('status', 'history') else '2026-10-01T00:00:00Z')
             assert len(controls) == 1
             assert sum('config' in command for command in commands) == 1
@@ -694,8 +766,8 @@ def test_merge_history_fallback_treats_the_filename_literally(tmp_path):
     _git(tmp_path, 'checkout', '-q', 'main')
     _git(tmp_path, 'merge', '-q', '--no-ff', '--no-edit', 'side', date='2026-10-04T00:00:00+00:00')
     with closing(cd.GitState()) as state:
-        assert _date('note1.md', '', {}, repo_root=tmp_path, git_state=state) == '2026-10-02T00:00:00Z'
-        assert _date('note[1].md', '', {}, repo_root=tmp_path, git_state=state) == '2026-10-01T00:00:00Z'
+        assert _date('note1.md', '', repo_root=tmp_path, git_state=state) == '2026-10-02T00:00:00Z'
+        assert _date('note[1].md', '', repo_root=tmp_path, git_state=state) == '2026-10-01T00:00:00Z'
 
 
 @_real_git
@@ -721,9 +793,9 @@ def test_content_a_merge_resolved_is_dated_at_the_merge(tmp_path):
     _git(tmp_path, "add", "notes.md")
     _git(tmp_path, "commit", "-q", "--no-edit", date="2026-10-07T09:00:00+00:00")
 
-    assert _date("notes.md", "", {}, repo_root=tmp_path) == "2026-10-07T09:00:00Z"
-    assert _date("stable.md", "", {}, repo_root=tmp_path) == "2026-10-01T09:00:00Z"
-    assert _date("side.md", "", {}, repo_root=tmp_path) == "2026-10-02T09:00:00Z"
+    assert _date("notes.md", "", repo_root=tmp_path) == "2026-10-07T09:00:00Z"
+    assert _date("stable.md", "", repo_root=tmp_path) == "2026-10-01T09:00:00Z"
+    assert _date("side.md", "", repo_root=tmp_path) == "2026-10-02T09:00:00Z"
 
 
 @_real_git
@@ -741,14 +813,14 @@ def test_real_nested_repository_and_uncommitted_edit(tmp_path):
     (nested / "plan.md").write_text("# Plan\n\nBody.\n", encoding="utf-8")
     git(nested, "add", "plan.md")
     git(nested, "commit", "-q", "-m", "plan", date="2026-10-06T09:00:00+00:00")
-    assert cd.resolve_corpus_date("docs/design/plan.md", "# Plan", {}, repo_root=tmp_path) == (
+    assert cd.resolve_corpus_date("docs/design/plan.md", "# Plan", repo_root=tmp_path) == (
         "2026-10-06T09:00:00Z", cd.LAST_COMMITTED)
     (nested / "plan.md").write_text("# Plan\n\nAn uncommitted edit.\n", encoding="utf-8")
-    assert cd.resolve_corpus_date("docs/design/plan.md", "# Plan", {}, repo_root=tmp_path) == (None, None)
+    assert cd.resolve_corpus_date("docs/design/plan.md", "# Plan", repo_root=tmp_path) == (None, None)
     git(nested, "commit", "-q", "-am", "edit", date="2026-10-07T09:00:00+00:00")
     git(nested, "mv", "plan.md", "renamed.md")
     # A staged rename withholds the date of the path it left behind.
-    assert cd.resolve_corpus_date("docs/design/plan.md", "# Plan", {}, repo_root=tmp_path) == (None, None)
+    assert cd.resolve_corpus_date("docs/design/plan.md", "# Plan", repo_root=tmp_path) == (None, None)
 
 
 @_real_git
@@ -759,14 +831,14 @@ def test_real_commit_dates_follow_head_and_the_files_at_it(tmp_path):
     (tmp_path / "notes.md").write_text("first\n", encoding="utf-8")
     _git(tmp_path, "add", "notes.md")
     _git(tmp_path, "commit", "-q", "-m", "first", date="2026-10-01T00:00:00+00:00")
-    assert _date("notes.md", "", {}, repo_root=tmp_path) == "2026-10-01T00:00:00Z"
+    assert _date("notes.md", "", repo_root=tmp_path) == "2026-10-01T00:00:00Z"
     (tmp_path / "notes.md").write_text("second\n", encoding="utf-8")
     _git(tmp_path, "commit", "-q", "-am", "second", date="2026-10-02T00:00:00+00:00")
-    assert _date("notes.md", "", {}, repo_root=tmp_path) == "2026-10-02T00:00:00Z"
+    assert _date("notes.md", "", repo_root=tmp_path) == "2026-10-02T00:00:00Z"
     _git(tmp_path, "rm", "-q", "notes.md")
     _git(tmp_path, "commit", "-q", "-m", "removed", date="2026-10-03T00:00:00+00:00")
     (tmp_path / "notes.md").write_text("recreated, never committed\n", encoding="utf-8")
-    assert _date("notes.md", "", {}, repo_root=tmp_path) is None
+    assert _date("notes.md", "", repo_root=tmp_path) is None
 
 
 @_real_git
@@ -781,9 +853,9 @@ def test_real_workspace_below_the_repository_top_level_dates_its_own_files(tmp_p
     (tmp_path / "README.md").write_text("outer\n", encoding="utf-8")
     _git(tmp_path, "add", "README.md")
     _git(tmp_path, "commit", "-q", "-m", "outer", date="2026-10-02T00:00:00+00:00")
-    assert _date("README.md", "", {}, repo_root=tmp_path / "eval") == "2026-10-01T00:00:00Z"
+    assert _date("README.md", "", repo_root=tmp_path / "eval") == "2026-10-01T00:00:00Z"
     (tmp_path / "eval" / "README.md").write_text("inner, edited\n", encoding="utf-8")
-    assert _date("README.md", "", {}, repo_root=tmp_path / "eval") is None
+    assert _date("README.md", "", repo_root=tmp_path / "eval") is None
 
 
 @_real_git
@@ -808,29 +880,29 @@ def test_dating_a_few_files_reads_the_working_tree_state_of_those_files_alone(tm
 
     monkeypatch.setattr(cd.subprocess, "run", recorded)
     with closing(cd.GitState(paths=[tmp_path / name for name in names])) as state:
-        dates = {_date(name, "", {}, repo_root=tmp_path, git_state=state) for name in names}
+        dates = {_date(name, "", repo_root=tmp_path, git_state=state) for name in names}
         # A file the state was not made for has no known working-tree state, so it takes no date from git.
-        assert _date("other.md", "", {}, repo_root=tmp_path, git_state=state) is None
+        assert _date("other.md", "", repo_root=tmp_path, git_state=state) is None
     assert dates == {"2026-10-01T00:00:00Z"}
     assert len(statuses) == 1 and ("--" in statuses[0]) == (files == 1)
 
 
-def test_frontmatter_reads_only_dates():
-    text = '---\ntype: decision\ndate: "2026-01-02"\nupdated: 2026-01-03T10:00:00Z\n---\nbody'
-    assert cd.parse_frontmatter(text) == {'date': '2026-01-02', 'updated': '2026-01-03t10:00:00z'}
-    assert cd.parse_frontmatter('---\ntype: decision\n---\nbody') == {}
+def test_front_matter_dates_the_file_only_by_its_date_fields():
+    assert _front_date('type: decision\nreviewed: 2026-01-02') is None
+    assert _front_date('type: decision\ndate: "2026-01-02"\nupdated: 2026-01-03T10:00:00Z') == '2026-01-02'
 
 
 def test_an_empty_front_matter_block_reads_no_date_from_the_body():
     """An empty block closes on the line after it opens: a date line in the body, above a later rule line, is not
     the document's date."""
-    assert cd.parse_frontmatter('---\n---\n\nShipped notes.\ndate: 2026-01-02\n\n---\n\nTail.\n') == {}
-    assert cd.parse_frontmatter('---\ndate: 2026-01-02\n---') == {'date': '2026-01-02'}
+    assert _date('docs/x.md', '---\n---\n\nShipped notes.\ndate: 2026-01-02\n\n---\n\nTail.\n',
+                 reads_front_matter=True, repo_root=None) is None
+    assert _date('docs/x.md', '---\ndate: 2026-01-02\n---', reads_front_matter=True, repo_root=None) == '2026-01-02'
 
 
-def test_a_toml_block_gives_no_date_even_from_a_date_line_in_its_strings():
-    """Only a YAML block's date and updated lines are read: inside a TOML block such a line can be text."""
-    assert cd.parse_frontmatter('+++\ndescription = """\ndate: 1999-02-03\n"""\n+++\nbody') == {}
+def test_a_toml_block_gives_no_date_from_a_date_line_in_its_strings():
+    """A TOML block is read as TOML: a date line inside one of its strings is text."""
+    assert _front_date('description = """\ndate: 1999-02-03\n"""', delimiter='+++') is None
 
 
 # Resolve this test file's containing git repo once for the "real repo" check.

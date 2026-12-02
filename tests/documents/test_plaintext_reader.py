@@ -108,7 +108,7 @@ def test_blank_log_has_no_record_or_searchable_content(raw):
 def test_plaintext_groups_physical_lines_and_keeps_heading_syntax_literal():
     text = '\n# Bed\nSee docs/guide.rst \t\n \t\n  a\u2028b\nc  \n\n'
     result = read_plaintext(text.replace('\n', '\r\n').encode(), '2024-03-04-bed.TXT')
-    assert (result.title, result.lead, result.date) == ('2024-03-04-bed', '2024-03-04-bed', '2024-03-04')
+    assert (result.title, result.lead) == ('2024-03-04-bed', '2024-03-04-bed')
     assert result.outline == result.anchors == result.retained_units == ()
     assert [(u.kind, u.location.lines, text[u.span.start:u.span.end]) for u in result.units] == [
         ('paragraph', (1, 3), '# Bed\nSee docs/guide.rst \t\n'), ('paragraph', (4, 6), '  a\u2028b\nc  \n')]

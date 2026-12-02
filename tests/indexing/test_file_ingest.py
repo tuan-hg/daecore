@@ -689,7 +689,7 @@ def test_every_passage_stores_its_files_front_matter_timestamp_as_its_utc_instan
     root = _workspaces(tmp_path, **{'ws-a': {'late.md': late}})['ws-a']
 
     with closing(connections.open_db(load_config(repo_root=root).index_path)) as conn:
-        dates = conn.execute("SELECT date FROM chunks WHERE memory_id IS NULL AND source_path = 'docs/late.md'"
+        dates = conn.execute("SELECT corpus_date FROM chunks WHERE memory_id IS NULL AND source_path = 'docs/late.md'"
                              ).fetchall()
     # The written day is the 22nd; the instant falls on the 23rd in UTC, and the build stores that instant.
     assert len(dates) > 1 and {date for (date,) in dates} == {'2026-09-23T06:30:00Z'}

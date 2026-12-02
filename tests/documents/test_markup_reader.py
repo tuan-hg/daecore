@@ -132,7 +132,7 @@ def test_directives_stay_literal_and_the_declared_title_switches_apply(filename,
     text = directive + '\n\n' + heading
     result = read_markup(text.encode(), '2024-03-05-' + filename, {'doc_title_from_first_h1': False})
     assert result.storage_kind == 'text'
-    assert (result.title, result.lead, result.date) == ('2024-03-05-g', '2024-03-05-g', '2024-03-05')
+    assert (result.title, result.lead) == ('2024-03-05-g', '2024-03-05-g')
     assert [(u.kind, text[u.span.start:u.span.end]) for u in result.units] == [
         ('paragraph', directive + '\n'), ('heading', heading)]
     empty = read_markup(b'\r\n \t', filename, {'title_from_filename': False})

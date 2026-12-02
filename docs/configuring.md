@@ -128,7 +128,15 @@ folder and below it, or `files = ["/*"]` for the folder's own files only.
 | `name` | string | Stable source name matching `^[a-z][a-z0-9_]{0,31}$`; unique within the workspace. |
 | `path` | string | One file or folder relative to the workspace root. |
 | `files` | list of strings | Required for a folder and refused for a file: the files the folder source takes, as `.gitignore` lines relative to that folder. |
-| `parser_options` | table | Options for the files' readers: `title_field`, `date_field`, `lead_field`, `title_from_filename`, `date_from_filename`, `doc_title_from_first_h1` and `csv_rows_per_chunk`. The earlier `labels` and `chunking` options are reported and ignored. |
+| `parser_options` | table | Options for reading the files: `title_field`, `date_field`, `lead_field`, `title_from_filename`, `date_from_filename`, `doc_title_from_first_h1` and `csv_rows_per_chunk`. The earlier `labels` and `chunking` options are reported and ignored. |
+
+A file and all its passages share one date, the first of these that holds a
+real day: the front matter's `date` field, or the field that `date_field`
+names; its `updated` field; a `**Date:**`, "Updated" or "Superseded" line near
+the top of the text; a day at the start of the file name, such as
+`2026-11-30-standup.md`, unless `date_from_filename = false`; and the file's
+last commit while the file is unchanged since it. A file with none of these
+shows when it was first indexed.
 
 Each file's reader is chosen by its format; there is no `parser` setting. Paths must
 stay within the workspace. Avoid overlapping source declarations: incremental

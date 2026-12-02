@@ -194,7 +194,6 @@ class ReaderResult:
     reason: str | None = None
     title: str | None = None
     lead: str | None = None
-    date: str | None = None  # UTC day in ISO format
     anchors: tuple[ReaderAnchor, ...] = ()
     retained_units: Sequence[str] = ()  # canonical texts in record order, possibly supplied on demand
     cause: str | None = None  # Preserve the limit producer's file or time classification.

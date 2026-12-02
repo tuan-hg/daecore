@@ -43,15 +43,15 @@ def read_plaintext(raw: bytes, filename: str | Path, options: Mapping[str, objec
     if refusal:
         return ReaderResult(document, 'records' if suffix == '.log' else 'text', disposition='unsupported', reason=refusal)
     positions = document.positions
-    title, lead, day = reader_metadata({}, options or {}, path.stem, ())
+    title, lead = reader_metadata({}, options or {}, path.stem, ())
     if suffix == '.log':
         units, retained = _log_records(positions)
         return ReaderResult(document, 'records', units, retained_units=retained,
-                            disposition='parsed' if retained else 'empty', title=title, lead=lead, date=day)
+                            disposition='parsed' if retained else 'empty', title=title, lead=lead)
 
     char = positions.line_char
     units = tuple(DocumentUnit('paragraph', TextRange('document', char(first), char(end)), SourceLocation((first, end)))
                   for first, end in positions.paragraph_lines())
     links = tuple(ReaderLink.from_written(link, positions) for link in prose_links(positions))
     return ReaderResult(document, 'text', units, links=links, disposition='parsed' if units else 'empty',
-                        title=title, lead=lead, date=day)
+                        title=title, lead=lead)

@@ -33,15 +33,17 @@ class FileReader:
     records: bool = False
     charges_input: bool = False
     decoded: bool = False
+    # Whether the reader takes a leading YAML or TOML block as the file's front matter.
+    front_matter: bool = False
 
 
-_MARKDOWN = FileReader('markdown', read_markdown)
+_MARKDOWN = FileReader('markdown', read_markdown, front_matter=True)
 _MARKUP = FileReader('markup', read_markup)
 _PLAINTEXT = FileReader('plaintext', read_plaintext)
 _LOG = FileReader('plaintext', read_plaintext, records=True)
 _CSV = FileReader('csv', read_csv, records=True, charges_input=True)
 _JSON = FileReader('json', read_json, records=True, charges_input=True)
-_DECLARED_PROSE = FileReader('declared_prose', read_declared_prose)
+_DECLARED_PROSE = FileReader('declared_prose', read_declared_prose, front_matter=True)
 _NATIVE = FileReader('native', None, decoded=True)
 
 _BY_SUFFIX = {

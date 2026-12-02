@@ -193,18 +193,21 @@ def test_a_source_written_late_west_of_utc_is_found_by_its_instant_not_its_writt
     raw = (f'---\ntitle: Late note\ndate: 2026-09-22T23:30:00{fraction}-07:00\n---\n\n'
            '## Anchor\n\nAn anchor note written late in the evening west of UTC.\n').encode()
     result = read_markdown(raw, 'late.md')
-    corpus_date, basis = file_ingest.packed_files.file_date(SimpleNamespace(repo_root=tmp_path), 'late.md', result)
+    corpus_date, basis = file_ingest.packed_files.file_date(SimpleNamespace(repo_root=tmp_path),
+                                                            SimpleNamespace(parser_options={}, origin='discovered'),
+                                                            'late.md', result)
     # The written day is the 22nd; the instant falls on the 23rd in UTC.
     assert (corpus_date, basis) == (f'2026-09-23T06:30:00{fraction}Z', 'dated_in_document')
     chunk = project_chunks([make_chunk(
         'An anchor note written late in the evening west of UTC.', source='docs', source_path='late.md',
-        section_path='Anchor', workspace_id='a', date=result.date,
+        section_path='Anchor', workspace_id='a',
     )], source_name='docs')[0]
-    chunk['corpus_date'] = corpus_date
+    # Each passage carries its file's date and basis, as the index writes them.
+    chunk['corpus_date'], chunk['corpus_date_basis'] = corpus_date, basis
     chunk_projection.insert_chunk(searcher.conn, chunk=chunk, embedding=(1.0, 0.0, 0.0), now_epoch=1)
     searcher.conn.commit()
 
-    # The reader dates each passage at the same instant, which date order reads before the document's.
+    # The passage is found on the day its instant falls on in UTC, not on the day written beside its offset.
     [item] = page(recorded_from='2026-09-23', recorded_to='2026-09-23')['items']
     assert (item['recorded_at'], item['time_basis'], item['time_precision']) == (
         '2026-09-23T06:30:00Z', 'dated_in_document', 'instant')

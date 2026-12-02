@@ -195,9 +195,10 @@ sealed = true
 
 def test_the_readers_and_the_parser_read_exactly_the_parser_options_a_source_accepts() -> None:
     package = Path(__file__).resolve().parents[2] / 'src' / 'daecore'
-    # The parser and the text readers read their options by name; the record packer takes its one from the build.
+    # The parser and the text readers read their options by name, as does the file date; the record packer takes
+    # its one from the build.
     files = [*(package / 'parsers').glob('*.py'), *(package / 'documents').glob('*.py'),
-             package / 'retrieval' / 'packed_files.py']
+             package / 'retrieval' / 'packed_files.py', package / 'retrieval' / 'corpus_date.py']
     read = {
         name
         for path in files

@@ -154,10 +154,10 @@ def _markdown_result(document: DocumentText, path: Path, options: Mapping[str, o
     sections = _sections(outline, positions)
     front = front_matter(document.text)
     units, notes = _units(tokens, positions, sections, front)
-    title, lead, date = _metadata(front, options, path.stem, sections)
+    title, lead = _metadata(front, options, path.stem, sections)
     links = tuple(ReaderLink.from_written(link, positions) for link in outline.links)
     retained = (tuple(literal_record_text(document.text, u.span.start, u.span.end) for u in units)
                 if storage == 'records' else ())
     return ReaderResult(document, storage, units, sections, links, notes, retained_units=retained,
-                        disposition='parsed' if units else 'empty', title=title, lead=lead, date=date,
+                        disposition='parsed' if units else 'empty', title=title, lead=lead,
                         anchors=_anchors(outline, positions))

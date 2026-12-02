@@ -223,7 +223,7 @@ def read_document(config, source, path, *, corpus, git_state=None, date_cache=No
             return None
         if read.outcome.disposition != 'parsed':
             return None
-        return packed_files.file_document(config, read, corpus=corpus, workspace_id=workspace_id,
+        return packed_files.file_document(config, source, read, corpus=corpus, workspace_id=workspace_id,
                                           source_path=key, git_state=git_state, date_cache=date_cache,
                                           captured=copy)
 

@@ -27,7 +27,7 @@ from daecore.file_read import ReadFailed
 from daecore.file_status import recovered_text
 from daecore.input_budget import DocumentLimitExceeded, charge, parsing_budget
 from daecore.retrieval.build.source import source_path_to_abs
-from daecore.retrieval.corpus_date import GitState, parse_frontmatter, resolve_corpus_date
+from daecore.retrieval.corpus_date import GitState, resolve_corpus_date
 from daecore.retrieval.document_projection import CorpusPass, document_for_reader
 from daecore.stage_timings import stage
 from daecore.storage.index.document_writers import IndexedDocument
@@ -37,8 +37,6 @@ from daecore.storage.index.schema import (
     stable_source_uid,
 )
 
-# The head the date rules read: front matter and a dated header sit near the top of a file.
-_DATE_HEAD_CHARS = 4096
 # The generated text a passage's frame holds; display shows a file's frame once, not on every passage.
 _FRAME_ROLES = frozenset({'title lead', 'heading path'})
 # Lines a JSON Lines reader leaves out, under the counts the parsers kept for the records they could not read.
@@ -225,26 +223,30 @@ def _recovered_reason(reason: str) -> str:
     return _RECOVERED_REASONS.get(reason, reason)
 
 
-def file_date(config, source_path: str, result: ReaderResult, *, git_state=None, date_cache=None,
+def file_date(config, source, source_path: str, result: ReaderResult, *, git_state=None, date_cache=None,
               captured=None) -> tuple[str | None, str | None]:
-    """The file's date and its basis, read from the head of the reader's text and the repository."""
+    """The file's date and its basis, read from the reader's text under the source's options, its name and the
+    repository."""
     key = (str(config.repo_root), source_path)
     if date_cache is not None and key in date_cache:
         return date_cache[key]
-    head = result.document.text[:_DATE_HEAD_CHARS]
+    # The Markdown readers take a leading block, empty or not, as front matter, which they read as the file's own.
+    reads_front_matter = reader_for(source, source_path).front_matter
     owned = git_state is None
     with closing(GitState(paths={source_path_to_abs(config, source_path)})) if owned else nullcontext(git_state) as state:
-        dated = resolve_corpus_date(source_path, head, parse_frontmatter(head), repo_root=config.repo_root,
+        dated = resolve_corpus_date(source_path, result.document.text, reads_front_matter=reads_front_matter,
+                                    options=source.parser_options or {}, repo_root=config.repo_root,
                                     git_state=state, captured=captured)
     if date_cache is not None:
         date_cache[key] = dated
     return dated
 
 
-def file_document(config, read: PackedRead, *, corpus: CorpusPass, workspace_id: str, source_path: str,
+def file_document(config, source, read: PackedRead, *, corpus: CorpusPass, workspace_id: str, source_path: str,
                   git_state=None, date_cache=None, captured=None) -> IndexedDocument:
     """The document one parsed read gives."""
-    dated = file_date(config, source_path, read.result, git_state=git_state, date_cache=date_cache, captured=captured)
+    dated = file_date(config, source, source_path, read.result, git_state=git_state, date_cache=date_cache,
+                      captured=captured)
     return _document(read, dated, corpus=corpus, workspace_id=workspace_id, source_path=source_path)
 
 
@@ -266,7 +268,7 @@ def stored_file(config, source, read: PackedRead, *, corpus: CorpusPass, workspa
     """
     if read.packed is None:
         raise ValueError('only a packed read gives passages')
-    corpus_date, basis = file_date(config, source_path, read.result, git_state=git_state, captured=captured)
+    corpus_date, basis = file_date(config, source, source_path, read.result, git_state=git_state, captured=captured)
     document = _document(read, (corpus_date, basis), corpus=corpus, workspace_id=workspace_id,
                          source_path=source_path)
     result = read.result
@@ -280,7 +282,7 @@ def stored_file(config, source, read: PackedRead, *, corpus: CorpusPass, workspa
         'origin_subtype': source.origin_subtype, 'corpus_state': 'live', 'correction_revision_identity': None,
         'source_uid': source_uid, 'revision_occurrence_id': revision.revision_occurrence_id,
         'content_revision_id': revision.content_revision_id, 'content_blob_id': revision.content_blob_id,
-        'date': result.date, 'title': result.title, 'updated_at': first_seen,
+        'date': None, 'title': result.title, 'updated_at': first_seen,
     }
     extraction = document.extraction
     ordinals: dict[str, int] = {}

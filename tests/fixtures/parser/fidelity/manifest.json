@@ -134,7 +134,7 @@
       "id": "metadata-precedence",
       "input": "inputs/2024-03-01-balance.md",
       "declaration": "declared",
-      "options": {"title_field": "name", "lead_field": "about", "date_field": "when", "date_from_filename": true},
+      "options": {"title_field": "name", "lead_field": "about"},
       "storage": "markdown",
       "input_sha256": "c63bd4e0cab22a0cfc37dcda4fdb50b4ae55937b5dfd991831e3a8d6497f48cd",
       "text_sha256": "c63bd4e0cab22a0cfc37dcda4fdb50b4ae55937b5dfd991831e3a8d6497f48cd",
@@ -157,14 +157,14 @@
           {"range": [105, 113], "spelling": "Add 2 g.", "type": "text", "value": "Add 2 g."}
         ]}
       ],
-      "metadata": {"title": "Ledger", "lead": "Ledger — Weights", "date": "2024-04-04T02:30:00Z"},
+      "metadata": {"title": "Ledger", "lead": "Ledger — Weights"},
       "absent": [{"range": [0, 95], "kinds": ["heading", "link"]}]
     },
     {
       "id": "filename-fallback",
       "input": "inputs/2024-05-06-tray.md",
       "declaration": "declared",
-      "options": {"doc_title_from_first_h1": false, "title_from_filename": true, "date_from_filename": true},
+      "options": {"doc_title_from_first_h1": false, "title_from_filename": true},
       "storage": "markdown",
       "input_sha256": "e19af5fd7ecc787d6dded6e609b39c8c683be2ddd973ad4bd57e07a5c7c06a98",
       "text_sha256": "e19af5fd7ecc787d6dded6e609b39c8c683be2ddd973ad4bd57e07a5c7c06a98",
@@ -181,13 +181,13 @@
           {"range": [7, 20], "spelling": "Measure 3 cm.", "type": "text", "value": "Measure 3 cm."}
         ]}
       ],
-      "metadata": {"title": "2024-05-06-tray", "date": "2024-05-06"}
+      "metadata": {"title": "2024-05-06-tray"}
     },
     {
       "id": "disabled-fallbacks",
       "input": "inputs/2024-05-06-tray.md",
       "declaration": "declared",
-      "options": {"doc_title_from_first_h1": false, "title_from_filename": false, "date_from_filename": false},
+      "options": {"doc_title_from_first_h1": false, "title_from_filename": false},
       "storage": "markdown",
       "input_sha256": "e19af5fd7ecc787d6dded6e609b39c8c683be2ddd973ad4bd57e07a5c7c06a98",
       "text_sha256": "e19af5fd7ecc787d6dded6e609b39c8c683be2ddd973ad4bd57e07a5c7c06a98",
@@ -204,7 +204,7 @@
           {"range": [7, 20], "spelling": "Measure 3 cm.", "type": "text", "value": "Measure 3 cm."}
         ]}
       ],
-      "metadata": {"title": null, "date": null}
+      "metadata": {"title": null}
     },
     {
       "id": "structural-title",
@@ -227,7 +227,7 @@
           {"range": [7, 20], "spelling": "Measure 3 cm.", "type": "text", "value": "Measure 3 cm."}
         ]}
       ],
-      "metadata": {"title": "Tray", "date": "2024-05-06"}
+      "metadata": {"title": "Tray"}
     },
     {
       "id": "front-matter-only",
