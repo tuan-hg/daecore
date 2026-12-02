@@ -162,6 +162,30 @@ def test_a_repeated_passage_does_not_borrow_links_from_its_containing_file(world
     assert found[passage]['content'] == 'Repeated passage.'
 
 
+def test_every_passage_holding_part_of_a_cut_link_follows_it(world):
+    conn, store = world
+    link = '[the other guide page](other.md)'
+    text = f'# Guide\n\nSee {link} for more.\n\nAfter the link.\n'
+    for path, body in (('guide.md', text), ('other.md', '# Other\n\nElsewhere.\n')):
+        write_document(conn, IndexedDocument(workspace_id=WS, source_path=path, corpus_state='live',
+            input_sha256=hashlib.sha256(body.encode()).hexdigest(), outline=outline_document(body, markdown=True)))
+    # A long paragraph cut inside its link: the cut's two pieces each hold part of it. One piece ends where the
+    # link starts, and one starts after it ends.
+    start, cut = text.index(link), text.index(link) + 12
+    bodies = ('See ', text[start:cut], text[cut:text.index('more.') + 5], 'After the link.')
+    passages = []
+    for number, body in enumerate(bodies):
+        chunk, = project_chunks([make_chunk(body, workspace_id=WS, source_path='guide.md', chunk_index=number,
+                                            source_map=source_map(text, body))])
+        rowid = chunk_projection.insert_chunk(conn, chunk=chunk,
+                    embedding=[.25] * model_policy.infer_embed_dim(model_policy.EMBED_MODEL), now_epoch=0)
+        passages.append(str(conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]))
+    conn.commit()
+    other = document_id(WS, 'other.md')
+    follows = [other in walk(conn, store, passage, direction='out', kinds=('points_to',))[0] for passage in passages]
+    assert follows == [False, True, True, False]
+
+
 def test_ambiguous_prefixes_refuse_and_hidden_candidates_do_not_change_results(world):
     from daecore.memory.canonical.record_holds import PayloadFailure, create_hold, runtime_identity
 

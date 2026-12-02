@@ -131,20 +131,27 @@ def link_from_row(row) -> WrittenLink:
 
 def read_document_links(
     conn, doc_id: str, *, first: int, last: int | None, after: tuple[int, int] | None, limit: int,
-    whole: bool = False,
+    held: str = 'starts',
 ) -> tuple[WrittenLink, ...]:
-    """A bounded page of links starting in a file or passage, in byte order; ``whole`` keeps only links that also
-    end there, as an imported memory's own passage, which can end inside a line, holds them."""
+    """A bounded page of a file's links in the byte range from ``first`` to ``last``, in byte order. ``held`` says
+    which links the range holds: those that start in it (a file or heading), those that touch it (a source
+    passage, which a cut can end inside a link), or those wholly within it (an imported memory's own passage,
+    which can end inside a line)."""
     if limit < 1:
         raise ValueError('a link page needs a positive limit')
+    if held not in ('starts', 'touches', 'within'):
+        raise ValueError(f'unknown link range rule: {held}')
+    bounds, values = ('start_byte >= ?', [first])
+    if held == 'touches':
+        bounds, values = ('end_byte > ?', [first])
+    if last is not None:
+        bounds += ' AND start_byte < ?' + (' AND end_byte <= ?' if held == 'within' else '')
+        values += [last, last] if held == 'within' else [last]
     rows = conn.execute(
-        f'SELECT {LINK_COLUMNS} FROM document_links WHERE document_id = ? AND start_byte >= ? '
-        + ('AND start_byte < ? ' if last is not None else '')
-        + ('AND end_byte <= ? ' if whole and last is not None else '')
+        f'SELECT {LINK_COLUMNS} FROM document_links WHERE document_id = ? AND {bounds} '
         + ('AND (start_byte, ordinal) > (?, ?) ' if after is not None else '')
         + 'ORDER BY start_byte, ordinal LIMIT ?',
-        (doc_id, first, *((last,) if last is not None else ()), *((last,) if whole and last is not None else ()),
-         *(after or ()), limit),
+        (doc_id, *values, *(after or ()), limit),
     ).fetchall()
     return tuple(link_from_row(row) for row in rows)
 

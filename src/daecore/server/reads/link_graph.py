@@ -193,7 +193,7 @@ class IndexGraph:
         if placed is None:
             return Expanded((), 0)
         document, (first, last) = placed
-        return self._file_links(document, first, last, start, examine, whole=True)
+        return self._file_links(document, first, last, start, examine, held='within')
 
     def _placed(self, record: MemoryRecord) -> tuple[WalkDocument, tuple[int, int]] | None:
         """The visible mirrored file an imported memory belongs to, and the
@@ -208,13 +208,15 @@ class IndexGraph:
             # Repeated or unlocatable words do not identify which file links
             # belong to this exact passage. Never borrow its holder's links.
             return Expanded((), 0)
-        first, last = (document.span if document.span is not None else
-                       (document.entry.start, document.entry.subtree_end) if document.entry is not None else (0, None))
+        if document.span is not None:
+            # A cut can end a source passage inside a link: each passage holding part of it follows it.
+            return self._file_links(document, *document.span, start, examine, held='touches')
+        first, last = (document.entry.start, document.entry.subtree_end) if document.entry is not None else (0, None)
         return self._file_links(document, first, last, start, examine)
 
-    def _file_links(self, document, first, last, start, examine, *, whole: bool = False) -> Expanded:
+    def _file_links(self, document, first, last, start, examine, *, held: str = 'starts') -> Expanded:
         links = read_document_links(
-            self._conn, document.visible.id, first=first, last=last, after=start, limit=examine + 1, whole=whole,
+            self._conn, document.visible.id, first=first, last=last, after=start, limit=examine + 1, held=held,
         )
         source = LinkSource(document.visible.workspace_id, document.visible.path)
         steps = tuple(self._linked(document.visible.id, source, link, (link.start, link.ordinal),
