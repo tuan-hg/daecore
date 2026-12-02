@@ -134,6 +134,16 @@ class _UnreadableAddress(Exception):
     """A link address the URL rules cannot read against the document's base, such as one with a broken host."""
 
 
+# What a browser leaves out of a link address: the spaces and control characters around it, and every tab and line
+# break inside it, such as an editor's wrapping of a long address.
+_AROUND_ADDRESS = ''.join(map(chr, range(0x21)))
+_INSIDE_ADDRESS = re.compile('[\t\n\r]')
+
+
+def _address(href: str) -> str:
+    return _INSIDE_ADDRESS.sub('', href.strip(_AROUND_ADDRESS))
+
+
 _PDF_ADDRESS_CONTROL = re.compile('[\x00-\x1f\x7f-\x9f]')
 
 
@@ -276,7 +286,7 @@ def html(data: bytes) -> NativeBuilder:
         if tag in _HTML_SKIP or tag == 'img' or _hidden(element):
             builder.omit('HTML_nontext_or_hidden_content', measure='elements')
     base = next((element.get('href') for element in root.iter('base') if element.get('href') is not None), '')
-    _HtmlWalk(builder, base, region).walk(root)
+    _HtmlWalk(builder, _address(base), region).walk(root)
     return builder
 
 
@@ -390,8 +400,9 @@ class _HtmlWalk:
         """A link element's target, resolved against the page's base; None when it has none it can resolve."""
         if _tag(element) != 'a' or element.get('href') is None:
             return None
+        href = _address(element.get('href')) or '#'
         try:
-            return urljoin(self.base, element.get('href') or '#') if self.base else element.get('href') or '#'
+            return urljoin(self.base, href) if self.base else href
         except ValueError:
             self.builder.omit('HTML_invalid_link_targets', measure='links')
             return None

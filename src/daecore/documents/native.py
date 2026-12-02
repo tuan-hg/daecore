@@ -53,9 +53,9 @@ _LOCATION = {'page': int, 'slide': int, 'block': int, 'part': str}
 _REASON = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,63}')
 # A part name as an Office package admits it: a relative path inside the package, here of printable characters.
 PART_CHARS = 256
-_UNPRINTABLE = re.compile(r'[\x00-\x1f\x7f\\\ud800-\udfff]')
-# A link target or anchor name holding a control character or half a character is no target or name.
-_UNUSABLE = re.compile(r'[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]')
+_UNPRINTABLE = re.compile(r'[\x00-\x1f\x7f-\x9f\\\ud800-\udfff]')
+# A link target or anchor name holding a control character, C0 or C1, or half a character is no target or name.
+_UNUSABLE = re.compile(r'[\x00-\x1f\x7f-\x9f\ud800-\udfff]')
 # What document text cannot hold: NUL, and half a character, such as a damaged PDF font map gives.
 _UNWRITABLE = re.compile(r'[\x00\ud800-\udfff]')
 # The recovered note counting the characters a decoder replaced; the ledger shows it as a text file's count.
@@ -149,7 +149,7 @@ class NativeBuilder:
             elif piece[0] == 'link':
                 text = self._clean(piece[1], single_line=single_line)
                 target = self._restored(piece[2])
-                if text.strip() and target and len(target) <= TARGET_CHARS and not _UNUSABLE.search(target):
+                if text.strip() and _usable_target(target):
                     links.append((length, length + len(text), target))
             elif piece[0] == 'anchor':
                 name = self._restored(piece[1])
@@ -363,6 +363,15 @@ def _list(value, limit: int, what: str) -> list:
     return value
 
 
+def _usable_target(value: object) -> bool:
+    """Whether a link target can be kept: within the bound, and holding no control character either as written or
+    in the path and fragment it names once its percent-escapes are decoded."""
+    if not isinstance(value, str) or not value or len(value) > TARGET_CHARS or _UNUSABLE.search(value):
+        return False
+    _kind, written, fragment = link_target(value)
+    return not _UNUSABLE.search(written) and not (fragment and _UNUSABLE.search(fragment))
+
+
 def _part_name(value: object) -> bool:
     return (isinstance(value, str) and 0 < len(value) <= PART_CHARS and not value.startswith('/')
             and not _UNPRINTABLE.search(value) and '..' not in value.split('/'))
@@ -419,7 +428,7 @@ def read_native(wire, *, format: str, input_digest: bytes, options: Mapping[str,
     for raw in _list(wire['units'], UNITS, 'units'):
         unit = _keys(raw, {'kind', 'start', 'end', 'location'}, {'level', 'role', 'cells'}, 'unit')
         kind = unit['kind']
-        if kind not in KINDS:
+        if type(kind) is not str or kind not in KINDS:
             _refuse('unknown unit kind')
         start = _int(unit['start'], 0, size, 'unit start')
         end = _int(unit['end'], start + 1, size, 'unit end')
@@ -460,7 +469,7 @@ def read_native(wire, *, format: str, input_digest: bytes, options: Mapping[str,
         if owner < 0 or end > units[owner].span.end:
             _refuse('a link leaves its unit')
         target = link['target']
-        if not isinstance(target, str) or not target or len(target) > TARGET_CHARS or _UNUSABLE.search(target):
+        if not _usable_target(target):
             _refuse('link target out of form')
         target_kind, written_target, fragment = link_target(target)
         links.append(ReaderLink(TextRange('document', start, end), 'explicit', 'html', target_kind, written_target,
@@ -482,7 +491,8 @@ def read_native(wire, *, format: str, input_digest: bytes, options: Mapping[str,
     for raw in _list(wire['notes'], NOTES, 'notes'):
         note = _keys(raw, {'kind', 'reason', 'measure', 'extent'}, {'location'}, 'note')
         if note['kind'] not in ('omission', 'recovered') or not isinstance(note['reason'], str) \
-                or not _REASON.fullmatch(note['reason']) or note['measure'] not in MEASURES:
+                or not _REASON.fullmatch(note['reason']) or type(note['measure']) is not str \
+                or note['measure'] not in MEASURES:
             _refuse('note out of form')
         extent = None if note['extent'] is None else _int(note['extent'], 0, 2 ** 53, 'note extent')
         if note['reason'] == REPLACED_CHARACTERS:

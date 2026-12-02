@@ -106,6 +106,9 @@ NEAR_MISSES = {
     'a part name with a backslash': _set(['units', 1, 'location'], {'part': 'word\\doc.xml', 'block': 1}),
     'a part name with a control character': _set(['units', 1, 'location'], {'part': 'word/a\nb.xml', 'block': 1}),
     'a part name past the bound': _set(['units', 1, 'location'], {'part': 'w' * 257, 'block': 1}),
+    'a part name with a C1 control': _set(['units', 1, 'location'], {'part': 'word/a\x85b.xml', 'block': 1}),
+    'a link with a C1 control': _set(['links', 0, 'target'], 'gu\x85ide.pdf'),
+    'a link naming a C1 control once decoded': _set(['links', 0, 'target'], 'guide%C2%85.pdf'),
     'page zero': _set(['units', 1, 'location', 'page'], 0),
     'a cell outside its table': lambda w: w['units'][2]['cells'][0].update(start=0),
     'overlapping cells': lambda w: w['units'][2]['cells'][1].update(start=w['units'][2]['cells'][0]['start']),
@@ -120,6 +123,11 @@ NEAR_MISSES = {
     'a link before the one before it': lambda w: w['links'].append(dict(w['links'][0], start=0, end=1)),
     'a link with a control character': _set(['links', 0, 'target'], 'guide\x07.pdf'),
     'a link with half a character': _set(['links', 0, 'target'], 'guide\ud800.pdf'),
+    'a link with a tab': _set(['links', 0, 'target'], 'gu\tide.pdf'),
+    'a link with a line break': _set(['links', 0, 'target'], 'gu\nide.pdf'),
+    'a link naming a NUL once decoded': _set(['links', 0, 'target'], 'guide%00.pdf'),
+    'a link fragment naming a line break once decoded': _set(['links', 0, 'target'], 'guide.pdf#a%0Ab'),
+    'an anchor with a line break': _set(['anchors', 0, 'name'], 'st\nart'),
     'an anchor with half a character': _set(['anchors', 0, 'name'], 'st\udc00art'),
     'a link with no target': _set(['links', 0, 'target'], ''),
     'an anchor without a name': _set(['anchors', 0, 'name'], ''),
@@ -130,6 +138,51 @@ NEAR_MISSES = {
     'a negative extent': _set(['notes', 0, 'extent'], -1),
     'a list where a field belongs': _set(['units'], {'0': {}}),
 }
+
+
+def _fields(value, path=()):
+    """Every field of a decoder reply, at any depth, as the path of keys and indexes that reaches it."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield (*path, key)
+            yield from _fields(item, (*path, key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield (*path, index)
+            yield from _fields(item, (*path, index))
+
+
+# The substitutions that give a field another value of its own form: a copied cell, and a note with no extent.
+_STILL_IN_FORM = (('inherited', True), ('extent', None))
+
+
+def _wrong_types():
+    builder = NativeBuilder('pdf')
+    builder.heading('Page 1', 1, {'page': 1}, role='page')
+    builder.block('paragraph', ['Read ', ('link', 'the guide', 'guide.pdf'), ('anchor', 'start'), '.'], {'page': 1})
+    builder.table([[Cell(['Region']), Cell(['Total'])], [Cell(['North'], rows=2), Cell(['40'])], [Cell(['55'])]],
+                  {'page': 1})
+    builder.omit('PDF_annotations', {'page': 1}, extent=1, measure='annotations')
+    wire = builder.finish()
+    for field in _fields(wire):
+        for value in (None, ['x'], {'x': 1}, True, 1.5):
+            yield field, value, wire
+
+
+@pytest.mark.parametrize(('field', 'value', 'wire'), list(_wrong_types()),
+                         ids=[f'{"/".join(map(str, field))}={type(value).__name__}' for field, value, _ in _wrong_types()])
+def test_a_field_of_the_wrong_type_is_refused_as_out_of_form(field, value, wire):
+    broken = copy.deepcopy(wire)
+    holder = broken
+    for key in field[:-1]:
+        holder = holder[key]
+    holder[field[-1]] = value
+    if any(field[-1] == name and value is allowed for name, allowed in _STILL_IN_FORM):
+        _read(broken)
+    else:
+        # Refused as a reply out of form; never another error, which would lose the reply's retry.
+        with pytest.raises(NativeResultRefused):
+            _read(broken)
 
 
 @pytest.mark.parametrize('miss', NEAR_MISSES, ids=list(NEAR_MISSES))
@@ -194,6 +247,23 @@ def test_past_the_note_bound_a_note_adds_to_its_reasons_note_with_no_place(monke
     builder.omit('Word_hidden_text', {'part': part, 'block': 1}, extent=3, measure='characters')
     with pytest.raises(NativeLimit, match='note limit'):
         builder.omit('Word_equations', {'part': part, 'block': 9}, measure='elements')
+
+
+def test_a_link_target_or_anchor_name_holding_a_control_character_is_dropped_and_its_words_stay():
+    builder = NativeBuilder('pdf')
+    builder.heading('Page 1', 1, {'page': 1}, role='page')
+    builder.block('paragraph', [
+        ('link', 'tab', 'gu\tide.pdf'), ' ', ('link', 'break', 'gu\nide.pdf'), ' ',
+        ('link', 'nul', 'guide%00.pdf'), ' ', ('link', 'fragment', 'guide.pdf#a%0Ab'), ' ',
+        ('link', 'mail', 'mailto:team@example.com?body=one%0Atwo'), ' ', ('link', 'kept', 'guide.pdf#a%20b'),
+        ('anchor', 'ta\tb'), ('anchor', 'line\nbreak'), ('anchor', 'kept')], {'page': 1})
+    result = _read(builder.finish())
+    assert result.document.text == 'Page 1\n\ntab break nul fragment mail kept'
+    # An address keeps its encoded query, which names no file; a path or fragment naming a control character, once
+    # decoded, is dropped like one written out.
+    assert [(link.target, link.fragment) for link in result.links] == [
+        ('mailto:team@example.com?body=one%0Atwo', None), ('guide.pdf', 'a b')]
+    assert [anchor.name for anchor in result.anchors] == ['kept']
 
 
 def test_the_decoder_replaces_characters_text_cannot_hold_and_counts_them():

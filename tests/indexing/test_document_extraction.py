@@ -477,6 +477,19 @@ def test_a_name_just_before_a_nested_link_lands_at_its_words(tmp_path):
     assert anchor.name == 'gap' and anchor.offset >= outcome.text.index(' INNER')
 
 
+@pytest.mark.parametrize('base', ['', '<base href=" https://example.com/docs/ ">'])
+def test_a_web_link_address_is_read_without_the_breaks_a_browser_leaves_out(tmp_path, base):
+    path = tmp_path / 'wrapped.html'
+    path.write_text(f'<html><head>{base}</head><body><p><a href=" guide/\nstart\t.html\r\n">Start</a> and '
+                    '<a href="#to%00p">top</a> and <a href="#here">here</a>.</p></body></html>', encoding='utf-8')
+    outcome = decoded(path)
+    assert outcome.text == 'Start and top and here.'
+    # A wrapped address, and the page's base, are read as a browser reads them; a fragment naming a NUL is dropped.
+    assert [(link.target, link.fragment) for link in outcome.result.links] == (
+        [('https://example.com/docs/guide/start.html', None), ('https://example.com/docs/', 'here')] if base
+        else [('guide/start.html', None), ('', 'here')])
+
+
 def test_a_pdf_link_address_it_cannot_read_leaves_out_that_link_only(tmp_path):
     path = fixtures.linked_pdf(tmp_path / 'linked.pdf', ['guide/start.html', 'http://[broken/location', 'gu\tide.pdf'],
                                base='https://example.com/docs/')
