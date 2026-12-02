@@ -32,9 +32,9 @@ Headings, in order: the heading's GitHub anchor, including numbered duplicates
 and after dropping GitHub's ``user-content-`` prefix; an explicit anchor; for a
 wiki link, the heading text as written; and last the heading-text fallback
 (``links.heading_key``), which is labelled ``fallback``. An empty fragment or
-``top`` names the whole file. A link into a document that is not Markdown lands
-on the whole file. A section number written after a link names the one heading
-whose title starts with that number.
+``top`` names the whole file. A link into a records document lands on the whole
+file. A section number written after a link names the one heading whose title
+starts with that number.
 
 Outcomes: a resolved link names a ``doc_`` file or heading and how it matched.
 Otherwise it carries one reason: ``not available here`` (no such visible
@@ -367,22 +367,22 @@ def _within(document: VisibleDocument, link: WrittenLink, view: LinkView) -> Res
     """Where a link lands inside the one document it names; None when it names
     a heading or section the document does not have."""
     if link.section is not None:
-        if document.format != 'markdown':
+        if document.format == 'records':
             return None
         numbered = view.find_headings(document, 'number', link.section)
         if len(numbered) == 1:
             entry, entry_id = numbered[0]
             return Resolution(True, entry_id, document, entry, 'exact')
         return _AMBIGUOUS if numbered else None
-    if not link.fragment or document.format != 'markdown':
+    if not link.fragment or document.format == 'records':
         return Resolution(True, document.id, document, None, 'exact')
     return _heading(document, link.fragment, view, wiki=link.kind == 'wiki')
 
 
 def resolve_fragment(document: VisibleDocument, fragment: str, view: LinkView) -> Resolution | None:
-    """Where ``#fragment`` lands in one visible document, exactly as a Markdown
-    link to it would; None when the document has no such heading."""
-    if document.format != 'markdown':
+    """Where ``#fragment`` lands in one visible document, exactly as a link to it
+    would; None when the document has no such heading."""
+    if document.format == 'records':
         return None
     return _heading(document, fragment, view, wiki=False)
 

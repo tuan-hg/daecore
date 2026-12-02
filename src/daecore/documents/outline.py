@@ -183,7 +183,11 @@ def _entries(positions: TextPositions, sections: Sequence[Section], slugs: Seque
 
 
 def explicit_text_outline(result: ReaderResult) -> DocumentOutline:
-    """Project the structure supplied by a text reader into citation bytes, without parsing its words."""
+    """Project the structure supplied by a text reader into citation bytes, without parsing its words.
+
+    Each heading takes the GitHub anchor of its title, numbered over the outline's headings, so a link fragment
+    names it as it names a Markdown heading.
+    """
     if result.storage_kind != 'text':
         raise ValueError('an explicit text outline requires text storage')
     positions = result.document.positions
@@ -196,7 +200,10 @@ def explicit_text_outline(result: ReaderResult) -> DocumentOutline:
         form=link.form, kind=link.kind, written=positions.text[link.span.start:link.span.end],
         target_kind=link.target_kind, target=link.target, fragment=link.fragment, section=link.section,
     ) for i, link in enumerate(result.links))
-    return DocumentOutline('text', positions.text, _entries(positions, result.outline), anchors, links)
+    slugs = SlugCounter()
+    return DocumentOutline('text', positions.text,
+                           _entries(positions, result.outline, [slugs.claim(s.title) for s in result.outline]),
+                           anchors, links)
 
 
 def _plain_outline(text: str, positions: TextPositions) -> DocumentOutline:

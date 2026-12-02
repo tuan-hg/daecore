@@ -10,7 +10,8 @@ import pathlib
 import pytest
 
 from daecore.documents.links import written_links
-from daecore.documents.outline import outline_document
+from daecore.documents.markup_reader import read_markup
+from daecore.documents.outline import explicit_text_outline, outline_document
 from daecore.documents.resolution import LinkSource, resolve_link
 from daecore.storage.index import chunk_projection, connections, document_writers, link_view
 from daecore.storage.index import document_reads as documents
@@ -49,6 +50,8 @@ CORPUS = {
         'but not https://github.com/o/a.\n'
     ),
     ('ws-a', 'vendor/inner/x.md'): '# Shadowed by the inner workspace\n',
+    ('ws-a', 'notes/plan.org'): '* Plan\n** Release Policy\nShip it.\n** Release Policy\nAgain.\n',
+    ('ws-a', 'notes/guide.rst'): 'Guide\n=====\n\nInstall Steps\n-------------\n\nRun it.\n',
     ('ws-b', 'README.md'): '# B\n',
     ('ws-b', 'shared.md'): '# Shared\n',
     ('ws-c', 'README.md'): '# C\n',
@@ -71,7 +74,8 @@ def index(tmp_path_factory):
             corpus_state='live',
             input_sha256=hashlib.sha256(raw).hexdigest(),
             outline=(
-                outline_document(text, markdown=suffix == 'md') if text is not None else None
+                explicit_text_outline(read_markup(raw, path)) if suffix in ('org', 'rst')
+                else outline_document(text, markdown=suffix == 'md') if text is not None else None
             ),
             record_units=(raw.decode('utf-8'),) if text is None else None,
         ))
@@ -242,6 +246,28 @@ def test_a_heading_matches_github_anchors_then_explicit_anchors_then_its_text(in
     resolution = _resolve(index, f'[h](README.md#{fragment.replace(" ", "%20")})', README)
     assert (resolution.heading.title, resolution.match) == expected
     assert resolution.target.startswith('doc_') and resolution.target != resolution.document.id
+
+
+@pytest.mark.parametrize(('written', 'expected'), [
+    ('[h](notes/plan.org#release-policy)', ('ws-a', 'notes/plan.org', 'Release Policy', 'exact')),
+    ('[h](notes/plan.org#plan)', ('ws-a', 'notes/plan.org', 'Plan', 'exact')),
+    ('[h](notes/plan.org#Release%20Policy)', (True, 'ambiguous')),
+    ('[h](notes/guide.rst#install-steps)', ('ws-a', 'notes/guide.rst', 'Install Steps', 'exact')),
+    ('[h](notes/guide.rst#Install_Steps)', ('ws-a', 'notes/guide.rst', 'Install Steps', 'fallback')),
+    ('[h](notes/guide.rst#top)', ('ws-a', 'notes/guide.rst', None, 'exact')),
+    ('[h](notes/guide.rst#missing)', (True, 'not available here')),
+    ('[h](docs/twin.txt#anything)', (True, 'not available here')),
+])
+def test_a_fragment_into_a_markup_outline_names_its_heading_as_in_markdown(index, written, expected):
+    # A reader's own headings take GitHub anchors, numbered over the outline, and the same fallbacks.
+    assert _where(_resolve(index, written, README)) == expected
+
+
+def test_a_markup_outlines_repeated_heading_is_told_apart_by_its_numbered_anchor(index):
+    first = _resolve(index, '[h](notes/plan.org#release-policy)', README)
+    second = _resolve(index, '[h](notes/plan.org#release-policy-1)', README)
+    assert (first.heading.duplicate, second.heading.duplicate) == (0, 1)
+    assert first.target != second.target
 
 
 def test_duplicate_headings_are_told_apart_by_their_numbered_anchor(index):

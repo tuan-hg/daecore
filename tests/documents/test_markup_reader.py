@@ -42,6 +42,7 @@ def test_explicit_outline_keeps_the_preamble_and_duplicate_deep_sections_in_loca
         (3, 1, 7, ('Café', '種'), 1, second, len(raw), len(raw), len(raw)),
     ]
     assert outline.entries[2].body_text_fingerprint == fingerprint(body + code)
+    assert [e.slug for e in outline.entries] == [None, 'café', '種', '種-1']
     assert [(link.target, text[link.span.start:link.span.end]) for link in result.links] == [
         ('docs/beds.rst', 'docs/beds.rst'), ('docs/seeds.org', 'docs/seeds.org')]
     assert [(link.entry, link.ordinal, raw[link.start:link.end].decode(), link.written) for link in outline.links] == [

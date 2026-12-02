@@ -122,8 +122,8 @@ def test_a_heading_past_the_sixth_level_keeps_its_level(tmp_path):
 
     document, _text = _document(root, 'deep.org')
 
-    # Explicit structure keeps every level; its headings take no generated slug.
-    assert [(entry.level, entry.title, entry.slug) for entry in document.entries[1:]][-1] == (7, 'Seven', None)
+    # Explicit structure keeps every level, and each heading takes the GitHub anchor of its title.
+    assert [(entry.level, entry.title, entry.slug) for entry in document.entries[1:]][-1] == (7, 'Seven', 'seven')
 
 
 def test_a_native_document_keeps_its_parser_reader(tmp_path):
