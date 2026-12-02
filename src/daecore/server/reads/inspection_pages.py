@@ -26,7 +26,7 @@ class InspectionPager:
         self.body = body
         self.document = isinstance(reference, str) and reference.strip().startswith('doc_')
         self.page = decode_cursor(cursor, kind=_DOCUMENT if self.document else _MEMORY, opaque_position=True)
-        self.active = sections & {'events', 'bodies', 'lineage', 'code_references'}
+        self.active = sections & {'events', 'bodies', 'lineage', 'code_references', 'delivered_queries'}
         if self.page is None:
             return
         request = self.page['request']
@@ -46,6 +46,10 @@ class InspectionPager:
     @property
     def events_cursor(self) -> str | None:
         return self.page['after'].get('events') if self.page is not None and not self.document else None
+
+    @property
+    def delivery_cursor(self) -> str | None:
+        return self.page['after'].get('delivered_queries') if self.page is not None and not self.document else None
 
     @property
     def include_bodies(self) -> bool:
@@ -167,6 +171,10 @@ class InspectionPager:
 
         request = self._bound(record['id'], state(self.active))
         pending = {}
+        if 'delivered_queries' in self.active:
+            following = (payload.get('delivered_queries') or {}).pop('continuation', None)
+            if following:
+                pending['delivered_queries'] = following
         if 'lineage' in self.active and payload.get('lineage') is not None:
             after = payload['lineage'].pop('after', None)
             if after is not None:

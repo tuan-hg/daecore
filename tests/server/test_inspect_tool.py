@@ -137,9 +137,8 @@ def test_an_argument_its_view_does_not_take_is_refused_before_any_read(monkeypat
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_unreadable_delivery_history_is_reported_not_shown_as_empty(served, monkeypatch):  # noqa: F811
-    """The default view leaves delivery history out and reads only how many
-    there were, so a failed count must say so: an unread history is unknown,
-    not empty. The deliveries themselves are read only when asked for."""
+    """The default view reads the facts and delivery count. An unavailable
+    history is disclosed even when the individual links were not requested."""
     tools, _base, store = served
     memory = store.remember('A memory whose delivery history is read on inspection.').record
 
@@ -153,7 +152,7 @@ def test_unreadable_delivery_history_is_reported_not_shown_as_empty(served, monk
         return {key: value for key, value in reply.items() if key not in {'notices', 'duration_ms'}}
 
     database = type(store.database)
-    monkeypatch.setattr(database, 'query_occurrences_for_record', unreadable)
+    monkeypatch.setattr(database, 'delivery_page', unreadable)
     unaffected = rendered(tools['inspect'](id=memory.id))
     assert 'notices' not in unaffected and without_timing(unaffected) == without_timing(empty)
     included = rendered(tools['inspect'](id=memory.id, include=['delivered_queries']))

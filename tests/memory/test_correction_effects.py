@@ -256,8 +256,14 @@ def test_delivery_does_not_block_reopening_undo_or_lose_its_record(store):
     after = store.get(original.id)
     assert not after.is_current and store.get(replacement.id).is_current
     # The undo keeps the memory's id, so its delivery stays in its history.
-    assert [(row['final_rank'], row['counted']) for row in store.database.query_occurrences_for_record(original.id)] == [
+    rows, cursor = store.database.delivery_page(original.id, limit=50)
+    assert cursor is None
+    assert [(row['final_rank'], row['counted']) for row in rows] == [
         (1, True)]
+    assert store.database.recall_return_facts([original.id, replacement.id]) == {
+        original.id: {'last_returned_by_recall': format_time(at), 'times_returned_by_recall': 1, 'distinct_returns': 1},
+        replacement.id: {'last_returned_by_recall': None, 'times_returned_by_recall': 0, 'distinct_returns': 0},
+    }
     _healthy(store)
 
 

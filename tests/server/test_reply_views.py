@@ -76,6 +76,7 @@ def memory_packet(first_recorded=None):
                'annotations': produced['annotations'],
                'events': produced['events'],
                'created_by': produced['created_by'],
+               'recall_returns': produced['recall_returns'],
                'read_facts': {'current': True, 'corrected': True,
                               'correction': correction_facts(record.id, [mem_ref('prior')], 'Fixed', at=_AT.isoformat())},
                'lineage': {**correction_facts(record.id, [mem_ref('prior')], 'Fixed', at=_AT.isoformat()),
@@ -114,7 +115,8 @@ def test_memory_default_is_closed_and_preserves_action_pointers():
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert set(result) == {
         'tool', 'ok', 'outcome', 'duration_ms', 'notices', 'id', 'content', 'created_by', 'created_at',
-        'memory_revision', 'recorded_at', 'time_basis',
+        'memory_revision', 'recorded_at', 'time_basis', 'last_returned_by_recall', 'times_returned_by_recall',
+        'distinct_returns',
         'roles', 'citations', 'notes', 'current', 'correction', 'corrected', 'more',
     }
     assert result['content'] == 'The stored memory, in full.'
@@ -417,6 +419,7 @@ def test_imported_view_uses_provider_without_inventing_owned_history_or_creator(
     record.update(id=imp_ref(), origin='imported', metadata={'_daecore_source_kind': 'codex'})
     packet['inspection'].update(lane='mirrored_memory', lineage=None, delivered_queries=None,
                                  read_facts={'current': True}, created_by={'client': 'wrong'})
+    del packet['inspection']['recall_returns']
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert result['source_provider'] == 'codex'
     assert not {'created_by', 'replaces', 'corrected'} & result.keys()

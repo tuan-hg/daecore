@@ -73,6 +73,8 @@ class InspectionOptions:
     sections: frozenset[str] | None = None
     bodies_after: str = ''
     bodies_limit: int | None = None
+    delivery_cursor: str | None = None
+    first_page: bool = True
 
 
 _NO_OPTIONS = InspectionOptions()
@@ -135,7 +137,11 @@ def _memory_view(page: dict[str, Any], options: InspectionOptions) -> MemoryView
     from daecore.classifier.labels import current_contract
 
     classifier_installed = installed() if options.classifier_installed is None else options.classifier_installed
-    if page and page.get('classifier_installed') is not classifier_installed:
+    delivery = decode_cursor(options.delivery_cursor) if options.delivery_cursor else (
+        page if 'delivery_after' in page else {})
+    if options.delivery_cursor and 'delivery_after' not in delivery:
+        raise InvalidContinuation('invalid delivery position; call inspect again without a cursor')
+    if any(token and token.get('classifier_installed') is not classifier_installed for token in (page, delivery)):
         raise InvalidContinuation('the available sections changed; call inspect again without a cursor')
     return MemoryView(
         contract=current_contract() if classifier_installed else None,
@@ -143,12 +149,14 @@ def _memory_view(page: dict[str, Any], options: InspectionOptions) -> MemoryView
         events_limit=_EVENTS_PAGE_DEFAULT,
         events_offset=int(page.get('events_offset', 0) or 0),
         delivered_limit=_QUERY_OCCURRENCE_LIMIT,
+        delivery_page=delivery,
+        first_page=options.first_page and not page and not delivery,
         include_bodies=options.include_bodies,
         show=options.show,
         lineage_after=options.lineage_after,
         citations_factory=options.citations_factory,
         names_factory=options.names_factory,
-        sections=options.sections,
+        sections=frozenset({'delivered_queries'}) if delivery and options.sections is None else options.sections,
         bodies_after=options.bodies_after,
         bodies_limit=options.bodies_limit,
     )
@@ -179,7 +187,7 @@ class _Lanes:
             return None
         if reference.startswith('doc_'):
             if self.page:
-                raise InvalidContinuation('an events cursor cannot continue document text')
+                raise InvalidContinuation('a memory cursor cannot continue document text')
             return inspect_document(self.index_conn, reference)
         row = chunk_row(self.index_conn, reference)
         return None if row is None else self._occurrence(reference, row)

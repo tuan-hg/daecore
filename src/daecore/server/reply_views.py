@@ -60,6 +60,7 @@ _SHOWN_TIMES = (
     *(('retirement', *path) for path in MEMORY_STATE_TIME_PATHS), ('adoption', 'at'),
     ('created_at',), ('first_recorded_at',), ('updated_at',), ('invalid_at',), ('revision_first_seen_at',),
     ('corpus_date',), ('recorded_at',),
+    ('last_returned_by_recall',),
     ('body_dates', '*', 'recorded_at'),
     ('context', 'siblings', '[]', 'recorded_at'),
     ('citations', '[]', 'at'), ('notes', '[]', 'at'),
@@ -175,6 +176,7 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
         if record.get(key) is not None and not _same_second(record[key], record.get('created_at'), calendar):
             view[key] = record[key]
     view.update(_authorship(payload, record, extras))
+    view.update(payload.get('recall_returns', {}))
     view.update(_piece(payload))
     view.update(_memory_state(record))
     view.update(_citations_and_bodies(payload, record, include))

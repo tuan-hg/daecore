@@ -10,6 +10,7 @@ from daecore.link_contract import (
     LinkResolution,
     LinkSide,
 )
+from daecore.memory.canonical.recall_returns import RecallReturnFacts
 from daecore.memory.citation_upkeep import CitationBacklog, CitationFacts, CitationRepair
 from daecore.memory.name_state import FileNameMatch
 from daecore.memory.name_support import NamesDetails
@@ -764,6 +765,7 @@ class InspectionPayload(TypedDict, total=False):
     adoption: dict[str, Any]
     memory_revisions: dict[str, str]
     read_facts: dict[str, Any]
+    recall_returns: RecallReturnFacts
     read_state: list[Any]
     # The published code name check a page of ``code_references`` binds. Replies leave it out; the raw payload
     # ``search --inspect --json`` prints carries it, as it carries ``read_state``.

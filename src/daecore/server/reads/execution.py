@@ -782,7 +782,8 @@ def _visible_evidence(kind: EvidenceKind, index) -> dict | None:
 
 def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: int | str | None = None,
                        sections: frozenset[str] | None = None, bodies_after: str = '',
-                       bodies_limit: int | None = None) -> RetrievalExecution:
+                       bodies_limit: int | None = None, delivery_cursor: str | None = None,
+                       first_page: bool = True) -> RetrievalExecution:
     """Resolve one exact typed reference without models, logs, or mutation.
 
     ``show`` renders the times the inspection's sentences name; an MCP reply
@@ -794,7 +795,7 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
         raise ValueError('execute_inspection requires inspect mode')
 
     from daecore.agent_use.features import current_features
-    from daecore.memory.canonical.errors import MemoryQueryChanged
+    from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
     from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
     from daecore.retrieval.name_history import current_name_support
     from daecore.storage.database import ReadPoolRetired
@@ -823,6 +824,8 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
                     sections=sections,
                     bodies_after=bodies_after,
                     bodies_limit=bodies_limit,
+                    delivery_cursor=delivery_cursor,
+                    first_page=first_page,
                     citations_factory=opened.citations,
                     names_factory=current_name_support,
                     selections=_visible_evidence(kind, opened.index),
@@ -830,6 +833,8 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
             )
         except (MemoryQueryChanged, ReadPoolRetired) as exc:
             raise InspectionUnavailable('Memory or its reader generation changed; retry the inspection.') from exc
+        except MemoryStoreReadError as exc:
+            raise InspectionUnavailable(str(exc)) from exc
         if kind is EvidenceKind.CORPUS:
             occurrence = payload['occurrence']
             occurrence['workspace_root'] = _inspection_workspace_root(

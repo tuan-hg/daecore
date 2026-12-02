@@ -79,6 +79,12 @@ def test_what_the_old_machine_served_does_not_travel_as_usage_here(homes):
 
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert destination['deliveries'][served] == 0, 'a delivery this machine never made'
+    from daecore.config import load_config
+    from daecore.memory.store import MemoryStore
+
+    with homes.receiving(), closing(MemoryStore(load_config(), create=False)) as store:
+        assert store.database.recall_return_facts([served]) == {
+            served: {'last_returned_by_recall': None, 'times_returned_by_recall': 0, 'distinct_returns': 0}}
     # Authored history crossed without claiming local use.
     assert [event.event_type.value for event in destination['event_list']
             if event.record_id == served] == ['created', 'reinforced', 'arrived']

@@ -20,7 +20,7 @@ def _remember(store: MemoryStore, content: str):
     return store.remember(content).record
 
 
-def _record_return(store: MemoryStore, occurrence_id: str, records) -> None:
+def _record_return(store: MemoryStore, occurrence_id: str, records, *, confident=False) -> None:
     at = records[0].created_at + timedelta(seconds=1)
     store.record_return(
         response_id=f'response-{occurrence_id}',
@@ -41,7 +41,7 @@ def _record_return(store: MemoryStore, occurrence_id: str, records) -> None:
                 ),
                 'final_rank': rank,
                 'score_kind': 'hybrid_fused',
-                'selection_confident': False,
+                'selection_confident': confident,
             }
             for rank, record in enumerate(records, start=1)
         ],
@@ -59,12 +59,16 @@ def test_occurrence_survives_until_its_final_result_link_is_deleted(tmp_path) ->
     store = MemoryStore(store_config(tmp_path))
     first = _remember(store, 'first delivered memory')
     second = _remember(store, 'second delivered memory')
-    _record_return(store, 'occ-shared', [first, second])
+    _record_return(store, 'occ-shared', [first, second, second], confident=True)
+    expected = {'last_returned_by_recall': format_time(first.created_at + timedelta(seconds=1)),
+                'times_returned_by_recall': 1, 'distinct_returns': 1}
+    assert store.database.recall_return_facts([first.id, second.id]) == {first.id: expected, second.id: expected}
 
     _erase(store, [first])
     occurrence = store.delivered_query('occ-shared')
     assert occurrence is not None
-    assert [link['memory_id'] for link in occurrence['links']] == [second.id]
+    assert [link['memory_id'] for link in occurrence['links']] == [second.id, second.id]
+    assert store.database.recall_return_facts([second.id]) == {second.id: expected}
 
     _erase(store, [second])
     assert store.delivered_query('occ-shared') is None

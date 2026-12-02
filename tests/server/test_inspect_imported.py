@@ -197,5 +197,6 @@ def test_sections_only_owned_memory_has_are_absent_and_deliveries_are_shown(tmp_
 
     assert not {'lineage', 'bodies', 'code_references'} & reply.keys()
     delivered = reply['delivered_queries']
+    assert not {'last_returned_by_recall', 'times_returned_by_recall', 'distinct_returns'} & reply.keys()
     assert delivered['total'] == 1 and delivered['rows'][0]['counted'] is False
     assert not {'lineage', 'bodies', 'code_references'} & set(_reply(config, second.id).get('more', ()))

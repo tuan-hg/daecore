@@ -222,6 +222,7 @@ PUBLIC_MODULES = {
         'daecore.memory.canonical.errors',
         'daecore.memory.canonical.location',
         'daecore.memory.canonical.query_projection',
+        'daecore.memory.canonical.recall_returns',
         'daecore.memory.canonical.record_holds',
         'daecore.memory.canonical.reference_index',
         'daecore.memory.canonical.reference_cleanup',

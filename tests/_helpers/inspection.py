@@ -44,6 +44,16 @@ class CurrentInspectionStore:
     def query_revision(self):
         return 0
 
+    def recall_return_facts(self, memory_ids):
+        return {identity: {'last_returned_by_recall': None, 'times_returned_by_recall': 0, 'distinct_returns': 0}
+                for identity in memory_ids if identity == self._record.id and self._record.is_owned}
+
+    def query_occurrence_count_for_record(self, record_id):
+        return 0
+
+    def delivery_page(self, record_id, *, limit, after):
+        return [], None
+
     def read_file_place(self, identity):
         """A current imported record is placed in its file, its whole text its own words."""
         if identity != self._record.id or self._record.is_owned:

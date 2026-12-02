@@ -85,6 +85,10 @@ def render_inspection_markdown(payload: dict) -> str:
         ]
     elif lane in ('owned_memory', 'mirrored_memory'):
         record = payload['record']
+        if facts := payload.get('recall_returns'):
+            lines += [f"- Last returned by recall: {facts['last_returned_by_recall'] or 'Never'}",
+                      f"- Times returned by recall: {facts['times_returned_by_recall']}",
+                      f"- Distinct returns: {facts['distinct_returns']}"]
         lines += [
             f"- current: `{record['current']}`",
             f"- revision_identity: `{record['revision_identity']}`",
@@ -161,10 +165,14 @@ def render_inspection_markdown(payload: dict) -> str:
             lines += [f"## Delivered queries ({delivered.get('total', 0)} retained)", '']
             for row in rows:
                 distinct = ' (distinct return)' if row.get('counted') else ''
+                details = ' '.join(f'{key}=`{row[key]}`' for key in ('focus', 'occurrence_id', 'retrieval_identity',
+                                                                     'score_kind') if row.get(key) is not None)
                 lines.append(
                     f"- `{row.get('created_at')}` rank {row.get('final_rank')}{distinct} "
-                    f"focus=`{row.get('focus')}`"
+                    f"asking app=`{row.get('requester') or 'unknown'}` {details}".rstrip()
                 )
+            if delivered.get('continuation'):
+                lines.append(f"_More deliveries: rerun with --cursor {delivered['continuation']}_")
             lines.append('')
         names = payload.get('code_references') or {}
         if names.get('total'):

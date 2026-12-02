@@ -56,7 +56,7 @@ def test_delivered_query_history_is_receipt_backed_not_recall_counted(
     store = MemoryStore(store_config(tmp_path))
     record = store.remember("A fact that gets surfaced a lot.").record
 
-    assert store.database.query_occurrences_for_record(record.id) == []
+    assert store.database.delivery_page(record.id, limit=50) == ([], None)
 
 
 def test_store_location_uses_one_installation_global_default(tmp_path) -> None:

@@ -397,14 +397,24 @@ class RecordReads:
         with self.metadata_snapshot() as connection:
             return self.erasure_generation_floor(connection=connection)
 
-    def query_occurrences_for_record(
-        self,
-        record_id: str,
-        *,
-        limit: int = 50,
-    ) -> list[dict[str, Any]]:
-        """Retained delivered-query occurrences naming ``record_id``, newest first."""
-        return _returns.query_occurrences_for_record(self._connection(), record_id, limit=limit)
+    def recall_return_facts(self, memory_ids: Iterable[str]):
+        from daecore.memory.canonical import recall_returns
+        from daecore.memory.canonical.errors import MemoryStoreReadError
+        from daecore.storage.database import DB_ERRORS
+
+        try:
+            return recall_returns.read(self._connection(), memory_ids)
+        except DB_ERRORS as exc:
+            raise MemoryStoreReadError('Recall returns could not be read.') from exc
+
+    def delivery_revision(self, memory_id: str | None = None):
+        from daecore.memory.canonical import recall_returns
+
+        return self.publication_epoch(), *recall_returns.delivery_revision(self._connection(), memory_id)
+
+    def delivery_page(self, record_id: str, *, limit: int, after: tuple[str, int] | None = None):
+        """One page of delivered links and the position from which to continue."""
+        return _returns.delivery_page(self._connection(), record_id, limit=limit, after=after)
 
     def query_occurrence_count_for_record(self, record_id: str) -> int:
         """Exact retained delivered-query count naming ``record_id``."""

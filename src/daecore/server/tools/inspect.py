@@ -44,8 +44,9 @@ def inspect(
     include: Annotated[Sequence[InspectSection], Field(description=(
         'Distinct requested sections; [] requests no explicit expansion. Small useful context may appear '
         'automatically; more names available omitted sections. Memory: events (this page\'s '
-        'projected history, total and cursor); delivered_queries (recent completed response deliveries, '
-        'not proof of host use, and whether each was a distinct recall return); lineage (paged correction '
+        'projected history, total and cursor); delivered_queries (every reply Daecore wrote with it, not proof '
+        'the app used it, newest first, with its asking app, rank and whether it was a distinct return); '
+        'lineage (paged correction '
         'relationships across the retained component, '
         'including merge branches and the dates and reasons of corrections whose predecessors were forgotten); '
         'hashes (revision and citation target bindings, and an '
@@ -61,8 +62,8 @@ def inspect(
         'other lane are invalid_request.'
     ))] = (),
     cursor: Annotated[str | None, Field(description=(
-        'The preceding reply\'s cursor. Keep id and include unchanged. Omit to start. Events, lineage, bodies '
-        'and code_references share one cursor; finished sections do not restart.'
+        'The preceding reply\'s cursor. Keep id and include unchanged. Omit to start. Events, lineage, bodies, '
+        'delivered_queries and code_references share one cursor; finished sections do not restart.'
     ))] = None,
     body: Annotated[bool, Field(description=(
         "Show the item's own text; false leaves it out. A memory's text comes on its first page only."
@@ -82,16 +83,14 @@ def inspect(
     and edit tokens, or an indexed passage, file or heading. With links=true,
     list its connections.
 
-    Use for exact wording, correction history, provenance, notes or edit
-    tokens. Find ids with `recall`, `browse` or `recent_context`; follow
+    Use for exact wording, provenance or edit tokens. Find ids with `recall`, `browse` or `recent_context`; follow
     connections with `explore_link`.
 
     Effective use: request ["lineage", "bodies"] to see how a memory changed:
     correction reasons, dates and branches, and every other retained wording;
     ["provenance", "events"] for authorship; ["occurrence"] for passage
     location. Follow `cursor`
-    until absent. Events, lineage, bodies and
-    code_references share it; bodies page up to 32 whole records toward 24,000 bytes,
+    until absent; every paged section shares it, and bodies page up to 32 whole records toward 24,000 bytes,
     dated in `body_dates`. links=true lists its citations and written links both ways, followed or
     not, with status, reasons and repairs; `explore_link` also walks
     replacements and outlines, up to 3 hops.
@@ -103,6 +102,8 @@ def inspect(
     - An imported memory names its `source_path` and `section_path`; a piece
       of a longer file adds `piece`: its `number` of `count` and the
       `previous_id` and `next_id` pieces.
+    - A saved memory's first page shows `last_returned_by_recall`, `times_returned_by_recall` and
+      `distinct_returns`; `browse` defines them.
     - `correction` separates the immediate `replaced_by` from the resolved
       `current_id`, and its events carry each correction's id and reason.
     - A citation shows `status` unless it is current, the file it cites
@@ -142,8 +143,8 @@ def inspect(
     start again without it. Similar content is never substituted.
 
     Sources are snapshots: check live files when currency matters. Dates and
-    hashes establish neither currency nor truth. Read-only: an inspection
-    never counts as a recall return.
+    hashes establish neither currency nor truth. Read-only, and never a
+    recall return.
     """
 
     from daecore.evidence_identity import EvidenceIdentityError
@@ -220,6 +221,7 @@ def inspect(
             calendar = process_calendar()
             execution = execute_inspection(
                 request, show=calendar.show, lineage_after=pager.lineage_after, sections=sections,
+                delivery_cursor=pager.delivery_cursor, first_page=pager.page is None,
                 bodies_after=pager.bodies_after, bodies_limit=pager.bodies_limit,
             )
             payload = execution.response.inspection or {}
@@ -237,7 +239,7 @@ def inspect(
         failure = (exc.code, str(exc))
         hits = 0
     except InvalidContinuation as exc:
-        failure = ('invalid_cursor', str(exc))
+        failure = (exc.code, str(exc))
         hits = 0
     except (EvidenceIdentityError, StaleEvidenceReference) as exc:
         # Each cause carries its own code: malformed, unknown, ambiguous or no longer current.

@@ -14,6 +14,7 @@ from typing import Any, Literal, NotRequired, TypedDict, get_args
 from daecore.agent_use.features import AgentFeatures, current_features
 from daecore.classifier.agent_contract import CLASSIFIER_ONLY_SECTIONS
 from daecore.evidence_dates import ContentDate
+from daecore.memory.canonical.recall_returns import RecallReturnFacts
 from daecore.memory.name_state import FileNameMatch
 from daecore.memory.name_support import NamesDetails
 from daecore.memory.read_facts import MemoryDecisionFacts
@@ -338,7 +339,7 @@ class ImportedPiece(TypedDict):
     next_id: NotRequired[str]
 
 
-class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
+class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, RecallReturnFacts, total=False):
     next: list[NextCall]
     code_references: NamesDetails
     memory_revision: str

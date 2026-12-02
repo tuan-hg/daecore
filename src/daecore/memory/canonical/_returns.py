@@ -210,19 +210,22 @@ def _distinct_returns(conn, links, *, delivered_at: datetime) -> dict[str, int]:
     return counted
 
 
-def query_occurrences_for_record(conn, record_id, *, limit=50):
-    'Retained delivered-query occurrences naming ``record_id``, newest first.'
+def delivery_page(conn, record_id, *, limit, after):
+    """Page every retained link by delivery time and its unique ID, newest first."""
+    if limit < 1:
+        raise ValueError('a delivery page needs a positive limit')
+    time_key = padded_time_sql('o.created_at')
+    boundary = f'AND ({time_key}, l.link_id) < (?, ?) ' if after is not None else ''
     rows = conn.execute(
-        'SELECT o.payload AS payload, l.final_rank AS final_rank, '
+        f'SELECT {time_key} AS time_key, l.link_id, o.payload AS payload, l.final_rank AS final_rank, '
         'l.score_kind AS score_kind, l.counted AS counted '
         'FROM query_result_links l '
         'JOIN query_occurrences o ON o.occurrence_id = l.occurrence_id '
-        'WHERE l.memory_id = ? '
-        f'ORDER BY {padded_time_sql("o.created_at")} DESC, l.link_id DESC LIMIT ?',
-        (record_id, max(0, int(limit))),
+        f'WHERE l.memory_id = ? {boundary}ORDER BY time_key DESC, l.link_id DESC LIMIT ?',
+        (record_id, *(after or ()), limit + 1),
     ).fetchall()
     out: list[dict[str, Any]] = []
-    for row in rows:
+    for row in rows[:limit]:
         occurrence = json.loads(row['payload'])
         out.append({
             'occurrence_id': occurrence.get('occurrence_id'),
@@ -234,7 +237,8 @@ def query_occurrences_for_record(conn, record_id, *, limit=50):
             'score_kind': row['score_kind'],
             'counted': bool(row['counted']),
         })
-    return out
+    following = (rows[limit - 1]['time_key'], rows[limit - 1]['link_id']) if len(rows) > limit else None
+    return out, following
 
 
 def query_occurrence_count_for_record(conn, record_id):

@@ -29,6 +29,7 @@ INSPECTION_TIMES = (
     ('events', 'rows', '[]', 'metadata', 'added', '[]', 'at'),
     ('events', 'rows', '[]', 'metadata', 'citations', '[]', 'at'),
     ('delivered_queries', 'rows', '[]', 'created_at'),
+    ('recall_returns', 'last_returned_by_recall'),
     ('occurrence', 'created_at'), ('occurrence', 'updated_at'),
     ('occurrence', 'corpus_date'),
     # Stored metadata: the times Daecore wrote into it.

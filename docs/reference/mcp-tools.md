@@ -1361,13 +1361,14 @@ Reading the reply:
 
 Read one item by id: a memory's whole body, history, notes, citations and edit tokens, or an indexed passage, file or heading. With links=true, list its connections.
 
-Use for exact wording, correction history, provenance, notes or edit tokens. Find ids with `recall`, `browse` or `recent_context`; follow connections with `explore_link`.
+Use for exact wording, provenance or edit tokens. Find ids with `recall`, `browse` or `recent_context`; follow connections with `explore_link`.
 
-Effective use: request ["lineage", "bodies"] to see how a memory changed: correction reasons, dates and branches, and every other retained wording; ["provenance", "events"] for authorship; ["occurrence"] for passage location. Follow `cursor` until absent. Events, lineage, bodies and code_references share it; bodies page up to 32 whole records toward 24,000 bytes, dated in `body_dates`. links=true lists its citations and written links both ways, followed or not, with status, reasons and repairs; `explore_link` also walks replacements and outlines, up to 3 hops.
+Effective use: request ["lineage", "bodies"] to see how a memory changed: correction reasons, dates and branches, and every other retained wording; ["provenance", "events"] for authorship; ["occurrence"] for passage location. Follow `cursor` until absent; every paged section shares it, and bodies page up to 32 whole records toward 24,000 bytes, dated in `body_dates`. links=true lists its citations and written links both ways, followed or not, with status, reasons and repairs; `explore_link` also walks replacements and outlines, up to 3 hops.
 
 Reading the reply:
 - A retained memory's first page returns its whole body even when retired, with origin, dates, citations and active notes. Copy `memory_revision` into edits; a note edit also names its `note_id`. `state` describes retention, not truth.
 - An imported memory names its `source_path` and `section_path`; a piece of a longer file adds `piece`: its `number` of `count` and the `previous_id` and `next_id` pieces.
+- A saved memory's first page shows `last_returned_by_recall`, `times_returned_by_recall` and `distinct_returns`; `browse` defines them.
 - `correction` separates the immediate `replaced_by` from the resolved `current_id`, and its events carry each correction's id and reason.
 - A citation shows `status` unless it is current, the file it cites (`target_path`) and `moved_to` when that file probably moved. `support` names known citation problems and their repair route, or says the lookup was unavailable.
 - `support.code_references.missing` counts written code names no check has found since `since`; ["code_references"] lists them with spellings, workspaces, dates and exact-move hints. `workspace_offset` and `workspaces_total` describe split groups; `total` counts distinct references. Check current code before correcting.
@@ -1379,7 +1380,7 @@ Reading the reply:
 
 Refusals: a malformed or wrong-kind id (`invalid_id`): copy the id exactly from a read reply. Nothing you can read has the id (`not_found`): check it and its workspaces against the reply that returned it; if that reply is old, recall again. An erased memory is not found too. Nothing current has it (`stale_id`): its source changed, so recall again for a current id. An ambiguous prefix (`ambiguous_id`): give more characters. A repeated section or one from the other lane, or an argument the view does not take (`invalid_request`): fix `include` or drop the argument. A cursor whose state changed (`cursor_stale`, `invalid_cursor`): start again without it. Similar content is never substituted.
 
-Sources are snapshots: check live files when currency matters. Dates and hashes establish neither currency nor truth. Read-only: an inspection never counts as a recall return.
+Sources are snapshots: check live files when currency matters. Dates and hashes establish neither currency nor truth. Read-only, and never a recall return.
 
 <details>
 <summary>Input schema (Click to expand)</summary>
@@ -1394,7 +1395,7 @@ Sources are snapshots: check live files when currency matters. Dates and hashes 
       "type": "boolean"
     },
     "cursor": {
-      "description": "The preceding reply's cursor. Keep id and include unchanged. Omit to start. Events, lineage, bodies and code_references share one cursor; finished sections do not restart.",
+      "description": "The preceding reply's cursor. Keep id and include unchanged. Omit to start. Events, lineage, bodies, delivered_queries and code_references share one cursor; finished sections do not restart.",
       "type": "string"
     },
     "id": {
@@ -1403,7 +1404,7 @@ Sources are snapshots: check live files when currency matters. Dates and hashes 
     },
     "include": {
       "default": [],
-      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (recent completed response deliveries, not proof of host use, and whether each was a distinct recall return); lineage (paged correction relationships across the retained component, including merge branches and the dates and reasons of corrections whose predecessors were forgotten); hashes (revision and citation target bindings, and an imported memory's file and piece hashes); bodies (exact wording of every other memory in its correction history, earlier or later, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity); code_references (every exact missing code reference, its workspaces and observation dates, paged). Lineage, bodies and code_references apply to owned memory only. Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details). Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
+      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (every reply Daecore wrote with it, not proof the app used it, newest first, with its asking app, rank and whether it was a distinct return); lineage (paged correction relationships across the retained component, including merge branches and the dates and reasons of corrections whose predecessors were forgotten); hashes (revision and citation target bindings, and an imported memory's file and piece hashes); bodies (exact wording of every other memory in its correction history, earlier or later, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity); code_references (every exact missing code reference, its workspaces and observation dates, paged). Lineage, bodies and code_references apply to owned memory only. Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details). Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
       "items": {
         "enum": [
           "events",

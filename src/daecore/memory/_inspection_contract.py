@@ -29,16 +29,32 @@ class DisconnectedSourceReference(StaleEvidenceReference):
 class InvalidContinuation(ValueError):
     """The supplied continuation token is not one this surface issued."""
 
+    code = 'invalid_cursor'
+
+
+class DeliveryHistoryChanged(InvalidContinuation):
+    """A delivery page was requested after its underlying rows changed."""
+
+    code = 'cursor_stale'
+
 
 def events_cursor(reference: str, *, offset: int, classifier_installed: bool) -> str:
     """One opaque continuation token — never a set of caller-tunable offsets.
 
     It is bound to the record it pages, so it cannot be replayed against another one.
     """
+    return _cursor(reference, classifier_installed, events_offset=offset)
+
+
+def delivery_cursor(reference, classifier_installed, after, binding):
+    return _cursor(reference, classifier_installed, delivery_after=after, delivery_binding=binding)
+
+
+def _cursor(reference, classifier_installed, **position):
     payload = {
         'v': _CURSOR_VERSION,
         'reference': reference,
-        'events_offset': offset,
+        **position,
         'classifier_installed': classifier_installed,
     }
     raw = json.dumps(payload, sort_keys=True, separators=(',', ':'))
@@ -66,6 +82,15 @@ def decode_cursor(cursor: str | None) -> dict[str, Any]:
             'continuation token was issued under a different pagination '
             'layout; call inspect again without a cursor'
         )
+    if 'delivery_after' in payload or 'delivery_binding' in payload:
+        from daecore.time_utils import sortable_time
+
+        after = payload.get('delivery_after')
+        if (not isinstance(after, list) or len(after) != 2 or not isinstance(after[0], str)
+                or sortable_time(after[0]) != after[0] or not isinstance(payload.get('reference'), str)
+                or type(after[1]) is not int or not 0 < after[1] < 2**63
+                or not isinstance(payload.get('delivery_binding'), list) or 'events_offset' in payload):
+            raise InvalidContinuation('invalid delivery position; call inspect again without a cursor')
     return payload
 
 

@@ -136,7 +136,7 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_delivered_query_history_discloses_its_bounded_tail(store):
+def test_delivered_query_history_pages_to_its_oldest_link(store):
     from datetime import timedelta
 
     from daecore.memory.evidence_inspection import (
@@ -148,7 +148,7 @@ def test_delivered_query_history_discloses_its_bounded_tail(store):
     record = store.remember('retained query history', now=base).record
     total = _QUERY_OCCURRENCE_LIMIT + 7
     for index in range(total):
-        at = base + timedelta(seconds=index)
+        at = base + timedelta(seconds=index // 3)
         store.record_return(
             response_id=f'response-{index}',
             occurrence={'schema_version': 1, 'occurrence_id': f'occ_{index}',
@@ -158,13 +158,21 @@ def test_delivered_query_history_discloses_its_bounded_tail(store):
                     'score_kind': 'hybrid_fused', 'selection_confident': True}], now=at,
         )
 
-    payload = inspect_evidence(record.id, store=store)['delivered_queries']
+    first = inspect_evidence(record.id, store=store)
+    payload = first['delivered_queries']
+    assert first['recall_returns'] == {'last_returned_by_recall': format_time(at),
+                                       'times_returned_by_recall': total, 'distinct_returns': 1}
 
     assert payload['total'] == _QUERY_OCCURRENCE_LIMIT + 7
     assert payload['returned'] == _QUERY_OCCURRENCE_LIMIT
     assert payload['truncated'] is True
     assert [row['occurrence_id'] for row in payload['rows']] == [f'occ_{index}' for index in range(total - 1, 6, -1)]
     assert all(row['final_rank'] == 1 for row in payload['rows'])
+    following = inspect_evidence(record.id, store=store, options=InspectionOptions(cursor=payload['continuation']))
+    assert 'recall_returns' not in following
+    tail = following['delivered_queries']
+    assert [row['occurrence_id'] for row in tail['rows']] == [f'occ_{index}' for index in range(6, -1, -1)]
+    assert tail['total'] == total and tail['truncated'] is False and 'continuation' not in tail
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

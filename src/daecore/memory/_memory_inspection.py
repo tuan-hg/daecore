@@ -7,7 +7,13 @@ from typing import Any
 
 from daecore.classifier.inputs import input_digest, memory_input
 from daecore.classifier.labels import label_payload
-from daecore.memory._inspection_contract import events_cursor
+from daecore.memory._inspection_contract import (
+    DeliveryHistoryChanged,
+    InvalidContinuation,
+    delivery_cursor,
+    events_cursor,
+    require_cursor_reference,
+)
 from daecore.memory.citation_upkeep import citation_facts
 from daecore.memory.correction_dates import first_recorded_at
 from daecore.memory.correction_state import retirement_review
@@ -51,6 +57,8 @@ class MemoryView:
     events_limit: int
     events_offset: int
     delivered_limit: int
+    delivery_page: dict
+    first_page: bool
     include_bodies: bool = False
     show: Callable | None = None
     lineage_after: int | str | None = None
@@ -116,8 +124,10 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
     payload['watched_files'] = _watched_files(store, record, events, undone) if tracked else []
     payload['read_state'] = [observation.memory_revision]
     payload['annotations'] = _annotations_payload(record)
-    payload['delivered_queries'] = _delivered_queries_payload(
-        store, record.id, limit=view.delivered_limit, rows=view.reads('delivered_queries'))
+    if record.is_owned and view.first_page:
+        payload['recall_returns'] = store.recall_return_facts([record.id])[record.id]
+    if view.first_page or view.delivery_page:
+        payload['delivered_queries'] = _delivered_queries_payload(store, observation, view)
     payload.update(_owned_history(store, observation, read=read, view=view)
                    if record.is_owned else _mirrored_piece(store, record, read))
     return payload
@@ -326,31 +336,33 @@ def _chain_bodies(store, record: MemoryRecord, read, *, after: str = '', limit: 
     }
 
 
-def _delivered_queries_payload(store, memory_id: str, *, limit: int, rows: bool = True) -> dict[str, Any]:
-    """Bounded newest delivered queries plus their exact retained count, or the count alone.
-
-    An occurrence proves the daemon completed its response write, not that
-    the host received or used it. ``counted`` marks a link that was a
-    distinct recall return.
-    """
-    empty = {'total': 0, 'returned': 0, 'truncated': False, 'rows': []}
-    reader = getattr(store, 'query_occurrences_for_record', None)
-    if not callable(reader):
-        return empty
-    counter = getattr(store, 'query_occurrence_count_for_record', None)
+def _delivered_queries_payload(store, observation, view) -> dict[str, Any]:
+    """The count alone, or each delivery in stable newest-first order."""
+    memory_id = observation.record.id
+    token = view.delivery_page
+    require_cursor_reference(token, memory_id)
     try:
-        if not rows and callable(counter):
-            return {'total': int(counter(memory_id))}
-        found = reader(memory_id, limit=limit)
-        total = int(counter(memory_id)) if callable(counter) else len(found)
-    except Exception:  # noqa: BLE001 — inspection degrades, never breaks
-        return {**empty, 'unavailable': True}
-    return {
-        'total': total,
-        'returned': len(found),
-        'truncated': total > len(found),
-        'rows': found,
-    }
+        total = store.query_occurrence_count_for_record(memory_id)
+        if not view.reads('delivered_queries'):
+            return {'total': total}
+        # Keyset pages stay in place under new replies; the binding catches a change to this memory's own links.
+        binding = ([observation.memory_revision, *store.delivery_revision(memory_id)]
+                   if token or total > view.delivered_limit else [])
+        if token and token['delivery_binding'] != binding:
+            raise DeliveryHistoryChanged('delivery history changed; call inspect again without a cursor')
+        rows, after = store.delivery_page(memory_id, limit=view.delivered_limit, after=token.get('delivery_after'))
+    except InvalidContinuation:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- a failed history read is explicitly unavailable
+        if token:
+            from daecore.memory.canonical.errors import MemoryStoreReadError
+
+            raise MemoryStoreReadError('Delivery history could not be read. Retry this page.') from exc
+        return {'unavailable': True}
+    section = {'total': total, 'returned': len(rows), 'truncated': after is not None, 'rows': rows}
+    if after is not None:
+        section['continuation'] = delivery_cursor(memory_id, view.classifier_installed, after, binding)
+    return section
 
 
 __all__ = ['MemoryView', 'inspect_memory']

@@ -244,7 +244,9 @@ def test_delivery_history_refuses_query_text_and_stores_none(store):
     assert "query" not in {row[1] for row in conn.execute("PRAGMA table_info(query_occurrences)")}
     (payload,) = conn.execute("SELECT payload FROM query_occurrences").fetchone()
     assert "query" not in json.loads(payload)
-    assert [sorted(row) for row in store.database.query_occurrences_for_record(record.id)] == [[
+    rows, after = store.database.delivery_page(record.id, limit=50)
+    assert after is None
+    assert [sorted(row) for row in rows] == [[
         "counted", "created_at", "final_rank", "focus", "occurrence_id", "requester",
         "retrieval_identity", "score_kind",
     ]]
