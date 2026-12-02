@@ -40,11 +40,10 @@ Results can be unconfirmed:
   selection with its reason.
 
 Unconfirmed results keep a valid reranker's order if there is one, and the
-first-stage order otherwise. They carry no calibrated confidence, and a memory
-they return earns no
-[lifecycle credit](architecture/memory.md#understand-lifecycle-without-treating-it-as-a-score),
-the use that keeps it active. Status, Doctor and result notices say what is
-available; keep that distinction when comparing results.
+first-stage order otherwise. They carry no calibrated confidence. A saved memory
+in such a reply can add a [recall return](architecture/memory.md#recall-returns)
+but cannot add a distinct return. Status, Doctor and result notices say what
+is available.
 
 A query that exceeds a configured ranking model's query window is refused with
 `query_too_long` before searching. Shorten it or split independent questions;

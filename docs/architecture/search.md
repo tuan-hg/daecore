@@ -200,8 +200,8 @@ not invent filler to reach a target size.
 
 The minimum of three keeps a reply from shrinking to one result when the top score
 improves, and the ceiling of 20 limits context size. A strong leading result cannot
-carry a weak one past that minimum, and a result below the threshold earns no
-lifecycle credit.
+carry a weak one past that minimum. A saved memory below the confidence threshold
+can appear in a reply without adding a distinct return.
 
 The 75% figure is a selection threshold, not a measure of accuracy. The estimate
 describes passage relevance under the labeling rules used to fit the mapping. It
@@ -220,8 +220,8 @@ ranked items. It fills a short selection to 3 if that many candidates exist.
 Unconfirmed selection returns up to 10 eligible candidates, retaining a valid
 reranker's order when one exists and using fusion order otherwise. When the query
 embedder did not run, so keyword matching alone found them, it returns up to 3.
-It applies no additional relevance cutoff and grants no lifecycle credit. CLI
-search caps the selected list at 10.
+It applies no additional relevance cutoff. Unconfirmed replies can add a
+[recall return](memory.md#recall-returns). CLI search caps the selected list at 10.
 
 The MCP `recall` request has no result-count argument. A longer query does not
 request more results. Neither
@@ -348,8 +348,7 @@ names what is known, with the same code in every tool: `invalid_id` for text tha
 is not an id a read tool returns, `not_found` for an id or prefix that names
 nothing the reader can see, such as an erased memory, a passage a reindex
 replaced or a mistyped id, and `stale_id` for an id that still matched but whose
-passage was gone by the time it was read. These reads do not award the lifecycle credit
-that a qualifying completed recall response can earn for owned memory.
+passage was gone by the time it was read. These exact reads leave recall-return facts unchanged.
 
 Finally, earlier states are read from retained history, not reconstructed.
 `inspect` shows what a memory replaced and why, with the earlier wording on

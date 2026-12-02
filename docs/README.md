@@ -53,7 +53,7 @@ reports a problem, it names the next step, usually on a line that starts with
 - [Architecture](architecture/README.md)
   - [How search works](architecture/search.md): scope, ranking, fallbacks and
     exact reads.
-  - [How memory works](architecture/memory.md): saving, corrections, lifecycle and
+  - [How memory works](architecture/memory.md): saving, corrections, recall returns and
     imports.
   - [Storage and recovery](architecture/storage.md): encryption, checkpoints,
     transfer and failure recovery.

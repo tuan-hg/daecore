@@ -245,8 +245,8 @@ when it calls for a repair.
 `daecore status` shows recent agent activity, saved memories and agent memory,
 the documents in each workspace, and the RAM, GPU memory and disk space Daecore
 uses, with a warning when retained files need attention. `daecore status -v`
-adds each model, a breakdown of memory and disk use, tool use and those retained
-files.
+adds each model, a breakdown of memory and disk use, tool use, retained files
+and the number of current saved memories returned by recall in the last 30 days.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/status-mobile-dark.png">
@@ -393,7 +393,7 @@ retrieval quality.
 - [Moving to another device](moving.md): export memories and add them elsewhere.
 - [How search works](architecture/search.md): scope, ranking, fallbacks and exact
   reads.
-- [How memory works](architecture/memory.md): saving, corrections, lifecycle and
+- [How memory works](architecture/memory.md): saving, corrections, recall returns and
   agent memory.
 - [Documents and indexing](architecture/documents.md): how workspace documents are
   read, indexed and kept in step with their files.

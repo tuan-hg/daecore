@@ -24,8 +24,8 @@ The file captures one point in time. After the move, the two devices are indepen
 not reach the other. To bring later memories over, export again.
 
 [Storage and recovery](architecture/storage.md#moving-memories-between-devices) explains how export and import carry
-and check each memory, and [How memory works](architecture/memory.md#understand-lifecycle-without-treating-it-as-a-score)
-explains how an import affects a memory's lifecycle.
+and check each memory. [Recall returns](architecture/memory.md#recall-returns)
+explains which counts the destination keeps.
 
 ## Before you start
 
@@ -103,5 +103,4 @@ afterwards, see [troubleshooting](troubleshooting.md#setup-refuses-a-cloud-synce
   problems with an export, an import or a move.
 - [Storage and recovery](architecture/storage.md#moving-memories-between-devices):
   what export and import keep, convert and check for each memory.
-- [How memory works](architecture/memory.md#understand-lifecycle-without-treating-it-as-a-score):
-  how an import affects a memory's lifecycle.
+- [Recall returns](architecture/memory.md#recall-returns): where a newly imported saved memory's counts start.

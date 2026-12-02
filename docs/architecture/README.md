@@ -168,7 +168,7 @@ in the background; `storage.index.name_inventory` owns its encrypted file cache
 and completion records. `name_presence` owns code-file eligibility and exact
 matching, while `named_references` extracts candidates from written memory.
 Incomplete scans supply no absence evidence. These observations do not change
-search ranking or memory lifecycle.
+search ranking or recall returns.
 
 Disk admission shares one standard-library-only helper for free-space
 observations and requirements grouped by volume. Each operation owns its

@@ -51,7 +51,7 @@ erased, and with `--json` lists each one.
 
 A filter uses these `fetch_stats` JSON fields: `origin_workspace`,
 `recorded_from`, `recorded_to`, `created_by`, `contributed_by`, `contains`,
-`match`, `state`, `lifecycle` and `tier`.
+`match` and `state`. Recall-return fields are available for listing and counting only.
 
 - A client name in `created_by` or `contributed_by` matches the stored name or
   that name's first word, so `cursor` also selects `cursor-vscode`. Add

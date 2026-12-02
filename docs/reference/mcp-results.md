@@ -201,7 +201,9 @@ query.
 - Diagnostic hashes, raw scores and delivery logs need their `include` sections,
   even in a small reply.
 - Inspecting any kept memory returns its own full body, including wording a
-  correction replaced, without `include` or a continuation.
+  correction replaced, without `include` or a continuation. For a saved memory
+  the first page also shows its [recall returns](../architecture/memory.md#recall-returns).
+  To see individual deliveries, request `delivered_queries` and follow its cursor.
 - `include=["bodies"]` adds the wording of every other memory in its correction
   history; those records can also be inspected by their own ids.
 - A source neighborhood known to be empty adds no context block; a failed lookup
@@ -263,8 +265,9 @@ Ids written in an owned memory body or active note are mentions: `mem_`, `imp_`,
   names as a mention: a citation to a retired memory reads `gone`, and the
   correction itself records the replacement.
 
-When `support` flags a citation, check the source, then repair it with
-`update_citations`:
+Before relying on a memory with a flagged citation, check the source. If the
+check is inconclusive, leave the memory unchanged. When the source establishes
+what changed, choose the repair below. Use `update_citations` for citation edits.
 
 | Status | Repair |
 |---|---|
@@ -320,14 +323,17 @@ is kept by its agent and has none.
 - **What to do.** Check the current code before deciding the claim is outdated.
   `inspect` with `include: ["code_references"]` lists each reference and its
   workspaces. A correction clears the warning and starts new observations for
-  its replacement; a note alone does not. The warning changes neither ranking
-  nor tier. `browse` with `where: {"code_references": "flagged"}` lists every
-  flagged memory, and `fetch_stats` counts them.
+  its replacement. A note alone does not clear it. The warning leaves search
+  ranking unchanged. `browse` with `where: {"code_references": "flagged"}` lists
+  flagged memories, and `fetch_stats` counts them.
 
 ### Review queues
 
-`health` reads its two review queues only when `include` names them, and
-`daecore memory health` shows both:
+`health` previews five memories per requested queue. `next` opens the complete
+ordered list on `health`, starting with those same rows. Follow its cursor to
+the end. If the queue changes, restart the list. `daecore memory health` shows
+the first three in each order, and `-v` shows all. Each saved item carries
+[the three recall-return facts](../architecture/memory.md#recall-returns).
 
 - **`code_references`** counts:
   - the flagged memories;
@@ -337,8 +343,8 @@ is kept by its agent and has none.
   - references the last check found inconclusive (`inconclusive`), because a
     file being saved could hold them.
 
-  `health` shows the first five flagged memories, most recently missing first,
-  and says `complete: false` until the first check publishes.
+  Memories sort by latest recall return, then most recently missing reference,
+  then ID. `complete: false` means scan coverage is incomplete, as before the first check publishes.
   `daecore memory health` also counts the references out of view: what the
   checks can see changed in a way that could hide them.
   `daecore memory health -v` and `health` with `telemetry` count the references
@@ -348,14 +354,21 @@ is kept by its agent and has none.
   gone, probably moved or unresolved. Unresolved means the cited target is
   missing or hidden from this reader, as when its source or workspace is
   disconnected, so check access before removing the citation. Pending
-  evaluation is separate. `health` gives the first five memories holding them,
-  owned first, worst first, then newest, each with the repair its worst citation
-  needs, and its `next` names the `browse` call that lists them all.
-  `daecore memory health -v` lists every one.
+  evaluation is separate. Each item gives a repair for its worst citation.
+  Saved memories come first, then worse flags (gone, changed, unresolved,
+  moved), latest recall return, newest memory and ID. In either queue, a
+  memory never returned stays in the list, after those with a return at that
+  step.
 
-These counts describe indexed support, not verified truth. While a forget is due
-but not yet applied, both leave citations out rather than read memory it will
-erase, and `health` names the queue it could not read.
+These counts describe indexed support. Check the source before relying on a
+flagged claim. While a forget is due, the queues can be unavailable.
+An unavailable queue reports why its count is unknown. An empty queue has a
+known count of zero. The `telemetry` section and the CLI Composition panel
+also show current saved memories returned by recall in the last 30 days and
+how many were returned to an agent app other than the one that saved them.
+The latter is out of memories with both a recorded saving app and a return
+to an agent app. Command-line saves and returns are outside this fraction.
+The number with an unknown saving app is shown separately.
 
 ## Follow corrections without treating old wording as current
 
@@ -397,11 +410,9 @@ again, consider the note, then decide whether the correction still makes sense.
 - Never shorten, make up or automatically refresh these tokens without
   reviewing the changed evidence.
 
-`updated_at`, shown when it differs from `created_at`, is the time of the
-memory's last recorded action, including a recall that returned it for
-lifecycle credit. Adding a note or changing citations leaves it unchanged. It is
-not an edit time: compare `memory_revision` to learn whether the state you
-reviewed changed.
+`updated_at`, shown when it differs from `created_at`, records actions such as
+a reaffirmation. Recall, notes and citation edits leave it unchanged. Compare
+`memory_revision` to learn whether the state you reviewed changed.
 
 ## Distinguish a new decision from undo
 

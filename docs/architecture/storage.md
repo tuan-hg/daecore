@@ -442,7 +442,7 @@ each project named by the saved records, events and corrections. Its ID and labe
 describe attribution. Document access depends on this device’s registered folders.
 Agent memory becomes saved memory with its references converted. It keeps a
 project when every contributing note belongs to that project. Repeat saves and
-adoption events retain authorship. Usage, attention credit and agent connections stay local. Each
+adoption events retain authorship. Recall returns and agent connections stay local. Each
 device keeps its own forget ledger. An export taken before a forget can still
 contain the forgotten memory, and an intentional later save of the same words
 starts a new incarnation of that memory.

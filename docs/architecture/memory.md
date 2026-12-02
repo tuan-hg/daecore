@@ -8,7 +8,7 @@ imported source disappears. This page follows those transitions. The
 [MCP reference](../reference/mcp-tools.md) describes the tools and their exact
 arguments.
 
-**On this page:** [Save](#save-information-worth-retaining) · [Corrections](#correct-the-claim-that-is-already-saved) · [Lifecycle](#understand-lifecycle-without-treating-it-as-a-score)
+**On this page:** [Save](#save-information-worth-retaining) · [Corrections](#correct-the-claim-that-is-already-saved) · [Recall returns](#recall-returns) · [Review queues](#review-flagged-memories)
 
 ## Save information worth retaining
 
@@ -46,7 +46,7 @@ indentation and other spacing remain significant.
 A new save action with the same current content reuses the record and records a
 reaffirmation. With the same host runtime, arguments and workspace, an identical
 tool call within the retry window replays its earlier committed result, without
-writing or refreshing lifecycle state. Sessions of the same host runtime, such
+writing again. Sessions of the same host runtime, such
 as Claude Code, share that replay scope. If the saved result has since changed, the reply
 states that this retry wrote nothing and shows its current state, naming the
 correction and reason when a correction caused the change. An unavailable
@@ -232,7 +232,7 @@ then refused if empty or longer than 256 characters.
 
 Use `annotate_memory` when the core claim still stands but needs an additional
 condition, qualification or warning. Notes leave the body,
-ranking and lifecycle state unchanged. They can be added to owned or imported
+search ranking and recall returns unchanged. They can be added to owned or imported
 memory; a document passage must be corrected at its source. Notes have a bounded
 active set, and editing or withdrawing an existing note uses its revision
 information so another writer's change is not silently overwritten. Citation
@@ -242,39 +242,53 @@ a memory leaves its notes on the retired memory, where inspection still shows
 them. The correction reply counts them in `notes_left`; fold what still holds
 into the replacement or add it to the replacement as a new note.
 
-## Understand lifecycle without treating it as a score
+## Recall returns
 
-Owned memory has an effective `short` or `long` tier and an `active` or `dormant`
-lifecycle state. These are derived from recorded events and deadlines, rather
-than a relevance score that decays on every read. Creation, arrival of a new
-memory from another device, exact reaffirmation and qualifying returned evidence
-can reset the dormancy clock. An exact match in an export file leaves the clock
-unchanged, as does an annotation. The labels describe the
-record's lifecycle, not whether its claim is correct or whether it should rank
-above another passage.
+The first page of `inspect` shows three facts for each saved memory:
 
-Repeated qualifying returns on separate days can promote a record to the longer
-tier, and later qualifying use can renew it. The policy also lets that promotion
-expire. Dormancy breaks the accumulated active period; a later qualifying event
-can make the record active again with a fresh period. This is a time-based
-policy over each owned revision's own history, not a competition in which a
-fixed population limit forces older records out.
+| Field | What it measures |
+|---|---|
+| `last_returned_by_recall` | The latest recorded reply that listed this memory at ranks 1 through 20, or null if none did. |
+| `times_returned_by_recall` | How many such replies listed it. A reply that listed it twice counts once. |
+| `distinct_returns` | How many confident replies listed its exact current wording as a confident result at ranks 1 through 10, at least 24 hours after its previous distinct return. |
 
-Being returned is a narrower event than merely being considered by search. The
-response recorder observes a completed response write and validates the exact
-delivered payload. Lifecycle credit also requires a current owned revision, a
-confident selection, a qualifying final rank and enough time since its previous
-credit. A record changed or retired before credit is committed cannot redirect
-that credit to its replacement. Recording the delivery and any qualifying
-lifecycle change is one store transaction.
+A completed first-page reply from recall or command-line search can count even
+when its results were unconfirmed. Command-line search returns at most ten.
+Cursor pages and exact reads such as `browse` and `inspect` add nothing to
+these facts. Recording happens after the reply is written. An interrupted
+recording can leave a gap. Earlier versions recorded only confident replies,
+and earlier distinct returns retain the spacing rules in effect at the time.
+A delivery tells you what Daecore wrote, not whether the app used it.
 
-This evidence proves only that the response was written. It does not prove that
-the host read it, the agent used it, or the task succeeded. Lower-ranked or
-unconfirmed evidence can be recorded as delivered without earning lifecycle
-credit. Exact reads such as `browse` and `inspect` do not earn it. Dormant memory
-still participates in reactive recall; retirement, consent and other eligibility
-checks are separate. A useful older decision can therefore be found without
-pretending that age alone makes it irrelevant.
+Each saved memory has its own history on this device. A correction that
+creates new wording starts at zero. A correction into an existing memory
+keeps that memory's returns. The same rule applies when moving memories
+between devices. A recall leaves the memory's wording, revision and
+`updated_at` unchanged. Imported agent memory has no recall-return facts.
+
+To list saved memories that recall has never returned, use `browse` with
+`query: {"where": {"times_returned_by_recall": {"max": 0}}}`. Add
+`"include": ["record_facts"]` inside `query` to see the facts on each row.
+With `fetch_stats`, group by `recall_returns_to_client` to count memories per
+asking app. A memory returned to two apps appears in both buckets. For
+individual replies, include
+`delivered_queries` in `inspect` and follow its cursor.
+
+## Review flagged memories
+
+Before relying on a memory with a support flag, check the source or code.
+Correct the memory if the evidence shows it wrong. If it holds, repair its
+citation or acknowledge missing code references as appropriate. An
+inconclusive check leaves the memory unchanged. The same check applies if an
+agent chooses to repair another flagged memory it encounters.
+
+On a review pass, work both queues in order. The citation queue puts saved
+memories before imported ones, then sorts by worst flag (gone, changed,
+unresolved, moved), latest recall return, newest memory and ID. The code
+reference queue sorts by latest recall return, most recently missing reference
+and ID. At the recall-return step, memories never returned follow those with
+a return. See [review queues](../reference/mcp-results.md#review-queues) for
+the previews and how to reach the last item.
 
 ## Keep agent memory connected to its source
 
@@ -282,7 +296,7 @@ Daecore syncs agent memory from connected sources in the supported hosts' dedica
 memory locations. This is separate from indexing your workspace
 documents and from reading host instruction files, skills or conversation
 logs. Mirrored records retain their provider and source identity. They are
-mirrors of source content, not owned memories with the same lifecycle rules.
+mirrors of source content and have no recall-return facts.
 See the [integration guide](../integrations/README.md) for the supported host
 connections.
 
