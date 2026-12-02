@@ -287,8 +287,7 @@ class Snapshot:
 
     def flagged_names(self):
         """The memories a missing code name flags, read once per snapshot and reused while unchanged."""
-        from daecore.memory.name_support import flagged_queue
-        from daecore.retrieval.name_history import current_name_support
+        from daecore.memory.name_support import current_name_support, flagged_queue
 
         if self._flagged is None:
             view = current_name_support(self.reader) if self.reader is not None else None

@@ -152,7 +152,7 @@ def test_health_lists_the_citations_every_workspace_read_counts_while_one_is_una
 
     # An unavailable workspace's files are hidden from every read with all workspaces, health's queue included.
     assert statistics['links']['citations']['unresolved'] == health['citations']['unresolved'] == 1
-    assert len(listed['items']) == health['citations']['needs_rechecking'] == 1
+    assert len(listed['citations']['recheck']) == health['citations']['needs_rechecking'] == 1
 
 def test_body_citation_coverage_counts_the_records_its_filter_lists(served):
     source = _remember(served, 'The guide supports this body.', (WS, 'docs/guide.md'))

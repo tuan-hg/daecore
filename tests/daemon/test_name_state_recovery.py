@@ -12,15 +12,12 @@ from daecore.config import load_authority, resolve_workspace_policy
 from daecore.daemon_process.name_observation import observe_names
 from daecore.memory import name_state
 from daecore.memory.name_state import ABSENCE_SECONDS
+from daecore.memory.name_support import current_name_support, read_names_upkeep
 from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
-from daecore.retrieval.name_history import (
-    current_name_support,
-    read_names_upkeep,
-    reconcile_name_history,
-)
+from daecore.retrieval.name_history import reconcile_name_history
 from daecore.storage.index.connections import open_db, open_db_readonly
 from daecore.workspace.filesystem import root_identity
 from daecore.workspace.registry import Registry, WorkspaceEntry, load_registry, save_registry
@@ -419,7 +416,6 @@ def test_an_out_of_view_name_is_shown_and_leaves_health_green(prepared_workspace
     import copy
 
     from daecore.cli.commands.memory.health import render_memory_health
-    from daecore.retrieval.name_history import read_names_upkeep
     from tests.cli.test_memory_health import REPORT
     from tests.term.streams import Utf8Pipe
 

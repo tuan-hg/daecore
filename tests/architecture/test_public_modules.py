@@ -253,6 +253,7 @@ PUBLIC_MODULES = {
         'daecore.memory.name_files',
         'daecore.memory.name_round',
         'daecore.memory.name_support',
+        'daecore.memory.review_queues',
         'daecore.memory.forget',
         'daecore.memory.index_projection',
         'daecore.memory.mirrored_documents',

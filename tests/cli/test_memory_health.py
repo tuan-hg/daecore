@@ -16,6 +16,7 @@ from tests._helpers.evidence_ids import mem_ref
 from tests.term.streams import Utf8Pipe
 
 FLAGGED = [{'id': mem_ref(f'flagged-{index}'), 'status': 'gone' if index < 2 else 'changed',
+            'last_returned_by_recall': None, 'times_returned_by_recall': 0, 'distinct_returns': 0,
             'opening': f'Memory number {index} opens like this…'} for index in range(5)]
 SHOWN_IDS = dict(zip((item['id'] for item in FLAGGED),
                      abbreviate_many([item['id'] for item in FLAGGED], minimum=DISPLAY_BODY_LENGTH), strict=True))
@@ -23,6 +24,9 @@ SHOWN_IDS = dict(zip((item['id'] for item in FLAGGED),
 REPORT = {
     'observed_at': '2026-10-27T17:00:00-05:00',
     'code_references': {'state': 'available', 'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0,
+                        'memories': [{'id': row['id'], 'missing': 2, 'since': '2026-11-19T09:00:00Z',
+                                      'last_returned_by_recall': None, 'times_returned_by_recall': 0,
+                                      'distinct_returns': 0} for row in FLAGGED],
                         'inconclusive': 0, 'not_tracked': 0},
     'citations': {'state': 'available', 'memories': FLAGGED,
                   'counts': {'needs_rechecking': 6, 'gone': 2, 'changed': 4, 'unresolved': 0, 'moved': 0, 'pending': 0,
@@ -70,9 +74,10 @@ def test_the_worklist_comes_first_and_lists_a_few_memories_by_their_opening():
     # Worst first, each under the id agents see in tool replies.
     assert len(SHOWN_IDS[FLAGGED[0]['id']]) == len('mem_') + DISPLAY_BODY_LENGTH
     assert lines[start + 2] == f"    {SHOWN_IDS[FLAGGED[0]['id']]}  removed  Memory number 0 opens like this…"
-    assert lines[start + 4] == f"    {SHOWN_IDS[FLAGGED[2]['id']]}  changed  Memory number 2 opens like this…"
-    assert lines[start + 5] == '    … 2 more · `daecore memory health -v` for details'
-    assert lines[start + 6] == '    fix: ask your agent to recheck the citations Daecore flagged'
+    assert lines[start + 3] == '      Last returned by recall: never · Times returned by recall: 0 · Distinct returns: 0'
+    assert lines[start + 6] == f"    {SHOWN_IDS[FLAGGED[2]['id']]}  changed  Memory number 2 opens like this…"
+    assert lines[start + 8] == '    … 2 more · `daecore memory health -v` for details'
+    assert lines[start + 9] == '    fix: ask your agent to recheck the citations Daecore flagged'
     assert lines[-1].startswith('▲ 52 usable memories · 6 citations to recheck')
 
 
@@ -91,9 +96,13 @@ def test_unresolved_sources_are_named_in_the_attention_count():
 
 
 def test_missing_names_are_distinct_from_citation_repairs():
-    lines = _screen(_changed(code_references={**REPORT['code_references'], 'flagged_memories': 3}))
-    assert any('3 memories with missing code references' in line for line in lines)
-    assert '3 memories with missing code references' in lines[-1]
+    report = _changed(code_references={**REPORT['code_references'], 'flagged_memories': 5})
+    lines = _screen(report)
+    for verbose, number in ((False, 3), (True, 5)):
+        rows = [line for line in _screen(report, verbose=verbose) if '2 missing since' in line]
+        assert [line.split()[0] for line in rows] == [SHOWN_IDS[item['id']] for item in FLAGGED[:number]]
+    assert any('5 memories with missing code references' in line for line in lines)
+    assert '5 memories with missing code references' in lines[-1]
 
 
 def test_code_references_say_which_published_check_they_come_from():
@@ -217,7 +226,11 @@ def test_an_unreadable_section_is_named_and_the_report_is_incomplete():
 
 def _run(monkeypatch, capsys, report, **arguments):
     monkeypatch.setattr('daecore.status.snapshot.setup_absent', lambda: False)
-    monkeypatch.setattr(health, 'build_memory_health', lambda: report)
+    def build(*, queue_limit):
+        assert queue_limit == (None if arguments.get('json') or arguments.get('verbose') else 3)
+        return report
+
+    monkeypatch.setattr(health, 'build_memory_health', build)
     code = health.cmd_health(SimpleNamespace(**{'json': False, 'verbose': False, **arguments}))
     return code, capsys.readouterr().out
 

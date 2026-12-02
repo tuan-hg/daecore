@@ -194,8 +194,11 @@ def test_disabling_the_project_that_holds_a_path_sets_it_aside_with_its_history(
     assert counts(state) == states() and names(state) == () and state.store.database.name_reviews((record.id,)) == kept
 
 
-def test_the_queue_lists_the_most_recent_disappearance_first_by_the_date_listings_show(observed):
-    """A memory's place in the review queue is the date its count shows: when the last of its names went."""
+def test_each_flag_carries_the_date_of_its_latest_missing_name(observed):
+    from daecore.memory.review_queues import code_reference_queue
+    from daecore.workspace.registry import save_registry
+
+    save_registry(observed.registry)
     earlier = observed.store.remember('Use `old_a.py`.', now=NOW).record
     later = observed.store.remember('Use `old_b.py`.', now=NOW).record
     round_(observed, NOW.timestamp() + 1, {'old.py', 'OldAPI', 'old_a.py', 'old_b.py'})
@@ -205,10 +208,11 @@ def test_the_queue_lists_the_most_recent_disappearance_first_by_the_date_listing
     with _reading(observed) as (reader, view):
         queue = view.queue()
         shown = names_count(view.missing(reader.get_record(later.id)))
-    assert [(memory.id, memory.missing_at) for memory in queue.flagged] == [
-        (later.id, NOW.timestamp() + 201),
-        *sorted((record.id, NOW.timestamp() + 101) for record in (earlier, observed.record))]
+    assert {memory.id: memory.missing_at for memory in queue.flagged} == {
+        later.id: NOW.timestamp() + 201, earlier.id: NOW.timestamp() + 101, observed.record.id: NOW.timestamp() + 101}
     assert shown == {'missing': 1, 'since': '2026-10-20T00:03:21Z'}
+    page = code_reference_queue(observed.store, config=observed.store.authority_config)
+    assert [row['id'] for row in page.rows] == [later.id, *sorted((earlier.id, observed.record.id))]
 
 
 def test_a_name_a_file_being_written_could_hold_is_inconclusive(observed):

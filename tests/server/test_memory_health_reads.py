@@ -59,9 +59,8 @@ def test_creator_health_consumes_all_group_pages_including_late_unknowns(served)
 def test_names_upkeep_stops_after_a_record_batch_and_remains_readable(served, monkeypatch):
     from dataclasses import replace
 
-    from daecore.memory.name_support import NameSupportRead
+    from daecore.memory.name_support import NameSupportRead, read_names_upkeep
     from daecore.request_deadline import ReadBudgetExceeded, read_budget
-    from daecore.retrieval.name_history import read_names_upkeep
     from daecore.workspace.registry import load_registry, save_registry
     from tests._helpers.name_rounds import publish_round
 

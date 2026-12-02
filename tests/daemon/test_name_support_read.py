@@ -5,12 +5,12 @@ from dataclasses import replace
 
 from daecore.daemon_process import name_observation
 from daecore.memory.name_state import ABSENCE_SECONDS
+from daecore.memory.name_support import current_name_support
 from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
 from daecore.retrieval.name_history import (
-    current_name_support,
     current_observation_epoch,
     reconcile_name_history,
 )

@@ -20,10 +20,9 @@ from daecore.memory.name_state import (
     root_parts,
     target_key,
 )
-from daecore.memory.name_support import NamesHealth
+from daecore.memory.name_support import current_name_support
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.name_presence import NameMatcher
-from daecore.request_deadline import check_read_budget, read_budget
 from daecore.retrieval.corpus_date import GitState
 from daecore.retrieval.name_moves import NameMoves
 from daecore.storage.database import DB_ERRORS
@@ -205,52 +204,6 @@ def current_observation_epoch() -> str | None:
     return observation_epoch(pid, process_start_token(pid))
 
 
-def current_name_support(reader):
-    """The published code name results a read sees, within its store snapshot; None when the project registry
-    cannot be read. No workspace path is probed on this path."""
-    from daecore.memory.name_support import NameSupportRead
-    from daecore.workspace.registry import load_registry_cached
-
-    try:
-        registry = load_registry_cached()
-    except (OSError, ValueError):
-        return None
-    return NameSupportRead(reader, registry=registry)
-
-
-@read_budget()
-def read_names_upkeep(store, *, config, recent: list | None = None) -> NamesHealth:
-    """Count current, visible memories' names by state with the ordinary read predicate.
-
-    ``recent`` receives ``(record_id, name, since)`` for each recently missing name.
-    Every count is None when the project registry cannot be read. Only owned
-    memories are tracked, and a reader may always see them, so no import consent
-    bounds the count.
-    """
-    from daecore.memory.support_reads import upkeep_snapshot
-
-    with upkeep_snapshot(store, None, config=config, withdrawals_only=True) as (reader, _index):
-        totals = count_names(reader, current_name_support(reader), recent=recent)
-    check_read_budget()
-    return totals
-
-
-def count_names(reader, view, *, recent: list | None = None) -> NamesHealth:
-    """``read_names_upkeep``'s counts, within a snapshot ``view`` already reads, with when the check they
-    come from was published: every count None when the results could not be read."""
-    totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'awaiting_check', 'inconclusive', 'not_tracked',
-                            'out_of_view'))
-    if view is None:
-        return {**totals, 'published_at': None}
-    totals = dict.fromkeys(totals, 0)
-    for batch in reader.iter_record_batches(batch_size=128):
-        check_read_budget()
-        page = view.counts((record for record in batch if record.is_current and not record.pending_winner_for),
-                           recent=recent)
-        totals = {key: totals[key] + page[key] for key in totals}
-    return {**totals, 'published_at': view.round.published_at()}
-
-
 # Readers' acknowledgments that a memory stays valid although written names
 # disappeared: machine-local name history, like the observations they answer.
 
@@ -337,4 +290,4 @@ def change_name_reviews(
 
 
 __all__ = ['reconcile_name_history', 'observation_epoch', 'current_observation_epoch',
-           'current_name_support', 'read_names_upkeep', 'count_names', 'NameReviewError', 'change_name_reviews']
+           'NameReviewError', 'change_name_reviews']

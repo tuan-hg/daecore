@@ -12,10 +12,12 @@ from pydantic import Field
 
 from daecore import exception_text, read_posture
 from daecore.health_readiness import HEALTH_READINESS_META_KEY, HealthReadiness
+from daecore.memory.review_queues import ReviewQueue
 from daecore.server._utils import _memory_health_block
 from daecore.server.lifecycle import get_context
 from daecore.server.notices import tool_notice
 from daecore.server.packets import HealthPacket, PendingToolResult, envelope
+from daecore.server.reads.pagination import PageError, decode_cursor, encode_cursor
 from daecore.server.tool_runtime import mcp_tool_guard
 
 logger = logging.getLogger(__name__)
@@ -34,72 +36,35 @@ def _number(value, convert):
         return None
 
 
-def _citation_block(resolved_index_path) -> dict:
-    """Citations to recheck and the first memories holding one, owned first, worst first, newest first.
-    Read afresh on every request; errors propagate so the caller names the block."""
-    from daecore.memory.citation_upkeep import empty_backlog, read_citation_upkeep
+def _queue_block(queue, path, *, offset, telemetry):
+    from daecore.memory.review_queues import citation_queue, code_reference_queue
 
-    flagged = []
     context = get_context()
+    options = {'config': context.config(), 'offset': offset, 'limit': QUEUE_SHOWN}
     with context.inspection_store() as store:
-        if store is None:
-            # No memory yet holds a citation.
-            return empty_backlog()
-        block = dict(read_citation_upkeep(store, resolved_index_path, config=context.config(), flagged=flagged))
-    if flagged:
-        block['recheck'] = [{**item['repair'], **({'annotations': item['annotations']} if 'annotations' in item else {})}
-                            for item in flagged[:QUEUE_SHOWN]]
-        if len(flagged) > QUEUE_SHOWN:
-            block['recheck_more'] = len(flagged) - QUEUE_SHOWN
-    return block
-
-
-def _names_block(*, telemetry: bool = False) -> dict:
-    """The owned memories a code name gone from every project flags, the first of them shown, most recently
-    missing first, and the references awaiting a check or the last check was inconclusive for, all from one
-    snapshot of the published check; with ``telemetry``, also the references no project ever held and those a
-    lasting change in what a check sees may hide. The queue is reused while every fact it was read from is
-    unchanged."""
-    from daecore.memory.name_support import flagged_queue
-    from daecore.memory.records.annotations import annotation_previews, note_preview_block
-    from daecore.memory.support_reads import upkeep_snapshot
-    from daecore.retrieval.name_history import count_names, current_name_support
-    from daecore.time_utils import calendar, shown_epoch
-
-    figures = ('awaiting_check', 'inconclusive', *(('not_tracked', 'out_of_view') if telemetry else ()))
-    context = get_context()
-    shown = []
-    with context.inspection_store() as store:
-        if store is None:
-            # No memory yet writes a code name.
-            return {'flagged_memories': 0, 'recently_missing': 0, 'complete': True, **dict.fromkeys(figures, 0)}
-        with upkeep_snapshot(store, None, config=context.config(), withdrawals_only=True) as (reader, _index):
-            view = current_name_support(reader)
-            if view is None:
-                # A project registry that cannot be read leaves the queue unknown, which is not an empty one.
-                raise RuntimeError('the project registry could not be read')
-            queue = flagged_queue(view)
-            for memory in queue.flagged[:QUEUE_SHOWN]:
-                observation = reader.observe_record(memory.id)
-                notes = note_preview_block(annotation_previews(observation.record)) if observation else None
-                shown.append({'id': memory.id, 'missing': len(memory.names),
-                              'since': shown_epoch(memory.missing_at, calendar()),
-                              **({'annotations': notes} if notes is not None else {})})
-            counts = count_names(reader, view)
-    block = {'flagged_memories': len(queue.flagged), 'recently_missing': counts['recently_missing'],
-             'complete': queue.complete, **{key: counts[key] for key in figures}}
-    if counts['published_at'] is not None:
-        block['published_at'] = shown_epoch(counts['published_at'], calendar())
-    if shown:
-        block['review'] = shown
-    return block
+        if queue == 'citations':
+            page = citation_queue(store, path, **options)
+            block = dict(page.counts)
+            if page.rows:
+                block['recheck'] = [{**row['repair'], **{k: v for k, v in row.items()
+                                                        if k not in ('id', 'repair', 'content')}} for row in page.rows]
+            if more := page.total - offset - len(page.rows):
+                block['recheck_more'] = more
+        else:
+            page = code_reference_queue(store, **options)
+            if page.counts['flagged_memories'] is None:
+                raise ValueError('the project registry could not be read')
+            block = {k: v for k, v in page.counts.items() if telemetry or k not in ('not_tracked', 'out_of_view')}
+            if page.rows:
+                block['review'] = page.rows
+    return page, block
 
 
 def _names_coverage() -> dict:
     """The operator's names figures without the review queue, from a pass over every memory: references
     awaiting a check, references the last check of some project was inconclusive for, references no project
     ever held, and references out of view."""
-    from daecore.retrieval.name_history import read_names_upkeep
+    from daecore.memory.name_support import read_names_upkeep
     from daecore.time_utils import calendar, shown_epoch
 
     figures = ('awaiting_check', 'inconclusive', 'not_tracked', 'out_of_view')
@@ -150,19 +115,6 @@ def _breach_notice() -> dict | None:
             'action': 'Run daecore doctor.'}
 
 
-def _queue_next(block: str) -> dict:
-    """The browse call that lists a review queue whole."""
-    from daecore.link_contract import SUPPORT_PRIORITY
-
-    if block == 'citations':
-        return {'tool': 'browse', 'arguments': {'query': {'where': {
-            'id_prefix': ['mem_', 'imp_'],
-            'links': [{'kind': 'cites', 'direction': 'out', 'status': list(SUPPORT_PRIORITY)}]}}, 'workspaces': 'all'},
-            'reason': 'Every memory holding a citation to recheck.'}
-    return {'tool': 'browse', 'arguments': {'query': {'where': {'code_references': 'flagged'}}},
-            'reason': 'Every memory whose code references went missing.'}
-
-
 @mcp_tool_guard('health')
 def health(
     include: Annotated[Sequence[HealthBlock], Field(description=(
@@ -170,6 +122,10 @@ def health(
         "five memories and a `next` that lists them all; `telemetry`, the operator's figures. Omit for the "
         'service diagnosis alone.'
     ))] = (),
+    queue: Annotated[ReviewQueue | None, Field(
+        description='List this whole queue in order, five memories per page. Omit include.')] = None,
+    cursor: Annotated[str | None, Field(
+        description='Use the cursor from next with the same queue. Omit to start again.')] = None,
     ctx: Context | None = None,
 ) -> HealthPacket:
     """Report whether Daecore can serve: memory and document search
@@ -220,7 +176,7 @@ def health(
       (`gone`, `changed`, probably `moved`, or `unresolved`: missing or
       hidden here, so check before removing; `pending` is not yet judged),
       and `recheck` gives the first five memories holding them, owned first,
-      worst first, then newest, each with the repair its worst citation
+      worst flag, latest recall return, then newest memory, each with the repair its worst citation
       needs: the citation, its file, the repair tool and its revision
       tokens, as recall's `support` shows them.
     - `code_references` counts `flagged_memories`, owned memories whose
@@ -229,14 +185,26 @@ def health(
       names the last check was inconclusive for (`inconclusive`); `complete`
       is false until the first check publishes its results, when nothing can
       be flagged yet, and `published_at` says when the counted results were
-      published. `review` gives the first five flagged memories, most
-      recently missing first, with how many names each is `missing` and
+      published. `review` gives the first five flagged memories, latest recall return first, then most recently missing, with how many names each is `missing` and
       `since` when; one notice then explains the flag.
+    - Saved items show the three recall return facts defined by `browse`. Follow `next` to list a queue from its first memory.
     - A memory listed with notes carries `annotations` counting them. A
       queue that could not be read is named in `notices`; a count that could
       not be read is null. During an integrity breach nothing is read but
       the breach.
     """
+    if queue is not None or cursor is not None:
+        try:
+            if not queue or include:
+                raise PageError('invalid_request', 'give a queue without include to read its pages',
+                                field='include' if include else 'queue')
+            token = decode_cursor(cursor, kind='health_queue', opaque_position=True)
+            if token and (token['request'] != queue or type(token['after']) is not int or token['after'] < 0):
+                raise PageError('invalid_cursor', 'use the cursor with the queue that issued it')
+            return _report(frozenset((queue,)), listing=True, token=token)
+        except PageError as exc:
+            return PendingToolResult(envelope('health', outcome='refused', duration_ms=0, ok=False, code=exc.code,
+                                              error=str(exc), field=exc.field, retryable=exc.code == 'cursor_stale'))
     blocks = frozenset(include)
     view = read_posture.current()
     if view is None:
@@ -248,7 +216,7 @@ def health(
     return deepcopy(report)
 
 
-def _report(blocks: frozenset[str]) -> PendingToolResult:
+def _report(blocks: frozenset[str], *, listing=False, token=None) -> PendingToolResult:
     """The service diagnosis, with the requested blocks."""
     from daecore.server.scoping import memory_only_home
 
@@ -277,7 +245,8 @@ def _report(blocks: frozenset[str]) -> PendingToolResult:
     unreadable = ('an integrity check is refusing reads' if reads_refused is not None
                   else 'the memory store is locked' if readiness['memory'] == 'locked'
                   else None if readable else 'no readable index holds the support judgments')
-    _queues(packet, blocks, profile.resolved_index_path if readable else None, notices, unreadable=unreadable)
+    _queues(packet, blocks, profile.resolved_index_path if readable else None, notices, unreadable=unreadable,
+            listing=listing, token=token)
     if notices:
         packet['notices'] = notices
     memory_only = memory_only_home() if reads_refused is None else False
@@ -422,14 +391,7 @@ def _models(packet: dict, notices: list) -> None:
                         'action': 'Run daecore doctor.'})
 
 
-# Each review queue: its reader, and the notice naming it when it cannot be read.
-# Each block's reader takes the index and every requested block.
-_QUEUES = (('citations', lambda path, _blocks: _citation_block(path), 'citation_queue_unavailable'),
-           ('code_references', lambda _path, blocks: _names_block(telemetry='telemetry' in blocks),
-            'code_reference_queue_unavailable'))
-
-
-def _queues(packet: dict, blocks: frozenset[str], index_path, notices: list, *, unreadable: str | None) -> None:
+def _queues(packet: dict, blocks: frozenset[str], index_path, notices: list, *, unreadable, listing, token) -> None:
     """The requested review queues and the operator's names figures; one that cannot be read is named,
     with ``unreadable`` as the reason when none can be."""
     from daecore.request_deadline import ReadBudgetExceeded
@@ -439,21 +401,30 @@ def _queues(packet: dict, blocks: frozenset[str], index_path, notices: list, *, 
             notices.append(tool_notice(code, reason=reason))
 
     calls = []
-    for block, read, unavailable in _QUEUES:
+    offset = token['after'] if token else 0
+    for block, unavailable in (('citations', 'citation_queue_unavailable'),
+                               ('code_references', 'code_reference_queue_unavailable')):
         if block not in blocks:
             continue
         if unreadable is not None:
             unread(unavailable, unreadable)
             continue
         try:
-            packet[block] = read(index_path, blocks)
+            page, packet[block] = _queue_block(block, index_path, offset=offset, telemetry='telemetry' in blocks)
         except (ReadBudgetExceeded, Exception) as exc:  # noqa: BLE001 - one queue never hides the rest of health
             if not read_posture.active():
                 logger.warning('the %s queue could not be read', block, exc_info=True)
             unread(unavailable, exception_text.reason(exc))
             continue
-        if packet[block].get('recheck') or packet[block].get('review'):
-            calls.append(_queue_next(block))
+        if token and token['state'] != page.state:
+            raise PageError('cursor_stale', 'the review queue changed; restart without a cursor')
+        after = offset + len(page.rows) if listing else 0
+        if after < page.total:
+            cursor = encode_cursor(block, page.state, after, kind='health_queue')
+            if listing:
+                packet['cursor'] = cursor
+            calls.append({'tool': 'health', 'arguments': {'queue': block, 'cursor': cursor},
+                          'reason': 'Continue this review queue.' if listing else 'List this whole review queue.'})
     # With its queue, the code reference block already holds the operator's figures.
     if 'telemetry' in blocks and 'code_references' not in blocks:
         if unreadable is not None:

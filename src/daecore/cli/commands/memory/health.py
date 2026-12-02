@@ -29,6 +29,7 @@ def cmd_health(args) -> int:
     from daecore.status.snapshot import setup_absent
 
     as_json = bool(getattr(args, 'json', False))
+    verbose = bool(getattr(args, 'verbose', False))
     if setup_absent():
         from _daecore_entry import NOT_SET_UP
 
@@ -38,7 +39,8 @@ def cmd_health(args) -> int:
             term.precondition(NOT_SET_UP, 'setup', stream=sys.stdout)
         return exit_codes.FAILED
     with nullcontext() if as_json else term.waiting('Checking memory health'):
-        ok, report = machine.guard_json_call(build_memory_health, enabled=as_json)
+        ok, report = machine.guard_json_call(lambda: build_memory_health(queue_limit=None if verbose or as_json else _SHOWN),
+                                             enabled=as_json)
     if not ok or report is None:
         return exit_codes.FAILED
     complete = report_complete(report)
@@ -46,13 +48,31 @@ def cmd_health(args) -> int:
         machine.emit_document({'ok': complete,
                                **({} if complete else {'error': 'some sections could not be read'}), **report})
     else:
-        render_memory_health(report, verbose=bool(getattr(args, 'verbose', False)))
+        render_memory_health(report, verbose=verbose)
     return exit_codes.OK if complete else exit_codes.PARTIAL
 
 
 def _nonzero(parts, dot: str) -> str:
     """The parts worth saying: a zero count is left out."""
     return f' {dot} '.join(f'{count:,} {label}' for count, label in parts if count)
+
+
+def _work_list(items, total, *, verbose, stream, dot):
+    from daecore.evidence_identity import DISPLAY_BODY_LENGTH, abbreviate_many
+
+    shown = items if verbose else items[:_SHOWN]
+    ids = abbreviate_many([item['id'] for item in shown], minimum=DISPLAY_BODY_LENGTH)
+    for identity, item in zip(ids, shown, strict=True):
+        reason = (f"{_REASONS[item['status']]:<7}  {item['opening']}" if 'status' in item else
+                  f"{item['missing']} missing since {term.format_when(item['since'])}")
+        term.paragraph(f"{identity}  {reason}", indent=4, stream=stream)
+        if 'last_returned_by_recall' in item:
+            last = term.format_when(item['last_returned_by_recall']) if item['last_returned_by_recall'] else 'never'
+            term.paragraph(f"Last returned by recall: {last} {dot} Times returned by recall: {item['times_returned_by_recall']} "
+                           f"{dot} Distinct returns: {item['distinct_returns']}", indent=6, stream=stream)
+    if total > len(shown):
+        term.paragraph(f"… {total - len(shown):,} more {dot} {term.for_details('daecore memory health -v')}",
+                       indent=4, stream=stream, copy=True)
 
 
 def _render_attention(citations, *, verbose: bool, stream, dot: str) -> int:
@@ -70,20 +90,8 @@ def _render_attention(citations, *, verbose: bool, stream, dot: str) -> int:
                                    (counts['gone'], 'with a removed source'),
                                    (counts['unresolved'], 'with an unresolved source'),
                                    (counts['moved'], 'with a moved source')), dot), stream=stream)
-        from daecore.evidence_identity import DISPLAY_BODY_LENGTH, abbreviate_many
-
         memories = citations['memories']
-        shown = memories if verbose else memories[:_SHOWN]
-        # The ids agents see in tool replies, so a listed memory can be handed
-        # to one; lengthened only where two listed memories would collide.
-        ids = dict(zip((item['id'] for item in memories),
-                       abbreviate_many([item['id'] for item in memories], minimum=DISPLAY_BODY_LENGTH), strict=True))
-        for item in shown:
-            term.paragraph(f"{ids[item['id']]}  {_REASONS[item['status']]:<7}  {item['opening']}", indent=4,
-                           stream=stream)
-        if len(memories) > len(shown):
-            term.paragraph(f"… {len(memories) - len(shown):,} more {dot} {term.for_details('daecore memory health -v')}",
-                           indent=4, stream=stream, copy=True)
+        _work_list(memories, len(memories) + citations.get('more', 0), verbose=verbose, stream=stream, dot=dot)
         term.fix_hint('ask your agent to recheck the citations Daecore flagged', stream=stream)
     if counts['pending']:
         term.step('info', f"{term.count(counts['pending'], 'citation')} not checked yet", stream=stream)
@@ -146,6 +154,9 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
                   detail='Daecore saw these names after each memory was written, and no check of your projects '
                          'has found them since; review whether each memory still holds',
                   fix='ask your agent to inspect the flagged code references and check their claims', stream=stream)
+        _work_list(names['memories'], flagged, verbose=verbose, stream=stream, dot=dot)
+    elif names.get('complete') is False:
+        term.step('info', 'The first code reference check has yet to publish', stream=stream)
     if names.get('recently_missing'):
         term.step('info', f"{term.count(names['recently_missing'], 'code reference')} missing for under a day",
                   detail='a code reference flags its memory once it has been missing from every workspace for 24 hours',

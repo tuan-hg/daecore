@@ -1,6 +1,7 @@
 """Every read of stored records, their revisions and what is derived from them."""
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -283,11 +284,15 @@ class RecordReads:
 
         require_revisions(self._connection(), expected)
 
-    def observe_records(self) -> list[ObservedMemory]:
-        """Read the full population and its tokens without decoding each body twice."""
+    def observe_records(self, record_ids: Iterable[str] | None = None, *, correction_facts=True) -> list[ObservedMemory]:
+        """Read bodies and edit tokens together, optionally restricted to the named IDs."""
         from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
 
-        documents = self._documents(_OBSERVED_COLUMNS, _UNHELD_RECORDS, (PUBLICATION_EPOCH_KEY,))
+        source, parameters = _UNHELD_RECORDS, [PUBLICATION_EPOCH_KEY]
+        if record_ids is not None:
+            source += ' AND id IN (SELECT value FROM json_each(?))'
+            parameters.append(json.dumps(list(record_ids)))
+        documents = self._documents(_OBSERVED_COLUMNS, source, parameters, correction_facts=correction_facts)
         return [value for row, facts in documents if (value := self._document(row, facts, observed=True)) is not None]
 
     def record_exists(self, record_id: str) -> bool:

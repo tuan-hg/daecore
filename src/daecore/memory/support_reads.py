@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager
 def upkeep_snapshot(store, index_path, *, config, withdrawals_only=False):
     """One passive support read, refused while erasure is owed or advances; with no ``index_path`` it reads
     the store alone and yields no index."""
+    from daecore import read_posture
     from daecore.memory.forget import erasure_convergence_required
     from daecore.storage.database import sql_read_budget
     from daecore.storage.index import connections
@@ -20,6 +21,12 @@ def upkeep_snapshot(store, index_path, *, config, withdrawals_only=False):
         if index_path is None:
             with sql_read_budget((reader._connection(),)):
                 yield reader, None
+        elif (frozen := read_posture.current()) is not None:
+            with frozen.inspection_index() as index:
+                if index is None:
+                    raise RuntimeError('no index holds the support judgments in this read window')
+                with sql_read_budget((reader._connection(), index)):
+                    yield reader, index
         else:
             with closing(connections.open_db_readonly(index_path, allow_wal=True, require_current_schema=True,
                                                       metadata_only=True)) as index:

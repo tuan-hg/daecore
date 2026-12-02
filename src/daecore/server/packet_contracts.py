@@ -542,7 +542,7 @@ class FaultWindowSnapshot(TypedDict):
     complete: bool
 
 
-class CitationRecheck(CitationRepair, total=False):
+class CitationRecheck(CitationRepair, RecallReturnFacts, total=False):
     # A memory's worst citation repair, with the memory's note count.
     annotations: NoteDisclosure
 
@@ -555,7 +555,7 @@ class HealthCitations(CitationBacklog):
     recheck_more: NotRequired[int]
 
 
-class NamesReview(TypedDict):
+class NamesReview(RecallReturnFacts):
     # A flagged memory to review: its id, how many of its code references are missing, and since when
     # no check has found them, as a listing shows it.
     id: str
@@ -572,7 +572,7 @@ class HealthNames(TypedDict, total=False):
     complete: bool
     # When the published check behind these figures was published; absent before any has.
     published_at: str
-    # The first flagged memories, most recently missing first.
+    # The requested page of flagged memories in review order.
     review: list[NamesReview]
     # With the queue or telemetry: references no published check has reached since the memory's text was
     # saved, and references the last check of some workspace was inconclusive for. With telemetry only:
@@ -584,11 +584,13 @@ class HealthNames(TypedDict, total=False):
 
 
 class HealthPacket(ToolPacket):
+    cursor: NotRequired[str]
     next: NotRequired[list[NextCall]]
-    readiness: Readiness
-    content: ContentCounts
-    memory_search: MemorySearchHealth
-    models: dict[str, ModelHealth]
+    # A refused queue cursor carries only the failure envelope.
+    readiness: NotRequired[Readiness]
+    content: NotRequired[ContentCounts]
+    memory_search: NotRequired[MemorySearchHealth]
+    models: NotRequired[dict[str, ModelHealth]]
     # Present only while adaptive selection is unavailable and recall uses its fallback.
     selector: NotRequired[SelectorHealth]
     # The operator's figures, present only when the request asked for telemetry.

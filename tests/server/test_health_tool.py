@@ -16,7 +16,6 @@ from daecore.server.lifecycle import get_context
 from daecore.server.tools.admin import health
 from daecore.storage.index import chunk_projection, connections, generations, metadata, profiles
 from daecore.storage.index.model_policy import EMBED_DIM
-from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -514,43 +513,81 @@ def _citations(packet=None):
                                  for entry in shown['recheck']]}
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
 def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from daecore.memory.records.coordinates import Origin
+    from daecore.status.memory_health import build_memory_health
+    from tests._helpers.evidence_ids import shown
+    from tests._helpers.records import commit_test_records, make_record
+    from tests.server.test_recall_return_selection import deliver
+
     assert _citations() == _backlog()
     observed = []
-    memories = []
-    for number, status in enumerate(('moved', 'gone', 'changed') * 4, start=1):
-        memory_id = 'mem_' + f'{number:02x}' * 32
-        repair = {'status': status, 'memory_id': memory_id, 'memory_revision': ABSENT_REVISION,
-                  'edge_id': 'edge_' + f'{number:02x}' * 8, 'target_id': 'corp_' + '1' * 32,
-                  'tool': 'update_citations'}
-        # Every third memory is imported; a higher number was saved later.
-        memories.append({'id': memory_id, 'status': status, 'content': 'A cited claim.', 'repair': repair,
-                         'owned': number % 3 != 0, 'saved_at': float(number)})
+    start = datetime(2026, 8, 1, tzinfo=UTC)
+    records, flags = [], []
+    for n in range(12):
+        imported = n % 4 == 3
+        # The first two gone memories tie on both dates, so only their IDs separate them.
+        saved = start + timedelta(days=0 if n == 3 or n == 6 else n)
+        record = make_record(f'Cited claim {n}.', created_at=saved, origin=Origin.IMPORTED if imported else Origin.AUTHORED,
+                             **({'origin_subtype': 'codex'} if imported else {}))
+        records.append(record)
+        flags.append({'id': record.id, 'status': ('gone', 'changed', 'moved')[n % 3], 'saved_at': saved.isoformat(),
+                      'entry': {'edge_id': 'edge_' + f'{n:02x}' * 8, 'target_id': records[0].id,
+                                'target_binding': {'incarnation_id': records[0].incarnation_id,
+                                                   'content_revision': records[0].correction_revision_identity}},
+                      'more': False, 'moved_to': None})
 
-    def count(store_conn, index_conn, *, scopes, roots, consent, flagged=None, observe=None):
+    def count(store_conn, index_conn, *, scopes, roots, consent):
         assert roots['ws-test'] == (indexed.repo_root / 'workspace').as_posix()
         assert 'ws-test' in scopes and 'src_' + '0' * 32 not in scopes
         observed.append((store_conn, index_conn))
-        flagged.extend(memories)
-        return _backlog(gone=4, changed=4, moved=4, pending=3, current=3)
+        return _backlog(gone=4, changed=4, moved=4, pending=3, current=3), flags
 
-    monkeypatch.setattr('daecore.memory.citation_upkeep.citation_backlog', count)
-    packet, _ = surfaces(include=['citations'])
-    # The first five to recheck: owned before imported, worst first, then the newest, each with its repair.
-    first = sorted(memories, key=lambda item: (not item['owned'], ('gone', 'changed', 'moved').index(item['status']),
-                                                -item['saved_at']))
-    assert _citations(packet) == {
-        **_backlog(gone=4, changed=4, moved=4, pending=3, current=3),
-        'recheck': [{'memory_id': item['id'][:20], 'status': item['status']} for item in first[:5]],
-        'recheck_more': 7,
-    }
-    assert len(observed) == 1
-    # The reply names the call that lists every memory to recheck.
-    (listing,) = packet['next']
-    assert listing['tool'] == 'browse' and listing['arguments']['query']['where']['links'] == [
-        {'kind': 'cites', 'direction': 'out', 'status': ['gone', 'changed', 'unresolved', 'moved']}]
-    # Without the request, nothing reads the citations.
-    assert 'citations' not in surfaces()[0] and len(observed) == 1
+    with closing(MemoryStore(indexed)) as store:
+        commit_test_records(store.database, records)
+        pop = SimpleNamespace(store=store)
+        deliver(pop, [records[0].id, records[6].id], name='tied', at='2026-09-01T00:00:00Z')
+        deliver(pop, [records[1].id], name='recent', at='2026-09-02T00:00:00Z', rank=20)
+        monkeypatch.setattr('daecore.memory.citation_upkeep.citation_backlog', count)
+        packet, _ = surfaces(include=['citations'])
+        tied = sorted((0, 6), key=lambda n: records[n].id)
+        expected = [*tied, 9, 1, 10, 4, 8, 5, 2, 3, 7, 11]
+        assert _citations(packet) == {
+            **_backlog(gone=4, changed=4, moved=4, pending=3, current=3),
+            'recheck': [{'memory_id': shown(records[n].id), 'status': flags[n]['status']} for n in expected[:5]],
+            'recheck_more': 7,
+        }
+        assert len(observed) == 1
+        assert 'citations' not in surfaces()[0] and len(observed) == 1
+        (listing,) = packet['next']
+        rows = []
+        while listing:
+            assert listing['tool'] == 'health' and listing['arguments']['queue'] == 'citations'
+            page, _ = surfaces(**listing['arguments'])
+            rows.extend(page['citations']['recheck'])
+            listing = next(iter(page.get('next', ())), None)
+        assert rows[:5] == packet['citations']['recheck']
+        cli = build_memory_health(store=store)['citations']['memories']
+        assert [item['id'] for item in cli] == [records[n].id for n in expected]
+        assert [row['memory_id'] for row in rows] == [shown(item['id']) for item in cli]
+        keys = ('last_returned_by_recall', 'times_returned_by_recall', 'distinct_returns')
+        for n, item, row in zip(expected, cli, rows, strict=True):
+            assert {k: item[k] for k in keys if k in item} == {k: row[k] for k in keys if k in row}
+            if records[n].is_owned:
+                assert row['times_returned_by_recall'] == int(n in (0, 1, 6))
+                assert row['distinct_returns'] == int(n in (0, 6))
+                assert (row['last_returned_by_recall'] is None) == (n not in (0, 1, 6))
+            else:
+                assert all(k not in row for k in keys)
+        # The same totals, records and delivery revision, but the index now flags different repairs.
+        flags[0]['status'], flags[1]['status'] = flags[1]['status'], flags[0]['status']
+        assert _served(health(**packet['next'][0]['arguments']))['error']['code'] == 'cursor_stale'
+        flags[0]['status'], flags[1]['status'] = flags[1]['status'], flags[0]['status']
+        deliver(pop, [records[9].id], name='new', at='2026-10-02T00:00:00Z')
+        assert _served(health(**packet['next'][0]['arguments']))['error']['code'] == 'cursor_stale'
 
 
 def test_an_unreadable_citation_count_leaves_the_rest_of_health(indexed, monkeypatch):
@@ -610,11 +647,12 @@ def test_a_recheck_entry_is_enough_to_repair_its_citation(indexed):
     (entry,) = packet['citations']['recheck']
     assert (entry['status'], entry['tool']) == ('gone', 'update_citations')
     # The reply's next call lists the whole queue, and fetch_stats counts the same citations.
-    from daecore.server.tools.browse import browse, fetch_stats
+    from daecore.server.tools.browse import fetch_stats
 
     (listing,) = packet['next']
-    listed = _served(browse(**listing['arguments']))
-    assert [item['id'] for item in listed['items']] == [entry['memory_id']]
+    assert listing['tool'] == 'health'
+    listed = _served(health(**listing['arguments']))
+    assert listed['citations']['recheck'] == [entry]
     counted = _served(fetch_stats(query={'where': {'id_prefix': ['mem_', 'imp_']}, 'reports': ['links']},
                                   workspaces='all'))['links']['citations']
     assert {status: counted.get(status, 0) for status in ('current', 'gone', 'changed', 'moved', 'unresolved',

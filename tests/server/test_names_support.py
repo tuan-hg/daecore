@@ -27,6 +27,9 @@ QUIET = {'flagged_memories': 0, 'recently_missing': 0, 'complete': True, 'awaiti
          'published_at': ANY}
 
 
+NEVER_RETURNED = {'last_returned_by_recall': None, 'times_returned_by_recall': 0, 'distinct_returns': 0}
+
+
 def missing(count):
     """A listing's count of a memory's missing names; one test below pins the date it carries."""
     return {'missing': count, 'since': ANY}
@@ -97,11 +100,12 @@ def test_every_listing_counts_the_missing_names_and_inspect_lists_them(served, m
     health = rendered(tools['health'](include=['code_references']))
     assert health['code_references']['published_at'] == inspected['code_references']['published_at']
     assert health['code_references'] == {**QUIET, 'flagged_memories': 1,
-                                         'review': [{'id': shown(record.id), 'missing': 2, 'since': latest}]}
+                                         'review': [{**NEVER_RETURNED, 'id': shown(record.id), 'missing': 2, 'since': latest}]}
     assert [notice['code'] for notice in health['notices']] == ['missing_code_references']
     # One call lists every flagged memory.
-    assert [(call['tool'], call['arguments']) for call in health['next']] == [
-        ('browse', {'query': {'where': {'code_references': 'flagged'}}})]
+    (listing,) = health['next']
+    assert listing['tool'] == 'health' and listing['arguments']['queue'] == 'code_references'
+    assert rendered(tools['health'](**listing['arguments']))['code_references'] == health['code_references']
 
 
 def test_health_counts_a_name_missing_for_under_a_day_while_no_memory_is_flagged(served):
@@ -174,10 +178,15 @@ def test_inspect_watches_no_path_that_no_enabled_project_holds(served):
     assert rendered(tools['inspect'](id=record.id))['watched_files'] == ['src/old_tool.py']
 
 
-def test_health_shows_the_first_flagged_memories_and_browse_lists_them_all(served):
+def test_health_shows_the_first_flagged_memories_and_browse_lists_them_all(served, monkeypatch):
+    from types import SimpleNamespace
+
     from daecore.memory.annotation_writes import annotate_record
+    from daecore.memory.name_support import NameSupportRead
     from daecore.memory.records.annotations import MORE_NOTES_HINT
+    from daecore.status.memory_health import build_memory_health
     from tests._helpers.memory_revisions import reviewed_revisions
+    from tests.server.test_recall_return_selection import deliver
 
     tools, _, store = served
     records = [remember(served, f'The installer uses `OldInstaller{number}`.') for number in range(7)]
@@ -186,7 +195,33 @@ def test_health_shows_the_first_flagged_memories_and_browse_lists_them_all(serve
     for record in records[::2]:
         annotate_record(store, record.id, content='Checked against the release notes.',
                         expected_revisions=reviewed_revisions(store, record.id))
-    names = rendered(tools['health'](include=['code_references']))['code_references']
+    pop = SimpleNamespace(store=store)
+    ordered = sorted(records, key=lambda record: record.id)
+    deliver(pop, [ordered[-1].id, ordered[-2].id], name='earlier', at='2026-12-01T10:00:00Z')
+    deliver(pop, [ordered[3].id], name='later', at='2026-12-01T11:00:00Z', rank=17)
+    expected = [ordered[3], ordered[-2], ordered[-1], *ordered[:3], ordered[4]]
+    preview = rendered(tools['health'](include=['code_references']))
+    names = preview['code_references']
+    assert [row['id'] for row in names['review']] == [shown(r.id) for r in expected[:5]]
+    assert [(row['times_returned_by_recall'], row['distinct_returns']) for row in names['review']] == [
+        (1, 0), (1, 1), (1, 1), (0, 0), (0, 0)]
+    (opening,) = preview['next']
+    first = rendered(tools['health'](**opening['arguments']))
+    assert first['code_references']['review'] == names['review']
+    (following,) = first['next']
+    last = rendered(tools['health'](**following['arguments']))
+    assert [row['id'] for row in last['code_references']['review']] == [shown(r.id) for r in expected[5:]]
+    assert 'next' not in last and 'cursor' not in last
+    cli = build_memory_health(store=store)['code_references']['memories']
+    assert [{**row, 'id': shown(row['id'])} for row in cli] == names['review'] + last['code_references']['review']
+    # A delivery reorders known flags. Neither finding flags nor counting name coverage needs another scan.
+    for method in ('counts', 'queue'):
+        monkeypatch.setattr(NameSupportRead, method, lambda *args, **kwargs: pytest.fail('rescanned unchanged names'))
+    deliver(pop, [ordered[0].id], name='backdated', at='2026-10-01T00:00:00Z')
+    assert rendered(tools['health'](**following['arguments']))['error']['code'] == 'cursor_stale'
+    assert rendered(tools['health'](queue='citations', cursor=first['cursor']))['error']['code'] == 'invalid_cursor'
+    refreshed = rendered(tools['health'](queue='code_references'))['code_references']
+    assert refreshed['review'][3]['id'] == shown(ordered[0].id)
     assert names['flagged_memories'] == 7 and len(names['review']) == 5
     assert all(item['missing'] == 1 for item in names['review'])
     listed = rendered(tools['browse'](query={'where': {'code_references': 'flagged'}}))
@@ -257,7 +292,7 @@ def test_a_project_the_next_round_could_not_check_keeps_the_published_flag(serve
             assert item['support']['code_references'] == missing(1), name
     health = rendered(tools['health'](include=['code_references']))
     assert health['code_references'] == {**QUIET, 'flagged_memories': 1,
-                                         'review': [{'id': shown(record.id), 'missing': 1, 'since': ANY}]}
+                                         'review': [{**NEVER_RETURNED, 'id': shown(record.id), 'missing': 1, 'since': ANY}]}
     assert rendered(tools['health'](include=['telemetry']))['code_references'] == {
         'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0, 'out_of_view': 0, 'published_at': ANY}
 
@@ -330,12 +365,13 @@ def test_the_operator_count_reads_the_published_check_and_matches_mcp(served):
     from daecore.status.memory_health import build_memory_health
 
     tools, _, store = served
-    remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
     # No daemon runs here: the published check is in the store, so the operator reads it directly.
     assert build_memory_health(store=store)['code_references'] == {
         'state': 'available', 'flagged_memories': 1, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
-        'not_tracked': 0, 'out_of_view': 0, 'recently_missing_references': [], 'published_at': ANY}
+        'not_tracked': 0, 'out_of_view': 0, 'recently_missing_references': [], 'published_at': ANY, 'complete': True,
+        'memories': [{**NEVER_RETURNED, 'id': record.id, 'missing': 1, 'since': ANY}]}
     assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 1
 
 
@@ -780,7 +816,7 @@ def test_health_explains_its_review_once_and_reads_every_figure_with_its_queue(s
 
     both = rendered(tools['health'](include=['code_references', 'telemetry']))
     assert both['code_references'] == {**QUIET, 'flagged_memories': 1, 'not_tracked': 0, 'out_of_view': 0,
-                                       'review': [{'id': shown(record.id), 'missing': 1, 'since': ANY}]}
+                                       'review': [{**NEVER_RETURNED, 'id': shown(record.id), 'missing': 1, 'since': ANY}]}
     assert explained(both) == 1
     # The explanation describes the review; it never changes how the service itself is doing.
     assert both['outcome'] == rendered(tools['health']())['outcome']

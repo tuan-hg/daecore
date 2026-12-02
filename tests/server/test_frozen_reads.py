@@ -131,9 +131,9 @@ def frozen_world(monkeypatch):
     health_reads = []
     count_support = citation_upkeep.citation_backlog
 
-    def observed(*args, **kwargs):
-        health_reads.append(1)
-        return count_support(*args, **kwargs)
+    def observed(store_conn, index_conn, **kwargs):
+        health_reads.append(index_conn)
+        return count_support(store_conn, index_conn, **kwargs)
 
     monkeypatch.setattr(citation_upkeep, 'citation_backlog', observed)
     capability = FrozenReadCapability('update-test', 'a' * 64, at, at + timedelta(hours=1), 20)
@@ -603,12 +603,15 @@ def test_health_upkeep_is_read_once_when_the_window_is_first_asked(frozen_world)
     assert world.health_reads == []
     # The first request for the citation queue reads it through the shared reader, its erasure check included.
     assert 'citations' in internal_packet(world.view.call('health', include=['citations']))
-    assert world.health_reads == [1]
+    pinned = world.health_reads.copy()
+    assert len(pinned) == 1
     assert 'citations' in internal_packet(world.view.call('health', include=['citations']))
-    assert world.health_reads == [1], 'health reopened live evidence instead of using the window report'
+    assert world.health_reads == pinned, 'health reopened live evidence instead of using the window report'
     # The service diagnosis alone reads no queue.
     assert 'citations' not in internal_packet(world.view.call('health'))
-    assert world.health_reads == [1]
+    assert world.health_reads == pinned
+    assert 'citations' in internal_packet(world.view.call('health', queue='citations'))
+    assert world.health_reads == pinned * 2, 'the ordered list must use the very same pinned index snapshot'
 
 
 def test_a_frozen_health_report_adds_the_operator_figures_only_on_request(frozen_world):

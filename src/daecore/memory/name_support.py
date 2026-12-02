@@ -18,6 +18,7 @@ from daecore.memory.name_state import (
     root_parts,
     tracks_code_references,
 )
+from daecore.request_deadline import check_read_budget, read_budget
 from daecore.time_utils import epoch_instant, format_time
 from daecore.workspace.scope import display_label
 
@@ -144,7 +145,7 @@ class QueuedMemory:
 
 @dataclass(frozen=True, slots=True)
 class NamesQueue:
-    """The memories a code name gone from every project flags, most recently missing first.
+    """The memories a code name gone from every project flags.
 
     ``complete`` is false until a check has published a result: then no name can be found missing, and the
     queue is empty.
@@ -234,8 +235,6 @@ class NameSupportRead:
         count (``exhaustive``) counts them. A memory whose names are not
         tracked, such as an imported one, has none of these states.
         """
-        from daecore.request_deadline import check_read_budget
-
         check_read_budget()
         if (record is None or not record.is_current or record.pending_winner_for
                 or not tracks_code_references(record)):
@@ -334,9 +333,9 @@ class NameSupportRead:
         flagged = []
         candidates = self.reader.name_flag_candidates(self.round.round_id)
         for offset in range(0, len(candidates), 400):
-            records = [record for record in map(self.reader.get_record, candidates[offset:offset + 400])
-                       if record is not None and record.is_current and not record.pending_winner_for
-                       and tracks_code_references(record)]
+            batch = self.reader.observe_records(candidates[offset:offset + 400], correction_facts=False)
+            records = [item.record for item in batch if item.record.is_current and not item.record.pending_winner_for
+                       and tracks_code_references(item.record)]
             try:
                 self.prefetch(records)
                 for record in records:
@@ -346,7 +345,6 @@ class NameSupportRead:
                                                      tuple(name.name for name in found.gone)))
             finally:
                 self._release()
-        flagged.sort(key=lambda memory: (memory.missing_at is None, -(memory.missing_at or 0), memory.id))
         return NamesQueue(True, tuple(flagged))
 
     def queue_state(self) -> str:
@@ -355,7 +353,8 @@ class NameSupportRead:
         acknowledgments."""
         reader = self.reader
         facts = (reader.publication_epoch(), reader.query_revision(), reader.name_assertion_revision(),
-                 self.round.round_id, reader.name_review_revision())
+                 self.round.round_id, reader.name_review_revision(),
+                 sorted((key, str(entry.root_path)) for key, entry in self.entries.items()))
         return hashlib.sha256(json.dumps(facts, sort_keys=True, default=str).encode('utf-8')).hexdigest()
 
     def _release(self) -> None:
@@ -385,6 +384,63 @@ def flagged_queue(view: NameSupportRead | None) -> NamesQueue:
     with _reuse_lock:
         _reused = queue
     return queue
+
+
+def current_name_support(reader):
+    """The published code name results a read sees, within its store snapshot; None when the project registry
+    cannot be read. No workspace path is probed on this path."""
+    from daecore.workspace.registry import load_registry_cached
+
+    try:
+        registry = load_registry_cached()
+    except (OSError, ValueError):
+        return None
+    return NameSupportRead(reader, registry=registry)
+
+
+@read_budget()
+def read_names_upkeep(store, *, config, recent: list | None = None) -> NamesHealth:
+    """Count current, visible memories' names by state with the ordinary read predicate.
+
+    ``recent`` receives ``(record_id, name, since)`` for each recently missing name.
+    Every count is None when the project registry cannot be read. Only owned
+    memories are tracked, and a reader may always see them, so no import consent
+    bounds the count.
+    """
+    from daecore.memory.support_reads import upkeep_snapshot
+
+    with upkeep_snapshot(store, None, config=config, withdrawals_only=True) as (reader, _index):
+        totals = count_names(reader, current_name_support(reader), recent=recent)
+    check_read_budget()
+    return totals
+
+
+_last_counts: tuple[str, NamesHealth, tuple] | None = None
+
+
+def count_names(reader, view, *, recent: list | None = None) -> NamesHealth:
+    """``read_names_upkeep``'s counts, within a snapshot ``view`` already reads, with when the check they
+    come from was published: every count None when the results could not be read."""
+    global _last_counts
+    totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'awaiting_check', 'inconclusive', 'not_tracked',
+                            'out_of_view'))
+    if view is None:
+        return {**totals, 'published_at': None}
+    state = view.queue_state()
+    cached = _last_counts
+    if cached is None or cached[0] != state:
+        totals = dict.fromkeys(totals, 0)
+        countdowns = []
+        for batch in reader.iter_record_batches(batch_size=128):
+            check_read_budget()
+            page = view.counts((record for record in batch if record.is_current and not record.pending_winner_for),
+                               recent=countdowns)
+            totals = {key: totals[key] + page[key] for key in totals}
+        check_read_budget()
+        cached = _last_counts = (state, {**totals, 'published_at': view.round.published_at()}, tuple(countdowns))
+    if recent is not None:
+        recent.extend(cached[2])
+    return dict(cached[1])
 
 
 def _date(value):
@@ -442,5 +498,5 @@ def names_count(missing) -> NamesCount | None:
 
 __all__ = ['MissingWorkspace', 'MissingName', 'NameSupportRead', 'NamesAssessment', 'QueuedMemory',
            'NamesQueue', 'flagged_queue', 'NamesCount',
-           'NamesHealth',
+           'NamesHealth', 'read_names_upkeep', 'count_names', 'current_name_support',
            'NamesDetails', 'names_count', 'names_details', 'NAME_DETAILS_TIME_PATHS']

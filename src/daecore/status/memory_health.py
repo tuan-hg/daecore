@@ -27,7 +27,7 @@ _COMPLETE_STATES = frozenset({'available', 'not_applicable'})
 
 
 @read_budget()
-def build_memory_health(*, store=None) -> dict:
+def build_memory_health(*, store=None, queue_limit: int | None = None) -> dict:
     """One report over one store; an unprovisioned store reads as empty memory.
 
     ``store`` is an open store to read instead of opening this account's
@@ -49,8 +49,8 @@ def build_memory_health(*, store=None) -> dict:
     with closing(store) if owned and store is not None else nullcontext():
         return {
             'observed_at': calendar().show(now),
-            'citations': _section(lambda: _citations(store, config)),
-            'code_references': _section(lambda: _names(store, config)),
+            'citations': _section(lambda: _citations(store, config, queue_limit)),
+            'code_references': _section(lambda: _names(store, config, queue_limit)),
             'composition': _section(lambda: _composition(store, now)),
             'age': _section(lambda: _age(store, today)),
             'clients': _section(lambda: _creators(store, 'creator_client')),
@@ -83,10 +83,11 @@ class _NotApplicable(Exception):
     """A section with nothing to read in this installation, which is not a failure."""
 
 
-def _citations(store, config) -> dict:
+def _citations(store, config, limit) -> dict:
     """Every visible citation needing rechecking, and each memory holding one."""
     from daecore.documents.excerpts import bounded_prefix
-    from daecore.memory.citation_upkeep import empty_backlog, read_citation_upkeep
+    from daecore.memory.citation_upkeep import empty_backlog
+    from daecore.memory.review_queues import citation_queue
     from daecore.storage.index import profiles
 
     if store is None:
@@ -96,32 +97,27 @@ def _citations(store, config) -> dict:
     if not profile.exists:
         # Support judgments live in the index; memory alone has none to read.
         raise _NotApplicable('no search index has been built yet')
-    flagged = []  # owned first, worst first, then newest, as MCP health lists them
-    counts = read_citation_upkeep(store, profile.resolved_index_path, config=config, flagged=flagged)
+    page = citation_queue(store, profile.resolved_index_path, config=config, limit=limit)
     memories = []
-    for item in flagged:
+    for item in page.rows:
         text = ' '.join(item['content'].split())
         opening = bounded_prefix(text, OPENING_CHARS)
-        memories.append({'id': item['id'], 'status': item['status'],
+        memories.append({**{k: v for k, v in item.items() if k not in ('content', 'repair', 'annotations')},
+                         'status': item['repair']['status'],
                          'opening': opening if opening == text else opening.rstrip() + '…'})
-    return {'counts': dict(counts), 'memories': memories}
+    return {'counts': page.counts, 'memories': memories, 'more': page.total - len(memories)}
 
 
-def _names(store, config) -> dict:
-    from daecore.retrieval.name_history import read_names_upkeep
+def _names(store, config, limit) -> dict:
+    from daecore.memory.review_queues import code_reference_queue
     from daecore.time_utils import calendar
 
-    if store is None:
-        return {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
-                'not_tracked': 0, 'out_of_view': 0, 'recently_missing_references': []}
     recent = []
-    totals = read_names_upkeep(store, config=config, recent=recent)
-    published = totals.pop('published_at')
-    if published is not None:
-        totals['published_at'] = calendar().show(datetime.fromtimestamp(published, UTC))
+    page = code_reference_queue(store, config=config, limit=limit, recent=recent)
+    totals = page.counts
     # The operator's view of each countdown: what is missing, and since when, the first
     # to flag first. Unknown, like the count, when the names cannot be read.
-    return {**totals, 'recently_missing_references': None if totals['recently_missing'] is None else [
+    return {**totals, 'memories': page.rows, 'recently_missing_references': None if totals['recently_missing'] is None else [
         {'id': record_id, 'reference': name, 'since': calendar().show(datetime.fromtimestamp(since, UTC))}
         for record_id, name, since in sorted(recent, key=lambda entry: (entry[2], entry[0], entry[1]))]}
 

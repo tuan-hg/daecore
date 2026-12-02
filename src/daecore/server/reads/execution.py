@@ -797,7 +797,7 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
     from daecore.agent_use.features import current_features
     from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
     from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
-    from daecore.retrieval.name_history import current_name_support
+    from daecore.memory.name_support import current_name_support
     from daecore.storage.database import ReadPoolRetired
 
     reference = request.reference or ''

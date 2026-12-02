@@ -25,7 +25,7 @@ class RecallHint:
     """
 
     def __init__(self, conn, snapshot, access, *, reader):
-        from daecore.retrieval.name_history import current_name_support
+        from daecore.memory.name_support import current_name_support
         from daecore.storage.index.citation_reading import IndexCitationView
 
         self.conn, self.snapshot, self.access, self.reader = conn, snapshot, access, reader

@@ -197,7 +197,8 @@ def memory_health():
     from daecore.cli.commands.memory.health import render_memory_health
     from tests._helpers.evidence_ids import mem_ref
 
-    flagged = [{'id': mem_ref(f'flagged-{index}'), 'status': status, 'opening': opening}
+    flagged = [{'id': mem_ref(f'flagged-{index}'), 'status': status, 'opening': opening,
+                'last_returned_by_recall': None, 'times_returned_by_recall': 0, 'distinct_returns': 0}
                for index, (status, opening) in enumerate((
                    ('gone', 'The retry budget for writes is three…'),
                    ('changed', 'Recall reads the published index…'),

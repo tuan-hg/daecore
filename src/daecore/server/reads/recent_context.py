@@ -411,9 +411,9 @@ def recent_context_snapshot(*, searcher, memory_database, selection, policy_snap
 
                 corpus = json.loads(candidate_cache.ACTIVITY_BODIES.get(key, load, lambda value: sys.getsizeof(value) + 256))
             if reader is not None and (fixed is None or 'memory' in fixed):
+                from daecore.memory.name_support import current_name_support
                 from daecore.memory.policy import record_is_consented
                 from daecore.memory.read_facts import MemoryRead
-                from daecore.retrieval.name_history import current_name_support
                 from daecore.server.reads.links import support_view
 
                 memory_read = MemoryRead(reader, citations=support_view(index, selection.workspace_ids, policy, roots=roots),

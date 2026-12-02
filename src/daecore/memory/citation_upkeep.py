@@ -14,16 +14,12 @@ from itertools import batched
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from daecore.link_contract import SUPPORT_PRIORITY, LinkProblem
-from daecore.memory.records.annotations import (
-    NoteDisclosure,
-    annotation_previews,
-    note_preview_block,
-)
 from daecore.memory.records.citations import cites_document
-from daecore.request_deadline import check_read_budget, read_budget
+from daecore.request_deadline import check_read_budget
 
 if TYPE_CHECKING:
     from daecore.storage.index.citation_reading import CitationReading
+
 
 @dataclass(frozen=True, slots=True)
 class CitationJudgment:
@@ -96,16 +92,14 @@ class CitationBacklog(TypedDict):
 
 
 class FlaggedMemory(TypedDict):
-    """A memory with citations needing rechecking, under its worst state, with that citation's repair."""
+    """The evidence for a memory's worst citation, before its place on a review page is known."""
 
     id: str
     status: LinkProblem
-    content: str
-    repair: CitationRepair
-    # Whether the memory is owned, and when it was saved: owned memories come first, the newest first.
-    owned: bool
-    saved_at: float
-    annotations: NotRequired[NoteDisclosure]
+    entry: dict
+    moved_to: str | None
+    more: bool
+    saved_at: str
 
 
 def empty_backlog() -> CitationBacklog:
@@ -267,36 +261,31 @@ def citation_support(observation, judgments) -> CitationSupport | None:
     return repair
 
 
-def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
-                     flagged: list[FlaggedMemory] | None = None, observe=None) -> CitationBacklog:
-    """The citations current visible bodies make, under held snapshots.
-
-    ``flagged`` receives actionable citations once per memory, with the
-    worst condition and its repair. ``observe`` reads a memory and its edit
-    token in the same snapshot; a withheld memory is counted but not flagged.
-    """
+def citation_backlog(store_conn, index_conn, *, scopes, roots, consent) -> tuple[CitationBacklog, list[FlaggedMemory]]:
+    """The counts and worst flagged citation of each eligible memory under the two held snapshots."""
     from daecore.memory.canonical.citation_index import read_assertions
     from daecore.memory.policy import canonical_selection_sql
-    from daecore.memory.records.schema import MemoryRecord
     from daecore.storage.index.citation_reading import IndexCitationView
+    from daecore.time_utils import sortable_time
 
     eligible, params = canonical_selection_sql(consent, current=True)
     counts = empty_backlog()
+    flagged = []
 
     after = ''
     while True:
         rows = store_conn.execute(
-            'SELECT p.id, p.document FROM records p JOIN record_queries r ON r.id=p.id '
+            'SELECT p.id, p.created_at FROM records p JOIN record_queries r ON r.id=p.id '
             f'WHERE r.id>? AND {eligible} AND EXISTS ('
             "SELECT 1 FROM canonical_citations c WHERE c.holder_id=r.id) "
             'ORDER BY r.id LIMIT 128', (after, *params),
         ).fetchall()
         if not rows:
             break
-        records = {str(reference): MemoryRecord.from_dict(json.loads(payload)) for reference, payload in rows}
+        saved_at = dict(rows)
         view = IndexCitationView(index_conn, scopes, roots=roots)
         body_problems = {}
-        with closing(read_assertions(store_conn, records, selection=(eligible, params))) as assertions:
+        with closing(read_assertions(store_conn, saved_at, selection=(eligible, params))) as assertions:
             for batch in batched(assertions, 256):
                 view.prefetch(entry for _reference, _owner, entry in batch)
                 record_for = citation_record_reader(store_conn, consent, references=[
@@ -313,57 +302,12 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
                     counts['needs_rechecking'] += int(state in SUPPORT_PRIORITY)
                     if state in SUPPORT_PRIORITY:
                         body_problems.setdefault(reference, []).append((state, entry, judgment.moved_to))
-        if flagged is not None:
-            for reference, found in body_problems.items():
-                observation = observe(reference)
-                if observation is None:
-                    continue
-                record = records[reference]
-                worst, entry, moved_to = min(found, key=lambda item: SUPPORT_PRIORITY.index(item[0]))
-                item = {'id': record.id, 'status': worst, 'content': record.content,
-                        'repair': citation_repair(observation, entry, worst, moved_to=moved_to,
-                                                  more=len(found) > 1),
-                        'owned': record.is_owned, 'saved_at': record.created_at.timestamp()}
-                if (notes := note_preview_block(annotation_previews(observation.record))) is not None:
-                    item['annotations'] = notes
-                flagged.append(item)
+        for reference, found in body_problems.items():
+            worst, entry, moved_to = min(found, key=lambda item: SUPPORT_PRIORITY.index(item[0]))
+            flagged.append({'id': reference, 'status': worst, 'entry': entry, 'moved_to': moved_to,
+                            'more': len(found) > 1, 'saved_at': sortable_time(saved_at[reference])})
         after = str(rows[-1][0])
-    return counts
-
-
-@read_budget()
-def read_citation_upkeep(store, index_path, *, config, flagged: list[FlaggedMemory] | None = None) -> CitationBacklog:
-    """The visible citation backlog in one canonical snapshot and one index read.
-
-    The citing memory must be visible, and so must the scope it cites, as
-    every read with all workspaces sees it: a disabled or unavailable
-    workspace's files, and a disconnected source's, are not this reader's, so
-    a citation of them is unresolved here. Nothing is read while a
-    forget is due or not yet applied, since its memories must be erased before
-    any read shows them, and a forget applied during the read discards it.
-    ``store`` is an open canonical store, ``index_path`` the index holding the
-    support judgments and ``config`` the settings naming the erasure ledger.
-    ``flagged`` receives the memories to recheck: owned first, worst first, then newest first.
-    Errors propagate so each caller keeps its own read policy.
-    """
-    from daecore.memory.consent import consent_state
-    from daecore.memory.policy import consented_source_ids
-    from daecore.memory.support_reads import upkeep_snapshot
-    from daecore.workspace.registry import load_registry_cached
-
-    consent = consent_state()
-    registry = load_registry_cached()
-    scopes = frozenset((*consented_source_ids(consent),
-                        *(entry.workspace_id for entry in registry.serving_workspaces())))
-    found: list[FlaggedMemory] = []
-    with upkeep_snapshot(store, index_path, config=config, withdrawals_only=True) as (reader, conn):
-        roots = reader.project_view(registry).roots()
-        counts = citation_backlog(reader._connection(), conn, scopes=scopes, roots=roots,
-                                  consent=consent, flagged=found, observe=reader.observe_record)
-    if flagged is not None:
-        flagged.extend(sorted(found, key=lambda item: (not item['owned'], SUPPORT_PRIORITY.index(item['status']),
-                                                       -item['saved_at'], item['id'])))
-    return counts
+    return counts, flagged
 
 
 def workspace_roots(registry=None, *, store=None) -> dict[str, str]:
