@@ -28,6 +28,12 @@ from __future__ import annotations
 
 import hashlib
 
+_FLAGGED_MEMORY = """Before relying on a memory that support flags, check its source or
+  code: correct it only if they show it wrong; re-cite it or acknowledge
+  missing code references if it holds. You may repair other flagged
+  memories the same way. When the user asks for a review pass, work both
+  review queues in order, to the end."""
+
 # The behavioural core of the contract. The body below carries these exact
 # sentences (hard-wrapped); a test pins that the two never drift apart.
 PROCEDURE_SENTENCES: tuple[str, ...] = (
@@ -41,16 +47,14 @@ PROCEDURE_SENTENCES: tuple[str, ...] = (
     "memory, merge true duplicates, annotate a still-correct memory, undo a "
     "mistaken correction, or repair its source within existing authority; "
     "never add a contradicting record.",
-    "When support flags citations or missing code references, check the source or code, "
-    "then re-cite or correct the memory if needed, or acknowledge missing code references "
-    "in a memory that still holds.",
+    " ".join(_FLAGGED_MEMORY.split()),
 )
 PROCEDURE_EXCLUSIONS = (
     "Session start performs no retrieval; a self-contained trivial task or "
     "already-answered follow-up needs no call."
 )
 
-CONSTITUTION_BODY = """\
+CONSTITUTION_BODY = f"""\
 ## Daecore continuity
 
 Daecore is your durable memory and continuity across sessions, models and
@@ -103,9 +107,7 @@ the whole.
   add a contradicting record.
   When work fixes a defect or retires a mechanism, find and correct the
   memories that describe it in the same turn.
-- When support flags citations or missing code references, check the source
-  or code, then re-cite or correct the memory if needed, or acknowledge
-  missing code references in a memory that still holds.
+- {_FLAGGED_MEMORY}
 - Do this without waiting for the user to name Daecore; when an operation is
   unavailable or needs the user's choice, say briefly what would help.
   Nothing is stored when no durable reusable information changed.

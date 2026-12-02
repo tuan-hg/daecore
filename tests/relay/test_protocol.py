@@ -1,4 +1,4 @@
-"""Relay envelope, attachment, pipe, and delivery-credit behavior."""
+"""Relay envelope, attachment, pipes and reply delivery."""
 
 from __future__ import annotations
 

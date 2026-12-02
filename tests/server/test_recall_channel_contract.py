@@ -1,4 +1,4 @@
-"""Shared-budget, dormancy, and sealed-row recall channel contracts."""
+"""Recall channels share a delivery budget and retry changes during ranking."""
 from __future__ import annotations
 
 import daecore.server.reads.recall as server_search_recall

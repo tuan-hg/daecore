@@ -1,6 +1,6 @@
 """Coverage for `daecore disable` / `daecore enable` / `daecore status`.
 
-Memory lifecycle integration contract:
+Service enable and disable contract:
 
 - Sentinel file at `$DAECORE_HOME/disabled` (user) or one marker per
   workspace under `$DAECORE_HOME/disabled-workspaces/` (project).

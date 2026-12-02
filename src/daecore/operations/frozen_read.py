@@ -83,7 +83,7 @@ class FrozenReadCapability:
     def read_time(self, tool: str, *, now: datetime) -> datetime:
         """Check one call boundary using live UTC, then return content's clock.
 
-        Use the returned instant for lifecycle and relative-date answers only.
+        Use the returned instant for time-dependent read results.
         Request deadlines, security checks and erasure always use live time.
         Holding this object does not authorize execution after it is closed.
         """

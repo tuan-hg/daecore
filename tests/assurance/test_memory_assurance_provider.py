@@ -13,7 +13,7 @@ from daecore.memory.records.contracts import memory_id
 from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
 
-_ASSURANCE_CONTENT = "memory lifecycle assurance"
+_ASSURANCE_CONTENT = "memory store assurance"
 _ASSURANCE_ID = memory_id(_ASSURANCE_CONTENT)
 
 

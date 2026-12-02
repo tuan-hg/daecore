@@ -208,7 +208,7 @@ def bucket(name: str, value: int) -> str:
 
 
 def return_client_bucket(client: str | None) -> str | None:
-    """Keep app names distinct from the never-returned and inapplicable buckets."""
+    """Keep app names distinct from buckets for no recall returns and inapplicable records."""
     if client is not None and (client in (NO_RETURNS, INAPPLICABLE) or client.startswith(RETURN_CLIENT_PREFIX)):
         return RETURN_CLIENT_PREFIX + client
     return client

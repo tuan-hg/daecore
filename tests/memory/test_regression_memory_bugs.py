@@ -1,9 +1,4 @@
-"""Regression tests for defects surfaced by the higher-tier memory pass.
-
-``MemoryEvent.from_dict`` refuses a schema_version from the future, as its
-``MemoryRecord`` sibling does, and a record whose stored content_type a later
-schema retired still reads.
-"""
+"""Memory events accept the current payload version and refuse a future one."""
 from __future__ import annotations
 
 import pytest

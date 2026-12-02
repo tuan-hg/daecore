@@ -19,7 +19,7 @@ class RecallReturnCounts(TypedDict, total=False):
 
 
 class RecallReturnFacts(RecallReturnCounts, total=False):
-    """Shown together for a saved memory, including one with no returns."""
+    """Shown together for a saved memory, including one with no recall returns."""
 
     last_returned_by_recall: str | None
 
@@ -58,7 +58,7 @@ def replies_sql(*, database: str = 'main', memory_ids_sql: str) -> str:
 
 def facts_sql(*, database: str = 'main', memory_ids_sql: str, matching_reply: str | None = None,
               clients: bool = False) -> str:
-    """One row per selected memory with returns. A missing row means no returns.
+    """One row per selected memory with recall returns. A missing row means zero.
 
     A caller's predicate on a reply tests whether any reply matches, while all replies
     still contribute to the three facts.

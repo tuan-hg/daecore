@@ -1,4 +1,4 @@
-"""Feature-owned assurance provider for canonical memory lifecycle state."""
+"""Check the canonical memory store's records and indexes."""
 from __future__ import annotations
 
 import json
@@ -69,7 +69,7 @@ def inspect_memory_connection(
     record_count: int,
     search_update_backlog: int,
 ) -> MemoryInspection:
-    """Fully validate lifecycle links on an already read-only connection."""
+    """Validate the store's records, events and references on an already read-only connection."""
     from daecore.memory.canonical import word_index
     from daecore.memory.canonical.record_holds import decode_record, payload_sha256
     from daecore.memory.records.contracts import MemoryEventType
@@ -339,7 +339,7 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
 
 
 def inspect_memory_lifecycle_full(home: Path, master_key: bytes) -> MemoryInspection:
-    """Scan every canonical lifecycle row while holding a read-only snapshot."""
+    """Check all canonical memory records and their references while holding a read-only snapshot."""
     store = _store_path(home)
     if not file_probe.path_is_file(store):
         return MemoryInspection(present=False)

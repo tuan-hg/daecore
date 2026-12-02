@@ -307,7 +307,7 @@ class MemoryWriter:
             )
 
     # ------------------------------------------------------------------
-    # Delivery returns
+    # Record completed recall replies.
     # ------------------------------------------------------------------
 
     @staticmethod

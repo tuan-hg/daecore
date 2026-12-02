@@ -43,7 +43,7 @@ def test_content_clock_is_immutable_utc_and_independent_of_live_time():
     for elapsed in (0, 60, 86400):
         content_time = grant.read_time('browse', now=START + timedelta(seconds=elapsed))
         assert content_time == START and content_time.tzinfo is UTC
-        # Relative windows and lifecycle cutoffs derive from this same instant.
+        # Relative date windows use the instant the read was granted.
         assert content_time - timedelta(days=7) == datetime(2026, 10, 2, 12, tzinfo=UTC)
         assert content_time < START + timedelta(seconds=30)
     with pytest.raises(FrozenInstanceError):

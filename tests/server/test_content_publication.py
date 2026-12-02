@@ -59,7 +59,7 @@ def test_oversized_prepared_stdio_response_is_replaced_before_stream_write(prepa
         async def flush(self):
             pass
 
-    async def exercise(_requests, output, _credit):
+    async def exercise(_requests, output, _write):
         await output.write(json.dumps(frame) + '\n')
         await output.flush()
 
@@ -145,7 +145,7 @@ def test_actual_stdout_handoff_holds_off_another_process_until_flush(prepared, m
         async def flush(self):
             assert children[0].poll() is None
 
-    async def exercise(_requests, output, _credit):
+    async def exercise(_requests, output, _write):
         await output.write(json.dumps(frame) + '\n')
         await output.flush()
 

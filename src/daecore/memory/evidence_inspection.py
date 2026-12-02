@@ -9,9 +9,8 @@ its current surrounding source context; Daecore keeps no source revision
 chain, and a reference the serving index no longer carries fails explicitly
 as stale — similar text is never substituted.
 
-Inspection is strictly read-only: it records no delivery or use, counts as no
-recall return, invokes no model, and generates no summary. The
-MCP tool and the operator CLI share this one core.
+Inspection is read-only: it adds no recall return, invokes no model and
+generates no summary. The MCP tool and the operator CLI share this one core.
 """
 from __future__ import annotations
 

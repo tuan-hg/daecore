@@ -23,14 +23,14 @@ from daecore.server.packets import ToolPacket, envelope, PendingToolResult
 from daecore.server.response_write import serve_stdio, RESPONSE_WRITE_SCOPE_KEY
 
 server = MCPServer('return-probe')
-credit_started, release_credit = threading.Event(), threading.Event()
+recording_started, release_recording = threading.Event(), threading.Event()
 tool_started = asyncio.Event()
-credits = []
-def credit(value, serving):
-    credit_started.set()
-    assert release_credit.wait(8), 'test never released canonical credit'
-    credits.append(value)
-recall_returns.record_written = credit
+recordings = []
+def record_reply(value, serving):
+    recording_started.set()
+    assert release_recording.wait(8), 'test never released the recall recorder'
+    recordings.append(value)
+recall_returns.record_written = record_reply
 
 @server.tool(structured_output=False)
 async def recall(ctx: Context, pause: bool = False) -> ToolPacket:
@@ -84,21 +84,21 @@ async def main():
         await send({'jsonrpc':'2.0','method':'notifications/cancelled','params':{'requestId':1}})
         await send({'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':'health','arguments':{}}})
         assert (await result(2))['result']['content'][0]['text'] == 'healthy'
-        assert credits == [] and not credit_started.is_set()
+        assert recordings == [] and not recording_started.is_set()
         await send({'jsonrpc':'2.0','id':3,'method':'tools/call','params':{'name':'recall','arguments':{}}})
         answer = await result(3)
         assert len(answer['result']['content']) == 1 and not answer['result'].get('structuredContent'), answer
         assert not answer['result'].get('isError'), answer
         assert json.loads(answer['result']['content'][0]['text'])['outcome'] == 'served', answer
-        assert await anyio.to_thread.run_sync(credit_started.wait, 5)
+        assert await anyio.to_thread.run_sync(recording_started.wait, 5)
         await send({'jsonrpc':'2.0','id':4,'method':'tools/call','params':{'name':'health','arguments':{}}})
         assert (await result(4))['result']['content'][0]['text'] == 'healthy'
-        assert credits == [], 'health must arrive while canonical credit is still blocked'
+        assert recordings == [], 'health must arrive while recall recording is still blocked'
     finally:
-        release_credit.set()
+        release_recording.set()
         await incoming.aclose()
         await asyncio.wait_for(task, 10)
-    assert credits == ['one return'], credits
+    assert recordings == ['one return'], recordings
 
 anyio.run(main)
 print('stdio-return-ok')
@@ -349,7 +349,7 @@ assert isinstance(outcome[0], OSError), outcome
 assert client_gone.wait(10), 'the daemon must see the connection end'
 client_left.set()
 settled(lambda: drain.get_controller().active_request_count == 0)
-assert writes() == 0, 'a reply nobody received earns no credit'
+assert writes() == 0, 'an undelivered reply records no recall return'
 
 tool_entered.clear()
 status, body = post()
@@ -385,9 +385,9 @@ from mcp.server.mcpserver import MCPServer, Context
 from daecore.server import recall_returns, response_write
 from daecore.server.response_write import serve_stdio, RESPONSE_WRITE_SCOPE_KEY
 server = MCPServer('pipe-probe')
-def credit(value, serving):
+def record_reply(value, serving):
     Path(sys.argv[1], 'completed').write_text(value)
-recall_returns.record_written = credit
+recall_returns.record_written = record_reply
 @server.tool()
 def recall(ctx: Context) -> str:
     print('accidental Python output')

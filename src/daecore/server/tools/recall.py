@@ -67,7 +67,7 @@ def _date_notices(recorded_to: str | None, calendar) -> list[dict]:
 
 
 def _mark_support(bundle: dict, *, workspaces, cwd, names) -> list[dict]:
-    """Flag each returned memory whose cited support changed, is gone or
+    """Flag each memory in the recall reply whose cited support changed, is gone or
     probably moved, and name each item's connections; ranking and excerpts
     stay as they are. Returns the notice saying the flags could not be read,
     if they could not."""

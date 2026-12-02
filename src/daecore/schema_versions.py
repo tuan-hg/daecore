@@ -27,8 +27,8 @@
 # Memory schema 20 distinguishes body-free canceled correction facts from applied decisions.
 # Memory schema 19 records explicit readoption and its reviewed retirement path.
 # Memory schema 18 binds surviving replacement routes to exact saved instances.
-# Memory schema 17 preserves portable authored assertions with explicit local
-# lifecycle-credit flags, so transfer cannot erase work that constrains undo.
+# Memory schema 17 preserves portable authored assertions and their local
+# reinforcement status, so transfer cannot erase work that constrains undo.
 # Memory schema 16 records which exact correction currently closes a memory.
 # Successive decisions can reuse the same body IDs without sharing operation identity.
 # Memory schema 15 drops every classifier label and declared type from records:
@@ -75,8 +75,8 @@
 # the document, and no parent rows are stored.
 # Index schema 45 drops a passage's own date: a passage is dated by its file.
 INDEX_SCHEMA_VERSION = 45
-# Memory payload 24 has no state fields on a record, and no credit or tier
-# marks in event metadata.
+# Memory payload 24 removes the record fields and event metadata that tracked
+# promotion and expiry.
 MEMORY_SCHEMA_VERSION = 24
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

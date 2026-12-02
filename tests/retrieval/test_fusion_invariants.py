@@ -206,9 +206,6 @@ class ToResultContractTests(unittest.TestCase):
             # Coordinate provenance — origin channel plus its derived
             # governance coordinate; read by the evidence contract.
             'origin', 'origin_subtype', 'governance',
-            # No 'attention': it is derived from the owned record's dormancy
-            # deadline, so it is not a chunk column and a retrieval result
-            # cannot carry it. Composition reads it off the hydrated record.
             'corpus_state',
             # Identity columns — nullable, projected by the current schema.
             'memory_id', 'qrel_target_id', 'source_uid', 'revision_occurrence_id', 'content_revision_id',

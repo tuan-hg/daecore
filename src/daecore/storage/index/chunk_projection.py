@@ -53,7 +53,7 @@ def memory_chunk_id(memory_id: str) -> str:
     """Stable id for a memory record's index row.
 
     Deliberately NOT content-addressed: a memory record keeps one index row
-    across content edits and lifecycle transitions, so the outbox can upsert
+    across changes to its indexed text or metadata, so the outbox can upsert
     in place instead of leaking stale rows. The typed memory reference already
     states which authority owns the row, so the index carries it unwrapped.
     """

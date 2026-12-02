@@ -1,4 +1,4 @@
-"""Assurance declarations owned by the canonical memory lifecycle."""
+"""Assurance checks for the canonical memory store."""
 from __future__ import annotations
 
 from daecore.assurance.contracts import (

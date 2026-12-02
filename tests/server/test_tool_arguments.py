@@ -206,9 +206,9 @@ def test_a_null_inside_a_query_reads_as_a_key_left_out(monkeypatch, tmp_path, to
     ('browse', {'query': {'where': {'stat': 'current'}}}, 'query.where.stat: Extra inputs are not permitted'),
     ('fetch_stats', {'query': {'group': ['creator']}}, 'query.group.0: Input should be '),
     # A list is not grouped, a count is not ordered, and a count splits by at most two dimensions.
-    ('browse', {'query': {'group': ['tier']}}, 'query.group: Extra inputs are not permitted'),
+    ('browse', {'query': {'group': ['creator_client']}}, 'query.group: Extra inputs are not permitted'),
     ('fetch_stats', {'query': {'order': 'oldest_first'}}, 'query.order: Extra inputs are not permitted'),
-    ('fetch_stats', {'query': {'group': ['tier', 'lifecycle', 'id_prefix']}},
+    ('fetch_stats', {'query': {'group': ['creator_client', 'state', 'id_prefix']}},
      'query.group: List should have at most 2 items'),
     ('remember', {'content': 'A note.', 'model': None, 'citations': [{'target_id': 'mem_1', 'note': 'x'}]},
      'citations.0.note: Extra inputs are not permitted'),

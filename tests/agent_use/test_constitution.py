@@ -108,6 +108,11 @@ def test_constitution_owns_the_cross_capability_rules() -> None:
     assert "workspace and conversation identity" in flat
     assert "never retrieve repeatedly just in case" in flat
     assert "annotate a still-correct memory" in flat
+    assert "Before relying on a memory that support flags, check its source or code" in flat
+    assert ("correct it only if they show it wrong; re-cite it or acknowledge missing "
+            "code references if it holds") in flat
+    assert "You may repair other flagged memories the same way" in flat
+    assert "When the user asks for a review pass, work both review queues in order, to the end" in flat
 
 
 def test_procedure_sentences_are_carried_verbatim_by_the_body() -> None:

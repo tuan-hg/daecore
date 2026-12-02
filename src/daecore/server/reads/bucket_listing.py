@@ -204,7 +204,7 @@ class _Listing:
                 raise _Unlisted(dimension)
             self.where[LATEST_RETURN] = {'from': first, 'to': last}
             return
-        # A null month or a never-returned app bucket selects a saved memory with zero replies.
+        # A null month or an app bucket for memories with no recall returns selects a saved memory with zero replies.
         count = dimension if dimension in RETURN_COUNTS else 'times_returned_by_recall'
         low, end = vocabulary.BUCKETS[count][value if dimension in RETURN_COUNTS else '0']
         bounds = {key: n for key, n in self.where.get(count, {}).items() if n is not None}

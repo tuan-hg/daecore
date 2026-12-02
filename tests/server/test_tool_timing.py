@@ -49,7 +49,7 @@ def test_request_clock_includes_prewait_scheduling_and_tool_work(monkeypatch, na
     assert json.loads(result.content[0].text)['duration_ms'] == expected * 1000
 
 
-def test_return_credit_binds_only_the_final_timed_body(monkeypatch):
+def test_recall_recording_binds_only_the_final_timed_body(monkeypatch):
     from daecore.server import response_write
     from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite
 

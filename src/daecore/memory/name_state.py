@@ -56,9 +56,8 @@ class AssertionBasis:
 def _authored_assertion(event) -> bool:
     if event.event_type not in ASSERTION_EVENT_TYPES or is_native_absorption(event) or event.is_duplicate_arrival:
         return False
-    # These retained events initialized lifecycle deadlines during conversion;
-    # they did not resave or endorse the memory's text. Keep the event intact
-    # for its other consumers, but do not move the name-presence start date.
+    # Conversion wrote these events without anyone endorsing the text again.
+    # The names keep the date of the last authored assertion.
     return not (event.event_type is MemoryEventType.REAFFIRMED
                 and event.reason == 'memory-core.v6: active at lifecycle cutover'
                 and event.metadata == {'migration_id': 'memory-core.v6'})

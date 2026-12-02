@@ -1,4 +1,4 @@
-"""Only the exact successful MCP response can trigger canonical return credit."""
+"""Only the exact successful MCP response can record a recall return."""
 
 import asyncio
 import json
@@ -49,7 +49,7 @@ def test_response_construction_cannot_create_serving_resources(monkeypatch, prev
     assert lifecycle.existing_context() is None
 
 
-def test_credit_worker_keeps_resources_owned_until_the_write_finishes(monkeypatch):
+def test_recall_recorder_keeps_resources_owned_until_the_write_finishes(monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
@@ -62,7 +62,7 @@ def test_credit_worker_keeps_resources_owned_until_the_write_finishes(monkeypatc
     def record(**_kwargs):
         entered.set()
         assert release.wait(5)
-        return {'outcome': 'recorded', 'credited': []}
+        return {'outcome': 'committed', 'counted': []}
 
     monkeypatch.setattr(recall_returns, 'record_against_current_corpus', record)
     write = ResponseWrite()
@@ -92,26 +92,26 @@ def test_credit_worker_keeps_resources_owned_until_the_write_finishes(monkeypatc
         (_frame(), 503, False),
     ],
 )
-def test_exact_success_consumes_credit_once(monkeypatch, wire, status, expected):
+def test_exact_success_records_the_reply_once(monkeypatch, wire, status, expected):
     from daecore.server import recall_returns
 
-    credits = []
-    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: credits.append(recalled))
+    recordings = []
+    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: recordings.append(recalled))
     write = ResponseWrite()
     write.prepare(7, "evidence", "bound evidence")
     write.append(json.dumps(wire).encode())
-    assert credits == []
+    assert recordings == []
     asyncio.run(write.finish(status=status))
     asyncio.run(write.finish(status=status))
-    assert credits == (["bound evidence"] if expected else [])
+    assert recordings == (["bound evidence"] if expected else [])
 
 
 @BROKEN_STREAM_ERRORS
-def test_a_failed_credit_note_never_fails_the_written_response(monkeypatch, stream_error):
+def test_a_failed_recall_recording_never_fails_the_written_response(monkeypatch, stream_error):
     from daecore.server import recall_returns
 
     def refuse(_recalled, _serving):
-        raise RuntimeError('credit store unavailable')
+        raise RuntimeError('recall recording unavailable')
 
     monkeypatch.setattr(recall_returns, "record_written", refuse)
     monkeypatch.setattr(sys, "stderr", BrokenStream(stream_error))
@@ -125,8 +125,8 @@ def test_a_failed_credit_note_never_fails_the_written_response(monkeypatch, stre
 def test_split_sse_frame_and_notifications_preserve_the_exact_response(monkeypatch):
     from daecore.server import recall_returns
 
-    credits = []
-    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: credits.append(recalled))
+    recordings = []
+    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: recordings.append(recalled))
     write = ResponseWrite()
     write.prepare(7, "evidence", "bound evidence")
     wire = (
@@ -136,28 +136,28 @@ def test_split_sse_frame_and_notifications_preserve_the_exact_response(monkeypat
     for index in range(0, len(wire), 7):
         write.append(wire[index : index + 7])
     asyncio.run(write.finish(content_type="text/event-stream"))
-    assert credits == ["bound evidence"]
+    assert recordings == ["bound evidence"]
 
 
 def test_cancelled_request_rejects_a_late_worker(monkeypatch):
     from daecore.server import recall_returns
 
-    credits = []
-    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: credits.append(recalled))
+    recordings = []
+    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: recordings.append(recalled))
     write = ResponseWrite()
     write.close()
     write.prepare(7, "evidence", "late")
     write.append(json.dumps(_frame()).encode())
     asyncio.run(write.finish())
-    assert credits == []
+    assert recordings == []
 
 
 @pytest.mark.parametrize("failure", ["write", "flush", None])
-def test_stdio_handoff_and_failed_flush_never_credit(monkeypatch, failure):
+def test_stdio_handoff_and_failed_flush_never_record_a_recall_return(monkeypatch, failure):
     from daecore.server import recall_returns
 
-    credits = []
-    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: credits.append(recalled))
+    recordings = []
+    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: recordings.append(recalled))
 
     class Stream:
         async def write(self, value):
@@ -166,14 +166,14 @@ def test_stdio_handoff_and_failed_flush_never_credit(monkeypatch, failure):
             return len(value)
 
         async def flush(self):
-            assert credits == []
+            assert recordings == []
             if failure == "flush":
                 raise BrokenPipeError()
 
     async def exercise(_requests, output, _write):
         async def send():
             await output.write(json.dumps(_frame()) + "\n")
-            assert credits == []
+            assert recordings == []
             await output.flush()
 
         if failure:
@@ -183,14 +183,14 @@ def test_stdio_handoff_and_failed_flush_never_credit(monkeypatch, failure):
             await send()
 
     asyncio.run(exchange(monkeypatch, Stream(), exercise))
-    assert credits == ([] if failure else ["written"])
+    assert recordings == ([] if failure else ["written"])
 
 
 def test_cancellation_after_success_cannot_skip_the_completed_response(monkeypatch):
     from daecore.server import recall_returns
 
-    credits = []
-    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: credits.append(recalled))
+    recordings = []
+    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: recordings.append(recalled))
     write = ResponseWrite()
     write.prepare(7, "evidence", "written")
     write.append(json.dumps(_frame()).encode())
@@ -201,17 +201,17 @@ def test_cancellation_after_success_cannot_skip_the_completed_response(monkeypat
             await write.finish()
 
     anyio.run(run)
-    assert credits == ["written"]
+    assert recordings == ["written"]
 
 
 @pytest.mark.parametrize("body, cap", [("evidence", 16), ("🙂" * 30, 160)])
-def test_oversized_stdout_releases_pending_credit_without_retaining_the_frame(
+def test_oversized_stdout_releases_pending_recording_without_retaining_the_frame(
     monkeypatch, body, cap
 ):
     from daecore.server import recall_returns, response_write
 
-    credits = []
-    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: credits.append(recalled))
+    recordings = []
+    monkeypatch.setattr(recall_returns, "record_written", lambda recalled, _serving: recordings.append(recalled))
     monkeypatch.setattr(response_write, "_MAX_WIRE_BYTES", cap)
 
     class Stream:
@@ -232,7 +232,7 @@ def test_oversized_stdout_releases_pending_credit_without_retaining_the_frame(
 
     async def exercise(requests, output, write):
         await output.write(json.dumps(_frame(body), ensure_ascii=False) + "\n")
-        assert write in closed, 'oversize must release credit before flushing'
+        assert write in closed, 'oversize must release the pending recording before flushing'
         # A retained frame would be parsed on flush. Observe the library seam,
         # not the transport's private buffer.
         with monkeypatch.context() as flush:
@@ -243,4 +243,4 @@ def test_oversized_stdout_releases_pending_credit_without_retaining_the_frame(
         assert replacement.metadata.request_context.scope[RESPONSE_WRITE_SCOPE_KEY] is not write
 
     anyio.run(exchange, monkeypatch, Stream(), exercise)
-    assert credits == []
+    assert recordings == []

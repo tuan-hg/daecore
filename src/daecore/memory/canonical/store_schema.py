@@ -526,7 +526,7 @@ INDEX_DDL = (
     "CREATE INDEX IF NOT EXISTS idx_query_result_links_memory "
     "ON query_result_links(memory_id)",
     # A memory's distinct returns, read inside each recording transaction:
-    # their number stays small however often the memory is returned.
+    # their number stays small however often recall returns the memory.
     "CREATE INDEX IF NOT EXISTS idx_query_result_links_counted "
     "ON query_result_links(memory_id, occurrence_id) WHERE counted = 1",
 )

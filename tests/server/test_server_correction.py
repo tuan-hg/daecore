@@ -742,12 +742,7 @@ class AnnotateToolTests(_CorrectionToolCase):
         assert '[' not in result
 
     def test_annotate_accepts_a_freshly_written_record(self):
-        """Annotation is available the instant a record exists.
-
-        There is no probationary state to graduate out of first. The
-        annotation is additive to the content and never rewrites the memory or
-        changes the independent lifecycle projection.
-        """
+        """A note can be added to a newly saved memory without changing its wording."""
         store = self._fresh_store()
         rec = store.remember('A newly written observation.').record
 

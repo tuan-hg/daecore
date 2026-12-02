@@ -104,7 +104,7 @@ class ChunksInputSchemaTests:
         profiles.verify_schema(self.conn, embed_dim=_DIM)
 
     def test_init_schema_creates_coordinate_columns_without_dissolved_axes(self):
-        # The current schema exposes origin/attention/corpus_state coordinates;
+        # The current schema exposes origin and corpus_state coordinates;
         # none of the dissolved columns may reappear.
         cols = self._columns()
         assert COORDINATE_COLUMNS.issubset(cols)

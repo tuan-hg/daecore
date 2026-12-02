@@ -867,7 +867,7 @@ def _one_memory_search(parsed, *, confident):
 
 
 @pytest.mark.parametrize('block_at', ['retrieval', 'encoding', 'finished_late'])
-def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_probe, block_at):
+def test_late_success_records_no_recall_return(monkeypatch, registry, runtime_probe, block_at):
     import threading
     import time
     from types import SimpleNamespace
