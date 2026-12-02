@@ -136,4 +136,14 @@ def test_filename_fallback_takes_only_its_date_prefix():
 def test_bare_toml_date_and_numeric_lead_use_declared_fields():
     raw = b'+++\nname = "Batch"\ncount = 8\nwhen = 2024-03-03T23:30:00-03:00\n+++\n'
     result = read_markdown(raw, '2020-05-05.md', {'title_field': 'name', 'lead_field': 'count', 'date_field': 'when'})
-    assert (result.title, result.lead, result.date) == ('Batch', 'Batch — 8', '2024-03-04')
+    # A timestamp that names its offset keeps its instant, in UTC, as the passage's other date does.
+    assert (result.title, result.lead, result.date) == ('Batch', 'Batch — 8', '2024-03-04T02:30:00Z')
+
+
+@pytest.mark.parametrize(('written', 'date'), [
+    ('2024-03-03T23:30:00-03:00', '2024-03-04T02:30:00Z'), ('2024-03-03T23:30:00.25-03:00', '2024-03-04T02:30:00.250000Z'),
+    ('"2024-03-03T23:30:00-03:00 local evening"', '2024-03-04T02:30:00Z'), ('2024-03-03T23:30:00', '2024-03-03'),
+    ('2024-03-03', '2024-03-03'), ('soon', None)])
+def test_a_stated_date_keeps_an_instant_where_its_timestamp_names_an_offset_and_a_day_otherwise(written, date):
+    result = read_markdown(f'---\ndate: {written}\n---\n# Note\n\nWords.\n'.encode(), 'note.md')
+    assert result.date == date

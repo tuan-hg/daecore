@@ -157,7 +157,7 @@
           {"range": [105, 113], "spelling": "Add 2 g.", "type": "text", "value": "Add 2 g."}
         ]}
       ],
-      "metadata": {"title": "Ledger", "lead": "Ledger — Weights", "date": "2024-04-04"},
+      "metadata": {"title": "Ledger", "lead": "Ledger — Weights", "date": "2024-04-04T02:30:00Z"},
       "absent": [{"range": [0, 95], "kinds": ["heading", "link"]}]
     },
     {

@@ -683,7 +683,7 @@ def test_a_file_saved_again_after_its_read_is_stored_as_it_was_read(tmp_path, mo
     assert recorded_at.startswith('2026-01-05')
 
 
-def test_every_passage_stores_its_files_front_matter_instant_as_its_utc_day(tmp_path):
+def test_every_passage_stores_its_files_front_matter_timestamp_as_its_utc_instant(tmp_path):
     late = (b'---\ndate: 2026-09-22T23:30:00-07:00\n---\n\n## Anchor\n\nWritten late in the evening west of UTC.\n\n'
             b'## Later\n\nA second section, so the file has more than one passage.\n')
     root = _workspaces(tmp_path, **{'ws-a': {'late.md': late}})['ws-a']
@@ -691,8 +691,8 @@ def test_every_passage_stores_its_files_front_matter_instant_as_its_utc_day(tmp_
     with closing(connections.open_db(load_config(repo_root=root).index_path)) as conn:
         dates = conn.execute("SELECT date FROM chunks WHERE memory_id IS NULL AND source_path = 'docs/late.md'"
                              ).fetchall()
-    # The written day is the 22nd; the instant falls on the 23rd in UTC, and the build stores that day.
-    assert len(dates) > 1 and {date for (date,) in dates} == {'2026-09-23'}
+    # The written day is the 22nd; the instant falls on the 23rd in UTC, and the build stores that instant.
+    assert len(dates) > 1 and {date for (date,) in dates} == {'2026-09-23T06:30:00Z'}
 
 
 def test_content_not_on_this_device_is_left_out_without_being_opened(tmp_path, monkeypatch):

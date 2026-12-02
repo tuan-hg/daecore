@@ -180,7 +180,7 @@ def test_a_contribution_window_of_several_spans_keeps_only_their_events(chronolo
 
 
 @pytest.mark.parametrize('fraction', ['', '.999999'])
-def test_a_source_written_late_west_of_utc_is_found_by_its_utc_day_not_its_written_day(
+def test_a_source_written_late_west_of_utc_is_found_by_its_instant_not_its_written_day(
         chronology, tmp_path, fraction):
     from types import SimpleNamespace
 
@@ -204,10 +204,10 @@ def test_a_source_written_late_west_of_utc_is_found_by_its_utc_day_not_its_writt
     chunk_projection.insert_chunk(searcher.conn, chunk=chunk, embedding=(1.0, 0.0, 0.0), now_epoch=1)
     searcher.conn.commit()
 
-    # The reader dates each passage by the instant's UTC day, which date order reads before the document's instant.
+    # The reader dates each passage at the same instant, which date order reads before the document's.
     [item] = page(recorded_from='2026-09-23', recorded_to='2026-09-23')['items']
     assert (item['recorded_at'], item['time_basis'], item['time_precision']) == (
-        '2026-09-23', 'dated_in_document', 'day')
+        '2026-09-23T06:30:00Z', 'dated_in_document', 'instant')
     assert page(recorded_from='2026-09-22', recorded_to='2026-09-22')['items'] == []
 
 

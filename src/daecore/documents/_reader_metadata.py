@@ -19,9 +19,10 @@ def reader_metadata(fields, options, stem, sections):
 
     stated = field('date_field', 'date')
     date_prefix = r'\d{4}-\d{2}-\d{2}'
-    day = None
+    date = None
     if stated and re.match(date_prefix, stated):
-        day = (leading_instant(stated) or stated)[:10]
+        # A timestamp that names its offset keeps its UTC instant; anything else keeps its day.
+        date = leading_instant(stated) or stated[:10]
     elif options.get('date_from_filename', True) and re.match(date_prefix, stem):
-        day = stem[:10]
-    return title, lead, day
+        date = stem[:10]
+    return title, lead, date
