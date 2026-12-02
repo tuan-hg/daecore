@@ -28,6 +28,35 @@ def pdf(path: Path, texts=(TEXT,)) -> Path:
     return path
 
 
+def linked_pdf(path: Path, addresses, *, base: str | None = None, uri_entry: str | None = None) -> Path:
+    """A one-page PDF of one sentence with a web link annotation to each address, and the document base URL
+    ``base`` when given; ``uri_entry`` instead sets the catalog's URI entry to a string, which is no dictionary."""
+    from pypdf import PdfWriter
+    from pypdf.generic import (
+        ArrayObject,
+        DictionaryObject,
+        NameObject,
+        NumberObject,
+        TextStringObject,
+    )
+
+    pdf(path)
+    writer = PdfWriter(clone_from=str(path))
+    links = [writer._add_object(DictionaryObject({
+        NameObject('/Type'): NameObject('/Annot'), NameObject('/Subtype'): NameObject('/Link'),
+        NameObject('/Rect'): ArrayObject([NumberObject(0)] * 4),
+        NameObject('/A'): DictionaryObject({NameObject('/S'): NameObject('/URI'),
+                                            NameObject('/URI'): TextStringObject(address)})}))
+        for address in addresses]
+    writer.pages[0][NameObject('/Annots')] = ArrayObject(links)
+    if base is not None:
+        writer._root_object[NameObject('/URI')] = DictionaryObject({NameObject('/Base'): TextStringObject(base)})
+    if uri_entry is not None:
+        writer._root_object[NameObject('/URI')] = TextStringObject(uri_entry)
+    writer.write(path)
+    return path
+
+
 def damaged_map_pdf(path: Path) -> Path:
     """A PDF whose font map turns the letter X into half a character, as a damaged ToUnicode map does."""
     from pypdf import PdfWriter

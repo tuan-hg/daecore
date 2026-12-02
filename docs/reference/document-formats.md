@@ -82,8 +82,8 @@ it can be followed.
 
 Web links remain external references. Extraction never fetches their contents
 or runs a linked action. PDF scripts, launch actions and remote-document actions,
-Word field-code hyperlinks, and unsupported PowerPoint actions are reported as
-omissions. Targets in omitted content can remain unresolved. Bare URLs and prose
+PDF link addresses that cannot be read, Word field-code hyperlinks, and
+unsupported PowerPoint actions are reported as omissions. Targets in omitted content can remain unresolved. Bare URLs and prose
 paths follow the same recognition rules as text documents; no relationship is
 inferred from similar wording.
 

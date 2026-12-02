@@ -477,6 +477,25 @@ def test_a_name_just_before_a_nested_link_lands_at_its_words(tmp_path):
     assert anchor.name == 'gap' and anchor.offset >= outcome.text.index(' INNER')
 
 
+def test_a_pdf_link_address_it_cannot_read_leaves_out_that_link_only(tmp_path):
+    path = fixtures.linked_pdf(tmp_path / 'linked.pdf', ['guide/start.html', 'http://[broken/location', 'gu\tide.pdf'],
+                               base='https://example.com/docs/')
+    outcome = decoded(path)
+    # The page and its readable link are kept; the broken address is one link left out, not the whole PDF.
+    assert outcome.disposition == 'parsed' and fixtures.TEXT in outcome.text
+    assert [link.target for link in outcome.result.links] == ['https://example.com/docs/guide/start.html']
+    assert [(note.reason, note.extent) for note in outcome.result.notes
+            if note.reason == 'PDF_invalid_link_targets'] == [('PDF_invalid_link_targets', 2)]
+
+
+def test_a_pdf_whose_uri_entry_is_no_dictionary_keeps_its_page_and_links(tmp_path):
+    path = fixtures.linked_pdf(tmp_path / 'linked.pdf', ['https://example.com/guide.html'],
+                               uri_entry='not-a-dictionary')
+    outcome = decoded(path)
+    assert outcome.disposition == 'parsed' and fixtures.TEXT in outcome.text
+    assert [link.target for link in outcome.result.links] == ['https://example.com/guide.html']
+
+
 def test_html_row_spans_stay_inside_their_row_group(tmp_path):
     path = tmp_path / 'groups.html'
     path.write_text('<html><body><table><tbody><tr><th>Region</th><th>Total</th></tr>'

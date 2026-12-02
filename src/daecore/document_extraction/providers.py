@@ -103,7 +103,11 @@ def _pdf(data: bytes, *, strict: bool) -> NativeBuilder:
             if annotation.get('/Subtype') != '/Link':
                 builder.omit('PDF_annotations', location, extent=1, measure='annotations')
                 continue
-            target = _pdf_link_target(reader, annotation)
+            try:
+                target = _pdf_link_target(reader, annotation)
+            except _UnreadableAddress:
+                builder.omit('PDF_invalid_link_targets', location, extent=1, measure='links')
+                continue
             if target:
                 targets.append(target)
             else:
@@ -126,14 +130,31 @@ def _pdf(data: bytes, *, strict: bool) -> NativeBuilder:
     return builder
 
 
+class _UnreadableAddress(Exception):
+    """A link address the URL rules cannot read against the document's base, such as one with a broken host."""
+
+
+_PDF_ADDRESS_CONTROL = re.compile('[\x00-\x1f\x7f-\x9f]')
+
+
 def _pdf_link_target(reader, annotation) -> str | None:
     action = annotation.get('/A')
     action = action.get_object() if action is not None else {}
     if action.get('/S') == '/URI':
         target = action.get('/URI')
+        if not isinstance(target, str):
+            return None
         uri = reader.root_object.get('/URI')
-        base = uri.get_object().get('/Base', '') if uri is not None else ''
-        return urljoin(str(base), target) if isinstance(target, str) else None
+        uri = uri.get_object() if uri is not None else None
+        base = uri.get('/Base', '') if isinstance(uri, dict) else ''
+        base = base if isinstance(base, str) else ''
+        # A PDF address is plain ASCII; a control character in it, or in its base, makes it unreadable.
+        if _PDF_ADDRESS_CONTROL.search(target) or _PDF_ADDRESS_CONTROL.search(base):
+            raise _UnreadableAddress
+        try:
+            return urljoin(base, target)
+        except ValueError:
+            raise _UnreadableAddress from None
     if action and action.get('/S') != '/GoTo':
         return None  # Launch, JavaScript and remote-document actions are never followed.
     destination = action.get('/D') if action else annotation.get('/Dest')
