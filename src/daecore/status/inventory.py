@@ -21,8 +21,9 @@ class InventoryReader:
     A first failure has no counts. The two authorities fail independently.
     """
 
-    def __init__(self):
+    def __init__(self, *, recent_returns=False):
         self._store = None
+        self._recent_returns = recent_returns
         self._next_refresh = 0.0
         self._snapshot = {}
         self._serving = None
@@ -32,15 +33,15 @@ class InventoryReader:
             self._store.close()
             self._store = None
 
-    def sample(self) -> dict:
+    def sample(self, *, now=None) -> dict:
         from daecore.retrieval.workspace_resolution import serving_workspace_ids
 
+        now = now or utc_now()
         cached = time.monotonic() < self._next_refresh
         result = {}
         for section in ('memory', 'corpus'):
             prior = self._snapshot.get(section, {})
             previous = prior if section == 'memory' else {}
-            observed_at = utc_now().isoformat()
             try:
                 if section == 'corpus':
                     serving = serving_workspace_ids()
@@ -51,8 +52,8 @@ class InventoryReader:
                 if cached and previous:
                     result[section] = previous
                     continue
-                data = self._memory() if section == 'memory' else read_corpus_inventory(serving=serving)
-                result[section] = {'state': 'available', 'observed_at': observed_at,
+                data = self._memory(now) if section == 'memory' else read_corpus_inventory(serving=serving)
+                result[section] = {'state': 'available', 'observed_at': now.isoformat(),
                                    'data': data, 'error': None, 'interrupted': False}
             except Exception as exc:  # noqa: BLE001 - independent observation boundary
                 from daecore.storage.database import is_database_interruption
@@ -73,7 +74,7 @@ class InventoryReader:
             self._next_refresh = time.monotonic() + INVENTORY_REFRESH_SECONDS
         return result
 
-    def _memory(self):
+    def _memory(self, now):
         from daecore.config import load_config
         from daecore.memory.consent import consent_state
         from daecore.memory.store import (
@@ -87,9 +88,14 @@ class InventoryReader:
             try:
                 self._store = MemoryStore(load_config(), create=False, recovery_ro=True)
             except StoreNotProvisionedError:
-                return empty_inventory_counts()
+                counts = empty_inventory_counts()
+                if self._recent_returns:
+                    from daecore.memory.canonical import recall_returns
+
+                    counts.update(recall_returns.summary(None, now, sharing=False))
+                return counts
             budget['timeout_seconds'] = FIRST_READ_SECONDS
-        result = self._store.database.inventory_counts(consent=consent_state(), now=utc_now(),
+        result = self._store.database.inventory_counts(consent=consent_state(), now=now, recent_returns=self._recent_returns,
                                                        prove_rows=False, **budget)
         result['bytes'] = self._store.database.store_path.stat().st_size
         return result
@@ -136,9 +142,9 @@ def corpus_counts(conn, *, serving=None) -> list[dict]:
     return result
 
 
-def read_inventory() -> dict:
-    reader = InventoryReader()
+def read_inventory(*, recent_returns=False, now=None) -> dict:
+    reader = InventoryReader(recent_returns=recent_returns)
     try:
-        return reader.sample()
+        return reader.sample(now=now)
     finally:
         reader.close()

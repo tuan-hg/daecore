@@ -116,6 +116,63 @@ def test_counts_match_what_fetch_stats_gives_agents(served):
     assert report['citations']['state'] == 'not_applicable'
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_health_counts_saved_memories_once_at_the_report_instant(served, monkeypatch, capsys):
+    from argparse import Namespace
+    from datetime import UTC, datetime
+
+    from daecore.cli.commands.status import cmd_status
+    from daecore.memory.records.authorship import MemoryAuthor
+    from daecore.time_utils import format_time
+    from tests._helpers.recall_returns import deliver
+
+    now = datetime(2026, 10, 1, 12, 0, 0, 1, tzinfo=UTC)
+    cutoff = now - timedelta(days=30)
+    monkeypatch.setattr('daecore.time_utils.utc_now', lambda: now)
+    # Each entry is one current saved memory. The CLI names describe known command-line use.
+    rows = [
+        ('cursor', 'cursor-vscode', cutoff), ('cursor-vscode', 'cursor', cutoff - timedelta(microseconds=1)),
+        ('codex-mcp-client', 'openai-mcp', now), ('codex-mcp-client', 'test-client', cutoff),
+        ('operator', 'test-client', now), ('codex-mcp-client', 'cli', now),
+        (None, 'test-client', now), (None, None, None), ('codex-mcp-client', 'unknown', now),
+        ('codex-mcp-client', 'another', now + timedelta(microseconds=1)), ('codex-mcp-client', None, now),
+    ]
+    for i, (creator, app, when) in enumerate(rows):
+        record = served.store.remember(f'Saved fact number {i}.', author=MemoryAuthor(client=creator),
+                                       now=cutoff - timedelta(days=1)).record
+        if when:
+            deliver(served.store, [record.id, record.id], name=f'report{i}', at=format_time(when), client=app,
+                    rank=11, confident=False)
+        if i == 3:
+            deliver(served.store, [record.id], name='secondapp', at=format_time(now), client=creator)
+        if i == 7:
+            deliver(served.store, [record.id], name='cursorpage', at=format_time(now), client='another', rank=21)
+    retired = served.store.remember('A superseded installation setting.', author=MemoryAuthor(client='app'),
+                                    now=cutoff).record
+    deliver(served.store, [retired.id], name='retired', at=format_time(now), client='other')
+    assert _call(served.tools['correct_memory'], operation='retire', correction_reason='The setting was removed.',
+                 model=None, **correction_arguments(retired.id))['outcome'] == 'retired'
+    expected = {'returned_in_last_30_days': 8,
+                'shared': {'returned_to_another_app': 2, 'saved_and_returned_to_agent_apps': 4,
+                           'saving_app_unknown': 2}}
+    assert _call(served.tools['health'], include=['telemetry'])['recall_returns'] == expected
+    assert build_memory_health(store=served.store)['recall_returns'] == {'state': 'available', **expected}
+    cmd_status(Namespace(json=True, verbose=True))
+    status = json.loads(capsys.readouterr().out)
+    memory = status['inventory']['memory']
+    assert memory['observed_at'] == status['observed_at']
+    assert memory['data']['returned_in_last_30_days'] == 8
+    assert 'shared' not in memory['data']
+
+    def unexpected_scan(*args, **kwargs):
+        pytest.fail('this request does not read recall returns')
+
+    monkeypatch.setattr('daecore.memory.canonical.recall_returns.summary', unexpected_scan)
+    assert 'recall_returns' not in _call(served.tools['health'])
+    cmd_status(Namespace(json=True))
+    assert 'returned_in_last_30_days' not in json.loads(capsys.readouterr().out)['inventory']['memory']['data']
+
+
 def test_a_memory_citing_a_retired_memory_is_on_the_worklist(served):
     _with_index(served.config)
     remember, correct = served.tools['remember'], served.tools['correct_memory']
@@ -163,9 +220,15 @@ def test_memory_a_due_forget_will_erase_is_never_read(served):
 
     report = build_memory_health(store=served.store)
     assert report['citations']['state'] == 'unavailable' and 'forget' in report['citations']['error']
+    # The return counts wait for the forget too; the totals beside them do not.
+    assert report['composition']['state'] == 'available' and report['composition']['saved']['current'] == 1
+    assert report['recall_returns']['state'] == 'unavailable' and 'forget' in report['recall_returns']['error']
     assert 'worker pool' not in json.dumps(report)
     # MCP health reads through the same owner and leaves the block out.
     assert 'citations' not in _call(served.tools['health'])
+    telemetry = _call(served.tools['health'], include=['telemetry'])
+    assert telemetry['recall_returns'] is None
+    assert 'recall_returns_unavailable' in {notice['code'] for notice in telemetry['notices']}
     # Reading applied nothing; erasing stays with the forget's own sweep.
     assert served.store.database.erasure_generation_floor() == applied
     assert served.store.get(target) is not None

@@ -179,14 +179,12 @@ def test_inspect_watches_no_path_that_no_enabled_project_holds(served):
 
 
 def test_health_shows_the_first_flagged_memories_and_browse_lists_them_all(served, monkeypatch):
-    from types import SimpleNamespace
-
     from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.name_support import NameSupportRead
     from daecore.memory.records.annotations import MORE_NOTES_HINT
     from daecore.status.memory_health import build_memory_health
     from tests._helpers.memory_revisions import reviewed_revisions
-    from tests.server.test_recall_return_selection import deliver
+    from tests._helpers.recall_returns import deliver
 
     tools, _, store = served
     records = [remember(served, f'The installer uses `OldInstaller{number}`.') for number in range(7)]
@@ -195,10 +193,9 @@ def test_health_shows_the_first_flagged_memories_and_browse_lists_them_all(serve
     for record in records[::2]:
         annotate_record(store, record.id, content='Checked against the release notes.',
                         expected_revisions=reviewed_revisions(store, record.id))
-    pop = SimpleNamespace(store=store)
     ordered = sorted(records, key=lambda record: record.id)
-    deliver(pop, [ordered[-1].id, ordered[-2].id], name='earlier', at='2026-12-01T10:00:00Z')
-    deliver(pop, [ordered[3].id], name='later', at='2026-12-01T11:00:00Z', rank=17)
+    deliver(store, [ordered[-1].id, ordered[-2].id], name='earlier', at='2026-12-01T10:00:00Z')
+    deliver(store, [ordered[3].id], name='later', at='2026-12-01T11:00:00Z', rank=17)
     expected = [ordered[3], ordered[-2], ordered[-1], *ordered[:3], ordered[4]]
     preview = rendered(tools['health'](include=['code_references']))
     names = preview['code_references']
@@ -217,7 +214,7 @@ def test_health_shows_the_first_flagged_memories_and_browse_lists_them_all(serve
     # A delivery reorders known flags. Neither finding flags nor counting name coverage needs another scan.
     for method in ('counts', 'queue'):
         monkeypatch.setattr(NameSupportRead, method, lambda *args, **kwargs: pytest.fail('rescanned unchanged names'))
-    deliver(pop, [ordered[0].id], name='backdated', at='2026-10-01T00:00:00Z')
+    deliver(store, [ordered[0].id], name='backdated', at='2026-10-01T00:00:00Z')
     assert rendered(tools['health'](**following['arguments']))['error']['code'] == 'cursor_stale'
     assert rendered(tools['health'](queue='citations', cursor=first['cursor']))['error']['code'] == 'invalid_cursor'
     refreshed = rendered(tools['health'](queue='code_references'))['code_references']

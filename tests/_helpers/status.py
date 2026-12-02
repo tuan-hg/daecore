@@ -57,7 +57,8 @@ def status_snapshot() -> SystemStatusSnapshot:
         daecore_home="C:/state/daecore",
         memory_store_present=True,
         inventory={
-            'memory': {'state': 'available', 'observed_at': None, 'data': empty_inventory_counts(), 'error': None},
+            'memory': {'state': 'available', 'observed_at': None,
+                       'data': {**empty_inventory_counts(), 'returned_in_last_30_days': 0}, 'error': None},
             'corpus': {'state': 'available', 'observed_at': None, 'data': {'generation': 7, 'chunks': 0, 'files': 0, 'workspaces': []}, 'error': None},
         },
     )

@@ -33,11 +33,13 @@ def build_memory_health(*, store=None, queue_limit: int | None = None) -> dict:
     ``store`` is an open store to read instead of opening this account's
     store read-only; the caller keeps it open.
     """
+    from daecore import read_posture
     from daecore.config import load_config
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+    from daecore.memory.support_reads import recall_summary
     from daecore.time_utils import calendar, utc_now
 
-    now = utc_now()
+    now = read_posture.content_time(utc_now)
     config = load_config()
     owned = store is None
     if owned:
@@ -52,6 +54,8 @@ def build_memory_health(*, store=None, queue_limit: int | None = None) -> dict:
             'citations': _section(lambda: _citations(store, config, queue_limit)),
             'code_references': _section(lambda: _names(store, config, queue_limit)),
             'composition': _section(lambda: _composition(store, now)),
+            # Its own section: it waits for a due forget, which the totals beside it do not.
+            'recall_returns': _section(lambda: recall_summary(store, config=config, now=now)),
             'age': _section(lambda: _age(store, today)),
             'clients': _section(lambda: _creators(store, 'creator_client')),
             'models': _section(lambda: _creators(store, 'creator_model')),
@@ -62,7 +66,8 @@ def build_memory_health(*, store=None, queue_limit: int | None = None) -> dict:
 def report_complete(report: dict) -> bool:
     """Whether every section answered, including a section that does not apply."""
     return all(report[name]['state'] in _COMPLETE_STATES
-               for name in ('citations', 'code_references', 'composition', 'age', 'clients', 'models', 'changes'))
+               for name in ('citations', 'code_references', 'composition', 'recall_returns', 'age', 'clients',
+                            'models', 'changes'))
 
 
 def _section(read) -> dict:

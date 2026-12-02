@@ -34,6 +34,9 @@ REPORT = {
     'composition': {'state': 'available',
                     'saved': {'current': 40},
                     'imported': 12, 'providers': [{'name': 'Claude Code', 'count': 12}], 'usable': 52, 'cited': 6},
+    'recall_returns': {'state': 'available', 'returned_in_last_30_days': 12,
+                       'shared': {'returned_to_another_app': 3, 'saved_and_returned_to_agent_apps': 8,
+                                  'saving_app_unknown': 4}},
     'age': {'state': 'available', 'buckets': [{'from_days': 0, 'to_days': 7, 'count': 10},
                                               {'from_days': 7, 'to_days': 30, 'count': 0},
                                               {'from_days': 30, 'to_days': 90, 'count': 20},
@@ -172,10 +175,21 @@ def test_zero_counts_are_never_mentioned():
 
 def test_composition_reads_as_plain_counts():
     lines = _screen()
-    assert '          saved  40' in lines
-    assert '   agent memory  12 · Claude Code 12' in lines
+    assert '               saved  40' in lines
+    assert '        agent memory  12 · Claude Code 12' in lines
     assert not any(line.strip().startswith('in use') for line in lines)
-    assert '  cite a source  6 of 40 saved (15%)' in lines
+    assert '       cite a source  6 of 40 saved (15%)' in lines
+    assert '      recall returns  12 saved memories in the last 30 days' in lines
+    assert '        between apps  3 of 8 saved by and returned by recall to agent apps' in lines
+    assert '  saving app unknown  4 saved memories' in lines
+
+
+def test_unreadable_return_counts_leave_the_totals_shown():
+    lines = _screen(_changed(recall_returns={'state': 'unavailable', 'error': 'a forget is due'}))
+    assert 'saved  40' in [line.strip() for line in lines]
+    assert not any('recall returns' in line or 'between apps' in line for line in lines)
+    assert '  ▲ Recall return counts unavailable — a forget is due' in lines
+    assert lines[-1].startswith('▲ 52 usable memories · 6 citations to recheck · incomplete')
 
 
 def test_clients_are_listed_as_they_named_themselves_and_the_cli_by_name():

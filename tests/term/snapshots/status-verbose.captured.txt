@@ -25,8 +25,9 @@ Local models
   Classification  daecore/gliclass-knowledge-classifier-v2 · ready · on GPU (CUDA)
 
 Memory
-         saved  982
-  agent memory  266 · Claude Code 200 · Codex 66
+           saved  982
+    agent memory  266 · Claude Code 200 · Codex 66
+  recall returns  84 saved memories in the last 30 days
 
 Workspaces
   repo  124 searchable files · 986 passages · 0 out of date · 0 not indexed yet · 0 left out · /work/repo

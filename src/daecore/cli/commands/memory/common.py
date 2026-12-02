@@ -1,5 +1,11 @@
-"""Shared store access for memory commands."""
+"""Shared store access and memory output for CLI commands."""
 from __future__ import annotations
+
+
+def recent_returns_row(count: int) -> tuple[str, str]:
+    from daecore import term
+
+    return 'recall returns', f"{term.count(count, 'saved memory', 'saved memories')} in the last 30 days"
 
 
 def _memory_store():

@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 # The blocks a request adds to the service diagnosis: the two review queues and the operator's figures.
 HealthBlock = Literal['citations', 'code_references', 'telemetry']
 # The operator's figures, computed only when `telemetry` is asked for.
-TELEMETRY = ('performance', 'faults', 'storage', 'capacity', 'index')
+TELEMETRY = ('performance', 'faults', 'storage', 'capacity', 'index', 'recall_returns')
 # Memories each review queue shows; the reply's `next` lists the whole queue.
 QUEUE_SHOWN = 5
 
@@ -119,8 +119,10 @@ def _breach_notice() -> dict | None:
 def health(
     include: Annotated[Sequence[HealthBlock], Field(description=(
         'Blocks to add: `citations` to recheck and `code_references` gone missing, each with its counts, first '
-        "five memories and a `next` that lists them all; `telemetry`, the operator's figures. Omit for the "
-        'service diagnosis alone.'
+        "five memories and a `next` that lists them all; `telemetry`, the operator's figures, including saved "
+        'memories returned by recall in the last 30 days and sharing between agent apps. Sharing covers memories with a '
+        'known saving app and a recall return to an agent app. Command-line use is excluded from sharing. '
+        'Omit for the service diagnosis alone.'
     ))] = (),
     queue: Annotated[ReviewQueue | None, Field(
         description='List this whole queue in order, five memories per page. Omit include.')] = None,
@@ -241,6 +243,8 @@ def _report(blocks: frozenset[str], *, listing=False, token=None) -> PendingTool
     # The outcome describes the service; a review queue that could not be read does not change it.
     service_problems = bool(notices)
     readiness = packet['readiness']
+    if telemetry and reads_refused is None:
+        packet['recall_returns'] = _recall_returns(notices) if readiness['memory'] == 'ready' else None
     readable = profile is not None and profile.exists and readiness['index'] != 'unavailable'
     unreadable = ('an integrity check is refusing reads' if reads_refused is not None
                   else 'the memory store is locked' if readiness['memory'] == 'locked'
@@ -358,6 +362,20 @@ def _figures(packet: dict, notices: list, profile, *, telemetry: bool) -> None:
         packet['faults'] = FAULTS.snapshot()
         packet['faults']['last_at'] = shown_epoch(packet['faults']['last_at'], process_calendar())
         packet['storage'] = _disk(profile)
+
+
+def _recall_returns(notices):
+    from daecore.memory.support_reads import recall_summary
+    from daecore.request_deadline import ReadBudgetExceeded
+    from daecore.time_utils import utc_now
+
+    context = get_context()
+    try:
+        with context.inspection_store() as store:
+            return recall_summary(store, config=context.config(), now=read_posture.content_time(utc_now))
+    except (ReadBudgetExceeded, Exception) as exc:  # noqa: BLE001 - the service diagnosis stands on its own
+        notices.append(tool_notice('recall_returns_unavailable', reason=exception_text.reason(exc)))
+        return None
 
 
 def _disk(profile) -> dict:

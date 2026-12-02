@@ -12,6 +12,7 @@ import pytest
 
 from daecore.server.reads.bucket_listing import group_listing
 from tests._helpers.evidence_ids import shown
+from tests._helpers.recall_returns import deliver
 from tests._helpers.replies import rendered
 from tests.server._link_fixture import (
     GUIDE,
@@ -29,7 +30,6 @@ from tests.server._link_fixture import (
 from tests.server._link_fixture import (
     served as served,
 )
-from tests.server.test_recall_return_selection import deliver
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -108,7 +108,7 @@ def test_a_link_between_two_selected_records_is_a_row_of_each(served, linked):
 
 
 def test_a_return_condition_selects_the_holder_and_counts_its_links(served, linked):
-    deliver(served, [linked.chain], name='chain', at='2026-09-01T12:00:00Z')
+    deliver(served.store, [linked.chain], name='chain', at='2026-09-01T12:00:00Z')
     where = {'links': [{'kind': 'cites', 'direction': 'out'}], 'times_returned_by_recall': {'min': 1}}
     listed = _listed(served, where, order='last_returned_by_recall_first')
     assert (shown(linked.chain), shown(linked.current)) in [(row['from'], row.get('to')) for row in listed['items']]
@@ -118,7 +118,7 @@ def test_a_return_condition_selects_the_holder_and_counts_its_links(served, link
 
 def test_two_recipients_and_two_citations_count_each_selected_unit_once(served, linked):
     for i, client in enumerate(('App A', 'App B', 'App A'), 1):
-        deliver(served, [linked.plain], name=f'plain{i}', at=f'2026-09-0{i}T12:00:00Z', client=client)
+        deliver(served.store, [linked.plain], name=f'plain{i}', at=f'2026-09-0{i}T12:00:00Z', client=client)
     app = 'recall_returns_to_client'
     group = [app, 'link_kind']
     # Two different memories cite this one. Each recipient gets one record or two incoming links.

@@ -7,10 +7,10 @@ from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.server.lifecycle import get_context
 from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite
 from tests._helpers.evidence_ids import shown
+from tests._helpers.recall_returns import deliver
 from tests._helpers.replies import rendered
 from tests.server.test_recall_channel_fusion import _memory_ref, _qualify_test_reranker
 from tests.server.test_recall_channel_fusion import fused_recall as fused_recall
-from tests.server.test_recall_return_selection import deliver
 from tests.server.test_recall_support import served as served
 from tests.server.test_retrieval_route import _build_app, _drive
 from tests.server.test_retrieval_route import registry as registry
@@ -66,7 +66,7 @@ def test_written_recall_and_its_cursor_have_different_effects_on_the_same_store(
 def test_exact_and_activity_reads_leave_persisted_returns_alone(served):
     tools, _, store = served
     record = store.remember('The review verifies the saved memory.').record
-    deliver(SimpleNamespace(store=store), [record.id], at='2026-11-01T12:45:00Z', name='earlier')
+    deliver(store, [record.id], at='2026-11-01T12:45:00Z', name='earlier')
     target = shown(record.id)
     before = store.database.recall_return_facts([record.id])
     assert before[record.id] == {'last_returned_by_recall': '2026-11-01T12:45:00Z',

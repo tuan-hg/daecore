@@ -7,17 +7,19 @@ from dataclasses import replace
 from daecore.observability.operation_status import RECENT_OPERATIONS
 from daecore.status.inventory import InventoryReader
 from daecore.status.snapshot import build_status_snapshot
+from daecore.time_utils import utc_now
 
 WATCH_INTERVAL_SECONDS = 1.0
 
 
-def observations():
-    reader = InventoryReader()
+def observations(*, recent_returns=False):
+    reader = InventoryReader(recent_returns=recent_returns)
     previous_operations = {}
     try:
         while True:
             try:
-                snapshot = build_status_snapshot(inventory=reader.sample())
+                now = utc_now()
+                snapshot = build_status_snapshot(inventory=reader.sample(now=now), now=now)
                 previous_operations = merge_operations(previous_operations, snapshot.operations)
                 yield replace(snapshot, operations=previous_operations)
             except Exception as exc:  # noqa: BLE001 - a transient failure does not end observation

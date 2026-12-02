@@ -464,7 +464,7 @@ def test_paths_and_status_read_the_same_file_states_even_without_searchable_pass
     assert overview['state_counts'] == inventory['workspaces'][0]['state_counts'] == {
         'indexed': 4, 'out_of_date': 1, 'not_indexed_yet': 1, 'left_out': 1,
     }
-    monkeypatch.setattr(status, 'build_status_snapshot', lambda: snapshot)
+    monkeypatch.setattr(status, 'build_status_snapshot', lambda *, recent_returns: snapshot)
     assert status.cmd_status(Namespace()) == 0
     rendered = ' '.join(capsys.readouterr().out.split())
     assert all(label in rendered for label in ('1 out of date', '1 not indexed yet', '1 left out'))

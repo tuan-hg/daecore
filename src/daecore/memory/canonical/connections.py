@@ -542,11 +542,16 @@ class StoreConnections(RecordReads, HistoryReads):
         finally:
             conn.close()
 
-    def inventory_counts(self, *, consent, now, timeout_seconds: float = 2.0, prove_rows: bool = True) -> dict:
+    def inventory_counts(self, *, consent, now, timeout_seconds: float = 2.0, prove_rows: bool = True,
+                         recent_returns: bool = False) -> dict:
         from daecore.memory import inventory
+        from daecore.memory.canonical import recall_returns
 
         with self.metadata_snapshot(timeout_seconds=timeout_seconds, prove_rows=prove_rows) as connection:
-            return inventory.counts(connection, consent=consent, now=now)
+            counts = inventory.counts(connection, consent=consent, now=now)
+            if recent_returns:
+                counts.update(recall_returns.summary(connection, now, sharing=False))
+            return counts
 
 
 __all__ = ['STORE_FILENAME', 'StoreConnections']

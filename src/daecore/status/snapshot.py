@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from daecore import exception_text, file_probe
 from daecore.artifact_observation import ARTIFACT_TIMES
 
-STATUS_SCHEMA_VERSION = 23
+STATUS_SCHEMA_VERSION = 24
 
 # The instants in the daemon's watcher snapshot, as key paths for ``time_utils.shown_times``: status
 # carries the snapshot as ``live_updates``, and sources and sync as ``watcher``.
@@ -253,6 +254,8 @@ def build_status_snapshot(
     *,
     requested_root: Path | str | None = None,
     inventory: dict[str, Any] | None = None,
+    recent_returns: bool = False,
+    now: datetime | None = None,
 ) -> SystemStatusSnapshot:
     """Read each bounded owner once without starting or mutating anything."""
     from daecore import __version__
@@ -266,6 +269,7 @@ def build_status_snapshot(
     from daecore.status.process_memory import measure_process_memory
     from daecore.time_utils import utc_now
 
+    now = now or utc_now()
     try:
         requested = Path(requested_root or Path.cwd()).resolve()
     except OSError:
@@ -421,8 +425,8 @@ def build_status_snapshot(
         version=daemon_raw.get('version') or __version__,
         resources=read_resources(Path(lifecycle.daecore_home)),
         tool_usage=read_usage(Path(lifecycle.daecore_home)),
-        inventory=inventory if inventory is not None else read_inventory(),
-        observed_at=utc_now().isoformat(),
+        inventory=inventory if inventory is not None else read_inventory(recent_returns=recent_returns, now=now),
+        observed_at=now.isoformat(),
         operations=read_operation_status(),
         live_updates=dict(daemon_raw.get('live_updates') or {}),
         settings=settings,

@@ -51,6 +51,7 @@ _MESSAGES = {
     'reports_empty': ('Reports with no records of the kinds they measure were left out; their absence is not a '
                       'count of zero.'),
     'citation_queue_unavailable': 'Citations to recheck could not be read; that queue is unknown here, not empty.',
+    'recall_returns_unavailable': 'Recall return counts could not be read; they are unknown here, not zero.',
     'code_reference_queue_unavailable': (
         'Memories whose code references went missing could not be read; that queue is unknown here, not empty.'
     ),

@@ -117,6 +117,7 @@ def status(*, verbose=False):
     snapshot = status_snapshot()
     memory = snapshot.inventory['memory']['data']
     memory['saved']['current'] = 982
+    memory['returned_in_last_30_days'] = 84
     memory['saved']['retained'] = 982
     memory['imported']['usable'] = 266
     memory['imported']['retained'] = 266
@@ -215,6 +216,9 @@ def memory_health():
                         'imported': 266, 'providers': [{'name': 'Claude Code', 'count': 200},
                                                        {'name': 'Codex', 'count': 66}],
                         'usable': 1248, 'cited': 64},
+        'recall_returns': {'state': 'available', 'returned_in_last_30_days': 84,
+                           'shared': {'returned_to_another_app': 38, 'saved_and_returned_to_agent_apps': 120,
+                                      'saving_app_unknown': 402}},
         'age': {'state': 'available', 'buckets': [{'from_days': 0, 'to_days': 7, 'count': 120},
                                                   {'from_days': 7, 'to_days': 30, 'count': 310},
                                                   {'from_days': 30, 'to_days': 90, 'count': 552},

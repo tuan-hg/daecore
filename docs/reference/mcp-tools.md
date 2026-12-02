@@ -1399,7 +1399,7 @@ Reading the reply:
     },
     "include": {
       "default": [],
-      "description": "Blocks to add: `citations` to recheck and `code_references` gone missing, each with its counts, first five memories and a `next` that lists them all; `telemetry`, the operator's figures. Omit for the service diagnosis alone.",
+      "description": "Blocks to add: `citations` to recheck and `code_references` gone missing, each with its counts, first five memories and a `next` that lists them all; `telemetry`, the operator's figures, including saved memories returned by recall in the last 30 days and sharing between agent apps. Sharing covers memories with a known saving app and a recall return to an agent app. Command-line use is excluded from sharing. Omit for the service diagnosis alone.",
       "items": {
         "enum": [
           "citations",

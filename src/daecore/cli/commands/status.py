@@ -9,6 +9,7 @@ from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import machine
+from daecore.cli.commands.memory.common import recent_returns_row
 from daecore.runtime_contracts import (
     CPU_PROVIDER,
     provider_label,
@@ -571,10 +572,13 @@ def render_status(snapshot, *, verbose=False, stream=None):
         saved, imported = counts['saved'], counts['imported']
         by_agent = ''.join(f" {dot} {provider['name']} {provider['usable']:,}"
                            for provider in counts['providers'].values() if provider['usable'])
-        term.panel('Memory', [
+        rows = [
             ('saved', f"{saved['current']:,}"),
             ('agent memory', f"{imported['usable']:,}{by_agent}"),
-        ], stream=stream)
+        ]
+        if verbose:
+            rows.append(recent_returns_row(counts['returned_in_last_30_days']))
+        term.panel('Memory', rows, stream=stream)
     elif not memory.get('error'):
         # With an error, the notes below name the same gap and its reason.
         term.step('warn', 'Memory totals unavailable', stream=stream)
@@ -678,14 +682,14 @@ def cmd_status(args):
     if getattr(args, 'watch', False):
         return _watch(args)
     as_json = bool(getattr(args, 'json', False))
+    verbose = bool(getattr(args, 'verbose', False))
     with nullcontext() if as_json else term.waiting('Reading status'):
         ok, snapshot = machine.guard_json_call(
-            build_status_snapshot,
+            lambda: build_status_snapshot(recent_returns=verbose),
             enabled=as_json, schema_version=STATUS_SCHEMA_VERSION,
         )
     if not ok or snapshot is None:
         return exit_codes.FAILED
-    verbose = bool(getattr(args, 'verbose', False))
     if as_json:
         machine.emit_document(_shown(_payload(snapshot, verbose=verbose)))
     else:
@@ -718,7 +722,7 @@ def _watch(args):
     verbose = bool(getattr(args, 'verbose', False))
     terminal = not json_mode and sys.stdout.isatty()
     previous = None
-    feed = observations()
+    feed = observations(recent_returns=verbose)
     try:
         with closing(feed), term.screen(sys.stdout) if terminal else nullcontext() as redraw:
             for snapshot in feed:

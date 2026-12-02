@@ -520,8 +520,8 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
     from daecore.memory.records.coordinates import Origin
     from daecore.status.memory_health import build_memory_health
     from tests._helpers.evidence_ids import shown
+    from tests._helpers.recall_returns import deliver
     from tests._helpers.records import commit_test_records, make_record
-    from tests.server.test_recall_return_selection import deliver
 
     assert _citations() == _backlog()
     observed = []
@@ -548,9 +548,8 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
 
     with closing(MemoryStore(indexed)) as store:
         commit_test_records(store.database, records)
-        pop = SimpleNamespace(store=store)
-        deliver(pop, [records[0].id, records[6].id], name='tied', at='2026-09-01T00:00:00Z')
-        deliver(pop, [records[1].id], name='recent', at='2026-09-02T00:00:00Z', rank=20)
+        deliver(store, [records[0].id, records[6].id], name='tied', at='2026-09-01T00:00:00Z')
+        deliver(store, [records[1].id], name='recent', at='2026-09-02T00:00:00Z', rank=20)
         monkeypatch.setattr('daecore.memory.citation_upkeep.citation_backlog', count)
         packet, _ = surfaces(include=['citations'])
         tied = sorted((0, 6), key=lambda n: records[n].id)
@@ -586,7 +585,7 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
         flags[0]['status'], flags[1]['status'] = flags[1]['status'], flags[0]['status']
         assert _served(health(**packet['next'][0]['arguments']))['error']['code'] == 'cursor_stale'
         flags[0]['status'], flags[1]['status'] = flags[1]['status'], flags[0]['status']
-        deliver(pop, [records[9].id], name='new', at='2026-10-02T00:00:00Z')
+        deliver(store, [records[9].id], name='new', at='2026-10-02T00:00:00Z')
         assert _served(health(**packet['next'][0]['arguments']))['error']['code'] == 'cursor_stale'
 
 

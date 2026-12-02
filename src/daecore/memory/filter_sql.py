@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import string
 from collections.abc import Iterable
+from fnmatch import fnmatchcase
 from typing import Any
 
 from daecore import read_vocabulary as vocabulary
@@ -45,6 +46,8 @@ EVENT_TYPE_ACTION = {
 # What ends a word of a client name: a space or an ASCII punctuation mark. A name of one word also matches a
 # stored name whose first word it is, so codex finds codex-mcp-client and cursor finds cursor-vscode.
 _WORD_ENDS = ' ' + string.punctuation
+# Both SQLite GLOB and fnmatch read a literal closing bracket first and a literal dash last.
+_WORD_END_CLASS = '[]' + _WORD_ENDS.replace(']', '').replace('-', '') + '-]'
 # The attribution fields of a contribution event ``e`` and of a note ``n``.
 _EVENT_FIELD = "json_extract(e.payload, '$.metadata.{key}')"
 _NOTE_FIELD = "CASE WHEN n.type = 'object' THEN json_extract(n.value, '$.{key}') END"
@@ -106,21 +109,32 @@ def _attribution_sql(field: str, predicate: dict[str, Any]) -> tuple[list[str], 
             # One model declared in several spellings is one model.
             clauses.append(f'{model_key_sql(expression)} = ?')
             params.append(model_key(predicate[key]))
-        elif not predicate.get('exact') and _one_word(name := predicate[key]):
+        elif not predicate.get('exact') and (pattern := _client_pattern(predicate[key])) is not None:
             # The stored name itself, or a stored name whose first word it is. A client stored as a
             # number or a flag is never text, so it never begins with a name.
-            clauses.append(f"({expression} = ? OR (typeof({expression}) = 'text' AND length({expression}) > ? "
-                           f'AND substr({expression}, 1, ?) = ? AND instr(?, substr({expression}, ? + 1, 1)) > 0))')
-            params.extend((name, len(name), len(name), name, _WORD_ENDS, len(name)))
+            clauses.append(f"({expression} = ? OR (typeof({expression}) = 'text' AND {expression} GLOB ?))")
+            params.extend((predicate[key], pattern))
         else:
             clauses.append(f'{expression} = ?')
             params.append(predicate[key])
     return clauses, params
 
 
-def _one_word(name: str) -> bool:
-    """Whether a client name is one word: no space and no ASCII punctuation mark in it."""
-    return not any(character in _WORD_ENDS or character.isspace() for character in name)
+def _client_pattern(name: str) -> str | None:
+    """Longer names this exact-read client matches. A single word contains no glob operators."""
+    # SQLite ends a glob at NUL. Such a name can still match literally.
+    if '\0' in name or any(character in _WORD_ENDS or character.isspace() for character in name):
+        return None
+    return name + _WORD_END_CLASS + '*'
+
+
+def same_client(left: str, right: str) -> bool:
+    """When comparing two recorded names, either can be the other's first word."""
+    if left == right:
+        return True
+    short, long = (left, right) if len(left) < len(right) else (right, left)
+    pattern = _client_pattern(short)
+    return pattern is not None and fnmatchcase(long, pattern)
 
 
 def label_filter_sql(filters: Filters, *, input_expr: str, contract: str | None,

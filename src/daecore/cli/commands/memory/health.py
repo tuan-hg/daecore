@@ -7,6 +7,7 @@ from contextlib import nullcontext
 
 from daecore import exit_codes, term
 from daecore.cli import machine
+from daecore.cli.commands.memory.common import recent_returns_row
 from daecore.status.memory_health import (
     build_memory_health,
     report_complete,
@@ -178,10 +179,11 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
         term.step('info', f"{term.count(names['not_tracked'], 'code reference')} not tracked",
                   detail='no registered workspace has ever held them', stream=stream)
 
-    composition = report['composition']
+    composition, returns = report['composition'], report['recall_returns']
+    rows = []
     if composition['state'] == 'available':
         saved = composition['saved']
-        rows = [('saved', f"{saved['current']:,}" if saved['current'] else 'none yet')]
+        rows.append(('saved', f"{saved['current']:,}" if saved['current'] else 'none yet'))
         if composition['imported']:
             rows.append(('agent memory', f' {dot} '.join(
                 (f"{composition['imported']:,}",
@@ -189,9 +191,20 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
         if saved['current']:
             share = round(100 * composition['cited'] / saved['current'])
             rows.append(('cite a source', f"{composition['cited']:,} of {saved['current']:,} saved ({share}%)"))
-        term.panel('Composition', rows, stream=stream)
     else:
         term.step('warn', 'Memory totals unavailable', detail=composition['error'], stream=stream)
+    if returns['state'] == 'available':
+        shared = returns['shared']
+        rows.extend((
+            recent_returns_row(returns['returned_in_last_30_days']),
+            ('between apps', f"{shared['returned_to_another_app']:,} of {shared['saved_and_returned_to_agent_apps']:,} "
+             "saved by and returned by recall to agent apps"),
+            ('saving app unknown', term.count(shared['saving_app_unknown'], 'saved memory', 'saved memories')),
+        ))
+    if rows:
+        term.panel('Composition', rows, stream=stream)
+    if returns['state'] != 'available':
+        term.step('warn', 'Recall return counts unavailable', detail=returns['error'], stream=stream)
 
     age = report['age']
     if age['state'] == 'available':

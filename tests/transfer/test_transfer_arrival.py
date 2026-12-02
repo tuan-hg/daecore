@@ -90,6 +90,27 @@ def test_what_the_old_machine_served_does_not_travel_as_usage_here(homes):
             if event.record_id == served] == ['created', 'reinforced', 'arrived']
 
 
+def test_adding_memory_keeps_only_the_returns_the_destination_made(homes):
+
+    from daecore.memory.store import MemoryStore
+    from daecore.time_utils import format_time
+    from tests._helpers.recall_returns import deliver
+
+    first, arriving = homes.seed_source(imported=False, owned=2)['records']
+    homes.record_source_deliveries(arriving.id, days=3)
+    homes.prepare_destination()
+    kept = homes.seed_destination_record(first.content)
+    latest = format_time(utc_now().replace(microsecond=0))
+    with homes.receiving() as config, closing(MemoryStore(config)) as store:
+        deliver(store, [kept], name='local', at=latest, rank=20)
+    exported, outcome = homes.move()
+    assert exported.ok and outcome.ok, outcome.to_dict()
+    with homes.receiving() as config, closing(MemoryStore(config)) as store:
+        assert store.database.recall_return_facts([kept, arriving.id]) == {
+            kept: {'last_returned_by_recall': latest, 'times_returned_by_recall': 1, 'distinct_returns': 0},
+            arriving.id: {'last_returned_by_recall': None, 'times_returned_by_recall': 0, 'distinct_returns': 0}}
+
+
 def test_a_travelling_event_keeps_its_author_and_loses_its_session(homes):
     """Which model wrote a memory is durable; a session handle is local."""
     seeded = homes.seed_source()

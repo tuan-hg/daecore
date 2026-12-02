@@ -10,7 +10,7 @@ from daecore.link_contract import (
     LinkResolution,
     LinkSide,
 )
-from daecore.memory.canonical.recall_returns import RecallReturnFacts
+from daecore.memory.canonical.recall_returns import RecallReturnFacts, RecallReturnSummary
 from daecore.memory.citation_upkeep import CitationBacklog, CitationFacts, CitationRepair
 from daecore.memory.name_state import FileNameMatch
 from daecore.memory.name_support import NamesDetails
@@ -594,6 +594,7 @@ class HealthPacket(ToolPacket):
     # Present only while adaptive selection is unavailable and recall uses its fallback.
     selector: NotRequired[SelectorHealth]
     # The operator's figures, present only when the request asked for telemetry.
+    recall_returns: NotRequired[RecallReturnSummary | None]
     storage: NotRequired[StorageHealth]
     performance: NotRequired[HealthWindows]
     faults: NotRequired[FaultWindowSnapshot]

@@ -7,29 +7,19 @@ from pydantic import ValidationError
 from daecore.server.reads import exact
 from daecore.server.reads.bucket_listing import group_listing
 from tests._helpers.evidence_ids import stored
+from tests._helpers.recall_returns import deliver
 from tests._helpers.replies import rendered, shown_packet
 from tests.server.test_browse_tools import population as population
 
 
-def deliver(pop, ids, *, name, at, client=None, rank=1, confident=True):
-    links = []
-    for position, identity in enumerate(ids, rank):
-        record = pop.store.get(stored(pop.store, identity))
-        links.append({'memory_id': record.id, 'kind': 'owned_memory', 'final_rank': position,
-                      'revision_identity': record.correction_revision_identity, 'incarnation_id': record.incarnation_id,
-                      'selection_confident': confident})
-    result = pop.store.record_return(response_id=f'resp_{name}', links=links,
-                                     occurrence={'schema_version': 1, 'occurrence_id': f'occ_{name}',
-                                                 'created_at': at, 'requester': client})
-    assert result['outcome'] == 'committed'
-
-
 def test_both_tools_match_one_reply_and_keep_the_all_time_facts(population):
     pop = population
-    deliver(pop, [pop.a, pop.a, pop.b], name='june', at='2026-06-30T23:59:59Z', client='Codex')
-    deliver(pop, [pop.a], name='july', at='2026-07-01T00:00:00Z', client='Other', confident=False)
-    deliver(pop, [pop.b], name='unknown', at='2026-07-02T00:00:00Z', rank=20)
-    deliver(pop, [pop.d], name='cursor', at='2026-07-02T00:00:00Z', rank=21)
+    deliver(pop.store, [pop.a, pop.a, pop.b], name='june', at='2026-06-30T23:59:59Z', client='Codex')
+    deliver(pop.store, [pop.a], name='july', at='2026-07-01T00:00:00Z', client='Other', confident=False)
+    deliver(pop.store, [pop.b], name='unknown', at='2026-07-02T00:00:00Z', rank=20)
+    deliver(pop.store, [pop.d], name='cursor', at='2026-07-02T00:00:00Z', rank=21)
+    # Imported memory mirrors a source that can delete it: its deliveries give it no facts and select nothing.
+    deliver(pop.store, [pop.e], name='imported', at='2026-07-02T00:00:00Z')
     for where, expected in [
         ({'returned_by_recall': {'to': '2026-06-30', 'client': 'Other'}}, set()),
         ({'returned_by_recall': {'to': '2026-06-30', 'client': 'Codex'},
@@ -58,13 +48,15 @@ def test_both_tools_match_one_reply_and_keep_the_all_time_facts(population):
         else:
             assert facts['last_returned_by_recall'].startswith(latest)
     assert not {'times_returned_by_recall', 'last_returned_by_recall', 'distinct_returns'} & rows.get(pop.e, {}).keys()
+    # The owner itself gives the delivered imported memory no facts, not even zeros.
+    assert pop.store.database.recall_return_facts([stored(pop.store, pop.e)]) == {}
 
 
 def test_return_orders_walk_the_whole_population_one_row_at_a_time(population, monkeypatch):
     pop = population
     monkeypatch.setattr(exact, 'read_exact_page', partial(exact.read_exact_page, limits=exact.PageLimits(1)))
-    deliver(pop, [pop.a, pop.b], name='shared', at='2026-07-01T00:00:00Z')
-    deliver(pop, [pop.b], name='later', at='2026-07-01T00:00:00.000001Z')
+    deliver(pop.store, [pop.a, pop.b], name='shared', at='2026-07-01T00:00:00Z')
+    deliver(pop.store, [pop.b], name='later', at='2026-07-01T00:00:00.000001Z')
     tied = sorted([pop.a, pop.b])
     for order, expected in [
         ('last_returned_by_recall_first', [pop.b, pop.a, pop.d]),
@@ -96,7 +88,7 @@ def test_only_lists_reading_returns_restart_after_each_delivery_change(populatio
                 [tuple(row) for row in conn.execute('SELECT * FROM events ORDER BY rowid')],
                 [tuple(row) for row in conn.execute('SELECT * FROM durable_reference_index ORDER BY rowid')])
 
-    deliver(pop, [pop.a], name='old', at='2026-07-01T00:00:00Z')
+    deliver(pop.store, [pop.a], name='old', at='2026-07-01T00:00:00Z')
     initial = memory_state()
     where = {'id_prefix': ['mem_']}
     reads = [
@@ -120,7 +112,7 @@ def test_only_lists_reading_returns_restart_after_each_delivery_change(populatio
             assert conn.execute('SELECT MAX(link_id) FROM query_result_links').fetchone()[0] == prior
         else:
             day = '2026-08-01' if change == 'new' else '2026-06-01'
-            deliver(pop, [pop.d], name=change, at=f'{day}T00:00:00Z')
+            deliver(pop.store, [pop.d], name=change, at=f'{day}T00:00:00Z')
         assert memory_state() == initial
         for (tool, query, depends), page in zip(reads, first, strict=True):
             assert page['ok'] and page['cursor']
@@ -152,10 +144,10 @@ def test_recall_groups_count_and_list_the_same_memories(population, monkeypatch)
     # Ten replies listing A (the last is still in June locally), five listing B. A repeated ID adds no reply.
     for day in range(1, 11):
         at = '2026-07-01T02:00:00Z' if day == 10 else f'2026-06-{day:02}T12:00:00Z'
-        deliver(pop, [pop.a, pop.a], name=f'a{day}', at=at, client='App A' if day == 1 else 'App B',
+        deliver(pop.store, [pop.a, pop.a], name=f'a{day}', at=at, client='App A' if day == 1 else 'App B',
                 confident=day in (1, 4))
     for day, client in enumerate(('unknown', None, 'App B', 'App B', 'App B'), 1):
-        deliver(pop, [pop.b], name=f'b{day}', at=f'2026-07-{day:02}T12:00:00Z', client=client)
+        deliver(pop.store, [pop.b], name=f'b{day}', at=f'2026-07-{day:02}T12:00:00Z', client=client)
     where = {'id_prefix': ['mem_', 'imp_']}
     times, distinct = 'times_returned_by_recall', 'distinct_returns'
     app, month = 'recall_returns_to_client', 'last_returned_by_recall_month'
@@ -203,7 +195,7 @@ def test_recall_groups_count_and_list_the_same_memories(population, monkeypatch)
 def test_return_buckets_preserve_the_original_conditions_and_literal_app_names(population):
     pop = population
     for i, client in enumerate(('none', 'inapplicable', 'client:none', 'App')):
-        deliver(pop, [pop.a, pop.b] if i == 0 else [pop.a], name=f'reserved{i}',
+        deliver(pop.store, [pop.a, pop.b] if i == 0 else [pop.a], name=f'reserved{i}',
                 at=f'2026-06-0{i + 1}T12:00:00Z', client=client)
     app, times = 'recall_returns_to_client', 'times_returned_by_recall'
     query = {'where': {times: {'max': 4}, 'returned_by_recall': {'client': 'none'}}, 'group': [app, times]}

@@ -62,6 +62,79 @@ def test_reused_winner_keeps_the_same_correction_after_later_activity(served):
         assert value == summaries[0]
 
 
+def test_the_same_saved_memories_have_the_same_returns_on_every_read(served, monkeypatch):
+    from datetime import timedelta
+
+    from daecore.status.memory_health import build_memory_health
+    from daecore.time_utils import calendar, format_time, parse_time, utc_now
+    from tests._helpers.name_rounds import publish_round
+    from tests._helpers.recall_returns import deliver
+    from tests.server.test_recall_support import WS
+
+    tools, _, store = served
+    now = utc_now().replace(microsecond=0)
+    monkeypatch.setattr('daecore.time_utils.utc_now', lambda: now)
+    source = store.remember('The installation guide requires two runs.', now=now - timedelta(days=7)).record
+    citation = CitationInput(source.id)
+    first, second = (store.remember(f'Run `{name}` when installing.', citations=(citation,),
+                                    now=now - timedelta(days=6)).record
+                     for name in ('OldInstaller', 'FallbackInstaller'))
+    supersede_record(store, source.id, CorrectionRequest(reason='The guide was withdrawn.',
+                     expected_revisions=reviewed_revisions(store, source.id)))
+    for days, present in ((4, True), (3, False), (1, False)):
+        assert publish_round(store, (now - timedelta(days=days)).timestamp(), present, workspaces=(WS,)).published
+    latest = now - timedelta(hours=1)
+    deliver(store, [first.id], name='counted', at=format_time(now - timedelta(days=2)))
+    deliver(store, [first.id], name='low', at=format_time(latest), confident=False)
+
+    def facts(row):
+        when = row['last_returned_by_recall']
+        return (parse_time(when) if when else None, row['times_returned_by_recall'], row['distinct_returns'])
+
+    expected = {shown(first.id): (latest, 2, 1), shown(second.id): (None, 0, 0)}
+    assert {shown(r.id): facts(rendered(tools['inspect'](id=r.id))) for r in (first, second)} == expected
+    page = rendered(tools['browse'](query={'where': {'id_prefix': ['mem_']}, 'include': ['record_facts']},
+                                    workspaces='all'))
+    assert {r['id']: facts(r) for r in page['record_facts']} == expected
+    health = rendered(tools['health'](include=['citations', 'code_references']))
+    cli = build_memory_health(store=store)
+    for block, rows, key in (('citations', 'recheck', 'memory_id'), ('code_references', 'review', 'id')):
+        assert {r[key]: facts(r) for r in health[block][rows]} == expected
+        assert {shown(r['id']): facts(r) for r in cli[block]['memories']} == expected
+
+    # Statistics selects the same two memories by last-return day, the precision its date control serves.
+    day = calendar().wall(latest).date().isoformat()
+    for scope, times, distinct in (({'contains': 'OldInstaller', 'last_returned_by_recall': {'from': day, 'to': day}}, 2, 1),
+                                   ({'contains': 'FallbackInstaller', 'times_returned_by_recall': {'max': 0}}, 0, 0)):
+        for field, value in (('times_returned_by_recall', times), ('distinct_returns', distinct)):
+            result = rendered(tools['fetch_stats'](query={'where': scope, 'measure': {'op': 'sum', 'of': field}},
+                                                   workspaces='all'))
+            assert result['totals'] == {'records': 1, 'mem_': 1}
+            assert result['measure'] == {'op': 'sum', 'number': field, 'value': value, 'records': 1}
+
+
+def test_correction_reads_the_winners_own_returns_for_new_and_existing_wording(served):
+    from datetime import timedelta
+
+    from daecore.time_utils import format_time, parse_time, utc_now
+    from tests._helpers.recall_returns import deliver
+    from tests.server.test_inspect_correction import _correct
+
+    tools, _, store = served
+    at = utc_now().replace(microsecond=0) - timedelta(hours=2)
+    old, other, kept = (store.remember(text, now=at).record for text in
+                        ('Use the old endpoint.', 'Use the retired endpoint.', 'Use the current endpoint.'))
+    deliver(store, [old.id, other.id], name='old-wording', at=format_time(at))
+    later = at + timedelta(hours=1)
+    deliver(store, [kept.id], name='kept-wording', at=format_time(later), rank=20)
+    for record, replacement, expected in ((old, 'Use the new endpoint.', (None, 0, 0)),
+                                          (other, kept.content, (later, 1, 0))):
+        updated = _correct(tools, 'replace', record.id, 'The endpoint changed.', new_content=replacement)
+        view = rendered(tools['inspect'](id=updated['id']))
+        when = view['last_returned_by_recall']
+        assert (parse_time(when) if when else None, view['times_returned_by_recall'], view['distinct_returns']) == expected
+
+
 def test_every_read_says_when_a_chain_goes_further_back(served):
     tools, base, store = served
     first = store.remember('The installer runs once.').record

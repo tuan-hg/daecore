@@ -630,6 +630,21 @@ def test_a_frozen_health_report_adds_the_operator_figures_only_on_request(frozen
     assert world.health_reads == []
 
 
+def test_health_counts_at_the_updates_grant_in_its_pinned_store(frozen_world, monkeypatch):
+    from daecore.time_utils import format_time
+    from tests._helpers.recall_returns import deliver
+
+    world = frozen_world
+    world.view.close()
+    deliver(world.store, [world.record.id], name='before', at=format_time(world.at - timedelta(hours=1)))
+    capability = FrozenReadCapability('return-test', 'b' * 64, world.at, world.at + timedelta(hours=1), 20)
+    with FrozenReads.open(world.serving, capability) as view:
+        # The live clock has moved past the window; delivery evidence belongs to the grant.
+        monkeypatch.setattr('daecore.time_utils.utc_now', lambda: world.at + timedelta(days=31))
+        packet = internal_packet(view.call('health', include=['telemetry']))
+        assert packet['recall_returns']['returned_in_last_30_days'] == 1
+
+
 @pytest.mark.parametrize('tool', ['browse', 'health'])
 def test_serialization_and_publication_share_the_tool_deadline(frozen_world, monkeypatch, tool):
     import threading

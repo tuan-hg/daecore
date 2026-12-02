@@ -40,4 +40,14 @@ def upkeep_snapshot(store, index_path, *, config, withdrawals_only=False):
         raise RuntimeError('a forget changed the support read; retry')
 
 
-__all__ = ['upkeep_snapshot']
+def recall_summary(store, *, config, now):
+    """Both health reports read return counts under the same erasure and snapshot admission."""
+    from daecore.memory.canonical import recall_returns
+
+    if store is None:
+        return recall_returns.summary(None, now, sharing=True)
+    with upkeep_snapshot(store, None, config=config, withdrawals_only=True) as (reader, _index):
+        return recall_returns.summary(reader._connection(), now, sharing=True)
+
+
+__all__ = ['recall_summary', 'upkeep_snapshot']
