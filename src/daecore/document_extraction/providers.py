@@ -277,9 +277,22 @@ class _HtmlWalk:
         self.reading = False
         # Elements are numbered over the whole page, so a block keeps its place when the page marks a region.
         self.ordinal = 0
+        # The targets of the links around the blocks being read, innermost last: a page may wrap whole blocks,
+        # such as a card's heading and summary, in one link.
+        self.around: list[str] = []
 
     def location(self) -> dict:
         return {'block': max(1, self.ordinal)}
+
+    def target(self, element) -> str | None:
+        """A link element's target, resolved against the page's base; None when it has none it can resolve."""
+        if _tag(element) != 'a' or element.get('href') is None:
+            return None
+        try:
+            return urljoin(self.base, element.get('href') or '#') if self.base else element.get('href') or '#'
+        except ValueError:
+            self.builder.omit('HTML_invalid_link_targets', measure='links')
+            return None
 
     def inline(self, element) -> list:
         tag = _tag(element)
@@ -292,22 +305,33 @@ class _HtmlWalk:
         for child in element:
             inner.extend(self.inline(child))
             inner.append(child.tail or '')
-        if tag == 'a' and element.get('href') is not None:
-            target = element.get('href') or '#'
-            try:
-                target = urljoin(self.base, target) if self.base else target
-            except ValueError:
-                self.builder.omit('HTML_invalid_link_targets', measure='links')
-                target = None
-            if target is not None:
-                words = ''.join(piece for piece in inner if isinstance(piece, str))
-                pieces.extend(piece for piece in inner if not isinstance(piece, str) and piece[0] == 'anchor')
-                pieces.append(('link', words, target))
-                return pieces
+        if (target := self.target(element)) is not None:
+            words = ''.join(piece for piece in inner if isinstance(piece, str))
+            pieces.extend(piece for piece in inner if not isinstance(piece, str) and piece[0] == 'anchor')
+            pieces.append(('link', words, target))
+            return pieces
         pieces.extend(inner)
         if tag in _HTML_BREAKS:
             return ['\n', *pieces, '\n']
         return pieces
+
+    def linked(self, pieces: list) -> list:
+        """A block's pieces inside a link that wraps whole blocks: its words link to that target, and a link of its
+        own keeps its own target."""
+        if not self.around:
+            return pieces
+        out: list = []
+        words: list[str] = []
+        for piece in [*pieces, None]:
+            if isinstance(piece, str):
+                words.append(piece)
+                continue
+            if words:
+                out.append(('link', ''.join(words), self.around[-1]))
+                words = []
+            if piece is not None:
+                out.append(piece)
+        return out
 
     @staticmethod
     def anchors(element) -> list:
@@ -324,9 +348,13 @@ class _HtmlWalk:
         if self.reading:
             self.read(element)
         elif element is self.region:
+            # A link around the region, such as a card around an article, links its blocks as one inside it would.
+            around = [target for link in reversed(list(element.iterancestors('a'))) if (target := self.target(link))]
+            self.around.extend(around)
             self.reading = True
             self.read(element)
             self.reading = False
+            del self.around[len(self.around) - len(around):]
         elif _entered(element):
             # Outside the region an element is only numbered, on the way to the region.
             for child in element:
@@ -336,26 +364,31 @@ class _HtmlWalk:
     def read(self, element) -> None:
         tag = _tag(element)
         if _HEADING.fullmatch(tag):
-            if not self.builder.heading(self.inline(element), int(tag[1]), self.location()):
+            if not self.builder.heading(self.linked(self.inline(element)), int(tag[1]), self.location()):
                 for _kind, name in self.anchors(element):
                     self.builder.anchor(name)
         elif tag == 'table':
             self.table(element)
         elif not _entered(element):
-            self.builder.block(_HTML_BLOCKS[tag], self.inline(element), self.location())
+            self.builder.block(_HTML_BLOCKS[tag], self.linked(self.inline(element)), self.location())
         else:
             for _kind, name in self.anchors(element):
                 self.builder.anchor(name)
+            target = self.target(element)
+            if target is not None:
+                self.around.append(target)
             loose: list = [element.text or '']
             for child in element:
                 if _structural(child):
-                    self.builder.block('paragraph', loose, self.location())
+                    self.builder.block('paragraph', self.linked(loose), self.location())
                     self.walk(child)
                     loose = []
                 else:
                     loose.extend(self.inline(child))
                 loose.append(child.tail or '')
-            self.builder.block('paragraph', loose, self.location())
+            self.builder.block('paragraph', self.linked(loose), self.location())
+            if target is not None:
+                self.around.pop()
 
     def table(self, element) -> None:
         location = self.location()
@@ -364,7 +397,7 @@ class _HtmlWalk:
         # A caption is read before the table's rows, where a page writes it.
         for caption in element:
             if _tag(caption) == 'caption' and not _hidden(caption):
-                self.builder.block('paragraph', self.inline(caption), location)
+                self.builder.block('paragraph', self.linked(self.inline(caption)), location)
         shown = []
         for row in element.iter('tr'):
             if _hidden(row) or any(_hidden(parent) for parent in row.iterancestors()):
@@ -380,7 +413,7 @@ class _HtmlWalk:
                 left[index] = left[index + 1] + 1
         rows = []
         for (row, _group), rows_left in zip(shown, left, strict=True):
-            cells = [Cell(self.inline(cell), _row_span(cell, rows_left), _span(cell, 'colspan'))
+            cells = [Cell(self.linked(self.inline(cell)), _row_span(cell, rows_left), _span(cell, 'colspan'))
                      for cell in row if _tag(cell) in {'td', 'th'}]
             if cells and (named := self.anchors(row)):
                 cells[0] = Cell([*named, *cells[0].pieces], cells[0].rows, cells[0].columns)

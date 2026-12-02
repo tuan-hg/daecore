@@ -359,6 +359,37 @@ def test_html_headings_and_blocks_inside_any_element_keep_their_structure(tmp_pa
     assert outcome.text.index('Revenue') < table.span.start
 
 
+def test_a_link_around_whole_blocks_gives_each_of_its_blocks_its_target(tmp_path):
+    path = tmp_path / 'cards.html'
+    # The parser closes a link before a table, so a table inside a card sits in a block of its own.
+    path.write_text('<html><body><a href="notes.html#latest"><h2 id="card">Release notes</h2>'
+                    '<p>Read them first.</p>Loose words.<div><table><caption>Totals</caption>'
+                    '<tr><td>Cell words</td></tr></table></div>Closing words.</a><p>After the card.</p></body></html>',
+                    encoding='utf-8')
+    outcome = decoded(path)
+    # A card's heading, paragraph, loose words before and after its blocks, caption and cells each link to the
+    # card's target; words after the card do not.
+    assert [(outcome.text[link.span.start:link.span.end], link.target, link.fragment)
+            for link in outcome.result.links] == [
+        ('Release notes', 'notes.html', 'latest'), ('Read them first.', 'notes.html', 'latest'),
+        ('Loose words.', 'notes.html', 'latest'), ('Totals', 'notes.html', 'latest'),
+        ('Cell words', 'notes.html', 'latest'), ('Closing words.', 'notes.html', 'latest')]
+    assert [(s.title, s.level) for s in outcome.result.outline] == [('Release notes', 2)]
+    assert [anchor.name for anchor in outcome.result.anchors] == ['card']
+    assert outcome.text.endswith('After the card.')
+
+
+def test_a_link_around_the_main_region_gives_its_blocks_its_target(tmp_path):
+    path = tmp_path / 'card.html'
+    path.write_text('<html><body><nav>Home</nav><a href="card.html"><article><h2>Title</h2><p>Words</p>'
+                    '</article></a></body></html>', encoding='utf-8')
+    outcome = decoded(path)
+    # The article is the page's main region; the card link around it still links its heading and paragraph.
+    assert outcome.text == 'Title\n\nWords'
+    assert [(outcome.text[link.span.start:link.span.end], link.target) for link in outcome.result.links] == [
+        ('Title', 'card.html'), ('Words', 'card.html')]
+
+
 def test_html_row_spans_stay_inside_their_row_group(tmp_path):
     path = tmp_path / 'groups.html'
     path.write_text('<html><body><table><tbody><tr><th>Region</th><th>Total</th></tr>'
