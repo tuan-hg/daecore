@@ -541,6 +541,77 @@ def test_a_quote_binds_only_on_the_passages_own_runs(correction_store):
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
+def test_a_line_the_decoder_wrote_places_a_passage_but_never_binds_a_quote(correction_store):
+    """A page's links line lies in its document, but the decoder wrote it: a passage holding it is cited by its place,
+    and a quote binds only on the passage's own words."""
+    serving, store, target = correction_store
+    document = '# Page 1\n\nThe report lists the totals.\n\nLinks: guide.pdf\n'
+    words, line = 'The report lists the totals.', 'Links: guide.pdf'
+    at, start = document.index(words), document.index(line)
+    gap = start - at - len(words)
+    passage = _publish_passage(serving, f'{words}\n\n{line}', document=document, source_map=[
+        [0, len(words) + gap, at, start], [len(words) + gap, len(words) + gap + len(line), start, start + len(line),
+                                           'generated']])
+    refused = _cite(store, target, [{'target_id': passage, 'target_quote': line}])
+    assert (refused['ok'], refused['code']) == (False, 'quote_not_found')
+    assert _cite(store, target, [{'target_id': passage, 'target_quote': 'lists the totals.'}])['ok'] is True
+
+    # The last piece of a long links line holds no words of its own, yet it is cited by its place.
+    alone = _publish_passage(serving, line, document=document,
+                             source_map=[[0, len(line), start, start + len(line), 'generated']])
+    refused = _cite(store, target, [{'target_id': alone, 'target_quote': 'guide.pdf'}])
+    assert (refused['ok'], refused['code']) == (False, 'quote_not_found')
+    assert _cite(store, target, [{'target_id': alone}])['ok'] is True
+    assert store.get(target.id).citations[-1]['target_binding']['heading']['path'] == ['Page 1']
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_no_quote_of_a_native_file_or_heading_binds_to_a_line_its_decoder_wrote(correction_store):
+    """A PDF page's heading and links line are the decoder's: cited by the file or by the page's heading, neither is
+    quoted, and the author's own 'Page 1' is the one place those words bind."""
+    import hashlib
+
+    from daecore.document_extraction.providers import decoder_identity
+    from daecore.documents.identity import document_id, heading_id
+    from daecore.documents.native import NativeBuilder, read_native
+    from daecore.documents.outline import explicit_text_outline
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from daecore.storage.index.document_writers import IndexedDocument, write_document
+
+    serving, store, target = correction_store
+    builder = NativeBuilder('pdf')
+    builder.heading('Page 1', 1, {'page': 1}, role='page')
+    builder.block('paragraph', ['Page 1 of the report lists the totals.'], {'page': 1})
+    builder.block('paragraph', ['Links: ', ('link', 'guide.pdf', 'guide.pdf')], {'page': 1}, role='links')
+    digest = hashlib.sha256(b'the report').digest()
+    outline = explicit_text_outline(read_native(builder.finish(), format='pdf', input_digest=digest, stem='report'))
+    base = serving.config().index_path
+    path = gens.begin_generation(base)
+    create_index(path)
+    with closing(connections.open_db(path)) as conn:
+        write_document(conn, IndexedDocument(
+            workspace_id='ws-test', source_path='docs/report.pdf', corpus_state='live', input_sha256=digest.hex(),
+            outline=outline, extraction={
+                'format': 'pdf', **decoder_identity('pdf'), 'sections': [], 'omissions': [], 'omission_notes': []},
+        ))
+        conn.commit()
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+        gens.commit_generation(base, path)
+    report = document_id('ws-test', 'docs/report.pdf')
+    page = heading_id('ws-test', 'docs/report.pdf', ('Page 1',), 0)
+
+    for cited in (report, page):
+        for words in ('Links: guide.pdf', 'Page 1\n\nPage 1 of'):
+            refused = _cite(store, target, [{'target_id': cited, 'target_quote': words}])
+            assert (refused['ok'], refused['code']) == (False, 'quote_not_found'), (cited, words)
+            assert "only where the file's reader wrote it" in refused['error']
+    assert _cite(store, target, [{'target_id': report, 'target_quote': 'Page 1'}])['ok'] is True
+    (made,) = store.get(target.id).citations
+    assert made['target_span'][0] == outline.text.encode().index(b'Page 1 of')
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
 def test_a_quoted_passage_reindexed_under_a_new_id_renews_in_the_text_that_holds_it(correction_store):
     from daecore.documents.identity import document_id
 

@@ -222,15 +222,12 @@ class _Units:
             ordinal += 1
 
 
-_GENERATED_UNITS = frozenset({'page', 'slide', 'part', 'label'})
-
-
 def _unit_text(document, unit) -> Passage:
     """A unit's own text. A table cell copied into the rows its origin spans is generated text pointing to that
-    origin, so the passage reads the same while its runs tell the copy from the cell. A heading or label line a
-    decoder wrote is generated text too."""
-    if unit.generated_role in _GENERATED_UNITS:
-        return Passage.generated(document, document.text[unit.span.start:unit.span.end], unit.generated_role)
+    origin, so the passage reads the same while its runs tell the copy from the cell. A line a decoder wrote, such
+    as a page heading or a page's links, keeps its place in the document, marked with its role."""
+    if unit.generated_role is not None:
+        return Passage.literal(document, unit.span.start, unit.span.end, role=unit.generated_role)
     inherited = [cell for cell in unit.cells if cell.inherited]
     if not inherited:
         return Passage.literal(document, unit.span.start, unit.span.end)

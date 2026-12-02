@@ -148,6 +148,52 @@ def test_a_sections_label_input_is_the_same_however_it_is_cut():
     assert small == large == sorted(_SECTIONS.values())
 
 
+def test_a_files_own_indentation_stays_in_its_label_input_however_it_is_cut():
+    text = ' ' * 100 + 'alpha.\n'
+    result = file_reader('docs/notes.txt', declared=True).read(text.encode(), 'docs/notes.txt', {})
+    inputs = []
+    for limit in (120, 32):
+        packed = pack_text(result, counter=CharacterCounter(), max_total_tokens=limit, workspace_id='ws-a',
+                           source_path='docs/notes.txt')
+        rows = [{'section_path': ' > '.join(passage.section_path) or None,
+                 'section_occurrence': passage.section_occurrence, 'content': passage.passage.text,
+                 'source_map': file_ingest.packed_files.source_map(passage.passage)} for passage in packed.passages]
+        inputs.append((len(rows), [text for _members, text in label_inputs(rows, records=False,
+                                                                            document_text=result.document.text)]))
+    (cuts_large, large), (cuts_small, small) = inputs
+    assert cuts_small > cuts_large
+    assert small == large and large[0].startswith(' ' * 100)
+
+
+def test_a_damaged_passage_map_leaves_only_its_section_unlabeled_and_unshown(packed, tmp_path, monkeypatch):
+    from daecore.classifier.inputs import section_input
+    from daecore.memory.store import MemoryStore
+    from tests._helpers.classification import FakeClassifier, label_owed, use_classifier
+    from tests._helpers.memory_store import store_config
+
+    index_path, rows, _outline = packed
+    damaged = next(row for row in rows if row['section_path'] == 'Guide > Long')
+    for runs in ([[0, 3, 0.5, 3]], [[]], [None], [[0, 3, 0, 3, 'kind']]):
+        with pytest.raises(ValueError, match='source map'):
+            section_input(_GUIDE, [runs])
+    with closing(connections.open_db(index_path)) as conn:
+        conn.execute('UPDATE chunks SET source_map = ? WHERE id = ?', ('[[0,3,0.5,3]]', damaged['id']))
+        conn.commit()
+        context = inspect_corpus_occurrence(conn, chunk_row(conn, damaged['id']), store=None, contract=None,
+                                            classifier_installed=False)['context']
+    assert context['siblings'] and 'section' not in context
+    classifier = FakeClassifier()
+    use_classifier(monkeypatch, classifier)
+    store = MemoryStore(store_config(tmp_path / 'labels'), encryption_key=b'L' * 32)
+    try:
+        # The damaged section waits; its healthy siblings in the same file are labeled.
+        healthy = {text for path, text in _SECTIONS.items() if path != 'Guide > Long'}
+        assert label_owed(store, classifier=classifier, index_path=index_path) == len(healthy)
+    finally:
+        store.close()
+    assert set(classifier.calls) == healthy
+
+
 def test_a_heading_written_with_the_path_mark_stays_a_section_of_its_own(tmp_path, monkeypatch):
     from daecore.memory.store import MemoryStore
     from tests._helpers.classification import FakeClassifier, label_owed, use_classifier

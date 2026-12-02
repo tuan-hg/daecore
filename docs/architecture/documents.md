@@ -147,8 +147,12 @@ PDF, Word, PowerPoint and HTML files are read by a
 [decoder](https://github.com/tuan-hg/daecore/blob/main/src/daecore/document_extraction/providers.py)
 in a process of its own, which returns the same document: literal text in
 units, the outline and the written links, and what it left out. PDF pages and
-PowerPoint slides take generated headings; Word and HTML keep their own, and
-every unit keeps its page, slide or source-block location. Nothing in the text
+PowerPoint slides take generated headings, and a PDF page's or slide shape's
+links are listed on a generated line; Word and HTML keep their own headings, and
+every unit keeps its page, slide or source-block location. The stored document
+keeps where those generated lines lie, so a quote never binds to them, whether
+it cites a passage, a heading or the whole file. The ` | ` a decoder writes
+between table cells can be quoted, so a table row can be quoted whole. Nothing in the text
 is markup, so authored punctuation cannot create a heading or a link. The
 [parent](https://github.com/tuan-hg/daecore/blob/main/src/daecore/documents/native.py)
 checks every field of the result against one fixed form, with its counts and
@@ -263,7 +267,10 @@ and fingerprints of the file and cited region. It is written when the citation
 is made, not silently rewritten after each edit. Heading matching can find
 support after a heading rename by examining the words beneath it. Exact-text
 fingerprints then distinguish unchanged support from changed surroundings or
-missing text.
+missing text. In a PDF, Word or PowerPoint file a heading's fingerprints also
+cover which of its lines the decoder wrote, so words that pass between the
+author and the decoder count as a change. The whole-file fingerprint stays the
+digest of the text, so a moved file is still found.
 
 Quote matching tolerates differences in whitespace and line endings. The words
 must still identify one span; an ambiguous match is refused with the matching

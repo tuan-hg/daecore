@@ -17,6 +17,7 @@ from daecore.chunk_identity import passage_content_hash
 from daecore.chunking.packer import PackedFile, pack_text
 from daecore.chunking.record_packer import pack_records
 from daecore.classifier.inputs import input_digest, label_inputs
+from daecore.documents import source_maps as maps
 from daecore.documents.model import ReaderResult, SourceLocation
 from daecore.documents.native import REPLACED_CHARACTERS
 from daecore.documents.ranges import DocumentText, Passage
@@ -380,15 +381,16 @@ def _locations(locations) -> list[dict]:
 
 
 def source_map(passage: Passage) -> list[list]:
-    """Where each run of a passage's own text lies in its document text, in characters: ``[passage start, passage
-    end, document start, document end]``, and ``'value'`` after a run whose text is a decoded value. Generated text,
-    such as the frame, a repeated header or a copied cell, has no place of its own and is left out."""
+    """Where each run of a passage's text that lies in its document text lies there (``documents.source_maps``): its
+    own words, and a line its decoder wrote, marked. Generated text, such as the frame, a repeated header or a
+    copied cell, has no place of its own and is left out."""
     runs, at = [], 0
     for run in passage.runs:
         end = at + len(run.text)
         if run.kind != 'generated':
             entry = [at, end, run.origin.start, run.origin.end]
-            runs.append([*entry, 'value'] if run.kind == 'value' else entry)
+            mark = maps.VALUE if run.kind == 'value' else maps.GENERATED if run.role else None
+            runs.append([*entry, mark] if mark else entry)
         at = end
     return runs
 

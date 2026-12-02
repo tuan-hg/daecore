@@ -186,6 +186,30 @@ def test_every_passage_holding_part_of_a_cut_link_follows_it(world):
     assert follows == [False, True, True, False]
 
 
+def test_a_passage_follows_a_link_on_a_line_its_decoder_wrote(world):
+    conn, store = world
+    words, line = 'The report lists the totals.', 'Links: [the other page](other.md)'
+    text = f'# Page 1\n\n{words}\n\n{line}\n'
+    for path, body in (('report.md', text), ('copy.md', text), ('other.md', '# Other\n\nElsewhere.\n')):
+        write_document(conn, IndexedDocument(workspace_id=WS, source_path=path, corpus_state='live',
+            input_sha256=hashlib.sha256(body.encode()).hexdigest(), outline=outline_document(body, markdown=True)))
+    at, start = text.index(words), text.index(line)
+    own = [[0, start - at, at, start]]
+    marked = [*own, [start - at, start - at + len(line), start, start + len(line), 'generated']]
+    passages = []
+    # The same passage, its links line placed as the decoder's and, in a copy of the file, left without a place.
+    for path, runs in (('report.md', marked), ('copy.md', own)):
+        chunk, = project_chunks([make_chunk(f'{words}\n\n{line}', workspace_id=WS, source_path=path,
+                                            source_map=runs)])
+        rowid = chunk_projection.insert_chunk(conn, chunk=chunk,
+                    embedding=[.25] * model_policy.infer_embed_dim(model_policy.EMBED_MODEL), now_epoch=0)
+        passages.append(str(conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]))
+    conn.commit()
+    other = document_id(WS, 'other.md')
+    follows = [other in walk(conn, store, passage, direction='out', kinds=('points_to',))[0] for passage in passages]
+    assert follows == [True, False]
+
+
 def test_ambiguous_prefixes_refuse_and_hidden_candidates_do_not_change_results(world):
     from daecore.memory.canonical.record_holds import PayloadFailure, create_hold, runtime_identity
 

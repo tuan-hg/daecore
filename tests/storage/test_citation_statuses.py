@@ -425,6 +425,85 @@ def test_a_failed_rebuild_removes_the_old_cache_and_can_retry(index):
     assert _read(index, record.citations[0]).status == 'current'
 
 
+def _write_deck(conn, line, path='docs/deck.pptx', *, generated=None):
+    """A one-slide deck stored as a build stores it, whose last line is a text box its author wrote or, for a shape
+    linked to the guide, the line its decoder writes: the two read the same. ``generated`` is a list of decoder
+    lines the caller's record claims, which the writer does not take."""
+    from daecore.document_extraction.providers import decoder_identity
+    from daecore.documents.native import NativeBuilder, read_native
+    from daecore.documents.outline import explicit_text_outline
+
+    builder = NativeBuilder('pptx')
+    builder.heading('Slide 1', 1, {'slide': 1}, role='slide')
+    builder.block('paragraph', ['Ship the release notes first.'], {'slide': 1})
+    if line == 'authored':
+        builder.block('paragraph', ['Link: guide.pdf'], {'slide': 1})
+    else:
+        builder.block('paragraph', ['Link: ', ('link', 'guide.pdf', 'guide.pdf')], {'slide': 1}, role='links')
+    digest = hashlib.sha256(line.encode()).digest()
+    outline = explicit_text_outline(read_native(builder.finish(), format='pptx', input_digest=digest, stem='deck'))
+    claimed = {} if generated is None else {'generated': generated}
+    write_document(conn, IndexedDocument(
+        workspace_id='ws-a', source_path=path, corpus_state='live', input_sha256=digest.hex(),
+        outline=outline, extraction={
+            'format': 'pptx', **decoder_identity('pptx'), 'sections': [], 'omissions': [], 'omission_notes': [],
+            **claimed},
+    ))
+    conn.commit()
+    return outline, digest
+
+
+def test_a_saved_quote_reads_stale_once_the_decoder_writes_its_words(index):
+    outline, digest = _write_deck(index, 'authored')
+    target = CitationTarget(id=document_id('ws-a', 'docs/deck.pptx'), content='', document=DocumentTarget(
+        scope='ws-a', path='docs/deck.pptx', outline=outline, input_digest=digest.hex()))
+    record = _citing('The deck links the guide.', (target, 'Link: guide.pdf'))
+    _project(index, record)
+    assert _read(index, record.citations[0]).status == 'current'
+    # The text box becomes a shape linked to the guide: the file reads the same, but its author no longer wrote it.
+    _write_deck(index, 'decoder')
+    assert _read(index, record.citations[0]).status == 'stale'
+    _agrees(index)
+
+
+def test_the_writer_records_the_decoder_lines_and_a_reader_refuses_them_out_of_form(index):
+    from daecore.storage.index.document_reads import read_document_by_id
+    from daecore.storage.index.errors import SchemaMismatchError
+
+    # The record claims other lines; the writer keeps the outline's, and the stored document reads them back.
+    outline, _digest = _write_deck(index, 'decoder', generated=[[0, 1]])
+    stored = read_document_by_id(index, document_id('ws-a', 'docs/deck.pptx'), include_text=True)
+    assert len(outline.generated) == 2 and stored.extraction['generated'] == [list(line) for line in outline.generated]
+    assert stored.outline().generated == outline.generated
+    # Damaged lines are an index fault, which a rebuild repairs, never a document with fewer decoder lines.
+    for lines in (stored.extraction['generated'][::-1], [[0, len(stored.text) + 1]], [[0.0, 7]], [[3, 3]], {}, None):
+        damaged = dataclasses.replace(stored, extraction={**stored.extraction, 'generated': lines})
+        with pytest.raises(SchemaMismatchError, match='decoder lines'):
+            damaged.outline()
+    # A record without its lines is damaged too: the writer always keeps them, none included.
+    missing = dataclasses.replace(stored, extraction={key: value for key, value in stored.extraction.items()
+                                                      if key != 'generated'})
+    with pytest.raises(SchemaMismatchError, match='decoder lines'):
+        missing.outline()
+    # Lines the decoder wrote need the record that keeps them.
+    with pytest.raises(ValueError, match='extraction record'):
+        write_document(index, IndexedDocument(workspace_id='ws-a', source_path='docs/bare.pptx', corpus_state='live',
+                                              input_sha256=_digest.hex(), outline=outline))
+
+
+def test_a_moved_native_file_is_found_by_its_text(index):
+    outline, digest = _write_deck(index, 'decoder')
+    target = CitationTarget(id=document_id('ws-a', 'docs/deck.pptx'), content='', document=DocumentTarget(
+        scope='ws-a', path='docs/deck.pptx', outline=outline, input_digest=digest.hex()))
+    record = _citing('The deck ships the notes first.', (target, 'Ship the release notes first.'))
+    _project(index, record)
+    _delete(index, 'docs/deck.pptx')
+    _write_deck(index, 'decoder', 'docs/moved.pptx')
+    reading = _read(index, record.citations[0])
+    assert (reading.status, reading.moved, reading.path) == ('current', True, 'docs/moved.pptx')
+    _agrees(index)
+
+
 @pytest.mark.parametrize('fault', sorted(STATUS_FAULTS))
 def test_each_status_fault_is_reported(index, fault):
     _write(index, 'docs/deploy.md')

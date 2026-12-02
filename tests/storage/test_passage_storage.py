@@ -54,8 +54,8 @@ def test_a_passage_stores_its_section_instance_position_and_source_map(tmp_path)
     """A passage keeps where it sits in its file and where its words lie in the document; no parent rows exist."""
     from tests._helpers.chunks import projected_chunk
 
-    runs = [[5, 9, 120, 124], [10, 15, 130, 137, 'value']]
-    chunk = projected_chunk('Lead body words', header_length=5, section_occurrence=2, position=7, source_map=runs)
+    runs = [[5, 9, 120, 124], [10, 15, 130, 137, 'value'], [15, 16, 140, 141], [16, 21, 150, 155, 'generated']]
+    chunk = projected_chunk('Lead body words lines', header_length=5, section_occurrence=2, position=7, source_map=runs)
     conn = connections.open_db(tmp_path / 'places.db')
     try:
         chunk_projection.init_schema(conn, embed_dim=3)
@@ -74,6 +74,7 @@ def test_a_passage_stores_its_section_instance_position_and_source_map(tmp_path)
     [[5, 9, 120, 124], [9, 12, 130, 133, 'value']],  # a run past the passage's end
     [[5, 9, 120, 124], [0, 4, 110, 114]],  # runs out of passage order
     [[5, 9, 120, 126]],  # a literal run longer in the document
+    [[5, 9, 120, 126, 'generated']],  # a line its decoder wrote, longer in the document
     [[5, 9, 120]], [[5, 9, 120, 124, 'kind']], [[5, 9.0, 120, 124]], [[5, True, 120, 124]],  # out of form
     [[5, 9, 124, 120]], {'runs': []},
 ])

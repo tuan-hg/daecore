@@ -50,9 +50,12 @@ reads tokenizer data; it does not run a model.
   continuation labels together take at most an eighth of a passage, so generated
   text never crowds out the document's own words.
 
-Every passage records where each of its own characters lies in the file;
-generated text such as the frame has no place there. That map is how a citation
-finds a passage's words and how its source is checked.
+Every passage records where each of its own characters lies in the file. A line
+the file's decoder wrote, such as a PDF page heading or the line listing a
+page's links, is recorded at its place and marked as generated: a link walk
+from the passage follows the links on it, and a quote never binds to it. Other
+generated text, such as the frame, has no place there. That map is how a
+citation finds a passage's words and how its source is checked.
 Imported memory files use the same packer: a piece opens with its enclosing
 headings as written, and its own words are an exact slice of the file.
 

@@ -25,6 +25,7 @@ from typing import Literal
 from daecore.documents.identity import document_id
 from daecore.documents.links import WrittenLink
 from daecore.documents.outline import DocumentOutline, OutlineAnchor, OutlineEntry
+from daecore.storage.index.errors import SchemaMismatchError
 
 StoredFormat = Literal['markdown', 'text', 'records']
 DocumentOrigin = Literal['corpus', 'imported']
@@ -55,12 +56,33 @@ class StoredDocument:
     extraction: dict | None = None
 
     def outline(self) -> DocumentOutline | None:
-        """The text document read with its text; None for a records file, which keeps none."""
+        """The text document read with its text, and for a native document the lines its decoder wrote; None for a
+        records file, which keeps none."""
         if self.text is None:
             if self.format != 'records':
                 raise ValueError('a text document was read without its text')
             return None
-        return DocumentOutline(self.format, self.text, self.entries, self.anchors, self.links, self.declared_name)
+        return DocumentOutline(self.format, self.text, self.entries, self.anchors, self.links, self.declared_name,
+                               _decoder_lines(self.extraction, len(self.text)))
+
+
+def _decoder_lines(extraction: dict | None, length: int) -> tuple[tuple[int, int], ...]:
+    """The lines a native document's decoder wrote, as its record keeps them. A list out of order, overlapping or
+    past the text is an index fault, since quoting would otherwise see the decoder's words; a rebuild repairs it."""
+    if extraction is not None and 'generated' not in extraction:
+        # The writer keeps the key for every native document, with no lines too; a record without it is damaged.
+        raise SchemaMismatchError(
+            "a native document's stored decoder lines are missing; run `daecore refresh --all`")
+    stored = (extraction or {}).get('generated', [])
+    lines, at = [], 0
+    for line in stored if isinstance(stored, list) else [None]:
+        if (not isinstance(line, list) or len(line) != 2 or not all(type(value) is int for value in line)
+                or not at <= line[0] < line[1] <= length):
+            raise SchemaMismatchError(
+                "a native document's stored decoder lines are out of form; run `daecore refresh --all`")
+        lines.append((line[0], line[1]))
+        at = line[1]
+    return tuple(lines)
 
 
 @contextmanager

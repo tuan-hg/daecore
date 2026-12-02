@@ -205,7 +205,8 @@ class _CorpusSections:
                 ).fetchall()
                 passages = [{**passage, 'source_map': json.loads(passage['source_map'] or '[]')}
                             for passage in hydrate_text_rows(conn, rows)]
-                for _members, text in label_inputs(passages, records=records, document_text=document_text):
+                for _members, text in label_inputs(passages, records=records, document_text=document_text,
+                                                   skip_damaged=True):
                     digest = input_digest(text)
                     if digest in wanted:
                         found[digest] = text

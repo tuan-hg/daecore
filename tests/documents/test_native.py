@@ -90,6 +90,12 @@ NEAR_MISSES = {
     'a table without its cells': _set(['units', 2, 'cells'], _DELETE),
     'a heading of two lines': lambda w: w.update(text='Page\n1' + w['text'][6:]),
     'an unknown role': _set(['units', 0, 'role'], 'banner'),
+    'a table with a generated role': _set(['units', 2, 'role'], 'links'),
+    'a role written as a list': _set(['units', 0, 'role'], ['page']),
+    'a role written as null': _set(['units', 0, 'role'], None),
+    'a role written as an object': _set(['units', 0, 'role'], {'page': 1}),
+    'a heading with a line role': _set(['units', 0, 'role'], 'links'),
+    'a paragraph with a heading role': _set(['units', 1, 'role'], 'page'),
     'a level of zero': _set(['units', 0, 'level'], 0),
     'a level past the bound': _set(['units', 0, 'level'], 65),
     'a level written as true': _set(['units', 0, 'level'], True),
@@ -277,21 +283,212 @@ def test_a_decoder_result_outside_the_form_records_an_attempt_and_keeps_the_last
     assert result.row.stored_fingerprint == result.row.verdict_fingerprint != result.row.attempt_fingerprint
 
 
-def test_a_generated_page_heading_has_no_place_in_the_passage_map():
+_PARAGRAPH = 'Page 1 of the report lists the totals.'
+
+
+def _packed_page(targets, *, limit):
+    """A PDF page of one paragraph and the line listing its links, packed into passages of ``limit`` characters,
+    each with its stored source map and its place in the page's outline."""
+    import json
+
     from daecore.chunking.packer import pack_text
+    from daecore.documents.locators import mapped_place
+    from daecore.documents.outline import explicit_text_outline
     from daecore.retrieval import file_ingest
     from tests._helpers.chunk_geometry import CharacterCounter
 
     builder = NativeBuilder('pdf')
     builder.heading('Page 1', 1, {'page': 1}, role='page')
-    builder.block('paragraph', ['Page 1 of the report lists the totals.'], {'page': 1, 'block': 1})
-    result = _read(builder.finish(), format='pdf')
-    (packed,) = pack_text(result, counter=CharacterCounter(), max_total_tokens=240, workspace_id='ws',
-                          source_path='report.pdf').passages
-    placed = [result.document.text[run[2]:run[3]] for run in file_ingest.packed_files.source_map(packed.passage)]
-    # The generated heading has no place: the passage's own words are the authored paragraph and the blank line
-    # the document sets between units.
-    assert [text for text in placed if text.strip()] == ['Page 1 of the report lists the totals.']
+    builder.block('paragraph', [_PARAGRAPH], {'page': 1, 'block': 1})
+    pieces: list = ['Links: ']
+    for index, target in enumerate(targets):
+        if index:
+            pieces.append(' · ')
+        pieces.append(('link', target, target))
+    builder.block('paragraph', pieces, {'page': 1}, role='links')
+    result = _read(builder.finish())
+    outline = explicit_text_outline(result)
+    packed = pack_text(result, counter=CharacterCounter(), max_total_tokens=limit, workspace_id='ws',
+                       source_path='report.pdf').passages
+    maps = [file_ingest.packed_files.source_map(item.passage) for item in packed]
+    return result, outline, [(item, stored, mapped_place(outline, json.dumps(stored))) for item, stored in
+                             zip(packed, maps, strict=True)]
+
+
+def _link_bytes(result):
+    """Each link's written range in the document, in UTF-8 bytes, as the index stores it."""
+    text = result.document.text
+    return [(len(text[:link.span.start].encode()), len(text[:link.span.end].encode())) for link in result.links]
+
+
+def _label_input(result, passages):
+    """The page's one label input, from its passages' stored maps."""
+    from daecore.classifier.inputs import label_inputs
+
+    rows = [{'section_path': ' > '.join(item.section_path), 'section_occurrence': item.section_occurrence,
+             'content': item.passage.text, 'source_map': stored} for item, stored, _place in passages]
+    [(_members, text)] = label_inputs(rows, records=False, document_text=result.document.text)
+    return text
+
+
+def test_a_line_the_decoder_wrote_places_its_passage_but_is_never_quoted():
+    from daecore.documents.locators import LocatorError, locate_citation
+
+    result, outline, passages = _packed_page(['guide.pdf'], limit=400)
+    [(_packed, stored, place)] = passages
+    text = result.document.text
+    # The page heading and the links line keep their places, marked as the decoder's; the paragraph is the
+    # passage's own words, with the blank lines the document sets between units.
+    assert [text[run[2]:run[3]] for run in stored if run[4:] == ['generated']] == ['Page 1', 'Links: guide.pdf']
+    assert [text[run[2]:run[3]] for run in stored if not run[4:] and text[run[2]:run[3]].strip()] == [_PARAGRAPH]
+    # A walk from the passage reaches its page's link, whose written range lies on the links line.
+    (link,) = _link_bytes(result)
+    assert place.span[0] < link[1] and link[0] < place.span[1]
+
+    # Cited by the passage, by the whole file or by the page's heading, a quote never binds to the decoder's lines.
+    targets = {'passage': {'passage': place.span, 'runs': place.own}, 'file': {'entry': 0}, 'heading': {'entry': 1}}
+    for target, where in targets.items():
+        def quote(words, where=where):
+            return locate_citation(outline, scope='ws', path='report.pdf', quote=words, **where)
+
+        for words in ('Links: guide.pdf', 'guide.pdf', 'Page 1\n\nPage 1', 'totals.\n\nLinks'):
+            with pytest.raises(LocatorError) as refused:
+                quote(words)
+            assert refused.value.code == 'quote_not_found', (target, words)
+        # The heading's words bind once, where the author wrote them, never on the heading the decoder wrote.
+        bound = quote('Page 1')
+        assert bound.span[0] == len(text[:text.index(_PARAGRAPH)].encode()) and bound.heading.path == ('Page 1',)
+    # The page's label input is its own words exactly, however the page is cut.
+    assert _label_input(result, passages) == _PARAGRAPH
+    assert _label_input(result, _packed_page(['guide.pdf'], limit=45)[2]) == _PARAGRAPH
+
+
+def test_a_saved_quote_is_not_current_once_the_decoder_writes_its_words():
+    """A slide's own text box reading 'Link: guide.pdf' is cited; then the text box becomes a shape linked to
+    guide.pdf, which the decoder writes as the same line. The citation no longer finds the author's words."""
+    from daecore.documents.locators import locate_citation, read_locator
+    from daecore.documents.outline import explicit_text_outline
+
+    def deck(line):
+        builder = NativeBuilder('pptx')
+        builder.heading('Slide 1', 1, {'slide': 1}, role='slide')
+        builder.block('paragraph', ['Ship the release notes first.'], {'slide': 1})
+        if line == 'authored':
+            builder.block('paragraph', ['Link: guide.pdf'], {'slide': 1})
+        else:
+            builder.block('paragraph', ['Link: ', ('link', 'guide.pdf', 'guide.pdf')], {'slide': 1}, role='links')
+        return explicit_text_outline(read_native(builder.finish(), format='pptx', input_digest=_DIGEST, stem='deck'))
+
+    authored, written = deck('authored'), deck('decoder')
+    assert authored.text == written.text and len(written.generated) == len(authored.generated) + 1
+    locator = locate_citation(authored, scope='ws', path='deck.pptx', quote='Link: guide.pdf')
+    assert read_locator(locator, authored, _DIGEST).status == 'current'
+    assert read_locator(locator, written, hashlib.sha256(b'the edited deck').digest()).status == 'stale'
+
+
+def test_a_saved_quote_is_not_current_once_its_words_change_hands():
+    """The same words, once the author's and once the decoder's, swap places on a slide, or the author's copies are
+    left only on other slides: the cited slide reads the same, but its words are no longer where the author wrote
+    them, so the citation is not current."""
+    from daecore.documents.locators import locate_citation, read_locator
+    from daecore.documents.outline import explicit_text_outline
+
+    box = 'Link: guide.pdf'
+
+    def deck(*slides):
+        builder = NativeBuilder('pptx')
+        for number, lines in enumerate(slides, 1):
+            builder.heading(f'Slide {number}', 1, {'slide': number}, role='slide')
+            for line in lines:
+                if line == 'shape':
+                    builder.block('paragraph', ['Link: ', ('link', 'guide.pdf', 'guide.pdf')], {'slide': number},
+                                  role='links')
+                else:
+                    builder.block('paragraph', [line], {'slide': number})
+        return explicit_text_outline(read_native(builder.finish(), format='pptx', input_digest=_DIGEST, stem='deck'))
+
+    edited = hashlib.sha256(b'the edited deck').digest()
+    swapped = (deck(['Ship the notes.', box, 'Then the shape.', 'shape']),
+               deck(['Ship the notes.', 'shape', 'Then the shape.', box]))
+    elsewhere = (deck([box, 'Ship the notes.'], ['Other words.'], ['More words.']),
+                 deck(['shape', 'Ship the notes.'], [box, 'Other words.'], [box, 'More words.']))
+    # A heading's own words the author wrote, then the decoder: the author's copies elsewhere do not vouch for it.
+    heading = (deck([box, 'Ship the notes.'], ['Other words.']),
+               deck(['shape', 'Ship the notes.'], [box, 'Other words.', box]))
+    for before, after in (swapped, elsewhere, heading):
+        locator = locate_citation(before, scope='ws', path='deck.pptx', quote=box)
+        assert locator.heading.path == ('Slide 1',)
+        assert read_locator(locator, before, _DIGEST).status == 'current'
+        assert read_locator(locator, after, edited).status == 'modified'
+
+
+def test_a_quote_refused_under_a_heading_blames_the_decoder_only_for_lines_it_wrote_there():
+    from daecore.documents.locators import LocatorError, locate_citation
+    from daecore.documents.outline import explicit_text_outline
+
+    builder = NativeBuilder('pptx')
+    for number, words in enumerate(('Agenda.', 'The release date is set.', 'Move the release date.'), 1):
+        builder.heading(f'Slide {number}', 1, {'slide': number}, role='slide')
+        builder.block('paragraph', [words], {'slide': number})
+    # A fourth slide's linked shape: the decoder writes the same words on a line of its own there.
+    builder.heading('Slide 4', 1, {'slide': 4}, role='slide')
+    builder.block('paragraph', ['Link: ', ('link', 'the release date', 'dates.pdf')], {'slide': 4}, role='links')
+    outline = explicit_text_outline(read_native(builder.finish(), format='pptx', input_digest=_DIGEST, stem='deck'))
+
+    def refusal(quote):
+        with pytest.raises(LocatorError) as refused:
+            locate_citation(outline, scope='ws', path='deck.pptx', entry=1, quote=quote)
+        assert refused.value.code == 'quote_not_found'
+        return str(refused.value)
+
+    # The words lie under other slides, all written by the author: the refusal does not blame the decoder.
+    assert 'does not occur in the cited heading' in refusal('release date')
+    assert "only where the file's reader wrote it" in refusal('Slide 1')
+
+
+def test_a_links_line_cut_across_passages_places_each_piece_on_its_own_part():
+    from daecore.documents.locators import locate_citation
+
+    targets = [f'https://example.com/reports/guide-{number}.pdf' for number in range(12)]
+    result, outline, passages = _packed_page(targets, limit=120)
+    text = result.document.text
+    heading = text.index('\n')
+    links = _link_bytes(result)
+    [line] = [unit.span for unit in result.units if unit.generated_role == 'links']
+    holding, followed, alone = 0, set(), 0
+    for item, stored, place in passages:
+        # Every placed run reads in the document as it reads in the passage, so each piece covers its own part.
+        assert all(text[run[2]:run[3]] == item.passage.text[run[0]:run[1]] for run in stored)
+        # Every run on the links line is marked as the decoder's, so no run of the passage's own lies on it.
+        on_line = [run for run in stored if run[2] < line.end and line.start < run[3]]
+        assert all(run[4:] == ['generated'] for run in on_line)
+        holding += bool(on_line)
+        # A later piece repeats the page heading in its frame, which has no place: its map starts on its own part.
+        roles = {run.role for run in item.passage.runs}
+        assert 'heading path' in roles
+        if 'page' not in roles:
+            assert min(run[2] for run in stored) > heading
+        # Its place is exactly its runs' range, so the place a caller reads leaves no character out.
+        chars = [(len(text[:run[2]].encode()), len(text[:run[3]].encode())) for run in stored]
+        assert place.span == (min(start for start, _end in chars), max(end for _start, end in chars))
+        # A walk from each piece follows exactly the links it holds part of.
+        held = {n for n, (start, end) in enumerate(links) if any(s < end and start < e for s, e in chars)}
+        touched = {n for n, (start, end) in enumerate(links) if place.span[0] < end and start < place.span[1]}
+        assert touched == held
+        followed |= touched
+        if not any(text[run[2]:run[3]].strip() for run in stored if not run[4:]):
+            # A piece holding only part of the decoder's line has no words of its own; it is cited by its place.
+            alone += 1
+            located = locate_citation(outline, scope='ws', path='report.pdf', passage=place.span, runs=place.own)
+            assert located.heading.path == ('Page 1',)
+    assert holding > 2 and alone and followed == set(range(len(targets)))
+    # Together the pieces place the whole line: no character of it is left without a place.
+    at = line.start
+    for start, end in sorted((run[2], run[3]) for _item, stored, _place in passages for run in stored
+                             if run[2] < line.end and line.start < run[3]):
+        assert start <= at, f'characters {at} to {start} of the links line have no place'
+        at = max(at, end)
+    assert at >= line.end
 
 
 def test_a_native_table_split_by_row_repeats_its_first_row_and_marks_each_copied_cell():

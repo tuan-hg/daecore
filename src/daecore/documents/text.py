@@ -39,9 +39,15 @@ def document_words(text: str) -> str:
     return _WHITESPACE_RUN.sub(' ', text).strip()
 
 
-def fingerprint(text: str) -> bytes:
-    """The 32-byte digest of an already-normalized text span, including spacing."""
-    return hashlib.sha256(text.encode('utf-8')).digest()
+def fingerprint(text: str, generated: tuple[tuple[int, int], ...] = ()) -> bytes:
+    """The 32-byte digest of an already-normalized text span, including spacing. ``generated`` gives the character
+    ranges inside the span that its decoder wrote, in order: the same words written by the author or by the decoder
+    are two texts. A span with none has the digest of its text alone; the lines are encoded after a byte UTF-8 never
+    writes, so no text can spell them."""
+    if not generated:
+        return hashlib.sha256(text.encode('utf-8')).digest()
+    lines = ','.join(f'{start}-{end}' for start, end in generated)
+    return hashlib.sha256(b'\xffdecoder-lines ' + lines.encode() + b'\n' + text.encode('utf-8')).digest()
 
 
 def word_fingerprint(text: str) -> bytes:

@@ -139,9 +139,9 @@ def _missing_document() -> CitationError:
 
 def _passage_targets(conn, rows, read_file) -> dict[str, dict]:
     """Current passages placed in their files: a text file's passage by the document range its stored source map
-    gives; a records file is cited whole."""
+    gives, quoted only on its own runs; a records file is cited whole."""
     from daecore.documents.identity import document_id
-    from daecore.documents.locators import mapped_runs
+    from daecore.documents.locators import mapped_place
     from daecore.storage.index.payloads import hydrate_text_rows
 
     targets = {}
@@ -151,11 +151,11 @@ def _passage_targets(conn, rows, read_file) -> dict[str, dict]:
             raise _missing_document()
         target = _document_target(stored, target_id=row['id'], content=row['content'])
         if target['outline'] is not None:
-            runs = mapped_runs(target['outline'], row['source_map'])
-            if runs is None:
+            place = mapped_place(target['outline'], row['source_map'])
+            if place is None:
                 raise _missing_document()
-            target['runs'] = runs
-            target['passage'] = (runs[0][0], max(end for _start, end in runs))
+            target['runs'] = place.own
+            target['passage'] = place.span
         targets[row['id']] = target
     return targets
 

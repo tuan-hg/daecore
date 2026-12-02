@@ -26,7 +26,7 @@ A plain-text document has only that entry.
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -85,7 +85,9 @@ class OutlineAnchor:
 @dataclass(frozen=True, slots=True)
 class DocumentOutline:
     """One text document's normalized text, outline entries, anchors, written
-    links and the name its front matter declares."""
+    links and the name its front matter declares. ``generated`` holds the
+    character ranges of the lines its decoder wrote, such as a page heading or
+    a page's links, in order: they are not the file's own words."""
 
     format: DocumentFormat
     text: str
@@ -93,6 +95,7 @@ class DocumentOutline:
     anchors: tuple[OutlineAnchor, ...]
     links: tuple[WrittenLink, ...] = ()
     declared_name: str | None = None
+    generated: tuple[tuple[int, int], ...] = ()
 
     @property
     def headings(self) -> tuple[OutlineEntry, ...]:
@@ -140,7 +143,10 @@ def _entry(
     heading_end: int,
     own_end: int,
     subtree_end: int,
+    within=lambda _start, _end: (),
 ) -> OutlineEntry:
+    """One entry. ``within(start, end)`` gives the decoder's lines inside ``text[start:end]``, measured from
+    ``start``, which its exact fingerprints cover too."""
     text = positions.text
     return OutlineEntry(
         ordinal=ordinal,
@@ -156,12 +162,24 @@ def _entry(
         subtree_end=positions.char_to_byte(subtree_end),
         own_fingerprint=word_fingerprint(text[start:own_end]),
         body_fingerprint=word_fingerprint(text[heading_end:own_end]),
-        body_text_fingerprint=fingerprint(text[heading_end:own_end]),
-        subtree_fingerprint=fingerprint(text[heading_end:subtree_end]),
+        body_text_fingerprint=fingerprint(text[heading_end:own_end], within(heading_end, own_end)),
+        subtree_fingerprint=fingerprint(text[heading_end:subtree_end], within(heading_end, subtree_end)),
     )
 
 
-def _entries(positions: TextPositions, sections: Sequence[Section], slugs: Sequence[str] = ()) -> tuple[OutlineEntry, ...]:
+def _entries(positions: TextPositions, sections: Sequence[Section], slugs: Sequence[str] = (),
+             generated: tuple[tuple[int, int], ...] = ()) -> tuple[OutlineEntry, ...]:
+    """Each entry with its fingerprints. A heading's exact ones also cover where the decoder's ``generated`` lines lie
+    in its section, so the same words changing hands from the author to the decoder change it; the whole file's stay
+    the digest of its text, which finds a moved copy of the file."""
+    starts = [first for first, _last in generated]
+    ends = [last for _first, last in generated]
+
+    def within(first: int, last: int) -> tuple[tuple[int, int], ...]:
+        # The lines are in order and apart: those ending after ``first`` up to those starting before ``last``.
+        return tuple((max(start, first) - first, min(end, last) - first)
+                     for start, end in generated[bisect_right(ends, first):bisect_left(starts, last)])
+
     end = positions.char_length
     root = _entry(
         positions, ordinal=0, level=0, title=None, path=(), duplicate=0, slug=None,
@@ -178,6 +196,7 @@ def _entries(positions: TextPositions, sections: Sequence[Section], slugs: Seque
             positions, ordinal=index + 1, level=section.level, title=section.title, path=path,
             duplicate=duplicate, slug=slugs[index] if slugs else None, parent=parent,
             start=section.span.start, heading_end=section.span.end, own_end=section.own_end, subtree_end=section.subtree_end,
+            within=within,
         ))
     return tuple(entries)
 
@@ -201,9 +220,16 @@ def explicit_text_outline(result: ReaderResult) -> DocumentOutline:
         target_kind=link.target_kind, target=link.target, fragment=link.fragment, section=link.section,
     ) for i, link in enumerate(result.links))
     slugs = SlugCounter()
+    generated = decoder_lines(result)
     return DocumentOutline('text', positions.text,
-                           _entries(positions, result.outline, [slugs.claim(s.title) for s in result.outline]),
-                           anchors, links)
+                           _entries(positions, result.outline, [slugs.claim(s.title) for s in result.outline], generated),
+                           anchors, links, generated=generated)
+
+
+def decoder_lines(result: ReaderResult) -> tuple[tuple[int, int], ...]:
+    """The character ranges of the units a decoder wrote itself, such as a page heading or a page's links, in
+    order."""
+    return tuple((unit.span.start, unit.span.end) for unit in result.units if unit.generated_role is not None)
 
 
 def _plain_outline(text: str, positions: TextPositions) -> DocumentOutline:
@@ -372,6 +398,7 @@ __all__ = [
     'HeadingMatch',
     'OutlineAnchor',
     'OutlineEntry',
+    'decoder_lines',
     'explicit_text_outline',
     'match_heading',
     'outline_document',

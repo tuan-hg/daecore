@@ -148,7 +148,7 @@ class DocumentText:
             yield span, 'literal'
 
     def map_range(self, span: TextRange, target: Space, *, passage: Passage | None = None) -> RangeMapping:
-        """Map between distinct spaces. Parts retain origin-only transforms and generated roles.
+        """Map between distinct spaces. Parts retain origin-only transforms and roles, a decoder's line included.
 
         Raw intervals denote complete encoded characters (including a complete CRLF).
         Consumed signatures and absent native byte locations have no document image.
@@ -188,7 +188,8 @@ class DocumentText:
                 for interval, kind in self._segments(origin, external == 'raw'):
                     chars = interval._relative_to(origin, local)
                     other = self._external(interval, external)
-                    yield MappedPart(chars, other, kind) if forward else MappedPart(other, chars, kind)
+                    yield (MappedPart(chars, other, kind, selected.role) if forward
+                           else MappedPart(other, chars, kind, selected.role))
             else:
                 other = self._external(origin, external)
                 left, right = (local, other) if forward else (other, local)
@@ -197,7 +198,9 @@ class DocumentText:
 
 @dataclass(frozen=True, slots=True)
 class PassageRun:
-    """A value run is one indivisible transformation, such as a doubled CSV quote."""
+    """A value run is one indivisible transformation, such as a doubled CSV quote. A literal run with a role is a
+    line the file's decoder wrote, such as a page heading: it lies in its document, but it is not the file's own
+    words."""
 
     text: str
     kind: RunKind
@@ -219,16 +222,17 @@ class Passage:
             if run.kind == 'generated':
                 if not run.role:
                     raise ValueError('generated text needs a role')
-            elif run.kind not in ('literal', 'value') or origin is None or run.role is not None:
+            elif (run.kind not in ('literal', 'value') or origin is None or run.role == ''
+                  or (run.kind == 'value' and run.role is not None)):
                 raise ValueError('a source run needs its document spelling')
             elif run.kind == 'literal' and run.text != self.document.text[origin.start:origin.end]:
                 raise ValueError('a literal run must equal its source text')
         object.__setattr__(self, 'text', ''.join(run.text for run in self.runs))
 
     @classmethod
-    def literal(cls, document: DocumentText, start: int, end: int) -> Passage:
+    def literal(cls, document: DocumentText, start: int, end: int, *, role: str | None = None) -> Passage:
         origin = TextRange('document', start, end)
-        return cls(document, (PassageRun(document.text[start:end], 'literal', origin),))
+        return cls(document, (PassageRun(document.text[start:end], 'literal', origin, role),))
 
     @classmethod
     def value(cls, document: DocumentText, text: str, start: int, end: int) -> Passage:

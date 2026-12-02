@@ -8,7 +8,7 @@ from contextlib import closing
 import pytest
 
 from daecore.config import Config, LiveReindexConfig, SourceConfig
-from daecore.documents.locators import locate_citation, mapped_span
+from daecore.documents.locators import LocatorError, locate_citation, mapped_span
 from daecore.documents.resolution import LinkSource, resolve_link
 from daecore.memory.evidence_inspection import inspect_evidence
 from daecore.server.packets import inspection_result
@@ -88,6 +88,18 @@ def test_document_full_delta_cold_citations_and_removal(document_workspace, monk
         assert locator.path == stored.source_path
         if suffix == 'pdf':
             assert locator.heading.path == ('Page 1',)
+        if suffix in ('pdf', 'pptx'):
+            # The page or slide heading is the decoder's line, kept with the stored document: no quote binds to it.
+            title = 'Page 1' if suffix == 'pdf' else 'Slide 1'
+            with pytest.raises(LocatorError) as refused:
+                locate_citation(stored.outline(), scope='ws-documents', path=stored.source_path, quote=title)
+            assert refused.value.code == 'quote_not_found' and title in stored.outline().text
+            # Where the decoder's lines lie stays in the index: inspecting the file shows neither them nor its sections.
+            assert stored.extraction['generated']
+            with closing(connections.open_db(config.index_path)) as conn:
+                shown = inspect_evidence(stored.id, index_conn=conn)['document']['source_document']
+            assert shown == {key: value for key, value in stored.extraction.items()
+                             if key not in ('generated', 'sections')}
         for row in _passages(config, stored.source_path):
             source_document = json.loads(row[3])['source_document']
             assert source_document['input_sha256'] == stored.input_sha256

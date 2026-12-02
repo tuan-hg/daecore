@@ -182,8 +182,14 @@ class _DocumentRow:
         units = encode_record_units(document.record_units) if document.format == 'records' else None
         if document.format != 'records' and document.record_units is not None:
             raise ValueError('only a records document can carry parser-unit text')
-        extraction = (json.dumps(document.extraction, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-                      if document.extraction is not None else None)
+        recorded = document.extraction
+        if recorded is None and document.outline is not None and document.outline.generated:
+            raise ValueError('a document whose decoder wrote lines needs its extraction record to keep them')
+        if recorded is not None and document.outline is not None:
+            # Where the decoder's own lines lie is the outline's to say; the record keeps it beside the text.
+            recorded = {**recorded, 'generated': [list(line) for line in document.outline.generated]}
+        extraction = (json.dumps(recorded, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+                      if recorded is not None else None)
         return cls(
             document, source_path, fold_path(source_path.rpartition('/')[0]), name_keys, declared, input_digest,
             text, hashlib.sha256(text).digest() if text is not None else None,

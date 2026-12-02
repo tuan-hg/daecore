@@ -161,7 +161,11 @@ def _section_text(index_conn, row, workspace_id, source_uid: bytes | None) -> st
     stored = index_conn.execute('SELECT format FROM documents WHERE id = ?', (doc_id,)).fetchone()
     if stored is None or stored[0] == 'records' or (text := read_document_text(index_conn, doc_id)) is None:
         return None
-    return section_input(text, [json.loads(found[0] or '[]') for found in maps])
+    try:
+        return section_input(text, [json.loads(found[0] or '[]') for found in maps])
+    except ValueError:
+        # A damaged map leaves the section unreadable from its document; the passage is still shown.
+        return None
 
 
 def _row_metadata(row) -> dict[str, Any]:
@@ -259,7 +263,8 @@ def inspect_document(conn, reference: str) -> dict[str, Any]:
         'recorded_at': stored.recorded_at, 'time_basis': stored.time_basis,
     }
     if stored.extraction is not None:
-        document['source_document'] = {key: value for key, value in stored.extraction.items() if key != 'sections'}
+        document['source_document'] = {key: value for key, value in stored.extraction.items()
+                                       if key not in ('sections', 'generated')}
         if entry is not None and entry.ordinal:
             document['source_document']['locations'] = [section['location'] for section in stored.extraction['sections']
                                                        if section['heading'] == entry.title]

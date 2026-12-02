@@ -8,6 +8,7 @@ from daecore.documents.locators import (
     LocatorError,
     locate_citation,
     locator_from_binding,
+    mapped_place,
     mapped_span,
 )
 from daecore.documents.outline import outline_document
@@ -137,6 +138,21 @@ def test_a_quote_must_lie_on_the_passages_own_runs() -> None:
     assert _locate(outline, passage=passage, runs=runs, quote='second line').quote == 'second line'
 
 
+@pytest.mark.parametrize('runs', [
+    '[[8,1,0,18]]',               # a passage range run backwards
+    '[[0,5,0,3]]',                # a literal run of another length in the document
+    '[[0,3,0,3],[1,2,3,4]]',      # runs out of passage order
+    '[[0,3,0,99]]',               # a run past the document
+])
+def test_a_stored_source_map_the_writer_would_refuse_is_refused_on_read(runs) -> None:
+    import json
+
+    from daecore.documents.source_maps import places
+
+    with pytest.raises(ValueError):
+        places(json.loads(runs), 18)
+
+
 def test_a_source_map_gives_the_byte_range_its_runs_cover() -> None:
     text = 'Café notes.\n\n# Naïve\n\nOne run. Two run.\n'
     document = outline_document(text, markdown=True)
@@ -145,10 +161,43 @@ def test_a_source_map_gives_the_byte_range_its_runs_cover() -> None:
     # Runs in characters of the document text, a decoded value among them; the range runs from the first to the last.
     runs = f'[[0,8,{start},{start + 8}],[8,9,{start + 8},{start + 9}],[9,17,{end - 8},{end},"value"]]'
     assert mapped_span(document, runs) == placed(text, 'One run. Two run.')
-    # No run of its own, no map, or a run past the text: the passage has no place.
+    # A line the decoder wrote places the passage, but only the passage's own runs take a quote.
+    heading = text.index('Naïve')
+    marked = (f'[[0,5,{heading},{heading + 5},"generated"],[5,13,{start},{start + 8}],'
+              f'[13,17,{end - 8},{end - 4},"value"]]')
+    place = mapped_place(document, marked)
+    assert place.span == placed(text, 'Naïve\n\nOne run. Two ')
+    assert place.own == (placed(text, 'One run.'), placed(text, 'Two '))
+    alone = mapped_place(document, f'[[0,5,{heading},{heading + 5},"generated"]]')
+    assert (alone.span, alone.own) == (placed(text, 'Naïve'), ())
+    # No run with a place, no map, or a run past the text: the passage has no place.
     assert mapped_span(document, '[]') is None
     assert mapped_span(document, None) is None
     assert mapped_span(document, f'[[0,4,{len(text) - 2},{len(text) + 2}]]') is None
+    # A stored place that is not whole numbers is no place, however near it lies.
+    assert mapped_span(document, '[[0,3,1.0,4]]') is None
+    for damaged in ('[[]]', '[null]', '[[0,3,0,3,"kind"]]'):
+        assert mapped_span(document, damaged) is None
+
+
+def test_a_renamed_heading_does_not_vouch_for_words_it_no_longer_holds() -> None:
+    from daecore.documents.locators import read_locator
+
+    before = outline_document('# Owner\n\nAlpha beta gamma.\n\n# Notes\n\nDelta.\n', markdown=True)
+    locator = locate_citation(before, scope='ws', path='team.md', quote='Owner')
+    # The heading is renamed and its words now lie twice under another heading: the renamed heading, found by the
+    # words beneath it, holds no copy, so it cannot keep the citation current.
+    after = outline_document('# Manager\n\nAlpha beta gamma.\n\n# Notes\n\nOwner one. Owner two.\n',
+                             markdown=True)
+    assert read_locator(locator, after, b'\x01' * 32).status == 'modified'
+
+
+def test_a_fingerprint_of_decoder_lines_is_no_text_an_author_can_write() -> None:
+    from daecore.documents.text import fingerprint
+
+    text = 'Header\n\nWords.'
+    assert fingerprint(text, ((0, 6),)) not in {fingerprint(text), fingerprint('decoder-lines 0-6\n' + text)}
+    assert fingerprint(text, ((0, 6),)) != fingerprint(text, ((0, 5),))
 
 
 def test_quoteless_citations_cover_a_heading_subtree_a_passage_section_or_the_file(outline) -> None:

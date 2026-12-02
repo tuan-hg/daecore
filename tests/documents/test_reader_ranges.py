@@ -97,6 +97,19 @@ def test_generated_interior_runs_stay_generated_after_slicing_and_rejoining():
     assert reverse.parts[0].target == TextRange('passage', 5, 6)
 
 
+def test_a_line_its_decoder_wrote_keeps_its_role_when_cut_and_mapped_either_way():
+    document = DocumentText.from_bytes(b'Page 1\n\nLinks: guide.pdf')
+    line = Passage.literal(document, 8, 24, role='links')
+    piece = line.slice(0, 5)
+    assert [(run.text, run.kind, run.role, run.origin) for run in piece.runs] == [
+        ('Links', 'literal', 'links', TextRange('document', 8, 13))]
+    forward = document.map_range(TextRange('passage', 0, 5), 'locator', passage=piece)
+    back = document.map_range(TextRange('locator', 8, 13), 'passage', passage=piece)
+    assert [(part.kind, part.role) for part in (*forward.parts, *back.parts)] == [('literal', 'links')] * 2
+    with pytest.raises(ValueError, match='document spelling'):
+        Passage.literal(document, 8, 24, role='')
+
+
 def test_discontinuous_missing_and_repeated_text_cannot_be_one_exact_quote():
     document = DocumentText.from_bytes(b'aa--aa')
     first = Passage.literal(document, 0, 2)

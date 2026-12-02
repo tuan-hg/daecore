@@ -129,10 +129,11 @@ class DocumentTarget:
     ``outline`` is the file's outline, or None for a records file, which keeps
     no text. A citation without a quote cites the heading ``entry`` names (0 is
     the whole file). A passage target, an indexed passage or an imported
-    memory, carries ``passage``, where its own words lie in the file as UTF-8
-    byte offsets: the citation's scope and any quote stay inside that passage.
+    memory, carries ``passage``, where it lies in the file as UTF-8 byte
+    offsets: the citation's scope and any quote stay inside that passage.
     An indexed passage also carries ``runs``, the ranges of its own text, and a
-    quote's words must lie on them.
+    quote's words must lie on them; a passage holding only lines its decoder
+    wrote has none, so no quote binds to it.
     """
 
     scope: str
@@ -329,8 +330,10 @@ def _bind(
             where = "the passage's own words" if document.passage is not None else 'the document'
             raise CitationError(exc.code, (
                 f'target_quote is in the passage as recall shows it but not in {where}: the title '
-                'and heading lines shown before a passage, and a table header or code fence it repeats, '
-                'are not part of its text; quote the words as the document writes them'
+                'and heading lines shown before a passage are display text, a table header or code fence it '
+                "repeats is a copy, quoted where the document writes it, and a line the file's reader wrote, "
+                "such as a page heading or a page's links, is not the file's words at all; quote the "
+                'words as the document writes them'
             )) from exc
         raise CitationError(exc.code, str(exc), field=exc.field) from exc
     bound = CitationTarget(id=target.id, content=target.content, binding=locator.to_binding())

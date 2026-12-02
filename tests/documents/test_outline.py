@@ -173,10 +173,10 @@ def _outline_work(count: int, monkeypatch) -> tuple[int, int]:
         steps += 1
 
     def counted(digest):
-        def counting(value):
+        def counting(value, *rest):
             nonlocal hashed
             hashed += len(value)
-            return digest(value)
+            return digest(value, *rest)
         return counting
 
     events = sys.monitoring.events

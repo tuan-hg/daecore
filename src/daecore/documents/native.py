@@ -45,8 +45,9 @@ TARGET_CHARS = 4096
 TITLE_CHARS = 1024
 
 KINDS = frozenset({'heading', 'paragraph', 'list item', 'code', 'table', 'note'})
-# What a generated unit is: a page, slide or part heading, a label line, or a line listing a page's links.
-ROLES = frozenset({'page', 'slide', 'part', 'label', 'links'})
+# What a generated unit is, and the kind of unit each is: a page, slide or part heading, a label line, or a line
+# listing a page's links.
+ROLES = {'page': 'heading', 'slide': 'heading', 'part': 'heading', 'label': 'paragraph', 'links': 'paragraph'}
 MEASURES = frozenset({'characters', 'pages', 'slides', 'elements', 'parts', 'annotations', 'links'})
 _LOCATION = {'page': int, 'slide': int, 'block': int, 'part': str}
 _REASON = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,63}')
@@ -412,8 +413,8 @@ def read_native(wire, *, format: str, input_digest: bytes, options: Mapping[str,
         if ('level' in unit) != (kind == 'heading') or ('cells' in unit) != (kind == 'table'):
             _refuse('a heading needs a level and a table its cells, and nothing else takes them')
         role = unit.get('role')
-        if role is not None and role not in ROLES:
-            _refuse('unknown generated role')
+        if 'role' in unit and (type(role) is not str or ROLES.get(role) != kind):
+            _refuse('unknown generated role, or one its unit kind cannot take')
         level = _int(unit['level'], 1, LEVELS, 'heading level') if kind == 'heading' else None
         if kind == 'heading' and '\n' in text[start:end]:
             _refuse('a heading takes one line')

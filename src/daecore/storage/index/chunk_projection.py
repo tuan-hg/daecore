@@ -8,6 +8,7 @@ import json
 import sqlite3
 
 from daecore import chunk_identity
+from daecore.documents import source_maps as maps
 from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.storage.index.document_schema import document_schema_faults, init_document_schema
@@ -188,24 +189,14 @@ def insert_vector_batch(
 
 
 def _source_map_json(runs, content: str) -> str:
-    """A passage's source map as stored, once every run fits: four whole numbers and at most a ``'value'`` mark,
-    runs in passage order inside the passage, and a literal run as long in the document as in the passage."""
+    """A passage's source map as stored (``documents.source_maps``), once every run fits: four whole numbers and at
+    most a ``'value'`` or ``'generated'`` mark, runs in passage order inside the passage, and a run other than a
+    decoded value as long in the document as in the passage."""
     if isinstance(runs, str):
         runs = json.loads(runs)
     if not isinstance(runs, list):
         raise ValueError('a source map is a list of runs')
-    at = 0
-    for run in runs:
-        if (not isinstance(run, list) or len(run) not in (4, 5) or (len(run) == 5 and run[4] != 'value')
-                or not all(type(number) is int for number in run[:4])):
-            raise ValueError('a source map run is out of form')
-        start, end, document_start, document_end = run[:4]
-        if not at <= start <= end <= len(content) or not 0 <= document_start <= document_end:
-            raise ValueError('a source map run lies outside its passage or out of order')
-        if len(run) == 4 and end - start != document_end - document_start:
-            raise ValueError("a literal run's text differs in length from the document's")
-        at = end
-    return json.dumps(runs, separators=(",", ":"))
+    return json.dumps(maps.checked(runs, passage_length=len(content)), separators=(",", ":"))
 
 
 def _chunk_row_values(
