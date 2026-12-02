@@ -402,6 +402,7 @@ class StoreConnections(RecordReads, HistoryReads):
 
     def attach_query_snapshot(
         self, connection: Any, *, link_scopes=None, include_metadata: bool = False, include_labels: bool = False,
+        delivery_revision: tuple | None = None,
     ) -> None:
         """Expose this validated snapshot to an index reader's native SQL.
 
@@ -418,6 +419,11 @@ class StoreConnections(RecordReads, HistoryReads):
 
         self._require_read_only_pair(connection)
         self._attach_read_only(connection)
+        if delivery_revision is not None:
+            from daecore.memory.canonical import recall_returns
+
+            if recall_returns.revision(connection, database='canonical_memory') != delivery_revision:
+                raise MemoryQueryChanged('recall deliveries changed before query attachment')
         revisions = [(_rows._QUERY_REVISION_KEY, self.query_revision())]
         if include_metadata:
             revisions.append((_rows._RECORD_REVISION_KEY, self.record_revision()))

@@ -75,15 +75,11 @@ class _Scan:
 
 def _request_binding(request, selection):
     filters = request.where
+    dates = filters.date_binding()
     predicates = {item.name: plain_filter(getattr(filters, item.name)) for item in fields(filters)
-                  if item.name not in ('public', 'query', 'recorded', 'contributed')}
+                  if item.name not in ('public', 'query') and item.name not in dates}
     predicates['query'] = [filters.query.text, filters.query.mode] if filters.query else None
-    # A date selection binds by its dates and spans: around a skipped day or a
-    # clamped range, different dates can share the same outer bounds.
-    for name in ('recorded', 'contributed'):
-        dates = getattr(filters, name)
-        predicates[name] = None if dates is None else [
-            [None if day is None else day.isoformat() for day in dates.days], plain_filter(dates.spans)]
+    predicates.update(dates)
     return digest([predicates, [request.order, request.by, request.descending], selection.workspace_ids,
                    request.rows])
 
@@ -140,7 +136,7 @@ class _PageRead:
         )
 
     def scan(self, snapshot, stack):
-        if self.decoded and self.decoded['state'] != snapshot.state:
+        if self.decoded and self.decoded['state'] != snapshot.list_state(self.bound_returns):
             raise PageError('cursor_stale', 'data or access changed; restart without a cursor')
         self.now_text = self.decoded['now'] if self.decoded else read_instant()
         self.asked = snapshot.resolve_origins(self.request.at(self.now_text))
@@ -177,7 +173,7 @@ class _PageRead:
             lanes.append(DocumentLane(
                 snapshot, self.asked, self.selection, matcher=matcher, calendar=self.calendar,
             ))
-        if self.asked.by is not None:
+        if self.asked.by is not None and self.asked.return_order is None:
             lanes = [ByNumber(lane, descending=self.asked.descending) for lane in lanes]
         self.scans = [_Scan(lane, self.after, positions=self.positions, confirming=self.confirming)
                       for lane in lanes]
@@ -185,7 +181,7 @@ class _PageRead:
     def _ordered(self):
         """The page's records in order, the position after which the next page's records start, and the
         lanes not read to their end."""
-        if self.asked.by is not None and not all(scan.lane.ordered for scan in self.scans):
+        if self.asked.by is not None and self.asked.return_order is None and not all(scan.lane.ordered for scan in self.scans):
             # A list by a number resumes only from a kind it finished ordering: a cursor from before
             # that would repeat the same work and stop at the same place.
             raise PageError('read_incomplete', f'the read deadline was reached before the records could be '
@@ -233,7 +229,13 @@ class _PageRead:
                 finished = entry.position
         self.links_resume = LinkResume(resume) if resume is not None else None
 
+    @property
+    def bound_returns(self):
+        # Include may change. Check the dependencies of the page that issued the cursor.
+        return self.decoded is not None and 'deliveries' in self.decoded['state']
+
     def finish(self, snapshot, totals):
+        state = snapshot.list_state(self.request.reads_returns)
         shown, resume, unfinished = self._ordered()
         work = ScanWork(self.confirmations['memory'], self.confirmations['corpus'] + self.confirmations['documents'],
                         bool(unfinished and (self.deadline_exhausted or self.confirming and self.remaining == 0)))
@@ -244,7 +246,7 @@ class _PageRead:
             codes = tuple(dict.fromkeys((*snapshot.degradations,
                                          *(entry.code for entry in shown if isinstance(entry, Omission)))))
             return LinkPage(self.request, tuple(self.selection.workspace_ids), listed, codes,
-                            Continuation(self.binding, snapshot.state, self.kind, self.now_text, after),
+                            Continuation(self.binding, state, self.kind, self.now_text, after),
                             totals, snapshot.name_metadata())
         return ExactPage(
             self.request, tuple(self.selection.workspace_ids),
@@ -252,7 +254,7 @@ class _PageRead:
             tuple(entry.position for entry in shown),
             tuple(entry for entry in shown if isinstance(entry, Omission)),
             tuple(snapshot.degradations), work,
-            Continuation(self.binding, snapshot.state, 'browse', self.now_text, resume), totals, snapshot.name_metadata(),
+            Continuation(self.binding, state, 'browse', self.now_text, resume), totals, snapshot.name_metadata(),
         )
 
 
@@ -276,7 +278,7 @@ def read_exact_page(request: Request, *, sources: Sources,
                   # A memory page shows each memory's code reference count, so it binds the published check.
                   labels=requires_labels(filters), support=True, names=filters.reads_names or filters.wants_memory,
                   project_origins=request.origin_selector is not None,
-                  flagged=filters.code_references is not None)
+                  flagged=filters.code_references is not None, returns=request.reads_returns or read.bound_returns)
     def scan(snapshot, stack):
         read.scan(snapshot, stack)
         if request.of_links:

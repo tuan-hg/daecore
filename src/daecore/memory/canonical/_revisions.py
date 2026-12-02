@@ -28,6 +28,13 @@ def checked_epoch(value) -> str:
     return value
 
 
+def publication_epoch(conn, *, database: str = 'main') -> str:
+    if database not in ('main', 'canonical_memory'):
+        raise ValueError('unknown canonical database')
+    row = conn.execute(f'SELECT value FROM {database}.daecore_meta WHERE key=?', (PUBLICATION_EPOCH_KEY,)).fetchone()
+    return checked_epoch(row[0] if row is not None else None)
+
+
 def next_revision(current: int | None, *, changed: bool) -> int:
     if current is None:
         return 1

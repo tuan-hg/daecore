@@ -213,7 +213,7 @@ class _CountRead:
         self.limits, self.clock = limits, clock
         self.decoded = decode_cursor(cursor, kind='stats_groups', frozen_time=True)
         self.binding = digest([
-            plain_filter(request.where.public), list(request.group), sorted(request.reports),
+            plain_filter(request.where.public), request.where.date_binding(), list(request.group), sorted(request.reports),
             list(self.selection.workspace_ids), list(request.measure or ()), request.rows])
         self.offset = self._group_offset()
         self.now_text = self.decoded['now'] if self.decoded else read_instant()
@@ -246,11 +246,11 @@ class _CountRead:
                    or bool(set(group_by) & {'label', 'strict_label'}),
             support='links' in include, withdrawals_only=True, project_origins=request.origin_selector is not None,
             names=filters.wants_memory and (filters.reads_names or 'named_file' in group_by),
-            flagged=filters.wants_memory and filters.code_references is not None)
+            flagged=filters.wants_memory and filters.code_references is not None, returns=request.reads_returns)
 
     def count(self, snapshot, _stack) -> dict[str, Any]:
         """The reply's counts, groups and reports, read inside ``snapshot``."""
-        if self.decoded is not None and self.decoded['state'] != snapshot.state:
+        if self.decoded is not None and self.decoded['state'] != snapshot.list_state(self.request.reads_returns):
             raise PageError('cursor_stale', 'data or access changed; restart the groups without a cursor')
         asked = snapshot.resolve_origins(self.request.at(self.now_text))
         count = count_population(snapshot, asked, self.selection, now_text=self.now_text, deadline=self.deadline,
@@ -365,7 +365,7 @@ class _CountRead:
         total = len(groups['buckets'])
         if self.offset > total:
             raise PageError('cursor_stale', 'the group population changed; restart without a cursor')
-        result['_group_page'] = {'request': self.binding, 'state': snapshot.state, 'now': self.now_text,
+        result['_group_page'] = {'request': self.binding, 'state': snapshot.list_state(self.request.reads_returns), 'now': self.now_text,
                                  'offset': self.offset, 'total': total}
         groups['buckets'] = groups['buckets'][self.offset:self.offset + self.limits.groups]
         if continuation := group_cursor(result['_group_page'], len(groups['buckets'])):

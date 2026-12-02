@@ -43,6 +43,7 @@ class Needs:
     names: bool = False
     # Selecting the memories a missing code name flags: a cursor binds the queue's own state.
     flagged: bool = False
+    returns: bool = False
 
 
 def read_snapshot(sources: Sources, needs: Needs, read, *, retry=True, may_retry=None):
@@ -92,6 +93,7 @@ class Snapshot:
         database = sources.memory_database
         present = reads_store and database is not None and file_probe.path_exists(database.store_path)
         self._open_memory(stack, needs, present)
+        self.return_revision = self.reader.delivery_revision() if self.reader and needs.returns else None
         # Record revisions bind annotations/attribution and link reads; labels
         # bind separately, including for a population that reads passages alone.
         self.memory_store_revision = (self.reader.record_revision() if self.reader and (needs.memory or needs.links)
@@ -108,6 +110,12 @@ class Snapshot:
         self._memory_database = database if reads_store else None
         self._policy_snapshot = sources.policy_snapshot
         self._present = present
+
+    def list_state(self, returns: bool) -> dict[str, str]:
+        state = {'population': self.state}
+        if returns:
+            state['deliveries'] = digest(self.return_revision)
+        return state
 
     def _label_state(self, needs):
         from daecore.classifier.labels import current_contract
@@ -205,7 +213,8 @@ class Snapshot:
             )
         if self.reader is not None:
             self.reader.attach_query_snapshot(self.searcher.conn, include_metadata=True,
-                                              include_labels=self.label_contract is not None)
+                                              include_labels=self.label_contract is not None,
+                                              delivery_revision=self.return_revision)
         links = HolderLinks(self.searcher.conn, self.reader, consent=self.policy['consent'],
                             workspaces=selection.workspace_ids, scopes=self.link_scopes(selection),
                             roots=self.link_roots())

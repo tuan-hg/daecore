@@ -410,7 +410,7 @@ class RecordReads:
     def delivery_revision(self, memory_id: str | None = None):
         from daecore.memory.canonical import recall_returns
 
-        return self.publication_epoch(), *recall_returns.delivery_revision(self._connection(), memory_id)
+        return recall_returns.revision(self._connection(), memory_id)
 
     def delivery_page(self, record_id: str, *, limit: int, after: tuple[str, int] | None = None):
         """One page of delivered links and the position from which to continue."""
@@ -499,11 +499,9 @@ class RecordReads:
 
     def publication_epoch(self) -> str:
         """The store's identity across a restore or transfer, which rotates it."""
-        from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY, checked_epoch
+        from daecore.memory.canonical._revisions import publication_epoch
 
-        row = self._connection().execute('SELECT value FROM daecore_meta WHERE key=?',
-                                         (PUBLICATION_EPOCH_KEY,)).fetchone()
-        return checked_epoch(row[0] if row is not None else None)
+        return publication_epoch(self._connection())
 
     def name_reviews(self, record_ids):
         return _name_history.reviews(self._connection(), record_ids)

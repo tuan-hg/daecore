@@ -212,7 +212,7 @@ def _without_null(node: dict) -> dict:
     return {**kept[0], **shown} if len(kept) == 1 else {**shown, 'anyOf': kept}
 
 
-def _served_schema(schema: dict) -> dict:
+def _served_schema(schema: dict, *, compact_choices: bool = False) -> dict:
     """``schema`` as hosts receive it: each local ``$ref`` replaced by its
     definition, without the titles that only repeat a property's name, and
     without a null that only means "not given" (see ``KEEP_NULL``).
@@ -244,6 +244,10 @@ def _served_schema(schema: dict) -> dict:
                 raise RuntimeError(f'argument schema reference {reference!r} cannot be inlined')
             # Keys beside the reference, such as its description, describe this use.
             shown = {**resolve(definitions[name], (*path, name)), **shown}
+        if compact_choices and path and shown.get('type') == 'string' and ('enum' in shown or 'const' in shown):
+            # Exact queries inline many closed string choices. Their literal values already enforce the type.
+            # Only compact nested definitions, so shared top-level arguments still publish the same schema.
+            shown.pop('type')
         return shown if shown.pop(_KEEP_NULL_KEY, False) else _without_null(shown)
 
     return resolve(schema, ())
@@ -290,7 +294,7 @@ def harden_registered_tool_arguments(fastmcp: Any) -> ToolArguments:
             raise RuntimeError(f'MCPServer tool {name!r} has no argument model')
         model.model_config['extra'] = 'forbid'
         model.model_rebuild(force=True)
-        parameters = _served_schema(model.model_json_schema(by_alias=True))
+        parameters = _served_schema(model.model_json_schema(by_alias=True), compact_choices=name in ('browse', 'fetch_stats'))
         if parameters.get('additionalProperties') is not False:
             raise RuntimeError(
                 f'MCPServer tool {name!r} did not reject unknown arguments'

@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Literal, NotRequired, TypedDict
 
+from daecore.memory.canonical.recall_returns import RecallReturnFacts
 from daecore.memory.name_state import FileNameMatch
 from daecore.request_deadline import ReadBudgetExceeded
 from daecore.server.reads.pagination import encode_cursor
@@ -81,6 +82,7 @@ class RecordFacts:
     invalid_at: str | None = None
     memory_revision: str | None = None
     memory_facts: dict | None = None
+    recall_returns: RecallReturnFacts | None = None
     named_file: str | None = None
     named_file_match: FileNameMatch | None = None
     # For each link condition, in its order: the distinct held items linked that way, and those links.
@@ -101,7 +103,7 @@ class ExactMatch:
 @dataclass(frozen=True)
 class Continuation:
     request: str
-    state: str
+    state: dict[str, str]
     kind: str
     now: str | None
     # A record position, or for a listing of links the link after which it continues.

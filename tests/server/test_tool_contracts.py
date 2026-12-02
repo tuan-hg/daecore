@@ -128,6 +128,7 @@ def test_a_null_workspace_choice_arrives_as_the_requests_own_workspace():
 # Where a null means something of its own: nothing names the writing model, or a
 # filter matches unknown attribution.
 MEANINGFUL_NULLS = {
+    *((tool, 'query.where.returned_by_recall.client') for tool in ('browse', 'fetch_stats')),
     *((tool, 'model') for tool in ('annotate_memory', 'correct_memory', 'remember', 'revert_correction',
                                     'update_citations')),
     *((tool, f'query.where.{holder}.{field}') for tool in ('browse', 'fetch_stats')

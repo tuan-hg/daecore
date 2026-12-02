@@ -16,6 +16,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 from daecore.classifier.labels import evidence_roles
+from daecore.memory.canonical.recall_returns import RecallReturnFacts
 from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS
 from daecore.memory.read_facts import READ_FACT_TIME_PATHS, MemoryDecisionFacts
 from daecore.memory.records.continuity_provenance import CONTINUITY_PROVENANCE_KEY
@@ -474,6 +475,8 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
                 shown['created_by'] = creator
         fact_keys = ('classification', 'citations') if classifier_installed else ('citations',)
         fact = {key: item[key] for key in fact_keys if key in item}
+        if 'record_facts' in include:
+            fact.update({key: item[key] for key in RecallReturnFacts.__annotations__ if key in item})
         if fact:
             facts.append({'id': item['id'], **fact})
         items.append(shown)

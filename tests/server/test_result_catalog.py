@@ -90,6 +90,10 @@ def test_read_schemas_reject_incomplete_success_without_rejecting_explicit_unkno
         assert not validators[name].is_valid(empty), name
     for field in ('items', 'record_facts', 'full_text'):
         assert not validators['browse'].is_valid({**empty, 'count': 1, field: [{}]}), field
+    fact = {'id': 'mem_0123456789abcdef', 'last_returned_by_recall': None, 'times_returned_by_recall': 0,
+            'distinct_returns': 0}
+    validators['browse'].validate({**empty, 'count': 1, 'record_facts': [fact]})
+    assert not validators['browse'].is_valid({**empty, 'count': 1, 'record_facts': [{**fact, 'distinct_returns': '0'}]})
     incomplete = {**empty, 'outcome': 'degraded', 'complete': False, 'reason': 'The counting deadline expired.'}
     validators['fetch_stats'].validate(incomplete)
     assert not validators['fetch_stats'].is_valid({key: value for key, value in incomplete.items() if key != 'reason'})

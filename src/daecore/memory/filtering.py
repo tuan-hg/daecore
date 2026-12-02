@@ -49,6 +49,11 @@ class Filters:
     # contributed_by's from/to.
     recorded: DateSelection | None = None
     contributed: DateSelection | None = None
+    returned_by_recall: Mapping[str, Any] | None = None
+    return_days: DateSelection | None = None
+    last_returned_by_recall: DateSelection | None = None
+    times_returned_by_recall: tuple[int | None, int | None] | None = None
+    distinct_returns: tuple[int | None, int | None] | None = None
     # Whether the record has a date of its own; memory always has one.
     dated: bool | None = None
     # A rolling span of days ending today. It names no dates until a read
@@ -87,10 +92,23 @@ class Filters:
     public: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
-        for name in ('created_by', 'contributed_by', 'links', 'public'):
+        for name in ('created_by', 'contributed_by', 'returned_by_recall', 'links', 'public'):
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, _freeze(value))
+
+    @property
+    def filters_returns(self) -> bool:
+        return any(getattr(self, name) is not None for name in (*vocabulary.RETURN_WINDOWS, *vocabulary.RETURN_COUNTS))
+
+    def date_binding(self) -> dict:
+        """Bind the written days and their resolved UTC spans, including a repeated or skipped local day."""
+        bounds = {}
+        for name in ('recorded', 'contributed', 'return_days', 'last_returned_by_recall'):
+            dates = getattr(self, name)
+            bounds[name] = None if dates is None else [
+                [day.isoformat() if day is not None else None for day in dates.days], dates.spans]
+        return bounds
 
     @property
     def wants_memory(self) -> bool:

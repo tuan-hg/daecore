@@ -170,7 +170,7 @@ DURATION_RESERVE_BYTES = 16
 # --------------------------------------------------------------------------- #
 
 
-class BrowseItem(MemoryReadFacts, total=False):
+class BrowseItem(MemoryReadFacts, RecallReturnFacts, total=False):
     id: str
     memory_revision: str
     roles: list[str] | None

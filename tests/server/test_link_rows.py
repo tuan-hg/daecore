@@ -106,6 +106,19 @@ def test_a_link_between_two_selected_records_is_a_row_of_each(served, linked):
     assert all(row['owner'] == 'body' for row in rows)
 
 
+def test_a_return_condition_selects_the_holder_and_counts_its_links(served, linked):
+    record = served.store.get(linked.chain)
+    served.store.record_return(response_id='chain', occurrence={'schema_version': 1, 'occurrence_id': 'chain',
+                              'created_at': '2026-09-01T12:00:00Z'}, links=[{
+        'memory_id': record.id, 'kind': 'owned_memory', 'final_rank': 1, 'selection_confident': True,
+        'revision_identity': record.correction_revision_identity, 'incarnation_id': record.incarnation_id}])
+    where = {'links': [{'kind': 'cites', 'direction': 'out'}], 'times_returned_by_recall': {'min': 1}}
+    listed = _listed(served, where, order='last_returned_by_recall_first')
+    assert (shown(linked.chain), shown(linked.current)) in [(row['from'], row.get('to')) for row in listed['items']]
+    assert {row['from'] for row in listed['items']} == {shown(linked.chain)}
+    assert _counted(served, where)['totals']['links'] == len(listed['items'])
+
+
 def test_a_link_written_as_a_path_is_a_row_of_its_memory_and_of_the_document(served, linked):
     written = '[the guide](docs/guide.md)'
     rows = _listed(served, {'id_prefix': ['mem_', 'doc_'], 'links': [{'kind': 'points_to'}]})['items']

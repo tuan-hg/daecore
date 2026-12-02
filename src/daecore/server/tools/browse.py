@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import time
 from functools import partial
+from inspect import cleandoc
 from typing import Annotated
 
 from mcp.server.mcpserver import Context
@@ -36,6 +37,21 @@ from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchEr
 
 _RETRYABLE_CODES = frozenset({'retrieval_changed', 'cursor_stale', 'links_unavailable', 'file_checks_unavailable', 'read_incomplete'})
 logger = logging.getLogger(__name__)
+
+
+def _describe_returns(tool):
+    """Both exact reads publish the same definitions and limits."""
+    tool.__doc__ = cleandoc(tool.__doc__).replace('{recall_returns}', _RECALL_RETURNS)
+    return tool
+
+
+_RECALL_RETURNS = """Recall returns: completed replies that ranked a saved memory 1–20, once per reply and memory id, so a
+correction's new wording starts at zero. Cursor pages, other reads and replies to writes never count; before this
+version recall recorded only replies it marked confident.
+- `returned_by_recall`: a return within these local days, optionally to one exact `client` (null: unknown).
+- `last_returned_by_recall`: the local days of the latest return.
+- `times_returned_by_recall`: replies; a maximum of 0 means never returned by recall.
+- `distinct_returns`: confident results of confident replies at ranks 1–10, current wording, 24 hours apart."""
 
 
 def _read_context(workspaces, ctx):
@@ -112,6 +128,7 @@ def _lanes(filters, *, linked: bool, reported: bool = False, support: bool = Fal
 
 @mcp_tool_guard('browse', breach_check=True)
 @read_budget()
+@_describe_returns
 def browse(
     query: Annotated[BrowseQuery | None, Field(description=(
         'What to list: conditions that must all hold, the order and what to show beside each item.'
@@ -123,23 +140,17 @@ def browse(
     ))] = None,
     ctx: Context | None = None,
 ) -> BrowsePacket:
-    """List saved memory and document passages that exactly match a query,
-    without relevance ranking: every record holding given words, a host's
-    records, memories with a broken citation. Use `fetch_stats` for a number
-    or a split, `recall` for the best few answers, and `inspect` for one item
-    in full.
+    """List exact matches. Use `fetch_stats` to count, `recall` for relevance and `inspect` for one item in full.
 
-    With no query: current memory and the selected workspaces' passages,
-    newest first. Memory is global; `workspaces` scopes documents and named
-    files. Broaden it only for a reason in the task; an empty result alone
-    is not one.
+    Default: current memory and selected passages, newest first. Memory is global; `workspaces` scopes documents and
+    named files. Broaden it only for a reason in the task; an empty result alone is not one.
+
+    {recall_returns}
 
     What the schema cannot say:
     - Records that cannot carry a `where` key are left out.
-    - A whole document (`doc_`) is read only when `id_prefix` names it;
-      `contains` then searches its whole text.
-    - `state` is `current` unless given. `inapplicable` selects records a
-      field cannot describe.
+    - Name `doc_` in `id_prefix` for whole documents, including whole-text search.
+    - `state` is `current` unless given. `inapplicable` selects records a field cannot describe.
     - `contains` matches words in a record's own text or one note
       (`matched_note`), ignoring case, accents and punctuation; a word with
       `_`, `.`, `/` or `-` matches only as that whole identifier. `match` is
@@ -149,39 +160,30 @@ def browse(
       word, or with `exact` true that name alone; null matches unknown
       attribution. The parts of `contributed_by` all match one retained
       event, or for `annotated` one current note.
-    - `recorded_from` and `recorded_to` are inclusive local days,
-      YYYY-MM-DD: memory save time, an import's write time or document
-      date. `dated` false selects undated passages and documents.
-    - `size` is a record's own text in characters; `lineage_members` counts
-      the memories sharing its correction history.
-    - Memory or whole documents meet each `links` condition on its own:
-      links of a `kind` (`any` unless given) and `direction` (`both` unless
-      given), held target or not; an outside reference only when
-      `resolution` names it. `status`, `resolution`, `target` and
-      `target_in` (a `doc_` id) describe links the record writes. `items`
-      bounds the distinct held items linked, `occurrences` the links;
-      `absent` true means none.
+    - Day bounds are inclusive local days, YYYY-MM-DD. Recorded dates use save, import write or document time.
+      `dated` false selects undated sources.
+    - `size` counts own-text characters; `lineage_members` counts memories sharing a correction history.
+    - Each `links` condition matches independently. Defaults: any kind, both directions, held or missing targets.
+      Outside references need `resolution`. `status`, `resolution`, `target` and `target_in` (a `doc_` ID)
+      describe outgoing links. `items` counts distinct held items, `occurrences` counts links, `absent` means none.
     - `from` `links` lists one row per link under each selected record it
       joins: its ends, direction, owner, status or resolution, and text.
     - `named_file` is a path or filename in the selected workspaces; a bare
       name in a memory applies only to its own workspace and is never a
       `clear` match. `source_path` is a file's exact path; `format` and
       `heading` (an exact title) hold for whole documents only.
-    - `order` is by `recorded_at`, undated passages last either way, or
-      `by` a number, largest first unless `desc` is false, among the kinds
-      of record that carry it. For how a decision changed, use
-      `oldest_first` with `state` `all`.
-    - `include`: `record_facts` adds citation count;
+    - Order by recorded time (undated last), `last_returned_by_recall_first` (missing times last), or `by` a number
+      (largest first unless `desc` is false), among records carrying it.
+    - `include`: `record_facts` adds citation count and recall return facts;
       `link_counts`, each condition's `items` and `occurrences`;
       `full_text`, whole bodies and fewer items per page; `totals` sizes the
       listing exactly, or says why it cannot; past about 60, narrow by date
       or workspace.
 
-    Reading the reply: a record row carries `id`, `recorded_at`, `time_basis` and a preview; a
-    memory adds `memory_revision`, a retired one `state` `retired`,
-    `retired_at` and any `replaced_by`. With `full_text`, bodies come in
-    `full_text` by `id` instead of previews; one cut to fit is `shortened`,
-    and `inspect` reads it whole. A cursor means more may remain, even after
+    Rows carry `id`, `recorded_at`, `time_basis` and a preview; memories `memory_revision`, retired ones their
+    retirement and any successor.
+    With `full_text`, bodies replace previews by ID; inspect a `shortened` one whole.
+    A cursor means more may remain, even after
     a short or empty page. No cursor ends the listing; its notices name what
     it could not read, and nothing outside the selection was searched.
 
@@ -239,18 +241,18 @@ def _rows_read(totals: dict) -> int:
 
 @mcp_tool_guard('fetch_stats', breach_check=True)
 @read_budget()
+@_describe_returns
 def fetch_stats(
     query: Annotated[StatsQuery | None, Field(description=(
-        'What to count: conditions, up to two groupings, a measure and reports.'
+        'Conditions, groups, measure and reports.'
     ))] = None,
     workspaces: ReadWorkspaces = 'current',
     cursor: Annotated[str | None, Field(description=(
-        "The last group page's `cursor`, with the same query and workspaces."
+        "Previous cursor, same query and workspaces."
     ))] = None,
     ctx: Context | None = None,
 ) -> StatsPacket:
-    """Count saved memory and document passages exactly, optionally grouped
-    by up to two dimensions; it returns numbers, never the records. Use
+    """Count exact matches, optionally grouped by up to two dimensions; it returns numbers, never the records. Use
     `recall` for relevant answers.
 
     `where` means what it means in `browse`: `state` is `current` unless
@@ -260,7 +262,9 @@ def fetch_stats(
     is global; `workspaces` scopes documents and named files. Broaden it
     only for a reason in the task; an empty result alone is not one.
 
-    Effective use: to list what a count counted, call `browse` with the same
+    {recall_returns}
+
+    To list what a count counted, call `browse` with the same
     `from`, `where` and `workspaces`, adding a bucket's values; a bucket of a
     field `where` already sets must meet both. Where copying would list other
     records and `browse` can express the bucket, the reply's `next` gives its

@@ -48,15 +48,15 @@ def _day(value: Any, label: str) -> date:
     return day
 
 
-def _attribution(raw: Any, name: str, rows: tuple[vocabulary.Field, ...],
+def _condition_parts(raw: Any, name: str, rows: tuple[vocabulary.Field, ...],
                  calendar: Calendar) -> tuple[dict[str, Any], DateSelection | None]:
-    """One author or contribution condition, checked by the rows of its parts; its days bound one span."""
+    """Check a compound predicate against its declared parts and resolve its local dates together."""
     if not isinstance(raw, dict) or not raw:
         raise FilterError('invalid_filter', f'{name} must be an object with at least one predicate field')
     unknown = set(raw) - {row.name for row in rows}
     if unknown:
         raise FilterError('invalid_filter', f'{name} carries unknown field(s): ' + ', '.join(sorted(map(str, unknown))))
-    out = {row.name: _attribution_part(row, raw, name) for row in rows if row.name in raw and row.shape != 'day'}
+    out = {row.name: _condition_part(row, raw, name) for row in rows if row.name in raw and row.shape != 'day'}
     bounds = tuple(row.name for row in rows if row.shape == 'day')
     days = _days(raw, bounds, lambda key: f'{name}.{key}') if bounds else {}
     selection = calendar.select(*(days.get(bound) for bound in bounds)) if days else None
@@ -65,8 +65,8 @@ def _attribution(raw: Any, name: str, rows: tuple[vocabulary.Field, ...],
     return out, selection
 
 
-def _attribution_part(row: vocabulary.Field, raw: Mapping[str, Any], name: str) -> Any:
-    """One part of an author or contribution condition: a name, a flag or a choice."""
+def _condition_part(row: vocabulary.Field, raw: Mapping[str, Any], name: str) -> Any:
+    """One non-date part of a compound predicate."""
     label, value = f'{name}.{row.name}', raw[row.name]
     if row.requires is not None and row.requires not in raw:
         raise FilterError('invalid_filter', f'{label} needs {name}.{row.requires}')
@@ -215,11 +215,11 @@ class _Written:
             self.values[row.name] = selected
 
     def author(self, row: vocabulary.Field, value: Any) -> None:
-        self.values[row.name], _ = _attribution(value, row.name, vocabulary.AUTHOR, self.calendar)
+        self.values[row.name], _ = _condition_parts(value, row.name, vocabulary.AUTHOR, self.calendar)
         self.public[row.name] = dict(self.values[row.name])
 
     def contribution(self, row: vocabulary.Field, value: Any) -> None:
-        self.values[row.name], self.values['contributed'] = _attribution(
+        self.values[row.name], self.values['contributed'] = _condition_parts(
             value, row.name, vocabulary.CONTRIBUTION, self.calendar)
         self.public[row.name] = dict(self.values[row.name])
 
@@ -234,6 +234,15 @@ class _Written:
             raise FilterError('invalid_filter', str(exc)) from exc
         self.public.update({row.name: words, 'match': self.values['query'].mode})
 
+    def return_window(self, row: vocabulary.Field, value: Any) -> None:
+        parts, dates = _condition_parts(value, row.name, vocabulary.RETURN_WINDOWS[row.name], self.calendar)
+        self.public[row.name] = {key: parts[key] if key == 'client' else value[key] for key in parts}
+        if row.name == 'returned_by_recall':
+            self.values[row.name] = self.public[row.name]
+            self.values['return_days'] = dates
+        else:
+            self.values[row.name] = dates
+
     def links(self, row: vocabulary.Field, value: Any) -> None:
         try:
             self.values[row.name], self.public[row.name] = compile_links(value)
@@ -245,6 +254,7 @@ class _Written:
 _READERS: dict[str, Callable[[_Written, vocabulary.Field, Any], None]] = {
     **dict.fromkeys(_PLAIN, _Written.plain), 'workspace': _Written.workspace, 'author': _Written.author,
     'contribution': _Written.contribution, 'words': _Written.words, 'links': _Written.links,
+    'return_window': _Written.return_window,
 }
 
 

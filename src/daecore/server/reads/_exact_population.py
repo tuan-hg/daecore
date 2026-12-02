@@ -5,7 +5,9 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from daecore import read_vocabulary as vocabulary
 from daecore.documents.excerpts import unframed_text
+from daecore.memory.canonical import recall_returns
 from daecore.memory.canonical.query_projection import records_phrase_query, records_word_query
 from daecore.memory.filter_sql import (
     label_filter_sql,
@@ -54,7 +56,7 @@ _STORED_BODY = (
 )
 
 _MEMORY_COLUMNS = (
-    f"rec.id, rec.origin, rec.origin_subtype, rec.created_at, {_RECORDED_KEY} AS recorded_key, "
+    "rec.id, rec.origin, rec.origin_subtype, rec.created_at, page.recorded_key, "
     "rec.invalid_at, rec.superseded_by, rec.pending_winner_for, "
     "json_extract(rec.payload, '$.workspace_id') AS workspace_id, "
     "json_extract(rec.payload, '$.metadata.corroboration_origins') AS corroboration_origins, "
@@ -129,7 +131,7 @@ class MemoryPopulation:
     name_read: Any = None
 
     def rows(self, columns: MemoryColumns, *, order: str, after: tuple[str, str] | None = None,
-             limit: int | None = None):
+             limit: int | None = None, return_order: str | None = None):
         """The population's memory rows in ``order``, past ``after``, at most ``limit`` of them."""
         filters, link_read = self.filters, self.link_read
         if filters.links is not None and link_read is None:
@@ -139,7 +141,16 @@ class MemoryPopulation:
         if columns.size or filters.size is not None:
             read_memory_size(conn)
         direction = 'DESC' if order == 'newest_first' else 'ASC'
-        relation, predicate, params = self._candidates(database, direction, after)
+        relation, predicate, params = self._candidates(database)
+        ctes, key = '', _RECORDED_KEY
+        if filters.filters_returns or return_order is not None:
+            ctes = f'candidates AS MATERIALIZED (SELECT r.id, r.timeline_at FROM {relation} WHERE {predicate}), '
+            relation, predicate, values, key = self._returns(database, return_order)
+            params.extend(values)
+        if after is not None:
+            comparison = '<' if direction == 'DESC' else '>'
+            predicate += f' AND ({key}, r.id) {comparison} (?, ?)'
+            params.extend(after)
         selected = self._selected(columns, database)
         label_join, label_params = _label_join('rec.classifier_input_digest', self.snapshot.label_contract,
                                                database=database)
@@ -150,11 +161,12 @@ class MemoryPopulation:
         # Text hits arrive unordered, so the page is chosen by its keys alone and
         # only its rows read their JSON columns. Bounding both orderings keeps each
         # sort to the page's rows.
+        retirement_join = f'CROSS JOIN {database}.record_queries r ON r.id = page.id ' if columns.retirement else ''
         sql = (
-            f'WITH page AS MATERIALIZED (SELECT r.id, {_RECORDED_KEY} AS recorded_key FROM {relation} '
+            f'WITH {ctes}page AS MATERIALIZED (SELECT r.id, {key} AS recorded_key FROM {relation} '
             f'WHERE {predicate} ORDER BY recorded_key {direction}, r.id {direction}{bound}) '
             f'SELECT {selected} '
-            f'FROM page CROSS JOIN {database}.record_queries r ON r.id = page.id '
+            f'FROM page {retirement_join}'
             f'CROSS JOIN {database}.records rec ON rec.id = page.id {label_join} '
             f'ORDER BY page.recorded_key {direction}, page.id {direction}{bound}'
         )
@@ -180,7 +192,35 @@ class MemoryPopulation:
             params.extend(linked_params)
         return ' AND '.join(clauses), params
 
-    def _candidates(self, database: str, direction: str, after: tuple[str, str] | None) -> tuple[str, str, list[Any]]:
+    def _returns(self, database: str, order: str | None) -> tuple[str, str, list[Any], str]:
+        """Join the candidates to one aggregate, including saved memories with no replies."""
+        filters = self.filters
+        match = None
+        params = []
+        clauses = []
+        if filters.returned_by_recall is not None:
+            match, params = filters.return_days.sql('returned_at') if filters.return_days is not None else ('1', [])
+            if 'client' in filters.returned_by_recall:
+                match = f'({match}) AND requester IS ?'
+                params.append(filters.returned_by_recall['client'])
+            clauses.append('f.matching_reply = 1')
+        facts = recall_returns.facts_sql(database=database, memory_ids_sql='SELECT id FROM candidates', matching_reply=match)
+        if filters.last_returned_by_recall is not None:
+            predicate, bounds = filters.last_returned_by_recall.sql('f.last_returned_by_recall')
+            clauses.extend(('f.last_returned_by_recall IS NOT NULL', predicate))
+            params.extend(bounds)
+        key = "coalesce(f.last_returned_by_recall, '')" if order == vocabulary.LATEST_RETURN else _RECORDED_KEY
+        for name in vocabulary.RETURN_COUNTS:
+            number = f'coalesce(f.{name}, 0)'
+            if order == name:
+                key = f"printf('%020d', {number})"
+            if (bounds := getattr(filters, name)) is not None:
+                predicate, values = range_sql(number, bounds)
+                clauses.append(predicate)
+                params.extend(values)
+        return f'candidates r LEFT JOIN ({facts}) f ON f.memory_id = r.id', ' AND '.join(clauses) or '1', params, key
+
+    def _candidates(self, database: str) -> tuple[str, str, list[Any]]:
         """The relation the page's rows are chosen from, the condition they meet and its parameters."""
         filters = self.filters
         predicate, params = self._predicate(database)
@@ -192,10 +232,6 @@ class MemoryPopulation:
         if filters.code_references == 'flagged':
             predicate += ' AND r.id IN (SELECT value FROM json_each(?))'
             params.append(json.dumps(self.snapshot.flagged_names().ids))
-        if after is not None:
-            comparison = '<' if direction == 'DESC' else '>'
-            predicate += f' AND ({_RECORDED_KEY}, r.id) {comparison} (?, ?)'
-            params.extend(after)
         # Chronology pages seek the time index. A phrase supplies its own small
         # candidate set, so make rowid lookups drive that query instead of scanning
         # the chronology and probing the text index once per unrelated record.

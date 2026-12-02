@@ -21,7 +21,7 @@ from daecore.link_contract import (
 )
 
 Shape = Literal['choice', 'choices', 'text', 'name', 'workspace', 'day', 'flag', 'number', 'words', 'author',
-                'contribution', 'links', 'exact']
+                'contribution', 'links', 'exact', 'return_window']
 
 MEMORY = ('mem_', 'imp_')
 # What a read selects when it names no kind: memory and source passages.
@@ -84,6 +84,12 @@ class Field:
     limit: int = 200
 
 
+RETURN_COUNTS = ('times_returned_by_recall', 'distinct_returns')
+LATEST_RETURN = 'last_returned_by_recall'
+LATEST_RETURN_FIRST = 'last_returned_by_recall_first'
+RETURN_DAYS = (Field('from', 'day'), Field('to', 'day'))
+RETURN_WINDOWS = {'returned_by_recall': (*RETURN_DAYS, Field('client', 'name')), LATEST_RETURN: RETURN_DAYS}
+
 WHERE: tuple[Field, ...] = (
     Field('id_prefix', 'choices', KINDS, values=KINDS),
     Field('state', 'choice', KINDS, values=(*STATES, 'all')),
@@ -91,6 +97,8 @@ WHERE: tuple[Field, ...] = (
     # Who recorded a memory: only owned memory has an author. An import has the tool it came from instead.
     Field('created_by', 'author', ('mem_',)),
     Field('contributed_by', 'contribution', MEMORY),
+    *(Field(name, 'return_window', ('mem_',)) for name in RETURN_WINDOWS),
+    *(Field(name, 'number', ('mem_',)) for name in RETURN_COUNTS),
     Field('source_provider', 'text', ('imp_',)),
     Field('recorded_from', 'day', KINDS),
     Field('recorded_to', 'day', KINDS),
@@ -159,9 +167,10 @@ GROUP: tuple[str, ...] = (
 )
 GROUP_MAX = 2
 
-ORDERS = ('newest_first', 'oldest_first')
-# The numbers a list can be ordered by and a count can measure.
+ORDERS = ('newest_first', 'oldest_first', LATEST_RETURN_FIRST)
+# Numbers accepted by each operation.
 NUMBERS = tuple(row.name for row in WHERE if row.shape == 'number')
+MEASURE_NUMBERS = tuple(name for name in NUMBERS if name not in RETURN_COUNTS)
 # What a count can report of a number in place of how many records there are.
 MEASURES = ('sum', 'avg', 'min', 'max')
 
@@ -200,5 +209,6 @@ def field(rows: Iterable[Field], name: str) -> Field:
 
 __all__ = ['AUTHOR', 'BUCKETS', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'DATE_GROUPS', 'DOCUMENT', 'GROUP', 'GROUP_MAX',
            'FORMATS', 'INAPPLICABLE', 'KINDS', 'LINK', 'LINKED', 'LINK_GROUPS', 'MEASURES', 'MEMORY', 'NO_LINK',
-           'NAME_MATCHES', 'NUMBERS', 'ORDERS', 'RECORDED_WINDOWS', 'RECORDS',
+           'LATEST_RETURN', 'LATEST_RETURN_FIRST', 'MEASURE_NUMBERS', 'NAME_MATCHES', 'NUMBERS', 'ORDERS',
+           'RECORDED_WINDOWS', 'RECORDS', 'RETURN_COUNTS', 'RETURN_WINDOWS',
            'REQUEST', 'RETIRED_HOW', 'SOURCES', 'STATES', 'WHERE', 'Field', 'Shape', 'bucket', 'field', 'placed']

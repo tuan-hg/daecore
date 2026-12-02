@@ -124,6 +124,22 @@ def test_retired_state_filters_refuse_before_any_plan(population, filters):
         plan_forget(config, filters=filters)
 
 
+def test_recall_return_controls_cannot_select_memories_for_erasure(population):
+    from daecore.server.reads.exact import compile_request
+
+    config, store = population
+    store.remember('kept memory', now=_NOW)
+    for name, value in (('returned_by_recall', {'client': None}), ('last_returned_by_recall', {'to': '2026-09-01'}),
+                        ('times_returned_by_recall', {'max': 0}), ('distinct_returns', {'min': 1})):
+        compile_request('browse', {'where': {name: value}})
+        with pytest.raises(ForgetError, match=f'does not support these filters: {name}'):
+            plan_forget(config, filters={name: value})
+    for order in ('last_returned_by_recall_first', {'by': 'times_returned_by_recall'}, {'by': 'distinct_returns'}):
+        compile_request('browse', {'order': order})
+        with pytest.raises(ForgetError, match='unknown field.*order'):
+            plan_forget(config, filters={'order': order})
+
+
 def test_a_forget_date_filter_selects_local_days_as_browse_does(population, monkeypatch):
     from datetime import timezone
 

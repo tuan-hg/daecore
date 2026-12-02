@@ -52,7 +52,7 @@ class MemoryLane:
 
     def fetch(self, after, size, *, sized=False):
         return self.population.rows(
-            MemoryColumns(size=sized), order=self.request.direction,
+            MemoryColumns(size=sized), order=self.request.direction, return_order=self.request.return_order,
             after=(after.sort_at, after.id) if after else None, limit=size,
         ).fetchall()
 
@@ -70,16 +70,18 @@ class MemoryLane:
                 yield row, int(row['citation_count'] or 0)
 
     def project(self, rows):
-        creators = read_creators(self.snapshot.reader, [str(row['id']) for row in rows])
+        ids = [str(row['id']) for row in rows]
+        creators = read_creators(self.snapshot.reader, ids)
+        returns = self.snapshot.reader.recall_return_facts(ids) if 'record_facts' in self.request.include else {}
         for start in range(0, len(rows), self.positions):
             batch = rows[start:start + self.positions]
             if self.link_read is not None:
                 self.link_read.prefetch([str(row['id']) for row in batch])
             for row in batch:
                 check_read_budget()
-                yield row, self._entry(row, creators)
+                yield row, self._entry(row, creators, returns)
 
-    def _entry(self, row, creators):
+    def _entry(self, row, creators, returns):
         """The page's entry for one row: the record read whole and confirmed, None when a condition its
         words, links, named files or lineage decide does not hold, or an omission when it cannot be read."""
         from daecore.memory.canonical.errors import MemoryStoreIntegrityError
@@ -103,7 +105,8 @@ class MemoryLane:
                 return None
         if not self._holds(record):
             return None
-        return ExactMatch(position.id, position, body, span, self._facts(row, observation, creators.get(position.id)),
+        return ExactMatch(position.id, position, body, span,
+                          self._facts(row, observation, creators.get(position.id), returns.get(position.id)),
                           matched_note=note)
 
     def _holds(self, record) -> bool:
@@ -115,7 +118,7 @@ class MemoryLane:
             return False
         return lineage is None or within(self.memory_read.lineage_members(record.id), lineage)
 
-    def _facts(self, row, observation, creator) -> RecordFacts:
+    def _facts(self, row, observation, creator, returns) -> RecordFacts:
         from daecore.memory.records.schema import revision_is_current
         from daecore.time_utils import format_time
 
@@ -140,7 +143,7 @@ class MemoryLane:
             citations=int(row['citation_count'] or 0) if owned else None,
             invalid_at=format_time(record.invalid_at) if record.invalid_at else None,
             memory_revision=observation.memory_revision,
-            memory_facts=self.memory_read.facts(observation),
+            memory_facts=self.memory_read.facts(observation), recall_returns=returns,
             named_file=next(iter(name_read.files(record.id)), None) if name_read else None,
             named_file_match=next(iter(name_read.files(record.id).values()), None) if name_read else None,
             link_counts=link_read.link_counts(record.id) if link_read else None,

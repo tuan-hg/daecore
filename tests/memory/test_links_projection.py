@@ -242,6 +242,27 @@ def test_canonical_link_revision_follows_committed_links_not_projection_or_label
     assert store.database.links_revision(()) > cited
 
 
+def test_attachment_reads_the_same_delivery_revision_as_the_memory_snapshot(world):
+    from daecore.memory.canonical.errors import MemoryQueryChanged
+
+    store, index, _drainer, _calls = world
+    record = store.remember('A saved memory in both snapshots.').record
+    with store.database.query_snapshot() as reader:
+        before = reader.delivery_revision()
+        store.record_return(response_id='between', occurrence={'schema_version': 1, 'occurrence_id': 'between',
+                            'created_at': '2026-09-01T12:00:00Z'}, links=[{
+            'memory_id': record.id, 'kind': 'owned_memory', 'final_rank': 1, 'selection_confident': True,
+            'revision_identity': record.correction_revision_identity, 'incarnation_id': record.incarnation_id}])
+        with closing(connections.open_db_readonly(index, allow_wal=True)) as conn:
+            conn.execute('BEGIN')
+            try:
+                reader.attach_query_snapshot(conn, include_metadata=True)
+                with pytest.raises(MemoryQueryChanged, match='deliveries changed'):
+                    reader.attach_query_snapshot(conn, include_metadata=True, delivery_revision=before)
+            finally:
+                conn.rollback()
+
+
 def test_a_failed_canonical_write_rolls_back_its_link_revision(world, monkeypatch):
     store, _index, _drainer, _calls = world
     record = store.remember('A failed note must change neither the body nor its links.').record

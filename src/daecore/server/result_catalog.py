@@ -141,9 +141,6 @@ def _success(tool, packet_type, view_type=None, *, reference=None, features):
                                ('origin_workspaces', 'origin_workspaces_total')})
         _remove(schema, [(field, '[]', name) for name in ('details', 'workspace_id', 'origin_workspace_ids')])
     _require(schema, _READ_REQUIREMENTS.get(tool, {}))
-    if tool == 'browse':
-        for fact in _nodes(schema, schema, ('record_facts', '[]')):
-            fact.setdefault('properties', {})['id'] = {'type': 'string'}
     if view_type is MemoryInspectionView:
         _require(schema, {(): ('memory_revision', 'current', 'created_at')})
     if view_type in (MemoryInspectionView, PassageInspectionView, DocumentPageView):

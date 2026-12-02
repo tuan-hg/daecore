@@ -82,6 +82,8 @@ def test_a_published_value_set_is_the_one_its_reader_accepts(served):
         (served['recall']['properties']['focus'], FOCUS_VALUES),
         (served['recall']['properties']['id_prefix'], vocabulary.RECORDS),
         (listed['order'], vocabulary.ORDERS),
+        (_branch(listed['order'], 'object')['properties']['by'], vocabulary.NUMBERS),
+        (counted['measure']['properties']['of'], vocabulary.MEASURE_NUMBERS),
         (listed['include'], reply_contracts.include_sections('browse')),
         (counted['reports'], reply_contracts.include_sections('fetch_stats')),
         (counted['group'], exact.GROUP_DIMENSIONS),
@@ -104,7 +106,8 @@ def test_a_closed_object_takes_exactly_the_keys_its_reader_reads(served):
     assert filters['additionalProperties'] is False
     assert set(filters['properties']) == {row.name for row in filtering.FIELDS if row.agents}
     for name, owner in (('created_by', [row.name for row in vocabulary.AUTHOR]),
-                        ('contributed_by', [row.name for row in vocabulary.CONTRIBUTION])):
+                        ('contributed_by', [row.name for row in vocabulary.CONTRIBUTION]),
+                        *((name, [row.name for row in parts]) for name, parts in vocabulary.RETURN_WINDOWS.items())):
         nested = _branch(filters['properties'][name], 'object')
         assert nested['additionalProperties'] is False and set(nested['properties']) == set(owner), name
     # Links are a list, each condition a closed object of its own.

@@ -84,7 +84,7 @@ class NumberOrder(TypedDict):
 @with_config(ConfigDict(extra='forbid'))
 class Measure(TypedDict):
     op: Literal[vocabulary.MEASURES]
-    of: Literal[vocabulary.NUMBERS]
+    of: Literal[vocabulary.MEASURE_NUMBERS]
 
 
 def conditions_type(name: str, rows) -> type:
@@ -108,12 +108,14 @@ _ANNOTATIONS = {
     'words': lambda row: str | None,
     'author': lambda row: AttributionFilter,
     'contribution': lambda row: ContributionFilter,
+    'return_window': lambda row: ReturnWindows[row.name],
     'links': lambda row: list[LinksFilter],
 }
 
 AttributionFilter = conditions_type('AttributionFilter', vocabulary.AUTHOR)
 ContributionFilter = conditions_type('ContributionFilter', vocabulary.CONTRIBUTION)
 LinksFilter = conditions_type('LinksFilter', vocabulary.LINK)
+ReturnWindows = {name: conditions_type(name, parts) for name, parts in vocabulary.RETURN_WINDOWS.items()}
 
 
 def query_type(tool: str, *, where, group, parts) -> type:
@@ -126,7 +128,7 @@ def query_type(tool: str, *, where, group, parts) -> type:
     parts = list[Literal[tuple(parts)]] | None
     keys = {
         'from': Annotated[Literal[vocabulary.ROWS] | None, Field(description=(
-            'records (default) or links matching its one links condition'))],
+            'records (default) or matching links'))],
         'where': conditions_type('Where', where) | None,
         'order': Literal[vocabulary.ORDERS] | NumberOrder,
         'include': parts,

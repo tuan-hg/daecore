@@ -81,3 +81,17 @@ def test_a_wrong_selection_keeps_the_filter_refusal():
     with pytest.raises(FilterError) as refusal:
         _compile('fetch_stats', {'where': {'state': 'deleted'}})
     assert refusal.value.code == 'invalid_filter' and 'current, retired, all' in str(refusal.value)
+
+
+@pytest.mark.parametrize('where,reason', [
+    ({'returned_by_recall': {}}, 'at least one predicate'),
+    ({'last_returned_by_recall': {'client': 'Codex'}}, 'carries unknown field'),
+    ({'returned_by_recall': {'from': '2026-09-02', 'to': '2026-09-01'}}, 'must not be after'),
+    ({'last_returned_by_recall': {'from': '2026-02-30'}}, 'last_returned_by_recall.from:'),
+    ({'distinct_returns': {'min': True}}, 'whole number'),
+    ({'id_prefix': ['imp_'], 'times_returned_by_recall': {'max': 0}}, 'can hold only for mem_'),
+])
+def test_return_predicates_refuse_invalid_shapes_and_inapplicable_kinds(where, reason):
+    with pytest.raises(FilterError, match=reason) as refusal:
+        _compile('browse', {'where': where})
+    assert refusal.value.code == 'invalid_filter'

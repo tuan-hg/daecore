@@ -14,7 +14,7 @@ from typing import Any, Literal, NotRequired, TypedDict, get_args
 from daecore.agent_use.features import AgentFeatures, current_features
 from daecore.classifier.agent_contract import CLASSIFIER_ONLY_SECTIONS
 from daecore.evidence_dates import ContentDate
-from daecore.memory.canonical.recall_returns import RecallReturnFacts
+from daecore.memory.canonical.recall_returns import RecallReturnCounts, RecallReturnFacts
 from daecore.memory.name_state import FileNameMatch
 from daecore.memory.name_support import NamesDetails
 from daecore.memory.read_facts import MemoryDecisionFacts
@@ -457,7 +457,7 @@ class DocumentPageView(DocumentInspectionView, total=False):
     continuation: str
 
 
-class BrowseItemView(MemoryDecisionFacts, total=False):
+class BrowseItemView(MemoryDecisionFacts, RecallReturnCounts, total=False):
     id: str
     memory_revision: str
     recorded_at: str | None
@@ -486,6 +486,12 @@ class BrowseItemView(MemoryDecisionFacts, total=False):
     passages: int
 
 
+class BrowseRecordFacts(RecallReturnFacts, total=False):
+    id: str
+    classification: str | None
+    citations: int
+
+
 class BrowseFullTextView(TypedDict, total=False):
     id: str
     content: str
@@ -498,7 +504,7 @@ class BrowseView(TypedDict, total=False):
     items: list[BrowseItemView | LinkRowItem]
     count: int
     cursor: str
-    record_facts: list[dict[str, Any]]
+    record_facts: list[BrowseRecordFacts]
     link_counts: list[dict[str, Any]]
     full_text: list[BrowseFullTextView]
     totals: dict[str, Any]

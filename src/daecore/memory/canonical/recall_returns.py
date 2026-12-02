@@ -8,12 +8,15 @@ from daecore.memory.canonical.query_projection import padded_time_sql
 from daecore.time_utils import format_time, parse_time
 
 
-class RecallReturnFacts(TypedDict, total=False):
+class RecallReturnCounts(TypedDict, total=False):
+    times_returned_by_recall: int
+    distinct_returns: int
+
+
+class RecallReturnFacts(RecallReturnCounts, total=False):
     """Shown together for a saved memory, including one with no returns."""
 
     last_returned_by_recall: str | None
-    times_returned_by_recall: int
-    distinct_returns: int
 
 
 def replies_sql(*, database: str = 'main', memory_ids_sql: str) -> str:
@@ -32,12 +35,17 @@ def replies_sql(*, database: str = 'main', memory_ids_sql: str) -> str:
     )
 
 
-def facts_sql(*, database: str = 'main', memory_ids_sql: str) -> str:
-    """One row per selected memory with returns. A missing row means no returns."""
+def facts_sql(*, database: str = 'main', memory_ids_sql: str, matching_reply: str | None = None) -> str:
+    """One row per selected memory with returns. A missing row means no returns.
+
+    A caller's predicate on a reply tests whether any reply matches, while all replies
+    still contribute to the three facts.
+    """
     replies = replies_sql(database=database, memory_ids_sql=memory_ids_sql)
+    matched = f', MAX(CASE WHEN {matching_reply} THEN 1 ELSE 0 END) AS matching_reply' if matching_reply else ''
     return (
         'SELECT memory_id, MAX(returned_at) AS last_returned_by_recall, COUNT(*) AS times_returned_by_recall, '
-        f'SUM(distinct_returns) AS distinct_returns FROM ({replies}) GROUP BY memory_id'
+        f'SUM(distinct_returns) AS distinct_returns{matched} FROM ({replies}) GROUP BY memory_id'
     )
 
 
@@ -57,16 +65,19 @@ def read(conn, memory_ids: Iterable[str]) -> dict[str, RecallReturnFacts]:
     return facts
 
 
-def delivery_revision(conn, memory_id: str | None = None) -> tuple[int, int]:
+def revision(conn, memory_id: str | None = None, *, database: str = 'main') -> tuple[str, int, int]:
     """What a read of delivery records depends on: an insert (a backdated reply too) moves the first number and a
     removal the second. With ``memory_id``, only that memory's links count, so its history pages are not disturbed
     by replies about other memories."""
+    from daecore.memory.canonical._revisions import publication_epoch
+
+    epoch = publication_epoch(conn, database=database)
     if memory_id is not None:
-        row = conn.execute('SELECT coalesce(max(link_id), 0), count(*) FROM query_result_links WHERE memory_id = ?',
+        row = conn.execute(f'SELECT coalesce(max(link_id), 0), count(*) FROM {database}.query_result_links WHERE memory_id = ?',
                            (memory_id,)).fetchone()
     else:
         row = conn.execute(
-            "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='query_result_links'),0), "
-            '(SELECT count(*) FROM query_result_links)'
+            f"SELECT coalesce((SELECT seq FROM {database}.sqlite_sequence WHERE name='query_result_links'),0), "
+            f'(SELECT count(*) FROM {database}.query_result_links)'
         ).fetchone()
-    return row[0], row[1]
+    return epoch, row[0], row[1]

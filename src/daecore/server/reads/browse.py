@@ -109,6 +109,9 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
                 item['source_provider'] = facts.source_provider
             else:
                 creator = facts.created_by
+                if facts.recall_returns is not None:
+                    item.update(facts.recall_returns)
+                    item['last_returned_by_recall'] = shown_time(item['last_returned_by_recall'], 'instant', calendar)
                 item.update(created_by={'client': creator.client if creator else None,
                                         'model': creator.model if creator else None},
                             classification=facts.classification, citations=facts.citations)

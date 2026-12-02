@@ -256,7 +256,8 @@ def test_whole_documents_order_and_measure_by_size_and_passages(served):
 @pytest.mark.parametrize('tool, query, message', [
     ('browse', {'order': {'by': 'passages'}}, 'order reads passages, which only doc_ records carry; name doc_ in id_prefix'),
     ('browse', {'where': {'id_prefix': ['corp_']}, 'order': {'by': 'citations'}}, 'which only mem_ records carry'),
-    ('browse', {'order': {'by': 'weight'}}, 'order must be one of newest_first, oldest_first, or an object with by'),
+    ('browse', {'order': {'by': 'weight'}},
+     'order must be one of newest_first, oldest_first, last_returned_by_recall_first, or an object with by'),
     ('browse', {'order': {'by': 'size', 'desc': 'yes'}}, 'order must be one of'),
     ('browse', {'order': {'by': 'size', 'then': 'id'}}, 'order must be one of'),
     ('fetch_stats', {'measure': {'op': 'median', 'of': 'size'}}, 'measure must be an object with op'),

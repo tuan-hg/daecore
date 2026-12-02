@@ -60,7 +60,18 @@ class Request:
     @property
     def descending(self) -> bool:
         """Whether the list runs from the newest or the largest down."""
-        return self.desc if self.by is not None else self.order == 'newest_first'
+        return self.desc if self.by is not None else self.order != 'oldest_first'
+
+    @property
+    def return_order(self) -> str | None:
+        if self.order == vocabulary.LATEST_RETURN_FIRST:
+            return vocabulary.LATEST_RETURN
+        return self.by if self.by in vocabulary.RETURN_COUNTS else None
+
+    @property
+    def reads_returns(self) -> bool:
+        return (self.where.filters_returns or self.return_order is not None
+                or ('record_facts' in self.include and 'mem_' in self.where.lanes))
 
     @property
     def direction(self) -> str:
@@ -125,7 +136,8 @@ def compile_request(tool: str, raw: Any, *, resolve_workspace=None, calendar: Ca
         # A link's own values split it, one link at a time; no record's links are gathered first.
         compiled.pop('link_split', None)
     # A number is read only from the kinds of record that carry it.
-    for key, number in (('order', compiled.get('by')), ('measure', (compiled.get('measure') or (None, None))[1])):
+    order_field = vocabulary.LATEST_RETURN if compiled.get('order') == vocabulary.LATEST_RETURN_FIRST else compiled.get('by')
+    for key, number in (('order', order_field), ('measure', (compiled.get('measure') or (None, None))[1])):
         if number is not None:
             compiled['where'] = _carrying(compiled['where'], number, key)
     return Request(**compiled)
@@ -172,10 +184,10 @@ def _order(raw: Any) -> dict[str, Any]:
 
 def _measure(raw: Any) -> tuple[str, str]:
     if (isinstance(raw, dict) and set(raw) == {'op', 'of'} and raw['op'] in vocabulary.MEASURES
-            and raw['of'] in vocabulary.NUMBERS):
+            and raw['of'] in vocabulary.MEASURE_NUMBERS):
         return raw['op'], raw['of']
     raise PageError('invalid_request', 'measure must be an object with op (' + ', '.join(vocabulary.MEASURES)
-                    + ') and of (' + ', '.join(vocabulary.NUMBERS) + ')', field='query.measure')
+                    + ') and of (' + ', '.join(vocabulary.MEASURE_NUMBERS) + ')', field='query.measure')
 
 
 def _carrying(where: Filters, number: str, key: str) -> Filters:
