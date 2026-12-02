@@ -33,10 +33,31 @@ _CONTENT_TYPES = {
 }
 
 
-def check_package(data: bytes, suffix: str) -> set[str]:
-    """Check the container before the Office library loads any of its parts."""
+def _checked_xml(content: bytes):
+    """One package part's XML, parsed within the part limits: no DTD, no entities, no Strict Open XML."""
     from lxml import etree
 
+    if len(content) > XML_BYTES:
+        raise ExtractionLimit(f'Office XML expanded size limit exceeded ({XML_BYTES >> 20} MiB)')
+    try:
+        tree = etree.fromstring(content, etree.XMLParser(
+            resolve_entities=False, load_dtd=False, no_network=True, huge_tree=False,
+        ))
+    except etree.XMLSyntaxError as exc:
+        if any('Excessive depth' in error.message or 'Resource limit exceeded' in error.message
+               for error in exc.error_log):
+            raise ExtractionLimit('Office XML parser resource limit exceeded') from exc
+        raise
+    if tree.getroottree().docinfo.doctype:
+        raise ExtractionRefused('Office_DTD_or_entities', 'malformed')
+    check_tree(tree)
+    if isinstance(tree.tag, str) and tree.tag.startswith('{http://purl.oclc.org/ooxml/'):
+        raise ExtractionRefused('strict_OpenXML')
+    return tree
+
+
+def check_package(data: bytes, suffix: str) -> set[str]:
+    """Check the container before the Office library loads any of its parts."""
     if data.startswith(bytes.fromhex('d0cf11e0a1b11ae1')):
         raise ExtractionRefused('encrypted_or_legacy_Office')
     if not data.startswith(b'PK\x03\x04') or suffix not in _CONTENT_TYPES:
@@ -68,23 +89,7 @@ def check_package(data: bytes, suffix: str) -> set[str]:
             if item.file_size > XML_BYTES:
                 raise ExtractionLimit(f'Office XML part size limit exceeded ({XML_BYTES >> 20} MiB)')
             with package.open(item) as source:
-                content = source.read(XML_BYTES + 1)
-            if len(content) > XML_BYTES:
-                raise ExtractionLimit(f'Office XML expanded size limit exceeded ({XML_BYTES >> 20} MiB)')
-            try:
-                tree = etree.fromstring(content, etree.XMLParser(
-                    resolve_entities=False, load_dtd=False, no_network=True, huge_tree=False,
-                ))
-            except etree.XMLSyntaxError as exc:
-                if any('Excessive depth' in error.message or 'Resource limit exceeded' in error.message
-                       for error in exc.error_log):
-                    raise ExtractionLimit('Office XML parser resource limit exceeded') from exc
-                raise
-            if tree.getroottree().docinfo.doctype:
-                raise ExtractionRefused('Office_DTD_or_entities', 'malformed')
-            check_tree(tree)
-            if isinstance(tree.tag, str) and tree.tag.startswith('{http://purl.oclc.org/ooxml/'):
-                raise ExtractionRefused('strict_OpenXML')
+                tree = _checked_xml(source.read(XML_BYTES + 1))
             if name == '[Content_Types].xml':
                 types.update(element.get('ContentType', '') for element in tree)
             if name.endswith('.rels'):
@@ -327,8 +332,12 @@ def docx(data: bytes, omissions: set[str]) -> NativeBuilder:
             if str(part.partname) not in seen:
                 seen.add(str(part.partname))
                 parts.append((part, part.element, kind.title()))
-        elif kind in {'footnotes', 'endnotes'}:
-            builder.omit('Word_footnotes_and_endnotes')
+        elif not relation.is_external and kind in {'footnotes', 'endnotes'}:
+            part = relation.target_part
+            if str(part.partname) not in seen:
+                seen.add(str(part.partname))
+                if written := _written_notes(part, kind):
+                    builder.omit('Word_footnotes_and_endnotes', extent=written, measure='elements')
     labels: dict[str, int] = {}
     styles = _Styles(document)
     for part, root, label in parts:
@@ -337,6 +346,16 @@ def docx(data: bytes, omissions: set[str]) -> NativeBuilder:
             label = label if labels[label] == 1 else f'{label} {labels[label]}'
         _word_part(document, builder, part, root, label, styles)
     return builder
+
+
+def _written_notes(part, kind: str) -> int:
+    """How many notes a footnotes or endnotes part holds that someone wrote. Word saves its separator lines in such
+    a part, typed, even when the document has no note; a written note has no type, or the type ``normal``.
+
+    The package check reads only parts named ``.xml``, so this part is parsed here with the same limits."""
+    root = _checked_xml(part.blob)
+    tag = _W + kind.removesuffix('s')
+    return sum(1 for note in root if note.tag == tag and note.get(_W + 'type', 'normal') == 'normal')
 
 
 def _word_part(document, builder: NativeBuilder, part, root, label: str | None, styles: _Styles) -> None:

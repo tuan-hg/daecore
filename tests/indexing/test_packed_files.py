@@ -152,6 +152,90 @@ def test_a_native_documents_record_keeps_each_omission_with_its_measure_extent_a
     ]
 
 
+_W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+_SEPARATORS = ('<w:{0} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:{0}>'
+               '<w:{0} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p>'
+               '</w:{0}>')
+
+
+def _with_notes(saved: bytes, *, suffix: str = '.xml', doctype: str = '', links: int = 1, **parts: str) -> bytes:
+    """A saved Word file with a footnotes or endnotes part added, as Word writes one: its separator lines, then
+    the given notes. The part's name ends with ``suffix``, its XML can open with a ``doctype``, and the document
+    can name it ``links`` times."""
+    import io
+    import zipfile
+
+    package = {}
+    with zipfile.ZipFile(io.BytesIO(saved)) as source:
+        for name in source.namelist():
+            package[name] = source.read(name).decode('utf-8') if name.endswith(('.xml', '.rels')) else source.read(name)
+    for kind, notes in parts.items():
+        tag = kind.removesuffix('s')
+        package[f'word/{kind}{suffix}'] = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>{doctype}'
+                                           f'<w:{kind} xmlns:w="{_W_NS}">{_SEPARATORS.format(tag)}{notes}</w:{kind}>')
+        package['[Content_Types].xml'] = package['[Content_Types].xml'].replace('</Types>', (
+            f'<Override PartName="/word/{kind}{suffix}" ContentType="application/vnd.openxmlformats-officedocument.'
+            f'wordprocessingml.{kind}+xml"/></Types>'))
+        for number in range(links):
+            package['word/_rels/document.xml.rels'] = package['word/_rels/document.xml.rels'].replace(
+                '</Relationships>', f'<Relationship Id="rId{kind}{number}" Type="http://schemas.openxmlformats.org/'
+                                    f'officeDocument/2006/relationships/{kind}" Target="{kind}{suffix}"/>'
+                                    '</Relationships>')
+    written = io.BytesIO()
+    with zipfile.ZipFile(written, 'w', zipfile.ZIP_DEFLATED) as target:
+        for name, content in package.items():
+            target.writestr(name, content.encode('utf-8') if isinstance(content, str) else content)
+    return written.getvalue()
+
+
+def test_word_notes_are_reported_left_out_only_when_someone_wrote_them(tmp_path):
+    import io
+
+    from docx import Document
+
+    document = Document()
+    document.add_paragraph('Body words.')
+    saved = io.BytesIO()
+    document.save(saved)
+    note = '<w:{0} w:id="{1}"><w:p><w:r><w:t>A written note.</w:t></w:r></w:p></w:{0}>'
+    files = {'separators.docx': _with_notes(saved.getvalue(), footnotes='', endnotes=''),
+             'notes.docx': _with_notes(saved.getvalue(), footnotes=note.format('footnote', 1) + note.format(
+                 'footnote', 2), endnotes=note.format('endnote', 1))}
+    root = _workspaces(tmp_path, **{'ws-a': files})['ws-a']
+
+    # Word's separator lines are no note: nothing is reported left out.
+    separators, _text = _document(root, 'separators.docx')
+    assert separators.extraction['omissions'] == []
+    # Written notes are counted, footnotes and endnotes together.
+    notes, _text = _document(root, 'notes.docx')
+    assert notes.extraction['omission_notes'] == [
+        {'reason': 'Word_footnotes_and_endnotes', 'measure': 'elements', 'extent': 3}]
+
+
+def test_a_word_notes_part_is_counted_once_and_read_within_the_package_limits(tmp_path):
+    import io
+
+    from docx import Document
+
+    document = Document()
+    document.add_paragraph('Body words.')
+    saved = io.BytesIO()
+    document.save(saved)
+    note = '<w:footnote w:id="1"><w:p><w:r><w:t>A written note.</w:t></w:r></w:p></w:footnote>'
+    files = {'twice.docx': _with_notes(saved.getvalue(), links=2, footnotes=note),
+             'doctype.docx': _with_notes(saved.getvalue(), suffix='.XML', doctype='<!DOCTYPE w:footnotes>',
+                                         footnotes=note)}
+    root = _workspaces(tmp_path, **{'ws-a': files})['ws-a']
+
+    # Two relationships to one notes part count its note once.
+    twice, _text = _document(root, 'twice.docx')
+    assert twice.extraction['omission_notes'] == [
+        {'reason': 'Word_footnotes_and_endnotes', 'measure': 'elements', 'extent': 1}]
+    # A part whose name the package check does not read as XML is still refused for its DTD.
+    row = _ledger(root, 'doctype.docx')
+    assert (row.verdict, row.reason) == ('left_out', 'malformed')
+
+
 def test_a_heading_past_the_sixth_level_keeps_its_level(tmp_path):
     root = _workspaces(tmp_path, **{'ws-a': {'deep.org': _FILES['deep.org']}})['ws-a']
 
