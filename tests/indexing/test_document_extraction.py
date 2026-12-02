@@ -449,6 +449,34 @@ def test_a_nul_page_is_decoded_by_its_declaration_only(tmp_path, declaration):
     assert _replaced(outcome) == 0 and outcome.result.links == ()
 
 
+def test_a_link_nested_in_a_link_keeps_its_words_and_its_target(tmp_path):
+    path = tmp_path / 'nested.html'
+    path.write_text('<html><body><p><a href="outer.html">BEFORE <span>x <a href="inner.html" id="in">INNER</a> y</span> AFTER'
+                    '</a></p><div><a href="card.html"><p>Card <a href="deep.html">deep</a> words.</p></a></div>'
+                    '<p><a href="one.html">one <span id="mark">link</span> whole</a></p></body></html>',
+                    encoding='utf-8')
+    outcome = decoded(path)
+    assert outcome.text == 'BEFORE x INNER y AFTER\n\nCard deep words.\n\none link whole'
+    # Words around the inner link link to the outer target; the inner link keeps its own.
+    assert [(outcome.text[link.span.start:link.span.end].strip(), link.target) for link in outcome.result.links] == [
+        ('BEFORE x', 'outer.html'), ('INNER', 'inner.html'), ('y AFTER', 'outer.html'),
+        ('Card', 'card.html'), ('deep', 'deep.html'), ('words.', 'card.html'), ('one link whole', 'one.html')]
+    # An anchor inside a link names its place without splitting the link: the inner link's name lands at its words,
+    # and one within a run of words at the run's start.
+    assert [(anchor.name, anchor.offset) for anchor in outcome.result.anchors] == [
+        ('in', outcome.text.index('INNER')), ('mark', outcome.text.index('one link'))]
+
+
+def test_a_name_just_before_a_nested_link_lands_at_its_words(tmp_path):
+    path = tmp_path / 'named.html'
+    path.write_text('<html><body><p><a href="outer.html">BEFORE <span id="gap"> <a href="inner.html">INNER</a>'
+                    '</span> AFTER</a></p></body></html>', encoding='utf-8')
+    outcome = decoded(path)
+    # Only spaces lie between the name and the nested link, so it names where the link's words are.
+    [anchor] = outcome.result.anchors
+    assert anchor.name == 'gap' and anchor.offset >= outcome.text.index(' INNER')
+
+
 def test_html_row_spans_stay_inside_their_row_group(tmp_path):
     path = tmp_path / 'groups.html'
     path.write_text('<html><body><table><tbody><tr><th>Region</th><th>Total</th></tr>'

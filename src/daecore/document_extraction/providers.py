@@ -259,6 +259,33 @@ def html(data: bytes) -> NativeBuilder:
     return builder
 
 
+def _wrapped(pieces: list, target: str) -> list:
+    """Pieces inside a link to ``target``: each run of words between links of their own links to it, a link of its
+    own keeps its words and target, and an anchor never splits a run: one with words after it in its run lands where
+    the run starts, and one with none, such as the name of a link that follows, lands where the run ends."""
+    out: list = []
+    inside: list = []
+    after: list = []
+    words: list[str] = []
+    for piece in [*pieces, None]:
+        if isinstance(piece, str):
+            if piece.strip():
+                inside.extend(after)
+                after = []
+            words.append(piece)
+        elif piece is not None and piece[0] == 'anchor':
+            after.append(piece)
+        else:
+            out.extend(inside)
+            if words:
+                out.append(('link', ''.join(words), target))
+            out.extend(after)
+            inside, after, words = [], [], []
+            if piece is not None:
+                out.append(piece)
+    return out
+
+
 def _without_nul(data: bytes, head: str, encoding: str | None, *, wide: bool) -> tuple[bytes, str | None, str | None]:
     """The page, the encoding to parse it in, and the character standing in for its NULs.
 
@@ -360,10 +387,7 @@ class _HtmlWalk:
             inner.extend(self.inline(child))
             inner.append(child.tail or '')
         if (target := self.target(element)) is not None:
-            words = ''.join(piece for piece in inner if isinstance(piece, str))
-            pieces.extend(piece for piece in inner if not isinstance(piece, str) and piece[0] == 'anchor')
-            pieces.append(('link', words, target))
-            return pieces
+            return [*pieces, *_wrapped(inner, target)]
         pieces.extend(inner)
         if tag in _HTML_BREAKS:
             return ['\n', *pieces, '\n']
@@ -372,20 +396,7 @@ class _HtmlWalk:
     def linked(self, pieces: list) -> list:
         """A block's pieces inside a link that wraps whole blocks: its words link to that target, and a link of its
         own keeps its own target."""
-        if not self.around:
-            return pieces
-        out: list = []
-        words: list[str] = []
-        for piece in [*pieces, None]:
-            if isinstance(piece, str):
-                words.append(piece)
-                continue
-            if words:
-                out.append(('link', ''.join(words), self.around[-1]))
-                words = []
-            if piece is not None:
-                out.append(piece)
-        return out
+        return _wrapped(pieces, self.around[-1]) if self.around else pieces
 
     @staticmethod
     def anchors(element) -> list:
