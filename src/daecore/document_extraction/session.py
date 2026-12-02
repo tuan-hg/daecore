@@ -36,6 +36,7 @@ from daecore.input_budget import (
 from daecore.operation_files import WorkArea
 from daecore.paths import home
 from daecore.relay_support.environment import child_environment
+from daecore.stage_timings import stage
 from daecore.subprocesses import no_window_kwargs, stop_process_tree
 
 _LOCK = threading.RLock()
@@ -132,7 +133,7 @@ class _Worker:
             raise DecoderCrashed(f'{path}: document extraction worker failed', input_sha256=digest) from exc
         result = read_result(encoded, source=path, sha256=digest)
         self.completed = number
-        return result
+        return result, encoded
 
     def close(self):
         child = self.child
@@ -172,10 +173,13 @@ class _Resources:
         if on_close is not None:
             self.stack.callback(on_close)
         self.worker = None
+        # Only the active decoder owner retains a verified wire reply, bounded by limits.RESULT_BYTES.
+        self.verified = None
         self.closing = False
 
     def stop_worker(self):
         with _LOCK:
+            self.verified = None
             if self.worker is not None:
                 self.worker.close()
             if self.closing:
@@ -196,7 +200,7 @@ class ExtractionSession:
     def __init__(self, *, on_close=None):
         self._resources = _Resources(on_close)
         self._cleanup = weakref.finalize(self, self._resources.close)
-        self._closed = False
+        self._stop_owed = False
 
     @contextmanager
     def source_snapshot(self):
@@ -206,22 +210,39 @@ class ExtractionSession:
                 'parser-input', reason='parser input copy is no longer in use'))
             try:
                 yield work.payload
+                # Ingestion can record a decoder failure and return normally. Retry an owed stop here, outside
+                # that file's error handler, before the batch can give another file to this session.
+                with _LOCK:
+                    if self._stop_owed and not self._resources.closing:
+                        self.stop_worker()
             finally:
                 with _LOCK:
                     worker = self._resources.worker
-                    if self._closed and worker is not None and worker.child is not None:
+                    if (self._stop_owed or self._resources.closing) and worker is not None and worker.child is not None:
                         self._resources.stack.callback(temporary.pop_all().close)
 
-    def extract(self, path, *, suffix, sha256):
+    def extract(self, path, *, suffix, sha256, reader_identity=None, validate=None):
         with _LOCK:
-            if self._closed:
+            if self._resources.closing or self._stop_owed:
                 raise DocumentExtractionError('document extraction session is closed')
+            suffix = suffix.lower()
+            key = None
+            if validate is not None and reader_identity is not None:
+                from daecore.document_extraction.providers import document_format
+
+                key = sha256, document_format(suffix), hashlib.sha256(reader_identity.encode()).digest()
+            encoded = None
             try:
-                suffix = suffix.lower()
-                data = _input_bytes(path, suffix, sha256)
-                if isinstance(data, ExtractedDocument):
-                    return data
-                return self._decode(data, suffix, path, sha256)
+                with stage('decode'):
+                    data = _input_bytes(path, suffix, sha256)
+                    if isinstance(data, ExtractedDocument):
+                        result = data
+                    elif self._resources.verified is not None and self._resources.verified[0] == key:
+                        result = read_result(self._resources.verified[1], source=path, sha256=sha256)
+                    else:
+                        self._resources.verified = None
+                        result, encoded = self._decode(data, suffix, path, sha256)
+                    del data
             except BaseException as exc:
                 try:
                     self.stop_worker()
@@ -236,6 +257,13 @@ class ExtractionSession:
                 ):
                     raise
                 raise DocumentExtractionError(f'{path}: document extraction failed') from exc
+            if validate is None:
+                return result
+            checked = validate(result)
+            if (key is not None and encoded is not None and result.document is not None
+                    and _ACTIVE_RESOURCES is self._resources):
+                self._resources.verified = key, encoded
+            return checked
 
     def _decode(self, data, suffix, path, digest):
         global _ACTIVE_RESOURCES
@@ -249,7 +277,7 @@ class ExtractionSession:
                 worker.ready(digest)
             reused = worker.completed > 0
             try:
-                result = worker.extract(data, suffix, path, digest)
+                result, encoded = worker.extract(data, suffix, path, digest)
             except DecoderReplyRefused:
                 worker.abort = True
                 raise
@@ -266,18 +294,16 @@ class ExtractionSession:
                 continue
             if worker.completed >= _DOCUMENTS_PER_WORKER:
                 worker.close()
-            return result
+            return result, encoded
 
     def stop_worker(self):
-        try:
+        with _LOCK:
+            self._stop_owed = True
             self._resources.stop_worker()
-        except BaseException:
-            self._closed = True
-            raise
+            self._stop_owed = False
 
     def close(self):
         with _LOCK:
-            self._closed = True
             self._resources.close()
             self._cleanup.detach()
 

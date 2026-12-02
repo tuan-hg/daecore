@@ -351,20 +351,20 @@ def test_spanning_cells_count_toward_the_decoders_cell_limit(monkeypatch):
 def test_a_decoder_result_outside_the_form_records_an_attempt_and_keeps_the_last_passages(tmp_path, monkeypatch,
                                                                                          answer):
     """The ingestion step reads the refusal as the decoder's fault of the moment, never as the file's content."""
-    from daecore.document_extraction import decoder_copy
+    from daecore.retrieval.file_ingest import FileRun
     from tests._helpers import extracted_documents as fixtures
     from tests.indexing.test_file_ingest import _ingest, _workspaces
 
     root = _workspaces(tmp_path, **{'ws-a': {'guide.html': fixtures.html(tmp_path / 'guide.html').read_bytes()}})['ws-a']
     (root / 'docs' / 'guide.html').write_bytes(b'<html><body><h1>Changed</h1><p>New words.</p></body></html>')
     # Hold the surrounding session open across both reads. A refused frame or native result retires its stream.
-    with decoder_copy():
+    with FileRun('ws-a') as run:
         fixtures.answer_with(monkeypatch, answer)
-        result = _ingest(root, 'guide.html')
+        result = _ingest(root, 'guide.html', run=run)
         assert (result.action, result.cause) == ('attempt', 'decoder_reply')
         assert result.row.stored_fingerprint == result.row.verdict_fingerprint != result.row.attempt_fingerprint
         fixtures.answer_with(monkeypatch, 'ok')
-        assert _ingest(root, 'guide.html').action == 'indexed'
+        assert _ingest(root, 'guide.html', run=run).action == 'indexed'
 
 
 @pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')

@@ -37,12 +37,13 @@ class LiveSources:
                                           f'{", ".join(map(str, unseen[:5]))}{more}')
                 owners = sweep.workspace_sources(workspace.policy)
                 date_cache: dict = {}
-                for key in sorted(survey.files):
-                    document = file_ingest.read_document(
-                        workspace.config, owners[survey.files[key].source_name], workspace.root / key, corpus=corpus,
-                        git_state=dates, date_cache=date_cache)
-                    if document is not None:
-                        yield from document_dependency_texts(document)
+                with file_ingest.FileRun(workspace.workspace_id, git_state=dates) as run:
+                    for key in sorted(survey.files):
+                        document = file_ingest.read_document(
+                            workspace.config, owners[survey.files[key].source_name], workspace.root / key, corpus=corpus,
+                            run=run, date_cache=date_cache)
+                        if document is not None:
+                            yield from document_dependency_texts(document)
 
     def dependency_view(self):
         from daecore.memory.correction_dependencies import source_view

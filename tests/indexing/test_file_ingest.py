@@ -438,8 +438,6 @@ def test_a_left_out_file_that_changes_and_is_then_locked_waits_its_turn(tmp_path
 
 
 def test_a_run_copies_its_text_files_into_one_file_and_gives_a_document_its_own(tmp_path, monkeypatch):
-    from contextlib import closing
-
     from daecore.operation_files import WorkArea
 
     root = tmp_path / 'ws-a'
@@ -458,7 +456,7 @@ def test_a_run_copies_its_text_files_into_one_file_and_gives_a_document_its_own(
         return allocate(self, kind, **kwargs)
 
     monkeypatch.setattr(WorkArea, 'allocate', allocated)
-    with closing(file_ingest.FileRun()) as run:
+    with file_ingest.FileRun('ws-a') as run:
         actions = [_ingest(root, name, run=run).action for name in ('a.md', 'guide.pdf', 'b.md')]
 
     # The decoder reads the document's own copy; the two text files take the run's one copy in turn.

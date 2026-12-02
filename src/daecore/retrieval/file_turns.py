@@ -278,28 +278,31 @@ class FileTurnDispatcher:
     def drain_pass(self, config, *, embed, now=None, on_turn=None):
         """Read due files before withdrawals, reporting contention separately from exhaustion. The pass
         shares one run of file reads (``file_ingest.FileRun``)."""
+        with self.drain_index(), file_ingest.FileRun(config.workspace_id) as run:
+            return self._drain_pass(config, embed=embed, now=now, on_turn=on_turn, run=run)
+
+    def _drain_pass(self, config, *, embed, now, on_turn, run):
         done = Counter()
         pages = file_ledger.TurnPages()
         unexamined = False
         pending = False
-        with self.drain_index(), closing(file_ingest.FileRun()) as run:
-            while pages.after is not None:
-                with self._connection(config, foreground=False) as index:
-                    if isinstance(index, str):
-                        return PassResult(index, dict(done))
-                    keys = pages.next_page(index.conn, config.workspace_id, ledger_time(now or datetime.now(UTC)))
-                if keys is None:
-                    continue
-                pending = True
-                for key in keys:
-                    action = self._turn(config, key, foreground=False, embed=embed, now=now, run=run)
-                    if action in {'deferred', 'policy', 'index-fault', 'no-index', 'contract'}:
-                        return PassResult(action, dict(done))
-                    if action is not None:
-                        unexamined |= action == 'unexamined'
-                        done[action] += 1
-                        if on_turn is not None:
-                            on_turn(key, action)
+        while pages.after is not None:
+            with self._connection(config, foreground=False) as index:
+                if isinstance(index, str):
+                    return PassResult(index, dict(done))
+                keys = pages.next_page(index.conn, config.workspace_id, ledger_time(now or datetime.now(UTC)))
+            if keys is None:
+                continue
+            pending = True
+            for key in keys:
+                action = self._turn(config, key, foreground=False, embed=embed, now=now, run=run)
+                if action in {'deferred', 'policy', 'index-fault', 'no-index', 'contract'}:
+                    return PassResult(action, dict(done))
+                if action is not None:
+                    unexamined |= action == 'unexamined'
+                    done[action] += 1
+                    if on_turn is not None:
+                        on_turn(key, action)
         if unexamined:
             return PassResult('unexamined', dict(done))
         return PassResult('visited' if done else 'waiting' if pending else 'empty', dict(done))
@@ -307,12 +310,13 @@ class FileTurnDispatcher:
     def drain_ready(self, config, *, embed, now=None, on_turn=None):
         """Restart at the first key after a productive pass. A blocked or unreadable file waits for a later tick."""
         total = Counter()
-        with self.drain_index():
+        with self.drain_index(), file_ingest.FileRun(config.workspace_id) as run:
             while True:
-                result = self.drain_pass(config, embed=embed, now=now, on_turn=on_turn)
+                result = self._drain_pass(config, embed=embed, now=now, on_turn=on_turn, run=run)
                 total.update(result.counts)
                 if result.end != 'visited':
                     return PassResult(result.end, dict(total))
+                run.next_pass()
 
     def drain(self, config, *, embed, now=None, on_turn=None):
         """Counts for one pass of the pending keys."""

@@ -15,9 +15,8 @@ from daecore.document_extraction.result import (
     DocumentExtractionError,
     ExtractedDocument,
 )
-from daecore.stage_timings import stage
 
-# The session the documents of this operation share, set while one document's copy is held.
+# Only the reader of the current capture borrows this session. A new run chooses its own explicitly.
 _SESSION: ContextVar = ContextVar('daecore_extraction_session', default=None)
 
 
@@ -30,13 +29,14 @@ def extract_document(path: Path, *, suffix: str, sha256: str) -> ExtractedDocume
 
 
 @contextmanager
-def decoder_copy():
-    """A private copy for one native document, kept until the decoder that reads it has stopped."""
+def decoder_copy(session=None):
+    """Bind the capture to its run's decoder, or own a one-file session for an isolated read."""
     from daecore.document_extraction.session import ExtractionSession
 
-    inherited = _SESSION.get()
-    session = inherited or ExtractionSession()
-    with session.source_snapshot() as copy, (session if inherited is None else nullcontext()):
+    owns_session = session is None
+    if owns_session:
+        session = ExtractionSession()
+    with session.source_snapshot() as copy, (session if owns_session else nullcontext()):
         token = _SESSION.set(session)
         try:
             yield copy
@@ -44,13 +44,13 @@ def decoder_copy():
             _SESSION.reset(token)
 
 
-def decode(copy: Path, *, suffix: str, sha256: str) -> ExtractedDocument:
-    """Decode a captured copy in the session that holds it, or in a decoder of its own."""
+def decode(copy: Path, *, suffix: str, sha256: str, reader_identity=None, validate=None):
+    """Read the capture and, when supplied, apply the caller's native-unit check to the reply."""
+    from daecore.document_extraction.session import ExtractionSession
+
     session = _SESSION.get()
-    with stage('decode'):
-        if session is None:
-            return extract_document(copy, suffix=suffix, sha256=sha256)
-        return session.extract(copy, suffix=suffix, sha256=sha256)
+    with (nullcontext(session) if session is not None else ExtractionSession()) as owner:
+        return owner.extract(copy, suffix=suffix, sha256=sha256, reader_identity=reader_identity, validate=validate)
 
 
 def refused_reply(message: str, *, sha256: str) -> DecoderReplyRefused:

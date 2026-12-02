@@ -78,7 +78,7 @@ class PackedRead:
 
 
 def read_file(reader: FileReader, copy: Path, *, size: int, sha256: str, source, source_path: str,
-              workspace_id: str, geometry=None) -> PackedRead:
+              workspace_id: str, geometry=None, reader_identity=None) -> PackedRead:
     """Read a captured copy of ``size`` bytes and, given passage geometry, pack what it gives, under one parse budget.
 
     The bytes are charged before they are read, and only the bytes the capture hashed (``sha256``) are read. A copy
@@ -88,7 +88,13 @@ def read_file(reader: FileReader, copy: Path, *, size: int, sha256: str, source,
     options = dict(source.parser_options or {})
     with parsing_budget(source_path):
         if reader.decoded:
-            result = _decoded(copy, sha256=sha256, source_path=source_path, options=options)
+            from daecore.document_extraction import decode
+
+            def validate(extracted):
+                return _decoded(extracted, sha256=sha256, source_path=source_path, options=options)
+
+            result = decode(copy, suffix=PurePosixPath(source_path).suffix, sha256=sha256,
+                            reader_identity=reader_identity, validate=validate)
         else:
             raw = _captured_bytes(reader, copy, size, sha256)
             with stage('structure'):
@@ -138,20 +144,19 @@ def _captured_bytes(reader: FileReader, copy: Path, size: int, sha256: str) -> b
     return raw
 
 
-def _decoded(copy: Path, *, sha256: str, source_path: str, options) -> ReaderResult:
+def _decoded(extracted, *, sha256: str, source_path: str, options) -> ReaderResult:
     """A native document as its decoder read the copy, once its result passed the native form.
 
     A copy that changed while the decoder read it raises ``ReadFailed``; a result outside the form, or one whose
     outcome its units contradict, refuses the reply, as an answer the parent will not use. A limit, a crash or a
     decoder that cannot start raises from the decoder's session.
     """
-    from daecore.document_extraction import decode, refused_reply
+    from daecore.document_extraction import refused_reply
     from daecore.document_extraction.providers import document_format
     from daecore.documents.native import NativeResultRefused, read_native
 
     path = PurePosixPath(source_path)
     digest = bytes.fromhex(sha256)
-    extracted = decode(copy, suffix=path.suffix.lower(), sha256=sha256)
     if extracted.cause == 'input_changed':
         raise ReadFailed('input_changed')
     if extracted.document is None:

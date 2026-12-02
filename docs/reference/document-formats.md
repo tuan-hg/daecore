@@ -89,8 +89,10 @@ inferred from similar wording.
 
 ## Extraction limits
 
-Each document is decoded separately. A document over its time or memory limit
-records a failed attempt, keeps its earlier passages and is read again later. A
+The decoder handles one request at a time and serves up to 32 documents from
+one workspace before replacement. It exits at the end of the run. A document
+over its time or memory limit records a failed attempt, keeps its earlier
+passages and is read again later. A
 document over any other limit is left out as unsupported, with the exact limit
 recorded, and indexing continues with the other files. Truncated text is never
 published as a complete result, and the left-out document's earlier indexed copy

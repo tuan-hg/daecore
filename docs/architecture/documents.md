@@ -103,12 +103,15 @@ copies the file to a private place while checking it, its reader reads that
 copy rather than a later version fetched by name, and the file's record keeps
 the fingerprint of the bytes that were read.
 
-Each PDF, HTML, DOCX or PPTX file is read by a decoder process of its own,
-which ends with that read, so a document over its limit stops only its own
-decoder. Each read has a 30-second deadline and a 512 MiB allocation limit.
+During a build, sweep or read-only proof, one decoder reads up to 32 PDF,
+HTML, DOCX or PPTX documents from one workspace. It exits when the run ends.
+An isolated edit starts its own decoder. Each request has a 30-second
+deadline, and the decoder has a 512 MiB allocation limit.
 The parent checks the captured bytes and sends them with their format and a
 request number over a pipe. The decoder returns the numbered result through
 another pipe. The parent checks its length and contents before using it.
+Within a run, the parent can reuse its last verified reply for identical
+bytes, format and reader settings. Each file keeps its own path and passages.
 
 Files can still change while a build runs, and such edits never stop it. A file
 saved while it is read is read once more; one that keeps changing keeps its last

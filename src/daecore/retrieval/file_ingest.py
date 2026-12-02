@@ -115,13 +115,15 @@ def retry_wait(count: int) -> timedelta:
 
 
 class FileRun:
-    """What one run of file reads shares, such as a build's or a sweep's: one read of each repository its files
-    live in, for their dates, and one private copy that its text files take in turn. A document a decoder reads
-    keeps a copy of its own, held until its decoder stops. Close the run after its last file."""
+    """One workspace's file reads share repository dates, a text input copy and a bounded decoder session."""
 
-    def __init__(self):
+    def __init__(self, workspace_id: str, *, git_state=None):
+        from daecore.document_extraction.session import ExtractionSession
+
+        self.workspace_id = workspace_id
         self._resources = ExitStack()
-        self.git_state = self._resources.enter_context(closing(GitState()))
+        self.git_state = git_state if git_state is not None else self._resources.enter_context(closing(GitState()))
+        self.decoder = ExtractionSession(on_close=self._resources.close)
         self._text_copy: Path | None = None
 
     def text_copy(self) -> Path:
@@ -135,8 +137,19 @@ class FileRun:
             self._text_copy = work.payload
         return self._text_copy
 
-    def close(self) -> None:
+    def next_pass(self) -> None:
+        """Refresh the repository dates and text copy for the workspace's next drain pass."""
         self._resources.close()
+        self._text_copy = None
+        self.git_state = self._resources.enter_context(closing(GitState()))
+
+    def __enter__(self):
+        self.decoder.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        # The session preserves the primary failure if its worker also fails to stop.
+        return self.decoder.__exit__(*exc)
 
 
 def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | None = None,
@@ -179,7 +192,7 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     if step.observed['observed_locality'] == 'nonlocal':
         # Reading it would download it: left out on what was observed, and never opened.
         return step.leave_out('not_local', 'the file content is not on this device', fingerprint=None)
-    with _captured(path, config.repo_root, info, run) as (capture, copy, failure):
+    with _captured(path, config.repo_root, info, workspace_id=config.workspace_id, run=run) as (capture, copy, failure):
         if isinstance(failure, SourceTooLarge):
             step.observe(failure.info)
             return step.leave_out(failure.cause, failure.reason, fingerprint=None)
@@ -192,30 +205,32 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
         return step.read_packed(packed_files.reader_for(source, step.key), copy, geometry=geometry, embed=embed)
 
 
-def read_document(config, source, path, *, corpus, git_state=None, date_cache=None):
+def read_document(config, source, path, *, corpus, run=None, date_cache=None):
     """The document one eligible file gives as it is now, read once through the checked reader as the ingestion step
     reads it, with nothing written; None when it gives none.
 
     A file that is gone or is not a file gives none, as does one the step leaves out unread (its content is not on
     this device, or it is over its format's limit) or leaves out for a property of its own bytes. A read that fails for
     a reason of the moment raises the reader's own error, or ``ReadFailed`` when the read names only a cause.
-    ``corpus`` projects the file; a caller reading many files shares it, ``git_state`` and ``date_cache``.
+    A caller reading many files shares the ``corpus`` projection, the workspace's run and its date cache.
     """
     path = Path(path)
     info = file_probe.path_stat(path)
     if info is None or not stat.S_ISREG(info.st_mode) or content_locality(info) == 'nonlocal':
         return None
-    with _captured(path, config.repo_root, info) as (capture, copy, failure):
+    workspace_id = str(config.workspace_id)
+    with _captured(path, config.repo_root, info, workspace_id=workspace_id, run=run) as (capture, copy, failure):
         if isinstance(failure, SourceTooLarge):
             return None
         if failure is not None:
             raise failure
         key = build_source.normalize_source_path(path, config.repo_root)
-        workspace_id = str(config.workspace_id)
+        reader = packed_files.reader_for(source, key)
+        reader_id = ledger_rows.reader_identity(source, key) if reader.decoded else None
         try:
-            read = packed_files.read_file(packed_files.reader_for(source, key), copy, size=capture.size,
+            read = packed_files.read_file(reader, copy, size=capture.size,
                                           sha256=capture.sha256, source=source, source_path=key,
-                                          workspace_id=workspace_id)
+                                          workspace_id=workspace_id, reader_identity=reader_id)
         except DocumentLimitExceeded as exc:
             # The step leaves a file out over its own limit, and reads it again after a limit of the moment.
             if is_moment(exc.cause):
@@ -224,24 +239,27 @@ def read_document(config, source, path, *, corpus, git_state=None, date_cache=No
         if read.outcome.disposition != 'parsed':
             return None
         return packed_files.file_document(config, source, read, corpus=corpus, workspace_id=workspace_id,
-                                          source_path=key, git_state=git_state, date_cache=date_cache,
+                                          source_path=key, git_state=run.git_state if run else None, date_cache=date_cache,
                                           captured=copy)
 
 
 @contextmanager
-def _captured(path: Path, root: Path, info, run: FileRun | None = None):
+def _captured(path: Path, root: Path, info, *, workspace_id: str, run: FileRun | None):
     """The file read once into a private copy: that read's capture and the copy, or the failure that stopped it.
 
     A file that changes while it is read is read once more. A text file in a run takes the run's copy in turn,
-    since no decoder outlives its read; a document a decoder reads gets a copy of its own.
+    since its reader is done with the copy before the next file is read; a document a decoder reads gets a copy of
+    its own, which a decoder that failed to stop keeps until it stops.
     """
     from daecore.document_extraction import decoder_copy
 
+    if run is not None and run.workspace_id != workspace_id:
+        raise ValueError('a file run belongs to a different workspace')
     if refusal := size_refusal(path, info):
         yield None, None, refusal
         return
     shared = run is not None and path.suffix.lower() not in DOCUMENT_EXTRACTION_SUFFIXES
-    with nullcontext(run.text_copy()) if shared else decoder_copy() as copy:
+    with nullcontext(run.text_copy()) if shared else decoder_copy(run.decoder if run else None) as copy:
         capture = failure = None
         for mode in ('wb', 'wb') if shared else ('xb', 'wb'):
             try:
@@ -336,7 +354,8 @@ class _Step:
 
         def read_and_write(embedding: Embed) -> IngestResult:
             read = packed_files.read_file(reader, copy, size=self.capture.size, sha256=fingerprint, source=self.source,
-                                          source_path=self.key, workspace_id=self.workspace_id, geometry=geometry)
+                                          source_path=self.key, workspace_id=self.workspace_id, geometry=geometry,
+                                          reader_identity=self.reader)
             passages, document = [], None
             if read.packed is not None:
                 passages, document = packed_files.stored_file(

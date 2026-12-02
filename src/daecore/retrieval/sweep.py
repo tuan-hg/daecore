@@ -23,7 +23,7 @@ import json
 import stat
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping
-from contextlib import closing
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -562,7 +562,7 @@ def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], o
 def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, policy_sha256: str, ignore_rules,
           embed: file_ingest.Embed, now: datetime, history=None,
           on_turn: Callable[[str, str], None] | None = None,
-          checkpoint: Callable[[], None] = lambda: None) -> dict[str, int]:
+          checkpoint: Callable[[], None] = lambda: None, run: file_ingest.FileRun | None = None) -> dict[str, int]:
     """Give due reads, then withdrawals, their turns in path order, returning a count per action.
 
     Read the pending keys one page at a time and recheck each key before its turn. A mark behind the
@@ -581,7 +581,7 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
     drain is one run of file reads (``file_ingest.FileRun``).
     """
     checkpoint()
-    with closing(file_ingest.FileRun()) as run:
+    with (nullcontext(run) if run is not None else file_ingest.FileRun(workspace_id)) as run:
         turns = workspace_turns(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
                                 ignore_rules=ignore_rules, embed=embed, now=now, history=history, run=run)
         if turns is None:
@@ -888,15 +888,18 @@ def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for:
 
     result = look()
     at = ledger_rows.ledger_time(now)
-    for _ in range(rounds):
-        if owes_policy() or not result.due and not any(file_ledger.due_files(conn, workspace_id, at)):
-            break
-        drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
-              ignore_rules=ignore_rules_for(), embed=embed, now=now, history=history,
-              checkpoint=checkpoint)
-        if owes_policy():
-            break
-        result = look()
+    with file_ingest.FileRun(workspace_id) as run:
+        for turn in range(rounds):
+            if owes_policy() or not result.due and not any(file_ledger.due_files(conn, workspace_id, at)):
+                break
+            if turn:
+                run.next_pass()
+            drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
+                  ignore_rules=ignore_rules_for(), embed=embed, now=now, history=history,
+                  checkpoint=checkpoint, run=run)
+            if owes_policy():
+                break
+            result = look()
     last, survey = written or (None, None)
     if owes_policy():
         return SettleResult(last, survey, policy_owed=True)
