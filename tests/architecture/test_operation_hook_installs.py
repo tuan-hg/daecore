@@ -33,7 +33,7 @@ MAIN_BLOCKS = {
     'src/daecore/__main__.py': 'hands off to the selected runtime, whose command line installs the hooks',
     'src/daecore/_handover.py': "runs on the launcher's own Python, which holds no Daecore runtime",
     'src/daecore/cli/__main__.py': _CLI,
-    'src/daecore/document_extraction/worker.py': 'decodes one document in a bounded child and returns its text',
+    'src/daecore/document_extraction/entry.py': 'decodes bytes from a pipe and returns native units to its parent',
     'src/daecore/entry.py': Installs('src/daecore/entry.py', '_start'),
     'src/daecore/relay.py': 'the generated relay imports no Daecore module',
     'src/daecore/relay_support/transport.py': 'relays MCP traffic to the daemon and runs no operation',

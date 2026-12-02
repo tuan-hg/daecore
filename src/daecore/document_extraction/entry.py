@@ -1,0 +1,47 @@
+"""Standalone interpreter entry for native readers, without application or site startup hooks."""
+from __future__ import annotations
+
+import os
+import sys
+from importlib.machinery import ModuleSpec
+from pathlib import Path
+
+
+class ReaderPackages:
+    """Let Python import the two canonical reader packages as namespaces in this interpreter."""
+
+    def __init__(self, directory):
+        self.roots = {'daecore': directory.parent, 'daecore.document_extraction': directory}
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in self.roots:
+            spec = ModuleSpec(fullname, loader=None, is_package=True)
+            spec.submodule_search_locations.append(str(self.roots[fullname]))
+            return spec
+        return None
+
+
+def main():
+    # The parent supplies the selected interpreter's package directories. Site startup can execute .pth
+    # hooks that acquire runtime pins in the user's home. The parent already holds the runtime for this child.
+    libraries = sys.argv[1:]
+    sys.path.extend(libraries)
+    if os.name == 'nt':
+        for library in libraries:
+            sys.path.extend([str(Path(library, 'win32')), str(Path(library, 'win32', 'lib'))])
+        import pywin32_bootstrap  # noqa: F401 - initialize the DLL search path without running .pth hooks
+
+    # The readers share source modules with the parent. Expose those two package directories as namespaces
+    # so a reader import skips both application initializers.
+    packages = ReaderPackages(Path(__file__).resolve().parent)
+    sys.meta_path.insert(0, packages)
+    try:
+        from daecore.document_extraction.worker import main as serve
+    finally:
+        sys.meta_path.remove(packages)
+
+    serve()
+
+
+if __name__ == '__main__':
+    main()

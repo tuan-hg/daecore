@@ -109,7 +109,10 @@ previous published index.
 | Expanded Office package | 128 MiB |
 | One Office XML part or decoded PDF page stream | 8 MiB |
 | Extracted text | 8 MiB per document |
-| Decoder execution | 30 seconds; 512 MiB allocation limit |
+| Decoder startup | 30 seconds to signal readiness |
+| Decoder request | 30 seconds to send the bytes and receive the reply |
+| Decoder allocation | 512 MiB |
+| Encoded decoder reply | 16 MiB |
 
 Office packages also have limits on entries, relationships and nesting; PDF
 annotations are bounded too. Each file's reading budget and the workspace

@@ -252,16 +252,10 @@ def test_discovery_extraction_failure_preserves_the_full_published_index(tmp_pat
     before, passages, pointer = _documents(config), _passages(config), read_pointer(config.index_path)
     assert _origins(config, 'guide.pdf') == {'discovered'}
 
-    def failed_worker(*_args, **_kwargs):
-        from daecore.subprocesses import python_command
-
-        if fault == 'worker_io':
-            raise OSError('decoder launch unavailable')
-        if fault == 'worker_output':
-            return python_command('print("x" * 9000)')
-        return python_command('raise SystemExit(1)')
-
-    monkeypatch.setattr(session, 'python_module_command', failed_worker)
+    if fault == 'worker_io':
+        monkeypatch.setattr(session, 'decoder_command', lambda: [str(tmp_path / 'missing-decoder.exe')])
+    else:
+        fixtures.answer_with(monkeypatch, 'oversized' if fault == 'worker_output' else 'crash')
     fixtures.pdf(path, ('Edited text whose decoder fails on this attempt.',))
     result = rebuild.build_global_index(config, load_registry())
     assert 'publication_incomplete' not in result
@@ -270,7 +264,9 @@ def test_discovery_extraction_failure_preserves_the_full_published_index(tmp_pat
     assert read_pointer(config.index_path) != pointer
     with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as conn:
         row = file_ledger.read_file(conn, entry.workspace_id, 'guide.pdf')
-        assert row.verdict == 'indexed' and row.attempt_cause and row.next_attempt_at
+        assert row.verdict == 'indexed' and row.next_attempt_at
+        assert row.attempt_cause == {
+            'worker_io': 'decoder_start', 'worker_exit': 'decoder_crash', 'worker_output': 'decoder_reply'}[fault]
 
 
 @pytest.mark.parametrize('origin', ['discovered', 'additive', 'declared'])

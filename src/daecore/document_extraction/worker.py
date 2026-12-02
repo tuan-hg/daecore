@@ -1,7 +1,6 @@
 """One bounded document extraction, launched only through the public provider."""
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -9,14 +8,19 @@ import sys
 import zlib
 from zipfile import BadZipFile
 
+from daecore.document_extraction import frames, limits
 from daecore.document_extraction.limits import (
-    RESULT_BYTES,
     WORKER_BYTES,
     ExtractionLimit,
     ExtractionRefused,
 )
 from daecore.documents.native import NativeLimit
-from daecore.input_budget import document_input_limit, limit_size
+from daecore.input_budget import limit_size
+
+# Keep this answer available even when the worker cannot allocate its input or serialize the document.
+_MEMORY_REPLY = json.dumps({'document': None, 'disposition': 'limit', 'cause': 'memory',
+                            'reason': f'document extraction memory limit exceeded ({limit_size(WORKER_BYTES)})'}
+                           ).encode('utf-8')
 
 
 def limit_memory():
@@ -26,10 +30,10 @@ def limit_memory():
         import win32job
 
         job = win32job.CreateJobObject(None, '')
-        limits = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
-        limits['BasicLimitInformation']['LimitFlags'] = win32job.JOB_OBJECT_LIMIT_PROCESS_MEMORY
-        limits['ProcessMemoryLimit'] = WORKER_BYTES
-        win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, limits)
+        settings = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
+        settings['BasicLimitInformation']['LimitFlags'] = win32job.JOB_OBJECT_LIMIT_PROCESS_MEMORY
+        settings['ProcessMemoryLimit'] = WORKER_BYTES
+        win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, settings)
         win32job.AssignProcessToJobObject(job, win32api.GetCurrentProcess())
         return job  # Retain the handle until extraction has ended.
     import resource
@@ -45,18 +49,18 @@ def limit_memory():
         # its mappings has this limit refused, so no decoder runs uncapped.
         limit += psutil.Process().memory_info().vms
     resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (RESULT_BYTES, RESULT_BYTES))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (limits.RESULT_BYTES, limits.RESULT_BYTES))
     return None
 
 
-def extract(path, suffix, expected, output) -> None:
+def extract(data: bytes, suffix: str) -> bytes:
     # Damaged compressed data and an unknown compression method are malformed input, not decoder faults.
     decoder_errors = (ValueError, KeyError, IndexError, TypeError, RecursionError, OSError, BadZipFile,
                       zlib.error, NotImplementedError)
     # Strict parsing and explicit coverage carry diagnostics. Decoder warning
     # loops must not fill a parent's diagnostic file with document content.
     logging.disable(logging.CRITICAL)
-    payload = {'input_sha256': expected, 'document': None, 'disposition': 'malformed', 'reason': 'malformed_document'}
+    payload = {'document': None, 'disposition': 'malformed', 'reason': 'malformed_document'}
     try:
         # A reader that cannot be imported is answered below, never left to end the process.
         if suffix == '.pdf':
@@ -67,18 +71,6 @@ def extract(path, suffix, expected, output) -> None:
             from lxml.etree import XMLSyntaxError
 
             decoder_errors += (XMLSyntaxError,)
-        from daecore.file_read import open_checked_regular
-
-        with open_checked_regular(path) as fd:
-            size = os.fstat(fd).st_size
-            if size > document_input_limit(suffix):
-                raise ExtractionLimit(f'input byte limit exceeded ({limit_size(document_input_limit(suffix))})')
-            with os.fdopen(os.dup(fd), 'rb') as source:
-                data = source.read(size + 1)
-        if len(data) != size or hashlib.sha256(data).hexdigest() != expected:
-            # Reported as today, with the cause that says it was the moment and not the document.
-            payload['cause'] = 'input_changed'
-            raise ExtractionRefused('source_changed', 'malformed')
         from daecore.document_extraction.providers import html, pdf
 
         if suffix == '.pdf':
@@ -99,40 +91,51 @@ def extract(path, suffix, expected, output) -> None:
     except (ExtractionLimit, NativeLimit) as exc:
         payload.update(disposition='limit', reason=str(exc))
     except MemoryError:
-        payload.update(disposition='limit', cause='memory',
-                       reason=f'document extraction memory limit exceeded ({WORKER_BYTES >> 20} MiB)')
+        return _MEMORY_REPLY
     except ImportError:
         # An installation fault, never a malformed document: the decoder cannot read this format at all.
         payload.update(disposition='unavailable', reason='document decoder unavailable')
     except decoder_errors:
         payload.update(disposition='malformed', reason='malformed_document')
-    encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-    if len(encoded.encode('utf-8')) > RESULT_BYTES:
-        encoded = json.dumps({**payload, 'document': None,
-                              'disposition': 'limit',
-                              'reason': f'document result byte limit exceeded ({RESULT_BYTES >> 20} MiB)'})
-    with open(output, 'x', encoding='utf-8', newline='\n') as result:
-        result.write(encoded)
+    try:
+        return _encode(payload)
+    except MemoryError:
+        return _MEMORY_REPLY
+
+
+def _encode(payload):
+    encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
+    if len(encoded) > limits.RESULT_BYTES:
+        return json.dumps({'document': None, 'disposition': 'limit',
+                           'reason': f'document result byte limit exceeded ({limit_size(limits.RESULT_BYTES)})'}
+                          ).encode('utf-8')
+    return encoded
 
 
 def main() -> None:
-    """Serve one session's requests: a ``.`` on stdin announces each one."""
-    _memory_owner = limit_memory()
+    """Serve numbered byte requests until the parent closes the pipe."""
     from contextlib import redirect_stdout
-    from pathlib import Path
+    from io import DEFAULT_BUFFER_SIZE
 
-    request = Path(sys.argv[1])
-    with open(os.devnull, 'w') as quiet:
-        while sys.stdin.buffer.read(1) == b'.':
-            with request.open('rb') as source:
-                data = source.read(128 * 1024 + 1)
-            if len(data) > 128 * 1024:
-                raise ValueError('extraction request exceeds its limit')
-            with redirect_stdout(quiet):
-                extract(*json.loads(data))
-            sys.stdout.buffer.write(b'.')
-            sys.stdout.buffer.flush()
-
-
-if __name__ == '__main__':
-    main()
+    _memory_owner = limit_memory()
+    source, replies = sys.stdin.buffer, sys.stdout.buffer
+    discard = bytearray(DEFAULT_BUFFER_SIZE)
+    frames.send(replies, frames.READY, 0)
+    number = 1
+    with redirect_stdout(sys.stderr):
+        while True:
+            try:
+                suffix, data = frames.request(source, number)
+            except EOFError:
+                return
+            except MemoryError:
+                # The parent may still be writing the body. Let that write finish so it can read the limit.
+                # This stream ends here. Consume through EOF without interpreting another request.
+                frames.send(replies, frames.RESULT, number, _MEMORY_REPLY)
+                while source.readinto(discard):
+                    pass
+                return
+            reply = extract(data, suffix)
+            frames.send(replies, frames.RESULT, number, reply)
+            del data, reply
+            number += 1

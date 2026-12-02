@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from daecore.document_extraction.result import (
+    DecoderReplyRefused,
     DocumentExtractionError,
     ExtractedDocument,
 )
@@ -52,4 +53,12 @@ def decode(copy: Path, *, suffix: str, sha256: str) -> ExtractedDocument:
         return session.extract(copy, suffix=suffix, sha256=sha256)
 
 
-__all__ = ['DocumentExtractionError', 'ExtractedDocument', 'decode', 'decoder_copy', 'extract_document']
+def refused_reply(message: str, *, sha256: str) -> DecoderReplyRefused:
+    """Retire the current stream when the parent's native-unit check refuses its reply."""
+    session = _SESSION.get()
+    if session is not None:
+        session.stop_worker()
+    return DecoderReplyRefused(message, input_sha256=sha256)
+
+
+__all__ = ['DocumentExtractionError', 'ExtractedDocument', 'decode', 'decoder_copy', 'extract_document', 'refused_reply']

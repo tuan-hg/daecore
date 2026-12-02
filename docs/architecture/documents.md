@@ -106,7 +106,9 @@ the fingerprint of the bytes that were read.
 Each PDF, HTML, DOCX or PPTX file is read by a decoder process of its own,
 which ends with that read, so a document over its limit stops only its own
 decoder. Each read has a 30-second deadline and a 512 MiB allocation limit.
-A decoded result is reused only for the same source bytes and format.
+The parent checks the captured bytes and sends them with their format and a
+request number over a pipe. The decoder returns the numbered result through
+another pipe. The parent checks its length and contents before using it.
 
 Files can still change while a build runs, and such edits never stop it. A file
 saved while it is read is read once more; one that keeps changing keeps its last

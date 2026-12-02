@@ -145,9 +145,8 @@ def _decoded(copy: Path, *, sha256: str, source_path: str, options) -> ReaderRes
     outcome its units contradict, refuses the reply, as an answer the parent will not use. A limit, a crash or a
     decoder that cannot start raises from the decoder's session.
     """
-    from daecore.document_extraction import decode
+    from daecore.document_extraction import decode, refused_reply
     from daecore.document_extraction.providers import document_format
-    from daecore.document_extraction.result import DecoderReplyRefused
     from daecore.documents.native import NativeResultRefused, read_native
 
     path = PurePosixPath(source_path)
@@ -163,11 +162,11 @@ def _decoded(copy: Path, *, sha256: str, source_path: str, options) -> ReaderRes
             result = read_native(extracted.document, format=document_format(path.suffix), input_digest=digest,
                                  options=options, stem=path.stem)
         except NativeResultRefused as exc:
-            raise DecoderReplyRefused(f'{source_path}: {exc}', input_sha256=sha256) from exc
+            raise refused_reply(f'{source_path}: {exc}', sha256=sha256) from exc
     if result.disposition != extracted.disposition:
         # A reply that says it read text yet holds none, or the reverse, says nothing certain about the document.
-        raise DecoderReplyRefused(f'{source_path}: the decoder answered {extracted.disposition} for a document '
-                                  f'its units make {result.disposition}', input_sha256=sha256)
+        raise refused_reply(f'{source_path}: the decoder answered {extracted.disposition} for a document '
+                            f'its units make {result.disposition}', sha256=sha256)
     # The decoded text is held here, charged as the parser charged it.
     text = result.document.text
     charge(allocation=len(text) * 8, work=len(text))

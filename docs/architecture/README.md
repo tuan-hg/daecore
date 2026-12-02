@@ -126,9 +126,11 @@ runtime pins and repair commands shared by setup, update, inference and Doctor.
 Hardware probes and execution-profile selection remain in inference.
 
 Document extraction owns decoding and source locations. Its providers
-run in bounded child processes and use managed temporary files; admission and
-the sole text parser consume their projections. The extraction package uses
-the shared process and work-lifetime helpers, while byte-capture limits remain
+run in bounded child processes. The parent sends captured bytes and reads the
+numbered replies through pipes. The native document reader validates each
+decoded document and passes its text and structure to ingestion for indexing.
+The extraction package uses the shared process and work-lifetime
+helpers, while byte-capture limits remain
 in the low-level input-budget module. Source resolution propagates decoder
 failures so an incomplete discovery pass cannot replace existing indexed content.
 

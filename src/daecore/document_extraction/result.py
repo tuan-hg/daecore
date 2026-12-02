@@ -2,13 +2,10 @@
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore.document_extraction.limits import RESULT_BYTES
-from daecore.file_read import open_checked_regular
-from daecore.input_budget import DocumentLimitExceeded, MemoryLimitExceeded, charge, limit_size
+from daecore.input_budget import DocumentLimitExceeded, MemoryLimitExceeded, charge
 
 
 @dataclass(frozen=True)
@@ -18,7 +15,7 @@ class ExtractedDocument:
     document: dict | None
     disposition: str
     reason: str
-    # Set when the result says nothing about the document itself: its bytes changed while it was decoded.
+    # Set by the parent if the checked input differed from the capture.
     cause: str | None = None
 
 
@@ -55,38 +52,28 @@ class DecoderStartFailed(DocumentExtractionError):
 _OUTCOMES = {
     'parsed': (True, {None}),
     'empty': (True, {None}),
-    'malformed': (False, {None, 'input_changed'}),
+    'malformed': (False, {None}),
     'unsupported': (False, {None}),
     'limit': (False, {None, 'memory'}),
     'unavailable': (False, {None}),
 }
 
 
-def read_result(result_path: Path, *, source: Path, sha256: str) -> ExtractedDocument:
+def read_result(encoded: bytes, *, source: Path, sha256: str) -> ExtractedDocument:
     """A decoder's reply, used only once every field fits its outcome; anything else is refused as an answer the
     parent will not use. A limit or an unavailable reader raises here."""
-    with open_checked_regular(result_path) as fd:
-        size = os.fstat(fd).st_size
-        if size > RESULT_BYTES:
-            raise DocumentLimitExceeded(source, f'document result byte limit exceeded ({limit_size(RESULT_BYTES)})')
-        charge(allocation=size * 8, work=size)
-        with os.fdopen(os.dup(fd), 'rb') as result_file:
-            encoded = result_file.read(size + 1)
-    if len(encoded) != size:
-        raise DecoderReplyRefused(f'{source}: document result changed during its read', input_sha256=sha256)
+    charge(allocation=len(encoded) * 8, work=len(encoded))
     try:
         payload = json.loads(encoded)
-        if payload['input_sha256'] != sha256:
-            raise ValueError('worker input changed')
         read, causes = _OUTCOMES[payload['disposition']]
         if (
-            not set(payload) <= {'input_sha256', 'document', 'disposition', 'reason', 'cause'}
+            not set(payload) <= {'document', 'disposition', 'reason', 'cause'}
             or not (isinstance(payload['document'], dict) if read else payload['document'] is None)
             or not isinstance(payload['reason'], str)
             or payload.get('cause') not in causes
         ):
             raise ValueError('invalid worker result')
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError, RecursionError) as exc:
         raise DecoderReplyRefused(f'{source}: invalid document extraction result', input_sha256=sha256) from exc
     if payload['disposition'] == 'limit':
         if payload.get('cause') == 'memory':

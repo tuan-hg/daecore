@@ -7,8 +7,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
 
-from daecore import disk_capacity
-
 # Allocation is cumulative work, not a sample of the process's changing RSS.
 # Charging before construction also bounds short-lived parser amplification.
 PARSE_ALLOCATION_BYTES = 256 * 1024 * 1024
@@ -154,7 +152,9 @@ def bounded_parse(function):
 
 
 def check_disk_reserve(directory, source, *, writing: int = 0) -> None:
-    """Keep 256 MiB free on the volume holding private inputs and decoder results."""
+    """Keep 256 MiB free on the volume holding private inputs."""
+    from daecore import disk_capacity
+
     if disk_capacity.free_bytes(directory) - writing < 256 * 1024 * 1024:
         raise InputBudgetExceeded(f'{source}: disk reserve exhausted')
 

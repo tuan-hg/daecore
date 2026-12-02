@@ -1,100 +1,167 @@
-"""One build's bounded decoder process and disk-backed extraction results."""
+"""The parent's checked input, bounded decoder pipe and child lifetime."""
 from __future__ import annotations
 
 import hashlib
-import json
 import os
-import queue
 import subprocess
+import sys
+import sysconfig
 import threading
+import time
 import weakref
+from concurrent.futures import Future
 from contextlib import ExitStack, contextmanager
+from pathlib import Path
 
 from daecore import runtime_use
-from daecore.document_extraction import limits
+from daecore.document_extraction import frames, limits
 from daecore.document_extraction.result import (
     DecoderCrashed,
+    DecoderReplyRefused,
     DecoderStartFailed,
     DocumentExtractionError,
+    ExtractedDocument,
     read_result,
 )
-from daecore.file_hash import sha256_file
+from daecore.file_read import FileChangedError, open_checked_regular
 from daecore.input_budget import (
     DocumentLimitExceeded,
     InputBudgetExceeded,
+    MemoryLimitExceeded,
     TimeLimitExceeded,
-    check_disk_reserve,
+    charge,
+    document_input_limit,
+    limit_size,
 )
 from daecore.operation_files import WorkArea
 from daecore.paths import home
 from daecore.relay_support.environment import child_environment
-from daecore.subprocesses import no_window_kwargs, python_module_command, stop_process_tree
+from daecore.subprocesses import no_window_kwargs, stop_process_tree
 
 _LOCK = threading.RLock()
 _ACTIVE_RESOURCES = None
 _DOCUMENTS_PER_WORKER = 32
 
 
+def decoder_command():
+    libraries = dict.fromkeys(sysconfig.get_path(name) for name in ('purelib', 'platlib'))
+    return [sys.executable, '-I', '-B', '-S', str(Path(__file__).with_name('entry.py')), *libraries]
+
+
+def _input_bytes(path, suffix, digest):
+    limit = document_input_limit(suffix)
+    try:
+        with open_checked_regular(path) as fd:
+            size = os.fstat(fd).st_size
+            if size > limit:
+                raise DocumentLimitExceeded(path, f'input byte limit exceeded ({limit_size(limit)})')
+            charge(allocation=size)
+            with os.fdopen(fd, 'rb', closefd=False) as source:
+                data = source.read(size)
+    except FileChangedError:
+        pass
+    except MemoryError:
+        raise MemoryLimitExceeded(path, 'insufficient memory for the document input') from None
+    except OSError:
+        return ExtractedDocument(None, 'malformed', 'malformed_document')
+    else:
+        if len(data) == size and hashlib.sha256(data).hexdigest() == digest:
+            return data
+    return ExtractedDocument(None, 'malformed', 'source_changed', 'input_changed')
+
+
 class _Worker:
-    def __init__(self, request):
-        self.request = request
+    def __init__(self):
         self.completed = 0
-        self.timed_out = False
-        self.reader = None
+        self.io = None
+        self.abort = False
+        self.start_deadline = time.monotonic() + limits.STARTUP_SECONDS
         try:
             self.child = runtime_use.runtime_popen(
-                python_module_command('daecore.document_extraction.worker', str(request)),
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                decoder_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 env=child_environment(),
                 **(no_window_kwargs() if os.name == 'nt' else {'start_new_session': True}),
             )
         except OSError as exc:
             raise DecoderStartFailed(f'document extraction worker could not start: {exc}') from exc
 
-    def extract(self, path, suffix, sha256, output):
-        encoded = json.dumps([str(path), suffix, sha256, str(output)]).encode('utf-8')
-        if len(encoded) > 128 * 1024:
-            raise DocumentExtractionError('document extraction request exceeds its limit')
-        self.request.write_bytes(encoded)
-        child = self.child
-        response = queue.Queue(maxsize=1)
-        self.reader = threading.Thread(target=lambda: response.put(child.stdout.read(1)), daemon=True)
-        self.reader.start()
-        try:
-            child.stdin.write(b'.')
-            child.stdin.flush()
-        except OSError:
-            reply = None  # A decoder that died while idle fails like one that died while decoding.
-        else:
+    def _until(self, deadline, operation):
+        # A child can stop reading as easily as it can stop writing. Both pipe ends run under the same timer.
+        done = Future()
+
+        def exchange():
             try:
-                reply = response.get(timeout=limits.WORKER_SECONDS)
-            except queue.Empty:
-                self.timed_out = True
-                raise TimeLimitExceeded(
-                    path, f'document extraction time limit exceeded ({limits.WORKER_SECONDS:g} seconds)') from None
-        if reply != b'.':
-            raise DecoderCrashed(f'{path}: document extraction worker failed; '
-                                 'check provider installation and worker resource limits', input_sha256=sha256)
-        self.reader.join()
-        self.completed += 1
+                done.set_result(operation())
+            except BaseException as exc:  # noqa: BLE001 - deliver the pipe operation's original exception to its owner
+                done.set_exception(exc)
+
+        self.io = threading.Thread(target=exchange, daemon=True)
+        self.io.start()
+        try:
+            value = done.result(timeout=max(0, deadline - time.monotonic()))
+            if time.monotonic() > deadline:
+                raise TimeoutError
+            return value
+        except BaseException:
+            self.abort = True
+            raise
+
+    def ready(self, digest):
+        try:
+            self._until(self.start_deadline, lambda: frames.receive(self.child.stdout, frames.READY, 0))
+        except frames.InvalidFrame as exc:
+            raise DecoderReplyRefused(f'invalid decoder ready frame: {exc}', input_sha256=digest) from exc
+        except (EOFError, OSError) as exc:
+            raise DecoderStartFailed('document extraction worker did not become ready') from exc
+
+    def extract(self, data, suffix, path, digest):
+        number = self.completed + 1
+
+        def request():
+            frames.send(self.child.stdin, suffix.encode('ascii'), number, data)
+            return frames.receive(self.child.stdout, frames.RESULT, number)
+
+        try:
+            encoded = self._until(time.monotonic() + limits.WORKER_SECONDS, request)
+        except TimeoutError:
+            raise TimeLimitExceeded(
+                path, f'document extraction time limit exceeded ({limits.WORKER_SECONDS:g} seconds)') from None
+        except frames.InvalidFrame as exc:
+            raise DecoderReplyRefused(f'{path}: {exc}', input_sha256=digest) from exc
+        except (OSError, EOFError) as exc:
+            raise DecoderCrashed(f'{path}: document extraction worker failed', input_sha256=digest) from exc
+        result = read_result(encoded, source=path, sha256=digest)
+        self.completed = number
+        return result
 
     def close(self):
         child = self.child
         if child is None:
             return
-        try:
-            child.stdin.close()
-            child.wait(timeout=1)
-        except (OSError, subprocess.SubprocessError):
+        if not self.abort:
+            try:
+                child.stdin.close()
+                child.wait(timeout=1)
+            except (OSError, subprocess.SubprocessError):
+                self.abort = True
+        if self.abort:
+            # Reap first. Closing a buffered pipe while the exchange thread holds it can itself block.
             failure = DocumentExtractionError('document extraction worker could not be stopped')
             stop_process_tree(child, failure)
             if getattr(failure, '__notes__', None):
-                raise failure from None
-        finally:
-            if self.reader is not None:
-                self.reader.join(timeout=1)
-        self.child = None
+                raise failure
+        if self.io is not None:
+            self.io.join(timeout=1)
+            if self.io.is_alive():
+                raise DocumentExtractionError('document extraction pipe did not close')
+        try:
+            child.stdin.close()
+        except OSError:
+            # Closing a buffered writer to a dead child can report its pending flush even after closing the fd.
+            if not child.stdin.closed:
+                raise
         child.stdout.close()
+        self.child = None
 
 
 class _Resources:
@@ -124,21 +191,11 @@ class _Resources:
 
 
 class ExtractionSession:
-    """Share only verified results from this operation, never workspace sidecars.
-
-    One decoder heap is live per parent process. It is recycled after 32 inputs;
-    every request retains its own externally enforced deadline. The OS memory cap
-    belongs to the decoder process, so a limit, a failure or a damaged-file result
-    in a reused decoder is retried once in a fresh one before it counts. A document over its own limit
-    stops only its decoder, and the session serves the next document; any other
-    failure closes the session.
-    """
+    """One decoder at a time. Only a fresh heap's crash, limit or damaged-document verdict counts."""
 
     def __init__(self, *, on_close=None):
         self._resources = _Resources(on_close)
         self._cleanup = weakref.finalize(self, self._resources.close)
-        self._root = None
-        self._results = {}
         self._closed = False
 
     @contextmanager
@@ -160,83 +217,68 @@ class ExtractionSession:
             if self._closed:
                 raise DocumentExtractionError('document extraction session is closed')
             try:
-                if self._root is None:
-                    work = self._resources.stack.enter_context(WorkArea(home()).allocate(
-                        'document-extraction', reason='document projections have been consumed'))
-                    work.payload.mkdir(mode=0o700)
-                    self._root = work.payload
-                key = (suffix.lower(), sha256)
-                cached = self._results.get(key)
-                if cached is not None:
-                    output, digest = cached
-                    if sha256_file(path) != sha256 or sha256_file(output) != digest:
-                        raise DocumentExtractionError(f'{path}: document extraction input or result changed')
-                    return read_result(output, source=path, sha256=sha256)
-                check_disk_reserve(self._root, path)
-                output = self._root / (hashlib.sha256(repr(key).encode()).hexdigest() + '.json')
-                result = self._decode(path, key, output)
-                check_disk_reserve(self._root, path)
-                self._results[key] = (output, sha256_file(output))
-                return result
-            except DocumentLimitExceeded:
-                raise  # Only this document's decoder stopped; the session serves the next one.
+                suffix = suffix.lower()
+                data = _input_bytes(path, suffix, sha256)
+                if isinstance(data, ExtractedDocument):
+                    return data
+                return self._decode(data, suffix, path, sha256)
             except BaseException as exc:
-                self._closed = True
                 try:
                     self.stop_worker()
-                except Exception as cleanup:  # noqa: BLE001 - preserve the primary extraction failure
-                    exc.add_note(f'document extraction cleanup failed: {cleanup}')
-                if not isinstance(exc, Exception) or isinstance(exc, InputBudgetExceeded | DocumentExtractionError):
+                except Exception as cleanup:
+                    if not isinstance(exc, DocumentLimitExceeded):
+                        exc.add_note(f'document extraction cleanup failed: {cleanup}')
+                        raise exc from cleanup
+                    cleanup.add_note(str(exc))
+                    raise cleanup from exc
+                if not isinstance(exc, Exception) or isinstance(
+                    exc, (InputBudgetExceeded, DocumentLimitExceeded, DocumentExtractionError)
+                ):
                     raise
                 raise DocumentExtractionError(f'{path}: document extraction failed') from exc
 
-    def _decode(self, path, key, output):
+    def _decode(self, data, suffix, path, digest):
         global _ACTIVE_RESOURCES
         while True:
             worker = self._resources.worker
             if worker is None or worker.child is None:
                 if _ACTIVE_RESOURCES is not None:
                     _ACTIVE_RESOURCES.stop_worker()
-                worker = self._resources.worker = _Worker(self._root / 'request.json')
+                worker = self._resources.worker = _Worker()
                 _ACTIVE_RESOURCES = self._resources
+                worker.ready(digest)
             reused = worker.completed > 0
             try:
-                worker.extract(path, *key, output)
-                result = read_result(output, source=path, sha256=key[1])
-                if reused and result.disposition == 'malformed' and result.cause is None:
-                    # A damaged-file result from a decoder that served earlier documents proves nothing
-                    # about this one: only a fresh decoder's answer counts.
-                    worker.close()
-                    output.unlink(missing_ok=True)
-                    continue
-            except (DocumentLimitExceeded, DocumentExtractionError) as exc:
-                # Earlier documents can leave the shared heap fragmented. A
-                # timeout is per request and is final; only a fresh decoder's
-                # memory limit or failure counts.
-                if reused and not worker.timed_out:
-                    worker.close()
-                    output.unlink(missing_ok=True)
-                    continue
-                if isinstance(exc, DocumentLimitExceeded):
-                    try:
-                        worker.close()
-                    except DocumentExtractionError as failure:
-                        failure.add_note(str(exc))  # A decoder that cannot stop ends the session.
-                        raise
-                    output.unlink(missing_ok=True)
+                result = worker.extract(data, suffix, path, digest)
+            except DecoderReplyRefused:
+                worker.abort = True
                 raise
+            except TimeLimitExceeded:
+                # The elapsed request deadline belongs to the parent, independent of the decoder heap.
+                raise
+            except (DocumentLimitExceeded, DecoderCrashed):
+                if not reused:
+                    raise
+                worker.close()
+                continue
+            if reused and result.disposition == 'malformed':
+                worker.close()
+                continue
             if worker.completed >= _DOCUMENTS_PER_WORKER:
                 worker.close()
             return result
 
     def stop_worker(self):
-        self._resources.stop_worker()
+        try:
+            self._resources.stop_worker()
+        except BaseException:
+            self._closed = True
+            raise
 
     def close(self):
         with _LOCK:
             self._closed = True
             self._resources.close()
-            self._results.clear()
             self._cleanup.detach()
 
     def __enter__(self):

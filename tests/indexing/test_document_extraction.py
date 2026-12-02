@@ -22,11 +22,10 @@ def test_worker_imports_only_the_required_decoder(tmp_path, monkeypatch, suffix,
     from daecore.document_extraction import worker
 
     source = getattr(fixtures, suffix)(tmp_path / f'guide.{suffix}')
-    output = tmp_path / 'result.json'
     monkeypatch.setattr(worker.logging, 'disable', lambda *_: None)
     monkeypatch.setitem(sys.modules, unused_module, None)
-    worker.extract(str(source), f'.{suffix}', hashlib.sha256(source.read_bytes()).hexdigest(), str(output))
-    assert json.loads(output.read_text(encoding='utf-8'))['disposition'] == 'parsed'
+    reply = worker.extract(source.read_bytes(), f'.{suffix}')
+    assert json.loads(reply)['disposition'] == 'parsed'
 
 
 def test_the_decoder_memory_limit_holds_on_this_operating_system():

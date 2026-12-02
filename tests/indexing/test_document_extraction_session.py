@@ -1,17 +1,18 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 
 import pytest
 
 from daecore.document_extraction import DocumentExtractionError, extract_document
 from daecore.document_extraction import session as extraction
 from daecore.file_hash import sha256_file
-from daecore.input_budget import MemoryLimitExceeded, TimeLimitExceeded
+from daecore.input_budget import TimeLimitExceeded
 from tests._helpers import extracted_documents as fixtures
 
 
-def test_session_reuses_its_decoder_and_the_result_of_equal_bytes(tmp_path):
+def test_session_reuses_its_decoder_and_returns_path_independent_results(tmp_path):
     first = fixtures.html(tmp_path / 'first.html')
     second = tmp_path / 'second.html'
     second.write_bytes(first.read_bytes())
@@ -20,35 +21,27 @@ def test_session_reuses_its_decoder_and_the_result_of_equal_bytes(tmp_path):
         expected = extract_document(first, suffix='.html', sha256=sha256_file(first))
         assert session.extract(first, suffix='.html', sha256=sha256_file(first)) == expected
         child = session._resources.worker.child
-        # Another file with the same bytes takes the same result: a decoder's result names no path.
+        # Same bytes produce the same result, even when the parent opens a different path.
         assert session.extract(second, suffix='.html', sha256=sha256_file(second)) == expected
         assert 'path' not in json.dumps(expected.document) and str(first) not in json.dumps(expected.document)
-        assert session._resources.worker.completed == 1
+        assert session._resources.worker.completed == 2
         result = session.extract(third, suffix='.pdf', sha256=sha256_file(third))
         assert result.disposition == 'parsed'
         assert session._resources.worker.child is child
-        assert session._resources.worker.completed == 2
+        assert session._resources.worker.completed == 3
         assert child.poll() is None
-        root = session._root
     assert child.poll() == 0
-    assert not root.exists()
 
 
-@pytest.mark.parametrize('changed', ['input', 'result'])
-def test_session_rejects_modified_bytes_even_with_the_same_claimed_identity(tmp_path, changed):
+
+def test_session_checks_the_captured_bytes_again_even_for_an_earlier_digest(tmp_path):
     path = fixtures.html(tmp_path / 'guide.html')
     digest = sha256_file(path)
     with extraction.ExtractionSession() as session:
         session.extract(path, suffix='.html', sha256=digest)
-        if changed == 'input':
-            path.write_text('<html><body>Changed</body></html>', encoding='utf-8')
-        else:
-            output, _ = session._results[('.html', digest)]
-            data = json.loads(output.read_text(encoding='utf-8'))
-            data['reason'] = 'Changed'
-            output.write_text(json.dumps(data), encoding='utf-8')
-        with pytest.raises(DocumentExtractionError, match='changed'):
-            session.extract(path, suffix='.html', sha256=digest)
+        path.write_bytes(b'different')
+        changed = session.extract(path, suffix='.html', sha256=digest)
+        assert (changed.reason, changed.cause) == ('source_changed', 'input_changed')
 
 
 def test_session_recycles_decoders_and_deadline_applies_to_each_new_document(tmp_path, monkeypatch):
@@ -71,64 +64,28 @@ def test_session_recycles_decoders_and_deadline_applies_to_each_new_document(tmp
         assert child.poll() is not None
 
 
-_LIMIT_AFTER = '''
-import json, sys
-from daecore.document_extraction import worker
-request, limit_from, served = sys.argv[1], int(sys.argv[2]), 0
-while sys.stdin.buffer.read(1) == b'.':
-    path, suffix, digest, output = json.loads(open(request, 'rb').read())
-    if served >= limit_from:
-        with open(output, 'x', encoding='utf-8') as result:
-            json.dump({'input_sha256': digest, 'document': None, 'disposition': 'limit', 'cause': 'memory',
-                       'reason': 'document extraction memory limit exceeded'}, result)
-    else:
-        worker.extract(path, suffix, digest, output)
-    served += 1
-    sys.stdout.buffer.write(b'.')
-    sys.stdout.buffer.flush()
-'''
-
-
-def test_only_a_fresh_decoder_reports_a_memory_limit(tmp_path, monkeypatch):
-    from daecore.subprocesses import python_command
-
-    first, second = (fixtures.html(tmp_path / f'guide-{index}.html') for index in range(2))
-    second.write_bytes(second.read_bytes() + b'<!-- second -->')
-    # Each fake decoder reports a memory limit after serving one document.
-    monkeypatch.setattr(extraction, 'python_module_command',
-                        lambda _module, request: [*python_command(_LIMIT_AFTER), request, '1'])
+@pytest.mark.parametrize('fault', ['memory', 'limit', 'damaged', 'crash'])
+def test_only_a_fresh_decoders_verdict_counts(tmp_path, monkeypatch, fault):
+    paths = [fixtures.html(tmp_path / f'doc-{i}.html') for i in range(2)]
+    paths[1].write_bytes(paths[1].read_bytes() + b'<!-- different -->')
+    fixtures.answer_with(monkeypatch, f'reused_{fault}')
+    digest = sha256_file(paths[1])
     with extraction.ExtractionSession() as session:
-        session.extract(first, suffix='.html', sha256=sha256_file(first))
+        session.extract(paths[0], suffix='.html', sha256=sha256_file(paths[0]))
         reused = session._resources.worker.child
-        result = session.extract(second, suffix='.html', sha256=sha256_file(second))
-        assert result.disposition == 'parsed'
+        # Removing the capture immediately after its single read also proves a retry uses the same bytes.
+        checked = extraction.open_checked_regular
+
+        @contextmanager
+        def read_once(path):
+            with checked(path) as fd:
+                yield fd
+            path.unlink()
+
+        monkeypatch.setattr(extraction, 'open_checked_regular', read_once)
+        assert session.extract(paths[1], suffix='.html', sha256=digest).disposition == 'parsed'
         assert reused.poll() is not None
         assert session._resources.worker.child.pid != reused.pid
-    monkeypatch.setattr(extraction, 'python_module_command',
-                        lambda _module, request: [*python_command(_LIMIT_AFTER), request, '0'])
-    with extraction.ExtractionSession() as session, pytest.raises(MemoryLimitExceeded, match='memory limit'):
-        session.extract(first, suffix='.html', sha256=sha256_file(first))
-
-
-@pytest.mark.parametrize('when', ['before decoding', 'after decoding'])
-def test_the_decoder_result_volume_must_keep_its_disk_reserve(tmp_path, monkeypatch, when):
-    from daecore import disk_capacity
-    from daecore.input_budget import InputBudgetExceeded
-
-    path = fixtures.html(tmp_path / 'guide.html')
-    read_result = extraction.read_result
-
-    def read_with_full_volume(*args, **kwargs):
-        result = read_result(*args, **kwargs)
-        monkeypatch.setattr(disk_capacity, 'free_bytes', lambda directory: 0)
-        return result
-
-    if when == 'before decoding':
-        monkeypatch.setattr(disk_capacity, 'free_bytes', lambda directory: 0)
-    else:
-        monkeypatch.setattr(extraction, 'read_result', read_with_full_volume)
-    with extraction.ExtractionSession() as session, pytest.raises(InputBudgetExceeded, match='disk'):
-        session.extract(path, suffix='.html', sha256=sha256_file(path))
 
 
 def test_a_reused_decoder_that_died_while_idle_is_replaced(tmp_path):
@@ -145,112 +102,93 @@ def test_a_reused_decoder_that_died_while_idle_is_replaced(tmp_path):
         assert session._resources.worker.child.pid != idle.pid
 
 
-_OVER_LIMIT_BY_NAME = '''
-import json, sys, time
-from daecore.document_extraction import worker
-request, mode = sys.argv[1], sys.argv[2]
-while sys.stdin.buffer.read(1) == b'.':
-    path, suffix, digest, output = json.loads(open(request, 'rb').read())
-    if 'over-limit' not in path:
-        worker.extract(path, suffix, digest, output)
-    elif mode == 'hang':
-        time.sleep(120)
-    else:
-        with open(output, 'x', encoding='utf-8') as result:
-            json.dump({'input_sha256': digest, 'document': None, 'disposition': 'limit',
-                       'reason': 'PDF page limit exceeded (2,000 pages)'}, result)
-    sys.stdout.buffer.write(b'.')
-    sys.stdout.buffer.flush()
-'''
-
-
-@pytest.mark.parametrize('mode', ['limit', 'hang'])
-def test_a_document_over_its_own_limit_leaves_the_session_usable(tmp_path, monkeypatch, mode):
-    from daecore.input_budget import DocumentLimitExceeded
-    from daecore.subprocesses import python_command
-
-    over, after = fixtures.html(tmp_path / 'over-limit.html'), fixtures.html(tmp_path / 'after.html')
-    after.write_bytes(after.read_bytes() + b'<!-- after -->')
-    monkeypatch.setattr(extraction, 'python_module_command',
-                        lambda _module, request: [*python_command(_OVER_LIMIT_BY_NAME), request, mode])
-    monkeypatch.setattr(extraction.limits, 'WORKER_SECONDS', 10.0)
-    with extraction.ExtractionSession() as session:
-        with pytest.raises(DocumentLimitExceeded) as raised:
-            session.extract(over, suffix='.html', sha256=sha256_file(over))
-        assert raised.value.reason == ('document extraction time limit exceeded (10 seconds)' if mode == 'hang'
-                                       else 'PDF page limit exceeded (2,000 pages)')
-        # Only that document's decoder stops; the next document starts a fresh one.
-        assert session._resources.worker.child is None
-        assert session.extract(after, suffix='.html', sha256=sha256_file(after)).disposition == 'parsed'
-
-
-@pytest.mark.parametrize(('mode', 'failure'), [
-    ('hang', 'TimeLimitExceeded'), ('memory', 'MemoryLimitExceeded'), ('crash', 'DecoderCrashed'),
-    ('reply', 'DecoderReplyRefused'), ('unavailable', 'DecoderStartFailed'), ('start', 'DecoderStartFailed'),
+@pytest.mark.parametrize(('mode', 'failure', 'cause'), [
+    ('start', 'DecoderStartFailed', 'decoder_start'),
+    ('missing_ready', 'DecoderStartFailed', 'decoder_start'),
+    ('bad_ready', 'DecoderReplyRefused', 'decoder_reply'),
+    ('unavailable', 'DecoderStartFailed', 'decoder_start'),
+    ('hang', 'TimeLimitExceeded', 'time_limit'),
+    ('late', 'TimeLimitExceeded', 'time_limit'),
+    ('blocked_write', 'TimeLimitExceeded', 'time_limit'),
+    ('split_deadline', 'TimeLimitExceeded', 'time_limit'),
+    ('crash', 'DecoderCrashed', 'decoder_crash'),
+    ('memory', 'MemoryLimitExceeded', 'memory_limit'),
+    ('input_memory', 'MemoryLimitExceeded', 'memory_limit'),
+    ('limit', 'DocumentLimitExceeded', 'file_limit'),
+    ('result_limit', 'DocumentLimitExceeded', 'file_limit'),
+    *[(mode, 'DecoderReplyRefused', 'decoder_reply') for mode in (
+        'reply', 'identity', 'claimed_change', 'bad_json', 'wrong_number', 'oversized',
+        'truncated_header', 'truncated_body')],
 ])
-def test_each_decoder_failure_keeps_its_cause(tmp_path, monkeypatch, mode, failure):
+def test_each_failure_keeps_its_cause_and_the_next_document_starts_clean(tmp_path, monkeypatch, mode, failure, cause):
+    import time
+
     from daecore import input_budget
     from daecore.document_extraction import result
 
     path = fixtures.html(tmp_path / 'guide.html')
-    if mode == 'start':
-        monkeypatch.setattr(extraction, 'python_module_command', lambda *_args: [str(tmp_path / 'no-decoder.exe')])
-    else:
-        fixtures.answer_with(monkeypatch, mode)
-    monkeypatch.setattr(extraction.limits, 'WORKER_SECONDS', 2.0)
-    expected = getattr(input_budget, failure, None) or getattr(result, failure)
-    with extraction.ExtractionSession() as session, pytest.raises(expected) as raised:
-        session.extract(path, suffix='.html', sha256=sha256_file(path))
-    # Typed for the classifier, while today's routes still catch the limit or the decoder failure they knew.
-    assert type(raised.value) is expected
-    assert raised.value.cause == {
-        'hang': 'time_limit', 'memory': 'memory_limit', 'crash': 'decoder_crash', 'reply': 'decoder_reply',
-        'unavailable': 'decoder_start', 'start': 'decoder_start'}[mode]
-
-
-_DAMAGED_AFTER = '''
-import json, sys
-from daecore.document_extraction import worker
-request, damaged_from, served = sys.argv[1], int(sys.argv[2]), 0
-while sys.stdin.buffer.read(1) == b'.':
-    path, suffix, digest, output = json.loads(open(request, 'rb').read())
-    if served >= damaged_from:
-        with open(output, 'x', encoding='utf-8') as result:
-            json.dump({'input_sha256': digest, 'document': None, 'disposition': 'malformed',
-                       'reason': 'malformed_document'}, result)
-    else:
-        worker.extract(path, suffix, digest, output)
-    served += 1
-    sys.stdout.buffer.write(b'.')
-    sys.stdout.buffer.flush()
-'''
-
-
-def test_only_a_fresh_decoder_reports_a_damaged_file(tmp_path, monkeypatch):
-    from daecore.subprocesses import python_command
-
-    first, second = (fixtures.html(tmp_path / f'guide-{index}.html') for index in range(2))
-    second.write_bytes(second.read_bytes() + b'<!-- second -->')
-    # Each stand-in decoder calls every document after its first one damaged.
-    monkeypatch.setattr(extraction, 'python_module_command',
-                        lambda _module, request: [*python_command(_DAMAGED_AFTER), request, '1'])
+    if mode in ('blocked_write', 'split_deadline', 'input_memory'):
+        path.write_bytes(b'x' * (4 * 1024 * 1024))
+    digest = sha256_file(path)
     with extraction.ExtractionSession() as session:
-        session.extract(first, suffix='.html', sha256=sha256_file(first))
-        reused = session._resources.worker.child
-        assert session.extract(second, suffix='.html', sha256=sha256_file(second)).disposition == 'parsed'
-        assert session._resources.worker.child.pid != reused.pid
-    monkeypatch.setattr(extraction, 'python_module_command',
-                        lambda _module, request: [*python_command(_DAMAGED_AFTER), request, '0'])
-    with extraction.ExtractionSession() as session:
-        assert session.extract(first, suffix='.html', sha256=sha256_file(first)).disposition == 'malformed'
+        with monkeypatch.context() as fault:
+            if mode == 'start':
+                fault.setattr(extraction, 'decoder_command', lambda: [str(tmp_path / 'no-decoder.exe')])
+            else:
+                fixtures.answer_with(fault, mode)
+            if mode in ('late', 'blocked_write', 'hang'):
+                fault.setattr(extraction.limits, 'WORKER_SECONDS', .3)
+            if mode == 'split_deadline':
+                fault.setattr(extraction.limits, 'WORKER_SECONDS', .7)
+            if mode == 'missing_ready':
+                fault.setattr(extraction.limits, 'STARTUP_SECONDS', .5)
+            expected = getattr(input_budget, failure, None) or getattr(result, failure)
+            started = time.monotonic()
+            with pytest.raises(expected) as raised:
+                session.extract(path, suffix='.html', sha256=digest)
+            assert type(raised.value) is expected and raised.value.cause == cause
+            if mode == 'result_limit':
+                assert 'result byte limit' in raised.value.reason
+            if mode in ('blocked_write', 'missing_ready', 'late', 'oversized'):
+                assert time.monotonic() - started < 10
+            if session._resources.worker:
+                assert session._resources.worker.child is None
+        after = fixtures.html(tmp_path / 'after.html')
+        assert session.extract(after, suffix='.html', sha256=sha256_file(after)).disposition == 'parsed'
 
 
 def test_bytes_that_change_while_decoded_say_so(tmp_path):
     path = fixtures.html(tmp_path / 'guide.html')
     with extraction.ExtractionSession() as session:
-        # The decoder reads bytes other than the ones the parent fingerprinted.
+        # The checked copy differs from the bytes the capture fingerprinted.
         changed = session.extract(path, suffix='.html', sha256='0' * 64)
     assert (changed.disposition, changed.reason, changed.cause) == ('malformed', 'source_changed', 'input_changed')
+
+
+@pytest.mark.parametrize('fault,cause', [
+    ('reply', 'decoder_reply'), ('ready_reply', 'decoder_reply'), ('unknown_reply', 'decoder_reply'),
+    ('hang', 'time_limit'),
+])
+def test_a_refused_reply_or_elapsed_deadline_on_a_used_stream_is_final(tmp_path, monkeypatch, fault, cause):
+    from daecore.document_extraction.result import DecoderReplyRefused
+
+    path = fixtures.html(tmp_path / 'guide.html')
+    digest = sha256_file(path)
+    with extraction.ExtractionSession() as session:
+        with monkeypatch.context() as inject:
+            fixtures.answer_with(inject, f'reused_{fault}')
+            assert session.extract(path, suffix='.html', sha256=digest).disposition == 'parsed'
+            child = session._resources.worker.child
+            if fault == 'hang':
+                inject.setattr(extraction.limits, 'WORKER_SECONDS', .5)
+            with pytest.raises((TimeLimitExceeded, DecoderReplyRefused)) as raised:
+                session.extract(path, suffix='.html', sha256=digest)
+            assert raised.value.cause == cause
+            assert child.poll() is not None
+        after = fixtures.pdf(tmp_path / 'after.pdf')
+        assert session.extract(after, suffix='.pdf', sha256=sha256_file(after)).disposition == 'parsed'
+    with pytest.raises(DocumentExtractionError, match='session is closed'):
+        session.extract(path, suffix='.html', sha256=digest)
 
 
 def test_a_copy_cleanup_failure_is_not_hidden_by_a_handled_exception(monkeypatch):
@@ -282,14 +220,11 @@ def test_distinct_sessions_never_keep_two_decoder_heaps_alive(tmp_path):
 
 
 def test_failed_stop_keeps_the_worker_owned_for_cleanup_retry(tmp_path, monkeypatch):
-    from daecore.subprocesses import python_command
-
     path = fixtures.html(tmp_path / 'guide.html')
     session = extraction.ExtractionSession()
     try:
         with monkeypatch.context() as fault:
-            fault.setattr(extraction, 'python_module_command', lambda *_: python_command(
-                'import sys,time; sys.stdin.buffer.read(1); time.sleep(60)'))
+            fixtures.answer_with(fault, 'hang')
             fault.setattr(extraction.limits, 'WORKER_SECONDS', .01)
             fault.setattr(extraction, 'stop_process_tree',
                           lambda child, failure: failure.add_note('injected cleanup refusal'))
@@ -300,19 +235,17 @@ def test_failed_stop_keeps_the_worker_owned_for_cleanup_retry(tmp_path, monkeypa
             assert child is not None and child.poll() is None
             assert any('time limit' in note for note in caught.value.__notes__)
             assert any('cleanup failed' in note for note in caught.value.__notes__)
-            assert session._root.is_dir()
             assert session._cleanup.alive
     finally:
         session.close()
     assert child.poll() is not None
-    assert not session._root.exists()
 
 
 def test_failed_finalizer_keeps_leases_until_the_next_decoder_retries_stop(tmp_path, monkeypatch):
     path = fixtures.html(tmp_path / 'guide.html')
-    session = extraction.ExtractionSession()
+    released = []
+    session = extraction.ExtractionSession(on_close=lambda: released.append(True))
     session.extract(path, suffix='.html', sha256=sha256_file(path))
-    root = session._root
     worker = session._resources.worker
     child = worker.child
     try:
@@ -324,7 +257,7 @@ def test_failed_finalizer_keeps_leases_until_the_next_decoder_retries_stop(tmp_p
                 session._cleanup()
             assert not session._cleanup.alive
             del session
-            assert root.is_dir()
+            assert not released
             with extraction.ExtractionSession() as blocked:
                 with pytest.raises(DocumentExtractionError, match='stop refusal'):
                     blocked.extract(path, suffix='.html', sha256=sha256_file(path))
@@ -332,7 +265,7 @@ def test_failed_finalizer_keeps_leases_until_the_next_decoder_retries_stop(tmp_p
         with extraction.ExtractionSession() as next_session:
             next_session.extract(path, suffix='.html', sha256=sha256_file(path))
             assert child.poll() is not None
-            assert not root.exists()
+            assert released == [True]
     finally:
         worker.close()
 
@@ -341,7 +274,6 @@ def test_failed_finalizer_keeps_leases_until_the_next_decoder_retries_stop(tmp_p
 def test_a_checked_copy_is_kept_until_its_decoder_finishes(tmp_path, monkeypatch, failed_stop):
     from daecore.config import load_config
     from daecore.retrieval.build.source_selection import live_sources
-    from daecore.subprocesses import python_command
     from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
     from tests._authority_fixtures import sync_authority_with_registry
 
@@ -369,8 +301,7 @@ def test_a_checked_copy_is_kept_until_its_decoder_finishes(tmp_path, monkeypatch
     try:
         with monkeypatch.context() as fault:
             if failed_stop:
-                fault.setattr(extraction, 'python_module_command', lambda *_: python_command(
-                    'import sys,time; sys.stdin.buffer.read(1); time.sleep(60)'))
+                fixtures.answer_with(fault, 'hang')
                 fault.setattr(extraction.limits, 'WORKER_SECONDS', .01)
                 fault.setattr(extraction, 'stop_process_tree',
                               lambda child, failure: failure.add_note('injected cleanup refusal'))

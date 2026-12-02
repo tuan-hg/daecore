@@ -346,20 +346,41 @@ def test_spanning_cells_count_toward_the_decoders_cell_limit(monkeypatch):
 
 # A reply outside the native form; one that says it read text yet holds none; and one that reports a limit yet
 # gives the document.
-@pytest.mark.parametrize('answer', ['unformed', 'textless', 'limit_with_document'])
+@pytest.mark.parametrize('answer', ['unformed', 'textless', 'limit_with_document', 'oversized', 'truncated_body'])
 @pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
 def test_a_decoder_result_outside_the_form_records_an_attempt_and_keeps_the_last_passages(tmp_path, monkeypatch,
                                                                                          answer):
     """The ingestion step reads the refusal as the decoder's fault of the moment, never as the file's content."""
+    from daecore.document_extraction import decoder_copy
     from tests._helpers import extracted_documents as fixtures
     from tests.indexing.test_file_ingest import _ingest, _workspaces
 
     root = _workspaces(tmp_path, **{'ws-a': {'guide.html': fixtures.html(tmp_path / 'guide.html').read_bytes()}})['ws-a']
     (root / 'docs' / 'guide.html').write_bytes(b'<html><body><h1>Changed</h1><p>New words.</p></body></html>')
-    fixtures.answer_with(monkeypatch, answer)
+    # Hold the surrounding session open across both reads. A refused frame or native result retires its stream.
+    with decoder_copy():
+        fixtures.answer_with(monkeypatch, answer)
+        result = _ingest(root, 'guide.html')
+        assert (result.action, result.cause) == ('attempt', 'decoder_reply')
+        assert result.row.stored_fingerprint == result.row.verdict_fingerprint != result.row.attempt_fingerprint
+        fixtures.answer_with(monkeypatch, 'ok')
+        assert _ingest(root, 'guide.html').action == 'indexed'
+
+
+@pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+def test_a_valid_reply_reporting_the_result_limit_leaves_the_changed_file_out(tmp_path, monkeypatch):
+    from tests._helpers import extracted_documents as fixtures
+    from tests.indexing.test_file_ingest import _ingest, _stored, _workspaces
+
+    raw = fixtures.html(tmp_path / 'guide.html').read_bytes()
+    root = _workspaces(tmp_path, **{'ws-a': {'guide.html': raw}})['ws-a']
+    assert _stored(root, 'guide.html')['chunks']
+    (root / 'docs' / 'guide.html').write_bytes(raw + b'<!-- changed -->')
+    fixtures.answer_with(monkeypatch, 'result_limit')
     result = _ingest(root, 'guide.html')
-    assert (result.action, result.cause) == ('attempt', 'decoder_reply')
-    assert result.row.stored_fingerprint == result.row.verdict_fingerprint != result.row.attempt_fingerprint
+    assert (result.action, result.cause) == ('left_out', 'file_limit')
+    assert 'result byte limit' in result.row.detail
+    assert _stored(root, 'guide.html')['chunks'] == []
 
 
 _PARAGRAPH = 'Page 1 of the report lists the totals.'

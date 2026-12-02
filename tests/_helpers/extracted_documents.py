@@ -164,55 +164,13 @@ def native_outline(format: str, heading: str, body: str, location: dict):
     return explicit_text_outline(read_native(builder.finish(), format=format, input_digest=bytes(32), stem='native'))
 
 
-# A stand-in decoder that answers each request in one way, chosen by name: `crash` ends the process, `hang`
-# outlasts the deadline, `memory` reports the memory limit, `reply` answers what the parent refuses,
-# `unavailable` cannot load its reader, `unformed` answers a document outside the native form, `textless` says
-# it read text and gives a document with none, `limit_with_document` reports a limit yet gives the document,
-# and any other name decodes for real.
-ANSWERING_DECODER = '''
-import json, sys, time
-request, mode = sys.argv[1], sys.argv[2]
-if mode == 'unavailable':
-    sys.modules['lxml'] = sys.modules['lxml.etree'] = None
-from daecore.document_extraction import worker
-while sys.stdin.buffer.read(1) == b'.':
-    path, suffix, digest, output = json.loads(open(request, 'rb').read())
-    if len(sys.argv) > 3:
-        with open(sys.argv[3], 'a', encoding='utf-8') as calls:
-            print(mode, file=calls)
-    if mode == 'crash':
-        sys.exit(9)
-    if mode == 'hang':
-        time.sleep(120)
-    if mode in ('memory', 'reply'):
-        with open(output, 'x', encoding='utf-8') as result:
-            json.dump({'input_sha256': digest, 'document': None, 'disposition': 'limit',
-                       'cause': 'memory', 'reason': 'document extraction memory limit exceeded (512 MiB)'}
-                      if mode == 'memory' else {'input_sha256': digest, 'disposition': 'parsed'}, result)
-    elif mode in ('unformed', 'textless', 'limit_with_document'):
-        worker.extract(path, suffix, digest, output)
-        with open(output, encoding='utf-8') as result:
-            payload = json.load(result)
-        if mode == 'unformed':
-            payload['document']['units'][0]['end'] = 10 ** 9
-        elif mode == 'textless':
-            payload['document'].update(text='', units=[], links=[], anchors=[], notes=[])
-        else:
-            payload.update(disposition='limit', reason='document page limit exceeded')
-        with open(output, 'w', encoding='utf-8') as result:
-            json.dump(payload, result)
-    else:
-        worker.extract(path, suffix, digest, output)
-    sys.stdout.buffer.write(b'.')
-    sys.stdout.buffer.flush()
-'''
-
-
 def answer_with(monkeypatch, mode: str, *, calls: Path | None = None) -> None:
-    """Start each decoder from here on as the stand-in that answers in ``mode``."""
+    """Replace the launched process, keeping the parent's complete transport and cleanup route."""
     from daecore.document_extraction import session
     from daecore.subprocesses import python_command
 
     args = [mode] if calls is None else [mode, str(calls)]
-    monkeypatch.setattr(session, 'python_module_command',
-                        lambda _module, request: [*python_command(ANSWERING_DECODER), request, *args])
+    # Isolated imports include the source directory. Select this test script by absolute path.
+    peer = Path(__file__).with_name('decoder_peer.py')
+    monkeypatch.setattr(session, 'decoder_command', lambda: [
+        *python_command(f'import runpy; runpy.run_path({str(peer)!r}, run_name="__main__")'), *args])

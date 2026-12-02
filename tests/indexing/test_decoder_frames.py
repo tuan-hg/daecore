@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from daecore.document_extraction import frames, session
+from daecore.file_hash import sha256_file
+from daecore.input_budget import DocumentLimitExceeded
+from tests._helpers import extracted_documents as fixtures
+
+
+def test_request_contains_only_format_number_length_and_captured_bytes(tmp_path, monkeypatch):
+    path = fixtures.html(tmp_path / 'private-file-name.html')
+    digest, raw = sha256_file(path), path.read_bytes()
+    opened = []
+    checked = session.open_checked_regular
+
+    @contextmanager
+    def remove_after_read(target):
+        opened.append(target)
+        with checked(target) as fd:
+            yield fd
+        target.unlink()
+
+    sent = []
+    send = frames.send
+
+    def record(stream, tag, number, body):
+        wire = io.BytesIO()
+        send(wire, tag, number, body)
+        sent.append(wire.getvalue())
+        send(stream, tag, number, body)
+
+    monkeypatch.setattr(session, 'open_checked_regular', remove_after_read)
+    monkeypatch.setattr(frames, 'send', record)
+    with session.ExtractionSession() as decoder:
+        result = decoder.extract(path, suffix='.html', sha256=digest)
+    assert opened == [path] and not path.exists()
+    assert sent == [frames.HEADER.pack(b'.html', 1, len(raw)) + raw]
+    assert result.disposition == 'parsed' and fixtures.TEXT in result.document['text']
+
+
+def test_regular_file_and_per_format_limits_are_checked_before_launch(tmp_path, monkeypatch):
+    from daecore import input_budget
+
+    monkeypatch.setattr(input_budget, 'HTML_INPUT_BYTES', 2)
+    html = fixtures.html(tmp_path / 'guide.html')
+    with session.ExtractionSession() as decoder:
+        result = decoder.extract(tmp_path, suffix='.html', sha256='0' * 64)
+        assert (result.disposition, result.reason) == ('malformed', 'malformed_document')
+        with pytest.raises(DocumentLimitExceeded, match='input byte limit exceeded') as raised:
+            decoder.extract(html, suffix='.HTM', sha256=sha256_file(html))
+        assert raised.value.cause == 'file_limit' and decoder._resources.worker is None
+        pdf = fixtures.pdf(tmp_path / 'good.pdf')
+        assert decoder.extract(pdf, suffix='.pdf', sha256=sha256_file(pdf)).disposition == 'parsed'
+
+
+def test_oversized_declaration_is_refused_without_a_body_read():
+    class HeaderOnly(io.BytesIO):
+        def read(self, size):
+            assert size == frames.HEADER.size and self.tell() == 0
+            return super().read(size)
+
+    source = HeaderOnly(frames.HEADER.pack(frames.RESULT, 1, frames.limits.RESULT_BYTES + 1))
+    with pytest.raises(frames.InvalidFrame, match='byte limit'):
+        frames.receive(source, frames.RESULT, 1)
+
+
+@pytest.mark.parametrize('tag,number,size', [(b'.html', 1, 0xffffffff), (b'.pdf', 2, 0), (b'unknown', 1, 0)])
+def test_real_decoder_stops_at_a_refused_request_header(tag, number, size):
+    with subprocess.Popen(session.decoder_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as child:
+        try:
+            frames.receive(child.stdout, frames.READY, 0)
+            child.stdin.write(frames.HEADER.pack(tag, number, size))
+            child.stdin.flush()
+            # Stdin stays open. A reader waiting for the body instead of refusing its header would hang.
+            assert child.wait(timeout=5) != 0
+            assert child.stdout.read() == b''
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def test_real_decoder_imports_only_reader_modules_after_reading_each_format(tmp_path):
+    # Run the production entry and record its module inventory on exit, outside the protocol.
+    command = session.decoder_command()
+    entry = command.index(str(Path(session.__file__).with_name('entry.py')))
+    script = """
+import atexit, json, os, runpy, sys
+writes = []
+def opened(event, args):
+    if event == 'open' and args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC):
+        writes.append(str(args[0]))
+sys.addaudithook(opened)
+def report():
+    modules = sorted(m for m in sys.modules if m.split('.')[0] == 'daecore')
+    print(json.dumps([modules, writes]), file=sys.stderr)
+atexit.register(report)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+    requests = io.BytesIO()
+    for number, name in enumerate(('pdf', 'html', 'docx', 'pptx'), 1):
+        path = getattr(fixtures, name)(tmp_path / ('guide.' + name))
+        frames.send(requests, ('.' + name).encode(), number, path.read_bytes())
+    result = subprocess.run([*command[:entry], '-c', script, *command[entry:]], input=requests.getvalue(),
+                            capture_output=True, timeout=30, check=True)
+    replies = io.BytesIO(result.stdout)
+    frames.receive(replies, frames.READY, 0)
+    for number in range(1, 5):
+        assert json.loads(frames.receive(replies, frames.RESULT, number))['disposition'] == 'parsed'
+    assert replies.read() == b''
+    actual, writes = json.loads(result.stderr.splitlines()[-1])
+    assert writes == []
+    assert actual == sorted({
+        'daecore', 'daecore.document_extraction', 'daecore.document_extraction.frames',
+        'daecore.document_extraction.limits', 'daecore.document_extraction.office',
+        'daecore.document_extraction.providers', 'daecore.document_extraction.worker', 'daecore.document_formats',
+        'daecore.documents', 'daecore.documents._html', 'daecore.documents._markdown',
+        'daecore.documents._raw_positions', 'daecore.documents.links', 'daecore.documents.model',
+        'daecore.documents.native', 'daecore.documents.ranges', 'daecore.documents.sections', 'daecore.documents.text',
+        'daecore.evidence_identity', 'daecore.input_budget', 'daecore.text_decoding',
+    })
