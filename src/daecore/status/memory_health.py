@@ -127,7 +127,7 @@ def _names(store, config) -> dict:
 
 
 def _composition(store, now) -> dict:
-    """Saved memory by tier and use, imports by agent, and how much cites a source."""
+    """Saved memory, imports by agent, and how much cites a source."""
     from daecore.memory.consent import consent_state
     from daecore.memory.store import empty_inventory_counts
 
@@ -137,7 +137,7 @@ def _composition(store, now) -> dict:
     cited = (_stats(store, {'where': {'id_prefix': ['mem_']}, 'reports': ['citations']})['citations']['cited']
              if store else 0)
     return {
-        'saved': {key: saved[key] for key in ('current', 'long_term', 'short_term', 'active', 'dormant')},
+        'saved': {'current': saved['current']},
         'imported': counts['imported']['usable'],
         'providers': [{'name': provider['name'], 'count': provider['usable']}
                       for provider in counts['providers'].values() if provider['usable']],

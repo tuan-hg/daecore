@@ -28,7 +28,7 @@ Local models
                   (CUDA)
 
 Memory
-         saved  982 · 24 long-term · 958 short-term
+         saved  982
   agent memory  266 · Claude Code 200 · Codex 66
 
 Workspaces

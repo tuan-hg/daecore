@@ -18,7 +18,6 @@ def _coordinate_vector(result: dict[str, Any]) -> dict[str, Any]:
         'origin_subtype',
         'governance',
         'corpus_state',
-        'attention',
     ):
         value = result.get(name)
         if value is not None:

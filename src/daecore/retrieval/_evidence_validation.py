@@ -14,7 +14,6 @@ from ._contract_primitives import (
     closed_keys,
     exact_keys,
     integer,
-    nullable_object,
     nullable_string,
     require_object,
 )
@@ -118,7 +117,6 @@ def _item_content(item):
         nullable_string(item.get(field), field=f'retrieval item {field}')
     if not isinstance(item.get('excerpt'), str):
         raise RetrievalContractError('retrieval item excerpt must be a string')
-    nullable_object(item.get('lifecycle'), field='retrieval item lifecycle')
     if not isinstance(item.get('annotations'), list):
         raise RetrievalContractError('retrieval item annotations must be an array')
     require_object(item.get('evidence'), field='retrieval item evidence')

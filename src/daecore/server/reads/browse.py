@@ -111,8 +111,7 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
                 creator = facts.created_by
                 item.update(created_by={'client': creator.client if creator else None,
                                         'model': creator.model if creator else None},
-                            classification=facts.classification, citations=facts.citations,
-                            lifecycle=facts.lifecycle, tier=facts.tier)
+                            classification=facts.classification, citations=facts.citations)
             # A retired revision says when it stopped being current and what replaced it.
             if not facts.current:
                 item.update(invalid_at=shown_time(facts.invalid_at, 'instant', calendar),

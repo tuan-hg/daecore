@@ -184,14 +184,14 @@ def test_asking_an_imported_memory_for_owned_history_says_why_it_is_absent(serve
                          metadata={'_daecore_source_id': consent_state()['imported:codex']['source_id']})
     set_exact_record_state(store, [record])
 
-    asked = rendered(tools['inspect'](id=record.id, include=['lifecycle_details', 'events']))
+    asked = rendered(tools['inspect'](id=record.id, include=['lineage', 'events']))
 
-    assert asked['outcome'] == 'served' and 'lifecycle_details' not in asked and 'events' in asked
+    assert asked['outcome'] == 'served' and 'lineage' not in asked and 'events' in asked
     assert asked['notices'] == [{'code': 'sections_not_applicable', 'message': OWNED_ONLY_NOTE}]
     # Only a request for such a section gets the notice.
     assert 'notices' not in rendered(tools['inspect'](id=record.id, include=['events']))
     owned = store.remember('An owned memory with no corrections.').record
-    assert 'notices' not in rendered(tools['inspect'](id=owned.id, include=['lineage', 'lifecycle_details']))
+    assert 'notices' not in rendered(tools['inspect'](id=owned.id, include=['lineage']))
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

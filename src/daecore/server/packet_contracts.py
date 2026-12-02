@@ -189,8 +189,6 @@ class BrowseItem(MemoryReadFacts, total=False):
     created_by: dict[str, Any]
     classification: str | None
     citations: int
-    lifecycle: str
-    tier: str
     named_file: str
     named_file_match: FileNameMatch
     # The note whose words matched contains, when the memory's own text did not.
@@ -779,7 +777,6 @@ class InspectionPayload(TypedDict, total=False):
     document: dict[str, Any]
     events: dict[str, Any]
     annotations: dict[str, Any]
-    lifecycle: dict[str, Any] | None
     delivered_queries: dict[str, Any] | None
     lineage: dict[str, Any] | None
     # A passage's note; an imported memory's absent history is OWNED_ONLY_NOTE.

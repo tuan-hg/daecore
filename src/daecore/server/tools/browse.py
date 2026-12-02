@@ -138,10 +138,8 @@ def browse(
     - Records that cannot carry a `where` key are left out.
     - A whole document (`doc_`) is read only when `id_prefix` names it;
       `contains` then searches its whole text.
-    - `state` is `current` unless given. `lifecycle` and `tier` belong to
-      current owned memory; `dormant` means outside the working set, not
-      wrong or erased. `inapplicable` selects records a field cannot
-      describe.
+    - `state` is `current` unless given. `inapplicable` selects records a
+      field cannot describe.
     - `contains` matches words in a record's own text or one note
       (`matched_note`), ignoring case, accents and punctuation; a word with
       `_`, `.`, `/` or `-` matches only as that whole identifier. `match` is
@@ -173,7 +171,7 @@ def browse(
       `by` a number, largest first unless `desc` is false, among the kinds
       of record that carry it. For how a decision changed, use
       `oldest_first` with `state` `all`.
-    - `include`: `record_facts` adds citation count, lifecycle and tier;
+    - `include`: `record_facts` adds citation count;
       `link_counts`, each condition's `items` and `occurrences`;
       `full_text`, whole bodies and fewer items per page; `totals` sizes the
       listing exactly, or says why it cannot; past about 60, narrow by date

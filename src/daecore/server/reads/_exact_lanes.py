@@ -23,7 +23,6 @@ from ._exact_population import (
     MemoryColumns,
     MemoryPopulation,
     corpus_rows,
-    lifecycle_and_tier,
     matched_note,
     passage_body,
 )
@@ -33,14 +32,14 @@ from ._exact_types import Creator, ExactMatch, Omission, Position, RecordFacts
 class MemoryLane:
     name = 'memory'
 
-    def __init__(self, snapshot, request, selection, *, now_text, matcher, positions):
+    def __init__(self, snapshot, request, selection, *, matcher, positions):
         from daecore.memory.policy import record_is_consented
         from daecore.memory.read_facts import MemoryRead
         from daecore.retrieval.name_history import current_name_support
         from daecore.server.reads.links import support_view
 
         self.snapshot, self.request = snapshot, request
-        self.now_text, self.matcher = now_text, matcher
+        self.matcher = matcher
         self.positions = positions
         self.memory_read = MemoryRead(snapshot.reader, citations=support_view(
             snapshot.searcher.conn if snapshot.searcher is not None else None,
@@ -49,7 +48,7 @@ class MemoryLane:
             admit=lambda record: record_is_consented(record, snapshot.policy['consent']))
         self.link_read = snapshot.link_read(request.where, selection, counting='link_counts' in request.include)
         self.name_read = snapshot.name_read(request.where)
-        self.population = MemoryPopulation(snapshot, request.where, now_text, self.link_read, self.name_read)
+        self.population = MemoryPopulation(snapshot, request.where, self.link_read, self.name_read)
 
     def fetch(self, after, size, *, sized=False):
         return self.population.rows(
@@ -125,7 +124,6 @@ class MemoryLane:
         owned = str(row['origin']) == 'authored'
         roles = evidence_roles({'facet_posteriors': json.loads(row['facet_posteriors']) if row['facet_posteriors'] else None,
                                 'classifier_version': row['classifier_version'], 'tau_version': row['tau_version']})
-        lifecycle, tier = lifecycle_and_tier(row, owned=owned, now_text=self.now_text)
         recorded_at, time_basis = recorded_time(record.origin, record.created_at, record.metadata)
         return RecordFacts(
             kind='owned_memory' if owned else 'source_projection', recorded_at=recorded_at,
@@ -140,7 +138,6 @@ class MemoryLane:
                                                  labeled=row['label_input_digest'] is not None).value
                             if snapshot.labels_readable else None),
             citations=int(row['citation_count'] or 0) if owned else None,
-            lifecycle=lifecycle if owned else None, tier=tier if owned else None,
             invalid_at=format_time(record.invalid_at) if record.invalid_at else None,
             memory_revision=observation.memory_revision,
             memory_facts=self.memory_read.facts(observation),

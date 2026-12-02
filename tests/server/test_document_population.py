@@ -103,13 +103,11 @@ def test_a_records_file_is_read_through_every_unit_it_holds(served):
     assert listed['full_text'] == [{'id': shown(document_id(WS, 'data.jsonl')), 'content': content}]
 
 
-@pytest.mark.parametrize('field', ['lifecycle', 'tier', 'retired_how'])
-def test_a_document_is_among_the_records_a_memory_fact_cannot_describe(served, field):
-    """The facts of memory are inapplicable to a file, so that value counts and lists it."""
-    value = ['inapplicable'] if field == 'retired_how' else 'inapplicable'
-    where = {**DOCUMENTS, 'state': 'all', field: value}
-    counted = _counted(served, {**DOCUMENTS, 'state': 'all'}, group=[field])
-    assert _buckets(counted, field) == {'inapplicable': 3}
+def test_a_document_is_among_the_records_a_memory_fact_cannot_describe(served):
+    """A file has no retirement, so the inapplicable bucket counts and lists it."""
+    where = {**DOCUMENTS, 'state': 'all', 'retired_how': ['inapplicable']}
+    counted = _counted(served, {**DOCUMENTS, 'state': 'all'}, group=['retired_how'])
+    assert _buckets(counted, 'retired_how') == {'inapplicable': 3}
     assert len(_listed(served, where)['items']) == _counted(served, where)['totals']['doc_'] == 3
 
 
@@ -123,7 +121,7 @@ def test_a_retired_selection_holds_no_document_and_says_which_kinds_it_read(serv
 def test_a_condition_no_document_carries_is_refused_when_only_documents_are_asked():
     resolve = {'resolve_workspace': lambda name: name}
     with pytest.raises(FilterError, match='can hold only for mem_ and imp_ records, and id_prefix names doc_'):
-        compile_filters({**DOCUMENTS, 'lifecycle': 'active'}, **resolve)
+        compile_filters({**DOCUMENTS, 'state': 'all', 'retired_how': ['replaced']}, **resolve)
     with pytest.raises(FilterError, match='named_file can hold only for mem_ and imp_ records, and id_prefix names corp_ and doc_'):
         compile_filters({'id_prefix': ['corp_', 'doc_'], 'named_file': 'guide.md'}, **resolve)
     with pytest.raises(FilterError, match='source_provider can hold only for imp_ records, and id_prefix names corp_ and doc_; '

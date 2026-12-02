@@ -28,7 +28,7 @@ REPORT = {
                   'counts': {'needs_rechecking': 6, 'gone': 2, 'changed': 4, 'unresolved': 0, 'moved': 0, 'pending': 0,
                              'current': 20, 'checked': 26}},
     'composition': {'state': 'available',
-                    'saved': {'current': 40, 'long_term': 10, 'short_term': 30, 'active': 25, 'dormant': 15},
+                    'saved': {'current': 40},
                     'imported': 12, 'providers': [{'name': 'Claude Code', 'count': 12}], 'usable': 52, 'cited': 6},
     'age': {'state': 'available', 'buckets': [{'from_days': 0, 'to_days': 7, 'count': 10},
                                               {'from_days': 7, 'to_days': 30, 'count': 0},
@@ -163,9 +163,9 @@ def test_zero_counts_are_never_mentioned():
 
 def test_composition_reads_as_plain_counts():
     lines = _screen()
-    assert '          saved  40 · 10 long-term · 30 short-term' in lines
+    assert '          saved  40' in lines
     assert '   agent memory  12 · Claude Code 12' in lines
-    assert '         in use  25 active · 15 dormant (still searchable)' in lines
+    assert not any(line.strip().startswith('in use') for line in lines)
     assert '  cite a source  6 of 40 saved (15%)' in lines
 
 

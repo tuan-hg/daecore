@@ -10,6 +10,7 @@ import pytest
 
 from daecore.memory.erasure_selection import ForgetError, decode_filter
 from daecore.memory.filter_request import compile_filters
+from daecore.memory.filtering import FilterError
 from daecore.memory.forget import (
     execute_due_forgets,
     find_request,
@@ -41,7 +42,6 @@ def population(tmp_path):
     ({'contributed_by': {'client': 'cursor', 'model': 'Example Model', 'action': 'annotated'}}, {'b'}),
     ({'contains': 'as_of', 'match': 'phrase'}, {'a'}),
     ({'recorded_from': '2026-08-29', 'recorded_to': '2026-08-29'}, {'a'}),
-    ({'lifecycle': 'active', 'tier': 'short'}, {'a', 'b'}),
 ])
 def test_filters_agree_with_browse_and_statistics_without_an_index(population, filters, expected):
     config, store = population
@@ -77,7 +77,7 @@ def test_filters_agree_with_browse_and_statistics_without_an_index(population, f
     assert {match.id for match in read_exact_page(Request(compiled), **deps).matches} == expected_ids
     stats = fetch_stats(Request(compiled), **deps)
     assert stats['complete'] and stats['totals']['mem_'] == len(expected_ids)
-    plan = plan_forget(config, filters=filters, now=_NOW)
+    plan = plan_forget(config, filters=filters)
     assert set(plan.record_ids) == expected_ids
     assert plan.direct_match_count == len(expected_ids) and plan.historical_count == 0
 
@@ -108,28 +108,22 @@ def test_contributor_reads_follow_the_decision_even_without_a_writer_on_its_time
     assert {match.id for match in read_exact_page(request, **deps).matches} == {target.id}
     stats = fetch_stats(request, **deps)
     assert stats['complete'] and stats['totals']['mem_'] == 1
-    plan = plan_forget(config, filters=filters, now=_NOW)
+    plan = plan_forget(config, filters=filters)
     assert plan.direct_match_count == 1 and set(plan.record_ids) == {target.id}
 
 
-@pytest.mark.parametrize('filters', [{'lifecycle': 'active'}, {'tier': 'short'}])
-def test_a_lifecycle_or_tier_filter_selects_current_memories_in_any_state(population, filters):
-    """A retired memory keeps deadlines it no longer follows; browse, statistics and forget read them alike."""
+@pytest.mark.parametrize('filters', [
+    {'lifecycle': 'active'}, {'tier': 'short'},
+    {'state': 'all', 'lifecycle': 'dormant'}, {'created_by': {'client': 'cursor'}, 'tier': 'long'},
+])
+def test_retired_state_filters_refuse_before_any_plan(population, filters):
+    """The lifecycle states are gone, so their names are unknown fields, alone or beside a valid one."""
     config, store = population
-    current = make_record('current wording', created_at=_NOW, updated_at=_NOW, dormant_at=datetime(2100, 1, 1, tzinfo=UTC))
-    retired = make_record('older wording', created_at=_NOW, updated_at=_NOW, successor=current, invalid_at=_NOW,
-                          dormant_at=datetime(2100, 1, 1, tzinfo=UTC))
-    commit_test_records(store.database, [current, retired])
-    filters = {'state': 'all', **filters}
-    compiled = compile_filters({'id_prefix': ['mem_'], **filters}, resolve_workspace=lambda value: value)
-    deps = dict(searcher=None, memory_database=store.database, selection=CorpusWorkspaceSelection.pinned(),
-                policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
-    assert {match.id for match in read_exact_page(Request(compiled), **deps).matches} == {current.id}
-    assert fetch_stats(Request(compiled), **deps)['totals']['mem_'] == 1
-    plan = plan_forget(config, filters=filters, now=_NOW)
-    # The retired wording goes as history of the memory that matched, never as a match of its own.
-    assert (plan.direct_match_count, plan.historical_count) == (1, 1)
-    assert set(plan.record_ids) == {current.id, retired.id}
+    store.remember('unrelated owned memory', now=_NOW)
+    with pytest.raises(FilterError, match='unknown field'):
+        compile_filters({'id_prefix': ['mem_'], **filters}, resolve_workspace=lambda value: value)
+    with pytest.raises(ForgetError, match='unknown field'):
+        plan_forget(config, filters=filters)
 
 
 def test_a_forget_date_filter_selects_local_days_as_browse_does(population, monkeypatch):
@@ -153,31 +147,9 @@ def test_a_forget_date_filter_selects_local_days_as_browse_does(population, monk
     deps = dict(searcher=None, memory_database=store.database, selection=CorpusWorkspaceSelection.pinned(),
                 policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
     assert {match.id for match in read_exact_page(Request(compiled), **deps).matches} == {evening.id}
-    assert set(plan_forget(config, filters=filters, now=_NOW).record_ids) == {evening.id}
+    assert set(plan_forget(config, filters=filters).record_ids) == {evening.id}
     with pytest.raises(ForgetError, match='no owned memory matches'):
-        plan_forget(config, filters={'recorded_from': '2026-08-29', 'recorded_to': '2026-08-29'}, now=_NOW)
-
-
-def test_a_stored_tier_this_version_cannot_read_belongs_to_neither_tier(population):
-    """A retired pin is neither short nor long, so a tier erasure refuses rather than choose."""
-    config, store = population
-    pinned = make_record('pinned before pins were retired', dormant_at=datetime(2100, 1, 1, tzinfo=UTC))
-    ordinary = make_record('ordinary short memory', dormant_at=datetime(2100, 1, 1, tzinfo=UTC))
-    commit_test_records(store.database, [pinned, ordinary])
-    conn = store.database._connection()
-    conn.execute("UPDATE records SET tier_mode='pinned_long' WHERE id=?", (pinned.id,))
-    conn.commit()
-    deps = dict(searcher=None, memory_database=store.database, selection=CorpusWorkspaceSelection.pinned(),
-                policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
-    for tier, expected in (('short', {ordinary.id}), ('long', set())):
-        compiled = compile_filters({'id_prefix': ['mem_'], 'tier': tier}, resolve_workspace=lambda value: value)
-        assert {match.id for match in read_exact_page(Request(compiled), **deps).matches} == expected
-        with pytest.raises(ForgetError, match='tier membership is unknown for 1 record'):
-            plan_forget(config, filters={'tier': tier}, now=_NOW)
-    assert plan_forget(config, reference=pinned.id, now=_NOW).record_ids == (pinned.id,)
-    # Statistics say they could not read a record instead of failing outright.
-    stats = fetch_stats(Request(compile_filters({'id_prefix': ['mem_']}, resolve_workspace=lambda value: value)), **deps)
-    assert not stats['complete'] and stats['reason'] == 'a memory record could not be read'
+        plan_forget(config, filters={'recorded_from': '2026-08-29', 'recorded_to': '2026-08-29'})
 
 
 def test_a_stored_pin_event_is_an_integrity_failure_of_that_record(population):
@@ -212,15 +184,15 @@ def test_revision_selection_adds_predecessors_but_never_successors(population):
     branch = make_record('merged wording', successor=middle, invalid_at=_NOW)
     pending = make_record('unpublished correction', pending_winner_for=latest.id)
     commit_test_records(store.database, [latest, middle, first, branch, pending])
-    plan = plan_forget(config, filters={'contains': 'correction'}, now=_NOW)
+    plan = plan_forget(config, filters={'contains': 'correction'})
     assert set(plan.record_ids) == {latest.id, middle.id, first.id, branch.id}
     assert (plan.direct_match_count, plan.historical_count) == (1, 3)
-    retired = plan_forget(config, filters={'contains': 'middle', 'state': 'retired'}, now=_NOW)
+    retired = plan_forget(config, filters={'contains': 'middle', 'state': 'retired'})
     assert set(retired.record_ids) == {middle.id, first.id, branch.id}
     assert (retired.direct_match_count, retired.historical_count) == (1, 2)
-    exact = plan_forget(config, reference=middle.id, now=_NOW)
+    exact = plan_forget(config, reference=middle.id)
     assert exact.record_ids == retired.record_ids
-    all_records = plan_forget(config, all_records=True, now=_NOW)
+    all_records = plan_forget(config, all_records=True)
     assert set(all_records.record_ids) == {latest.id, middle.id, first.id, branch.id, pending.id}
     assert all_records.direct_match_count == 5 and all_records.historical_count == 0
 
@@ -259,11 +231,11 @@ def test_removed_workspace_uses_retained_provenance_and_discloses_shared_origins
     shared = make_record('shared workspace note', workspace_id=other_id,
                          metadata={'corroboration_origins': [old_id, old_id]})
     commit_test_records(store.database, [shared])
-    plan = plan_forget(config, workspace=old_id, now=_NOW)
+    plan = plan_forget(config, workspace=old_id)
     assert plan.record_ids == (shared.id,) and plan.shared_origin_count == 1
-    assert plan_forget(config, filters={'origin_workspace': old_id}, now=_NOW).record_ids == plan.record_ids
+    assert plan_forget(config, filters={'origin_workspace': old_id}).record_ids == plan.record_ids
     with pytest.raises(ForgetError):
-        plan_forget(config, workspace=mint_workspace_id({old_id, other_id}), now=_NOW)
+        plan_forget(config, workspace=mint_workspace_id({old_id, other_id}))
 
 
 @pytest.mark.parametrize('damaged', [False, True])
@@ -285,23 +257,23 @@ def test_held_membership_is_explicit_and_exact_erasure_remains_possible(populati
         WorkspaceEntry('held-origin', 'held', str(config.repo_root)),)))
     if damaged:
         with pytest.raises(ForgetError, match='membership is unknown'):
-            plan_forget(config, filters={'origin_workspace': 'held'}, now=_NOW)
+            plan_forget(config, filters={'origin_workspace': 'held'})
         with pytest.raises(ForgetError, match='membership is unknown'):
-            plan_forget(config, filters={'contains': 'held'}, now=_NOW)
+            plan_forget(config, filters={'contains': 'held'})
     else:
-        plan = plan_forget(config, filters={'origin_workspace': 'held'}, now=_NOW)
+        plan = plan_forget(config, filters={'origin_workspace': 'held'})
         assert plan.record_ids == (record.id,) and plan.quarantined_count == 1
     # Prefix lookup cannot reuse serving eligibility, which excludes holds.
-    plan = plan_forget(config, reference=record.id[:12], now=_NOW)
+    plan = plan_forget(config, reference=record.id[:12])
     assert plan.record_ids == (record.id,) and plan.quarantined_count == 1
     assert plan.shared_origin_count == (None if damaged else 0)
-    assert plan_forget(config, all_records=True, now=_NOW).record_ids == (record.id,)
+    assert plan_forget(config, all_records=True).record_ids == (record.id,)
 
 
 def test_scheduling_freezes_matches_and_does_not_erase_a_later_replacement(population):
     config, store = population
     original = store.remember('selected topic', now=_NOW).record
-    plan = plan_forget(config, filters={'contains': 'selected'}, now=_NOW)
+    plan = plan_forget(config, filters={'contains': 'selected'})
     later = store.remember('selected topic newly added', now=_NOW+timedelta(minutes=1)).record
     request = schedule_forget(config, plan, now=_NOW)
     assert request.scope == {'kind': 'filter', 'state': 'current'}
@@ -313,10 +285,7 @@ def test_scheduling_freezes_matches_and_does_not_erase_a_later_replacement(popul
 
 @pytest.mark.parametrize('column,value,filters', [
     ('invalid_at', 'not-a-time', {'state': 'current'}),
-    ('invalid_at', 'not-a-time', {'state': 'all', 'tier': 'short'}),
     ('created_at', '2026-08-29T00:30:00+02:00', {'recorded_from': '2026-08-28', 'recorded_to': '2026-08-28'}),
-    ('dormant_at', '2026-08-29T13:00:00+02:00', {'lifecycle': 'active'}),
-    ('auto_long_until', '2026-08-29T13:00:00+02:00', {'tier': 'short'}),
 ])
 def test_filter_cannot_silently_exclude_a_hold_with_unknown_time(population, column, value, filters):
     from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
@@ -332,7 +301,7 @@ def test_filter_cannot_silently_exclude_a_hold_with_unknown_time(population, col
                        failure=PayloadFailure('revision-damaged', MEMORY_SCHEMA_VERSION), current_runtime_identity='test')
     conn.commit()
     with pytest.raises(ForgetError, match='membership is unknown'):
-        plan_forget(config, filters=filters, now=_NOW)
+        plan_forget(config, filters=filters)
     assert set(plan_forget(config, all_records=True).record_ids) == {damaged.id, healthy.id}
 
 
@@ -370,18 +339,18 @@ def test_held_attribution_must_be_known_before_filter_selection(population, pred
                        failure=PayloadFailure('attribution-damaged', MEMORY_SCHEMA_VERSION), current_runtime_identity='test')
     conn.commit()
     with pytest.raises(ForgetError, match='membership is unknown'):
-        plan_forget(config, filters=predicate, now=_NOW)
-    assert plan_forget(config, reference=damaged.id, now=_NOW).record_ids == (damaged.id,)
-    assert set(plan_forget(config, all_records=True, now=_NOW).record_ids) == {damaged.id, healthy.id}
+        plan_forget(config, filters=predicate)
+    assert plan_forget(config, reference=damaged.id).record_ids == (damaged.id,)
+    assert set(plan_forget(config, all_records=True).record_ids) == {damaged.id, healthy.id}
     # Unrelated metadata filters can still determine membership from the held row.
-    assert set(plan_forget(config, filters={'state': 'all'}, now=_NOW).record_ids) == {damaged.id, healthy.id}
+    assert set(plan_forget(config, filters={'state': 'all'}).record_ids) == {damaged.id, healthy.id}
     if damage == 'missing':
         conn.execute('INSERT INTO events VALUES (?,?,?,?,?,?,?,?)', original_event)
     else:
         conn.execute('UPDATE events SET payload=?, created_at=? WHERE event_id=?',
                      (json.dumps(events[0].to_dict()), events[0].to_dict()['created_at'], events[0].event_id))
     conn.commit()
-    assert set(plan_forget(config, filters=predicate, now=_NOW).record_ids) == {damaged.id, healthy.id}
+    assert set(plan_forget(config, filters=predicate).record_ids) == {damaged.id, healthy.id}
 
 
 @pytest.mark.parametrize('predicate,damage', [
@@ -411,11 +380,11 @@ def test_held_notes_must_be_known_before_a_note_filter_selects(population, predi
     conn.commit()
     filters = {'contributed_by': {'action': 'annotated', **predicate}}
     if damage is None:
-        assert held.id in plan_forget(config, filters=filters, now=_NOW).record_ids
+        assert held.id in plan_forget(config, filters=filters).record_ids
     else:
         with pytest.raises(ForgetError, match='membership is unknown'):
-            plan_forget(config, filters=filters, now=_NOW)
-    assert plan_forget(config, reference=held.id, now=_NOW).record_ids == (held.id,)
+            plan_forget(config, filters=filters)
+    assert plan_forget(config, reference=held.id).record_ids == (held.id,)
 
 
 def test_workspace_excluded_hold_count_uses_final_predecessor_closure(population, monkeypatch):
@@ -437,7 +406,7 @@ def test_workspace_excluded_hold_count_uses_final_predecessor_closure(population
     conn.commit()
     monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: Registry(workspaces=(
         WorkspaceEntry(origin, 'selected', str(config.repo_root)),)))
-    plan = plan_forget(config, workspace='selected', now=_NOW)
+    plan = plan_forget(config, workspace='selected')
     assert set(plan.record_ids) == {winner.id, predecessor.id}
     assert plan.quarantined_count == 1 and plan.unattributable_held_count == 1
     assert plan.shared_origin_count is None
@@ -448,12 +417,12 @@ def test_preview_never_converges_due_erasure_or_creates_a_receipt(population):
     due = store.remember('due target', now=_NOW).record
     keep = store.remember('preview target', now=_NOW).record
     request = schedule_forget(config, plan_forget(config, reference=due.id), now=_NOW-timedelta(days=2))
-    plan = plan_forget(config, reference=keep.id, now=_NOW)
+    plan = plan_forget(config, reference=keep.id)
     assert plan.record_ids == (keep.id,)
     assert store.get(due.id) is not None
     assert find_request(config, request.request_id).status == 'pending'
     with pytest.raises(ForgetError, match='already owns'):
-        plan_forget(config, reference=due.id, now=_NOW)
+        plan_forget(config, reference=due.id)
     assert store.get(due.id) is not None
 
 
@@ -485,7 +454,6 @@ def test_json_input_refuses_ambiguous_or_empty_filters(raw):
                                     {'strict': False}, {'id_prefix': ['mem_']},
                                     # Read-only groupings are not erasure selections.
                                     {'state': 'all', 'retired_how': ['replaced']},
-                                    {'lifecycle': 'inapplicable'}, {'tier': 'inapplicable'},
                                     # A span that moves with today's date, and a fact every memory shares.
                                     {'recorded_within': 'past_week'}, {'dated': True},
                                     # Words that filter nothing are no predicate either.

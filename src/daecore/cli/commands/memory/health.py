@@ -170,16 +170,12 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
     composition = report['composition']
     if composition['state'] == 'available':
         saved = composition['saved']
-        rows = [('saved', f"{saved['current']:,} {dot} " + _nonzero(
-            ((saved['long_term'], 'long-term'), (saved['short_term'], 'short-term')), dot)
-            if saved['current'] else 'none yet')]
+        rows = [('saved', f"{saved['current']:,}" if saved['current'] else 'none yet')]
         if composition['imported']:
             rows.append(('agent memory', f' {dot} '.join(
                 (f"{composition['imported']:,}",
                  *(f"{provider['name']} {provider['count']:,}" for provider in composition['providers'])))))
         if saved['current']:
-            rows.append(('in use', _nonzero(((saved['active'], 'active'), (saved['dormant'], 'dormant')), dot)
-                         + (' (still searchable)' if saved['dormant'] else '')))
             share = round(100 * composition['cited'] / saved['current'])
             rows.append(('cite a source', f"{composition['cited']:,} of {saved['current']:,} saved ({share}%)"))
         term.panel('Composition', rows, stream=stream)

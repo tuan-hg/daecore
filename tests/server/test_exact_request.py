@@ -26,9 +26,9 @@ def test_each_key_reaches_the_compiled_request():
                                  'order': 'oldest_first', 'include': ['totals', 'record_facts']})
     assert listed.where.query.text == 'retry limit' and listed.where.id_prefix == ('mem_',)
     assert listed.order == 'oldest_first' and listed.include == {'totals', 'record_facts'}
-    counted = _compile('fetch_stats', {'where': {'state': 'all'}, 'group': ['tier', 'lifecycle'],
+    counted = _compile('fetch_stats', {'where': {'state': 'all'}, 'group': ['state', 'id_prefix'],
                                        'reports': ['citations']})
-    assert counted.where.state == 'all' and counted.group == ('tier', 'lifecycle')
+    assert counted.where.state == 'all' and counted.group == ('state', 'id_prefix')
     assert counted.reports == {'citations'}
 
 
@@ -42,7 +42,7 @@ def test_a_status_or_resolution_reads_only_the_links_that_carry_it():
 
 @pytest.mark.parametrize(('tool', 'raw', 'code'), [
     # A list is ordered and a count is grouped; neither takes the other's keys.
-    ('browse', {'group': ['tier']}, 'invalid_request'),
+    ('browse', {'group': ['state']}, 'invalid_request'),
     ('browse', {'reports': ['links']}, 'invalid_request'),
     ('fetch_stats', {'order': 'oldest_first'}, 'invalid_request'),
     ('fetch_stats', {'include': ['totals']}, 'invalid_request'),
@@ -54,9 +54,9 @@ def test_a_status_or_resolution_reads_only_the_links_that_carry_it():
     ('browse', {'include': 'totals'}, 'invalid_request'),
     ('fetch_stats', {'reports': ['totals']}, 'invalid_request'),
     ('fetch_stats', {'group': []}, 'invalid_group'),
-    ('fetch_stats', {'group': 'tier'}, 'invalid_group'),
+    ('fetch_stats', {'group': 'state'}, 'invalid_group'),
     ('fetch_stats', {'group': ['colour']}, 'invalid_group'),
-    ('fetch_stats', {'group': ['tier', 'tier']}, 'invalid_group'),
+    ('fetch_stats', {'group': ['state', 'state']}, 'invalid_group'),
     ('fetch_stats', {'group': list(GROUP_DIMENSIONS[:vocabulary.GROUP_MAX + 1])}, 'group_cardinality'),
 ])
 def test_a_request_outside_the_form_is_refused_with_its_code(tool, raw, code):
@@ -67,7 +67,7 @@ def test_a_request_outside_the_form_is_refused_with_its_code(tool, raw, code):
 
 @pytest.mark.parametrize(('where', 'named'), [
     ({'recorded_from': 'not a day', 'id_prefix': []}, 'id_prefix'),
-    ({'match': 'sideways', 'tier': 'tall'}, 'tier'),
+    ({'match': 'sideways', 'state': 'missing'}, 'state'),
     ({'named_file_match': 'clear', 'contains': 'word', 'match': 'sideways'}, 'match'),
 ])
 def test_two_wrong_fields_are_refused_in_the_vocabulary_order(where, named):

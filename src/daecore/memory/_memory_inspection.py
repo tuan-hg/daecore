@@ -1,9 +1,8 @@
-"""The evidence one memory retains: its record, events, lifecycle, history and bodies."""
+"""The evidence one memory retains: its record, events, history and bodies."""
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
 from daecore.classifier.inputs import input_digest, memory_input
@@ -22,11 +21,6 @@ from daecore.memory.records.contracts import (
     ANNOTATIONS_KEY,
 )
 from daecore.memory.records.coordinates import governance as _governance
-from daecore.memory.records.lifecycle import (
-    AUTO_PROMOTION_DISTINCT_DATES,
-    derive_lifecycle,
-    stamp_lifecycle,
-)
 from daecore.memory.records.origin_rights import (
     memory_date,
 )
@@ -34,13 +28,12 @@ from daecore.memory.records.schema import MemoryRecord
 from daecore.time_utils import format_time
 
 _EVENTS_PAGE_MAX = 200
-OWNED_ONLY_SECTIONS = ('lineage', 'bodies', 'lifecycle_details', 'code_references')
+OWNED_ONLY_SECTIONS = ('lineage', 'bodies', 'code_references')
 """The sections only owned memory has. An imported memory's source owns its
 history, liveness and upkeep, so none is fabricated for it; its notes, events
 and deliveries are kept here as for any memory."""
-OWNED_ONLY_NOTE = ('An imported memory has no lineage, bodies, lifecycle_details or code_references: the agent '
-                   'that wrote it keeps it, so Daecore keeps no corrections, other wording, lifecycle or code '
-                   'checks for it.')
+OWNED_ONLY_NOTE = ('An imported memory has no lineage, bodies or code_references: the agent that wrote it keeps '
+                   'it, so Daecore keeps no corrections, other wording or code checks for it.')
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +48,6 @@ class MemoryView:
 
     contract: str | None
     classifier_installed: bool
-    now: datetime
     events_limit: int
     events_offset: int
     delivered_limit: int
@@ -84,16 +76,10 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
 
     record = observation.record
     names = view.names_factory(store) if view.names_factory is not None else None
-    # One indexed read serves the events page and detailed lifecycle history.
-    # Recall uses materialized labels and does not read these events.
+    # One indexed read serves the events page, the authorship and the watched files.
     events = store.subject_events_for_record(record.id)
     undone = store.undone_effects_for_record(record.id)
-    state = None
-    creator = None
-    if record.is_owned:
-        state = derive_lifecycle(created_at=record.created_at, events=events, undone=undone, now=view.now)
-        stamp_lifecycle(record, state)
-        creator = creation_attribution(events)
+    creator = creation_attribution(events) if record.is_owned else None
     payload: dict[str, Any] = {
         'kind': 'evidence_inspection',
         'id': record.id,
@@ -132,7 +118,7 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
     payload['annotations'] = _annotations_payload(record)
     payload['delivered_queries'] = _delivered_queries_payload(
         store, record.id, limit=view.delivered_limit, rows=view.reads('delivered_queries'))
-    payload.update(_owned_history(store, observation, read=read, state=state, view=view)
+    payload.update(_owned_history(store, observation, read=read, view=view)
                    if record.is_owned else _mirrored_piece(store, record, read))
     return payload
 
@@ -265,11 +251,10 @@ def _mirrored_piece(store, record: MemoryRecord, read) -> dict[str, Any]:
     return {'piece': piece} if piece else {}
 
 
-def _owned_history(store, observation, *, read, state, view: MemoryView) -> dict[str, Any]:
-    """What only owned memory has: retirement, lifecycle and its correction chain."""
+def _owned_history(store, observation, *, read, view: MemoryView) -> dict[str, Any]:
+    """What only owned memory has: retirement and its correction chain."""
     record = observation.record
     history = _retirement_sections(store, observation)
-    history['lifecycle'] = _lifecycle_payload(record, now=view.now, state=state)
     if 'retirement' in history and not _shows_successor(store, record, read):
         history['retirement'].pop('replaced_by', None)
     if view.lineage_after is not None:
@@ -367,59 +352,6 @@ def _delivered_queries_payload(store, memory_id: str, *, limit: int, rows: bool 
         'truncated': total > len(found),
         'rows': found,
     }
-
-
-def _lifecycle_payload(record: MemoryRecord, *, now, state) -> dict[str, Any] | None:
-    """The derived lifecycle state with the exact evidence behind it.
-
-    The record already reflects ``state``, including the effect of recorded undos.
-    Use those same deadlines and the inspection clock for the displayed values. ``basis_event_*`` names
-    the exact qualifying event the current deadline runs from, so the
-    derivation is inspectable rather than asserted. Its fields keep their
-    stored form, and its sentences name the fields that hold their times
-    rather than repeating them, so every reader shows each time once.
-    """
-    if record.tier_mode is None:
-        return None
-    tier = record.effective_tier(now)
-    attention = record.attention_state(now)
-    return {
-        'effective_tier': tier.value if tier else None,
-        'attention': attention.value if attention else None,
-        'dormant_at': _time_text(record.dormant_at),
-        'auto_long_until': _time_text(record.auto_long_until),
-        'basis_event_id': record.dormancy_basis_event_id,
-        'basis_event_type': record.dormancy_basis_event_type,
-        'basis_event_at': _time_text(record.dormancy_basis_event_at),
-        'policy_id': record.lifecycle_policy_id,
-        'credited_deliveries': state.credited_deliveries,
-        'last_credited_at': _time_text(state.last_credited_at),
-        'attention_reason': _attention_reason(attention),
-        'tier_reason': _tier_reason(record, attention, now=now, state=state),
-        'basis_reason': (
-            'latest qualifying lifecycle anchor is '
-            f'{record.dormancy_basis_event_type} (basis_event_at)'
-        ),
-    }
-
-
-def _attention_reason(attention) -> str:
-    if attention is None:
-        return 'no owned-memory attention lifecycle applies'
-    if attention.value == 'active':
-        return 'active: inspection time is before the stored dormancy boundary (dormant_at)'
-    return 'dormant: inspection time is on or after the stored dormancy boundary (dormant_at)'
-
-
-def _tier_reason(record: MemoryRecord, attention, *, now, state) -> str:
-    if record.auto_long_until is not None and now < record.auto_long_until:
-        return 'long-term automatically through auto_long_until, from recurring delivery evidence'
-    if attention is not None and attention.value == 'dormant':
-        return ('short-term automatically; dormant, so the next qualifying event '
-                'opens a new active period and promotion evidence starts again')
-    return ('short-term automatically; credited on '
-            f'{state.active_period_credited_days} distinct UTC day(s) in the '
-            f'current active period, {AUTO_PROMOTION_DISTINCT_DATES} promote')
 
 
 __all__ = ['MemoryView', 'inspect_memory']

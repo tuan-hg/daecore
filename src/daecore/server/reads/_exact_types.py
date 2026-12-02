@@ -78,8 +78,6 @@ class RecordFacts:
     created_by: Creator | None = None
     classification: str | None = None
     citations: int | None = None
-    lifecycle: str | None = None
-    tier: str | None = None
     invalid_at: str | None = None
     memory_revision: str | None = None
     memory_facts: dict | None = None

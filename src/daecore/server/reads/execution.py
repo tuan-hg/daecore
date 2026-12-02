@@ -451,7 +451,6 @@ def _prepared_memory(run: _SearchRun, store, ranked: _RankedChannels, *, dates: 
 
     context = prepare_memory_context(
         hits=ranked.memory_hits,
-        now=run.operation_now,
         pending_hit=pending_context_hit(store, request.query or '', limit=PENDING_SCAN, admits=pending_admits,
                                         seen={hit.record.id for hit in ranked.memory_hits or ()}),
     )
@@ -630,7 +629,6 @@ def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
             'source_path': atom.get('source_path'),
             'section_path': atom.get('section_path'),
             'origin': atom.get('origin'),
-            'lifecycle': atom.get('lifecycle'),
             'annotations': atom.get('annotations_summary') or [],
             'evidence': atom.get('evidence') or {},
             'fused_rank': atom.get('fused_rank'),
@@ -819,7 +817,6 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
                 options=InspectionOptions(
                     include_bodies=request.include_bodies,
                     cursor=request.cursor,
-                    now=read_posture.content_time(utc_now),
                     show=show,
                     classifier_installed=features.classifier_installed if features is not None else None,
                     lineage_after=lineage_after,

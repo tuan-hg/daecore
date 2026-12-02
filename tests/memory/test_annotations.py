@@ -52,7 +52,7 @@ def test_returned_notes_are_independent_of_the_stored_record(store):
 
     context = prepare_memory_context(hits=[
         MemorySearchHit(record, .9, [], store.observe(record.id).memory_revision,
-                        read_facts=observed_facts(store, record.id))], now=NOW)
+                        read_facts=observed_facts(store, record.id))])
     preview = context['items'][0]['annotations_summary'][0]
     assert set(preview) == {'content', 'note_id', 'at'}
     preview['content'] = 'Presentation changed'

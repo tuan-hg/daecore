@@ -148,24 +148,6 @@ def render_inspection_markdown(payload: dict) -> str:
                 '```',
                 '',
             ]
-        lifecycle = payload.get('lifecycle')
-        if lifecycle:
-            lines += [
-                '## Lifecycle',
-                '',
-                f"- tier: `{lifecycle.get('effective_tier')}`",
-                f"- attention: `{lifecycle.get('attention')}`",
-                f"- dormant_at: `{lifecycle.get('dormant_at')}`",
-                f"- auto_long_until: `{lifecycle.get('auto_long_until')}`",
-                f"- basis event: `{lifecycle.get('basis_event_type')}` at "
-                f"`{lifecycle.get('basis_event_at')}` "
-                f"(`{shown(lifecycle.get('basis_event_id'))}`)",
-                f"- policy: `{lifecycle.get('policy_id')}`",
-                '',
-                *(f'- {lifecycle[key]}' for key in ('attention_reason', 'tier_reason', 'basis_reason')
-                  if lifecycle.get(key)),
-                '',
-            ]
         delivered = payload.get('delivered_queries') or {}
         rows = delivered.get('rows') or []
         if delivered.get('unavailable'):

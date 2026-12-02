@@ -56,44 +56,7 @@ def _hit_score_kind(hit: MemorySearchHit) -> str:
     return 'lexical_overlap'
 
 
-def _lifecycle_payload(record, *, now) -> dict[str, Any] | None:
-    """Canonical lifecycle labels for operator results, without an events read.
-
-    Current recall includes dormant records and does not use lifecycle to rank.
-    Inspection owns the detailed event-derived history and usage counts.
-    """
-    if record.tier_mode is None:
-        return None
-    tier = record.effective_tier(now)
-    attention = record.attention_state(now)
-    payload = {
-        'effective_tier': tier.value if tier else None,
-        'attention': attention.value if attention else None,
-        'dormant_at': (
-            record.dormant_at.isoformat() if record.dormant_at else None
-        ),
-        'auto_long_until': (
-            record.auto_long_until.isoformat()
-            if record.auto_long_until
-            else None
-        ),
-        'basis_event_type': record.dormancy_basis_event_type,
-        'basis_event_at': (
-            record.dormancy_basis_event_at.isoformat()
-            if record.dormancy_basis_event_at
-            else None
-        ),
-        'policy_id': record.lifecycle_policy_id,
-    }
-    return payload
-
-
-def _memory_item(
-    hit: MemorySearchHit,
-    *,
-    pipeline: str,
-    now,
-) -> dict[str, Any]:
+def _memory_item(hit: MemorySearchHit, *, pipeline: str) -> dict[str, Any]:
     record = hit.record
     if hit.memory_revision is None:
         raise ValueError('a served memory hit must carry its observed memory revision')
@@ -104,7 +67,6 @@ def _memory_item(
     if record.origin is Origin.IMPORTED and location is None:
         raise ValueError('a served imported memory hit must carry where its file places it')
     score_kind = _hit_score_kind(hit)
-    lifecycle = _lifecycle_payload(record, now=now)
     item = {
         'channel': 'generated_memory',
         'kind': 'owned_memory' if record.is_owned else 'source_projection',
@@ -131,7 +93,6 @@ def _memory_item(
         'score_kind': score_kind,
         'linked_memory_ids': list(record.linked_memory_ids),
         'classifier_input_digest': input_digest(memory_input(record.content)),
-        'lifecycle': lifecycle,
         'annotations_summary': annotation_previews(record),
         **facts,
         'evidence': {
@@ -149,7 +110,7 @@ def _memory_item(
 
 
 def prepare_memory_context(
-    *, hits: list[MemorySearchHit] | None, now=None, pending_hit: MemorySearchHit | None = None,
+    *, hits: list[MemorySearchHit] | None, pending_hit: MemorySearchHit | None = None,
 ) -> dict[str, Any]:
     """Label the fused memory candidates and one bounded pending-write sidecar.
 
@@ -159,9 +120,7 @@ def prepare_memory_context(
     its facts. Composition never reopens memory after ranking.
     """
     from daecore.retrieval.channel_fusion import RERANK_MAX
-    from daecore.time_utils import utc_now
 
-    at = now or utc_now()
     raw_hits = list(hits) if hits is not None else []
     if len(raw_hits) > RERANK_MAX:
         raise ValueError('memory context exceeds the fused candidate bound')
@@ -188,13 +147,12 @@ def prepare_memory_context(
     items: list[dict[str, Any]] = []
     pending: list[dict[str, Any]] = []
     for hit in raw_hits:
-        reason = memory_context_filter_reason(hit.record, include_dormant=True,
-                                              consent=consent_for(hit.record), now=at)
+        reason = memory_context_filter_reason(hit.record, consent=consent_for(hit.record))
         if reason:
             filtered_reasons[reason] += 1
             dropped.append({'memory_id': hit.record.id, 'drop_reason': reason})
             continue
-        item = _memory_item(hit, pipeline=ranking_pipeline, now=at)
+        item = _memory_item(hit, pipeline=ranking_pipeline)
         if hit.record.id in pending_ids:
             item['pending_projection'] = True
             pending.append(item)
@@ -242,7 +200,6 @@ def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
         'source_path': result.get('source_path'),
         'section_path': result.get('section_path'),
         'score': result.get('score'),
-        'lifecycle': None,
         # A source passage is not a memory any workspace saved.
         'origin_workspace_ids': None,
         'evidence': result.get('evidence') or {

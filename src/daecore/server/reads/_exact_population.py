@@ -6,11 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore.documents.excerpts import unframed_text
-from daecore.memory.canonical.query_projection import (
-    padded_time_sql,
-    records_phrase_query,
-    records_word_query,
-)
+from daecore.memory.canonical.query_projection import records_phrase_query, records_word_query
 from daecore.memory.filter_sql import (
     label_filter_sql,
     memory_size_sql,
@@ -22,7 +18,6 @@ from daecore.memory.filter_sql import (
 from daecore.memory.filtering import Filters
 from daecore.memory.records.contracts import ANNOTATIONS_KEY
 from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
-from daecore.read_vocabulary import INAPPLICABLE
 from daecore.server.reads.dating import (
     STORED_BASIS_SQL,
     dated_sql,
@@ -61,8 +56,6 @@ _STORED_BODY = (
 _MEMORY_COLUMNS = (
     f"rec.id, rec.origin, rec.origin_subtype, rec.created_at, {_RECORDED_KEY} AS recorded_key, "
     "rec.invalid_at, rec.superseded_by, rec.pending_winner_for, "
-    f"{padded_time_sql('rec.dormant_at')} AS dormant_at, rec.tier_mode, "
-    f"{padded_time_sql('rec.auto_long_until')} AS auto_long_until, "
     "json_extract(rec.payload, '$.workspace_id') AS workspace_id, "
     "json_extract(rec.payload, '$.metadata.corroboration_origins') AS corroboration_origins, "
     "json_extract(rec.payload, '$.metadata._daecore_source_kind') AS source_provider"
@@ -127,12 +120,11 @@ class MemoryColumns:
 
 @dataclass(frozen=True)
 class MemoryPopulation:
-    """The memory one read selects: its conditions, the instant they are read at, and the readers that
-    conditions on links and named files need."""
+    """The memory one read selects: its conditions, and the readers that conditions on links and named
+    files need."""
 
     snapshot: Snapshot
     filters: Filters
-    now_text: str
     link_read: Any = None
     name_read: Any = None
 
@@ -175,7 +167,7 @@ class MemoryPopulation:
 
         consent = self.snapshot.policy['consent']
         eligibility, eligible_params = canonical_selection_sql(consent, database=database)
-        selected, params = memory_filter_sql(self.filters, now_text=self.now_text, database=database,
+        selected, params = memory_filter_sql(self.filters, database=database,
                                              contract=self.snapshot.label_contract)
         clauses = [f'({eligibility})', selected]
         params = [*eligible_params, *params]
@@ -287,25 +279,6 @@ def matched_note(matcher, query, notes) -> str | None:
     note and the text, match nothing.
     """
     return next((note.get('note_id') for note in notes if matcher.matches(query, note['content'])), None)
-
-
-def lifecycle_and_tier(row, *, owned: bool, now_text: str) -> tuple[str, str]:
-    """The derived attention and tier labels of one row at the read instant.
-
-    Both are derived from stored deadlines by the lifecycle engine's own
-    rule. Mirrored records carry neither, and a retired memory keeps deadlines
-    it no longer follows, so both are inapplicable.
-    """
-    from daecore.memory.records.lifecycle import tier_for_mode
-    from daecore.memory.records.schema import revision_is_current
-
-    current = revision_is_current(invalid_at=row['invalid_at'], superseded_by=row['superseded_by'],
-                                  pending_winner_for=row['pending_winner_for'])
-    if not owned or not current or row['dormant_at'] is None or row['tier_mode'] is None:
-        return INAPPLICABLE, INAPPLICABLE
-    lifecycle = 'active' if str(row['dormant_at']) > now_text else 'dormant'
-    auto_long = row['auto_long_until'] is not None and str(row['auto_long_until']) > now_text
-    return lifecycle, tier_for_mode(str(row['tier_mode']), auto_long=auto_long).value
 
 
 def recorded_clauses(alias: str, recorded, *, by_words: bool) -> tuple[list[str], list[Any]]:

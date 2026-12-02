@@ -212,7 +212,7 @@ def annotate_memory(
     with the memory's short `id`, the note's `note_id` and `active_notes`;
     an acknowledgment or its withdrawal instead counts the references
     `still_flagged` and leaves `memory_revision` unchanged. Notes leave the
-    memory's body, lifecycle, tier and ranking unchanged; recall shows a
+    memory's body and ranking unchanged; recall shows a
     bounded preview and inspect every note. An identical retry within an hour
     replays the committed result (`retry.replayed`); an acknowledgment or its
     withdrawal sets the references' state and runs again instead.

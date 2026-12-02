@@ -35,7 +35,7 @@ RESPONSE_KEYS = frozenset({
 ITEM_KEYS = frozenset({
     'memory_revision',
     'reference', 'kind', 'channel', 'rank', 'score', 'score_kind', 'excerpt',
-    'source', 'source_path', 'section_path', 'origin', 'lifecycle',
+    'source', 'source_path', 'section_path', 'origin',
     'annotations', 'evidence', 'fused_rank', 'hybrid_rank',
     'pending_projection', 'usefulness_probability', 'selection_confident',
     'search_text_id', 'provenance', 'provenance_count', 'original_length',

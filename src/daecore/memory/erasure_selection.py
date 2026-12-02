@@ -22,7 +22,6 @@ from daecore.memory.filter_sql import (
 )
 from daecore.memory.filtering import FIELDS
 from daecore.memory.records.schema import workspace_origins
-from daecore.read_vocabulary import INAPPLICABLE
 from daecore.time_utils import sortable_time
 
 
@@ -37,7 +36,7 @@ _READ_FIELDS = frozenset(row.name for row in FIELDS)
 # refused here until it is named: erasure is permanent, so its selection
 # never widens by accident.
 _SELECTORS = frozenset({'id_prefix', 'state', 'created_by', 'contributed_by', 'recorded_from', 'recorded_to',
-                        'lifecycle', 'tier', 'origin_workspace', 'contains', 'match'})
+                        'origin_workspace', 'contains', 'match'})
 
 
 @dataclass(frozen=True)
@@ -159,16 +158,9 @@ def _held_membership_known(row, filters):
     # Reference columns are constrained by the admitted SQLite schema. The
     # optional retirement time is text, so a malformed value is not proof of
     # retirement and must not quietly exclude a held row from current-state filters.
-    # Lifecycle and tier belong to current memories only, so they read it whatever the state filter.
-    reads_retirement = filters.state != 'all' or filters.lifecycle or filters.tier
-    if reads_retirement and row['invalid_at'] is not None and not _sql_time_known(row['invalid_at']):
+    if filters.state != 'all' and row['invalid_at'] is not None and not _sql_time_known(row['invalid_at']):
         return False
     if filters.recorded is not None and not _sql_time_known(row['created_at']):
-        return False
-    if filters.lifecycle and not _sql_time_known(row['dormant_at']):
-        return False
-    if filters.tier and (row['tier_mode'] != 'auto' or
-                         (row['auto_long_until'] is not None and not _sql_time_known(row['auto_long_until']))):
         return False
     payload = _payload(row['payload'], row['id'])
     if filters.origin_workspace is not None and _origins(payload) is None:
@@ -227,8 +219,6 @@ def _compile(connection, raw, *, projects=None):
     unsupported = {key for key in raw if key in _READ_FIELDS and key not in _SELECTORS}
     if unsupported:
         raise ForgetError('forget does not support these filters: ' + ', '.join(sorted(unsupported)))
-    if any(raw.get(key) == INAPPLICABLE for key in ('lifecycle', 'tier')):
-        raise ForgetError('forget does not select by an inapplicable lifecycle or tier; name the memories instead')
     if 'id_prefix' in raw and raw['id_prefix'] != ['mem_']:
         raise ForgetError('forget selects owned mem_ memory only; agent memories and file passages are source-owned')
     from daecore.time_utils import calendar
@@ -239,7 +229,7 @@ def _compile(connection, raw, *, projects=None):
                            calendar=calendar())
 
 
-def _direct_matches(connection, filters, *, at, deadline, workspace_scope):
+def _direct_matches(connection, filters, *, deadline, workspace_scope):
     from daecore.memory.canonical.query_projection import padded_time_sql
     from daecore.memory.records.contracts import memory_id
     from daecore.storage.index.text_match import TextMatcher
@@ -259,16 +249,7 @@ def _direct_matches(connection, filters, *, at, deadline, workspace_scope):
     if unknown_held and not workspace_scope:
         raise ForgetError(f'filter membership is unknown for {len(unknown_held)} held record(s); '
                           'no complete plan was produced; use an exact reference or --all')
-    if filters.tier:
-        # A stored tier mode this build cannot interpret belongs to neither
-        # tier, so a tier erasure refuses rather than silently skip it.
-        unreadable = connection.execute(
-            "SELECT count(*) FROM records WHERE substr(id,1,4)='mem_' "
-            "AND tier_mode IS NOT NULL AND tier_mode != 'auto'").fetchone()[0]
-        if unreadable:
-            raise ForgetError(f'tier membership is unknown for {unreadable} record(s) whose stored tier this '
-                              'version cannot read; no complete plan was produced; use an exact reference or --all')
-    predicate, params = memory_filter_sql(filters, now_text=sortable_time(at.isoformat()))
+    predicate, params = memory_filter_sql(filters)
     if workspace_scope:
         # The old workspace shortcut explicitly discloses held rows with unknown
         # provenance. Prevent their damaged JSON from being parsed even if SQLite
@@ -347,7 +328,7 @@ def _unknown_held_attribution(connection, filters, deadline, held_ids):
     return unknown
 
 
-def capture_forget_plan(connection, *, reference, workspace, filters, at, deadline):
+def capture_forget_plan(connection, *, reference, workspace, filters, deadline):
     from daecore.memory.reference import resolve_erasure_reference
 
     if filters is not None:
@@ -361,11 +342,11 @@ def capture_forget_plan(connection, *, reference, workspace, filters, at, deadli
     elif workspace is not None:
         (workspace_id, *_), label = resolve_forget_workspace(connection, workspace, projects=projects)
         compiled = _compile(connection, {'origin_workspace': workspace_id, 'state': 'all'}, projects=projects)
-        direct, excluded = _direct_matches(connection, compiled, at=at, deadline=deadline, workspace_scope=True)
+        direct, excluded = _direct_matches(connection, compiled, deadline=deadline, workspace_scope=True)
         scope = {'kind': 'workspace', 'workspace_id': workspace_id, 'workspace_label': label}
     elif filters is not None:
         compiled = _compile(connection, filters, projects=projects)
-        direct, excluded = _direct_matches(connection, compiled, at=at, deadline=deadline, workspace_scope=False)
+        direct, excluded = _direct_matches(connection, compiled, deadline=deadline, workspace_scope=False)
         # No text predicate or contributor value enters durable request metadata.
         scope = {'kind': 'filter', 'state': compiled.state}
     else:

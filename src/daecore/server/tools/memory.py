@@ -106,8 +106,7 @@ def remember(
     if one states the same fact, merge them with `correct_memory`; closeness,
     even one marked `near_duplicate`, does not establish duplication by
     itself.
-    Daecore manages
-    lifecycle; no calls made just to earn credit are needed.
+    Saved memory needs no calls to keep it.
 
     Reading the reply: `outcome` is `created`, `reaffirmed` (an exact current
     repeat) or `readopted`, with the short `id` and the `memory_revision`
@@ -268,7 +267,7 @@ def update_citations(
     including after a `support` flag from recall, browse, inspect or health.
     Not for wrong text (`correct_memory`), or imported and document
     evidence, which changes at its source. It edits links only; the
-    body, creator, lifecycle and notes stay as they were.
+    body, creator and notes stay as they were.
 
     Effective use: read the memory's claim, unless already reviewed, and the
     cited source first; indexed targets are snapshots, not a live check. If

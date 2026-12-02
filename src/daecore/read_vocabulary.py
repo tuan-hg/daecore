@@ -96,8 +96,6 @@ WHERE: tuple[Field, ...] = (
     Field('recorded_to', 'day', KINDS),
     Field('dated', 'flag', KINDS),
     Field('recorded_within', 'choice', KINDS, values=RECORDED_WINDOWS),
-    Field('lifecycle', 'choice', MEMORY, values=('active', 'dormant', INAPPLICABLE)),
-    Field('tier', 'choice', MEMORY, values=('short', 'long', INAPPLICABLE)),
     Field('origin_workspace', 'workspace', KINDS),
     Field('contains', 'words', KINDS, limit=2_000),
     Field('match', 'choice', KINDS, values=('all', 'any', 'phrase'), part_of='contains'),
@@ -156,8 +154,8 @@ NO_LINK = 'none'
 
 GROUP: tuple[str, ...] = (
     'id_prefix', 'state', 'retired_how', 'recorded_within', *DATE_GROUPS, 'creator_client', 'creator_model',
-    'contributor_client', 'contributor_model', 'contributor_action', 'source_provider', 'lifecycle', 'tier',
-    'origin_workspace', 'size', 'lineage_members', *LINK_GROUPS, 'named_file', 'document', 'format',
+    'contributor_client', 'contributor_model', 'contributor_action', 'source_provider', 'origin_workspace', 'size',
+    'lineage_members', *LINK_GROUPS, 'named_file', 'document', 'format',
 )
 GROUP_MAX = 2
 

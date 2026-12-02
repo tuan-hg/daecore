@@ -64,7 +64,7 @@ def test_restore_preserves_surviving_succession_without_recreating_a_missing_bod
     with (operation_scope('daecore.background.due_forget_sweep', initiator=Initiator.SCHEDULER),
           closing(MemoryStore(config, encryption_key=derive_memory_key(master))) as store):
         b = store.remember('Use port 3002.', now=now).record
-        schedule_forget(config, plan_forget(config, reference=b.id, now=now), now=now)
+        schedule_forget(config, plan_forget(config, reference=b.id), now=now)
         a = store.remember('Use port 3001.', now=now).record
         c = store.remember('Use port 3003.', now=now).record if successor_in_checkpoint else None
         supersede_record(store, a.id, CorrectionRequest(

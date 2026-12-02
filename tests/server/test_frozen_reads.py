@@ -146,11 +146,11 @@ def frozen_world(monkeypatch):
 def arguments(world, case):
     return {
         'recall': {'query': 'cache', 'workspaces': 'all'},
-        'browse': {'query': {'where': {'id_prefix': ['mem_'], 'lifecycle': 'active'},
+        'browse': {'query': {'where': {'id_prefix': ['mem_']},
                              'include': ['record_facts', 'full_text']}},
         # Exact words read the pinned index as well as the memory snapshot.
         'browse_words': {'query': {'where': {'contains': 'cache'}, 'order': 'oldest_first'}, 'workspaces': 'all'},
-        'inspect': {'id': world.record.id, 'include': ['lifecycle_details', 'events', 'delivered_queries']},
+        'inspect': {'id': world.record.id, 'include': ['events', 'delivered_queries']},
         'health': {},
     }[case]
 
@@ -479,24 +479,27 @@ def _without_durations(value):
     return value
 
 
-@pytest.mark.parametrize('tool', ['browse', 'browse_words', 'inspect', 'health'])
+@pytest.mark.parametrize('tool', ['browse', 'browse_words', 'health'])
 def test_content_clock_is_frozen_while_safety_time_stays_live(frozen_world, monkeypatch, tool):
     from daecore import time_utils
     from daecore.memory.records import schema
     from daecore.server.reads import execution as read_execution
 
     world = frozen_world
-    before = rendered(world.view.call(_tool(tool), **arguments(world, tool)))
+    query = arguments(world, tool)
+    if _tool(tool) == 'browse':
+        query['query']['where']['recorded_within'] = 'past_week'
+    reply = world.view.call(_tool(tool), **query)
+    before = rendered(reply)
     assert before
+    if _tool(tool) == 'browse':
+        assert any(item['id'] == world.record.id for item in internal_packet(reply)['items'])
     later = world.at + timedelta(days=400)
     monkeypatch.setattr(time_utils, 'utc_now', lambda: later)
     monkeypatch.setattr(schema, 'utc_now', lambda: later)
     monkeypatch.setattr(read_execution, 'utc_now', lambda: later)
-    after = rendered(world.view.call(_tool(tool), **arguments(world, tool)))
+    after = rendered(world.view.call(_tool(tool), **query))
     assert _without_durations(after) == _without_durations(before)
-    if tool == 'inspect':
-        detail = internal_packet(world.view.call(_tool(tool), **arguments(world, tool)))['inspection']['lifecycle']
-        assert detail['attention'] == 'active'
 
 
 def test_a_deferred_call_audit_keeps_its_frozen_posture(frozen_world, monkeypatch):
@@ -927,25 +930,22 @@ def test_inspection_links_share_the_pinned_canonical_attachment(frozen_world):
     assert packet['ok'], packet
 
 
-def test_frozen_recall_uses_the_captured_lifecycle_and_history(frozen_world, monkeypatch):
+def test_frozen_recall_uses_the_captured_instant_and_history(frozen_world, monkeypatch):
     from daecore import time_utils
-    from daecore.memory.records import schema
     from daecore.retrieval.contracts import RetrievalRequest
-    from daecore.server.reads.execution import execute_search
+    from daecore.server.reads import execution as read_execution
     from daecore.storage.index import connections
 
     world = frozen_world
     later = world.at + timedelta(days=400)
     monkeypatch.setattr(time_utils, 'utc_now', lambda: later)
-    monkeypatch.setattr(schema, 'utc_now', lambda: later)
-    execution = world.view.submit('recall', lambda: execute_search(
+    monkeypatch.setattr(read_execution, 'utc_now', lambda: later)
+    execution = world.view.submit('recall', lambda: read_execution.execute_search(
         RetrievalRequest.search('cache', workspaces='all'))).result()
     assert execution.operation_now == world.at
-    held = next(row for row in execution.memory_context['items'] if row['memory_id'] == world.record.id)
-    assert held['lifecycle']['attention'] == 'active'
+    assert any(row['memory_id'] == world.record.id for row in execution.memory_context['items'])
     first = rendered(world.view.call('recall', query='cache', workspaces='all'))
     assert 'Keep the cache coherent nightly.' in json.dumps(first)
-    assert 'dormant' not in json.dumps(first), first
     with closing(connections.open_db(world.serving.config().index_path)) as connection:
         connection.execute("UPDATE chunks SET corpus_date='2026-01-02' WHERE id=?", (world.chunk_id,))
         connection.commit()

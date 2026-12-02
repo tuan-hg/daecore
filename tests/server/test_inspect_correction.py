@@ -471,7 +471,7 @@ def test_forgetting_the_only_target_keeps_the_decision_on_its_visible_replacemen
     identity = _whole(store, done['correction_id'])
     before = _view(tools, identity)
     config, at = store.authority_config, utc_now()
-    schedule_forget(config, plan_forget(config, reference=old.id, now=at), now=at)
+    schedule_forget(config, plan_forget(config, reference=old.id), now=at)
     assert execute_due_forgets(config, now=at + FORGET_DELAY + timedelta(seconds=1), store=store)
     after = _view(tools, done['correction_id'])
     assert (after['reason'], after['at'], after['created_by']) == (before['reason'], before['at'], before['created_by'])
@@ -497,7 +497,7 @@ def test_an_undone_correction_that_kept_only_its_undo_reads_the_same_by_any_form
     recorded = _view(tools, done['correction_id'])['at']
     assert _revert(tools, done['correction_id'])['outcome'] == 'reverted'
     config, at = store.authority_config, utc_now()
-    schedule_forget(config, plan_forget(config, reference=old.id, now=at), now=at)
+    schedule_forget(config, plan_forget(config, reference=old.id), now=at)
     assert execute_due_forgets(config, now=at + FORGET_DELAY + timedelta(seconds=1), store=store)
     assert store.get(old.id) is None
 

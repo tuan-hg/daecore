@@ -67,8 +67,6 @@ _SHOWN_TIMES = (
     ('delivered_queries', 'rows', '[]', 'created_at'),
     # The citations an event keeps whole: those an edit added, since removed.
     ('events', 'rows', '[]', 'metadata', 'added', '[]', 'at'),
-    ('lifecycle_details', 'dormant_at'), ('lifecycle_details', 'auto_long_until'),
-    ('lifecycle_details', 'basis_event_at'), ('lifecycle_details', 'last_credited_at'),
     ('provenance', 'continuity', 'first_seen_at'), ('provenance', 'continuity', 'last_seen_at'),
     # Stored metadata: the times Daecore wrote into it.
     ('provenance', 'metadata', 'authors', '[]', 'at'), ('provenance', 'metadata', '_daecore_imported_at'),
@@ -191,16 +189,11 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
 
 
 def _authorship(payload: dict, record: dict, extras: InspectionExtras) -> dict:
-    """Who wrote an owned memory and where it stands in its lifecycle; for imported memory, the tool it came from."""
+    """Who wrote an owned memory; for imported memory, the tool it came from."""
     shown = {}
     if record['id'].startswith('mem_'):
         if creator := _known_creator(payload.get('created_by') or {}):
             shown['created_by'] = creator
-        lifecycle = payload.get('lifecycle') or {}
-        if 'effective_tier' in lifecycle:
-            shown['tier'] = lifecycle['effective_tier']
-        if 'attention' in lifecycle:
-            shown['lifecycle'] = lifecycle['attention']
     else:
         provider = (record.get('metadata') or {}).get(SOURCE_KIND_KEY)
         if isinstance(provider, str) and provider:
@@ -266,7 +259,7 @@ def _memory_sections(payload: dict, record: dict, extras: InspectionExtras, view
     sections = {
         'events': events, 'delivered_queries': payload.get('delivered_queries'),
         'scores': {key: record[key] for key in _SCORE_FIELDS if key in record},
-        'lineage': lineage, 'lifecycle_details': payload.get('lifecycle'), 'hashes': hashes,
+        'lineage': lineage, 'hashes': hashes,
         'bodies': payload.get('expanded_bodies'),
         # The piece's hash leaves provenance only for a reply that shows it under `hashes`.
         'provenance': _provenance(payload, record, extras, view, moved=(
@@ -477,9 +470,7 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
         if item['id'].startswith('mem_'):
             if creator := _known_creator(item.get('created_by') or {}):
                 shown['created_by'] = creator
-        fact_keys = ('classification', 'citations', 'lifecycle', 'tier') if classifier_installed else (
-            'citations', 'lifecycle', 'tier',
-        )
+        fact_keys = ('classification', 'citations') if classifier_installed else ('citations',)
         fact = {key: item[key] for key in fact_keys if key in item}
         if fact:
             facts.append({'id': item['id'], **fact})

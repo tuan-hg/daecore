@@ -147,7 +147,7 @@ def omit_fields(value, paths):
         value = remove(value, path)
     return value
 
-MemorySection = Literal['events', 'delivered_queries', 'scores', 'lineage', 'lifecycle_details', 'hashes', 'bodies', 'provenance', 'code_references']
+MemorySection = Literal['events', 'delivered_queries', 'scores', 'lineage', 'hashes', 'bodies', 'provenance', 'code_references']
 PassageSection = Literal['context', 'hashes', 'occurrence', 'scores']
 BrowseSection = Literal['record_facts', 'link_counts', 'full_text', 'totals']
 StatsSection = Literal['attribution', 'classification', 'citations', 'labels', 'links', 'snapshot']
@@ -356,8 +356,6 @@ class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
     created_at: str
     first_recorded_at: str
     updated_at: str
-    tier: str | None
-    lifecycle: str | None
     classification: str
     invalid_at: str
     origin_workspaces: list[str]
@@ -371,7 +369,6 @@ class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
     delivered_queries: dict[str, Any]
     scores: dict[str, Any]
     lineage: dict[str, Any]
-    lifecycle_details: dict[str, Any]
     hashes: dict[str, Any]
     bodies: dict[str, str]
     body_dates: dict[str, ContentDate]

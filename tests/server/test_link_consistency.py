@@ -199,27 +199,6 @@ def test_retired_memories_keep_their_citation_population(served):
     assert packet['citations']['cited'] == 1, packet['citations']
 
 
-@pytest.mark.parametrize('dimension', ['lifecycle', 'tier'])
-def test_retired_memories_have_no_live_lifecycle_or_tier_bucket(served, dimension):
-    source = _remember(served, 'This retained wording is no longer current.')
-    correct(served, source)
-    packet = read(served, 'fetch_stats', query={'where': {'state': 'retired'}, 'group': [dimension]}, workspaces='all')
-    assert packet['groups']['buckets'] == [{'key': {dimension: 'inapplicable'}, 'records': 1}]
-
-
-@pytest.mark.parametrize('dimension', ['lifecycle', 'tier'])
-def test_a_lifecycle_or_tier_filter_lists_what_its_bucket_counted_in_any_state(served, dimension):
-    _remember(served, 'This wording stays current.')
-    correct(served, _remember(served, 'This wording is retired while its deadlines stay stored.'))
-    everything = {'state': 'all', 'id_prefix': ['mem_']}
-    buckets = read(served, 'fetch_stats', query={'where': everything, 'group': [dimension]}, workspaces='all')['groups']['buckets']
-    counted = {bucket['key'][dimension]: bucket['records'] for bucket in buckets}
-    assert counted.pop('inapplicable') == 1 and sum(counted.values()) == 1, buckets
-    for value, records in counted.items():
-        listed = read(served, 'browse', query={'where': {**everything, dimension: value}, 'include': ['totals']}, workspaces='all')
-        assert listed['totals']['records'] == records == len(listed['items']), (value, listed['totals'])
-
-
 def test_a_memory_only_link_report_names_the_index_revision_it_read(served):
     _remember(served, 'Read [the guide](docs/guide.md).')
     packet = read(served, 'fetch_stats', query={'where': {'id_prefix': ['mem_']}, 'reports': ['links', 'snapshot']}, workspaces='all')

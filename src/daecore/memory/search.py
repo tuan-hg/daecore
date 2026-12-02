@@ -11,9 +11,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from daecore.memory.records.lifecycle import Attention
 from daecore.memory.records.schema import MemoryRecord
-from daecore.time_utils import utc_now
 
 # Words in any script: an ASCII-only pattern found no term in a query such as
 # "phở" or "数据库", and a query without terms admitted every record.
@@ -118,22 +116,15 @@ def search_memory(
     *,
     limit: int | None = 10,
     include_retired: bool = False,
-    include_dormant: bool = True,
     consent: dict | None = None,
-    now=None,
 ) -> list[MemorySearchHit]:
     """Ranked lexical hits. ``limit=None`` returns the FULL ranked list (the
     caller then applies its own filter+cap) — needed when a post-fetch filter
     must not be starved by a window pre-capped before the filter runs.
 
-    Reactive search is lossless across attention states, so dormant current
-    records are eligible by default and surface with their derived label;
-    ``include_dormant=False`` exists only for proactive consumers that
-    explicitly exclude unsolicited dormant delivery. Ties order by record id
-    so equal-relevance output stays deterministic without a lifecycle or
-    recency tiebreak.
+    Ties order by record id so equal-relevance output stays deterministic
+    without a recency tiebreak.
     """
-    at = now or utc_now()
     hits: list[MemorySearchHit] = []
     from daecore.memory.consent import consent_state
     from daecore.memory.records.coordinates import Origin
@@ -149,11 +140,6 @@ def search_memory(
         )
     for record in records:
         if not include_retired and not record.is_current:
-            continue
-        if (
-            not include_dormant
-            and record.attention_state(at) is Attention.DORMANT
-        ):
             continue
         hit = score_memory(
             record,

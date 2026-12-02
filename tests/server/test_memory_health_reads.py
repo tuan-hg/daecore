@@ -159,7 +159,7 @@ def test_memory_a_due_forget_will_erase_is_never_read(served):
     asked = utc_now() - FORGET_DELAY - timedelta(minutes=1)
     target = stored(served.store, citing)
     with operation_scope('daecore.cli.forget.schedule', initiator=Initiator.CLI):
-        schedule_forget(served.config, plan_forget(served.config, reference=target, now=asked), now=asked)
+        schedule_forget(served.config, plan_forget(served.config, reference=target), now=asked)
     applied = served.store.database.erasure_generation_floor()
 
     report = build_memory_health(store=served.store)

@@ -48,12 +48,12 @@ def inspect(
         'not proof of host use, and lifecycle-credit flags); lineage (paged correction relationships across '
         'the retained component, '
         'including merge branches and the dates and reasons of corrections whose predecessors were forgotten); '
-        'lifecycle_details (full state and deadlines); hashes (revision and citation target bindings, and an '
+        'hashes (revision and citation target bindings, and an '
         "imported memory's file and piece hashes); bodies (exact "
         'wording of every other memory in its correction history, earlier or later, up to 32 bodies per page); '
         'provenance (workspace, origin, stored metadata and continuity); code_references (every exact missing '
         'code reference, its '
-        'workspaces and observation dates, paged). Lineage, lifecycle_details, bodies and code_references apply '
+        'workspaces and observation dates, paged). Lineage, bodies and code_references apply '
         'to owned memory only. '
         'Passage: context (surrounding indexed passages), hashes (identities), occurrence '
         '(source occurrence details). Keep include '
@@ -98,9 +98,8 @@ def inspect(
 
     Reading the reply:
     - A retained memory's first page returns its whole body even when
-      retired, with origin, dates, citations, active notes and, for owned
-      memory, tier and lifecycle. Copy `memory_revision` into edits; a note
-      edit also names its `note_id`. `state` describes retention, not truth.
+      retired, with origin, dates, citations and active notes. Copy
+      `memory_revision` into edits; a note edit also names its `note_id`. `state` describes retention, not truth.
     - An imported memory names its `source_path` and `section_path`; a piece
       of a longer file adds `piece`: its `number` of `count` and the
       `previous_id` and `next_id` pieces.
@@ -143,8 +142,8 @@ def inspect(
     start again without it. Similar content is never substituted.
 
     Sources are snapshots: check live files when currency matters. Dates and
-    hashes establish neither currency nor truth. Read-only: no
-    lifecycle credit.
+    hashes establish neither currency nor truth. Read-only: an inspection
+    never counts as a recall return.
     """
 
     from daecore.evidence_identity import EvidenceIdentityError

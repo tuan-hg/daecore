@@ -153,7 +153,7 @@ def recall(
     changed, inspect a `corrected` item with include=["lineage", "bodies"],
     or browse the topic oldest first with `state` `all`. Narrow by date or
     kind rather than rephrasing; `workspaces` widens or switches which
-    documents count. Dormant memory is searched too.
+    documents count.
 
     Reading the reply: items 1 to 10 arrive whole when they fit and 11 to 20
     as excerpts of about 500 bytes; any cut is marked `shortened` with `original_chars`,
@@ -478,7 +478,7 @@ def recent_context(
     `invalid_request`. A busy read is `retryable`: retry shortly. An unreadable entry
     advances the page with a notice, and an unresolved workspace returns
     memory only with a `corpus_workspace_unresolved` notice. Read-only: no
-    model runs and nothing earns lifecycle credit.
+    model runs, and nothing counts as a recall return.
     """
     import dataclasses
 

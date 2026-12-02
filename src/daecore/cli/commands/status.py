@@ -572,8 +572,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
         by_agent = ''.join(f" {dot} {provider['name']} {provider['usable']:,}"
                            for provider in counts['providers'].values() if provider['usable'])
         term.panel('Memory', [
-            ('saved', f"{saved['current']:,} {dot} {saved['long_term']:,} long-term {dot} "
-                      f"{saved['short_term']:,} short-term"),
+            ('saved', f"{saved['current']:,}"),
             ('agent memory', f"{imported['usable']:,}{by_agent}"),
         ], stream=stream)
     elif not memory.get('error'):

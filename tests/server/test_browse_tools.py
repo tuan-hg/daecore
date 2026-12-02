@@ -281,8 +281,6 @@ def test_memory_only_stats_stay_exact_without_the_index_their_link_counts_need(p
     ({'label': 'observation', 'strict': False}, set()),
     ({'label': 'trap', 'strict': False}, set()),
     ({'label': 'observation'}, set()),
-    ({'lifecycle': 'active'}, {'a', 'b', 'd'}),
-    ({'lifecycle': 'dormant'}, set()),
     ({'source_provider': 'codex'}, {'e'}),
 ])
 def test_closed_filters_select_exactly(population, filters, expected):
@@ -692,49 +690,10 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     assert ('created', 'imp_') not in keyed, 'a record installed without events has no contributions'
     assert keyed[(None, 'imp_')] == 1, 'missing events cannot silently drop a record from grouping'
 
-    lifecycle = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['lifecycle']}, workspaces='all')
-    assert {b['key']['lifecycle']: b['records'] for b in lifecycle['groups']['buckets']} == {'active': 3, 'inapplicable': 1}
-
-    assert _call(stats, workspaces='all', query={'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['label', 'lifecycle', 'id_prefix']})['code'] == 'group_cardinality'
+    assert _call(stats, workspaces='all', query={'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['label', 'state', 'id_prefix']})['code'] == 'group_cardinality'
     assert _call(stats, workspaces='all', query={'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['colour']})['code'] == 'invalid_group'
     assert _call(stats, workspaces='all', query={'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['corroboration_count']})['code'] == 'invalid_group'
     assert _call(stats, query={'where': {'state': 'nope'}, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot']}, workspaces='all')['code'] == 'invalid_filter'
-
-
-def test_tier_is_a_filter_a_dimension_and_an_item_label(tmp_path):
-    """Tier is derived like lifecycle: long while an automatic long period is still running."""
-    from datetime import timedelta
-
-    from daecore.memory.consent import consent_state
-    from daecore.sync.consent import grant_install_sources
-    from daecore.time_utils import utc_now
-
-    server, _ = configured_server(_BASIC_TOML)
-    tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
-    browse, stats = tools['browse'], tools['fetch_stats']
-    grant_install_sources([SimpleNamespace(
-        kind='codex', consent_key='imported:codex', workspace_id=None,
-        path=Path(tmp_path) / 'native-memory', segment_key='', files=(),
-    )])
-    # Exact state needs the exclusive store lease, so it is installed before any tool runs.
-    records = [
-        make_record('the pool size is ten', auto_long_until=utc_now() + timedelta(days=30)),
-        make_record('the retry budget is three'),
-        make_record('Imported host note.', origin=Origin.IMPORTED, origin_subtype='codex',
-                    metadata={'_daecore_source_id': consent_state()['imported:codex']['source_id']}),
-    ]
-    set_exact_record_state(serving_context().memory_store(), records)
-    promoted, plain, mirrored = (shown(record.id) for record in records)
-
-    by_id = {item['id']: item for item in _call(browse, query={'where': MEMORY_ONLY}, workspaces='all')['items']}
-    assert (by_id[promoted]['tier'], by_id[plain]['tier']) == ('long', 'short')
-    assert by_id[promoted]['lifecycle'] == 'active' and 'tier' not in by_id[mirrored]
-    assert _ids(_call(browse, query={'where': {'tier': 'long'}}, workspaces='all')) == {promoted}
-    assert _ids(_call(browse, query={'where': {'tier': 'short'}}, workspaces='all')) == {plain}
-    assert _call(browse, query={'where': {'tier': 'long'}}, workspaces='all')['outcome'] == 'served', 'no corpus lane is read'
-    grouped = _call(stats, query={'where': MEMORY_ONLY, 'group': ['tier']}, workspaces='all')
-    assert {b['key']['tier']: b['records'] for b in grouped['groups']['buckets']} == {'long': 1, 'short': 1, 'inapplicable': 1}
-    assert _call(browse, query={'where': {'tier': 'medium'}}, workspaces='all')['code'] == 'invalid_filter'
 
 
 def test_stats_over_a_lane_that_cannot_be_opened_are_incomplete_not_zero(population):
@@ -842,37 +801,6 @@ def test_whole_second_record_times_are_inside_their_day_and_ordered(population):
     assert day['items'][0]['recorded_at'] == '2026-01-05T23:59:59+00:00'
 
 
-def test_a_deadline_on_a_whole_second_is_compared_as_a_time_not_as_text(monkeypatch):
-    """Lifecycle and tier deadlines are stored times, so they need fixed-precision keys.
-
-    A deadline that lands exactly on a second is stored without a fraction.
-    Compared as raw text against a fractional now it sorts after it, so a
-    memory that went dormant a moment ago would still read active.
-    """
-    from datetime import UTC, datetime
-
-    from daecore.memory.records import schema
-    from daecore.memory.records.schema import TierMode
-
-    server, _ = configured_server(_BASIC_TOML)
-    tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
-    store = serving_context().memory_store()
-    deadline = datetime(2026, 9, 17, 12, 0, 0, tzinfo=UTC)
-    record = make_record('the cache is warmed on boot', dormant_at=deadline, auto_long_until=deadline,
-                         tier_mode=TierMode.AUTO)
-    set_exact_record_state(store, [record])
-    monkeypatch.setattr(schema, 'utc_now', lambda: deadline.replace(microsecond=500_000))
-
-    (item,) = _call(tools['browse'], query={'where': MEMORY_ONLY}, workspaces='all')['items']
-    assert item['id'] == shown(record.id)
-    assert (item['lifecycle'], item['tier']) == ('dormant', 'short'), 'both deadlines have passed'
-    assert _ids(_call(tools['browse'], query={'where': {'lifecycle': 'dormant'}}, workspaces='all')) == {shown(record.id)}
-    assert _ids(_call(tools['browse'], query={'where': {'lifecycle': 'active'}}, workspaces='all')) == set()
-    assert _ids(_call(tools['browse'], query={'where': {'tier': 'short'}}, workspaces='all')) == {shown(record.id)}
-    buckets = _call(tools['fetch_stats'], query={'where': MEMORY_ONLY, 'group': ['lifecycle']}, workspaces='all')['groups']['buckets']
-    assert {bucket['key']['lifecycle']: bucket['records'] for bucket in buckets} == {'dormant': 1}
-
-
 def test_contains_matches_the_words_of_each_records_own_text_by_mode(population):
     """`contains` follows the index's word rule in every lane, and `match` decides how.
 
@@ -914,47 +842,37 @@ def test_contains_matches_the_words_of_each_records_own_text_by_mode(population)
 def test_totals_name_only_the_kinds_a_question_can_count(population):
     """A filter no record of a kind can carry leaves that kind out of the totals, never a zero."""
     browse = population.tools['browse']
-    for filters in ({'lifecycle': 'active'}, {'tier': 'short'}, {'state': 'retired'}):
-        read = _call(browse, query={'where': filters, 'include': ['totals']}, workspaces='all')['totals']
-        assert set(read) == {'records', 'mem_', 'imp_'}, filters
+    read = _call(browse, query={'where': {'state': 'retired'}, 'include': ['totals']}, workspaces='all')['totals']
+    assert set(read) == {'records', 'mem_', 'imp_'}
     # An author belongs to owned memory, and the tool a memory came from to an import.
     for filters, kind in (({'created_by': {'model': 'gpt-test'}}, 'mem_'), ({'source_provider': 'codex'}, 'imp_')):
         read = _call(browse, query={'where': filters, 'include': ['totals']}, workspaces='all')['totals']
         assert set(read) == {'records', kind}, filters
 
 
-def test_a_continuation_keeps_the_instant_its_lifecycle_filters_were_read_at(monkeypatch):
-    """Lifecycle and tier come from stored deadlines at the read instant.
-
-    Recomputing `now` on every page would move records into and out of the
-    population a caller is already walking, skipping some entirely, so the
-    continuation carries the instant the first page used.
-    """
+def test_a_continuation_keeps_the_first_pages_recorded_window(monkeypatch):
+    """A rolling date filter keeps the first page's calendar day across a continuation."""
     from datetime import UTC, datetime, timedelta
 
     from daecore.memory.records import schema
-    from daecore.memory.records.schema import TierMode
 
     server, _ = configured_server(_BASIC_TOML)
     tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
     store = serving_context().memory_store()
     start = datetime(2026, 9, 17, 12, 0, 0, tzinfo=UTC)
-    # Every record is active at `start`; each goes dormant a second later than
-    # the last, so any drift in `now` between pages changes the population.
-    records = [make_record(f'a bounded observation number {index}',
-                           dormant_at=start + timedelta(seconds=index + 1),
-                           auto_long_until=start + timedelta(seconds=index + 1),
-                           tier_mode=TierMode.AUTO)
+    records = [make_record(f'a bounded observation number {index}', created_at=start - timedelta(days=1))
                for index in range(PAGE_SIZE + 5)]
     set_exact_record_state(store, records)
     clock = [start]
     monkeypatch.setattr(schema, 'utc_now', lambda: clock[0])
 
-    first = _call(tools['browse'], query={'where': {'lifecycle': 'active'}}, workspaces='all')
+    query = {'where': {'id_prefix': ['mem_'], 'recorded_within': 'past_week'}}
+    first = _call(tools['browse'], query=query, workspaces='all')
     assert len(first['items']) == PAGE_SIZE and first['cursor']
-    clock[0] = start + timedelta(minutes=5)  # every deadline has now passed
-    second = _call(tools['browse'], query={'where': {'lifecycle': 'active'}}, workspaces='all',
-                   cursor=first['cursor'])
+    clock[0] = start + timedelta(days=8)
+    fresh = _call(tools['browse'], query=query, workspaces='all')
+    assert fresh['ok'] and fresh['items'] == []
+    second = _call(tools['browse'], query=query, workspaces='all', cursor=first['cursor'])
     assert second['ok'], second
     seen = _ids(first) | _ids(second)
     assert seen == {shown(record.id) for record in records}, 'no record was skipped by the clock moving'
@@ -1192,8 +1110,8 @@ def test_running_service_observes_project_links_changed_in_another_process(popul
 # census covers those. A census lists each group back alone and in every pair.
 MEMORY_DIMENSIONS = [
     'id_prefix', 'state', 'retired_how', 'recorded_within', 'week', 'month', 'year', 'creator_client',
-    'creator_model', 'contributor_client', 'contributor_model', 'contributor_action', 'source_provider', 'lifecycle',
-    'tier', 'origin_workspace', 'size', 'lineage_members', 'label', 'strict_label',
+    'creator_model', 'contributor_client', 'contributor_model', 'contributor_action', 'source_provider',
+    'origin_workspace', 'size', 'lineage_members', 'label', 'strict_label',
 ]
 
 

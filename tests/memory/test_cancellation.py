@@ -283,7 +283,7 @@ def test_repeated_reuse_cancellation_survives_forgetting_an_earlier_target(
 
     config, location = store.authority_config, store.database.store_path
     forget_at = _AT + timedelta(seconds=5)
-    schedule_forget(config, plan_forget(config, reference=a.id, now=forget_at), now=forget_at)
+    schedule_forget(config, plan_forget(config, reference=a.id), now=forget_at)
     due = forget_at + FORGET_DELAY + timedelta(seconds=1)
     assert execute_due_forgets(config, now=due, store=store)
     assert store.get(a.id) is None
@@ -349,7 +349,7 @@ def test_reverse_order_undo_survives_forgetting_a_later_participant(store, forgo
     revert_correction(store, second['correction_id'], now=_AT + timedelta(seconds=2))
     config = store.authority_config
     forget_at = _AT + timedelta(seconds=3)
-    schedule_forget(config, plan_forget(config, reference=c.id, now=forget_at), now=forget_at)
+    schedule_forget(config, plan_forget(config, reference=c.id), now=forget_at)
     due = forget_at + FORGET_DELAY + timedelta(seconds=1)
     assert execute_due_forgets(config, now=due, store=store)
     revert_correction(store, first, now=due + timedelta(seconds=1))

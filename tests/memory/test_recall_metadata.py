@@ -42,7 +42,7 @@ def test_owned_imported_and_corpus_passages_share_one_whole_text_policy():
 
 
 
-def test_usage_state_is_preserved_for_inspection_without_repeating_it_in_recall(monkeypatch) -> None:
+def test_recall_reads_no_event_history_and_carries_no_usage_state(monkeypatch) -> None:
     now = datetime(2026, 9, 5, tzinfo=UTC)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         store = MemoryStore(store_config(td))
@@ -51,17 +51,16 @@ def test_usage_state_is_preserved_for_inspection_without_repeating_it_in_recall(
             now=now,
         )
         def unused_events_read(*_args, **_kwargs):
-            raise AssertionError('recall must not load lifecycle history for hidden metadata')
+            raise AssertionError('recall must not load event history')
 
         monkeypatch.setattr(store, 'subject_events_for_records', unused_events_read)
         memory_context = prepare_memory_context(
             hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
                 memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
             ) for record in store.list_records(include_inactive=True)],
-            now=now,
         )
         [item] = memory_context['items']
-        assert 'credited_deliveries' not in item['lifecycle']
+        assert 'lifecycle' not in item
         assert item['created_at'].startswith('2026-09-05')
 
         prefix = select_prefix(context_items([], memory_context), calibration=None, binding=None, healthy=False)
@@ -72,10 +71,8 @@ def test_usage_state_is_preserved_for_inspection_without_repeating_it_in_recall(
         assert 'lifecycle' not in packet['items'][0]
         from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 
-        inspected = inspect_evidence(item['memory_id'], store=store, options=InspectionOptions(now=now))
-        assert inspected['lifecycle']['effective_tier'] == 'short'
-        assert inspected['lifecycle']['credited_deliveries'] == 0
-        assert inspected['lifecycle']['last_credited_at'] is None
+        inspected = inspect_evidence(item['memory_id'], store=store, options=InspectionOptions())
+        assert 'lifecycle' not in inspected
         assert inspected['record']['created_at'].startswith('2026-09-05')
         assert packet['items'][0]['id'] == shown(item['memory_id'])
         assert not {'memory_id', 'reference', 'kind'} & packet['items'][0].keys()

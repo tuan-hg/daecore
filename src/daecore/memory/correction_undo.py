@@ -364,12 +364,11 @@ class _InverseRestoration:
         return events_out, citations_removed
 
 
-def _inverse_result(decision, winner: _InverseWinner, targets, citations_removed, *, now) -> dict:
+def _inverse_result(decision, winner: _InverseWinner, targets, citations_removed) -> dict:
     """What the cancellation reports: the first target restored and what became of the winner."""
     first = targets[0][1] if targets else None
-    attention = first.attention_state(now) if first else None
     result = {'correction_id': decision.correction_id, 'target_id': first.id if first else None,
-              'restored_attention': attention.value if attention else None, 'restored_current': bool(first and first.is_current),
+              'restored_current': bool(first and first.is_current),
               'replacement_retired': decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED,
               'winner_id': winner.record.id if winner.record and not winner.removal else None,
               'citations_removed': citations_removed}
@@ -417,7 +416,7 @@ def prepare_cancellation_inverse(
     records, events, citations_removed = _InverseRestoration(store, decision, evidence.exclusions, now, author).restore(
         targets, winner, effects, get_record=get_record, applied_cancellations=evidence.applied_cancellations,
     )
-    return records, events, _inverse_result(decision, winner, targets, citations_removed, now=now), dependencies
+    return records, events, _inverse_result(decision, winner, targets, citations_removed), dependencies
 
 
 def _seal_cancellation(store, correction_id, *, at, author, authority, retry_digest, evidence: InverseEvidence):

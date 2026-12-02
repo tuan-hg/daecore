@@ -294,5 +294,5 @@ def forget(store, memory, at) -> None:
     )
 
     config = store.authority_config
-    schedule_forget(config, plan_forget(config, reference=memory.id, now=at), now=at)
+    schedule_forget(config, plan_forget(config, reference=memory.id), now=at)
     assert execute_due_forgets(config, now=at + FORGET_DELAY + timedelta(seconds=1), store=store)

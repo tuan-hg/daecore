@@ -874,7 +874,7 @@ def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_p
             'memory_revision': ABSENT_REVISION,
             'rank': 1, 'score': .9, 'score_kind': 'reranker', 'excerpt': 'evidence',
             'source': None, 'source_path': None, 'section_path': None, 'origin': 'authored',
-            'lifecycle': {'attention': 'active'}, 'annotations': [], 'evidence': {},
+            'annotations': [], 'evidence': {},
             'fused_rank': 0, 'hybrid_rank': 0, 'pending_projection': False,
             'usefulness_probability': .9, 'selection_confident': True, 'search_text_id': None,
             'provenance': [], 'provenance_count': 1, 'original_length': 8,

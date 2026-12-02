@@ -196,10 +196,6 @@ def read_memory_size(conn) -> None:
 
 # The SQL form of ``revision_is_current`` over the compact projection ``r``.
 _CURRENT_SQL = 'r.invalid_at IS NULL AND r.superseded_by IS NULL AND r.pending_winner_for IS NULL'
-# A memory that follows its lifecycle deadlines: owned and current. Mirrored
-# records have none and a retired memory keeps ones it no longer follows, so
-# attention and tier are inapplicable to both.
-_LIVE_SQL = f"rec.origin = 'authored' AND rec.dormant_at IS NOT NULL AND rec.tier_mode IS NOT NULL AND {_CURRENT_SQL}"
 
 
 def retired_how_sql(*, database: str = 'main') -> str:
@@ -222,7 +218,7 @@ class _Where:
         return ' AND '.join(self.clauses), self.params
 
 
-def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main',
+def memory_filter_sql(filters: Filters, *, database: str = 'main',
                       contract: str | None = None) -> tuple[str, list[Any]]:
     """Match a captured view's metadata; the caller supplies visibility or erasure eligibility.
 
@@ -239,8 +235,6 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
     _labels(where, filters, database, contract)
     _origin(where, filters)
     _retirement(where, filters, database)
-    _lifecycle(where, filters, now_text)
-    _tier(where, filters, now_text)
     _numbers(where, filters)
     _authors(where, filters, database)
     return where.sql()
@@ -286,31 +280,6 @@ def _retirement(where: _Where, filters: Filters, database: str) -> None:
     if filters.retired_how is not None:
         where.add(f"({retired_how_sql(database=database)}) IN ({','.join('?' for _ in filters.retired_how)})",
                   filters.retired_how)
-
-
-def _lifecycle(where: _Where, filters: Filters, now_text: str) -> None:
-    if filters.lifecycle == vocabulary.INAPPLICABLE:
-        where.add(f'NOT ({_LIVE_SQL})')
-    elif filters.lifecycle is not None:
-        # Attention is derived from the stored deadline. Deadlines are stored
-        # times, so they compare through the same fixed-precision key as the
-        # read instant.
-        dormant_key = padded_time_sql('rec.dormant_at')
-        where.add(_LIVE_SQL)
-        where.add(f'{dormant_key} > ?' if filters.lifecycle == 'active' else f'{dormant_key} <= ?', [now_text])
-
-
-def _tier(where: _Where, filters: Filters, now_text: str) -> None:
-    if filters.tier == vocabulary.INAPPLICABLE:
-        where.add(f'NOT ({_LIVE_SQL})')
-    elif filters.tier is not None:
-        # Tier is derived the way the lifecycle derivation does: long while
-        # an automatic long period is still running at the instant of the
-        # read. A stored tier mode this build cannot interpret has no tier.
-        where.add(f"{_LIVE_SQL} AND rec.tier_mode = 'auto'")
-        long_now = ("(rec.auto_long_until IS NOT NULL AND "
-                    f"{padded_time_sql('rec.auto_long_until')} > ?)")
-        where.add(long_now if filters.tier == 'long' else 'NOT ' + long_now, [now_text])
 
 
 def _numbers(where: _Where, filters: Filters) -> None:

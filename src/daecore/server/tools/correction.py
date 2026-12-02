@@ -274,7 +274,7 @@ def revert_correction(
     is removed and cannot be inspected or revived by an old backup or
     transfer; a reopened older replacement returns to its prior retirement;
     a reused current replacement stays current. Only the selected
-    correction's citations, provenance and attention effects are undone;
+    correction's citations and provenance are undone;
     independent later work and delivery history are preserved. There is no
     expiry time.
 

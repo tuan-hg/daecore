@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -720,14 +719,3 @@ def test_a_label_store_that_will_not_open_leaves_the_passage_readable(monkeypatc
     response = read_execution.execute_inspection(RetrievalRequest.inspect(reference)).response
     assert response.ok and response.inspection['id'] == reference
     assert received['store'] is None
-
-
-def test_a_frozen_inspection_reads_as_of_the_time_it_was_granted(monkeypatch):
-    from daecore.server.reads import execution as read_execution
-
-    granted = datetime(2026, 10, 1, tzinfo=UTC)
-    _inspection_context(monkeypatch)
-    received = _recording_inspection(monkeypatch)
-    monkeypatch.setattr('daecore.read_posture.content_time', lambda _clock: granted)
-    read_execution.execute_inspection(RetrievalRequest.inspect(corp_ref('frozen')))
-    assert received['options'].now == granted

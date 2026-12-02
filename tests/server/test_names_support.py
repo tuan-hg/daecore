@@ -386,7 +386,7 @@ def test_only_owned_memories_flag_and_due_erasure_bounds_the_health_count(served
     config = get_context().config()
     asked = utc_now() - FORGET_DELAY - timedelta(minutes=1)
     with operation_scope('daecore.cli.forget.schedule', initiator=Initiator.CLI):
-        schedule_forget(config, plan_forget(config, reference=owned.id, now=asked), now=asked)
+        schedule_forget(config, plan_forget(config, reference=owned.id), now=asked)
     assert build_memory_health(store=store)['code_references']['state'] == 'unavailable'
     refused = rendered(tools['health'](include=['code_references']))
     assert 'code_references' not in refused

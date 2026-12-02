@@ -118,10 +118,6 @@ def status(*, verbose=False):
     memory = snapshot.inventory['memory']['data']
     memory['saved']['current'] = 982
     memory['saved']['retained'] = 982
-    memory['saved']['active'] = 800
-    memory['saved']['dormant'] = 182
-    memory['saved']['long_term'] = 24
-    memory['saved']['short_term'] = 958
     memory['imported']['usable'] = 266
     memory['imported']['retained'] = 266
     memory['providers'] = {'claude': {'name': 'Claude Code', 'usable': 200, 'retained': 200},
@@ -214,7 +210,7 @@ def memory_health():
                       'counts': {'needs_rechecking': 5, 'gone': 1, 'changed': 4, 'unresolved': 0, 'moved': 0, 'pending': 0,
                                  'current': 40, 'checked': 45}},
         'composition': {'state': 'available',
-                        'saved': {'current': 982, 'long_term': 24, 'short_term': 958, 'active': 800, 'dormant': 182},
+                        'saved': {'current': 982},
                         'imported': 266, 'providers': [{'name': 'Claude Code', 'count': 200},
                                                        {'name': 'Codex', 'count': 66}],
                         'usable': 1248, 'cited': 64},

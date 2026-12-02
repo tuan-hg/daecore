@@ -82,7 +82,6 @@ def test_converted_memory_is_searchable_and_inspectable(homes, added_memories) -
     assert payload['record']['governance'] == 'owned'
     assert payload['record']['origin'] == 'authored'
     assert payload['record']['origin_subtype'] == 'continuity-transfer'
-    assert payload['lifecycle'] is not None
 
     # The provenance renders as one plain sentence saying the record is owned
     # memory converted from another device, and nothing stronger.

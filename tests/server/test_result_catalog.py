@@ -149,7 +149,7 @@ def test_real_read_replies_match_the_selected_public_contract(served, installed)
                          'query': {'reports': ['attribution', 'citations', 'links', 'snapshot']}}),
         ('explore_link', {'root': identity, 'workspaces': 'all'}),
         ('inspect', {'id': identity}),
-        ('inspect', {'id': identity, 'include': ['events', 'lineage', 'bodies', 'hashes', 'lifecycle_details', 'provenance']}),
+        ('inspect', {'id': identity, 'include': ['events', 'lineage', 'bodies', 'hashes', 'provenance']}),
         ('inspect', {'id': identity, 'links': True, 'workspaces': 'all'}),
         ('inspect', {'id': passage}),
         ('inspect', {'id': GUIDE_ID}),

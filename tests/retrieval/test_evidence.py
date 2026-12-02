@@ -77,7 +77,6 @@ def test_coordinates_surface_attribution_and_never_classifier_labels() -> None:
             origin='imported',
             origin_subtype='claude',
             governance='mirrored',
-            attention='dormant',
             zone='api',
             valid_at='2026-01-01',
             invalid_at=None,
@@ -90,6 +89,5 @@ def test_coordinates_surface_attribution_and_never_classifier_labels() -> None:
     assert not {'content_types', 'facet_posteriors'} & set(coordinates)
     assert coordinates['origin'] == 'imported'
     assert coordinates['governance'] == 'mirrored'
-    assert coordinates['attention'] == 'dormant'
     # Retired axes never surface: source zones and a copied validity interval.
     assert not {'zone', 'valid_interval'} & set(coordinates)

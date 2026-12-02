@@ -200,7 +200,7 @@ def test_stale_arguments_are_rejected_and_valid_calls_stay_isolated(dispatch_app
                 ('browse', {'query': {'where': {'created_by': {'label': 'trap'}}}}),
                 ('browse', {'query': {'where': {'links': [{'strict': False}]}}}),
                 # A list is not grouped, and a count is not ordered.
-                ('browse', {'query': {'group': ['tier']}}), ('fetch_stats', {'query': {'order': 'oldest_first'}}),
+                ('browse', {'query': {'group': ['state']}}), ('fetch_stats', {'query': {'order': 'oldest_first'}}),
             ]
             for name, arguments in invalid:
                 result = await absent.call_tool(name, arguments)
@@ -214,7 +214,7 @@ def test_stale_arguments_are_rejected_and_valid_calls_stay_isolated(dispatch_app
                 (installed, 'browse', {'query': {'where': {'label': 'constraint', 'strict': True, 'scored': True}}}),
                 (absent, 'browse', {'query': {'where': {'created_by': {'model': None}, 'contains': None}}}),
                 (installed, 'fetch_stats', {'query': {'group': ['label'], 'reports': ['labels', 'classification']}}),
-                (absent, 'fetch_stats', {'query': {'where': None, 'group': ['lifecycle'], 'reports': ['citations']}}),
+                (absent, 'fetch_stats', {'query': {'where': None, 'group': ['state'], 'reports': ['citations']}}),
                 (installed, 'inspect', {'id': 'mem_12345678', 'include': ['scores']}),
                 (absent, 'inspect', {'id': 'mem_12345678', 'include': ['hashes']}),
             ]

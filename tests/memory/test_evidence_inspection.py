@@ -1,7 +1,6 @@
 """Evidence-inspection core: owned lineage, corpus occurrence, stale refusal."""
 from __future__ import annotations
 
-import re
 import sqlite3
 from types import SimpleNamespace
 
@@ -122,23 +121,6 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
     assert payload['record']['facet_posteriors']['decision'] == pytest.approx(0.95)
     assert payload['record']['classifier_version'] == 'test-clf'
     assert payload['record']['tau_version'] == 'test-tau'
-    # Lifecycle is its own typed block: a derived state plus the exact event
-    # the deadline runs from, so the derivation is inspectable, not asserted.
-    lifecycle = payload['lifecycle']
-    assert 'tier_mode' not in lifecycle
-    assert lifecycle['effective_tier'] == 'short'
-    assert lifecycle['attention'] == 'active'
-    assert lifecycle['basis_event_type'] == 'created'
-    assert lifecycle['policy_id'] == 'owned-lifecycle'
-    assert 'stored dormancy boundary' in lifecycle['attention_reason']
-    assert 'short-term automatically' in lifecycle['tier_reason']
-    # Promotion counts UTC days, whatever calendar shows the times.
-    assert 'distinct UTC day(s)' in lifecycle['tier_reason']
-    # The sentences name the fields holding their times, so every reader shows each time once, in its field.
-    assert lifecycle['attention_reason'].endswith('(dormant_at)')
-    assert lifecycle['basis_reason'] == 'latest qualifying lifecycle anchor is created (basis_event_at)'
-    assert not any(re.search(r'\d{4}-\d{2}-\d{2}', lifecycle[key])
-                   for key in ('attention_reason', 'tier_reason', 'basis_reason'))
     assert payload['delivered_queries'] == {
         'total': 0,
         'returned': 0,
@@ -151,23 +133,6 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
         event['event_type'] == 'created' for event in payload['events']['rows']
     )
     assert 'edges' not in payload
-
-
-def test_dormant_inspection_reports_no_open_promotion_period(tmp_path):
-    """A dormant record has no active period to count days in; the reason
-    says what the next qualifying event does instead of quoting a count the
-    revival would reset."""
-    from datetime import UTC, datetime, timedelta
-
-    store = MemoryStore(_config(tmp_path))
-    record = store.remember(
-        'a memory nobody recalled for forty days',
-        now=datetime.now(UTC) - timedelta(days=40),
-    ).record
-    lifecycle = inspect_evidence(record.id, store=store)['lifecycle']
-    assert lifecycle['attention'] == 'dormant'
-    assert lifecycle['effective_tier'] == 'short'
-    assert 'opens a new active period' in lifecycle['tier_reason']
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
@@ -371,9 +336,8 @@ def test_mirrored_record_exposes_no_daecore_lineage(tmp_path, monkeypatch):
     payload = inspect_evidence(record.id, store=store)
 
     assert payload['lane'] == 'mirrored_memory'
-    # Its source owns its history: no lineage, other wording or lifecycle is made up for it,
-    # while the deliveries Daecore made of it are its own record.
-    assert not {'lineage', 'lineage_note', 'lifecycle', 'expanded_bodies', 'other_wording'} & payload.keys()
+    # The source owns its wording and history. Daecore records its own deliveries.
+    assert not {'lineage', 'lineage_note', 'expanded_bodies', 'other_wording'} & payload.keys()
     assert payload['delivered_queries'] == {'total': 0, 'returned': 0, 'truncated': False, 'rows': []}
 
 
@@ -411,9 +375,6 @@ def test_corpus_inspection_returns_exact_occurrence_and_context(_index_conn):
     assert payload['lineage'] is None
     sibling_ids = [s['id'] for s in payload['context']['siblings']]
     assert sibling_ids == [sibling_id]
-    # A source projection has no Daecore lifecycle, chain, or delivery
-    # history: absence is stated explicitly rather than fabricated.
-    assert payload['lifecycle'] is None
     assert payload['delivered_queries'] is None
     assert 'the source owns any history' in payload['lineage_note']
 

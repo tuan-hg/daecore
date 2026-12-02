@@ -142,23 +142,20 @@ def test_an_imported_memory_is_never_retired(exact_population):
         assert {row['key'][dimension]: row['records'] for row in report['groups']['buckets']} == expected
 
 
-@pytest.mark.parametrize('field', ['lifecycle', 'tier'])
-def test_inapplicable_selects_exactly_the_records_a_fact_cannot_describe(served, field):
-    """Retired memory and passages follow no lifecycle, so they count and list under inapplicable, never unknown."""
-    live = served.store.remember('Current text follows its deadlines.', now=NOW).record
-    gone = served.store.remember('Retired text follows none.', now=NOW).record
+def test_inapplicable_selects_exactly_the_records_a_fact_cannot_describe(served):
+    """Current records and passages have no retirement, even when its cause can be unknown."""
+    live = served.store.remember('A current memory.', now=NOW).record
+    gone = served.store.remember('A memory to retire.', now=NOW).record
     _retire(served, gone, at=NOW + timedelta(seconds=1))
     everything = {'state': 'all'}
-    counts = _buckets(served, everything, field)
-    apart = _listed(served, {**everything, field: vocabulary.INAPPLICABLE})
+    counts = _buckets(served, everything, 'retired_how')
+    apart = _listed(served, {**everything, 'retired_how': [vocabulary.INAPPLICABLE]})
     assert counts[vocabulary.INAPPLICABLE] == len(apart)
-    assert shown(gone.id) in apart and shown(live.id) not in apart
-    assert any(reference.startswith('corp_') for reference in apart), 'passages cannot carry the fact either'
-    # Every other value of the field belongs to current owned memory alone.
-    described = set().union(*(_listed(served, {**everything, field: value})
-                              for value in vocabulary.field(vocabulary.WHERE, field).values
-                              if value != vocabulary.INAPPLICABLE))
-    assert shown(live.id) in described and not described & apart
+    assert shown(live.id) in apart and shown(gone.id) not in apart
+    assert any(reference.startswith('corp_') for reference in apart), 'passages have no retirement'
+    described = set().union(*(_listed(served, {**everything, 'retired_how': [value]})
+                              for value in vocabulary.RETIRED_HOW if value != vocabulary.INAPPLICABLE))
+    assert shown(gone.id) in described and not described & apart
     assert all(reference.startswith('mem_') for reference in described)
     assert sum(counts.values()) == len(apart) + len(described)
 
@@ -166,6 +163,6 @@ def test_inapplicable_selects_exactly_the_records_a_fact_cannot_describe(served,
 def test_only_a_field_that_has_the_value_reads_inapplicable_as_what_cannot_carry_it():
     """A file that happens to be called inapplicable is still a named file, which no passage carries."""
     named = compile_filters({'named_file': 'inapplicable'}, resolve_workspace=lambda name: name)
-    asked = compile_filters({'lifecycle': 'inapplicable'}, resolve_workspace=lambda name: name)
+    asked = compile_filters({'retired_how': ['inapplicable']}, resolve_workspace=lambda name: name)
     assert named.excluded_by('corp_') == 'named_file' and not named.wants_corpus
     assert asked.excluded_by('corp_') is None and asked.wants_corpus

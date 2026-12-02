@@ -25,7 +25,6 @@ from daecore.storage.index.text_match import TextMatcher
 from ._exact_population import (
     MemoryColumns,
     MemoryPopulation,
-    lifecycle_and_tier,
     matched_note,
     stored_body,
     stored_notes,
@@ -36,7 +35,7 @@ from ._exact_types import IncompleteCount, check_deadline
 class _MemoryFactProjection:
     """Decode only the fields the requested memory reports will use."""
 
-    def __init__(self, include, dimensions, now_text, dates=None, measured=None, sized=False):
+    def __init__(self, include, dimensions, dates=None, measured=None, sized=False):
         self.dates = dates
         self.measured = measured
         self.size = 'size' in dimensions
@@ -49,7 +48,6 @@ class _MemoryFactProjection:
         self.citations = 'citations' in include
         self.counts_citations = self.citations or measured == 'citations'
         self.retirement = 'retired_how' in dimensions
-        self.now_text = now_text
 
     def project(self, row):
         from daecore.memory.records.schema import revision_is_current
@@ -57,11 +55,6 @@ class _MemoryFactProjection:
         owned = str(row['origin']) == 'authored'
         current = revision_is_current(invalid_at=row['invalid_at'], superseded_by=row['superseded_by'],
                                       pending_winner_for=row['pending_winner_for'])
-        try:
-            lifecycle, tier = lifecycle_and_tier(row, owned=owned, now_text=self.now_text)
-        except ValueError:
-            # A stored tier mode this version cannot read; a full read quarantines the record.
-            return None
         if self.reads_size and row['size'] is None:
             # A mirrored frame the record's reader refuses: a page omits the record as unreadable.
             return None
@@ -78,7 +71,7 @@ class _MemoryFactProjection:
                 'facet_posteriors': posteriors, 'classifier_version': row['classifier_version'],
                 'tau_version': row['tau_version'],
             }) if self.strict else None,
-            'lifecycle': lifecycle, 'tier': tier, 'source_provider': row['source_provider'],
+            'source_provider': row['source_provider'],
             'retired_how': row['retired_how'] if self.retirement else None,
             'workspace_ids': workspace_origins(row['workspace_id'], json.loads(row['corroboration_origins'] or '[]')),
             # The same predicate browse items and inspect derive from.
@@ -107,7 +100,7 @@ class MemoryFacts:
         self.link_read, self.name_read = population.link_read, population.name_read
         self.dimensions, self.measured, self.link_rows = dimensions, measured, link_rows
         self.projects = population.snapshot.link_roots().projects
-        self.projection = _MemoryFactProjection(include, dimensions, population.now_text, dates, measured,
+        self.projection = _MemoryFactProjection(include, dimensions, dates, measured,
                                                 sized=filters.size is not None)
         # A memory's lineage is read from its correction history, one component at a time.
         self.lineage = None

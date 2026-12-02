@@ -78,11 +78,11 @@ TOOL_TEXT = {
         ('dates, citations', 'dates, labels, citations'),
         ('Dates and\nhashes establish', 'Dates,\nhashes and labels establish'),
     ),
-    'remember': (('Daecore manages\nlifecycle; no calls made just to earn credit are needed.',
-                  'Daecore classifies saved text and manages\n'
-                  'lifecycle; no type tags or calls made just to earn credit are needed.'),),
-    'update_citations': (('creator, lifecycle', 'creator, classification, lifecycle'),),
-    'annotate_memory': (('tier and ranking', 'tier, classification and ranking'),),
+    'remember': (('Saved memory needs no calls to keep it.',
+                  'Daecore classifies saved text, so no type tags are needed; saved memory\n'
+                  'needs no calls to keep it.'),),
+    'update_citations': (('creator and notes', 'creator, classification and notes'),),
+    'annotate_memory': (('body and ranking', 'body, classification and ranking'),),
 }
 
 # Only these structural fields belong to the classifier. The same paths govern

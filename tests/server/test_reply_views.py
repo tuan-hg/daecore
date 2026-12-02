@@ -69,14 +69,13 @@ def memory_packet(first_recorded=None):
         # One event per page, so the second one needs a continuation.
         patch.setattr(evidence_inspection, '_EVENTS_PAGE_DEFAULT', 1)
         patch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
-        produced = inspect_evidence(record.id, store=store, options=InspectionOptions(now=_AT, classifier_installed=True))
+        produced = inspect_evidence(record.id, store=store, options=InspectionOptions(classifier_installed=True))
     payload = {'kind': 'evidence_inspection',
                'lane': 'owned_memory',
                'record': produced['record'],
                'annotations': produced['annotations'],
                'events': produced['events'],
                'created_by': produced['created_by'],
-               'lifecycle': {'effective_tier': 'short', 'attention': 'active', 'credited_deliveries': 0},
                'read_facts': {'current': True, 'corrected': True,
                               'correction': correction_facts(record.id, [mem_ref('prior')], 'Fixed', at=_AT.isoformat())},
                'lineage': {**correction_facts(record.id, [mem_ref('prior')], 'Fixed', at=_AT.isoformat()),
@@ -104,7 +103,7 @@ def passage_packet():
                        'title': 'Title', 'source': 'docs', 'identities': {'passage_content_hash': 'a' * 64},
                        **stamp(trap=1)},
         'context': {'siblings': [{'id': corp_ref('neighbor'), 'content': 'Nearby.'}]},
-        'lifecycle': None, 'lineage': None, 'delivered_queries': None,
+        'lineage': None, 'delivered_queries': None,
         'source_note': 'Old source explanation', 'lineage_note': 'No history',
     }).packet
 
@@ -116,13 +115,12 @@ def test_memory_default_is_closed_and_preserves_action_pointers():
     assert set(result) == {
         'tool', 'ok', 'outcome', 'duration_ms', 'notices', 'id', 'content', 'created_by', 'created_at',
         'memory_revision', 'recorded_at', 'time_basis',
-        'tier', 'lifecycle', 'roles', 'citations', 'notes', 'current', 'correction', 'corrected', 'more',
+        'roles', 'citations', 'notes', 'current', 'correction', 'corrected', 'more',
     }
     assert result['content'] == 'The stored memory, in full.'
     # The first creation event's author; the later reaffirmation's is not the creator.
     assert result['created_by'] == {'client': 'Codex', 'model': 'model-a'}
     assert result['roles'] == ['decision']
-    assert result['tier'] == 'short' and result['lifecycle'] == 'active'
     assert result['corrected'] is True and result['correction']['events'][0]['replaces'] == [mem_ref('prior')]
     note = result['notes'][0]
     # Named as annotate_memory takes it, so an edit copies it as shown.
@@ -316,14 +314,14 @@ def test_body_availability_uses_the_producers_resolved_lineage(expanded, success
         successor = store.remember('successor exact text', now=_AT).record
         if not successor_exists:
             # Freeze the one-memory request before the predecessor joins its history.
-            schedule_forget(config, plan_forget(config, reference=successor.id, now=_AT), now=_AT)
+            schedule_forget(config, plan_forget(config, reference=successor.id), now=_AT)
         supersede_record(store, record.id, CorrectionRequest(
             reason='Updated wording.', now=_AT, expected_revisions=reviewed_revisions(store, record.id, winner=successor),
         ), replacement=Replacement(successor))
         if not successor_exists:
             assert execute_due_forgets(config, now=_AT + FORGET_DELAY + timedelta(seconds=1), store=store)
             assert store.get(successor.id) is None
-        payload = inspect_evidence(record.id, store=store, options=InspectionOptions(include_bodies=expanded, now=_AT, classifier_installed=False))
+        payload = inspect_evidence(record.id, store=store, options=InspectionOptions(include_bodies=expanded, classifier_installed=False))
     packet = inspection_result(outcome='served', duration_ms=0, inspection=payload).packet
     hidden = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert ('bodies' in hidden.get('more', [])) is successor_exists
@@ -413,15 +411,15 @@ def test_inspect_keeps_a_correction_on_its_only_surviving_participant(tmp_path, 
         assert [entry.event_id for entry in store.subject_events_for_record(winner.id)] == timeline
 
 
-def test_imported_view_uses_provider_without_inventing_owned_lifecycle_or_creator():
+def test_imported_view_uses_provider_without_inventing_owned_history_or_creator():
     packet = memory_packet()
     record = packet['inspection']['record']
     record.update(id=imp_ref(), origin='imported', metadata={'_daecore_source_kind': 'codex'})
-    packet['inspection'].update(lane='mirrored_memory', lifecycle=None, lineage=None, delivered_queries=None,
+    packet['inspection'].update(lane='mirrored_memory', lineage=None, delivered_queries=None,
                                  read_facts={'current': True}, created_by={'client': 'wrong'})
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert result['source_provider'] == 'codex'
-    assert not {'created_by', 'tier', 'lifecycle', 'replaces', 'corrected'} & result.keys()
+    assert not {'created_by', 'replaces', 'corrected'} & result.keys()
 
 
 def test_passage_keeps_full_framing_roots_dates_and_zero_ordinal():
@@ -586,7 +584,7 @@ def test_browse_facts_count_rows_and_keep_item_order_scope_and_unknowns():
          'created_by': {'client': 'Codex', 'model': None}, 'classification': 'pending', 'citations': 0},
         {'id': mem_ref('two'), 'recorded_at': '2026-01-02T08:00:00Z', 'time_basis': 'recorded',
          'time_precision': 'instant', 'roles': ['observation'], 'content': 'Retired memory', 'shortened': True,
-         'workspace_id': 'ws-b', 'current': False, 'tier': 'short', 'invalid_at': '2026-01-03T09:30:00Z',
+         'workspace_id': 'ws-b', 'current': False, 'citations': 1, 'invalid_at': '2026-01-03T09:30:00Z',
          'replaced_by': mem_ref('three')},
         {'id': corp_ref(), 'recorded_at': '2026-01-01', 'time_basis': 'dated_in_document', 'time_precision': 'day',
          'roles': None, 'content': 'Passage', 'shortened': False, 'source_path': 'a.md', 'section_path': 'Heading',
@@ -599,7 +597,7 @@ def test_browse_facts_count_rows_and_keep_item_order_scope_and_unknowns():
     full = browse_view(packet, include=frozenset({'record_facts'}), classifier_installed=True)
     assert hidden['more'] == ['record_facts']
     assert full['record_facts'] == [{'id': rows[0]['id'], 'classification': 'pending', 'citations': 0},
-                                    {'id': rows[1]['id'], 'tier': 'short'}]
+                                    {'id': rows[1]['id'], 'citations': 1}]
     assert len(full['record_facts']) == 2
     assert [item['id'] for item in full['items']] == [item['id'] for item in rows]
     assert full['items'][0]['roles'] is None and full['items'][0]['recorded_at'] is None

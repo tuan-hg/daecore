@@ -165,7 +165,7 @@ class _PageRead:
         lanes = []
         if snapshot.reader is not None and filters.wants_memory:
             lanes.append(MemoryLane(
-                snapshot, self.asked, self.selection, now_text=self.now_text, matcher=matcher,
+                snapshot, self.asked, self.selection, matcher=matcher,
                 positions=self.positions,
             ))
         if snapshot.searcher is not None and filters.wants_corpus:

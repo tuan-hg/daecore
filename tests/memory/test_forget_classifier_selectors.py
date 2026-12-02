@@ -16,7 +16,7 @@ def test_classifier_selectors_never_plan_erasure(selector, installed, monkeypatc
     def storage_must_not_open(*args, **kwargs):
         pytest.fail('classifier-based erasure reached storage')
     monkeypatch.setattr('daecore.memory.store.MemoryStore', storage_must_not_open)
-    for read in (lambda: decode_filter(json.dumps(selector)), lambda: capture_forget_plan(None, reference=None, workspace=None, filters=selector, at=None, deadline=float('inf')),
+    for read in (lambda: decode_filter(json.dumps(selector)), lambda: capture_forget_plan(None, reference=None, workspace=None, filters=selector, deadline=float('inf')),
                  lambda: plan_forget(None, filters=selector)):
         with pytest.raises(ForgetError, match='does not support these selectors') as error:
             read()

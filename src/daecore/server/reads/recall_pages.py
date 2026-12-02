@@ -200,7 +200,6 @@ def current_memories(candidates: list[dict[str, Any]]):
     from daecore.memory.read_facts import MemoryRead
     from daecore.memory.search import MemorySearchHit
     from daecore.retrieval.context_composer import prepare_memory_context
-    from daecore.time_utils import utc_now
 
     if not candidates:
         return {}
@@ -215,9 +214,8 @@ def current_memories(candidates: list[dict[str, Any]]):
             hits.append(MemorySearchHit(
                 record=observation.record, memory_revision=observation.memory_revision, score=item['score'],
                 reasons=list(item['evidence']['reasons']), read_facts=read.facts(observation, location=True)))
-    from daecore import read_posture
 
-    context = prepare_memory_context(hits=hits, now=read_posture.content_time(utc_now))
+    context = prepare_memory_context(hits=hits)
     ranked = {item['memory_id']: item for item in candidates}
     return {item['memory_id']: {**item, 'channel': 'generated_memory',
                                 **{key: ranked[item['memory_id']][key] for key in _RANKED_FACTS

@@ -217,9 +217,8 @@ def inspect_corpus_occurrence(index_conn, row, *, store, contract: str | None,
             'identities': {column: row_get(row, column) for column in _IDENTITY_COLUMNS},
         },
         'context': _corpus_context(index_conn, row),
-        # Source projections carry no Daecore lifecycle, revision chain, or
-        # per-occurrence delivery history. Absence is stated, never fabricated.
-        'lifecycle': None,
+        # Source projections carry no Daecore revision chain or per-occurrence
+        # delivery history. Absence is stated, never fabricated.
         'delivered_queries': None,
         'lineage': None,
         'lineage_note': (

@@ -1,12 +1,11 @@
 """Retrieval-closed composition: one flat packet over corpus + owned memory."""
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import pytest
 
 from daecore.memory.correction_request import CorrectionRequest, Replacement
-from daecore.memory.records.coordinates import Origin
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import (
@@ -19,7 +18,6 @@ from daecore.retrieval.presentation import evidence_reference
 from daecore.server.rendering import EVIDENCE_LINE, SOURCE_EVIDENCE_LINE
 from tests._helpers.evidence_ids import mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION, reviewed_revisions
-from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.memory_store import store_config
 from tests._helpers.read_facts import observed_facts, uncorrected_facts
 from tests._helpers.recall_packet import packaged, with_recording_dates
@@ -120,8 +118,8 @@ class ContextComposerTests:
         assert "authority" not in item
         assert "authority_score" not in item
         assert "composite_score" not in item
-        # A source projection carries no lifecycle: that axis is owned-only.
-        assert item["lifecycle"] is None
+        # The retired lifecycle label must not reappear.
+        assert "lifecycle" not in item
         # A label-less row degrades to None labels, not to an implied trust.
         unstamped = context_items([{"chunk_id": "u", "text": "w", "score": 0.8}], {})[0]
         assert unstamped["origin"] is None
@@ -143,58 +141,20 @@ class ContextComposerTests:
         assert [evidence_reference(item) for item in bundle["items"]] == ["m", "c"]
 
 
-    def test_dormant_records_stay_visible_to_reactive_recall(self, store):
-        # Attention is derived against the wall clock, and the recall stage
-        # re-derives it from the record's own events, so a dormant fixture is
-        # a record CREATED long enough ago for its deadline to have passed —
-        # not a fresh record with a back-dated deadline stamped on it.
-        active = make_record(
-            "Active memory retrieval baseline is deliverable.",
-            dormant_at=_utc_now() + timedelta(days=30),
-        )
-        dormant_created = _utc_now() - timedelta(days=40)
-        dormant = make_record(
-            "Dormant memory retrieval baseline is still eligible evidence.",
-            created_at=dormant_created,
-            updated_at=dormant_created,
-            dormant_at=dormant_created + timedelta(days=30),
-        )
-        set_exact_record_state(store, [active, dormant])
-        context = prepare_memory_context(
-            hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
-                memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
-            ) for record in store.list_records(include_inactive=True)],
-        )
-
-        memory_ids = {item["memory_id"] for item in context["items"]}
-        assert memory_ids == {active.id, dormant.id}
-        assert context["filtered_total"] == 0
-        labels = {
-            item["memory_id"]: item["lifecycle"]["attention"]
-            for item in context["items"]
-        }
-        assert labels == {active.id: "active", dormant.id: "dormant"}
-
-
     def test_memory_item_carries_labels_not_a_durability_composite(self):
-        # The retired tier/use-count durability composite must not reappear on
-        # a composed item under any name: lifecycle metadata is a label only.
+        # The retired tier/use-count durability composite and the retired
+        # lifecycle labels must not reappear on a composed item under any name.
 
-        record = make_record("lifecycle metadata is a label")
+        record = make_record("a composed memory carries no retired labels")
         item = prepare_memory_context(
             hits=[MemorySearchHit(record, score=0.5, reasons=["hybrid=0.5000"], memory_revision=ABSENT_REVISION, read_facts=uncorrected_facts(record))],
-            now=_utc_now(),
         )["items"][0]
         for retired_key in (
             "durability_score", "composite_score", "authority_score",
-            "strength", "recall_count", "tier", "attention",
+            "strength", "recall_count", "tier", "attention", "lifecycle",
         ):
             assert retired_key not in item
         assert item["kind"] == "owned_memory"
-        assert "tier_mode" not in item["lifecycle"]
-        assert item["lifecycle"]["effective_tier"] == "short"
-        assert item["lifecycle"]["attention"] == "active"
-        assert item["lifecycle"]["policy_id"] == record.lifecycle_policy_id
 
     def test_memory_item_carries_only_the_note_preview_fields(self):
         from tests._helpers.annotations import make_annotation
@@ -206,28 +166,12 @@ class ContextComposerTests:
 
         item = prepare_memory_context(
             hits=[MemorySearchHit(record, score=0.5, reasons=['hybrid=0.5000'], memory_revision=ABSENT_REVISION, read_facts=uncorrected_facts(record))],
-            now=_utc_now(),
         )["items"][0]
 
         note = record.metadata['annotations'][0]
         assert item['annotations_summary'] == [{'content': 'Verified against the current implementation.', 'note_id': note['note_id'], 'at': '2026-08-29T00:00:00Z'}]
         assert note['client'] == 'codex'
         assert 'class' not in item['annotations_summary'][0]
-
-    def test_a_mirrored_record_carries_no_lifecycle_payload(self, monkeypatch):
-        # Lifecycle is owned-only. A mirrored projection has no tier mode, so
-        # inventing an "active/short" label for it would be a false claim.
-
-        record = make_record("mirrored projection", origin=Origin.IMPORTED)
-        monkeypatch.setattr('daecore.memory.consent.consent_state', lambda: {
-            'imported:codex': {'enabled': True, 'source_id': record.metadata['_daecore_source_id']},
-        })
-        item = prepare_memory_context(
-            hits=[MemorySearchHit(record, score=0.5, reasons=["hybrid=0.5000"], memory_revision=ABSENT_REVISION, read_facts=uncorrected_facts(record))],
-            now=_utc_now(),
-        )["items"][0]
-        assert item["lifecycle"] is None
-        assert item["kind"] == "source_projection"
 
     def test_package_labels_kind_and_keeps_one_flat_evidence_order(self):
         bundle = _compose_fixture(
@@ -284,8 +228,8 @@ class ContextComposerTests:
 
     def test_memory_item_carries_score_and_its_score_identity(self, store):
         # The retired composite never appears on a memory item. The item
-        # carries the retrieval score + its identity; origin, governance,
-        # and lifecycle ride along as labels, not sort inputs.
+        # carries the retrieval score + its identity; origin and governance
+        # ride along as labels, not sort inputs.
 
         now = datetime(2026, 5, 7, tzinfo=UTC)
         record = store.remember(
@@ -297,7 +241,6 @@ class ContextComposerTests:
             hits=[MemorySearchHit(record=record, score=0.83, reasons=["hybrid=0.8300"],
                 memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
             )],
-            now=now,
         )["items"][0]
 
         assert "composite_score" not in item
@@ -307,7 +250,7 @@ class ContextComposerTests:
         assert item["score_kind"] == "hybrid_fused"
         assert item["evidence"]["retrieval_pipeline"] == "memory_hybrid"
         assert "governance" in item
-        assert "lifecycle" in item
+        assert "lifecycle" not in item
 
     def test_current_memory_carries_correction_reference_without_hydrating_history(self, store):
         from daecore.memory.correction import supersede_record

@@ -64,8 +64,6 @@ class Filters:
     # facet posterior, the precondition of the strict cut. Absent is
     # unrestricted; false lists what ``fetch_stats`` counts as unscored.
     scored: bool | None = None
-    lifecycle: str | None = None
-    tier: str | None = None
     origin_workspace: str | None = None
     linked_origins: tuple[str, ...] = ()
     query: CompiledQuery | None = None

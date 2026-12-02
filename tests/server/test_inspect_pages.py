@@ -363,7 +363,7 @@ def test_composite_cursor_does_not_repeat_a_finished_section(served, event_count
         append_historical_events(store, [MemoryEvent(winner.id, MemoryEventType.REINFORCED, reason=f'entry {i}')
                                          for i in range(event_count)])
     # Exercise the longest request binding while both inner streams continue.
-    include = ['events', 'bodies', 'delivered_queries', 'scores', 'lineage', 'lifecycle_details', 'hashes', 'provenance']
+    include = ['events', 'bodies', 'delivered_queries', 'scores', 'lineage', 'hashes', 'provenance']
     pages = list(_pages(tools['inspect'], winner.id, include=include))
     bodies = [(key, value) for page, _ in pages for key, value in page.get('bodies', {}).items()]
     events = [row['event_id'] for page, _ in pages for row in page.get('events', {}).get('rows', [])]
@@ -671,8 +671,8 @@ def test_a_page_of_other_wording_reads_only_the_bodies_it_can_show(served, monke
 
 
 @pytest.mark.parametrize('include', [
-    [], ['events'], ['delivered_queries', 'lifecycle_details', 'hashes', 'provenance'], ['lineage', 'bodies'],
-    ['events', 'delivered_queries', 'lineage', 'lifecycle_details', 'hashes', 'bodies', 'provenance',
+    [], ['events'], ['delivered_queries', 'hashes', 'provenance'], ['lineage', 'bodies'],
+    ['events', 'delivered_queries', 'lineage', 'hashes', 'bodies', 'provenance',
      'code_references'],
 ])
 def test_reading_only_the_sections_asked_for_changes_no_reply(served, monkeypatch, include):

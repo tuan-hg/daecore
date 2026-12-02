@@ -150,7 +150,7 @@ def _record_request_error(authority, request_id: str, exc: Exception) -> None:
 
 
 def plan_forget(config, *, reference=None, workspace=None, all_records=False, filters=None,
-                now: datetime | None = None, timeout_seconds: float = 5.0) -> ForgetPlan:
+                timeout_seconds: float = 5.0) -> ForgetPlan:
     """Freeze one exact snapshot; planning never creates or converges canonical state."""
     from daecore.evidence_identity import EvidenceKind, require_kind
     from daecore.memory.canonical.erasure_ledger import (
@@ -172,13 +172,12 @@ def plan_forget(config, *, reference=None, workspace=None, all_records=False, fi
     reject_classifier_selectors(filters)
     if reference is not None:
         require_kind(reference, EvidenceKind.MEMORY, operation='permanent erasure')
-    at = now or datetime.now(UTC)
     deadline = time.monotonic() + timeout_seconds
     try:
         with closing(MemoryStore(config, create=False, recovery_ro=True)) as store:
             with store.database.metadata_snapshot(timeout_seconds=max(0, deadline-time.monotonic())) as connection:
                 plan = capture_forget_plan(connection, reference=reference, workspace=workspace, filters=filters,
-                                at=at, deadline=deadline)
+                                           deadline=deadline)
                 floor = store.database.erasure_generation_floor(connection=connection)
             with ErasureAuthority.open(daecore_home_for(config), key_config=config,
                                        read_only=True, deadline=deadline) as authority:

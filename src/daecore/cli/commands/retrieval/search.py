@@ -29,8 +29,6 @@ INSPECTION_TIMES = (
     ('events', 'rows', '[]', 'metadata', 'added', '[]', 'at'),
     ('events', 'rows', '[]', 'metadata', 'citations', '[]', 'at'),
     ('delivered_queries', 'rows', '[]', 'created_at'),
-    ('lifecycle', 'dormant_at'), ('lifecycle', 'auto_long_until'), ('lifecycle', 'basis_event_at'),
-    ('lifecycle', 'last_credited_at'),
     ('occurrence', 'created_at'), ('occurrence', 'updated_at'),
     ('occurrence', 'corpus_date'),
     # Stored metadata: the times Daecore wrote into it.
@@ -41,8 +39,7 @@ INSPECTION_TIMES = (
 )
 _ITEM_TIMES = (
     *READ_FACT_TIME_PATHS,
-    ('created_at',), ('recorded_at',), ('annotations', '[]', 'at'), ('lifecycle', 'dormant_at'),
-    ('lifecycle', 'auto_long_until'), ('lifecycle', 'basis_event_at'), ('lifecycle', 'last_credited_at'),
+    ('created_at',), ('recorded_at',), ('annotations', '[]', 'at'),
 )
 
 

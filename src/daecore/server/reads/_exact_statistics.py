@@ -119,7 +119,7 @@ class _PopulationCounter:
         if snapshot.reader is None or not self.filters.wants_memory:
             return
         population = MemoryPopulation(
-            snapshot, self.filters, self.now_text,
+            snapshot, self.filters,
             link_read=snapshot.link_read(self.filters, self.selection, split=self.split),
             name_read=snapshot.name_read(self.filters, grouped='named_file' in self.group_by))
         self.count.facts = MemoryFacts(

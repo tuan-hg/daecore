@@ -67,7 +67,7 @@ def test_forgetting_a_reopened_winners_old_route_keeps_its_targets_date_evidence
     upstream = _replace(store, early, target)['correction_id']
     last = _replace(store, target, reopened)['correction_id']
     config = store.authority_config
-    request = schedule_forget(config, plan_forget(config, reference=forgotten.id, now=NOW), now=NOW)
+    request = schedule_forget(config, plan_forget(config, reference=forgotten.id), now=NOW)
     execute_due_forgets(config, now=request.execute_after, store=store)
     assert store.get(forgotten.id) is None
     assert store.get(reopened.id).correction_dates[last] == format_time(early.created_at)

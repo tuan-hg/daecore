@@ -123,9 +123,7 @@ def test_inspection_renders_retained_predecessors(tmp_path, canonical_store_auth
     assert '## Corrections' in rendered and 'replaces: ' + prior.id[:36] in rendered
     assert 'Corrected.' in rendered
     assert '2026-01-01T00:00:02' in rendered
-    # The lifecycle section says why the memory is in its state.
-    for key in ('attention_reason', 'tier_reason', 'basis_reason'):
-        assert f"- {payload['lifecycle'][key]}\n" in rendered
+    assert 'Lifecycle' not in rendered
 
 
 def _search_response(request):
@@ -144,7 +142,6 @@ def _search_response(request):
             'source_path': None,
             'section_path': None,
             'origin': 'authored',
-            'lifecycle': {'attention': 'active'},
             'annotations': [],
             'evidence': {},
             'fused_rank': 0,

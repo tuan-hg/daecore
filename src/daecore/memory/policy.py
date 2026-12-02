@@ -1,7 +1,6 @@
 """Shared generated-memory visibility policy helpers."""
 from __future__ import annotations
 
-from daecore.memory.records.lifecycle import Attention
 from daecore.memory.records.schema import MemoryRecord
 
 
@@ -72,20 +71,11 @@ def may_earn_lifecycle_events(record: MemoryRecord) -> bool:
     return record.is_current and record.is_owned
 
 
-def memory_context_filter_reason(
-    record: MemoryRecord,
-    *,
-    include_dormant: bool = True,
-    consent: dict | None = None,
-    now=None,
-) -> str | None:
+def memory_context_filter_reason(record: MemoryRecord, *, consent: dict | None = None) -> str | None:
     """Revalidate one hydrated memory before reactive agent context.
 
-    Reactive search is lossless across attention states, so dormancy filters
-    only when a proactive consumer explicitly excludes it
-    (``include_dormant=False`` — unsolicited-delivery consumers pin this
-    because dormancy gates proactive surfacing). Retired revisions stay hidden from
-    current-state context unconditionally. This post-hydration check
+    Retired revisions stay hidden from current-state context unconditionally,
+    as does imported memory whose source consent ended. This post-hydration check
     deliberately mirrors the index candidate predicate: canonical store state
     can advance before its projection does.
     """
@@ -95,9 +85,4 @@ def memory_context_filter_reason(
 
     if not imported_record_is_eligible(record, consent):
         return 'source_consent_revoked'
-    if (
-        not include_dormant
-        and record.attention_state(now) is Attention.DORMANT
-    ):
-        return 'dormant'
     return None

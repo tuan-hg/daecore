@@ -20,7 +20,7 @@ Effective use: note a memory you have read whole; inspect one a reply showed `sh
 
 Acknowledge: when code references (file, function or flag names) that a memory names have disappeared but its claim still holds, check the code, then `acknowledge` those `references`, each with the `disappearance` inspect shows, with the reason in `content`; the flag leaves every view until the text changes or a name returns and goes again. Correct a memory the change made wrong instead. `withdraw` with `references` undoes an acknowledgment, which needs no free note slot.
 
-Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn`, `acknowledged` or `unchanged` (a note with the same text, or no change), with the memory's short `id`, the note's `note_id` and `active_notes`; an acknowledgment or its withdrawal instead counts the references `still_flagged` and leaves `memory_revision` unchanged. Notes leave the memory's body, lifecycle, tier and ranking unchanged; recall shows a bounded preview and inspect every note. An identical retry within an hour replays the committed result (`retry.replayed`); an acknowledgment or its withdrawal sets the references' state and runs again instead.
+Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn`, `acknowledged` or `unchanged` (a note with the same text, or no change), with the memory's short `id`, the note's `note_id` and `active_notes`; an acknowledgment or its withdrawal instead counts the references `still_flagged` and leaves `memory_revision` unchanged. Notes leave the memory's body and ranking unchanged; recall shows a bounded preview and inspect every note. An identical retry within an hour replays the committed result (`retry.replayed`); an acknowledgment or its withdrawal sets the references' state and runs again instead.
 
 Refusals: an unknown memory (`not_found`) or a `corp_` passage (`invalid_id`): use an owned or imported memory id a read tool returned; a passage changes at its source. Four notes (`annotation_capacity`): the refusal lists each note's `note_id`, text and time in `notes`; edit one, or withdraw one before adding. A retired memory (`target_retired`) takes no new or edited note; note its current replacement when `retirement` names one. Its notes can still be withdrawn. A memory or note changed since you read it (`memory_changed`): inspect again and decide again. An unknown note (`annotation_unknown`): copy its `note_id` from inspect's `notes`. References neither flagged nor acknowledged now (`code_references_not_flagged`), or that returned or disappeared again since you read them (`code_references_changed`, which changes none): the refusal lists them in `references`; inspect with include ["code_references"] again. Before the first check publishes (`code_references_unavailable`), nothing can be acknowledged: retry after the next check.
 
@@ -112,7 +112,7 @@ With no query: current memory and the selected workspaces' passages, newest firs
 What the schema cannot say:
 - Records that cannot carry a `where` key are left out.
 - A whole document (`doc_`) is read only when `id_prefix` names it; `contains` then searches its whole text.
-- `state` is `current` unless given. `lifecycle` and `tier` belong to current owned memory; `dormant` means outside the working set, not wrong or erased. `inapplicable` selects records a field cannot describe.
+- `state` is `current` unless given. `inapplicable` selects records a field cannot describe.
 - `contains` matches words in a record's own text or one note (`matched_note`), ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only as that whole identifier. `match` is `all` unless given.
 - `created_by` is who recorded an owned memory; `source_provider` is an import's tool. A `client` matches its stored name or that name's first word, or with `exact` true that name alone; null matches unknown attribution. The parts of `contributed_by` all match one retained event, or for `annotated` one current note.
 - `recorded_from` and `recorded_to` are inclusive local days, YYYY-MM-DD: memory save time, an import's write time or document date. `dated` false selects undated passages and documents.
@@ -121,7 +121,7 @@ What the schema cannot say:
 - `from` `links` lists one row per link under each selected record it joins: its ends, direction, owner, status or resolution, and text.
 - `named_file` is a path or filename in the selected workspaces; a bare name in a memory applies only to its own workspace and is never a `clear` match. `source_path` is a file's exact path; `format` and `heading` (an exact title) hold for whole documents only.
 - `order` is by `recorded_at`, undated passages last either way, or `by` a number, largest first unless `desc` is false, among the kinds of record that carry it. For how a decision changed, use `oldest_first` with `state` `all`.
-- `include`: `record_facts` adds citation count, lifecycle and tier; `link_counts`, each condition's `items` and `occurrences`; `full_text`, whole bodies and fewer items per page; `totals` sizes the listing exactly, or says why it cannot; past about 60, narrow by date or workspace.
+- `include`: `record_facts` adds citation count; `link_counts`, each condition's `items` and `occurrences`; `full_text`, whole bodies and fewer items per page; `totals` sizes the listing exactly, or says why it cannot; past about 60, narrow by date or workspace.
 
 Reading the reply: a record row carries `id`, `recorded_at`, `time_basis` and a preview; a memory adds `memory_revision`, a retired one `state` `retired`, `retired_at` and any `replaced_by`. With `full_text`, bodies come in `full_text` by `id` instead of previews; one cut to fit is `shortened`, and `inspect` reads it whole. A cursor means more may remain, even after a short or empty page. No cursor ends the listing; its notices name what it could not read, and nothing outside the selection was searched.
 
@@ -321,14 +321,6 @@ Refusals: fix what `invalid_request` or `invalid_filter` names. Restart without 
                 "type": "string"
               },
               "type": "array"
-            },
-            "lifecycle": {
-              "enum": [
-                "active",
-                "dormant",
-                "inapplicable"
-              ],
-              "type": "string"
             },
             "lineage_members": {
               "anyOf": [
@@ -564,14 +556,6 @@ Refusals: fix what `invalid_request` or `invalid_filter` names. Restart without 
                 "current",
                 "retired",
                 "all"
-              ],
-              "type": "string"
-            },
-            "tier": {
-              "enum": [
-                "short",
-                "long",
-                "inapplicable"
               ],
               "type": "string"
             }
@@ -874,8 +858,6 @@ Refusals: fix what `invalid_request`, `invalid_filter` or `invalid_group` names.
               "contributor_model",
               "contributor_action",
               "source_provider",
-              "lifecycle",
-              "tier",
               "origin_workspace",
               "size",
               "lineage_members",
@@ -1061,14 +1043,6 @@ Refusals: fix what `invalid_request`, `invalid_filter` or `invalid_group` names.
                 "type": "string"
               },
               "type": "array"
-            },
-            "lifecycle": {
-              "enum": [
-                "active",
-                "dormant",
-                "inapplicable"
-              ],
-              "type": "string"
             },
             "lineage_members": {
               "anyOf": [
@@ -1306,14 +1280,6 @@ Refusals: fix what `invalid_request`, `invalid_filter` or `invalid_group` names.
                 "all"
               ],
               "type": "string"
-            },
-            "tier": {
-              "enum": [
-                "short",
-                "long",
-                "inapplicable"
-              ],
-              "type": "string"
             }
           },
           "type": "object"
@@ -1400,7 +1366,7 @@ Use for exact wording, correction history, provenance, notes or edit tokens. Fin
 Effective use: request ["lineage", "bodies"] to see how a memory changed: correction reasons, dates and branches, and every other retained wording; ["provenance", "events"] for authorship; ["occurrence"] for passage location. Follow `cursor` until absent. Events, lineage, bodies and code_references share it; bodies page up to 32 whole records toward 24,000 bytes, dated in `body_dates`. links=true lists its citations and written links both ways, followed or not, with status, reasons and repairs; `explore_link` also walks replacements and outlines, up to 3 hops.
 
 Reading the reply:
-- A retained memory's first page returns its whole body even when retired, with origin, dates, citations, active notes and, for owned memory, tier and lifecycle. Copy `memory_revision` into edits; a note edit also names its `note_id`. `state` describes retention, not truth.
+- A retained memory's first page returns its whole body even when retired, with origin, dates, citations and active notes. Copy `memory_revision` into edits; a note edit also names its `note_id`. `state` describes retention, not truth.
 - An imported memory names its `source_path` and `section_path`; a piece of a longer file adds `piece`: its `number` of `count` and the `previous_id` and `next_id` pieces.
 - `correction` separates the immediate `replaced_by` from the resolved `current_id`, and its events carry each correction's id and reason.
 - A citation shows `status` unless it is current, the file it cites (`target_path`) and `moved_to` when that file probably moved. `support` names known citation problems and their repair route, or says the lookup was unavailable.
@@ -1413,7 +1379,7 @@ Reading the reply:
 
 Refusals: a malformed or wrong-kind id (`invalid_id`): copy the id exactly from a read reply. Nothing you can read has the id (`not_found`): check it and its workspaces against the reply that returned it; if that reply is old, recall again. An erased memory is not found too. Nothing current has it (`stale_id`): its source changed, so recall again for a current id. An ambiguous prefix (`ambiguous_id`): give more characters. A repeated section or one from the other lane, or an argument the view does not take (`invalid_request`): fix `include` or drop the argument. A cursor whose state changed (`cursor_stale`, `invalid_cursor`): start again without it. Similar content is never substituted.
 
-Sources are snapshots: check live files when currency matters. Dates and hashes establish neither currency nor truth. Read-only: no lifecycle credit.
+Sources are snapshots: check live files when currency matters. Dates and hashes establish neither currency nor truth. Read-only: an inspection never counts as a recall return.
 
 <details>
 <summary>Input schema (Click to expand)</summary>
@@ -1437,13 +1403,12 @@ Sources are snapshots: check live files when currency matters. Dates and hashes 
     },
     "include": {
       "default": [],
-      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); lineage (paged correction relationships across the retained component, including merge branches and the dates and reasons of corrections whose predecessors were forgotten); lifecycle_details (full state and deadlines); hashes (revision and citation target bindings, and an imported memory's file and piece hashes); bodies (exact wording of every other memory in its correction history, earlier or later, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity); code_references (every exact missing code reference, its workspaces and observation dates, paged). Lineage, lifecycle_details, bodies and code_references apply to owned memory only. Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details). Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
+      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); lineage (paged correction relationships across the retained component, including merge branches and the dates and reasons of corrections whose predecessors were forgotten); hashes (revision and citation target bindings, and an imported memory's file and piece hashes); bodies (exact wording of every other memory in its correction history, earlier or later, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity); code_references (every exact missing code reference, its workspaces and observation dates, paged). Lineage, bodies and code_references apply to owned memory only. Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details). Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
       "items": {
         "enum": [
           "events",
           "delivered_queries",
           "lineage",
-          "lifecycle_details",
           "hashes",
           "bodies",
           "provenance",
@@ -1498,7 +1463,7 @@ Search saved memory and indexed project documents by relevance for prior decisio
 
 Use when prior work could change the answer, before asking the user to reconstruct it; skip questions already answered here. Use `browse` for every match, `fetch_stats` for counts, `recent_context` for changes, `inspect` for one full record and `explore_link` for connections.
 
-Effective use: answer from the whole items, and inspect a shortened item before relying on it. Recall ranks and never lists every match: when it misses exact terms, `browse` the key words. A reply with `cursor` left out results that also met the relevance threshold: send the cursor with the same arguments for the next ones, ranked from 21, each an excerpt. When nothing fits, ask one clearer question. For how a decision changed, inspect a `corrected` item with include=["lineage", "bodies"], or browse the topic oldest first with `state` `all`. Narrow by date or kind rather than rephrasing; `workspaces` widens or switches which documents count. Dormant memory is searched too.
+Effective use: answer from the whole items, and inspect a shortened item before relying on it. Recall ranks and never lists every match: when it misses exact terms, `browse` the key words. A reply with `cursor` left out results that also met the relevance threshold: send the cursor with the same arguments for the next ones, ranked from 21, each an excerpt. When nothing fits, ask one clearer question. For how a decision changed, inspect a `corrected` item with include=["lineage", "bodies"], or browse the topic oldest first with `state` `all`. Narrow by date or kind rather than rephrasing; `workspaces` widens or switches which documents count.
 
 Reading the reply: items 1 to 10 arrive whole when they fit and 11 to 20 as excerpts of about 500 bytes; any cut is marked `shortened` with `original_chars`, and `inspect` reads the item whole. A memory's `memory_revision` goes straight into `correct_memory`, `annotate_memory` or `update_citations` when it arrived whole; inspect a shortened one first. Every item keeps `recorded_at` and `time_basis`: memory save or source-written time, a passage's document date, else `first_indexed`. A replacement keeps `first_recorded_at`; `corrected` and `correction` name what it replaced and why, `older_history` that more lies further back; `annotations` (only with notes): `total`, dated `items` shown, `hint` if some are cut. `support` flags a citation whose source `changed`, is `gone`, probably `moved` or `unresolved` (missing or hidden here), with its edge id, its file (`target_path`, `moved_to`), repair tool and tokens (`more`: further flags; `unavailable`: support could not be checked): check the source, then repair the citation or correct the claim. `code_references` counts (`missing`) written code names Daecore saw after the memory was saved and no check has found since `since`; one notice explains it and inspect lists them. This never changes ranking or proves the claim wrong; verify advice that depends on them before following it. `links` names a memory's `cites`, `points_to` and `mentions`, `file_links` the links in a passage's file. `workspace` and `origin_workspaces` name origins, not where an item applies. `relevance` `low_confidence` means no item met the threshold, and `below_relevance_threshold` marks one below it; with `unconfirmed` or `unconfirmed_no_reranker`, judge the items yourself; `next` suggests calls, each with a `reason`: an exact `browse` search after a weak match, a full 20 without a cursor or a cursor's last page, `inspect` for results marked corrected or shortened. `pending` marks a memory saved moments ago and not yet searchable. An empty result does not prove absence.
 
@@ -1595,7 +1560,7 @@ Reading the reply:
 - Every item keeps `recorded_at` and `time_basis` for its content, separately from `activity_at`.
 - Memory items keep their correction, support and origin cues, and one with notes carries `annotations`: their `total` and, while some are not shown, a `hint`; an `annotated` entry's `note` counts as shown. A memory entry's `memory_revision` goes straight into `correct_memory`, `annotate_memory` or `update_citations` when its `content` arrived whole; inspect a shortened one first.
 
-Refusals: `activity_changed` or a cursor error (`cursor_stale` once workspace access or consent changed): start again without the cursor. A `since` that is neither a day nor a time with its offset is `invalid_request`. A busy read is `retryable`: retry shortly. An unreadable entry advances the page with a notice, and an unresolved workspace returns memory only with a `corpus_workspace_unresolved` notice. Read-only: no model runs and nothing earns lifecycle credit.
+Refusals: `activity_changed` or a cursor error (`cursor_stale` once workspace access or consent changed): start again without the cursor. A `since` that is neither a day nor a time with its offset is `invalid_request`. A busy read is `retryable`: retry shortly. An unreadable entry advances the page with a notice, and an unresolved workspace returns memory only with a `corpus_workspace_unresolved` notice. Read-only: no model runs, and nothing counts as a recall return.
 
 <details>
 <summary>Input schema (Click to expand)</summary>
@@ -1663,7 +1628,7 @@ Use in the same turn when a point settles, the user asks you to keep something, 
 
 What to save: what only this conversation knows, such as a decision and its reason, a preference, a lesson or a dated observation. Memory is not a task log: the progress, status and next steps of work in hand stay in its own record (files, version control, a plan document). When a source a later session can read keeps a value current, such as a version number in code, name where it lives instead of copying the value; a copy goes stale unnoticed. For work that continues later, save the decisions, constraints and open questions it will need, each on its own.
 
-Effective use: save one settled insight per call, citing the files, headings, passages or memories it rests on, so later changes to them surface as support flags. Then compare the reply's `related_memories`: if one states the same fact, merge them with `correct_memory`; closeness, even one marked `near_duplicate`, does not establish duplication by itself. Daecore manages lifecycle; no calls made just to earn credit are needed.
+Effective use: save one settled insight per call, citing the files, headings, passages or memories it rests on, so later changes to them surface as support flags. Then compare the reply's `related_memories`: if one states the same fact, merge them with `correct_memory`; closeness, even one marked `near_duplicate`, does not establish duplication by itself. Saved memory needs no calls to keep it.
 
 Reading the reply: `outcome` is `created`, `reaffirmed` (an exact current repeat) or `readopted`, with the short `id` and the `memory_revision` that later edits take. Readoption adds `adoption_event_id`: an audit handle, not an undo target. `outgoing_links` lists up to five citations and written links; mentions are not evidence. A new memory lists up to three owned `related_memories`, looked up once it is saved, never imported memory or documents: each with its similarity, dates, first 300 bytes (`shortened` with `original_chars` when cut) and any `annotations` count, read whole with `inspect`; a notice says when they could not be looked up in time. An exact repeat or a readoption shows the memory's `annotations` and `support` flags, as recall does. A notice lists indexed `files` the text names without citing them. Recall preserves selected passages and marks any cut. An identical retry within an hour replays the committed result (`retry.replayed`).
 
@@ -1750,7 +1715,7 @@ Undo one mistaken correction by its `corr_` id: restore every memory it retired 
 
 Use only for an accidental or mistaken `correct_memory` call. A genuine later change of mind, including a return to older wording, needs a new correction with its own reason. It cannot undo an erasure, remove a note, or undo another undo.
 
-What it changes: every target of a merge returns; a created replacement is removed and cannot be inspected or revived by an old backup or transfer; a reopened older replacement returns to its prior retirement; a reused current replacement stays current. Only the selected correction's citations, provenance and attention effects are undone; independent later work and delivery history are preserved. There is no expiry time.
+What it changes: every target of a merge returns; a created replacement is removed and cannot be inspected or revived by an old backup or transfer; a reopened older replacement returns to its prior retirement; a reused current replacement stays current. Only the selected correction's citations and provenance are undone; independent later work and delivery history are preserved. There is no expiry time.
 
 Reading the reply: `outcome` `reverted`, the `restored` targets with their new `memory_revisions`, `removed_count`, any retained replacement returned to its prior retirement (`retired`), and `citations_removed`. An identical retry within an hour replays the committed result (`retry.replayed`).
 
@@ -1793,7 +1758,7 @@ Refusals: a malformed id or a memory id (`invalid_id`): pass the `corr_` id from
 
 Add, edit, remove or renew citations on one current owned memory without changing its text: attach newly found evidence, renew one whose source changed but still supports the claim, repoint one whose source moved, or drop one that should no longer count.
 
-Use when a memory's claim still holds but the evidence behind it changed, including after a `support` flag from recall, browse, inspect or health. Not for wrong text (`correct_memory`), or imported and document evidence, which changes at its source. It edits links only; the body, creator, lifecycle and notes stay as they were.
+Use when a memory's claim still holds but the evidence behind it changed, including after a `support` flag from recall, browse, inspect or health. Not for wrong text (`correct_memory`), or imported and document evidence, which changes at its source. It edits links only; the body, creator and notes stay as they were.
 
 Effective use: read the memory's claim, unless already reviewed, and the cited source first; indexed targets are snapshots, not a live check. If the claim no longer holds, correct it with `correct_memory` instead. To repair a flagged citation: `changed`, renew it once the source still supports the claim; `moved`, edit it to the target and quotes it should have now; `gone`, remove it, which is the repair when the source no longer exists; `unresolved`, the cited target is missing or hidden from you, perhaps behind a disconnected source or workspace: check access before removing it. Renewing records support again; it cannot prove the source's claims. All changes in one call apply or none do, and each citation is named once. Citations you do not mention stay; removing one retracts only the link.
 

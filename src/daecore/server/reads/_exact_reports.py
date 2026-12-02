@@ -97,8 +97,6 @@ _FACT_VALUES: dict[str, Callable[[dict[str, Any]], list[Any]]] = {
     'label': lambda fact: list(dict.fromkeys(fact['facets'])) or [None],
     # A record the current classifier never scored is an explicit null bucket, like unknown attribution.
     'strict_label': lambda fact: [None] if fact['strict_facets'] is None else list(fact['strict_facets']),
-    'lifecycle': lambda fact: [fact['lifecycle']],
-    'tier': lambda fact: [fact['tier']],
     'origin_workspace': lambda fact: list(fact['workspace_ids']),
     'named_file': lambda fact: list(fact.get('named_files', {})),
     'size': lambda fact: [fact['size']],

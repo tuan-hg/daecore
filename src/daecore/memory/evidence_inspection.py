@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
 from daecore.memory._correction_inspection import FROZEN_NOTE, dependents_shown, inspect_correction
@@ -41,7 +40,6 @@ from daecore.memory._source_inspection import (
     inspect_corpus_occurrence,
     inspect_document,
 )
-from daecore.time_utils import utc_now
 
 _EVENTS_PAGE_DEFAULT = 50
 _QUERY_OCCURRENCE_LIMIT = 50
@@ -67,7 +65,6 @@ class InspectionOptions:
 
     include_bodies: bool = False
     cursor: str | None = None
-    now: datetime | None = None
     selections: Mapping | None = None
     show: Callable | None = None
     classifier_installed: bool | None = None
@@ -144,7 +141,6 @@ def _memory_view(page: dict[str, Any], options: InspectionOptions) -> MemoryView
     return MemoryView(
         contract=current_contract() if classifier_installed else None,
         classifier_installed=classifier_installed,
-        now=options.now or utc_now(),
         events_limit=_EVENTS_PAGE_DEFAULT,
         events_offset=int(page.get('events_offset', 0) or 0),
         delivered_limit=_QUERY_OCCURRENCE_LIMIT,
