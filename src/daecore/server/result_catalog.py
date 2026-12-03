@@ -141,6 +141,14 @@ def _success(tool, packet_type, view_type=None, *, reference=None, features):
                 fields.update({key: deepcopy(origin[key]) for key in
                                ('origin_workspaces', 'origin_workspaces_total')})
         _remove(schema, [(field, '[]', name) for name in ('details', 'workspace_id', 'origin_workspace_ids')])
+        # Other locations of a passage's text name their workspaces the same way.
+        for location in _nodes(schema, schema, (field, '[]', 'also_in', 'files', '[]')):
+            fields = location.get('properties', {})
+            if 'workspace_id' in fields:
+                fields['workspace'] = deepcopy(fields['workspace_id'])
+                if 'workspace_id' in location.get('required', ()):
+                    location['required'].append('workspace')
+        _remove(schema, [(field, '[]', 'also_in', 'files', '[]', 'workspace_id')])
     _require(schema, _READ_REQUIREMENTS.get(tool, {}))
     if view_type is MemoryInspectionView:
         _require(schema, {(): ('memory_revision', 'current', 'created_at')})

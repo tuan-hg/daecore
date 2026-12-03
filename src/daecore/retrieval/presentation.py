@@ -1,5 +1,5 @@
 """Small, factual evidence labels for the recall package."""
-from typing import NotRequired
+from typing import NotRequired, TypedDict
 
 from daecore.classifier.labels import (
     DEFAULT_FOCUS,
@@ -18,6 +18,16 @@ from daecore.time_utils import Calendar
 _HEADING_PATH_CHARS = 120
 
 
+class FileLocation(TypedDict):
+    workspace_id: str
+    source_path: str
+
+
+class OtherLocations(TypedDict):
+    count: int
+    files: list[FileLocation]
+
+
 class PresentedEvidence(MemoryReadFacts):
     rank: int
     id: str
@@ -26,6 +36,7 @@ class PresentedEvidence(MemoryReadFacts):
     # A passage's or imported memory's workspace, which the reply names publicly.
     workspace_id: NotRequired[str | None]
     source_path: NotRequired[str]
+    also_in: NotRequired[OtherLocations]
     section_path: NotRequired[str]
     recorded_at: str
     time_basis: str
@@ -111,7 +122,7 @@ def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | 
 # path is the locator a reader opens, so it is never removed; correction,
 # support (including names), origin cues and dates are required as well.
 # Note text fills spare room after evidence; its disclosure header is required.
-OPTIONAL_METADATA = ('file_links', 'links', 'section_path')
+OPTIONAL_METADATA = ('also_in', 'file_links', 'links', 'section_path')
 
 
 def focus_map(items: list[dict], focus: str) -> dict[str, list[int]]:

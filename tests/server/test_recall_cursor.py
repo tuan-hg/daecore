@@ -24,7 +24,7 @@ PASSAGE = 'Source passage {rank}. ' + 'Roll the deployment back before the index
 def ask(recall_boundary, monkeypatch):  # noqa: F811 - imported fixture
     """Recall over source passages, with every ranked passage still indexed unless a test says otherwise."""
     tool, _seen = recall_boundary
-    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, ids: set(ids))
+    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, ids, _dates: dict.fromkeys(ids))
 
     def call(question=QUESTION, **arguments):
         return json.loads(tool(question, id_prefix=['corp_'], ctx=None, **arguments))
@@ -99,7 +99,7 @@ def test_a_cursor_reads_its_page_again_until_15_minutes_after_its_last_page(ask,
 def test_a_result_that_no_longer_holds_is_left_out_and_counted_and_the_page_still_fills(ask, monkeypatch):
     _ranked(monkeypatch, [2.] * 45)
     gone = {corp_ref(str(rank)) for rank in (20, 25, 44)}
-    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, ids: set(ids) - gone)
+    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, ids, _dates: dict.fromkeys(set(ids) - gone))
     first = ask()
     second = ask(cursor=first['cursor'])
     # Two of the next results are gone, so the page reads two further on to fill, and numbers what it shows.
@@ -115,7 +115,7 @@ def test_a_result_that_no_longer_holds_is_left_out_and_counted_and_the_page_stil
 def test_a_last_page_with_nothing_left_says_so_instead_of_keeping_an_empty_cursor(ask, monkeypatch):
     _ranked(monkeypatch, [2.] * 23)
     first = ask()
-    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, _ids: set())
+    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, _ids, _dates: {})
     last = ask(cursor=first['cursor'])
     assert last['outcome'] == 'empty' and last['returned'] == 0 and 'cursor' not in last
     assert _notice(last, 'ranked_results_left_out')['count'] == 3 and _notice(last, 'ranked_results_exhausted')
@@ -225,5 +225,52 @@ def test_a_check_that_cannot_run_refuses_the_page_and_leaves_the_cursor_usable(a
         refused = ask(cursor=first['cursor'])
     assert refused['error']['code'] == 'workspace_registry_unavailable'
     # Nothing held changed, so the same cursor reads the page once both answer again.
-    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, ids: set(ids))
+    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, ids, _dates: dict.fromkeys(ids))
     assert [item['rank'] for item in ask(cursor=first['cursor'])['items']] == list(range(21, 26))
+
+
+def test_cursor_other_files_follow_current_scope_and_withdrawals(served):  # noqa: F811 - imported fixture
+    from contextlib import closing
+    from datetime import date
+
+    from daecore.retrieval.contracts import RetrievalRequest
+    from daecore.server.scoping import CorpusWorkspaceSelection
+    from daecore.storage.index import chunk_projection, connections
+    from daecore.time_utils import UTC_CALENDAR
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    _, base, _ = served
+    chunks = project_chunks([make_chunk('Identical passage.', workspace_id=ws, source_path=path)
+                             for ws, path in [('ws-test', 'a.md'), ('ws-test', 'b.md'), ('ws-away', 'c.md')]])
+    with closing(connections.open_db(base)) as conn:
+        for chunk in chunks:
+            row = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
+            chunk['id'], = conn.execute('SELECT id FROM chunks WHERE rowid=?', (row,)).fetchone()
+        conn.commit()
+    search = RetrievalRequest.search('identical', workspaces='all')
+    item = {'channel': 'corpus', 'chunk_id': chunks[0]['id'], 'usefulness_probability': .9,
+            'also_in': {'count': 2, 'files': [{'workspace_id': chunk['workspace_id'], 'source_path': chunk['source_path']}
+                                              for chunk in chunks[1:]]}}
+    cache = ContinuationCache()
+    held = recall_pages.first_page(search, [item], selection={}, ranking=None, cache=cache)
+    held.keep()
+    scope = CorpusWorkspaceSelection.pinned('ws-test')
+    def read():
+        result, = recall_pages.next_page(search, held.cursor, scope=scope, cache=cache).selected
+        return result.get('also_in')
+    assert read() == {'count': 1, 'files': [{'workspace_id': 'ws-test', 'source_path': 'b.md'}]}
+    with closing(connections.open_db(base)) as conn:
+        conn.execute("UPDATE chunks SET corpus_date='2026-09-02' WHERE id=?", (chunks[0]['id'],))
+        conn.commit()
+    # The duplicate in the same workspace is undated and cannot be offered by a dated recall.
+    day = date(2026, 9, 2)
+    dated = RetrievalRequest.search('identical', workspaces='all', recorded_from=day.isoformat())
+    held_day = recall_pages.first_page(dated, [item], selection={}, ranking=None, cache=cache,
+                                       dates=UTC_CALENDAR.select(day, None))
+    held_day.keep()
+    dated_item, = recall_pages.next_page(dated, held_day.cursor, scope=scope, cache=cache).selected
+    assert not dated_item.get('also_in')
+    with closing(connections.open_db(base)) as conn:
+        conn.execute('DELETE FROM chunks WHERE id=?', (chunks[1]['id'],))
+        conn.commit()
+    assert not read()

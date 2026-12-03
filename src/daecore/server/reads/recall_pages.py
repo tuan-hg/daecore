@@ -25,11 +25,12 @@ from daecore.retrieval.prefix_selection import MAX_SELECTED
 from daecore.server.lifecycle import get_context
 from daecore.server.reads.continuations import ContinuationCache, CursorRestart, retained_size
 from daecore.server.reads.pagination import PageError, decode_cursor, digest, encode_cursor
+from daecore.time_utils import DateSelection
 
 CURSOR_KIND = 'recall'
 # What a memory read again keeps from the search that ranked it.
 _RANKED_FACTS = ('score', 'score_kind', 'fused_rank', 'hybrid_rank', 'rerank_score', 'search_text_id',
-                 'provenance', 'provenance_count', 'usefulness_probability', 'selection_confident')
+                 'provenance', 'provenance_count', 'also_in', 'usefulness_probability', 'selection_confident')
 
 
 @dataclass(slots=True)
@@ -42,6 +43,7 @@ class RankedTail:
     # The selector's and the ranking's own account of the search that ranked them.
     selection: dict[str, Any]
     ranking: dict[str, Any] | None
+    dates: DateSelection | None = None
     used: float = 0.0
 
     def copy(self) -> RankedTail:
@@ -87,7 +89,7 @@ def _cursor(tail: RankedTail, position: int, rank: int, now: str) -> str:
 
 
 def first_page(request, tail: list[dict[str, Any]], *, selection: dict[str, Any], ranking: dict[str, Any] | None,
-               cache: ContinuationCache) -> TailPage:
+               cache: ContinuationCache, dates: DateSelection | None = None) -> TailPage:
     """The hold a first reply takes on the qualifying results past its limit.
 
     No cursor is promised for a tail that cannot be kept; the reply then says
@@ -98,7 +100,7 @@ def first_page(request, tail: list[dict[str, Any]], *, selection: dict[str, Any]
     if not tail:
         return TailPage(None)
     kept = RankedTail(id=secrets.token_hex(16), request=request_digest(request), candidates=list(tail),
-                      selection=dict(selection), ranking=ranking)
+                      selection=dict(selection), ranking=ranking, dates=dates)
     size = retained_size(kept)
     if not cache.can_retain(size):
         return TailPage(None)
@@ -121,7 +123,7 @@ def next_page(request, cursor: str, *, scope, cache: ContinuationCache) -> TailP
         raise CursorRestart('cursor_expired', 'the ranked results are no longer held; ask the question again '
                             'without the cursor')
     position, rank = (int(value) for value in payload['after'])
-    selected, left_out, examined = _still_held(scope, tail.candidates[position:])
+    selected, left_out, examined = _still_held(scope, tail.candidates[position:], tail.dates)
     following = position + examined
     return TailPage(
         _cursor(tail, following, rank + len(selected), payload['now']) if following < len(tail.candidates) else None,
@@ -139,7 +141,7 @@ def _page_selection(selection: dict[str, Any], selected: list[dict[str, Any]]) -
             'estimated_precision': math.fsum(item['usefulness_probability'] for item in selected) / len(selected)}
 
 
-def _still_held(scope, candidates: list[dict[str, Any]]):
+def _still_held(scope, candidates: list[dict[str, Any]], dates):
     """Check candidates in order until a page is full: those that still hold, how many did not
     and how many were examined."""
     selected: list[dict[str, Any]] = []
@@ -149,11 +151,14 @@ def _still_held(scope, candidates: list[dict[str, Any]]):
     while examined < len(candidates) and len(selected) < MAX_SELECTED:
         batch = candidates[examined:examined + MAX_SELECTED - len(selected)]
         examined += len(batch)
-        passages = indexed_passages(scope, [item['chunk_id'] for item in batch if item['channel'] == 'corpus'])
+        passages = indexed_passages(scope, [item['chunk_id'] for item in batch if item['channel'] == 'corpus'], dates)
         memories = current_memories([item for item in batch if item['channel'] != 'corpus'])
         for item in batch:
-            fresh = (item if item['chunk_id'] in passages else None) if item['channel'] == 'corpus' else (
-                memories.get(item['memory_id']))
+            if item['channel'] == 'corpus':
+                chunk = item['chunk_id']
+                fresh = {**item, 'also_in': passages[chunk]} if chunk in passages else None
+            else:
+                fresh = memories.get(item['memory_id'])
             if fresh is None:
                 left_out += 1
             else:
@@ -161,8 +166,8 @@ def _still_held(scope, candidates: list[dict[str, Any]]):
     return selected, left_out, examined
 
 
-def indexed_passages(scope, chunk_ids: list[str]) -> set[str]:
-    """Which of these passages are still indexed in a workspace of ``scope``, the request's selection.
+def indexed_passages(scope, chunk_ids: list[str], dates):
+    """The still-visible passages and their current other locations under the original date selection.
 
     A registry or index that cannot be read is no answer about any passage:
     the page is refused and can be read again, where an empty answer would
@@ -173,20 +178,24 @@ def indexed_passages(scope, chunk_ids: list[str]) -> set[str]:
     from daecore.server.scoping import WorkspaceRegistryUnavailable
 
     if not chunk_ids or scope is None:
-        return set()
+        return {}
     if scope.reason == 'registry_unreadable':
         raise WorkspaceRegistryUnavailable()
     if not scope.workspace_ids:
-        return set()
+        return {}
     searcher = get_context().query_searcher()
     if searcher is None:
         raise RetrievalStateChanged('the search index is not available')
     readable = ChunkSelection.corpus() & scope.predicate()
+    if dates is not None:
+        readable &= ChunkSelection.recorded_between(dates)
     with searcher.read_snapshot(workspace_ids=scope.workspace_ids, include_memory=False):
         rows = searcher.conn.execute(
-            f"SELECT DISTINCT c.id FROM search_occurrences c WHERE {readable.sql} "
+            "SELECT c.id, c.atom_id, c.workspace_id, p.source_path FROM search_occurrences c "
+            f"JOIN chunks p ON p.id=c.id WHERE {readable.sql} "
             f"AND c.id IN ({','.join('?' * len(chunk_ids))})", (*readable.parameters, *chunk_ids)).fetchall()
-    return {str(row[0]) for row in rows}
+        reader = searcher.result_rows
+        return {chunk: reader.other_locations(atom, readable, ws, path) for chunk, atom, ws, path in rows}
 
 
 def current_memories(candidates: list[dict[str, Any]]):

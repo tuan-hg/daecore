@@ -211,7 +211,7 @@ def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
     # Carried shared-order identity: lets the budget cut and the flat packet
     # order stay the upstream retrieval order rather than channel order.
     for key in ('fused_rank', 'hybrid_rank', 'score_kind', 'rerank_score',
-                'search_text_id', 'provenance', 'provenance_count', 'created_at',
+                'search_text_id', 'provenance', 'provenance_count', 'also_in', 'created_at',
                 'usefulness_probability', 'selection_confident', 'origin_workspace_ids'):
         if result.get(key) is not None:
             item[key] = result[key]

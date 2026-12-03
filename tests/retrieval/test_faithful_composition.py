@@ -51,6 +51,19 @@ def test_whole_passages_preserve_whitespace():
     assert items == before
 
 
+def test_other_locations_in_the_reply_leave_every_ranked_passage_in_place():
+    items = [_item(i, f'Read this document number {i}.') for i in range(4)]
+    original = packaged(_compose(items))
+    items[0]['also_in'] = {'count': 7, 'files': [
+        {'workspace_id': 'ws-guide', 'source_path': f'guide/{i}.md'} for i in range(3)
+    ]}
+    packet = packaged(_compose(items))
+    assert [row['id'] for row in packet['items']] == [row['id'] for row in original['items']]
+    assert packet['items'][0]['also_in']['count'] == 7
+    assert [file['source_path'] for file in packet['items'][0]['also_in']['files']] == [
+        'guide/0.md', 'guide/1.md', 'guide/2.md']
+
+
 def test_source_and_provenance_cannot_create_packet_fields():
     item = _item(0, 'exact passage')
     item.update(memory_id=mem_ref('primary'), chunk_id=None, channel='generated_memory', kind='owned_memory', origin='owned')

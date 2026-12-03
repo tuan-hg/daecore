@@ -102,6 +102,8 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
 
 def _recall_item(atom, clock):
     item = {**atom['presentation'], 'content': ''}
+    if atom.get('also_in'):
+        item['also_in'] = atom['also_in']
     if item.get('annotations'):
         # Detach this mutable preview from the composer's presentation.
         item['annotations'] = deepcopy(item['annotations'])

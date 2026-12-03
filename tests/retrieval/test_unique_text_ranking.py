@@ -30,6 +30,26 @@ def _search(native_text_searcher, selection=None):
 RELEASE_REALIZATIONS = ('cuda-fp16', 'vulkan-fp32', 'metal-fp32', 'cpu-fp32')
 
 
+def test_other_locations_count_every_distinct_eligible_file_after_ranking(native_text_searcher):
+    searcher = native_text_searcher
+    for path in ('b.md', 'c.md', 'd.md', 'e.md', 'f.md'):
+        _put(searcher, path, 'anchor shared passage')
+    repeated = [make_chunk('anchor shared passage', source='docs', source_path='a.md',
+                           section_path=str(i), workspace_id='a') for i in range(10)]
+    for chunk in project_chunks(repeated, source_name='docs'):
+        chunk_projection.insert_chunk(searcher.conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
+    searcher.conn.commit()
+    _put(searcher, 'private.md', 'anchor shared passage', workspace='other')
+    _put(searcher, 'second.md', 'anchor distinct passage')
+    results = _search(searcher, ChunkSelection.workspaces(['a']))
+    assert {row['text'] for row in results} == {'anchor shared passage', 'anchor distinct passage'}
+    shared = next(row for row in results if row['text'] == 'anchor shared passage')
+    paths = sorted({'a.md', 'b.md', 'c.md', 'd.md', 'e.md', 'f.md'} - {shared['source_path']})
+    assert shared['also_in'] == {'count': 5, 'files': [
+        {'workspace_id': 'a', 'source_path': path} for path in paths[:3]
+    ]}
+
+
 def _release_identity(realization_name):
     """The serving identities a release session of ``realization_name`` carries."""
     from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS

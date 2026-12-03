@@ -198,6 +198,8 @@ class ToResultContractTests(unittest.TestCase):
                                          score=0.75)
         expected_keys = {
             "search_text_id", "provenance", "provenance_count",
+            # Other files holding the same text — nullable, set only when there are some.
+            'also_in',
             'chunk_id', 'text', 'content', 'header_length', 'source', 'source_path',
             'section_path', 'type', 'title', 'score',
             # The exact input a label belongs to; labels attach once the

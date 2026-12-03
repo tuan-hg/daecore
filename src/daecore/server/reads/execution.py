@@ -246,7 +246,8 @@ def _search(run: _SearchRun) -> RetrievalExecution:
     if run.continuations is not None:
         from daecore.server.reads.recall_pages import first_page
 
-        page = first_page(run.request, tail, selection=prefix.metadata(), ranking=ranking, cache=run.continuations)
+        page = first_page(run.request, tail, selection=prefix.metadata(), ranking=ranking, cache=run.continuations,
+                          dates=dates)
     response = RetrievalResponse.success_search(
         run.request,
         items=items,

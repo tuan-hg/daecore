@@ -384,6 +384,11 @@ def _item_workspace(item: dict, view: ReplyView) -> dict:
 
     names = view.workspace_names or {}
     shown = {key: value for key, value in item.items() if key not in ('workspace_id', 'origin_workspace_ids')}
+    if other := item.get('also_in'):
+        shown['also_in'] = {'count': other['count'], 'files': [
+            {'workspace': workspace_name(file['workspace_id'], names), 'source_path': file['source_path']}
+            for file in other['files']
+        ]}
     if 'workspace_id' in item and item['workspace_id'] != (view.workspace[0] if view.workspace is not None else None):
         shown['workspace'] = workspace_name(item['workspace_id'], names)
     origins = origin_workspace_names(item.get('origin_workspace_ids', ()), names,

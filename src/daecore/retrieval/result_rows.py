@@ -75,8 +75,7 @@ class SearchResultRows:
             raise RuntimeError('ranked search text has no eligible canonical occurrence')
         return by_id
 
-    @staticmethod
-    def _materialize_page(page, by_id, texts):
+    def _materialize_page(self, page, by_id, texts, selected):
         """Bind every displayed reference to the exact text that was ranked."""
         atom_id, references, count = page
         rows = [by_id[chunk_id] for chunk_id in references]
@@ -89,6 +88,14 @@ class SearchResultRows:
         representative['content'] = text
         representative['rowid'] = int(atom_id)
         representative['provenance_count'] = count
+        if count > 1:
+            # Rank and representative are fixed. Count file locations over the complete eligible
+            # set, including locations beyond the bounded page of occurrence references.
+            other = self.other_locations(atom_id, selected, representative['workspace_id']
+                                         if representative['memory_id'] is None else None,
+                                         representative['source_path'])
+            if other:
+                representative['also_in'] = other
         representative['provenance'] = [
             {key: row[key] for key in (
                 'id', 'memory_id', 'workspace_id', 'source', 'source_path', 'section_path',
@@ -98,6 +105,20 @@ class SearchResultRows:
             for row in rows
         ]
         return representative
+
+    def other_locations(self, atom_id, selected, workspace, source_path):
+        """Other visible corpus files holding this exact ranked text, inside the caller's snapshot."""
+        rows = self.conn.execute(
+            'SELECT workspace_id, source_path, count(*) OVER () FROM ('
+            'SELECT DISTINCT c.workspace_id, p.source_path FROM search_occurrences c '
+            'JOIN chunks p ON p.id=c.id WHERE c.atom_id=? AND c.memory_id IS NULL '
+            f'AND ({selected.sql}) AND (c.workspace_id, p.source_path) IS NOT (?, ?)) '
+            'ORDER BY workspace_id, source_path LIMIT 3',
+            (atom_id, *selected.parameters, workspace, source_path),
+        ).fetchall()
+        if rows:
+            return {'count': rows[0][2], 'files': [{'workspace_id': ws, 'source_path': path} for ws, path, _ in rows]}
+        return None
 
     def fetch(self, atom_ids, *, selection=None, texts=None):
         """Hydrate a bounded provenance page per selected text, in ranked order.
@@ -118,7 +139,7 @@ class SearchResultRows:
             # Keep the indexed per-text selection bounded before reading wide
             # canonical rows, even when a passage has millions of occurrences.
             by_id = self._read_occurrences(pages, selected)
-            result.extend(self._materialize_page(page, by_id, texts) for page in pages)
+            result.extend(self._materialize_page(page, by_id, texts, selected) for page in pages)
         return result
 
 
@@ -138,6 +159,7 @@ class SearchResultRows:
             'search_text_id': row['text_sha256'],
             'provenance': row['provenance'],
             'provenance_count': row['provenance_count'],
+            'also_in': row.get('also_in'),
             'text': row['content'],
             'content': row['content'],
             # The leading title and heading frame the parser prepended, which

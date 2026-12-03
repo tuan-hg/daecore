@@ -202,7 +202,7 @@ def _memory_hits_from_rows(rows: list[dict], *, records: dict):
         rank_metadata[memory_id] = {
             key: row[key] for key in (
                 'fused_rank', 'hybrid_rank', 'rerank_score', 'search_text_id',
-                'provenance', 'provenance_count', 'score_kind',
+                'provenance', 'provenance_count', 'also_in', 'score_kind',
             ) if key in row
         }
         hits.append(MemorySearchHit(record=observation.record, memory_revision=observation.memory_revision,
