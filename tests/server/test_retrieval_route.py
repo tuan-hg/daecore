@@ -7,7 +7,11 @@ import json
 import pytest
 
 from daecore.daemon.attachments import AttachmentRegistry, install_registry
-from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
+from daecore.retrieval.contracts import (
+    RETRIEVAL_RESPONSE_SCHEMA_VERSION,
+    RetrievalRequest,
+    RetrievalResponse,
+)
 from daecore.server import attachments as server_attachments
 from daecore.server import maintenance as server_maintenance
 from daecore.server.http import builder as server_http
@@ -244,7 +248,7 @@ def test_route_returns_a_versioned_usage_refusal(monkeypatch, registry) -> None:
     status, payload = _drive(app, {'schema_version': 999, 'mode': 'search'})
 
     assert status == 400
-    assert payload['schema_version'] == 9
+    assert payload['schema_version'] == RETRIEVAL_RESPONSE_SCHEMA_VERSION
     assert payload['ok'] is False
     assert payload['code'] == 'invalid_request'
 
