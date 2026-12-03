@@ -45,7 +45,7 @@ def test_session_checks_the_captured_bytes_again_even_for_an_earlier_digest(tmp_
 
 
 def test_session_recycles_decoders_and_deadline_applies_to_each_new_document(tmp_path, monkeypatch):
-    monkeypatch.setattr(extraction, '_DOCUMENTS_PER_WORKER', 2)
+    monkeypatch.setattr(extraction.limits, 'DOCUMENTS_PER_WORKER', 2)
     paths = [fixtures.html(tmp_path / f'guide-{i}.html') for i in range(3)]
     for i, path in enumerate(paths):
         path.write_bytes(path.read_bytes() + f'<!-- {i} -->'.encode())

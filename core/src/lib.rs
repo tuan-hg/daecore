@@ -3,6 +3,12 @@ use pyo3::prelude::*;
 
 #[cfg(windows)]
 mod decoder;
+#[cfg(target_os = "linux")]
+mod decoder_linux;
+#[cfg(target_os = "macos")]
+mod decoder_macos;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod decoder_posix;
 mod directory;
 mod hamming;
 mod index;
@@ -14,6 +20,12 @@ mod tokenizer;
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(windows)]
     decoder::register(module)?;
+    #[cfg(target_os = "linux")]
+    decoder_linux::register(module)?;
+    #[cfg(target_os = "macos")]
+    decoder_macos::register(module)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    decoder_posix::register(module)?;
     module.add("BLOCK_ROWS", membership::ROWS)?;
     module.add("SWEEP_THREADS_MAX", hamming::MAX_THREADS)?;
     module.add(

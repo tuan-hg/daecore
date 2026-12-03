@@ -36,20 +36,7 @@ def limit_memory():
         win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, settings)
         win32job.AssignProcessToJobObject(job, win32api.GetCurrentProcess())
         return job  # Retain the handle until extraction has ended.
-    import resource
-
-    limit = WORKER_BYTES
-    if sys.platform == 'darwin':
-        import psutil
-
-        # macOS refuses an address-space limit below what a process already
-        # maps, and its shared system libraries alone map more than the cap. The
-        # cap therefore counts what the worker maps after it starts, while Linux
-        # counts the interpreter too. A process whose reported size understates
-        # its mappings has this limit refused, so no decoder runs uncapped.
-        limit += psutil.Process().memory_info().vms
-    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (limits.RESULT_BYTES, limits.RESULT_BYTES))
+    limits.limit_posix_memory()
     return None
 
 
@@ -112,14 +99,16 @@ def _encode(payload):
     return encoded
 
 
-def main(*, parent_job: bool = False) -> None:
+def main(*, parent_job: bool = False, before_ready=None) -> None:
     """Serve numbered byte requests until the parent closes the pipe."""
     from contextlib import redirect_stdout
     from io import DEFAULT_BUFFER_SIZE
 
-    _memory_owner = None if parent_job else limit_memory()
+    _memory_owner = None if parent_job or before_ready is not None else limit_memory()
     source, replies = sys.stdin.buffer, sys.stdout.buffer
     discard = bytearray(DEFAULT_BUFFER_SIZE)
+    if before_ready is not None:
+        before_ready()
     frames.send(replies, frames.READY, 0)
     number = 1
     with redirect_stdout(sys.stderr):

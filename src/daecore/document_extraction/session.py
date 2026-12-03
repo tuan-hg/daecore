@@ -41,7 +41,6 @@ from daecore.subprocesses import no_window_kwargs, stop_process_tree
 
 _LOCK = threading.RLock()
 _ACTIVE_RESOURCES = None
-_DOCUMENTS_PER_WORKER = 32
 
 
 def decoder_command():
@@ -72,19 +71,20 @@ def _input_bytes(path, suffix, digest):
 
 
 class _Worker:
-    def __init__(self):
+    def __init__(self, spawn=None):
         self.completed = 0
         self.io = None
         self.abort = False
         self.start_deadline = time.monotonic() + limits.STARTUP_SECONDS
         try:
-            self.child = runtime_use.runtime_popen(
+            self.child = spawn() if spawn is not None else runtime_use.runtime_popen(
                 decoder_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 env=child_environment(),
                 **(no_window_kwargs() if os.name == 'nt' else {'start_new_session': True}),
             )
         except OSError as exc:
             raise DecoderStartFailed(f'document extraction worker could not start: {exc}') from exc
+        self.classify_exit = getattr(self.child, 'classify_exit', None)
 
     def _until(self, deadline, operation):
         # A child can stop reading as easily as it can stop writing. Both pipe ends run under the same timer.
@@ -113,6 +113,8 @@ class _Worker:
         except frames.InvalidFrame as exc:
             raise DecoderReplyRefused(f'invalid decoder ready frame: {exc}', input_sha256=digest) from exc
         except (EOFError, OSError) as exc:
+            if self.classify_exit is not None:
+                self.classify_exit(None, digest, self.start_deadline)
             raise DecoderStartFailed('document extraction worker did not become ready') from exc
 
     def extract(self, data, suffix, path, digest):
@@ -123,13 +125,16 @@ class _Worker:
             return frames.receive(self.child.stdout, frames.RESULT, number)
 
         try:
-            encoded = self._until(time.monotonic() + limits.WORKER_SECONDS, request)
+            deadline = time.monotonic() + limits.WORKER_SECONDS
+            encoded = self._until(deadline, request)
         except TimeoutError:
             raise TimeLimitExceeded(
                 path, f'document extraction time limit exceeded ({limits.WORKER_SECONDS:g} seconds)') from None
         except frames.InvalidFrame as exc:
             raise DecoderReplyRefused(f'{path}: {exc}', input_sha256=digest) from exc
         except (OSError, EOFError) as exc:
+            if self.classify_exit is not None:
+                self.classify_exit(path, digest, deadline)
             raise DecoderCrashed(f'{path}: document extraction worker failed', input_sha256=digest) from exc
         result = read_result(encoded, source=path, sha256=digest)
         self.completed = number
@@ -145,7 +150,9 @@ class _Worker:
                 child.wait(timeout=1)
             except (OSError, subprocess.SubprocessError):
                 self.abort = True
-        if self.abort:
+        # The confined POSIX exit classifier can already have reaped the decoder. Its process group
+        # has no reader-created children and its numeric ID is then eligible for reuse.
+        if self.abort and not (self.classify_exit is not None and child.returncode is not None):
             # Reap first. Closing a buffered pipe while the exchange thread holds it can itself block.
             failure = DocumentExtractionError('document extraction worker could not be stopped')
             stop_process_tree(child, failure)
@@ -163,6 +170,7 @@ class _Worker:
                 raise
         child.stdout.close()
         self.child = None
+        self.classify_exit = None
 
 
 class _Resources:
@@ -197,7 +205,8 @@ class _Resources:
 class ExtractionSession:
     """One decoder at a time. Only a fresh heap's crash, limit or damaged-document verdict counts."""
 
-    def __init__(self, *, on_close=None):
+    def __init__(self, *, on_close=None, spawn=None):
+        self._spawn = spawn
         self._resources = _Resources(on_close)
         self._cleanup = weakref.finalize(self, self._resources.close)
         self._stop_owed = False
@@ -272,7 +281,7 @@ class ExtractionSession:
             if worker is None or worker.child is None:
                 if _ACTIVE_RESOURCES is not None:
                     _ACTIVE_RESOURCES.stop_worker()
-                worker = self._resources.worker = _Worker()
+                worker = self._resources.worker = _Worker(self._spawn)
                 _ACTIVE_RESOURCES = self._resources
                 worker.ready(digest)
             reused = worker.completed > 0
@@ -292,7 +301,7 @@ class ExtractionSession:
             if reused and result.disposition == 'malformed':
                 worker.close()
                 continue
-            if worker.completed >= _DOCUMENTS_PER_WORKER:
+            if worker.completed >= limits.DOCUMENTS_PER_WORKER:
                 worker.close()
             return result, encoded
 

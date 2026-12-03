@@ -1,0 +1,80 @@
+//! Install Seatbelt before importing a reader. Resolve the interface at use time so an
+//! unavailable sandbox cannot prevent the application's other native services from loading.
+use std::ffi::{CStr, CString};
+use std::io;
+use std::path::PathBuf;
+use std::ptr;
+
+use libc::{c_char, c_int, c_void};
+use pyo3::prelude::*;
+
+type Init = unsafe extern "C" fn(*const c_char, u64, *const *const c_char, *mut *mut c_char) -> c_int;
+type FreeError = unsafe extern "C" fn(*mut c_char);
+
+struct Library(*mut c_void);
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        unsafe { libc::dlclose(self.0) };
+    }
+}
+
+impl Library {
+    fn symbol(&self, name: &CStr) -> io::Result<*mut c_void> {
+        let pointer = unsafe { libc::dlsym(self.0, name.as_ptr()) };
+        if pointer.is_null() {
+            Err(io::Error::other(format!("missing macOS sandbox interface {name:?}")))
+        } else {
+            Ok(pointer)
+        }
+    }
+}
+
+#[pyfunction]
+fn seal_macos_decoder(roots: Vec<PathBuf>) -> io::Result<()> {
+    let handle = unsafe { libc::dlopen(c"/usr/lib/libsandbox.1.dylib".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+    if handle.is_null() {
+        return Err(io::Error::other("macOS sandbox library unavailable"));
+    }
+    let library = Library(handle);
+    let init: Init = unsafe { std::mem::transmute(library.symbol(c"sandbox_init_with_parameters")?) };
+    let free: FreeError = unsafe { std::mem::transmute(library.symbol(c"sandbox_free_error")?) };
+    // Denial must survive a library catching or clearing EACCES. A SIGKILL leaves no
+    // authoritative file result; the parent cannot distinguish it from an external kill.
+    let mut profile = String::from("(version 1)
+(deny default (with send-signal SIGKILL))
+(allow process-info* (target self))
+(allow signal (target self))
+(allow sysctl-read)
+(allow file-read* file-map-executable
+  (subpath \"/usr/lib\") (subpath \"/System/Library/Frameworks\")
+  (subpath \"/System/Library/PrivateFrameworks\") (subpath \"/System/Library/dyld\"))
+");
+    let mut parameters = Vec::new();
+    for (i, root) in roots.iter().enumerate() {
+        if !root.is_absolute() || root.parent().is_none() {
+            return Err(io::Error::other("decoder requires an absolute runtime path below root"));
+        }
+        let key = format!("R{i}");
+        profile.push_str(&format!("(allow file-read* file-map-executable (subpath (param \"{key}\")))\n"));
+        parameters.push(CString::new(key)?);
+        parameters.push(CString::new(root.as_os_str().as_encoded_bytes())?);
+    }
+    let profile = CString::new(profile)?;
+    let mut pointers: Vec<_> = parameters.iter().map(|value| value.as_ptr()).collect();
+    pointers.push(ptr::null());
+    let mut error = ptr::null_mut();
+    let status = unsafe { init(profile.as_ptr(), 0, pointers.as_ptr(), &mut error) };
+    let message = if error.is_null() {
+        String::from("macOS refused the decoder sandbox")
+    } else {
+        let message = unsafe { CStr::from_ptr(error) }.to_string_lossy().into_owned();
+        unsafe { free(error) };
+        message
+    };
+    if status == 0 { Ok(()) } else { Err(io::Error::other(message)) }
+}
+
+pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(seal_macos_decoder, module)?)
+}

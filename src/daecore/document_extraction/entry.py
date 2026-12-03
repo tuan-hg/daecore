@@ -26,7 +26,8 @@ def main():
     # hooks that acquire runtime pins in the user's home. The parent already holds the runtime for this child.
     arguments = sys.argv[1:]
     parent_job = os.name == 'nt' and arguments[:1] == ['--parent-job']
-    libraries = arguments[1:] if parent_job else arguments
+    confined_posix = os.name == 'posix' and arguments[:1] == ['--confined-posix']
+    libraries = arguments[2:] if confined_posix else arguments[1:] if parent_job else arguments
     sys.path.extend(libraries)
     if os.name == 'nt' and not parent_job:
         for library in libraries:
@@ -38,11 +39,19 @@ def main():
     packages = ReaderPackages(Path(__file__).resolve().parent)
     sys.meta_path.insert(0, packages)
     try:
+        before_ready = None
+        if confined_posix:
+            from daecore.document_extraction.posix_policy import prepare
+
+            try:
+                before_ready = prepare(int(arguments[1]), packages.roots['daecore'])
+            except (ImportError, AttributeError, OSError) as error:
+                raise SystemExit(os.EX_UNAVAILABLE) from error
         from daecore.document_extraction.worker import main as serve
     finally:
         sys.meta_path.remove(packages)
 
-    serve(parent_job=parent_job)
+    serve(parent_job=parent_job, before_ready=before_ready)
 
 
 if __name__ == '__main__':

@@ -40,8 +40,9 @@ _DYNAMIC_IMPORT_CALLS = frozenset({'import_module', '__import__'})
 
 # Dynamic import sites whose target is computed at run time, keyed by
 # (module, enclosing qualified name), with the route that supplies their
-# targets. ``None`` marks a site that only locates the package itself.
+# targets. ``None`` marks a site without a project import edge.
 DYNAMIC_IMPORT_SITES: dict[tuple[str, str], str | None] = {
+    ('daecore.document_extraction.posix_policy', '_load_reader_modules'): None,  # External reader packages only.
     ('daecore.daemon.operation_hooks', '_load_adapter'): 'recovery_adapters',
     ('daecore.cli.handlers', 'LazyHandler.__call__'): 'cli_lazy_handlers',
     ('daecore.setup.render', 'source_tree_project_location'): None,
