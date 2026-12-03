@@ -2,7 +2,8 @@
 
 This guide covers building, testing and releasing `daecore-core`, the compiled
 core that supplies Daecore's encrypted storage, keyword search, semantic search
-kernel and in-database filters. [PYPI.md](PYPI.md) describes what it supplies;
+kernel, in-database filters and the document decoder's sandbox.
+[PYPI.md](PYPI.md) describes what it supplies;
 that file is the package's PyPI description.
 
 **On this page:** [Versions and pinned inputs](#versions-and-pinned-inputs) · [Build from source](#build-from-source) · [Test](#test) · [Update Daecore from source](#update-daecore-from-source) · [Release](#release)
@@ -78,8 +79,8 @@ script should finish without errors.
   key, refusal without a key, the keyword tokenizer, keyword write, read and
   ranking, and serial and parallel Hamming distances. It does not replace
   Daecore's transaction, recovery, ranking or scale checks.
-- **Daecore's storage and retrieval tests** run from the source tree after the
-  wheel is installed.
+- **Daecore's storage, retrieval and decoder tests** run from the source tree
+  after the wheel is installed.
 - **The crate's own unit tests**, for the sign-code kernel, the scorer's
   seek-or-scan rule and the page cache, run with `cargo test --locked` from
   `core/`. Set `PYO3_PYTHON` to the development interpreter and keep

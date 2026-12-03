@@ -15,6 +15,17 @@ It supplies, in one Python wheel:
   closest with more precise vectors.
 - **Filters inside the database:** a read-only SQL table over compact match bits,
   so selection runs in SQL without a Python call per row.
+- **The document decoder's sandbox:** starts the process that reads PDF, Word,
+  PowerPoint and HTML files, confined by the operating system so that it reads
+  only its own program files and cannot write files, reach the network or start
+  another process. On Windows it runs in an AppContainer with no capabilities,
+  which can still read what the system grants to every app, inside a job limited
+  to 512 MiB and one process. On Linux it ends with its parent, and once its
+  document libraries are loaded a seccomp filter allows only the system calls
+  decoding needs, under memory and CPU-time limits. On macOS a deny-by-default
+  sandbox profile applies before any document library loads. Windows is the
+  tested platform; on Linux and macOS the sandbox may work but has not been
+  fully tested.
 
 Wheels are published for CPython 3.14 on Windows x64, Linux x64 and Apple silicon
 macOS, and need no compiler. A source archive is available for other platforms.

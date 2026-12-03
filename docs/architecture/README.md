@@ -13,7 +13,7 @@ Continue with the deep dives on [storage](storage.md),
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/system-dark.svg">
-  <img src="../../assets/diagrams/system-light.svg" alt="The parts of a running installation. Each agent app starts a relay, which speaks MCP over stdio to the app and reaches the service over loopback with pinned TLS; the command line reaches the service the same way, without a relay. One service per installation runs the tools, saved memory, indexing and search, starts on demand and stops 30 seconds after its last connection ends. Memory writes the encrypted saved-memory store, and the encrypted index holds a copy of saved memory beside the passages indexing takes from your files. Search reads the index. Search and indexing use the model workers, one for GPU sessions and one for CPU sessions, and indexing sends PDF, Word, PowerPoint and HTML files to an extraction worker with time and memory limits; both are child processes of the service." width="911">
+  <img src="../../assets/diagrams/system-light.svg" alt="The parts of a running installation. Each agent app starts a relay, which speaks MCP over stdio to the app and reaches the service over loopback with pinned TLS; the command line reaches the service the same way, without a relay. One service per installation runs the tools, saved memory, indexing and search, starts on demand and stops 30 seconds after its last connection ends. Memory writes the encrypted saved-memory store, and the encrypted index holds a copy of saved memory beside the passages indexing takes from your files. Search reads the index. Search and indexing use the model workers, one for GPU sessions and one for CPU sessions, and indexing sends PDF, Word, PowerPoint and HTML files to a sandboxed decoder with time and memory limits; both are child processes of the service." width="911">
 </picture>
 
 - **Agent apps and the relay.** Each agent app starts its own relay when it
@@ -36,8 +36,13 @@ Continue with the deep dives on [storage](storage.md),
   workers, one for GPU sessions and one for CPU sessions, so a crash inside a
   model library ends a worker and not the service. Search, indexing and the
   publication of saved memory all use them. Indexing sends PDF, Word,
-  PowerPoint and HTML files to an extraction worker, which decodes each with a
-  time limit and a memory limit.
+  PowerPoint and HTML files to a decoder, a child process that the operating
+  system confines: it reads only its own program files and, on Windows, what
+  the system grants to every app; it cannot write files, reach the network or
+  start a process; and it has a time limit for each document and a 512 MiB
+  memory limit. Daecore checks these protections on the running system and
+  decodes nothing while one fails. Windows is the tested platform; on Linux
+  and macOS the confinement may work but has not been fully tested.
 - **The stores.** Saved memory lives in one encrypted store and is the source
   of truth for what agents saved. The index is encrypted too. It holds passages
   from your files and a searchable copy of saved memory, and it can be rebuilt;
@@ -151,8 +156,8 @@ defaults. See [settings and workspace sources](../configuring.md).
 
 The Python application package owns the CLI, MCP application and coordination
 of search and memory work. Its matching `daecore-core` companion supplies compiled
-storage and retrieval components. The relay is kept separate from those compiled
-dependencies. Within the application, the saved memory record and its history
+storage and retrieval components, and starts the decoder inside the operating
+system's sandbox. The relay is kept separate from those compiled dependencies. Within the application, the saved memory record and its history
 are distinct from the search entry published from them: a completed save can
 precede search visibility, and current-record checks prevent stale search
 entries from reviving retired memory.

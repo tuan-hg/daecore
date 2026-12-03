@@ -260,7 +260,7 @@ def diagrams() -> list[Diagram]:
         f'encrypted saved-memory store, and the encrypted index holds a copy of saved memory beside the passages '
         f'indexing takes from your files. Search reads the index. Search and indexing use the model workers, one '
         f'for GPU sessions and one for CPU sessions, and indexing sends PDF, Word, PowerPoint and HTML files to '
-        f'an extraction worker with time and memory limits; both are child processes of the service.', box=136)
+        f'a sandboxed decoder with time and memory limits; both are child processes of the service.', box=136)
     top, middle, below, workers = 0.3, 1.9, 3.5, 5.1
     system.node('agent', 0, top, ['Agent app', 'Claude Code, Codex', 'and others'], 'end')
     system.node('relay', 1.15, top, ['Relay', 'MCP over stdio in,', 'pinned TLS out'])
@@ -270,7 +270,7 @@ def diagrams() -> list[Diagram]:
     system.node('memory', 3.3, top, ['Memory', 'saves, corrections,', 'publication'])
     system.node('search', 3.3, middle, ['Search', 'candidates, rerank,', 'selection'])
     system.node('indexing', 2.3, below, ['Indexing', 'watches your files,', 'updates the index'])
-    system.node('extraction', 2.3, workers, ['Extraction', 'PDF, Word, PowerPoint', 'and HTML, with limits'])
+    system.node('decoder', 2.3, workers, ['Decoder', 'PDF, Word, PowerPoint', 'and HTML, sandboxed'])
     system.node('models', 4.6, workers, ['Model workers', 'one GPU, one CPU:', 'embedding, reranking'])
     system.node('store', 4.6, top, ['Saved memory', 'encrypted store,', 'the source of truth'])
     system.node('index', 4.6, middle, ['Index', 'encrypted,', 'rebuilt when needed'])
@@ -279,10 +279,10 @@ def diagrams() -> list[Diagram]:
         system.edge(a, b)
     system.edge('store', 'index', 'a copy', 'down')
     system.edge('indexing', 'index', via=(3.3, 4.6)).edge('indexing', 'models', via=(3.3, 4.6))
-    system.edge('indexing', 'extraction', kind='down')
+    system.edge('indexing', 'decoder', kind='down')
     system.group('One service per installation', ['tools', 'memory', 'search', 'indexing'])
     system.group('Encrypted stores', ['store', 'index'])
-    system.group('Child processes of the service', ['extraction', 'models'], below=True)
+    system.group('Child processes of the service', ['decoder', 'models'], below=True)
 
     stores = Diagram(
         'stores', 'docs/architecture/storage.md',

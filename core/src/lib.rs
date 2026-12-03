@@ -1,4 +1,4 @@
-//! Native lexical work; Python retains transaction, eligibility and key ownership.
+//! Native search work and decoder confinement; Python retains transaction, eligibility and key ownership.
 use pyo3::prelude::*;
 
 #[cfg(windows)]
