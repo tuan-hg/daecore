@@ -10,6 +10,7 @@ pytestmark = pytest.mark.ci
 
 
 @pytest.mark.parametrize('suffix', ['pdf', 'docx', 'pptx'])
+@pytest.mark.usefixtures('held_decoder')
 def test_extracted_documents_keep_the_identity_of_the_original_bytes(tmp_path, suffix):
     import hashlib
 

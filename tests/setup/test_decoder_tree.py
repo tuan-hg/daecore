@@ -187,7 +187,8 @@ def test_real_reader_tree_copy_size_and_time(tmp_path, reader_cache, cache_links
         if libraries == tree.root:
             site.rename(site.with_name('withheld-site'))
         env = {key: os.environ[key] for key in ('SystemRoot', 'LOCALAPPDATA')}
-        result = subprocess.run([base, '-I', '-B', '-S', '-u', entry, '--parent-job', libraries], env=env,
+        plain = Path(__file__).resolve().parents[1] / '_helpers' / 'plain_entry.py'
+        result = subprocess.run([base, '-I', '-B', '-S', '-u', plain, entry, libraries], env=env,
                                 cwd=entry.parent, input=requests.getvalue(), capture_output=True,
                                 timeout=limits.WORKER_SECONDS, check=True)
         outputs.append(result.stdout)

@@ -70,6 +70,7 @@ def _subset(state: dict, expected: dict) -> dict:
     return {key: state[key] for key in expected}
 
 
+@pytest.mark.usefixtures('held_decoder')
 def test_a_discovered_file_is_followed_from_its_first_event_to_its_deletion(monkeypatch):
     import watchdog.observers
     from watchdog.observers.polling import PollingObserver

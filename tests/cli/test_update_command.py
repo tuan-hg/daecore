@@ -921,6 +921,7 @@ class CmdUpdateFlowTests:
         assert 'Checking the installed version' not in '\n'.join(visible)
 
     def _assert_bare_published_same_version(self, out):
+        from daecore import decoder_activation
         from daecore.daemon import candidate_checks
         from daecore.daemon.update import ownership as update_ownership
 
@@ -952,6 +953,7 @@ class CmdUpdateFlowTests:
                  return_value=(True, ''),
              ), \
              mock.patch.object(candidate_checks, 'validate_runtime_candidate'), \
+             mock.patch.object(decoder_activation, 'enroll_reader', wraps=decoder_activation.enroll_reader) as enroll, \
              mock.patch.object(update_currency, 'templates_current', return_value=True), \
              mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
              mock.patch.object(runtime_change, 'assurance_intent_pending', return_value=False), \
@@ -963,6 +965,7 @@ class CmdUpdateFlowTests:
             rc = up.cmd_update(self._args())
         assert rc == 0
         assert 'Daecore is already up to date' in out.getvalue()
+        enroll.assert_called_once_with(active)
         assert 'Updated' not in out.getvalue()
         update_lock.assert_called_once_with(update_ownership.update_lock_path())
         update_lock.return_value.release.assert_called_once_with()

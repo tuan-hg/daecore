@@ -10,7 +10,7 @@ import pytest
 from daecore import source_capture
 from tests.indexing.test_file_ingest import _ingest, _workspaces
 
-pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+pytestmark = pytest.mark.usefixtures('held_decoder', 'index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
 
 
 def _page(sentence: str, repeat: int = 1) -> bytes:

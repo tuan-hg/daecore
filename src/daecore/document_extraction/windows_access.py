@@ -185,3 +185,55 @@ def restrict_storage(path, expected, sid_text):
                 restrict(child, identity(child))
 
     restrict(path, expected)
+
+
+def restrict_registry(name, sid_text):
+    """Let the profile only read its own registry storage. Preserve the owner's rights for repair and cleanup.
+
+    The container's own access check ignores an entry that denies the container here: a decoder still wrote with
+    one in place (measured on Windows 11, 2026-12-03). So the container's grants give way to a read-only one on the
+    storage key, which no longer inherits from above, and its subkeys keep no grant of their own for it.
+    """
+    import winreg
+
+    import ntsecuritycon as nt
+    import pywintypes
+    import win32security as security
+
+    from daecore.document_extraction.registry_storage import profile_key
+
+    if not profile_exists(name, sid_text):
+        raise OSError('document reader profile has no registration')
+    sid = security.ConvertStringSidToSid(sid_text)
+    rights = winreg.KEY_READ | nt.WRITE_DAC
+    read_only = ((security.ACCESS_ALLOWED_ACE_TYPE, nt.CONTAINER_INHERIT_ACE), winreg.KEY_READ)
+
+    def restrict(key, top):
+        sd = security.GetSecurityInfo(int(key), security.SE_REGISTRY_KEY, security.DACL_SECURITY_INFORMATION)
+        acl = sd.GetSecurityDescriptorDacl()
+        if acl is None:
+            raise OSError('unrestricted document reader registry storage')
+        entries = [acl.GetAce(i) for i in range(acl.GetAceCount())]
+        mine = [(i, header, mask) for i, (header, mask, *rest) in enumerate(entries) if rest[-1] == sid]
+        # Below the top only explicit entries count: inherited ones follow the top's read-only grant.
+        wanted = [read_only] if top else []
+        held = [(header, mask) for _, header, mask in mine if top or not header[1] & security.INHERITED_ACE]
+        if held != wanted:
+            for index, header, _ in reversed(mine):
+                if top or not header[1] & security.INHERITED_ACE:
+                    acl.DeleteAce(index)
+            flags = security.DACL_SECURITY_INFORMATION
+            if top:
+                acl.AddAccessAllowedAceEx(security.ACL_REVISION_DS, nt.CONTAINER_INHERIT_ACE, winreg.KEY_READ, sid)
+                flags |= security.PROTECTED_DACL_SECURITY_INFORMATION
+            security.SetSecurityInfo(int(key), security.SE_REGISTRY_KEY, flags, None, None, acl, None)
+        for index in range(winreg.QueryInfoKey(key)[0]):
+            # Open the link object itself if one exists. Never follow a link into another profile.
+            with winreg.OpenKey(key, winreg.EnumKey(key, index), 8, rights) as child:
+                restrict(child, False)
+
+    try:
+        with profile_key(name, rights) as key:
+            restrict(key, True)
+    except pywintypes.error as exc:
+        raise OSError(f'Windows refused decoder registry protection: {exc}') from exc

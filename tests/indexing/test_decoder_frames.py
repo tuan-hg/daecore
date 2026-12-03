@@ -4,14 +4,16 @@ import io
 import json
 import subprocess
 from contextlib import contextmanager
-from pathlib import Path
 
 import pytest
 
 from daecore.document_extraction import frames, session
 from daecore.file_hash import sha256_file
 from daecore.input_budget import DocumentLimitExceeded
+from tests._helpers import decoder_program
 from tests._helpers import extracted_documents as fixtures
+
+pytestmark = pytest.mark.usefixtures('held_decoder')
 
 
 def test_request_contains_only_format_number_length_and_captured_bytes(tmp_path, monkeypatch):
@@ -47,12 +49,13 @@ def test_request_contains_only_format_number_length_and_captured_bytes(tmp_path,
 
 def test_regular_file_and_per_format_limits_are_checked_before_launch(tmp_path, monkeypatch):
     from daecore import input_budget
+    from daecore.file_read import ReadFailed
 
     monkeypatch.setattr(input_budget, 'HTML_INPUT_BYTES', 2)
     html = fixtures.html(tmp_path / 'guide.html')
     with session.ExtractionSession() as decoder:
-        result = decoder.extract(tmp_path, suffix='.html', sha256='0' * 64)
-        assert (result.disposition, result.reason) == ('malformed', 'malformed_document')
+        with pytest.raises(ReadFailed, match='input_unreadable'):
+            decoder.extract(tmp_path, suffix='.html', sha256='0' * 64)
         with pytest.raises(DocumentLimitExceeded, match='input byte limit exceeded') as raised:
             decoder.extract(html, suffix='.HTM', sha256=sha256_file(html))
         assert raised.value.cause == 'file_limit' and decoder._resources.worker is None
@@ -73,7 +76,7 @@ def test_oversized_declaration_is_refused_without_a_body_read():
 
 @pytest.mark.parametrize('tag,number,size', [(b'.html', 1, 0xffffffff), (b'.pdf', 2, 0), (b'unknown', 1, 0)])
 def test_real_decoder_stops_at_a_refused_request_header(tag, number, size):
-    with subprocess.Popen(session.decoder_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen(decoder_program.command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as child:
         try:
             frames.receive(child.stdout, frames.READY, 0)
@@ -89,8 +92,8 @@ def test_real_decoder_stops_at_a_refused_request_header(tag, number, size):
 
 def test_real_decoder_imports_only_reader_modules_after_reading_each_format(tmp_path):
     # Run the production entry and record its module inventory on exit, outside the protocol.
-    command = session.decoder_command()
-    entry = command.index(str(Path(session.__file__).with_name('entry.py')))
+    command = decoder_program.command()
+    entry = command.index('-u') + 1
     script = """
 import atexit, json, os, runpy, sys
 writes = []

@@ -166,11 +166,11 @@ def native_outline(format: str, heading: str, body: str, location: dict):
 
 def answer_with(monkeypatch, mode: str, *, calls: Path | None = None) -> None:
     """Replace the launched process, keeping the parent's complete transport and cleanup route."""
-    from daecore.document_extraction import session
     from daecore.subprocesses import python_command
+    from tests._helpers import decoder_program
 
     args = [mode] if calls is None else [mode, str(calls)]
     # Isolated imports include the source directory. Select this test script by absolute path.
     peer = Path(__file__).with_name('decoder_peer.py')
-    monkeypatch.setattr(session, 'decoder_command', lambda: [
+    monkeypatch.setattr(decoder_program, 'command', lambda: [
         *python_command(f'import runpy; runpy.run_path({str(peer)!r}, run_name="__main__")'), *args])

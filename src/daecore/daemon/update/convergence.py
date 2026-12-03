@@ -250,7 +250,12 @@ def converge(config, journal: update_journal.Journal, fence, *, next_phase) -> N
     next_phase('cutover_to_reopen')
     record, selected = _prepare_profile(journal)
     _prepare_models(config, journal, record, selected)
-    with measure_update_step('data', update_id=journal.id):
+    from daecore.decoder_activation import enroll_reader
+
+    # A cold candidate can need documents before the runtime pointer flips. Use its own packages and pin.
+    with enroll_reader(journal.candidate), measure_update_step(
+        'data', update_id=journal.id,
+    ):
         journal.state["projection"] = _converge_data(config, fence)
     crashpoint("update-projection-converged")
     update_progress.progress_stage("Trying a real search on the new version")

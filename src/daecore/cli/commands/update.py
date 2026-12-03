@@ -771,6 +771,13 @@ def _cmd_update(args, *, activate_flow=None, update_lock, finish_checking) -> in
     resolved = _inspect_update_currency(plan, args)
     if isinstance(resolved, int):
         return resolved
+    if not resolved.activation_required and not resolved.installed.data_pending and resolved.installed.runtime:
+        # A current package can be the first selected runtime or an installation whose reader needs repair.
+        # A data migration enrolls the same runtime in its candidate transaction.
+        from daecore.decoder_activation import enroll_reader
+
+        with enroll_reader(resolved.installed.runtime):
+            pass
     if not resolved.activation_required and resolved.installed.current:
         finish_checking()
         version = update_receipt.display_version(resolved.installed.version)

@@ -453,6 +453,13 @@ def test_configuration_remains_pinned_until_the_daemon_lock_is_released(tmp_path
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     _neutralise_cmd_serve_side_effects(monkeypatch, transport)
+    from daecore import decoder_activation
+    from daecore.decoder_installation import Installation
+
+    def before_ready(*args, **kwargs):
+        pytest.fail('reader repair ran before the transport')
+    monkeypatch.setattr(decoder_activation, 'activate_selected', before_ready)
+    monkeypatch.setattr(Installation, 'select', before_ready)
     real_thread = threading.Thread
     monkeypatch.setattr(threading, 'Thread', lambda *args, **kwargs: (
         types.SimpleNamespace(start=lambda: None)

@@ -351,6 +351,7 @@ def test_a_dead_stderr_never_hides_a_stale_index(tmp_path, monkeypatch, stream_e
 
 @pytest.mark.parametrize("declared,keep_guide", [(False, False), (False, True), (True, True)])
 @pytest.mark.parametrize("suffix", [".txt", ".jsonl", ".html", ".htm"])
+@pytest.mark.usefixtures('held_decoder')
 def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
     tmp_path, monkeypatch, declared, keep_guide, suffix,
 ):

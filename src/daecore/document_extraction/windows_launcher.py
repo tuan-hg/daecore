@@ -5,6 +5,7 @@ import math
 import os
 import subprocess
 import threading
+import time
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -71,6 +72,22 @@ class DecoderProcess:
     def terminate(self):
         self._owner.terminate()
 
+    def begin_request(self):
+        self._owner.take_memory_limit()  # Discard notifications from an earlier, completed request.
+
+    def classify_exit(self, path, digest, deadline):
+        from daecore.document_extraction.result import DecoderStartFailed, DocumentExtractionError
+        from daecore.input_budget import MemoryLimitExceeded
+
+        code = self.wait(max(0, deadline - time.monotonic()))
+        if path is None:
+            raise DecoderStartFailed('decoder stopped before ready', input_sha256=digest)
+        if code is None:
+            raise DocumentExtractionError('decoder pipe closed without a confirmed exit', input_sha256=digest)
+        # NTSTATUS_NO_MEMORY, COMMITMENT_LIMIT and Chromium/PDFium's explicit OOM exception.
+        if code in (0xC0000017, 0xC000012D, 0xE0000008) or self._owner.take_memory_limit():
+            raise MemoryLimitExceeded(path, 'decoder allocation refused')
+
     def close(self):
         if self._owner is None:
             return
@@ -99,7 +116,12 @@ class DecoderProcess:
 
 def spawn_decoder(base_python: Path, entry: Path, libraries: tuple[Path, ...], profile: str) -> DecoderProcess:
     """Launch a trusted entry with only explicit package paths and three pipe ends."""
-    from daecore_core import _native
+    try:
+        from daecore_core import _native
+
+        launch = _native.spawn_decoder
+    except (ImportError, AttributeError) as error:
+        raise OSError('Windows decoder confinement missing from the selected core') from error
 
     if not all(path.is_absolute() for path in (base_python, entry, *libraries)):
         raise ValueError('decoder program and package paths must be absolute')
@@ -110,9 +132,9 @@ def spawn_decoder(base_python: Path, entry: Path, libraries: tuple[Path, ...], p
             stdout, child_out = _pipe(parent, child, child_reads=False)
             errors, child_err = _pipe(parent, child, child_reads=False)
             decoder = DecoderProcess(stdin, stdout, errors)
-            decoder._owner = _native.spawn_decoder(base_python, command, entry.parent, profile,
-                                                   [child_in, child_out, child_err], limits.WORKER_BYTES,
-                                                   math.ceil(limits.WORKER_SECONDS * 1000))
+            decoder._owner = launch(base_python, command, entry.parent, profile,
+                                    [child_in, child_out, child_err], limits.WORKER_BYTES,
+                                    math.ceil(limits.WORKER_SECONDS * 1000))
         try:
             decoder._drain.start()
         except BaseException as start_error:

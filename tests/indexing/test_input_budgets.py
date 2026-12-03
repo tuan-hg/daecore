@@ -31,6 +31,7 @@ def _read_packed(copy, raw):
     ('PARSE_SECONDS', -1.0, 'time_limit'),
     ('PARSE_WORK_UNITS', 10, 'file_limit'),
 ])
+@pytest.mark.usefixtures('held_decoder')
 def test_a_reader_limit_says_whether_time_or_the_bytes_stopped_it(tmp_path, monkeypatch, limit, value, cause):
     path = tmp_path / 'notes.html'
     path.write_text('<h1>Notes</h1>\n<p>' + 'Words of a note. ' * 200 + '</p>\n', encoding='utf-8')

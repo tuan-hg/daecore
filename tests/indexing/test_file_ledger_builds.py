@@ -14,7 +14,7 @@ from daecore.storage.index import connections, file_ledger
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 from tests._helpers import extracted_documents
 
-pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+pytestmark = pytest.mark.usefixtures('held_decoder', 'index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
 
 _NOTE = '# {title}\n\nThis note records a decision and the reason for it, written for a person to read.\n'
 class _FakeEmbedder:
@@ -177,7 +177,7 @@ def test_a_native_documents_reader_names_its_decoder_whether_or_not_the_read_suc
     """A refused read names the reader a successful one does, so a new decoder reads both again."""
     import json
 
-    from daecore.document_extraction import providers
+    from daecore.document_extraction.level import decoder_identity
 
     root = tmp_path / 'repo-a'
     (root / 'docs').mkdir(parents=True)
@@ -192,7 +192,7 @@ def test_a_native_documents_reader_names_its_decoder_whether_or_not_the_read_suc
     guide, scan, note = rows['docs/guide.pdf'], rows['docs/scan.pdf'], rows['docs/guide.md']
     assert (guide.verdict, scan.verdict, scan.reason) == ('indexed', 'left_out', 'unsupported')
     assert scan.verdict_reader == guide.stored_reader
-    assert json.loads(scan.verdict_reader)['decoder'] == providers.decoder_identity('pdf')
+    assert json.loads(scan.verdict_reader)['decoder'] == decoder_identity('pdf')
     assert 'decoder' not in json.loads(note.stored_reader)
 
 

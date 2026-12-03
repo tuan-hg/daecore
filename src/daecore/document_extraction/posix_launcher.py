@@ -29,6 +29,10 @@ class DecoderProcess(subprocess.Popen):
             raise DecoderStartFailed(f'confined decoder stopped before ready (exit {code})', input_sha256=digest)
         if code == -signal.SIGXCPU:
             raise TimeLimitExceeded(path, 'document decoder CPU limit reached')
+        # Native allocators can abort or trap after ENOMEM. waitpid cannot distinguish those
+        # exits from other native aborts. Keep passages until there is a decisive reader result.
+        if code in {-signal.SIGABRT, -signal.SIGILL, -signal.SIGTRAP}:
+            raise DocumentExtractionError(f'{path}: decoder aborted without a confirmed cause', input_sha256=digest)
         if code == -signal.SIGSYS or code == -signal.SIGKILL:
             reason = ('decoder system call refused' if code == -signal.SIGSYS
                       else 'decoder killed by the system (policy or resource interruption)')

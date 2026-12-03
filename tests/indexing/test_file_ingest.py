@@ -437,6 +437,7 @@ def test_a_left_out_file_that_changes_and_is_then_locked_waits_its_turn(tmp_path
     assert _ingest(root, 'blank.md').row.verdict == 'indexed'
 
 
+@pytest.mark.usefixtures('held_decoder')
 def test_a_run_copies_its_text_files_into_one_file_and_gives_a_document_its_own(tmp_path, monkeypatch):
     from daecore.operation_files import WorkArea
 
@@ -493,6 +494,7 @@ def test_a_file_stores_its_passage_texts_in_batches_however_many_it_has(tmp_path
     assert len(many) == len(few) and sum(many) > sum(few)
 
 
+@pytest.mark.usefixtures('held_decoder')
 def test_two_fresh_decoder_crashes_on_the_same_bytes_leave_a_document_out(tmp_path, monkeypatch):
     from daecore.document_extraction import providers
     from daecore.server.lifecycle import ServingContext
@@ -578,6 +580,7 @@ def test_a_limit_while_fitting_one_file_does_not_stop_the_drain(tmp_path, monkey
     assert actions[next_file] == 'indexed' and work.row(next_file).passage_count > 0
 
 
+@pytest.mark.usefixtures('held_decoder')
 def test_a_build_publishes_every_other_file_past_a_locked_file_and_a_crashing_decoder(tmp_path, monkeypatch):
     root = tmp_path / 'ws-a'
     (root / 'docs').mkdir(parents=True)
@@ -634,6 +637,7 @@ def _original_opens(root: Path):
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='counts every open through the Windows file API')
+@pytest.mark.usefixtures('held_decoder')
 def test_the_step_opens_a_file_once_whether_it_reuses_or_reads_it(tmp_path):
     root = tmp_path / 'ws-a'
     (root / 'docs').mkdir(parents=True)

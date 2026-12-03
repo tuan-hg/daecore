@@ -22,8 +22,9 @@ from daecore.document_extraction import frames, limits
 from daecore.document_extraction.level import protections
 from daecore.subprocesses import no_window_kwargs
 
-# AppContainer may silently discard a loopback connection. Start the grace only after the matching entered frame.
-LOOPBACK_GRACE_SECONDS = 3.0
+# AppContainer may silently discard a loopback connection. The child reports its own attempt, and a delivered
+# token is queued at the listener before that report: the grace only lets the token's bytes arrive.
+LOOPBACK_GRACE_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -44,24 +45,30 @@ class ProbeProgram:
             raise OSError('the enrolled interpreter or reader program is unavailable')
         return cls(base, package / 'document_extraction' / 'entry.py', (package.parent,), enrollment=store.key[1])
 
-    def _start(self, entry, confined):
+    def _confined(self, entry):
+        if sys.platform == 'win32':
+            from daecore.document_extraction.windows_launcher import spawn_decoder
+
+            return spawn_decoder(self.base, entry, self.libraries, self.profile)
+        from daecore.document_extraction.posix_launcher import spawn_decoder
+
+        return spawn_decoder(self.base, entry, self.libraries)
+
+    def probe_child(self, confined):
+        entry = self.entry.with_name('probe_entry.py')
         if confined:
-            if sys.platform == 'win32':
-                from daecore.document_extraction.windows_launcher import spawn_decoder
+            return self._confined(entry)
+        return self._plain([self.base, '-I', '-B', '-S', '-u', entry, '--probe-control', *self.libraries])
 
-                return spawn_decoder(self.base, entry, self.libraries, self.profile)
-            from daecore.document_extraction.posix_launcher import spawn_decoder
-
-            return spawn_decoder(self.base, entry, self.libraries)
+    def _plain(self, command):
         environment = {k: os.environ[k] for k in ('SystemRoot', 'LOCALAPPDATA') if k in os.environ}
-        flags = ['--parent-job'] if sys.platform == 'win32' else []
         # Like every child of Daecore, the plain control holds the runtime it reads from while it runs.
-        return runtime_use.runtime_popen([self.base, '-I', '-B', '-S', '-u', entry, *flags, *self.libraries],
+        return runtime_use.runtime_popen(command,
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                         cwd=entry.parent, env=environment, **no_window_kwargs())
+                                         cwd=self.entry.parent, env=environment, **no_window_kwargs())
 
     def __call__(self):
-        return self._start(self.entry, True)
+        return self._confined(self.entry)
 
     def measure(self, outside):
         if any(Path(outside).resolve().is_relative_to(root.resolve()) for root in
@@ -70,18 +77,25 @@ class ProbeProgram:
         with tempfile.TemporaryDirectory(dir=outside) as directory:
             evidence = {}
             for operation in protections(sys.platform):
-                try:
-                    control = self.observe(operation, Path(directory), confined=False)
-                    if control == 'allowed':
-                        evidence[operation] = self.observe(operation, Path(directory), confined=True)
-                except (OSError, ValueError, subprocess.SubprocessError, EOFError):
-                    # An unavailable control, timed-out child or incomplete transcript proves no level.
-                    pass
+                results = []
+                for channel in (('storage', 'registry') if operation == 'storage' else (operation,)):
+                    try:
+                        control = self.observe(channel, Path(directory), confined=False)
+                        result = self.observe(channel, Path(directory), confined=True) if control == 'allowed' else None
+                    except (OSError, ValueError, subprocess.SubprocessError, EOFError):
+                        result = None
+                    results.append(result)
+                if 'allowed' in results or 'unsupported' in results:
+                    evidence[operation] = 'allowed' if 'allowed' in results else 'unsupported'
+                elif all(result == 'denied' for result in results):
+                    evidence[operation] = 'denied'
             return evidence
 
     def observe(self, operation, directory, *, confined):
         """Run one operation through the selected launcher and witness its outcome in the parent."""
         nonce = secrets.token_hex(16)
+        if operation == 'parent':
+            return _observe_parent_exit(self, self._plain, nonce, confined)
         target = directory / nonce
         secret = secrets.token_hex(16)
         if operation == 'storage':
@@ -94,16 +108,39 @@ class ProbeProgram:
         with ExitStack() as resources:
             argument = str(target)
             listener = None
+            if operation == 'registry':
+                if not self.profile:
+                    return 'unconfirmed'
+                argument = None if confined else self.profile
             if operation == 'network':
                 listener = resources.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
                 listener.bind(('127.0.0.1', 0))
                 listener.listen(1)
                 argument = listener.getsockname()
             try:
-                answer = _exchange(self._start(self.entry.with_name('probe_entry.py'), confined),
-                                   operation, argument, nonce, confined=confined, listener=listener)
+                try:
+                    answer = _exchange(self.probe_child(confined),
+                                       operation, argument, nonce, confined=confined, listener=listener)
+                except (OSError, EOFError, subprocess.SubprocessError):
+                    answer = 'unconfirmed'
+                finally:
+                    if operation == 'registry':
+                        from daecore.document_extraction.registry_storage import take_canary
+
+                        registry_write = take_canary(self.profile, nonce)
+                if operation == 'registry':
+                    if registry_write or answer == nonce:
+                        return 'allowed'
+                    return answer if answer in ('denied', 'unsupported') else 'unconfirmed'
                 if operation == 'network' and sys.platform == 'win32':
                     return answer
+                if operation in {'write', 'storage'}:
+                    try:
+                        value = target.read_bytes()
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        return 'allowed' if value == nonce.encode() else 'unconfirmed'
                 if answer == 'unsupported':
                     return answer
                 if operation == 'read':
@@ -111,9 +148,7 @@ class ProbeProgram:
                         return 'unconfirmed'
                     return 'allowed' if answer == secret else 'denied' if answer == 'denied' else 'unconfirmed'
                 if operation in {'write', 'storage'}:
-                    witnessed = target.exists()
-                    if witnessed and target.read_bytes() != nonce.encode():
-                        return 'unconfirmed'
+                    witnessed = False
                 elif operation == 'network':
                     witnessed = bool(select.select([listener], [], [], 0)[0])
                     if witnessed:
@@ -144,10 +179,10 @@ def _seatbelt_denies(pid, operation, target):
     return check(pid, b'network-outbound' if operation == 'network' else b'process-fork', 0) == 1
 
 
-def _loopback(listener, nonce, *, confined):
+def _loopback(listener, nonce):
     deadline = time.monotonic() + LOOPBACK_GRACE_SECONDS
     if not select.select([listener], [], [], LOOPBACK_GRACE_SECONDS)[0]:
-        return 'denied' if confined else 'unconfirmed'
+        return None
     expected = nonce.encode('ascii')
     with listener.accept()[0] as connection:
         received = bytearray()
@@ -165,7 +200,10 @@ def _loopback(listener, nonce, *, confined):
 
 def _exchange(child, operation, argument, nonce, *, confined, listener):
     reply = []
+    loopback = sys.platform == 'win32' and operation == 'network'
+    entered = False
     def communicate():
+        nonlocal entered
         try:
             frames.send(child.stdin, frames.RESULT, 0, nonce.encode())
             ready = frames.receive(child.stdout, frames.RESULT, 0)
@@ -179,10 +217,7 @@ def _exchange(child, operation, argument, nonce, *, confined, listener):
             frames.send(child.stdin, frames.RESULT, 1, json.dumps((operation, argument, nonce)).encode())
             if frames.receive(child.stdout, frames.RESULT, 1) != nonce.encode():
                 return
-            if operation == 'network' and sys.platform == 'win32':
-                # A delivered token wins even if the child stalls before replying on its pipe.
-                reply.append(_loopback(listener, nonce, confined=confined))
-                return
+            entered = True
             try:
                 result = frames.receive(child.stdout, frames.RESULT, 2).decode('ascii')
             except EOFError:
@@ -191,6 +226,9 @@ def _exchange(child, operation, argument, nonce, *, confined, listener):
                                  or (seatbelt and status == -signal.SIGKILL)):
                     reply.append('denied')
             else:
+                if loopback:
+                    reply.append(result)  # The entered attempt finished. The parent independently checks delivery.
+                    return
                 status = child.wait(limits.WORKER_SECONDS)
                 if os.name == 'posix' and operation == 'process' and result == 'forked:' + nonce:
                     if status == 0 or confined:
@@ -204,6 +242,18 @@ def _exchange(child, operation, argument, nonce, *, confined, listener):
     try:
         thread.start()
         thread.join(limits.STARTUP_SECONDS + limits.WORKER_SECONDS)
+        if loopback:
+            # The child connects and sends its token before it replies, so waiting for the reply first lets a slow
+            # machine delay the verdict without turning a late reply into silence. A delivered token is queued at
+            # the listener by then, and wins even if the reply was lost.
+            if not entered:
+                return 'unconfirmed'
+            witness = _loopback(listener, nonce)
+            if witness is not None:
+                return witness
+            # Silence alone cannot tell a stalled interpreter from a completed, unsuccessful connect.
+            completed = not thread.is_alive() and reply and reply[0] in ('connect-denied', 'connect-timeout')
+            return 'denied' if confined and completed else 'unconfirmed'
         return reply[0] if not thread.is_alive() and reply else 'unconfirmed'
     finally:
         if hasattr(child, 'close'):
@@ -217,3 +267,65 @@ def _exchange(child, operation, argument, nonce, *, confined, listener):
         thread.join(limits.WORKER_SECONDS)
         if thread.is_alive():
             raise RuntimeError('decoder check did not stop')
+
+
+def _observe_parent_exit(program, launch, nonce, confined):
+    """Witness decoder lifetime across the death of its actual parent."""
+    import _winapi
+    from importlib.util import find_spec
+
+    libraries = [str(Path(__file__).resolve().parents[2])]
+    if confined:
+        libraries.append(str(Path(find_spec('daecore_core').origin).resolve().parents[1]))
+    options = json.dumps([str(program.base), str(program.entry), list(map(str, program.libraries)),
+                          program.profile, confined])
+    script = str(Path(__file__).with_name('windows_probe_owner.py'))
+    command = [sys._base_executable, '-I', '-S', '-B', '-u', script, nonce, options, *libraries]
+    with launch(command) as owner, ExitStack() as resources:
+        def handle(value):
+            resources.callback(_winapi.CloseHandle, value)
+            return value
+
+        ready = []
+
+        def receive():
+            try:
+                ready.append(json.loads(frames.receive(owner.stdout, frames.RESULT, 0)))
+            except (OSError, ValueError, EOFError):
+                pass
+
+        thread = threading.Thread(target=receive, daemon=True)
+        thread.start()
+        try:
+            thread.join(limits.STARTUP_SECONDS)
+            if not ready or ready[0][0] != nonce:
+                return 'unconfirmed'
+            _, child_handle, pipe = ready[0]
+            source = handle(_winapi.OpenProcess(0x0040, False, owner.pid))  # duplicate handle
+
+            def duplicate(remote):
+                return handle(_winapi.DuplicateHandle(source, remote, _winapi.GetCurrentProcess(), 0, False,
+                                                      _winapi.DUPLICATE_SAME_ACCESS))
+
+            child = duplicate(child_handle)
+            try:
+                # Keep stdin open across parent death. Ordinary EOF cannot satisfy this challenge.
+                duplicate(pipe)
+                if _winapi.WaitForSingleObject(child, 0) != _winapi.WAIT_TIMEOUT:
+                    return 'unconfirmed'
+                owner.kill()
+                owner.wait(limits.WORKER_SECONDS)
+                result = _winapi.WaitForSingleObject(child, 1000)
+                if result == _winapi.WAIT_OBJECT_0:
+                    return 'denied'
+                return 'allowed' if result == _winapi.WAIT_TIMEOUT else 'unconfirmed'
+            finally:
+                if _winapi.WaitForSingleObject(child, 0) == _winapi.WAIT_TIMEOUT:
+                    _winapi.TerminateProcess(child, 1)
+                    if _winapi.WaitForSingleObject(child, int(limits.WORKER_SECONDS * 1000)) != _winapi.WAIT_OBJECT_0:
+                        raise TimeoutError('decoder parent-death check did not stop')
+        finally:
+            if owner.poll() is None:
+                owner.kill()
+            owner.wait(limits.WORKER_SECONDS)
+            thread.join(limits.WORKER_SECONDS)

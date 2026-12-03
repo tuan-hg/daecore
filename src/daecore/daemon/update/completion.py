@@ -5,7 +5,6 @@ The decision is already durable here, so a failure in this module is reported an
 from __future__ import annotations
 
 import contextlib
-import os
 from dataclasses import dataclass
 
 from daecore import paths
@@ -40,11 +39,11 @@ def _cleanup_committed(journal: update_journal.Journal):
             record_runtime_outcome(candidate, verified=state['decision'] == 'forward' or candidate == old)
         except OSError as exc:
             notes.append(f'runtime outcome could not be published: {exc}')
-        if os.name == 'nt':
-            from daecore.decoder_installation import repair_selected
+        if state['decision'] == 'rollback' and old is not None:
+            from daecore.decoder_activation import enroll_reader
 
-            if failure := repair_selected(paths.home(), full=True):
-                notes.append(f'document decoder access could not be repaired: {failure}')
+            with enroll_reader(old):
+                pass
         try:
             # The kit stays until the update has ended: one stopped before then finishes from it, offline too.
             cleanup = update_artifacts.release_preimages(

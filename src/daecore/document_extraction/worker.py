@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import sys
 import zlib
 from zipfile import BadZipFile
@@ -21,23 +20,6 @@ from daecore.input_budget import limit_size
 _MEMORY_REPLY = json.dumps({'document': None, 'disposition': 'limit', 'cause': 'memory',
                             'reason': f'document extraction memory limit exceeded ({limit_size(WORKER_BYTES)})'}
                            ).encode('utf-8')
-
-
-def limit_memory():
-    """Apply an OS allocation limit before loading any document decoder."""
-    if os.name == 'nt':
-        import win32api
-        import win32job
-
-        job = win32job.CreateJobObject(None, '')
-        settings = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
-        settings['BasicLimitInformation']['LimitFlags'] = win32job.JOB_OBJECT_LIMIT_PROCESS_MEMORY
-        settings['ProcessMemoryLimit'] = WORKER_BYTES
-        win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, settings)
-        win32job.AssignProcessToJobObject(job, win32api.GetCurrentProcess())
-        return job  # Retain the handle until extraction has ended.
-    limits.limit_posix_memory()
-    return None
 
 
 def extract(data: bytes, suffix: str) -> bytes:
@@ -99,12 +81,11 @@ def _encode(payload):
     return encoded
 
 
-def main(*, parent_job: bool = False, before_ready=None) -> None:
+def main(*, before_ready=None) -> None:
     """Serve numbered byte requests until the parent closes the pipe."""
     from contextlib import redirect_stdout
     from io import DEFAULT_BUFFER_SIZE
 
-    _memory_owner = None if parent_job or before_ready is not None else limit_memory()
     source, replies = sys.stdin.buffer, sys.stdout.buffer
     discard = bytearray(DEFAULT_BUFFER_SIZE)
     if before_ready is not None:

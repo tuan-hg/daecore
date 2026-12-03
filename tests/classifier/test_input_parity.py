@@ -118,6 +118,7 @@ def _assert_input_digests(config: Config) -> dict[tuple, bytes]:
 
 
 @pytest.mark.usefixtures('isolated_daecore_home', 'index_and_store_write_authority', 'model_free_release')
+@pytest.mark.usefixtures('held_decoder')
 def test_full_build_and_partial_record_update_bind_every_row_without_loading_the_classifier(tmp_path):
     config, document = _workspace(tmp_path, _GUIDE)
     with mock.patch.object(classifier_role, 'load_default', side_effect=AssertionError('classifier loaded')) as loader:
@@ -140,6 +141,7 @@ def test_full_build_and_partial_record_update_bind_every_row_without_loading_the
 
 
 @pytest.mark.usefixtures('isolated_daecore_home', 'index_and_store_write_authority', 'model_free_release')
+@pytest.mark.usefixtures('held_decoder')
 def test_the_labeler_reads_each_section_exactly_as_the_build_bound_it(tmp_path, monkeypatch):
     config, document = _workspace(tmp_path, _GUIDE)
     _build(config)

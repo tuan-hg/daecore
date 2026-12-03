@@ -51,8 +51,11 @@ class _InstallApplication:
         refused = self._prepare()
         if refused is not None:
             return refused
-        self._apply_steps()
-        self._apply_native_memory()
+        from daecore.decoder_activation import enroll_reader
+
+        with enroll_reader():
+            self._apply_steps()
+            self._apply_native_memory()
         self._activate_after_preparation()
         transaction_id, tombstone_error = readiness_steps._install_tombstone_for_readiness()
         self._mark_readiness_prerequisites(tombstone_error)

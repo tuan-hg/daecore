@@ -90,7 +90,12 @@ inferred from similar wording.
 ## Extraction limits
 
 The decoder handles one request at a time and serves up to 32 documents from
-one workspace before replacement. It exits at the end of the run. A document
+one workspace before replacement. It exits at the end of the run. Setup and
+update check the reader's sandbox. After a Windows home move, the daemon
+rebuilds the selected reader's private copy and checks it at the new location.
+While a device cannot verify the sandbox,
+new and changed documents in these formats wait. Earlier passages stay
+searchable. Run `daecore doctor` for the installation's finding. A document
 over its time or memory limit records a failed attempt, keeps its earlier
 passages and is read again later. A
 document over any other limit is left out as unsupported, with the exact limit

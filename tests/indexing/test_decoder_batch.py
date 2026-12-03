@@ -8,14 +8,14 @@ import pytest
 
 from daecore import runtime_use
 from daecore.document_extraction import frames
-from daecore.document_extraction.session import decoder_command
 from daecore.retrieval import file_ingest
 from daecore.retrieval.build.source_selection import LiveSources
 from daecore.server.lifecycle import ServingContext
+from tests._helpers.decoder_program import command as decoder_command
 from tests.indexing.test_ledger_candidate import _Workspaces
 from tests.indexing.test_sweep import _NOTE, _T0, _embed, _Workspace
 
-pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+pytestmark = pytest.mark.usefixtures('held_decoder', 'index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
 
 
 def _page(label):

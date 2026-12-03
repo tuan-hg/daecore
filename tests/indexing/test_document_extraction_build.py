@@ -21,7 +21,7 @@ from tests._helpers import extracted_documents as fixtures
 from tests._helpers.watching import apply_file_turn
 from tests.indexing.test_source_documents import _build, _documents
 
-pytestmark = [pytest.mark.ci, pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')]
+pytestmark = [pytest.mark.ci, pytest.mark.usefixtures('held_decoder', 'index_and_store_write_authority', 'model_free_release')]
 
 
 @pytest.fixture
@@ -244,16 +244,16 @@ def _origins(config, source_path):
 @pytest.mark.parametrize('declared', [False, True])
 @pytest.mark.parametrize('fault', ['worker_exit', 'worker_io', 'worker_output'])
 def test_discovery_extraction_failure_preserves_the_full_published_index(tmp_path, monkeypatch, declared, fault):
-    from daecore.document_extraction import session
     from daecore.retrieval import rebuild
     from daecore.workspace.registry import load_registry
+    from tests._helpers import decoder_program
 
     entry, config, path = _built_document_workspace(tmp_path, monkeypatch, _NOTES_SOURCE if declared else '')
     before, passages, pointer = _documents(config), _passages(config), read_pointer(config.index_path)
     assert _origins(config, 'guide.pdf') == {'discovered'}
 
     if fault == 'worker_io':
-        monkeypatch.setattr(session, 'decoder_command', lambda: [str(tmp_path / 'missing-decoder.exe')])
+        monkeypatch.setattr(decoder_program, 'command', lambda: [str(tmp_path / 'missing-decoder.exe')])
     else:
         fixtures.answer_with(monkeypatch, 'oversized' if fault == 'worker_output' else 'crash')
     fixtures.pdf(path, ('Edited text whose decoder fails on this attempt.',))

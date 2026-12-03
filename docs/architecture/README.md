@@ -126,7 +126,13 @@ runtime pins and repair commands shared by setup, update, inference and Doctor.
 Hardware probes and execution-profile selection remain in inference.
 
 Document extraction owns decoding and source locations. Its providers
-run in bounded child processes. The parent sends captured bytes and reads the
+run in a confined child shared by a workspace batch. Setup and update verify the
+reader's operating-system sandbox. The daemon repairs its enrollment in the
+background. While the reader is unavailable, previously indexed passages stay
+searchable, new or changed documents wait, and Doctor reports the cause.
+The installation pins the selected runtime while its reader is active. CLI
+commands and the background daemon share the same activation and level checks.
+The parent sends captured bytes and reads the
 numbered replies through pipes. The native document reader validates each
 decoded document and passes its text and structure to ingestion for indexing.
 The extraction package uses the shared process and work-lifetime

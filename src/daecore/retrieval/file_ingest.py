@@ -203,6 +203,9 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
             step.observe(failure.info)
             return step.leave_out(failure.cause, failure.reason, fingerprint=None)
         if failure is not None:
+            if decoder_wait(source, step.key):
+                # The copy only looked for unchanged bytes. While reading is paused the file waits, unrecorded.
+                return step.wait()
             return step.attempt('input_changed' if isinstance(failure, FileChangedError) else 'input_unreadable')
         if capture is None:
             return step.wait()

@@ -11,6 +11,8 @@ from daecore.file_hash import sha256_file
 from daecore.input_budget import TimeLimitExceeded
 from tests._helpers import extracted_documents as fixtures
 
+pytestmark = pytest.mark.usefixtures('held_decoder')
+
 
 def test_session_reuses_its_decoder_and_returns_path_independent_results(tmp_path):
     first = fixtures.html(tmp_path / 'first.html')
@@ -133,7 +135,9 @@ def test_each_failure_keeps_its_cause_and_the_next_document_starts_clean(tmp_pat
     with extraction.ExtractionSession() as session:
         with monkeypatch.context() as fault:
             if mode == 'start':
-                fault.setattr(extraction, 'decoder_command', lambda: [str(tmp_path / 'no-decoder.exe')])
+                from tests._helpers import decoder_program
+
+                fault.setattr(decoder_program, 'command', lambda: [str(tmp_path / 'no-decoder.exe')])
             else:
                 fixtures.answer_with(fault, mode)
             if mode in ('late', 'blocked_write', 'hang'):

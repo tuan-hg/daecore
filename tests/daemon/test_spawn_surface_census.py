@@ -112,14 +112,11 @@ def test_process_spawn_site_census_is_exact() -> None:
         # Synchronous setup helpers own their descendants until cancellation
         # cleanup completes; test_subprocess_policies covers that boundary.
         'src/daecore/subprocesses.py::run_captured',
-        # Bounded document sessions use the same process-tree cancellation
-        # owner; test_document_extraction_session covers reuse and deadlines.
-        'src/daecore/document_extraction/session.py::_Worker.__init__',
         # The update's real search ends with its pipe; test_update_proof covers the survivor that recovery stops.
         'src/daecore/daemon/update/proof.py::_start',
-        # The decoder check's unsandboxed control ends in its exchange, which kills and reaps it;
-        # test_decoder_level_probe covers a peer left alive after a missing, wrong or late reply.
-        'src/daecore/document_extraction/level_probe.py::ProbeProgram._start',
+        # The probe exchange reaps its plain control. The lifetime check also reaps its
+        # disposable parent and retains handles to stop a surviving decoder.
+        'src/daecore/document_extraction/level_probe.py::ProbeProgram._plain',
     }
 
 

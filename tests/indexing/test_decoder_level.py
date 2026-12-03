@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -10,40 +9,10 @@ from pathlib import Path
 import pytest
 
 from daecore.document_extraction import level
-from daecore.document_extraction.session import decoder_command
-from daecore.runtime_enrollment import enroll_runtime
+from tests._helpers.decoder_program import Program, runtime
 from tests.indexing.test_sweep import _NOTE, _T0, _Workspace
 
 pytestmark = pytest.mark.usefixtures('isolated_daecore_home')
-
-
-def runtime(home, suffix):
-    from daecore.security.key_material import home_identity
-
-    home_identity(home=home, create=True)
-    path = home / 'runtime' / ('daecore-' + suffix)
-    path.mkdir(parents=True)
-    enroll_runtime(path)
-    return level.RuntimeLevel(home, path), path
-
-
-class Program:
-    """The store and the transport are real. These observations select the host conditions for each ledger case."""
-
-    def __init__(self, store):
-        self.enrollment = store.key[1]
-        self.evidence = dict.fromkeys(level.protections(sys.platform), 'denied')
-        self.checks = 0
-        self.starts = 0
-
-    def measure(self, outside):
-        self.checks += 1
-        return self.evidence
-
-    def __call__(self):
-        self.starts += 1
-        return subprocess.Popen(decoder_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL)
 
 
 def test_inconclusive_checks_neither_erase_nor_confirm_a_failure(tmp_path):
@@ -77,6 +46,70 @@ def test_inconclusive_checks_neither_erase_nor_confirm_a_failure(tmp_path):
     assert store.check(lambda _: {}).state == 'below'
     assert store.check(lambda _: good).state == 'held'
     assert reopened.observed().state == 'held'
+
+
+def test_failed_publication_pauses_reads_and_next_check_confirms(tmp_path, monkeypatch):
+    import subprocess
+
+    store, _ = runtime(tmp_path / 'installation', 'a')
+    program = Program(store)
+    with store.activate(program, daemon=False):
+        program.evidence['read'] = 'allowed'
+        with monkeypatch.context() as fault:
+            def refuse(*args):
+                raise OSError('receipt is unwritable')
+            fault.setattr(level, 'publish_bytes', refuse)
+            assert store.check(program.measure, force=True).state == 'moment'
+            assert level.reading_paused()
+            peer = subprocess.run(
+                [sys.executable, '-B', '-c', 'import sys; from daecore.document_extraction.level import RuntimeLevel; '
+                 'print(RuntimeLevel(*sys.argv[1:]).observed().state)', store.home, store.runtime],
+                capture_output=True, text=True, check=True, timeout=10)
+            assert peer.stdout.strip() == 'moment'
+        reopened = level.RuntimeLevel(store.home, store.runtime)
+        assert reopened.observed().state == 'moment'
+        assert reopened.check(program.measure).allowed == ('read',)
+        assert program.checks == 3
+
+
+def test_failure_to_invalidate_a_held_receipt_is_logged(tmp_path, monkeypatch, caplog):
+    store, _ = runtime(tmp_path / 'installation', 'a')
+    program = Program(store)
+    assert store.check(program.measure).state == 'held'
+    program.evidence['write'] = 'allowed'
+    original = Path.unlink
+    def refuse_publish(*args):
+        raise PermissionError('replace refused')
+    def refuse_unlink(path, **kwargs):
+        if path == store.path:
+            raise PermissionError('removal refused')
+        return original(path, **kwargs)
+    with monkeypatch.context() as fault:
+        fault.setattr(level, 'publish_bytes', refuse_publish)
+        fault.setattr(Path, 'unlink', refuse_unlink)
+        assert store.check(program.measure, force=True).state == 'moment'
+    assert 'Could not invalidate the held decoder receipt' in caplog.text
+    assert store.check(program.measure).allowed == ('write',)
+
+
+def test_daemon_retries_its_first_measurement_after_lock_contention(tmp_path):
+    from daecore.held_lock import acquire_held_lock
+
+    store, _ = runtime(tmp_path / 'installation', 'a')
+    program = Program(store)
+    store.check(program.measure)
+    with store.activate(program, daemon=True):
+        with acquire_held_lock(store.path.with_suffix('.lock'), purpose='decoder-level'):
+            level.check_daemon_sweep()
+        assert program.checks == 1
+        good = program.evidence
+        program.evidence = {}
+        level.check_daemon_sweep()
+        assert store.observed().state == 'held' and program.checks == 2
+        program.evidence = good
+        level.check_daemon_sweep()
+        level.check_daemon_sweep()
+        assert program.checks == 3
 
 
 def test_cli_checks_once_and_a_session_sees_other_threads_and_process_publications(tmp_path):
@@ -205,6 +238,7 @@ def test_earlier_passages_wait_and_recover_with_both_proofs(tmp_path):
 
 @pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
 def test_watched_native_changes_decided_without_decoding_while_below(tmp_path, monkeypatch):
+    from daecore.file_read import FileChangedError
     from daecore.retrieval import file_ingest
     from daecore.server.lifecycle import ServingContext
     from tests.indexing.test_sweep import _embed
@@ -212,7 +246,7 @@ def test_watched_native_changes_decided_without_decoding_while_below(tmp_path, m
     work = _Workspace(tmp_path, {'docs/witness.md': _NOTE})
     store, _ = runtime(tmp_path / 'installation', 'a')
     program = Program(store)
-    keys = ['docs/' + kind + '.html' for kind in ('delete', 'cloud', 'reuse', 'folder', 'oversized')]
+    keys = ['docs/' + kind + '.html' for kind in ('delete', 'cloud', 'reuse', 'folder', 'oversized', 'locked')]
     with store.activate(program, daemon=False):
         for key in keys:
             work.write(key, b'<p>Kept contents</p>')
@@ -222,9 +256,20 @@ def test_watched_native_changes_decided_without_decoding_while_below(tmp_path, m
         leaked = {**program.evidence, 'network': 'allowed'}
         store.check(lambda _: leaked, force=True)
         store.check(lambda _: leaked)
-        deleted, cloud, same, folder, oversized = keys
+        deleted, cloud, same, folder, oversized, locked = keys
         with ServingContext(work.config) as serving:
             turns = serving.file_turns
+            # A same-size edit is copied to look for unchanged bytes; a copy that fails then must not be recorded.
+            work.write(locked, b'<p>Kept Contents</p>')
+
+            def changing(*_args, **_kwargs):
+                raise FileChangedError('the file changed while it was copied')
+
+            with monkeypatch.context() as patched:
+                patched.setattr(file_ingest, 'capture_source', changing)
+                turns.observe(work.config, locked, embed=_embed)
+            waiting = work.row(locked)
+            assert (waiting.attempt_cause, waiting.pending) == (None, 'read') and waiting.passage_count
             (work.root / deleted).unlink()
             assert turns.observe(work.config, deleted, embed=_embed) == 'withdrawn'
             assert work.row(deleted) is None
@@ -243,8 +288,9 @@ def test_watched_native_changes_decided_without_decoding_while_below(tmp_path, m
         assert program.starts == prior_starts
 
 
-@pytest.mark.parametrize('code', ['SIGSYS', 'SIGKILL', 'SIGXCPU'])
+@pytest.mark.parametrize('code', ['SIGSYS', 'SIGKILL', 'SIGXCPU', 'SIGABRT', 'SIGILL', 'SIGTRAP'])
 @pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
+@pytest.mark.usefixtures('held_decoder')
 def test_classified_system_stops_keep_passages(tmp_path, monkeypatch, code):
     import signal
 
@@ -255,7 +301,7 @@ def test_classified_system_stops_keep_passages(tmp_path, monkeypatch, code):
     prior = work.row(key)
     work.write(key, b'<p>Changed native input</p>')
     # Exercise the platform exit classifier and the ledger route on every test host.
-    for name, value in [('SIGSYS', 31), ('SIGKILL', 9), ('SIGXCPU', 24)]:
+    for name, value in [('SIGSYS', 31), ('SIGKILL', 9), ('SIGXCPU', 24), ('SIGTRAP', 5)]:
         if not hasattr(signal, name):
             monkeypatch.setattr(signal, name, value, raising=False)
     class Stopped:
@@ -263,8 +309,39 @@ def test_classified_system_stops_keep_passages(tmp_path, monkeypatch, code):
             return -getattr(signal, code)
     def stopped(*args, **kwargs):
         posix_launcher.DecoderProcess.classify_exit(Stopped(), Path(key), kwargs['sha256'], 0)
+        raise session.DecoderCrashed('worker exited without a result', input_sha256=kwargs['sha256'])
     monkeypatch.setattr(session.ExtractionSession, 'extract', stopped)
     assert work.settle(_T0 + timedelta(days=1))[key] == 'attempt'
     row = work.row(key)
     assert row.attempt_cause == ('time_limit' if code == 'SIGXCPU' else 'decoder_failure')
     assert row.attempt_crashes is None and row.stored_fingerprint == prior.stored_fingerprint
+
+
+@pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release', 'held_decoder')
+@pytest.mark.parametrize('proof', [False, True])
+def test_native_copy_read_error_keeps_passages_and_stops_dependency_proof(tmp_path, monkeypatch, proof):
+    from daecore.document_extraction import session
+    from daecore.file_read import ReadFailed
+    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+    from daecore.retrieval.build.source_selection import LiveSources
+    from daecore.workspace.registry import load_registry
+
+    key = 'docs/sample.html'
+    work = _Workspace(tmp_path, {key: b'<p>First published text</p>'})
+    prior = work.row(key)
+    work.write(key, b'<p>A changed file with good text.</p>')
+
+    def refuse_copy(path):
+        assert path != work.root / key
+        raise PermissionError('private copy is locked')
+
+    monkeypatch.setattr(session, 'open_checked_regular', refuse_copy)
+    if proof:
+        workspace = CandidateWorkspace.from_policy(work.config, load_registry().get('ws-a'), work.policy())
+        with pytest.raises(ReadFailed, match='input_unreadable'):
+            list(LiveSources((workspace,)).dependency_texts())
+    else:
+        assert work.settle(_T0 + timedelta(days=1))[key] == 'attempt'
+        row = work.row(key)
+        assert row.attempt_cause == 'input_unreadable'
+        assert row.passage_count == prior.passage_count > 0 and row.stored_fingerprint == prior.stored_fingerprint

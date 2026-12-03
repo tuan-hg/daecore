@@ -24,6 +24,7 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
     """
     from daecore.server.boot_profile import stage as _profile
 
+    get_context().activate_document_reader(daemon=start_lifecycle_services)
     if start_lifecycle_services:
         # Hardware/provider discovery can spawn PowerShell, nvidia-smi, and
         # ONNX Runtime probes. Populate its process-static cache here, off the

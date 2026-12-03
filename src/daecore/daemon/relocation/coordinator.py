@@ -4,8 +4,8 @@ The fence owns daemon shutdown and admission. The payload mover copies the home
 once, hashing as it reads, reads the copy back once, and publishes it with a
 sealed receipt. The coordinator then verifies the destination and records it as
 Daecore's location. That record is the commit point: every Daecore program reads
-it again each time it looks for the home, so before it is written the source is
-still the home, untouched, and after it the move is only ever finished forward.
+it again each time it looks for the home. Until then the source remains the home
+and can rebuild its decoder enrollment. After publication the move only finishes forward.
 """
 from __future__ import annotations
 
@@ -773,6 +773,10 @@ def _relocate(plan: RelocatePlan, copied_bytes) -> RelocateResult:
                     (Authority.RECOVERY_ARTIFACT, Effect.MUTATE),
                 ):
                     fence.operation_context.require(authority, effect)
+                if sys.platform == 'win32':
+                    from daecore.decoder_installation import Installation
+
+                    Installation(source).uninstall(relocating=True)
                 fence.release_home_local_daemon_lock()
                 cutover_started = True
 

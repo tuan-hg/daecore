@@ -14,7 +14,8 @@ use winapi::shared::ntdef::HANDLE;
 use winapi::shared::sddl::ConvertSidToStringSidW;
 use winapi::shared::winerror::{ERROR_INSUFFICIENT_BUFFER, WAIT_TIMEOUT};
 use winapi::um::fileapi::GetFileType;
-use winapi::um::handleapi::DuplicateHandle;
+use winapi::um::handleapi::{DuplicateHandle, INVALID_HANDLE_VALUE};
+use winapi::um::ioapiset::{CreateIoCompletionPort, GetQueuedCompletionStatus};
 use winapi::um::jobapi::IsProcessInJob;
 use winapi::um::jobapi2::{CreateJobObjectW, SetInformationJobObject, TerminateJobObject};
 use winapi::um::processthreadsapi::*;
@@ -161,6 +162,7 @@ impl Drop for Attributes {
 #[pyclass(frozen, module = "daecore_core._native")]
 struct DecoderProcess {
     job: OwnedHandle,
+    notifications: OwnedHandle,
     // Allocate the Python owner before CreateProcessW. No fallible allocation
     // then stands between a successful create and custody of the process handle.
     launched: OnceLock<(OwnedHandle, u32)>,
@@ -217,6 +219,23 @@ impl DecoderProcess {
         checked(unsafe { TerminateJobObject(raw(&self.job), 1) })?;
         Ok(())
     }
+
+    /// Consume this job's notifications. A failed large allocation can leave peak usage far below the ceiling.
+    fn take_memory_limit(&self) -> PyResult<bool> {
+        let mut refused = false;
+        loop {
+            let (mut message, mut key, mut process) = (0, 0, null_mut());
+            let ok = unsafe { GetQueuedCompletionStatus(raw(&self.notifications), &mut message, &mut key, &mut process, 0) };
+            if ok == 0 {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() == Some(WAIT_TIMEOUT as i32) {
+                    return Ok(refused);
+                }
+                return Err(error.into());
+            }
+            refused |= message == JOB_OBJECT_MSG_JOB_MEMORY_LIMIT;
+        }
+    }
 }
 
 fn environment(directory: &Path) -> PyResult<Vec<u16>> {
@@ -271,6 +290,14 @@ fn spawn_decoder(
             return Err(io::Error::last_os_error().into());
         }
         let job = OwnedHandle::from_raw_handle(handle.cast());
+        let port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, null_mut(), 0, 1);
+        if port.is_null() {
+            return Err(io::Error::last_os_error().into());
+        }
+        let notifications = OwnedHandle::from_raw_handle(port.cast());
+        let mut association = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: null_mut(), CompletionPort: port };
+        checked(SetInformationJobObject(handle, JobObjectAssociateCompletionPortInformation,
+            std::ptr::from_mut(&mut association).cast(), size_of_val(&association) as u32))?;
         stage("job", 0)?;
         let mut limit: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
         limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS
@@ -309,7 +336,7 @@ fn spawn_decoder(
         start.StartupInfo.hStdOutput = handles[1];
         start.StartupInfo.hStdError = handles[2];
         start.lpAttributeList = attrs.0.as_mut_ptr().cast();
-        let child = Py::new(py, DecoderProcess { job, launched: OnceLock::new() })?;
+        let child = Py::new(py, DecoderProcess { job, notifications, launched: OnceLock::new() })?;
         let mut info: PROCESS_INFORMATION = zeroed();
         checked(CreateProcessW(
             executable.as_ptr(), command.as_mut_ptr(), null_mut(), null_mut(), 1,

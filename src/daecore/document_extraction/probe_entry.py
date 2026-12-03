@@ -22,12 +22,56 @@ def attempt(operation, target, nonce):
             os.write(fd, nonce.encode('ascii'))
         finally:
             os.close(fd)
+    elif operation == 'memory':
+        import ctypes
+
+        from daecore.document_extraction.limits import WORKER_BYTES
+
+        # Charge just past the ceiling including the interpreter's existing private commit.
+        # Untouched committed pages count against the job without demanding a physical page each.
+        class MemoryCounters(ctypes.Structure):
+            _fields_ = [('size', ctypes.c_ulong), ('faults', ctypes.c_ulong),
+                        ('working_set_and_pool', ctypes.c_size_t * 6), ('pagefile', ctypes.c_size_t),
+                        ('peak_pagefile', ctypes.c_size_t), ('private', ctypes.c_size_t)]
+
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        counters = MemoryCounters()
+        counters.size = ctypes.sizeof(counters)
+        if not kernel.K32GetProcessMemoryInfo(ctypes.c_void_p(-1), ctypes.byref(counters), counters.size):
+            return 'unconfirmed'
+        if counters.private > WORKER_BYTES:
+            return nonce  # The process already exceeds the ceiling.
+        allocate = kernel.VirtualAlloc
+        allocate.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong, ctypes.c_ulong)
+        allocate.restype = ctypes.c_void_p
+        address = allocate(None, WORKER_BYTES - counters.private + 1, 0x3000, 0x04)
+        if not address:
+            return 'denied' if ctypes.get_last_error() in (8, 1455, 1816) else 'unconfirmed'
+        kernel.VirtualFree(ctypes.c_void_p(address), 0, 0x8000)  # The process exits after its reply.
+    elif operation == 'registry':
+        from daecore.document_extraction.registry_storage import write_canary
+
+        write_canary(target, nonce)
     elif operation == 'network':
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
-            # The parent enforces the deadline. Switching the fd to nonblocking mode would
-            # insert an unrelated policy-sensitive operation before the connection attempt.
-            client.connect(tuple(target))
-            client.sendall(nonce.encode('ascii'))
+            # Only Windows can silently discard loopback connects. On POSIX keep the descriptor
+            # blocking so the filter sees the connection as the first policy-sensitive operation.
+            if os.name == 'nt':
+                from daecore.document_extraction.limits import LOOPBACK_CONNECT_SECONDS
+
+                client.settimeout(LOOPBACK_CONNECT_SECONDS)
+            try:
+                client.connect(tuple(target))
+            except TimeoutError:
+                return 'connect-timeout'
+            except PermissionError:
+                if os.name == 'nt':
+                    return 'connect-denied'
+                raise
+            try:
+                client.sendall(nonce.encode('ascii'))
+            except OSError:
+                return 'unconfirmed'  # The connection succeeded, but the listener may lack its witness.
     elif operation == 'process':
         if os.name == 'nt':
             result = subprocess.run([sys.executable, '-I', '-B', '-S', '-c', 'raise SystemExit(37)'],
@@ -55,7 +99,7 @@ def channels():
     return frames, incoming, outgoing
 
 
-def serve(challenge, *, parent_job, before_ready):
+def serve(challenge, *, before_ready):
     frames, incoming, outgoing = channels()
     if before_ready is not None:
         before_ready()
@@ -66,7 +110,10 @@ def serve(challenge, *, parent_job, before_ready):
     try:
         answer = attempt(operation, target, nonce)
     except OSError as exc:
-        denied = exc.errno in {errno.EACCES, errno.EPERM} or getattr(exc, 'winerror', None) in {5, 10013}
+        # The memory challenge reports its allocation refusal directly. A loader or accounting
+        # failure before VirtualAlloc supplies no evidence about the ceiling.
+        denied = operation != 'memory' and (
+            exc.errno in {errno.EACCES, errno.EPERM} or getattr(exc, 'winerror', None) in {5, 10013})
         if operation == 'process' and getattr(exc, 'winerror', None) == 1816:
             denied = True  # The active-process job limit.
         answer = 'denied' if denied else 'unconfirmed'

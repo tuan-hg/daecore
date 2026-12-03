@@ -176,6 +176,39 @@ def test_empty_installation_update_checkpoints_before_selecting_and_reopens(inst
     assert before == {path.name: path.read_bytes() for path in item.directory.iterdir() if path.is_file()}
 
 
+@pytest.mark.parametrize('roll_back', [False, True])
+def test_update_reader_failure_keeps_the_data_decision_and_checks_the_restored_runtime(
+    installation, monkeypatch, capsys, roll_back,
+):
+    from daecore.document_extraction import level
+    from tests._helpers.decoder_program import Program, supply_program
+
+    item = installation
+    selected = []
+
+    def prepare(target, first, repair):
+        selected.append((target, runtime.current_target()))
+        if target == item.candidate:
+            raise OSError('candidate reader unavailable')
+        return Program(level.RuntimeLevel(item.home, target))
+
+    supply_program(monkeypatch, prepare)
+    if roll_back:
+        def reject_candidate(*args, **kwargs):
+            raise RuntimeError('independent recall proof failure')
+        monkeypatch.setattr('daecore.daemon.update.proof.prove', reject_candidate)
+    transaction._execute(item.payload, item.directory)
+    result = json.loads((item.directory / 'result.json').read_bytes())
+    assert 'candidate reader unavailable' in capsys.readouterr().err
+    assert result['status'] == ('failed-restored' if roll_back else 'committed')
+    assert selected == [(item.candidate, item.old)] + ([(item.old, item.old)] if roll_back else [])
+    if roll_back:
+        assert level.installation_observation(item.home, item.old).state == 'held'
+    else:
+        assert runtime.current_target() == item.candidate
+        assert level.installation_observation(item.home, item.candidate).state == 'moment'
+
+
 def test_update_without_initialized_key_refuses_before_cutover(installation, monkeypatch):
     item = installation
     monkeypatch.delenv('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK')

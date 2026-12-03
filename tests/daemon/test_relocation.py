@@ -667,6 +667,16 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     )
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
     reports = []
+    decoder_releases = []
+    if os.name == 'nt':
+        from daecore.decoder_installation import Installation
+
+        remove = Installation.uninstall
+        def release(installation, **kwargs):
+            assert not target.exists() and (source / 'operator-note.txt').is_file()
+            decoder_releases.append((installation.home, kwargs))
+            return remove(installation, **kwargs)
+        monkeypatch.setattr(Installation, 'uninstall', release)
 
     result = coordinator.relocate_home(
         coordinator.plan_relocate_home(source, target),
@@ -674,6 +684,8 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     )
 
     assert result.moved is True and result.activated is True
+    if os.name == 'nt':
+        assert decoder_releases == [(source, {'relocating': True})]
     # The command's progress line is fed by the copy itself, which ends at the whole home's size.
     assert reports and reports[-1][0] == reports[-1][1] >= len(b"preserve\n")
     # Every program finds the moved home through the record, and nothing inherits an override.

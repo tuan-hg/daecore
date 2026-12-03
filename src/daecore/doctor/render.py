@@ -333,7 +333,6 @@ _REASON_MESSAGES = {
         "and HTML files is paused. Passages read earlier stay searchable."
     ),
     "runtime_pointer_broken": "The active runtime pointer does not resolve to an installed runtime.",
-    "runtime_unmanaged": "Daecore runs from its installed package directly, so there is no managed program to check.",
     "runtime_provider_execution_failed": "The configured accelerator could not execute a test inference.",
     "runtime_provider_shadowed": "Another ONNX Runtime package is masking the accelerator.",
     "runtime_provider_unavailable": "The configured inference runtime is unavailable.",

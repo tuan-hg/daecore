@@ -152,9 +152,16 @@ def test_background_services_are_independent_of_readiness_and_each_other(monkeyp
     from daecore.daemon import drift_state
 
     isolated_content_plane(monkeypatch)
-    monkeypatch.setattr(serving, 'run_background', lambda _name, operation: operation())
+    background = []
+    monkeypatch.setattr(serving, 'run_background', lambda name, operation: background.append((name, operation)))
+    monkeypatch.setattr(serving, 'activate_document_reader', lambda *, daemon: calls.append(('reader', daemon)))
     monkeypatch.setattr(drift_state, 'capture', lambda *_a, **_kw: calls.append('housekeeping'))
     server_boot.common_boot(start_lifecycle_services=lifecycle_services)
+    assert calls == []  # Readiness returned while reader repair and measurement were still queued.
+    [(name, operation)] = background
+    assert name == 'daecore-boot'
+    operation()
+    assert calls.pop(0) == ('reader', lifecycle_services)
     # Windows posture is judged once host sandboxes are known; serve judges POSIX.
     windows_posture = ['posture'] if os.name == 'nt' else []
     assert calls == (

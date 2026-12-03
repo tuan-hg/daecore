@@ -348,6 +348,7 @@ def test_spanning_cells_count_toward_the_decoders_cell_limit(monkeypatch):
 # gives the document.
 @pytest.mark.parametrize('answer', ['unformed', 'textless', 'limit_with_document', 'oversized', 'truncated_body'])
 @pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+@pytest.mark.usefixtures('held_decoder')
 def test_a_decoder_result_outside_the_form_records_an_attempt_and_keeps_the_last_passages(tmp_path, monkeypatch,
                                                                                          answer):
     """The ingestion step reads the refusal as the decoder's fault of the moment, never as the file's content."""
@@ -368,6 +369,7 @@ def test_a_decoder_result_outside_the_form_records_an_attempt_and_keeps_the_last
 
 
 @pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+@pytest.mark.usefixtures('held_decoder')
 def test_a_valid_reply_reporting_the_result_limit_leaves_the_changed_file_out(tmp_path, monkeypatch):
     from tests._helpers import extracted_documents as fixtures
     from tests.indexing.test_file_ingest import _ingest, _stored, _workspaces

@@ -6,7 +6,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -104,6 +104,7 @@ class ServingContext:
         self._config: Config | None = config
         from daecore.server._embedding_handoff import EmbeddingHandoff
 
+        self._decoder = ExitStack()
         self._embedding_handoff = EmbeddingHandoff()
         self._memory_projection = MemoryProjection(
             config=self.config, model=lambda: self._get_model(projection=True),
@@ -308,8 +309,6 @@ class ServingContext:
         is opened read-only for this read alone, so this read never waits on
         searches.
         """
-        from contextlib import ExitStack
-
         from daecore.retrieval.searcher import RetrievalStateChanged
         from daecore.storage.database import ReadPoolBusy, ReadPoolRetired
         from daecore.storage.index import connections
@@ -391,6 +390,11 @@ class ServingContext:
         with self._read_effect_lock:
             yield not self._closed and self._frozen_reads is None and epoch == self._read_effect_epoch
 
+    def activate_document_reader(self, *, daemon):
+        from daecore.decoder_activation import activate_selected
+
+        self._decoder.enter_context(activate_selected(daemon=daemon))
+
     def run_background(self, name: str, operation: Callable[[], None], *, supervisor: bool = False) -> bool:
         """Own one named worker until its actual execution ends."""
         return self._work.run_background(name, operation, supervisor=supervisor)
@@ -467,7 +471,7 @@ class ServingContext:
             if not self._closed:
                 seen = set()
                 for resource in (
-                    self._searcher, self._reranker, self._memory_store, *self._model_residency.retire(),
+                    self._decoder, self._searcher, self._reranker, self._memory_store, *self._model_residency.retire(),
                     self._rerank_fallback.retire(),
                 ):
                     if resource is not None and id(resource) not in seen:

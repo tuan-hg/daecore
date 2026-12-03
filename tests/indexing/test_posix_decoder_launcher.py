@@ -23,6 +23,7 @@ from daecore.document_extraction.posix_launcher import spawn_decoder
 from daecore.document_extraction.result import DecoderStartFailed, DocumentExtractionError
 from daecore.input_budget import TimeLimitExceeded
 from tests._helpers import extracted_documents
+from tests._helpers.decoder_program import open_session
 
 pytestmark = pytest.mark.skipif(sys.platform not in ('darwin', 'linux'), reason='POSIX decoder policies')
 ENTRY = Path(session.__file__).with_name('entry.py').resolve()
@@ -40,7 +41,8 @@ def program():
 
 def plain(program, entry, requests, *, pass_fds=(), env=None):
     base, libraries = program
-    result = subprocess.run([base, '-I', '-B', '-S', '-u', entry, *libraries], capture_output=True,
+    script = (Path(extracted_documents.__file__).with_name('plain_entry.py'), entry) if entry == ENTRY else (entry, '--probe-control')
+    result = subprocess.run([base, '-I', '-B', '-S', '-u', *script, *libraries], capture_output=True,
                             input=requests, timeout=limits.WORKER_SECONDS, check=True, env=env or {},
                             pass_fds=pass_fds, cwd=entry.parent)
     wire = io.BytesIO(result.stdout)
@@ -116,7 +118,7 @@ def test_denied_operation_cannot_answer_for_the_file(program, tmp_path, operatio
         source = tmp_path / 'input.html'
         source.write_bytes(data)
         digest = hashlib.sha256(data).hexdigest()
-        with session.ExtractionSession(spawn=partial(spawn_decoder, base, entry, libraries)) as batch:
+        with open_session(tmp_path, partial(spawn_decoder, base, entry, libraries)) as batch:
             with pytest.raises(DocumentExtractionError) as refused:
                 batch.extract(source, suffix='.html', sha256=digest)
             assert refused.value.cause == 'decoder_failure'
@@ -145,7 +147,7 @@ def test_launch_closes_an_inheritable_file_and_drops_parent_environment(program,
         body = json.loads(frames.receive(control, frames.RESULT, 1))
         assert json.loads(body['document']['text']) == [True, True]
         base, libraries = program
-        with session.ExtractionSession(spawn=partial(spawn_decoder, base, entry, libraries)) as batch:
+        with open_session(tmp_path, partial(spawn_decoder, base, entry, libraries)) as batch:
             result = batch.extract(source, suffix='.html', sha256=hashlib.sha256(data).hexdigest())
             assert json.loads(result.document['text']) == [False, False]
 
@@ -166,7 +168,7 @@ def test_runtime_files_are_readable_only_on_mac_and_never_writable(program, tmp_
         asset.write_bytes(b'original')
     source = tmp_path / 'input.html'
     source.write_bytes(data)
-    with session.ExtractionSession(spawn=partial(spawn_decoder, base, entry, (*libraries, runtime))) as batch:
+    with open_session(tmp_path, partial(spawn_decoder, base, entry, (*libraries, runtime))) as batch:
         read = partial(batch.extract, source, suffix='.html', sha256=hashlib.sha256(data).hexdigest())
         if operation == 'read' and sys.platform == 'darwin':
             assert 'Operation succeeded.' in read().document['text']
@@ -228,7 +230,7 @@ def test_late_imports_and_diagnostics_do_not_touch_source(program, tmp_path, ope
     path = tmp_path / 'request.html'
     data = b'probe:null'
     path.write_bytes(data)
-    with session.ExtractionSession(spawn=partial(spawn_decoder, base, entry, libraries)) as batch:
+    with open_session(tmp_path, partial(spawn_decoder, base, entry, libraries)) as batch:
         read = partial(batch.extract, path, suffix='.html', sha256=hashlib.sha256(data).hexdigest())
         if operation == 'uncaught':
             with pytest.raises(DecoderCrashed):
@@ -246,7 +248,7 @@ def test_missing_core_policy_exits_before_ready(program, tmp_path):
     base, libraries = program
     spawn = partial(spawn_decoder, base, ENTRY, (overlay, *libraries))
     source = extracted_documents.html(tmp_path / 'valid.html')
-    with session.ExtractionSession(spawn=spawn) as batch:
+    with open_session(tmp_path, spawn) as batch:
         with pytest.raises(DecoderStartFailed, match='confinement unavailable at startup') as failure:
             batch.extract(source, suffix='.html', sha256=hashlib.sha256(source.read_bytes()).hexdigest())
         assert failure.value.cause == 'decoder_start'
@@ -311,6 +313,17 @@ def alive(child):
         return child.is_running() and child.status() != psutil.STATUS_ZOMBIE
     except psutil.NoSuchProcess:
         return False
+
+
+def test_memory_limit_returns_the_memory_reply(program, tmp_path):
+    base, libraries = program
+    entry = probe_entry(tmp_path, 'memory', tmp_path)
+    with spawn_decoder(base, entry, libraries) as decoder:
+        output, _ = decoder.communicate(wire_request(b'probe:null'), timeout=limits.WORKER_SECONDS)
+    wire = io.BytesIO(output)
+    frames.receive(wire, frames.READY, 0)
+    reply = json.loads(frames.receive(wire, frames.RESULT, 1))
+    assert (reply['disposition'], reply['cause']) == ('limit', 'memory')
 
 
 def test_a_stricter_inherited_limit_is_kept():

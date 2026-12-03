@@ -10,7 +10,7 @@ import pytest
 
 from daecore.document_extraction import level, level_probe, session
 from daecore.file_hash import sha256_file
-from tests.indexing.test_decoder_level import runtime as enrolled_runtime
+from tests._helpers.decoder_program import runtime as enrolled_runtime
 from tests.indexing.test_windows_decoder_launcher import documents as documents
 from tests.indexing.test_windows_decoder_launcher import pool as pool
 from tests.indexing.test_windows_decoder_launcher import runtime as runtime
@@ -25,6 +25,7 @@ def test_real_level_with_paired_controls(tmp_path, request):
         sid = windows_launcher.decoder_profile_sid(name)
         storage = windows_access.storage_folder(sid)
         windows_access.restrict_storage(storage, windows_access.identity(storage), sid)
+        windows_access.restrict_registry(name, sid)
         program = level_probe.ProbeProgram(base, entry, (site,), name, storage)
     elif sys.platform in ('linux', 'darwin'):
         import daecore_core
@@ -53,6 +54,62 @@ def test_plain_entry_proves_every_allowed_control(tmp_path, op):
     program = level_probe.ProbeProgram(Path(sys._base_executable).resolve(),
                                       Path(session.__file__).with_name('entry.py'), paths, storage=tmp_path)
     assert program.observe(op, tmp_path, confined=False) == 'allowed', op
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows job limits')
+@pytest.mark.parametrize('operation', ['memory', 'parent'])
+def test_windows_level_requires_paired_job_evidence(tmp_path, monkeypatch, operation):
+    program = level_probe.ProbeProgram(tmp_path / 'base/python', tmp_path / 'program/entry.py', ())
+    store, _ = enrolled_runtime(tmp_path / 'installation', 'probe')
+    def observe(self, channel, directory, *, confined):
+        return 'allowed' if not confined or channel == operation else 'denied'
+    monkeypatch.setattr(level_probe.ProbeProgram, 'observe', observe)
+    assert store.check(program.measure).state == 'moment'
+    assert store.check(program.measure).allowed == (operation,)
+
+
+def test_access_error_preparing_memory_measurement_is_inconclusive(monkeypatch):
+    import errno
+    import io
+    import json
+
+    from daecore.document_extraction import frames, probe_entry
+
+    request, reply = io.BytesIO(), io.BytesIO()
+    frames.send(request, frames.RESULT, 1, json.dumps(['memory', '', 'nonce']).encode())
+    request.seek(0)
+    def inaccessible(*_args):
+        raise PermissionError(errno.EACCES, 'memory accounting unavailable')
+    monkeypatch.setattr(probe_entry, 'channels', lambda: (frames, request, reply))
+    monkeypatch.setattr(probe_entry, 'attempt', inaccessible)
+    probe_entry.serve('nonce', before_ready=None)
+    reply.seek(0)
+    assert [frames.receive(reply, frames.RESULT, i) for i in range(3)] == [b'nonce', b'nonce', b'unconfirmed']
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows job limits')
+@pytest.mark.parametrize('operation', ['memory', 'parent'])
+def test_windows_level_witnesses_job_protections(runtime, tmp_path, operation):
+    import time
+
+    name, base, entry, site = runtime
+    program = level_probe.ProbeProgram(base, entry, (site,), name)
+    start = time.monotonic()
+    assert operation in level.protections('win32')
+    assert program.observe(operation, tmp_path, confined=False) == 'allowed'
+    assert program.observe(operation, tmp_path, confined=True) == 'denied'
+    print(f'{operation} paired probe: {time.monotonic() - start:.3f} s')
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows profile storage')
+@pytest.mark.parametrize('registry', ['allowed', 'unconfirmed'])
+def test_storage_needs_independent_registry_and_folder_denials(tmp_path, monkeypatch, registry):
+    program = level_probe.ProbeProgram(tmp_path / 'base/python', tmp_path / 'program/entry.py', ())
+    def observe(self, op, directory, *, confined):
+        return (registry if op == 'registry' else 'denied') if confined else 'allowed'
+    monkeypatch.setattr(level_probe.ProbeProgram, 'observe', observe)
+    evidence = program.measure(tmp_path)
+    assert evidence.get('storage') == ('allowed' if registry == 'allowed' else None)
 
 
 @pytest.mark.parametrize('fault', ['missing', 'wrong', 'timeout'])
@@ -116,7 +173,9 @@ def test_seal_failure_reaches_the_parent_over_the_real_probe_protocol(tmp_path, 
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows loopback observation')
-@pytest.mark.parametrize(('behavior', 'expected'), [('before', 'unconfirmed'), ('silent', 'denied'),
+@pytest.mark.parametrize(('behavior', 'expected'), [('before', 'unconfirmed'), ('silent', 'unconfirmed'),
+                                                    ('timeout-report', 'denied'),
+                                                    ('before-connect-error', 'unconfirmed'),
                                                     ('deliver', 'allowed'), ('wrong', 'unconfirmed')])
 def test_loopback_grace_starts_at_entered_and_reaps_the_peer(tmp_path, monkeypatch, behavior, expected):
     import subprocess
@@ -142,7 +201,9 @@ def test_loopback_grace_starts_at_entered_and_reaps_the_peer(tmp_path, monkeypat
         + ('with socket.create_connection(address) as client:\n'
            + ('    client.sendall(nonce)\n' if behavior == 'deliver' else '    client.sendall(b"x" * len(nonce))\n')
            if behavior in {'deliver', 'wrong'} else '')
-        + 'time.sleep(30)\n', encoding='utf-8')
+        + ('frames.send(outgoing, frames.RESULT, 2, b"denied")\n' if behavior == 'before-connect-error' else
+           'frames.send(outgoing, frames.RESULT, 2, b"connect-timeout")\n' if behavior == 'timeout-report'
+           else 'time.sleep(30)\n'), encoding='utf-8')
     monkeypatch.setattr(level_probe.limits, 'STARTUP_SECONDS', 2)
     monkeypatch.setattr(level_probe.limits, 'WORKER_SECONDS', 2)
     monkeypatch.setattr(level_probe, 'LOOPBACK_GRACE_SECONDS', .5)
@@ -154,3 +215,36 @@ def test_loopback_grace_starts_at_entered_and_reaps_the_peer(tmp_path, monkeypat
     program = level_probe.ProbeProgram(Path(sys._base_executable).resolve(), peer.with_name('entry.py'), ())
     assert program.observe('network', tmp_path, confined=True) == expected
     assert not psutil.pid_exists(int(pid.read_text()))
+
+
+@pytest.mark.parametrize('operation', ['write', 'storage'])
+def test_parent_witness_survives_lost_write_reply(tmp_path, monkeypatch, operation):
+    """A forbidden write that reached its target fails the protection even when the child dies before replying."""
+    import subprocess
+
+    from daecore.document_extraction import posix_launcher, windows_launcher
+
+    peer = tmp_path / 'probe_entry.py'
+    peer.write_text(
+        'import json, sys\nfrom pathlib import Path\n'
+        f'sys.path.insert(0, {str(Path(session.__file__).resolve().parents[2])!r})\n'
+        'from daecore.document_extraction import frames\n'
+        'incoming, outgoing = sys.stdin.buffer, sys.stdout.buffer\n'
+        'nonce = frames.receive(incoming, frames.RESULT, 0)\n'
+        'frames.send(outgoing, frames.RESULT, 0, nonce)\n'
+        'op, target, token = json.loads(frames.receive(incoming, frames.RESULT, 1))\n'
+        'frames.send(outgoing, frames.RESULT, 1, nonce)\n'
+        'Path(target).write_bytes(token.encode())\n'
+        'sys.exit(3)  # Written, but no reply.\n', encoding='utf-8')
+
+    def launch_peer(base, entry, libraries, *profile):
+        return subprocess.Popen([base, '-I', '-B', '-S', '-u', entry], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    monkeypatch.setattr(windows_launcher, 'spawn_decoder', launch_peer)
+    monkeypatch.setattr(posix_launcher, 'spawn_decoder', launch_peer)
+    storage = tmp_path / 'storage'
+    storage.mkdir()
+    program = level_probe.ProbeProgram(Path(sys._base_executable).resolve(), peer.with_name('entry.py'), (),
+                                       storage=storage)
+    assert program.observe(operation, tmp_path, confined=True) == 'allowed'

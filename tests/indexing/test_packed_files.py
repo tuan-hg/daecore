@@ -131,6 +131,7 @@ def test_each_text_format_is_stored_as_its_reader_and_the_packer_give_it(tmp_pat
         assert whole == result.document.text
 
 
+@pytest.mark.usefixtures('held_decoder')
 def test_a_native_documents_record_keeps_each_omission_with_its_measure_extent_and_place(tmp_path):
     import io
 
@@ -188,6 +189,7 @@ def _with_notes(saved: bytes, *, suffix: str = '.xml', doctype: str = '', links:
     return written.getvalue()
 
 
+@pytest.mark.usefixtures('held_decoder')
 def test_word_notes_are_reported_left_out_only_when_someone_wrote_them(tmp_path):
     import io
 
@@ -212,6 +214,7 @@ def test_word_notes_are_reported_left_out_only_when_someone_wrote_them(tmp_path)
         {'reason': 'Word_footnotes_and_endnotes', 'measure': 'elements', 'extent': 3}]
 
 
+@pytest.mark.usefixtures('held_decoder')
 def test_a_word_notes_part_is_counted_once_and_read_within_the_package_limits(tmp_path):
     import io
 
@@ -245,8 +248,9 @@ def test_a_heading_past_the_sixth_level_keeps_its_level(tmp_path):
     assert [(entry.level, entry.title, entry.slug) for entry in document.entries[1:]][-1] == (7, 'Seven', 'seven')
 
 
+@pytest.mark.usefixtures('held_decoder')
 def test_a_native_document_names_its_reader_and_its_decoder(tmp_path):
-    from daecore.document_extraction.providers import decoder_identity
+    from daecore.document_extraction.level import decoder_identity
 
     page = b'<html><body><h1>Guide</h1><p>A page the document reader reads.</p></body></html>'
     root = _workspaces(tmp_path, **{'ws-a': {'guide.html': page}})['ws-a']
@@ -328,6 +332,7 @@ def test_replaced_characters_are_counted_in_the_ledger(tmp_path):
     assert json.loads(row.notes) == {'replaced_count': 2, 'first_replacements': [12, 18]}
 
 
+@pytest.mark.usefixtures('held_decoder')
 def test_a_pdf_whose_font_map_gives_half_a_character_is_read_with_it_replaced_and_counted(tmp_path):
     from tests._helpers import extracted_documents as fixtures
 

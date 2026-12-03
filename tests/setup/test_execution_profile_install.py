@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import sys
 from contextlib import contextmanager
 from dataclasses import replace
 
@@ -77,6 +78,34 @@ def test_preparation_resolves_one_profile_without_applying_it(
     assert profile.active_profile().provenance == "unconfigured"
     assert not (home() / "daecore.toml").exists()
     assert install_commands["calls"] == []
+
+
+def test_install_finishes_and_explains_a_failed_reader_enrollment(apply_install_plan, monkeypatch, capsys):
+    from daecore.daemon.runtime import running_relay_source
+    from daecore.document_extraction import level
+    from daecore.relay_support.runtime_selection import installed_package_root
+    from daecore.security.key_material import home_identity
+    from tests._helpers.decoder_program import supply_program
+    from tests._helpers.runtime_targets import make_runtime_target
+
+    target = make_runtime_target(home(), 'daecore-reader')
+    monkeypatch.setattr(sys, 'prefix', str(target))  # Setup and Doctor run inside the selected runtime.
+    (installed_package_root(target) / 'relay.py').write_bytes(running_relay_source().read_bytes())
+    home_identity(home=home(), create=True)
+    store = level.RuntimeLevel(home(), target)
+    (target.parent / 'current').write_text(str(target))
+
+    def unavailable(selected, first, repair):
+        assert selected == target
+        if first is not None:
+            assert first and not repair
+        raise OSError('decoder enrollment interrupted')
+
+    supply_program(monkeypatch, unavailable)
+    _, result = apply_install_plan()
+    assert result.exit_code == 0
+    assert 'decoder enrollment interrupted' in capsys.readouterr().err
+    assert level.installation_observation(store.home, target).state == 'moment'
 
 
 def test_available_cpu_profile_is_recorded_when_the_approved_plan_is_applied(

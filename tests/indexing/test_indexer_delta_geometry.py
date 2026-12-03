@@ -10,7 +10,7 @@ from tests._helpers.model_stubs import model_free_release_stack as _stub_embedde
 from tests._helpers.watching import apply_file_turn
 from tests.indexing.test_ledger_candidate import _Workspaces
 
-pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
+pytestmark = pytest.mark.usefixtures('held_decoder', 'index_and_store_write_authority', 'model_free_release')
 _WSID = 'ws-a'
 BODY_A = 'A note with enough material for indexing.'
 

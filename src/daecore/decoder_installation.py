@@ -100,7 +100,7 @@ class Installation:
                 or not re.fullmatch(r'[0-9a-f]{32}', state.get('installation', ''))
                 or state.get('sid') != _sid(_PREFIX + state['installation'])
                 or state.get('access_mask') != access.READ_EXECUTE
-                or state.get('phase') not in {'active', 'removing'}):
+                or state.get('phase') not in {'active', 'removing', 'relocating'}):
             raise OSError('decoder provisioning receipt does not identify this installation')
         if state['storage'] is not None:
             _check_storage(Path(state['storage']['path']), _PREFIX + state['installation'])
@@ -140,8 +140,11 @@ class Installation:
         storage = access.storage_folder(state['sid'])
         _check_storage(storage, _PREFIX + state['installation'])
         with control_directory(storage):
-            binding = {'path': str(storage), 'identity': access.identity(storage)}
-            if state['storage'] is None:
+            binding = {'path': str(storage), 'identity': access.identity(storage),
+                       'profile_folder': access.identity(storage.parent)}
+            previous = state['storage']
+            if previous is None or ('profile_folder' not in previous and
+                                    previous == {k: binding[k] for k in ('path', 'identity')}):
                 state['storage'] = binding  # The directory identity first exists after profile creation.
                 self._save(state)
             elif state['storage'] != binding:
@@ -156,9 +159,34 @@ class Installation:
     def _manifest_path(self, record):
         return self.pool / ('decoder-tree-' + record['enrollment'] + '.json')
 
+    def program(self, runtime):
+        """Open a published enrollment for a command without repairing or granting access."""
+        with self._locked() as state:
+            if state is None or state['phase'] != 'active':
+                raise OSError('document reader installation is unavailable')
+            enrollment, identity, base = _layout(self.home, runtime)
+            record = state['runtimes'].get(runtime.name)
+            tree = DecoderTree(runtime)
+            if (not record or 'retiring' in record or record['enrollment'] != enrollment or record['identity'] != identity
+                    or record['base'] != str(base.parent) or not tree.present(record['tree'])
+                    or access.identity(base.parent) != state['bases'][record['base']] or not state['storage']):
+                raise OSError('document reader enrollment is unavailable')
+            return self._program(base, tree, state, enrollment)
+
+    @staticmethod
+    def _program(base, tree, state, enrollment):
+        from daecore.document_extraction.level_probe import ProbeProgram
+
+        return ProbeProgram(base, tree.entry, (tree.root,), _PREFIX + state['installation'],
+                            Path(state['storage']['path']), enrollment)
+
     def select(self, runtime, *, first=False, full=True):
         """Return the enrolled reader's launcher after repairing its private copy and access."""
         with self._locked(create=first) as state:
+            if state is not None and state['phase'] == 'relocating':
+                # The move was interrupted before copying. This home still owns the physical targets.
+                self._remove(state)
+                state = None
             if state is None and not first:
                 return
             from daecore.security.key_material import home_identity
@@ -211,8 +239,8 @@ class Installation:
             with tree.replacement(runtime_id, record['tree'], manifest=manifest) as staged:
                 if staged is not None:
                     if tree.present(record['tree']):
-                        self._revoke(tree, record, sid)
-                        tree.root.rename(staged.parent / 'previous')
+                        previous = tree.root.rename(staged.parent / 'previous')
+                        access.apply_entry(previous, record['tree'], sid, remove=True)
                     record['tree'] = access.identity(staged)
                     # A crash on either side of the rename leaves a missing or identifiable complete copy.
                     self._save(state)
@@ -235,11 +263,10 @@ class Installation:
                 profiles.create_decoder_profile(name)
             with self._storage(state) as (storage, object_id):
                 access.restrict_storage(storage, object_id, sid)
+            access.restrict_registry(name, sid)
             access.apply_entry(base, base_id, sid)
             access.apply_entry(tree.root, record['tree'], sid)
-            from daecore.document_extraction.level_probe import ProbeProgram
-
-            return ProbeProgram(base_exe, tree.entry, (tree.root,), name, storage, enrollment)
+            return self._program(base_exe, tree, state, enrollment)
 
     def retiring(self, runtime, destination):
         """Bind the runtime-prune owner's destination before it moves the runtime with its private tree."""
@@ -274,43 +301,67 @@ class Installation:
                 raise OSError('decoder removal target was rebound')
             self._revoke(DecoderTree(path), record, sid)
 
-    def uninstall(self):
+    def uninstall(self, *, relocating=False):
         """Revoke access while the control receipt still exists, even when runtime deletion is deferred."""
         with self._locked() as state:
             if state is None:
                 return
-            state['phase'] = 'removing'
+            if relocating and state['phase'] == 'removing':
+                raise OSError('decoder profile removal is pending')
+            if state['phase'] == 'active':
+                state['phase'] = 'relocating' if relocating else 'removing'
             self._save(state)
-            for name, record in state['runtimes'].items():
-                runtime = self.home / 'runtime' / name
-                if 'retiring' in record:
-                    destination = Path(record['retiring'])
-                    try:
-                        destination.lstat()
-                    except FileNotFoundError:
-                        pass  # The runtime-prune rename never happened.
-                    else:
-                        runtime = destination
-                self._revoke_runtime(runtime, record, state['sid'])
-                self._manifest_path(record).unlink(missing_ok=True)
-            for base, identity in state['bases'].items():
-                access.apply_entry(Path(base), identity, state['sid'], remove=True)
-            name, sid = _PREFIX + state['installation'], state['sid']
-            if access.profile_exists(name, sid):
+            self._remove(state)
+
+    def _remove(self, state):
+        from daecore.tree_copy import remove_control_tree
+
+        for name, record in state['runtimes'].items():
+            runtime = self.home / 'runtime' / name
+            if 'retiring' in record:
+                destination = Path(record['retiring'])
+                try:
+                    destination.lstat()
+                except FileNotFoundError:
+                    pass  # The runtime-prune rename never happened.
+                else:
+                    runtime = destination
+            self._revoke_runtime(runtime, record, state['sid'])
+            if state['phase'] == 'relocating' and runtime.parent == self.home / 'runtime':
+                # Copies get different file identities. The selected home will build and measure its own tree.
+                tree = DecoderTree(runtime)
+                with control_directory(runtime):
+                    if tree.present(record['tree']):
+                        remove_control_tree(tree.root)
+                    from daecore.document_extraction.level import RuntimeLevel
+
+                    RuntimeLevel(self.home, runtime).discard()
+            self._manifest_path(record).unlink(missing_ok=True)
+        for base, identity in state['bases'].items():
+            access.apply_entry(Path(base), identity, state['sid'], remove=True)
+        name, sid = _PREFIX + state['installation'], state['sid']
+        if access.profile_exists(name, sid):
+            try:
                 with self._storage(state):
-                    pass  # Windows must be able to delete the directory when the profile is removed.
-                profiles.delete_decoder_profile(name)
-            if access.profile_exists(name, sid):
-                raise OSError('decoder profile removal is incomplete')
-            if state['storage'] is not None and Path(state['storage']['path']).parent.exists():
-                raise OSError('Windows has not finished removing the decoder profile folder')
-            self.receipt.unlink()
-
-
-def repair_selected(home, *, full=False):
-    """A single unsuccessful repair is a reportable infrastructure fault. It does not set a machine level."""
-    try:
-        Installation(home).select(None, full=full)
-    except (OSError, RuntimeError) as error:
-        return str(error)
-    return None
+                    pass  # Release directory handles before Windows deletes the profile.
+            except FileNotFoundError:
+                if not state['storage'] or not state['storage'].get('profile_folder'):
+                    raise
+                folder = Path(state['storage']['path']).parent
+                if folder.exists() and access.identity(folder) != state['storage']['profile_folder']:
+                    raise OSError('decoder profile folder was rebound') from None
+            profiles.delete_decoder_profile(name)
+        if access.profile_exists(name, sid):
+            raise OSError('decoder profile removal is incomplete')
+        if state['storage'] is not None:
+            folder = Path(state['storage']['path']).parent
+            try:
+                folder.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                with control_directory(folder.parent):
+                    if access.identity(folder) != state['storage'].get('profile_folder'):
+                        raise OSError('unregistered decoder profile folder was rebound')
+                    remove_control_tree(folder)
+        self.receipt.unlink()

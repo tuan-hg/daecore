@@ -16,23 +16,21 @@ def test_doctor_reports_one_selected_installation_finding(tmp_path, monkeypatch)
     from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
     from daecore.document_extraction import level
     from daecore.paths import relay_script_path
-    from daecore.runtime_enrollment import enroll_runtime
     from daecore.security.key_material import home_identity
 
     monkeypatch.delenv('DAECORE_SEED_VENV', raising=False)
     monkeypatch.setattr(sys, 'executable', str(tmp_path / 'plain' / 'python'))
-    root, relay = _intact_runtime(tmp_path, b'# relay')
+    root, relay = _intact_runtime(tmp_path, b'# relay', held=False)
     stable = relay_script_path()
     stable.parent.mkdir(parents=True, exist_ok=True)
     stable.write_bytes(relay.read_bytes())
-    enroll_runtime(root)
     home_identity(home=tmp_path, create=True)
     store = level.RuntimeLevel(tmp_path, root)
     doctor = RuntimeConfigurationProvider(tmp_path)
     health = _health('runtime.configuration.health')
     evidence = dict.fromkeys(level.protections(sys.platform), 'denied')
     evidence['network'] = 'allowed'
-    assert doctor.observe(health).reason_code == 'runtime_verified'
+    assert doctor.observe(health).reason_code == 'decoder_level_unverified'
     store.check(lambda _: {})
     assert doctor.observe(health).reason_code == 'decoder_level_unverified'
     store.check(lambda _: evidence)
@@ -84,7 +82,7 @@ def _health(health_id: str):
     return build_builtin_catalog().health_contracts[health_id]
 
 
-def _intact_runtime(home, relay_bytes=None):
+def _intact_runtime(home, relay_bytes=None, *, held=True):
     """A launchable managed runtime selected by ``current``, with an optional relay module."""
     from tests._helpers.runtime_targets import make_runtime_target
 
@@ -93,6 +91,14 @@ def _intact_runtime(home, relay_bytes=None):
     if relay_bytes is not None:
         relay.write_bytes(relay_bytes)
     (home / "runtime" / "current").write_text(str(root), encoding="utf-8")
+    if held:
+        import sys
+
+        from daecore.document_extraction import level
+        from daecore.security.key_material import home_identity
+
+        home_identity(home=home, create=True)
+        level.RuntimeLevel(home, root).check(lambda _: dict.fromkeys(level.protections(sys.platform), 'denied'))
     return root, relay
 
 
@@ -656,14 +662,14 @@ def test_runtime_provider_fails_a_pointer_that_selects_an_incomplete_runtime(
     assert result.reason_code == "runtime_pointer_broken"
 
 
-def test_the_installed_program_check_does_not_apply_without_a_managed_runtime(tmp_path) -> None:
+def test_a_direct_package_reports_that_its_document_reader_is_paused(tmp_path) -> None:
     """Without a managed runtime the command runs its installed package directly."""
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
 
     result = RuntimeConfigurationProvider(tmp_path).observe(_health("runtime.configuration.health"))
 
-    assert (result.verdict, result.reason_code) == (ObservationVerdict.NOT_APPLICABLE, "runtime_unmanaged")
+    assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, "decoder_level_unverified")
 
 
 def test_each_installation_check_reports_its_own_problem(tmp_path, monkeypatch) -> None:

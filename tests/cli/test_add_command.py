@@ -571,6 +571,7 @@ def _sync_asks() -> list:
 
 
 @pytest.mark.parametrize('content', ['empty', 'image-only PDF'])
+@pytest.mark.usefixtures('held_decoder')
 def test_add_records_a_folder_with_nothing_to_index(tmp_path, capsys, content):
     from contextlib import closing
     from dataclasses import replace

@@ -4,16 +4,12 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
-import sys
-import sysconfig
 import threading
 import time
 import weakref
 from concurrent.futures import Future
 from contextlib import ExitStack, contextmanager
-from pathlib import Path
 
-from daecore import runtime_use
 from daecore.document_extraction import frames, limits
 from daecore.document_extraction.result import (
     DecoderCrashed,
@@ -35,17 +31,11 @@ from daecore.input_budget import (
 )
 from daecore.operation_files import WorkArea
 from daecore.paths import home
-from daecore.relay_support.environment import child_environment
 from daecore.stage_timings import stage
-from daecore.subprocesses import no_window_kwargs, stop_process_tree
+from daecore.subprocesses import stop_process_tree
 
 _LOCK = threading.RLock()
 _ACTIVE_RESOURCES = None
-
-
-def decoder_command():
-    libraries = dict.fromkeys(sysconfig.get_path(name) for name in ('purelib', 'platlib'))
-    return [sys.executable, '-I', '-B', '-S', str(Path(__file__).with_name('entry.py')), *libraries]
 
 
 def _input_bytes(path, suffix, digest):
@@ -62,8 +52,8 @@ def _input_bytes(path, suffix, digest):
         pass
     except MemoryError:
         raise MemoryLimitExceeded(path, 'insufficient memory for the document input') from None
-    except OSError:
-        return ExtractedDocument(None, 'malformed', 'malformed_document')
+    except OSError as exc:
+        raise ReadFailed('input_unreadable') from exc
     else:
         if len(data) == size and hashlib.sha256(data).hexdigest() == digest:
             return data
@@ -71,17 +61,13 @@ def _input_bytes(path, suffix, digest):
 
 
 class _Worker:
-    def __init__(self, spawn=None):
+    def __init__(self, spawn):
         self.completed = 0
         self.io = None
         self.abort = False
         self.start_deadline = time.monotonic() + limits.STARTUP_SECONDS
         try:
-            self.child = spawn() if spawn is not None else runtime_use.runtime_popen(
-                decoder_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                env=child_environment(),
-                **(no_window_kwargs() if os.name == 'nt' else {'start_new_session': True}),
-            )
+            self.child = spawn()
         except OSError as exc:
             raise DecoderStartFailed(f'document extraction worker could not start: {exc}') from exc
         self.classify_exit = getattr(self.child, 'classify_exit', None)
@@ -121,6 +107,8 @@ class _Worker:
         number = self.completed + 1
 
         def request():
+            if begin := getattr(self.child, 'begin_request', None):
+                begin()
             frames.send(self.child.stdin, suffix.encode('ascii'), number, data)
             return frames.receive(self.child.stdout, frames.RESULT, number)
 
@@ -214,11 +202,10 @@ class _Resources:
 class ExtractionSession:
     """One decoder at a time. Only a fresh heap's crash, limit or damaged-document verdict counts."""
 
-    def __init__(self, *, on_close=None, spawn=None):
+    def __init__(self, *, on_close=None):
         from daecore.document_extraction.level import installed_decoder
 
         self.installation = installed_decoder()
-        self._spawn = self.installation.program if self.installation is not None else spawn
         self._resources = _Resources(on_close)
         self._cleanup = weakref.finalize(self, self._resources.close)
         self._stop_owed = False
@@ -242,12 +229,17 @@ class ExtractionSession:
                     if (self._stop_owed or self._resources.closing) and worker is not None and worker.child is not None:
                         self._resources.stack.callback(temporary.pop_all().close)
 
-    def extract(self, path, *, suffix, sha256, reader_identity=None, validate=None):
+    def _admit(self):
+        """Another process can publish a failure at any moment, so the level is checked again before each start
+        and each send; the file then waits instead of failing."""
         from daecore.document_extraction.level import installed_decoder, reading_paused
 
+        if self.installation is not installed_decoder() or reading_paused():
+            raise ReadFailed('decoder_level')
+
+    def extract(self, path, *, suffix, sha256, reader_identity=None, validate=None):
         with _LOCK:
-            if self.installation is not installed_decoder() or reading_paused():
-                raise ReadFailed('decoder_level')
+            self._admit()
             if self._resources.closing or self._stop_owed:
                 raise DocumentExtractionError('document extraction session is closed')
             suffix = suffix.lower()
@@ -278,7 +270,7 @@ class ExtractionSession:
                     cleanup.add_note(str(exc))
                     raise cleanup from exc
                 if not isinstance(exc, Exception) or isinstance(
-                    exc, (InputBudgetExceeded, DocumentLimitExceeded, DocumentExtractionError)
+                    exc, (InputBudgetExceeded, DocumentLimitExceeded, DocumentExtractionError, ReadFailed)
                 ):
                     raise
                 raise DocumentExtractionError(f'{path}: document extraction failed') from exc
@@ -295,11 +287,13 @@ class ExtractionSession:
         while True:
             worker = self._resources.worker
             if worker is None or worker.child is None:
+                self._admit()
                 if _ACTIVE_RESOURCES is not None:
                     _ACTIVE_RESOURCES.stop_worker()
-                worker = self._resources.worker = _Worker(self._spawn)
+                worker = self._resources.worker = _Worker(self.installation.program)
                 _ACTIVE_RESOURCES = self._resources
                 worker.ready(digest)
+            self._admit()
             reused = worker.completed > 0
             try:
                 result, encoded = worker.extract(data, suffix, path, digest)

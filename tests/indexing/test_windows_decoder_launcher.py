@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from daecore.document_extraction import frames, limits, session
-from tests._helpers import extracted_documents
+from tests._helpers import decoder_program, extracted_documents
 
 pytestmark = pytest.mark.skipif(sys.platform != 'win32', reason='Windows AppContainer and Job Object')
 
@@ -38,13 +38,13 @@ def documents(tmp_path_factory):
 
 def loaded_packages(documents):
     # Record the actual plain entry's site imports after serving all four formats.
-    cmd = session.decoder_command()
-    script = cmd.index(str(Path(session.__file__).with_name('entry.py')))
+    cmd = decoder_program.command()
+    script = cmd.index('-u') + 1
     inventory = '''
 import atexit, json, runpy, sys
 from pathlib import Path
 sys.argv = sys.argv[1:]
-site = Path(sys.argv[1]).resolve()
+site = Path(sys.argv[-1]).resolve()
 def report():
     paths = (Path(p).resolve() for m in tuple(sys.modules.values()) if (p := getattr(m, '__file__', None)))
     print(json.dumps(sorted({p.relative_to(site).parts[0] for p in paths if site in p.parents})), file=sys.stderr)
@@ -77,8 +77,8 @@ def copy_runtime(folder, documents):
         shutil.copytree(original / part, base / part, ignore=ignore)
     packages = Path(sysconfig.get_path('purelib'))
     site.mkdir()
-    # DLLs loaded by the plain control's pywin32 bootstrap have no Python module __file__.
-    for top in set(loaded_packages(documents)) | {'pywin32_system32'}:
+    # Only the test entry imports win32job to inspect the running job.
+    for top in set(loaded_packages(documents)) | {'win32', 'pywin32_system32'}:
         item = packages / top
         if item.is_dir():
             shutil.copytree(item, site / top, ignore=ignore)
@@ -115,7 +115,9 @@ def running(runtime, *, confined, probe=False, extra_handles=()):
         startup = subprocess.STARTUPINFO()
         if extra_handles:
             startup.lpAttributeList = {'handle_list': list(extra_handles)}
-        child = subprocess.Popen([base, '-I', '-B', '-S', '-u', entry, site], stdin=subprocess.PIPE,
+        args = ([entry, '--probe-control'] if probe or entry.name != 'entry.py' else
+                [Path(decoder_program.__file__).with_name('plain_entry.py'), entry])
+        child = subprocess.Popen([base, '-I', '-B', '-S', '-u', *args, site], stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, startupinfo=startup)
     with watched_child(child, confined=confined):
         yield child
@@ -187,12 +189,14 @@ def test_denied_operations_and_inherited_handles_have_working_plain_controls(run
                     assert reply['disposition'] == 'parsed', reply
                     outcome = json.loads(reply['document']['text'])
                     environment = outcome.pop('environment')
-                    count, memory, flags = outcome.pop('job')
+                    job = outcome.pop('job')
                 listener.settimeout(.5)
                 if confined:
                     required = (win32job.JOB_OBJECT_LIMIT_ACTIVE_PROCESS | win32job.JOB_OBJECT_LIMIT_JOB_MEMORY
                                 | win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
                                 | win32job.JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION)
+                    assert job is not None, 'the confined decoder must run in its launcher job'
+                    count, memory, flags = job
                     assert (count, memory, flags & required) == (1, limits.WORKER_BYTES, required)
                     assert 'DECODER_ENV_CANARY' not in environment
                     assert outcome['outside'] == 10013
@@ -220,6 +224,28 @@ def test_job_memory_exhaustion_returns_the_workers_memory_reply(runtime):
         frames.send(child.stdin, b'.html', 1, b'"memory"')
         reply = json.loads(frames.receive(child.stdout, frames.RESULT, 1))
         assert (reply['disposition'], reply['cause'], reply['document']) == ('limit', 'memory', None)
+
+
+def test_job_accounts_for_an_aborted_allocation_without_a_reader_reply(runtime, tmp_path):
+    from daecore.document_extraction.windows_launcher import spawn_decoder
+    from daecore.file_hash import sha256_file
+    from daecore.input_budget import MemoryLimitExceeded
+
+    name, base, entry, site = runtime
+    path = tmp_path / 'document.html'
+    path.write_bytes(b'"memory-abort"')
+    with decoder_program.open_session(tmp_path, lambda: spawn_decoder(base, entry.with_name('probe.py'), (site,), name)) as decoder:
+        with pytest.raises(MemoryLimitExceeded):
+            decoder.extract(path, suffix='.html', sha256=sha256_file(path))
+
+
+def test_explicit_native_out_of_memory_exit_is_a_memory_limit():
+    from daecore.document_extraction.windows_launcher import DecoderProcess
+    from daecore.input_budget import MemoryLimitExceeded
+
+    command = [sys.executable, '-I', '-S', '-B', '-c', 'import ctypes; ctypes.windll.kernel32.ExitProcess(0xe0000008)']
+    with subprocess.Popen(command) as child, pytest.raises(MemoryLimitExceeded):
+        DecoderProcess.classify_exit(child, Path('test.pdf'), 'a'*64, time.monotonic() + limits.WORKER_SECONDS)
 
 
 def owner_command(runtime, marker, mode):

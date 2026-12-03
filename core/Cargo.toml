@@ -1,6 +1,6 @@
 [package]
 name = "daecore-core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -24,7 +24,7 @@ libc = "=0.2.189"
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "=0.3.9", features = [
-    "fileapi", "handleapi", "jobapi", "jobapi2", "processthreadsapi", "sddl",
+    "fileapi", "handleapi", "ioapiset", "jobapi", "jobapi2", "processthreadsapi", "sddl",
     "securitybaseapi", "synchapi", "sysinfoapi", "userenv", "winbase", "winerror",
 ] }
 

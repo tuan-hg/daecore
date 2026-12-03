@@ -80,6 +80,8 @@ LEAF_FOUNDATIONS = {
 # justified by a live edge (the reverse check enforces it); the comment names
 # the load-bearing dependency, not every file.
 ALLOWED: dict[str, set[str]] = {
+    # Serving and installation both activate the selected runtime's measured document reader.
+    "(root):decoder_activation": {"document_extraction"},
     # Runtime access enrollment journals its grants and operates the native decoder profile.
     "(root):decoder_installation": {"_atomic_file", "decoder_tree", "document_extraction"},
     "(root):decoder_tree": {"operation_files"},

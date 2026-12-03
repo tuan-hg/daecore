@@ -880,3 +880,11 @@ def checked_daecore_home(monkeypatch, tmp_path):
         f'expected {home!r}. A test would have touched the live install.'
     )
     yield home
+
+
+@pytest.fixture
+def held_decoder(tmp_path):
+    from tests._helpers.decoder_program import held_program
+
+    with held_program(tmp_path) as program:
+        yield program

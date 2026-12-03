@@ -1086,8 +1086,8 @@ class RuntimeConfigurationProvider:
         pointer = self._home / "runtime" / "current"
         pointer_present = file_probe.path_exists(pointer, follow_symlinks=False)
         if not select_runtime(self._home).managed:
-            # The command runs its installed package directly: there is no managed program to check.
-            return self._result(ObservationVerdict.NOT_APPLICABLE, "runtime_unmanaged",
+            # A direct package has no enrolled reader and cannot establish a sandbox receipt.
+            return self._result(ObservationVerdict.WARN, "decoder_level_unverified",
                                 {"runtime_pointer": int(pointer_present)})
         from daecore.daemon.runtime import (
             artifact_currency,
@@ -1104,9 +1104,10 @@ class RuntimeConfigurationProvider:
         from daecore.document_extraction.level import installation_observation
 
         level = installation_observation(self._home, target)
-        if level is not None and level.state != 'held':
+        if level.state != 'held':
             actions = {'read': 'read outside files', 'write': 'write outside files', 'network': 'connect to the network',
-                       'process': 'start another process', 'storage': 'write to its container storage'}
+                       'process': 'start another process', 'storage': 'write to its container storage',
+                       'memory': 'exceed its memory limit', 'parent': 'keep running after its parent exits'}
             details = ()
             if level.allowed:
                 details += ('The document reader can ' + ', '.join(actions[key] for key in level.allowed) + '.',)

@@ -368,6 +368,7 @@ def test_source_link_crossing_a_passage_boundary_still_blocks_undo(served, tmp_p
     assert ([record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()) == before
 
 
+@pytest.mark.usefixtures('held_decoder')
 def test_a_native_hyperlink_to_the_replaced_memory_blocks_undo(served, index_and_store_write_authority):
     """A native document keeps a hyperlink's destination outside its text, yet the link still relies on the memory."""
     from contextlib import closing

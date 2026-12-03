@@ -66,6 +66,10 @@ def run(entry, mode, secret):
                 answered.wait()
             elif mode == 'inherit':
                 return original(f'<p>{json.dumps(inheritance)}</p>'.encode())
+            elif mode == 'memory':
+                from daecore.document_extraction.limits import WORKER_BYTES
+
+                bytearray(WORKER_BYTES * 2)
             elif mode == 'diagnostics':
                 import linecache
 
@@ -113,4 +117,11 @@ def run(entry, mode, secret):
             providers.html = lambda data: probe(original, data)
 
     sys.setprofile(install)
-    runpy.run_path(entry, run_name='__main__')
+    if sys.argv[1:2] == ['--probe-control']:
+        def serve(**kwargs):
+            from daecore.document_extraction.worker import main
+
+            main(**kwargs)
+        runpy.run_path(entry)['main'](serve)
+    else:
+        runpy.run_path(entry, run_name='__main__')

@@ -389,7 +389,16 @@ def _dispatch_parsed(args) -> int:
             _maybe_capture_drift(args)
         handler = handlers._build_command_handlers()[args.cmd]
         args._daecore_handler_started = True
-        result = handler(args)
+        reads_documents = (args.cmd in {'add', 'refresh'} or
+                           (args.cmd == 'sync' and not args.sync_action and args.sync_mode != 'off') or
+                           (args.cmd == 'memory' and args.memory_cmd in {'import', 'restore'}))
+        if reads_documents and not getattr(args, 'dry_run', False):
+            from daecore.decoder_activation import activate_selected
+
+            with activate_selected(daemon=False):
+                result = handler(args)
+        else:
+            result = handler(args)
         context.cli_exit_code = result
         return result
 

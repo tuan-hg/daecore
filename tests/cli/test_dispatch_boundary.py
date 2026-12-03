@@ -145,6 +145,32 @@ def _run_main_with(handler, argv, monkeypatch, *, command='status'):
     return exc.value.code
 
 
+@pytest.mark.parametrize('argv, expected', [
+    (['sync'], True), (['refresh', '--all'], True), (['add', '.'], True),
+    (['memory', 'import', 'transfer'], True), (['memory', 'restore', 'saved', '--yes'], True),
+    (['sync', '--off'], False), (['add', '.', '--dry-run'], False),
+    (['memory', 'restore', 'saved', '--dry-run'], False), (['status'], False),
+])
+def test_document_commands_bind_the_enrolled_reader_for_the_handler(crash_home, monkeypatch, argv, expected):
+    from daecore.document_extraction import level
+    from tests._helpers.decoder_program import Program, runtime, supply_program
+
+    monkeypatch.setenv('DAECORE_NO_RUNTIME_REEXEC', '1')
+    store, path = runtime(crash_home, 'selected')
+    (path.parent / 'current').write_text(str(path))
+    program = Program(store)
+    supply_program(monkeypatch, lambda selected, first, repair: program if selected == path else pytest.fail('runtime'))
+    seen = []
+
+    def observe(args):
+        seen.append(not level.reading_paused())
+        return 0
+
+    assert _run_main_with(observe, ['daecore', *argv], monkeypatch, command=argv[0]) == 0
+    assert seen == [expected] and program.checks == int(expected)
+    assert level.installed_decoder() is None
+
+
 def test_real_admission_refusals_keep_machine_results(crash_home, monkeypatch):
     from daecore.operations.lease import acquire_operation_admission_lease
 

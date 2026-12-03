@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 import threading
 from contextlib import contextmanager
@@ -16,11 +17,13 @@ POLICY_REVISION = 1
 _LEVELS = {'win32': 'windows-appcontainer-job', 'linux': 'linux-seccomp', 'darwin': 'macos-sandbox'}
 _active = None
 _binding = threading.Lock()
+# Only failed publications live here. Another activation in this process can reopen the same stale receipt.
+_unpublished = {}
 
 
 def protections(platform):
     common = ('read', 'write', 'network', 'process')
-    return (*common, 'storage') if platform == 'win32' else common
+    return (*common, 'storage', 'memory', 'parent') if platform == 'win32' else common
 
 
 @dataclass(frozen=True)
@@ -36,29 +39,28 @@ def installed_decoder():
 
 def reading_paused():
     decoder = installed_decoder()
-    return decoder is not None and decoder.store.observed().state != 'held'
+    return decoder is None or decoder.program is None or decoder.store.observed().state != 'held'
 
 
 def decoder_identity(format):
     from daecore.document_extraction.providers import decoder_identity as package_identity
 
     facts = package_identity(format)
-    if installed_decoder() is None:
-        return facts
-    return {**facts, 'level': _LEVELS[sys.platform], 'policy_revision': POLICY_REVISION}
+    return {**facts, 'level': _LEVELS.get(sys.platform, 'unavailable'), 'policy_revision': POLICY_REVISION}
 
 
 def installation_observation(home, runtime):
-    """Doctor reads only the selected enrollment. Ordinary runtimes have no sandbox receipt."""
+    """A selected runtime without a usable observation is unverified, including after a failed install."""
     decoder = installed_decoder()
+    if decoder is not None and decoder.store is None:
+        return Observation('moment')
     if decoder is not None and (Path(home), Path(runtime)) == (decoder.store.home, decoder.store.runtime):
-        return decoder.store.observed()
-    if (Path(runtime) / 'decoder-control' / 'level.json').is_file():
-        try:
-            return RuntimeLevel(home, runtime).observed()
-        except OSError:
-            pass  # The evidence does not belong to this installation and runtime.
-    return None
+        observation = decoder.store.observed()
+        return Observation('moment') if decoder.program is None and observation.state == 'held' else observation
+    try:
+        return RuntimeLevel(home, runtime).observed()
+    except (OSError, RuntimeError):
+        return Observation('moment')
 
 
 def paused_reader_suffixes():
@@ -68,15 +70,16 @@ def paused_reader_suffixes():
 
     installation = home()
     runtime = read_runtime_pointer(installation / 'runtime' / 'current')
-    observation = installation_observation(installation, runtime) if runtime else None
-    return sorted(DOCUMENT_EXTRACTION_SUFFIXES) if observation and observation.state != 'held' else []
+    observation = installation_observation(installation, runtime) if runtime else Observation('moment')
+    return sorted(DOCUMENT_EXTRACTION_SUFFIXES) if observation.state != 'held' else []
 
 
 class _ProcessDecoder:
-    def __init__(self, store, program, daemon):
+    def __init__(self, store, program, daemon, prepare):
         self.store = store
         self.program = program
         self.daemon = daemon
+        self.prepare = prepare
         self.first_survey = True
         self.lock = threading.Lock()
 
@@ -85,8 +88,12 @@ class _ProcessDecoder:
         if not self.lock.acquire(blocking=False):
             return
         try:
-            self.store.check(self.program.measure, force=self.first_survey)
-            self.first_survey = False
+            if self.program is None and self.prepare is not None:
+                self.store, self.program = self.prepare()
+            if self.program is not None:
+                def conclusive():
+                    self.first_survey = False
+                self.store.check(self.program.measure, force=self.first_survey, on_conclusive=conclusive)
         finally:
             self.lock.release()
 
@@ -95,6 +102,29 @@ def check_daemon_sweep():
     decoder = installed_decoder()
     if decoder is not None and decoder.daemon:
         decoder.survey()
+
+
+@contextmanager
+def bind_decoder(store, program, *, daemon, prepare=None, force=False):
+    """A daemon may own a paused selection while its runtime pin or installation is temporarily unavailable."""
+    global _active
+    if (program is None and prepare is None) or (program is not None and (
+            store is None or program.enrollment != store.key[1] or not callable(program))):
+        raise ValueError('decoder program must belong to the selected enrollment')
+    decoder = _ProcessDecoder(store, program, daemon, prepare)
+    with _binding:
+        if _active is not None:
+            raise RuntimeError('this process already owns a decoder installation')
+        if not daemon and program is not None:
+            store.check(program.measure, force=force)
+        _active = decoder
+    try:
+        yield
+    finally:
+        with _binding, decoder.lock:
+            decoder.prepare = None
+            decoder.program = None
+            _active = None
 
 
 class RuntimeLevel:
@@ -116,23 +146,9 @@ class RuntimeLevel:
         self.path = self.runtime / 'decoder-control' / 'level.json'
         self._cache = None
 
-    @contextmanager
-    def activate(self, program, *, daemon):
+    def activate(self, program, *, daemon, force=False):
         """One enrolled launcher per daemon lifetime or CLI invocation, visible to all its threads."""
-        global _active
-        if program.enrollment != self.key[1] or not callable(program):
-            raise ValueError('decoder program must belong to the selected enrollment')
-        with _binding:
-            if _active is not None:
-                raise RuntimeError('this process already owns a decoder installation')
-            _active = _ProcessDecoder(self, program, daemon)
-        try:
-            if not daemon:
-                self.check(program.measure)
-            yield
-        finally:
-            with _binding:
-                _active = None
+        return bind_decoder(self, program, daemon=daemon, force=force)
 
     @contextmanager
     def _control(self, *, create=False):
@@ -144,6 +160,14 @@ class RuntimeLevel:
                 raise OSError('decoder runtime enrollment changed')
             with control_directory(self.path.parent, private=True, create=create):
                 yield
+
+    def discard(self):
+        """Relocation retires this measurement under its offline fence before copying the runtime."""
+        try:
+            with self._control():
+                self.path.unlink(missing_ok=True)
+        except FileNotFoundError:
+            pass
 
     def _read(self):
         try:
@@ -166,11 +190,15 @@ class RuntimeLevel:
         if missing:
             return Observation('below', tuple(sorted(op for op, outcome in missing.items() if outcome == 'allowed')),
                                tuple(sorted(op for op, outcome in missing.items() if outcome == 'unsupported')))
-        return Observation('held' if data.get('last') == 'held' and not data.get('failed') else 'moment')
+        return Observation('held' if data.get('last') == 'held' and not data.get('failed')
+                           and not data.get('unavailable') else 'moment')
 
     def observed(self):
         # Only the parent publishes, by atomic replacement. Avoid reopening a private directory chain
         # per native file, while seeing a new observation even if a different process published it.
+        pending = _unpublished.get(self.key)
+        if pending is not None:
+            return self._observation(pending)
         try:
             info = self.path.stat()
             stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
@@ -184,7 +212,7 @@ class RuntimeLevel:
         except (OSError, ValueError, KeyError, TypeError):
             return Observation('moment')
 
-    def check(self, measure, *, force=False):
+    def check(self, measure, *, force=False, on_conclusive=None):
         """Only a first daemon survey rechecks a held level. A busy measurer leaves its receipt authoritative."""
         if not force and (previous := self.observed()).state == 'held':
             return previous
@@ -198,17 +226,30 @@ class RuntimeLevel:
                         old = self._read()
                     except (ValueError, KeyError, TypeError):
                         old = {}
+                    durable = old
+                    pending = _unpublished.get(self.key)
+                    if pending is not None:
+                        # A separate process may also have found a failure since our publication failed.
+                        old = {**old, 'failed': {**old.get('failed', {}), **pending['failed']},
+                               'missing': {**old.get('missing', {}), **pending['missing']}}
+                        if old['missing']:
+                            old['last'] = 'below'
+                        if pending.get('unavailable'):
+                            old['unavailable'] = True
                     previous = self._observation(old)
                     if not force and previous.state == 'held':
                         return previous
                     try:
-                        evidence = measure(self.pool)
-                    except (OSError, RuntimeError):
+                        evidence = measure(self.pool) if measure is not None else {}
+                    except (OSError, RuntimeError, ImportError, AttributeError):
                         evidence = {}
                     required = protections(self.key[2])
                     failed = {k: evidence[k] for k in required if evidence.get(k) in {'allowed', 'unsupported'}}
                     last, missing = old.get('last'), old.get('missing', {}).copy()
-                    if all(evidence.get(k) == 'denied' for k in required):
+                    held = all(evidence.get(k) == 'denied' for k in required)
+                    if on_conclusive is not None and (held or failed):
+                        on_conclusive()
+                    if held:
                         last, missing = 'held', {}
                     else:
                         earlier = old.get('failed', {})
@@ -220,8 +261,21 @@ class RuntimeLevel:
                         if missing:
                             last = 'below'
                     data = dict(key=list(self.key), last=last, failed=failed, missing=missing)
-                    if data != old:
-                        publish_bytes(self.path, json.dumps(data, sort_keys=True).encode())
+                    if measure is None or (old.get('unavailable') and not held):
+                        data['unavailable'] = True  # Provisioning could not supply a launcher for this runtime.
+                    if data != durable:
+                        try:
+                            publish_bytes(self.path, json.dumps(data, sort_keys=True).encode())
+                        except OSError:
+                            if self._observation(data).state != 'held':
+                                _unpublished[self.key] = data
+                                if self._observation(durable).state == 'held':
+                                    try:
+                                        self.path.unlink(missing_ok=True)
+                                    except OSError:
+                                        logging.getLogger(__name__).exception('Could not invalidate the held decoder receipt')
+                            raise
+                    _unpublished.pop(self.key, None)
                     return self._observation(data)
         except (OSError, ValueError, KeyError, TypeError):
             return self.observed()

@@ -35,6 +35,7 @@ MAIN_BLOCKS = {
     'src/daecore/cli/__main__.py': _CLI,
     'src/daecore/document_extraction/entry.py': 'decodes bytes from a pipe and returns native units to its parent',
     'src/daecore/document_extraction/probe_entry.py': 'runs one installed decoder protection check for its parent',
+    'src/daecore/document_extraction/windows_probe_owner.py': 'holds one checked decoder open until its parent kills it',
     'src/daecore/entry.py': Installs('src/daecore/entry.py', '_start'),
     'src/daecore/relay.py': 'the generated relay imports no Daecore module',
     'src/daecore/relay_support/transport.py': 'relays MCP traffic to the daemon and runs no operation',
