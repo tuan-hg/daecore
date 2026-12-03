@@ -116,7 +116,9 @@ To see why a file was or wasn't indexed, and whether a source takes it now, run
 `daecore sources --path docs/previews.md` inside the workspace. From elsewhere,
 name the workspace: `daecore sources -w Cedar --path docs/previews.md`, where the
 path is relative to its root. `daecore sources -w Cedar --all` lists every stored
-file decision.
+file decision. If discovery left out a file made almost entirely of unreadable
+tokens, both reports show the `!` pattern to add to the workspace's ignore
+lines in `daecore.toml`. Run `daecore sync` to read it again.
 
 `daecore sources -w Cedar --review` lists suggested exclusions and shows why
 each file was flagged. A suggested folder pattern covers only flagged files

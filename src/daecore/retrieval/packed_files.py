@@ -18,6 +18,7 @@ from daecore.chunking.packer import PackedFile, pack_text
 from daecore.chunking.record_packer import pack_records
 from daecore.classifier.inputs import input_digest, label_inputs
 from daecore.documents import source_maps as maps
+from daecore.documents.hygiene import HygieneEvidence
 from daecore.documents.model import ReaderResult, SourceLocation
 from daecore.documents.native import REPLACED_CHARACTERS
 from daecore.documents.ranges import DocumentText, Passage
@@ -50,6 +51,10 @@ def reader_for(source, source_path: str) -> FileReader:
     return file_reader(source_path, declared=source.origin != 'discovered')
 
 
+def discovered_text(source, reader: FileReader) -> bool:
+    return source.origin == 'discovered' and not reader.decoded
+
+
 @dataclass(frozen=True)
 class ReadOutcome:
     """What the ledger records of one read through a reader."""
@@ -75,10 +80,11 @@ class PackedRead:
     result: ReaderResult
     packed: PackedFile | None
     outcome: ReadOutcome
+    hygiene: HygieneEvidence | None
 
 
 def read_file(reader: FileReader, copy: Path, *, size: int, sha256: str, source, source_path: str,
-              workspace_id: str, geometry=None, reader_identity=None) -> PackedRead:
+              workspace_id: str, geometry=None, reader_identity=None, operator_included=False) -> PackedRead:
     """Read a captured copy of ``size`` bytes and, given passage geometry, pack what it gives, under one parse budget.
 
     The bytes are charged before they are read, and only the bytes the capture hashed (``sha256``) are read. A copy
@@ -105,11 +111,18 @@ def read_file(reader: FileReader, copy: Path, *, size: int, sha256: str, source,
             # The units such a reader made count as the parsers' objects did, and the read so far toward the time.
             charge(objects=len(result.units))
         packed = None
+        hygiene = None
+        if result.disposition == 'parsed' and discovered_text(source, reader) and not operator_included:
+            hygiene = HygieneEvidence.from_reader(result)
+            if hygiene.almost_entirely_unreadable():
+                return PackedRead(result, None, ReadOutcome('left_out', None, sha256, cause='unreadable_tokens'), hygiene)
         if result.disposition == 'parsed' and geometry is not None:
             with stage('packing'):
                 packed = _pack(reader, result, source, geometry, workspace_id=workspace_id, source_path=source_path)
     if packed is not None and packed.limit is not None:
         _raise_limit(source_path, packed.limit.cause, packed.limit.reason)
+    if result.disposition == 'parsed' and hygiene is None:
+        hygiene = HygieneEvidence.from_reader(result)
     outcome = _outcome(result, size)
     if (outcome.disposition != 'parsed' or outcome.skipped_records or outcome.malformed_records
             or outcome.omissions):
@@ -121,7 +134,7 @@ def read_file(reader: FileReader, copy: Path, *, size: int, sha256: str, source,
             extra={'live_aggregate': 'non-clean parser outcomes',
                    'live_aggregate_hint': 'per-file detail via `daecore sources`'},
         )
-    return PackedRead(result, packed, outcome)
+    return PackedRead(result, packed, outcome, hygiene)
 
 
 def _captured_bytes(reader: FileReader, copy: Path, size: int, sha256: str) -> bytes:
@@ -254,7 +267,7 @@ def _document(read: PackedRead, dated: tuple[str | None, str | None], *, corpus:
                                       input_sha256=read.outcome.input_content_hash)
     return document_for_reader(workspace_id=workspace_id, source_path=source_path, result=read.result,
                                corpus_date=dated[0], date_basis=dated[1], first_indexed_at=first_seen,
-                               extraction=_extraction(read.result, source_path))
+                               extraction=_extraction(read.result, source_path), hygiene=read.hygiene)
 
 
 def stored_file(config, source, read: PackedRead, *, corpus: CorpusPass, workspace_id: str, source_path: str,
@@ -410,5 +423,5 @@ def _frame_length(passage: Passage) -> int:
     return length
 
 
-__all__ = ['PackedRead', 'ReadOutcome', 'file_date', 'file_document', 'read_file', 'reader_for', 'source_map',
-           'stored_file']
+__all__ = ['PackedRead', 'ReadOutcome', 'discovered_text', 'file_date', 'file_document', 'read_file', 'reader_for',
+           'source_map', 'stored_file']

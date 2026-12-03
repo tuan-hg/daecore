@@ -45,7 +45,7 @@ class LiveSources:
                         try:
                             document = file_ingest.read_document(
                                 workspace.config, owners[survey.files[key].source_name], workspace.root / key, corpus=corpus,
-                                run=run, date_cache=date_cache)
+                                run=run, date_cache=date_cache, ignore_rules=survey.ignore_rules)
                         except ReadFailed as error:
                             if error.cause != 'decoder_level':
                                 raise

@@ -9,6 +9,15 @@ with [ongoing use](../usage.md).
 
 ## Evidence for the source review
 
+Discovery leaves out a text document when it has at least five non-empty
+lines and at least 95 percent of them consist of at least 60 percent
+unreadable tokens by character count. These tokens include long hexadecimal
+runs, UUIDs, long base64-like runs, memory addresses and terminal escape
+codes. Table rows count toward the total and are always treated as readable,
+and so is a line that also holds three or more words, such as a checksum
+with a short note. Declared sources, native documents and files explicitly included by a
+`!` pattern in `daecore.toml` bypass the rule.
+
 The encrypted index records the original file's SHA-256, the fingerprint of
 each reader unit after whitespace normalization, and file-wide text measurements.
 A refresh that keeps a file's passages keeps this evidence with them.

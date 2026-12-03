@@ -429,7 +429,7 @@ def _read(name: str, copy, captured: bytes):
     """Read a copy of docs/<name> whose capture hashed ``captured``."""
     return file_ingest.packed_files.read_file(
         file_reader(f'docs/{name}', declared=True), copy, size=len(captured),
-        sha256=hashlib.sha256(captured).hexdigest(), source=SimpleNamespace(parser_options={}),
+        sha256=hashlib.sha256(captured).hexdigest(), source=SimpleNamespace(origin='declared', parser_options={}),
         source_path=f'docs/{name}', workspace_id='ws-a')
 
 

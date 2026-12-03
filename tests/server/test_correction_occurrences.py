@@ -333,7 +333,7 @@ def test_source_link_crossing_a_passage_boundary_still_blocks_undo(served, tmp_p
         raw = path.read_bytes()
         read = file_ingest.packed_files.read_file(
             file_reader(path.name, declared=True), path, size=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
-            source=SimpleNamespace(parser_options={}), source_path=path.name, workspace_id='ws-test', geometry=geometry)
+            source=SimpleNamespace(origin='declared', parser_options={}), source_path=path.name, workspace_id='ws-test', geometry=geometry)
         assert read.outcome.disposition == 'parsed' and names_target(read.result.retained_units)
         if not names_target(packed.passage.text for packed in read.packed.passages):
             break

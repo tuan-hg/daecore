@@ -104,6 +104,83 @@ def _stored(root: Path, name: str, *, db=None) -> dict:
         return {'chunks': rows(conn, 'chunks'), 'documents': rows(conn, 'documents'), 'ledger': row}
 
 
+@pytest.mark.usefixtures('held_decoder')
+def test_unreadable_discovery_withdraws_and_the_reported_operator_line_restores_same_bytes(tmp_path, monkeypatch, capsys):
+    import json
+    import subprocess
+    from argparse import Namespace
+
+    from daecore.cli.commands.sources import cmd_sources
+    from daecore.cli.commands.sync import cmd_sync
+    from daecore.documents.identity import document_id
+    from daecore.memory import native_import
+    from daecore.retrieval.build.source_selection import live_sources
+    from daecore.status.sources import build_sources_snapshot
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    opaque = b'0123456789abcdef\n' * 5
+    root = _workspaces(tmp_path, **{'ws-a': {'declared.md': opaque}})['ws-a']
+    path = root / 'keep[1].md'
+    path.write_bytes(_NOTE)
+    other = root / 'keep1.md'
+    other.write_bytes(opaque)
+    subprocess.run(['git', 'init', '-q', str(root)], check=True)
+    (root / '.gitignore').write_text('*.md\n!*.md\n')
+    extracted_documents.pdf(root / 'native.pdf', texts=['0123456789abcdef'] * 5)
+    _build(root)
+    monkeypatch.setattr(native_import, 'discover_native_memory_sources', lambda *args, **kwargs: [])
+    monkeypatch.setattr(embedders, 'make_embedder', lambda **kwargs: _Embedder())
+
+    def report():
+        result = build_sources_snapshot(workspace='ws-a', include_all=True)
+        return {r['source_path']: r for r in result['sources'][0]['decisions']['entries']}
+
+    def pattern(lines):
+        stanza = _DOCS.format(id='ws-a') + '[workspace."ws-a".ignore]\npatterns = ' + json.dumps(lines) + '\n'
+        sync_authority_with_registry({'ws-a': stanza})
+        assert cmd_sync(Namespace(sync_mode='manual')) == 0
+
+    def proof_contains_file():
+        proof = live_sources(load_config(repo_root=root), load_registry())
+        return any(doc == document_id('ws-a', path.name) for _, doc, *_ in proof.dependency_texts())
+
+    rows = report()
+    assert rows[path.name]['state'] == rows['native.pdf']['state'] == rows['docs/declared.md']['state'] == 'indexed'
+    assert rows[other.name]['reason'] == 'unreadable_tokens'
+    path.write_bytes(opaque)
+    assert cmd_sync(Namespace(sync_mode='manual')) == 0
+    entry = report()[path.name]
+    assert entry['state'] == 'left_out' and entry['reason'] == 'unreadable_tokens'
+    assert not entry['needs_attention'] and entry['attempt_cause'] is None and not proof_contains_file()
+    config = _served(root)
+    with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as conn:
+        for table in ('chunks', 'documents'):
+            assert not conn.execute(f'SELECT 1 FROM {table} WHERE source_path=?', (path.name,)).fetchall()
+        refused = file_ledger.read_file(conn, 'ws-a', path.name)
+        assert json.loads(refused.verdict_reader)['unreadable_rule']
+        for exempt in ('docs/declared.md', 'native.pdf'):
+            row = file_ledger.read_file(conn, 'ws-a', exempt)
+            assert 'unreadable_rule' not in json.loads(row.verdict_reader)
+    by_path = build_sources_snapshot(workspace='ws-a', source_path=path.name)
+    assert by_path['sources'][0]['decisions']['entries'][0]['fix'] == entry['fix']
+    line = entry['fix'][entry['fix'].index('!'):]
+    assert line == r'!/keep\[1\].md'
+    for selection in ({'path': path.name}, {'all': True}):
+        capsys.readouterr()
+        assert cmd_sources(Namespace(workspace='ws-a', **selection)) == 0
+        shown = capsys.readouterr().out
+        assert 'almost entirely unreadable tokens' in shown and line in shown
+    pattern([line])
+    rows = report()
+    assert rows[path.name]['state'] == 'indexed' and rows[other.name]['state'] == 'left_out'
+    assert proof_contains_file()
+    with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as conn:
+        kept = file_ledger.read_file(conn, 'ws-a', path.name)
+        assert kept.verdict_fingerprint == refused.verdict_fingerprint and kept.verdict_reader != refused.verdict_reader
+    pattern([])
+    assert report()[path.name]['reason'] == 'unreadable_tokens'
+
+
 def _private_candidate(root: Path) -> Path:
     """A copy of the served index as a candidate generation that is never published."""
     index_path = load_config(repo_root=root).index_path
@@ -355,12 +432,14 @@ def test_a_confirmed_refusal_takes_its_new_owner_before_the_walk_supplies_its_se
     work = _Workspace(tmp_path, {key: b'   \n', 'other.md': _NOTE}, stanza=_DISCOVERY)
     original = work.row(key)
     assert (original.verdict, original.lane, original.source_name) == ('left_out', 'discovered', None)
-    for owner in ('first', 'replacement'):
+    # Discovery's reader applies the content rule. The first declaration must
+    # reread those bytes; moving between like declarations can confirm them.
+    for owner, expected in [('first', 'left_out'), ('replacement', 'reused')]:
         work.declare(_DISCOVERY + f'[[workspace."ws-a".sources]]\nname="{owner}"\npath="notes"\nfiles=["*"]\n')
         with work.connect() as conn:
             result = file_ingest.ingest_file(work.config, work.sources()[owner], work.root / key, conn=conn, embed=_embed)
         row = work.row(key)
-        assert (result.action, row.verdict, row.verdict_fingerprint) == ('reused', 'left_out', original.verdict_fingerprint)
+        assert (result.action, row.verdict, row.verdict_fingerprint) == (expected, 'left_out', original.verdict_fingerprint)
         assert (row.lane, row.source_name, row.selected_as, row.selectors) == ('declared', owner, None, '[]')
         # Only the policy walk knows which spelling and declarations reached it.
         assert work.apply_policy(_NOW).applied

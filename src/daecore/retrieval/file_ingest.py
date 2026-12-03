@@ -153,8 +153,21 @@ class FileRun:
         return self.decoder.__exit__(*exc)
 
 
+def _operator_included(config, source, key, rules):
+    if source is None or source.origin != 'discovered':
+        return False
+    if rules is None:
+        if not config.ignore_patterns:
+            return False
+        from daecore.ignore_policy import WorkspaceIgnore
+
+        rules = WorkspaceIgnore(config.repo_root, config.ignore_patterns)
+    return rules.operator_includes(key)
+
+
 def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | None = None,
-                history=None, run: FileRun | None = None, checked_geometry=None, watched_edit=False) -> IngestResult:
+                history=None, run: FileRun | None = None, checked_geometry=None, watched_edit=False,
+                ignore_rules=None) -> IngestResult:
     """Bring one file's ledger row and passages up to the file as it is now.
 
     ``source`` is the declaration or discovered source that owns the file, or None when no lane takes it any
@@ -180,7 +193,7 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
         file_passages.check_index_contracts(conn, geometry)
     step = _Step(conn, config, source, build_source.normalize_source_path(path, config.repo_root),
                  now or datetime.now(UTC), history=history, git_state=run.git_state if run is not None else None,
-                 watched_edit=watched_edit)
+                 watched_edit=watched_edit, ignore_rules=ignore_rules)
     if source is None:
         return step.withdraw()
     try:
@@ -222,7 +235,7 @@ def decoder_wait(source, key):
     return packed_files.reader_for(source, key).decoded and reading_paused()
 
 
-def read_document(config, source, path, *, corpus, run=None, date_cache=None):
+def read_document(config, source, path, *, corpus, run=None, date_cache=None, ignore_rules=None):
     """The document one eligible file gives as it is now, read once through the checked reader as the ingestion step
     reads it, with nothing written; None when it gives none.
 
@@ -250,7 +263,8 @@ def read_document(config, source, path, *, corpus, run=None, date_cache=None):
         try:
             read = packed_files.read_file(reader, copy, size=capture.size,
                                           sha256=capture.sha256, source=source, source_path=key,
-                                          workspace_id=workspace_id, reader_identity=reader_id)
+                                          workspace_id=workspace_id, reader_identity=reader_id,
+                                          operator_included=_operator_included(config, source, key, ignore_rules))
         except DocumentLimitExceeded as exc:
             # The step leaves a file out over its own limit, and reads it again after a limit of the moment.
             if is_moment(exc.cause):
@@ -329,13 +343,16 @@ class _Embedding:
 class _Step:
     """One run of the step over one path: the row the ledger held, and the file as it was observed."""
 
-    def __init__(self, conn, config, source, key: str, now: datetime, *, history=None, git_state=None, watched_edit=False):
+    def __init__(self, conn, config, source, key: str, now: datetime, *, history=None, git_state=None, watched_edit=False,
+                 ignore_rules=None):
         self.watched_edit = watched_edit
         self.conn, self.config, self.source, self.key, self.now = conn, config, source, key, now
         self.history, self.git_state = history, git_state
         self.workspace_id = str(config.workspace_id)
         self.row = file_ledger.read_file(conn, self.workspace_id, key)
-        self.reader = ledger_rows.reader_identity(source, key) if source is not None else None
+        self.operator_included = _operator_included(config, source, key, ignore_rules)
+        self.built = ledger_rows.built_under(source, key, operator_included=self.operator_included) if source else {}
+        self.reader = self.built.get('stored_reader')
         self.observed: dict = {}
         self.capture = None
 
@@ -355,7 +372,7 @@ class _Step:
             return row.verdict_fingerprint == capture.sha256 and row.verdict_reader == self.reader
         if row.verdict != 'indexed':
             return False
-        if any(getattr(row, name) != value for name, value in ledger_rows.built_under(self.source, self.key).items()):
+        if any(getattr(row, name) != value for name, value in self.built.items()):
             return False
         return capture.sha256 == row.stored_fingerprint
 
@@ -388,7 +405,7 @@ class _Step:
         def read_and_write(embedding: Embed) -> IngestResult:
             read = packed_files.read_file(reader, copy, size=self.capture.size, sha256=fingerprint, source=self.source,
                                           source_path=self.key, workspace_id=self.workspace_id, geometry=geometry,
-                                          reader_identity=self.reader)
+                                          reader_identity=self.reader, operator_included=self.operator_included)
             passages, document = [], None
             if read.packed is not None:
                 passages, document = packed_files.stored_file(
@@ -398,7 +415,8 @@ class _Step:
                 self.conn, workspace_id=self.workspace_id, source_path=self.key, passages=passages,
                 document=document, embed=embedding,
             )
-            row = self._bound(ledger_rows.file_row(self.config, self.source, self.key, read.outcome, len(change.ids)))
+            row = self._bound(ledger_rows.file_row(self.config, self.source, self.key, read.outcome, len(change.ids),
+                                                   built=self.built))
             self._write(row, change)
             return IngestResult(row.verdict, row, read.outcome.cause)
 

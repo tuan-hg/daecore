@@ -1,6 +1,65 @@
 """Content measurements describe the reader's text independently of its location."""
 
 
+def test_unreadable_rule_uses_inclusive_line_and_character_boundaries_and_keeps_table_rows():
+    from daecore.documents.hygiene import HygieneEvidence
+    from daecore.documents.markdown_reader import read_markdown
+
+    def leaves_out(lines):
+        read = read_markdown('\n'.join(lines).encode(), 'sample.md')
+        return HygieneEvidence.from_reader(read).almost_entirely_unreadable()
+
+    for token in ('0123456789abcdef', 'a1234567-1234-5678-abcd-123456789abc', '0x123abc',
+                  'Zz19' * 8, '\x1b[m'):
+        assert leaves_out([token] * 5)
+    for plain in ('a123456789bcdef', '0xabcde', 'Zz19' * 7 + 'Zz1', '9' * 40,
+                  'ordinaryword' * 8, 'Keep the approved checksum: 0123456789abcdef'):
+        assert not leaves_out([plain] * 20)
+    # Eighteen marked characters out of thirty, including the trailing spaces.
+    line = '0x1234567890abcdef' + ' ' * 12
+    assert leaves_out([line] * 5)
+    assert not leaves_out([line + ' '] * 5)
+    assert not leaves_out([line] * 4 + ['', '   '])
+    table = '| 0123456789abcdef |'
+    assert leaves_out([line] * 19 + [table])
+    assert not leaves_out([line] * 18 + [table] * 2)
+
+
+def test_full_digests_with_a_note_of_three_words_stay_readable():
+    """An authored list of digests keeps its notes searchable; bare digests with a label or two are still left out."""
+    import hashlib
+
+    from daecore.documents.hygiene import HygieneEvidence
+    from daecore.documents.markdown_reader import read_markdown
+
+    def leaves_out(lines):
+        read = read_markdown('\n'.join(lines).encode(), 'checksums.md')
+        return HygieneEvidence.from_reader(read).almost_entirely_unreadable()
+
+    notes = ('Signed release for Linux.', 'Revoked after key rotation.', 'Mirror of the Windows build.',
+             'Nightly build, not signed.', 'Replaced by the next release.')
+    digests = [hashlib.sha256(note.encode()).hexdigest() for note in notes]
+    assert not leaves_out([f'{digest} {note}' for digest, note in zip(digests, notes, strict=True)])
+    assert leaves_out([f'{digest} Linux build' for digest in digests])
+
+
+def test_numeric_measurements_and_delimited_table_contents_stay_readable():
+    from daecore.documents.hygiene import HygieneEvidence
+    from daecore.documents.readers import file_reader
+
+    token = '0123456789abcdef'
+    border = '================  ================'
+    for name, lines in (
+        ('data.md', ['1.234567890123456e12', '+12345678901234567890123456789012E-42'] * 22),
+        ('grid.rst', [border, 'identifier        checksum', border, *[f'{token}  {token}'] * 80, border]),
+        ('cells.adoc', ['|===', '|multi-line cell', *[token] * 80, '|===']),
+        ('grid.md', ['key | value', '--- | ---', *[f'{token} | {token}'] * 80]),
+    ):
+        result = file_reader(name, declared=False).read('\n'.join(lines).encode(), name, {})
+        features = HygieneEvidence.from_reader(result).features
+        assert (features['unreadable_lines'], features['line_count']) == (0, len(lines)), name
+
+
 def test_equal_units_ignore_spacing_but_keep_case_and_punctuation():
     from daecore.documents.hygiene import unit_fingerprint
 

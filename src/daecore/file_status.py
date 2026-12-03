@@ -26,6 +26,7 @@ _CODE_TEXT = {
     'file_limit': 'file is larger than the size limit',
     'not_local': 'file is not on this device',
     'empty': 'file has no text',
+    'unreadable_tokens': 'almost entirely unreadable tokens',
 }
 
 

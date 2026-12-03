@@ -703,6 +703,8 @@ class Survey:
     anchors: dict[str, tuple[str, str]] = field(default_factory=dict)
     unresolved_claims: dict[str, list[UnresolvedClaim]] = field(default_factory=dict)
     inaccessible: dict[str, str] = field(default_factory=dict)  # subtrees whose directory listing actually failed
+    # The same operator-pattern matcher the walk used, including each repository's case rule.
+    ignore_rules: WorkspaceIgnore | None = field(default=None, compare=False, repr=False)
 
     @cached_property
     def _claim_scopes(self) -> dict[str, dict[str, str]]:
@@ -1086,7 +1088,7 @@ class SurveyWalk:
                       self.ignore_rules.ignore_files() if self.ignore_rules is not None else (),
                       tuple(declaration.name for declaration, _, _ in self.declared),
                       selectors,
-                      anchors, self.claims, self.inaccessible)
+                      anchors, self.claims, self.inaccessible, self.ignore_rules)
 
 
 def _discovery_observation(item: DiscoveredFile, root: Path) -> Observed:

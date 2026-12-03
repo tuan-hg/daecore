@@ -52,14 +52,15 @@ def lane_of(source) -> tuple[str, str | None]:
     return 'declared', source.name
 
 
-def built_under(source, source_path: str) -> dict[str, str | None]:
+def built_under(source, source_path: str, *, operator_included=False) -> dict[str, str | None]:
     """What a file's stored passages are built under besides its bytes: reader, lane, source and parser options."""
     lane, name = lane_of(source)
-    return {'stored_reader': reader_identity(source, source_path), 'stored_lane': lane, 'stored_source_name': name,
+    return {'stored_reader': reader_identity(source, source_path, operator_included=operator_included),
+            'stored_lane': lane, 'stored_source_name': name,
             'stored_parser_options': canonical_json(dict(source.parser_options or {}))}
 
 
-def reader_identity(source, source_path: str) -> str:
+def reader_identity(source, source_path: str, *, operator_included=False) -> str:
     """The reader a file is read with: its document reader, the readers' contract and the options, and a native
     document's decoder.
 
@@ -69,12 +70,15 @@ def reader_identity(source, source_path: str) -> str:
     """
     from daecore.document_extraction.level import decoder_identity
     from daecore.document_extraction.providers import document_format
+    from daecore.documents.hygiene import UNREADABLE_RULE
     from daecore.documents.readers import READER_CONTRACT_VERSION
-    from daecore.retrieval.packed_files import reader_for
+    from daecore.retrieval.packed_files import discovered_text, reader_for
 
     options = dict(source.parser_options or {})
     named = {'options': options} if options else {}
     reader = reader_for(source, source_path)
+    if discovered_text(source, reader):
+        named.update(unreadable_rule=UNREADABLE_RULE, operator_included=operator_included)
     decoder = ({'decoder': decoder_identity(document_format(PurePosixPath(source_path).suffix))}
                if reader.decoded else {})
     return canonical_json({'reader': reader.name, 'contract': READER_CONTRACT_VERSION, **decoder, **named})
@@ -98,22 +102,22 @@ def _notes(outcome) -> str | None:
     return canonical_json(notes) if notes else None
 
 
-def file_row(config, source, source_path: str, outcome, passage_count: int) -> LedgerFile:
+def file_row(config, source, source_path: str, outcome, passage_count: int, *, built) -> LedgerFile:
     """The row for one file a route read, given how many distinct passages it now stores for it."""
-    return stamped(_decided_row(config, source, source_path, outcome, passage_count),
+    return stamped(_decided_row(config, source, source_path, outcome, passage_count, built),
                    getattr(outcome, 'input_stamp', None))
 
 
-def _decided_row(config, source, source_path: str, outcome, passage_count: int) -> LedgerFile:
+def _decided_row(config, source, source_path: str, outcome, passage_count: int, built) -> LedgerFile:
     workspace_id = str(config.workspace_id or '')
     lane, name = lane_of(source)
-    reader = reader_identity(source, source_path)
+    reader = built['stored_reader']
     # The completed read's digest. A refusal based only on metadata has none.
     fingerprint = outcome.input_content_hash
     if passage_count:
         return LedgerFile(
             workspace_id, source_path, lane, name, stored_fingerprint=fingerprint,
-            **built_under(source, source_path), passage_count=passage_count, notes=_notes(outcome),
+            **built, passage_count=passage_count, notes=_notes(outcome),
             verdict='indexed', reason=outcome.disposition, detail=outcome.reason,
             verdict_fingerprint=fingerprint, verdict_reader=reader,
         )

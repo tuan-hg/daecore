@@ -74,8 +74,21 @@ def _file_entry(item):
                  'held': 'removal on hold: run daecore sync to continue'}[item['pending']]
     if not cause and item['state'] == 'not_indexed_yet':
         cause = 'queued'
-    return dict(item, kind='file', cause=cause, notes=notes, read_notes=read_notes,
-                fix=FIXABLE_REFUSAL_REASONS.get(item['reason']) if item['state'] == 'left_out' else None)
+    fix = None
+    if item['state'] == 'left_out':
+        if item['reason'] == 'unreadable_tokens':
+            from daecore.storage.index.hygiene_review import literal_ignore_line
+
+            literal = literal_ignore_line(item['source_path'])
+            instruction = 'To include this file, add this workspace ignore pattern'
+            if '\n' in literal or '\r' in literal:
+                # The matcher reads one pattern per line. An inclusion can match the break with one wildcard.
+                literal = literal.replace('\n', '?').replace('\r', '?')
+                instruction += ' (each line break in the name matches any single character)'
+            fix = f'{instruction}: !{literal}'
+        else:
+            fix = FIXABLE_REFUSAL_REASONS.get(item['reason'])
+    return dict(item, kind='file', cause=cause, notes=notes, read_notes=read_notes, fix=fix)
 
 
 def _decisions(rows, *, source_path, include_all):

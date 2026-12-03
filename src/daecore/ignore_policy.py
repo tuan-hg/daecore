@@ -856,6 +856,7 @@ class WorkspaceIgnore(_FolderChecks):
     def __init__(self, root: Path, patterns: Sequence[str] = ()) -> None:
         self._root = Path(os.path.abspath(root))
         self._text = '\n'.join(patterns)
+        self._has_inclusions = any(line.removeprefix('\ufeff').startswith('!') for line in patterns)
         self._patterns: dict[bool, IgnoreRules] = {}
         self._excluded_folders: dict[str, bool] = {}
         self._read: dict[str, tuple[bool, str | None]] = {}
@@ -955,6 +956,14 @@ class WorkspaceIgnore(_FolderChecks):
         if match is None and rules.repository is not None:
             match = rules.rules.match(rules.repository_path(path), is_dir=is_dir)
         return match
+
+    def operator_includes(self, rel_path: str) -> bool:
+        """Whether the operator's winning TOML line explicitly includes this eligible file."""
+        if not self._has_inclusions:
+            return False
+        path = _normalized(rel_path)
+        rules = self._folder_rules(path.rpartition('/')[0])
+        return self._toml_rules(rules.ignore_case).decide(path, is_dir=False) is False
 
     def exclusion_rule(self, rel_path: str) -> dict | None:
         """Explain the same winning rule as a walk, including an excluded ancestor."""

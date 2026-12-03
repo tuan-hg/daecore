@@ -209,8 +209,8 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
     gone: dict[str, str] = {}
 
     @lru_cache(maxsize=128)
-    def built_under(name, suffix):
-        return ledger_rows.built_under(sources[name], 'file' + suffix)
+    def built_under(name, suffix, operator_included):
+        return ledger_rows.built_under(sources[name], 'file' + suffix, operator_included=operator_included)
 
     for key, facts, names, row in _paired(survey.entries(), file_ledger.iter_files(conn, workspace_id)):
         if not facts and row is None:
@@ -245,7 +245,12 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
         selection = (seen.lane, seen.source_name, seen.spelling, selectors)
         if row is not None and (row.lane, row.source_name, row.selected_as, row.selectors) != selection:
             owned[key] = selection
-        reason = _changed(row, seen, built_under, key, now) if row is not None else 'new'
+        if row is None:
+            reason = 'new'
+        else:
+            included = seen.source_name is None and survey.ignore_rules is not None and survey.ignore_rules.operator_includes(key)
+            built = built_under(seen.source_name, eligibility.discovery_suffix(key), included)
+            reason = _changed(row, seen, built, now)
         if reason is None and row is not None and (row.recheck or fingerprint_all):
             reason = _fingerprinted(root, key, file_ledger.file_record(row), seen)
             if reason == 'unreadable':
@@ -282,12 +287,11 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
     return _Comparison(result, new, marks, woken, settled, owned)
 
 
-def _changed(row: LedgerFile, seen, built_under, key: str, now: datetime) -> str | None:
+def _changed(row: LedgerFile, seen, built, now: datetime) -> str | None:
     """Why a file the survey saw must be read again, from metadata alone; None when its row still holds."""
     if (row.lane, row.source_name) != (seen.lane, seen.source_name):
         return 'owner'
     stamp = (seen.size, seen.mtime_ns, seen.identity)
-    built = built_under(seen.source_name, eligibility.discovery_suffix(key))
     if row.attempt_cause is not None:
         # A failed read waits out its delay unless the file or its reader changed since that attempt.
         if stamp != (row.observed_size, row.observed_mtime_ns, row.observed_identity):
@@ -906,7 +910,8 @@ class _Turns:
         """Read the file under ``source``, or withdraw it when there is none."""
         result = file_ingest.ingest_file(self.config, source, self.root / row.source_path, conn=self.conn,
                                          embed=self.embed, now=self.now, history=self.history, run=self.run,
-                                         checked_geometry=self.checked_geometry, watched_edit=self.watched_edit)
+                                         checked_geometry=self.checked_geometry, watched_edit=self.watched_edit,
+                                         ignore_rules=self.ignore_rules)
         if result.action == 'waiting':
             return None  # Leave this read queued without making the drain take another pass.
         if self.watched_edit and result.action == 'attempt' and result.row.next_attempt_at == result.row.attempted_at:

@@ -24,7 +24,7 @@ def _read_packed(copy, raw):
     name = f'docs/{copy.name}'
     return file_ingest.packed_files.read_file(
         file_reader(name, declared=True), copy, size=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
-        source=SimpleNamespace(parser_options={}), source_path=name, workspace_id='ws-a', geometry=character_geometry())
+        source=SimpleNamespace(origin='declared', parser_options={}), source_path=name, workspace_id='ws-a', geometry=character_geometry())
 
 
 @pytest.mark.parametrize(('limit', 'value', 'cause'), [

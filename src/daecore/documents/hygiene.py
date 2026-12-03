@@ -22,10 +22,26 @@ _UNSPACED = re.compile(r'[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff'
 _OPAQUE = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]|'
                      r'(?<!\w)[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}(?!\w)|'
                      r'\b0[xX][\da-fA-F]{6,}\b|'
-                     r'\b(?=[\da-fA-F]*[a-fA-F])[\da-fA-F]{16,}\b|'
+                     # The exponent of a decimal measurement can also look like a long hex or base64 token.
+                     r'(?<![A-Za-z0-9])(?!\+?\d+[eE][+-]?\d+\b)(?:\b(?=[\da-fA-F]*[a-fA-F])[\da-fA-F]{16,}\b|'
                      r'(?<![A-Za-z0-9+/])(?=[A-Za-z0-9+/]*[A-Za-z])(?=[A-Za-z0-9+/]*[\d+/])'
-                     r'[A-Za-z0-9+/]{32,}={0,2}(?![A-Za-z0-9+/])')
+                     r'[A-Za-z0-9+/]{32,}={0,2}(?![A-Za-z0-9+/]))')
 _TEMPLATE_FIELD = re.compile(r'\b\w*\d\w*\b')
+_TABLE_RULER = re.compile(r'=+(?:[ \t]+=+)+')
+_TABLE_FENCE = re.compile(r'[|,:!]={3,}')
+
+# Percentages are inclusive and compared as integers. Non-empty table rows
+# contribute to the denominator but can never count as unreadable lines.
+_MIN_LINES = 5
+_LINE_PERCENT = 95
+_CHAR_PERCENT = 60
+# A line that also holds this many words outside its unreadable tokens is readable,
+# such as a full digest with its note (operator, 2026-12-03).
+_READABLE_WORDS = 3
+UNREADABLE_RULE = hashlib.sha256(
+    '\n'.join((_OPAQUE.pattern, _TABLE_RULER.pattern, _TABLE_FENCE.pattern,
+               str(_MIN_LINES), str(_LINE_PERCENT), str(_CHAR_PERCENT), str(_READABLE_WORDS))).encode()
+).hexdigest()
 
 
 def unit_fingerprint(text: str) -> bytes:
@@ -47,6 +63,35 @@ def _word_count(line):
     return words
 
 
+def _ruled_table_lines(lines):
+    """Markup tables whose reader gives paragraph units: delimited cells and aligned simple-table columns."""
+    fence = ruler = None
+    opened = border = 0
+    gaps = ()
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if fence is not None:
+            if stripped == fence:
+                yield from range(opened, index + 1)
+                fence = None
+        elif _TABLE_FENCE.fullmatch(stripped):
+            fence, opened = stripped, index
+        if _TABLE_RULER.fullmatch(stripped):
+            layout = line.expandtabs().rstrip()
+            if layout == ruler:
+                yield from range(border, index + 1)
+            ruler, border = layout, index
+            gaps = tuple(m.span() for m in re.finditer(r'(?<==) +(?==)', layout))
+        elif ruler is not None:
+            row = line.expandtabs()
+            for start, end in gaps:
+                if start >= len(row):
+                    break
+                if row[start:end].strip():
+                    ruler = None
+                    break
+
+
 def text_features(text: str, *, table_lines=()) -> dict:
     """Keep the file-wide measurements and the counts behind the review and unreadability rules."""
     lines = text.splitlines()
@@ -63,6 +108,7 @@ def text_features(text: str, *, table_lines=()) -> dict:
     repeated = Counter()
     templates = set()
     protected = set(table_lines)
+    protected.update(_ruled_table_lines(lines))
     pattern_lines = sentences = opaque_chars = unreadable = word_count = 0
     for index, line in enumerate(lines):
         stripped = line.strip()
@@ -88,7 +134,7 @@ def text_features(text: str, *, table_lines=()) -> dict:
         pattern_lines += 1
         marked = sum(m.end() - m.start() for m in _OPAQUE.finditer(stripped))
         opaque_chars += marked
-        unreadable += marked * 5 >= len(line) * 3
+        unreadable += 100 * marked >= len(line) * _CHAR_PERCENT and line_words < _READABLE_WORDS
         sentences += (line_words >= 5 or
                       sum(c.isalpha() for c in _UNSPACED.findall(readable)) >= 8)
         templates.add(' '.join(_TEMPLATE_FIELD.sub('#', _OPAQUE.sub('#', stripped)).casefold().split()))
@@ -116,6 +162,10 @@ class HygieneEvidence:
     features: dict
     units: tuple[bytes, ...]
     spans: bytes
+
+    def almost_entirely_unreadable(self) -> bool:
+        lines = self.features['line_count']
+        return lines >= _MIN_LINES and 100 * self.features['unreadable_lines'] >= _LINE_PERCENT * lines
 
     @classmethod
     def from_reader(cls, result: ReaderResult):
