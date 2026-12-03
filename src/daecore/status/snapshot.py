@@ -9,7 +9,7 @@ from typing import Any
 from daecore import exception_text, file_probe
 from daecore.artifact_observation import ARTIFACT_TIMES
 
-STATUS_SCHEMA_VERSION = 24
+STATUS_SCHEMA_VERSION = 25
 
 # The instants in the daemon's watcher snapshot, as key paths for ``time_utils.shown_times``: status
 # carries the snapshot as ``live_updates``, and sources and sync as ``watcher``.
@@ -22,6 +22,7 @@ LIVE_UPDATE_TIMES = (
 # The instants ``status --json`` shows in local time, epoch numbers and UTC text alike.
 STATUS_TIMES = (
     ('observed_at',), ('daemon', 'started_at'),
+    ('daemon', 'document_review', 'observed_at'), ('daemon', 'document_review', 'retry_at'),
     ('daemon', 'execution_profile', 'verification', 'verified_at'),
     ('daemon', 'execution_profile', 'acceleration_unfinished', 'recorded_at'),
     ('daemon', 'execution_profile', 'pending', 'recorded_at'),
@@ -58,6 +59,7 @@ class DaemonStatus:
     labeling: dict[str, Any] | None = None
     # Each model's live state in the running daemon; None while it is not running.
     models: dict[str, Any] | None = None
+    document_review: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,7 +255,7 @@ def _settings(registry) -> dict[str, Any]:
 def build_status_snapshot(
     *,
     requested_root: Path | str | None = None,
-    inventory: dict[str, Any] | None = None,
+    inventory_reader=None,
     recent_returns: bool = False,
     now: datetime | None = None,
 ) -> SystemStatusSnapshot:
@@ -342,6 +344,7 @@ def build_status_snapshot(
         process_memory=memory,
         labeling=daemon_raw.get('labeling') if alive else None,
         models=dict(daemon_raw['models']) if alive and isinstance(daemon_raw.get('models'), dict) else None,
+        document_review=daemon_raw.get('document_review') if alive else None,
     )
 
     from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
@@ -421,11 +424,20 @@ def build_status_snapshot(
         if maintenance.get("active") and maintenance.get("operation")
         else None
     )
+    if inventory_reader is not None:
+        inventory = inventory_reader.sample(now=now, offline_review=not alive)
+    else:
+        inventory = read_inventory(recent_returns=recent_returns, now=now, offline_review=not alive)
+    corpus = inventory['corpus'].get('data')
+    if alive and corpus is not None:
+        counts = ((daemon.document_review or {}).get('flagged_files') or {})
+        rows = [dict(row, flagged_files=counts.get(row['workspace_id'])) for row in corpus['workspaces']]
+        inventory = {**inventory, 'corpus': {**inventory['corpus'], 'data': {**corpus, 'workspaces': rows}}}
     return SystemStatusSnapshot(
         version=daemon_raw.get('version') or __version__,
         resources=read_resources(Path(lifecycle.daecore_home)),
         tool_usage=read_usage(Path(lifecycle.daecore_home)),
-        inventory=inventory if inventory is not None else read_inventory(recent_returns=recent_returns, now=now),
+        inventory=inventory,
         observed_at=now.isoformat(),
         operations=read_operation_status(),
         live_updates=dict(daemon_raw.get('live_updates') or {}),

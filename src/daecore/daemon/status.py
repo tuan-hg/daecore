@@ -152,6 +152,7 @@ def build_snapshot(
         "execution_profile": execution_profile,
         # Live per-model state exists only in a running daemon.
         "models": models,
+        "document_review": _mapping(health.get('document_review')) if isinstance(health, dict) else None,
         **({'labeling': health['labeling']} if isinstance(health, dict) and 'labeling' in health else {}),
         "attachments": attachments,
         "readiness": readiness,

@@ -335,7 +335,17 @@ class Readiness(TypedDict):
     index: str
 
 
+class WorkspaceFiles(TypedDict):
+    workspace: str
+    out_of_date: int | None
+    not_indexed_yet: int | None
+    left_out: int | None
+    flagged_files: int | None
+    offer_cleanup: NotRequired[Literal[True]]
+
+
 class ContentCounts(TypedDict):
+    workspace_files: NotRequired[list[WorkspaceFiles]]
     corpus_chunks: int | None
     current_memories: int | None
 

@@ -319,13 +319,15 @@ Exit codes: 0 success; 1 failed; 2 invalid usage; 4 some parts could not be read
 
 Show connected sources and which files each workspace includes
 
+Each workspace shows up to ten file or folder rows, with problems first. Use --review for the files behind each suggestion count, or --path to check a file or folder against the current rules.
+
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
 | `-w, --workspace WORKSPACE` | Workspace name or NAME@SUFFIX (default: all workspaces) |
 | `--review` | Show suggested exclusions and their evidence |
 | `--test-ignore LINE` | Preview one candidate ignore line per option without saving changes |
-| `--path PATH` | Show one file's stored state and current eligibility; relative to the current folder, or to the workspace root with -w |
+| `--path PATH` | Show the current rule for a file or folder and any recorded file state. Paths are relative to the current folder, or to the workspace root with -w |
 | `--all` | Show all recorded file decisions and unlisted folders; requires -w WORKSPACE |
 | `-v, --verbose` | Also show source folders and connection details |
 | `--json` | Emit a JSON result |

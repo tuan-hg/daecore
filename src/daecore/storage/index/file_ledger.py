@@ -569,14 +569,16 @@ def file_warning_counts(conn, workspace_ids, *, fixable_reasons, overdue_before:
     return dict(fixable_files=fixable, overdue_files=overdue)
 
 
-def file_state_counts(conn, workspace_ids) -> dict[str, dict]:
+def file_state_counts(conn, workspace_ids) -> dict[str, dict | None]:
     """Count states for the requested workspaces, including those with no searchable passages."""
-    query = f"""SELECT workspace_id, {_FILE_STATE} AS state, COUNT(*)
-                FROM ledger_files WHERE workspace_id IN (SELECT value FROM json_each(?))
-                GROUP BY workspace_id, state"""
-    counts = {scope: dict(indexed=0, out_of_date=0, not_indexed_yet=0, left_out=0)
-              for scope in workspace_ids}
+    query = f"""SELECT w.workspace_id, {_FILE_STATE} AS state, COUNT(f.source_path)
+                FROM ledger_workspaces w LEFT JOIN ledger_files f USING(workspace_id)
+                WHERE w.workspace_id IN (SELECT value FROM json_each(?))
+                GROUP BY w.workspace_id, state"""
+    counts = dict.fromkeys(workspace_ids)
     for scope, state, files in conn.execute(query, (json.dumps(list(counts)),)):
+        if counts[scope] is None:
+            counts[scope] = dict(indexed=0, out_of_date=0, not_indexed_yet=0, left_out=0)
         counts[scope][state] = files
     return counts
 

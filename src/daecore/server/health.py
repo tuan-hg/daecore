@@ -18,14 +18,13 @@ from daecore.server.auth_gate import (
     refusal_snapshot,
 )
 from daecore.server.lifecycle import existing_context, get_context
-from daecore.server.review_health import ReviewHealth
+from daecore.server.review_health import document_review
 
 # ---------------------------------------------------------------------------
 # Health snapshot — /health endpoint payload builder
 # ---------------------------------------------------------------------------
 
 _ACCEL_INFO_CACHE: dict | None = None
-_REVIEW_HEALTH = ReviewHealth()
 
 _ACCEL_INFO_DONE = False
 
@@ -312,7 +311,7 @@ def build_health_snapshot(*, include_private: bool = True) -> dict:
     in_flight = _in_flight()
     readiness_block = _readiness_block()
     posture_block = _posture_block()
-    review = None if _locked.locked else _REVIEW_HEALTH.observe(context)
+    review = None if _locked.locked else document_review.observe(context)
 
     return {
         **identity,

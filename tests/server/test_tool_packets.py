@@ -338,7 +338,7 @@ def test_responses_name_references_by_short_forms_that_stay_unambiguous():
         'content': first, 'expanded_bodies': {solo: solo}, 'root': 'docs/guide.md',
         'links': [{'from': first, 'to': solo, 'owner': 'body', 'moved_to': solo, 'written': second}],
         'source_path': solo, 'section_path': first, 'heading': [first, second], 'title': first,
-        'context': {'parent': {'content': first}},
+        'context': {'section': {'content': first}},
         'metadata': {'id': first, 'target_id': second, first: solo, 'expanded_bodies': {first: second}},
         'provenance': {'id': first, 'source_path': solo},
     }
@@ -697,13 +697,13 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
     reference, related = corp_ref('inspection') if field == 'occurrence' else mem_ref('inspection'), mem_ref('prior')
     sibling = corp_ref('neighbor')
     bodies = ['Primary line one\n<primary> line two', 'Earlier exact wording',
-              'Parent excerpt', 'Neighbor excerpt']
+              'Section excerpt', 'Neighbor excerpt']
     payload = {
         'kind': 'evidence_inspection', 'id': reference, 'lane': lane,
         field: {'id': reference, 'content': bodies[0], 'workspace_id': 'one',
                 'recorded_at': '2026-01-01T00:00:00Z', 'time_basis': 'recorded' if field == 'record' else 'first_indexed'},
         'expanded_bodies': {related: bodies[1]},
-        'context': {'parent': {'content': bodies[2]}, 'siblings': [{'id': sibling, 'content': bodies[3]}]},
+        'context': {'section': {'content': bodies[2]}, 'siblings': [{'id': sibling, 'content': bodies[3]}]},
     }
     if field == 'occurrence':
         payload['source_note'] = 'An indexed snapshot; use host tools to check the actual source.'
@@ -713,7 +713,7 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
         payload['read_facts'] = {'current': True}
     payload[field]['title'] = related
     payload[field]['metadata'] = {'id': related, related: sibling}
-    payload['context']['source_path'] = related
+    payload['context']['section_path'] = related
     before = deepcopy(payload)
     pending = inspection_result(outcome='served', duration_ms=0., inspection=payload)
     # Each lane renders its own bodies: a memory's earlier wording, a passage's surroundings.
@@ -729,12 +729,12 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
     assert details[field]['content'] == bodies[0]
     assert details[field]['title'] == related
     assert details[field]['metadata'] == payload[field]['metadata']
-    assert details['context']['source_path'] == related
+    assert details['context']['section_path'] == related
     if field == 'occurrence':
         assert details['source_note'] == payload['source_note']
         assert details[field]['source_path'] == 'docs/two  spaces.md'
         assert details[field]['workspace_root'] == 'C:/work/one'
-    assert details['context']['parent'] == {'content': bodies[2]}
+    assert details['context']['section'] == {'content': bodies[2]}
     for body in bodies[:2] if field == 'record' else [bodies[0], *bodies[2:]]:
         assert _text(result).count(json.dumps(body, ensure_ascii=False)[1:-1]) == 1
     reply = json.loads(_text(result))
@@ -1242,6 +1242,7 @@ def test_health_packets_report_state_without_failing_the_call(index_present, mon
 
     server, toml_path = _health_server(index_present)
     try:
+        monkeypatch.setattr(serving_context(), 'run_background', lambda name, task: task() is None)
         result = server_tools_admin.health(include=['telemetry'])
         packet = _checked(server_tools_admin.health, result, tool='health')
         readiness = parse_health_readiness(result.meta[HEALTH_READINESS_META_KEY])
@@ -1256,7 +1257,12 @@ def test_health_packets_report_state_without_failing_the_call(index_present, mon
             assert set(packet['models']) == {'embedder', 'reranker'}
             # Stored as epoch seconds, shown as the request calendar shows times.
             assert packet['index']['indexed_at'] == '2023-11-14T22:13:20+00:00'
-            assert packet['content'] == {'corpus_chunks': 0, 'current_memories': 0}
+            # No build has walked the workspace yet, so its file states are unknown rather than zero.
+            assert packet['content'] == {
+                'corpus_chunks': 0, 'current_memories': 0,
+                'workspace_files': [{'workspace': 'test', 'out_of_date': None, 'not_indexed_yet': None,
+                                     'left_out': None, 'flagged_files': 0}],
+            }
             assert packet['memory_search'] == {'pending_updates': 0, 'failed_updates': 0}
             assert not {'identity', 'components', 'caches', 'population'} & packet.keys()
             assert packet['capacity']['working_set_bytes'] is None

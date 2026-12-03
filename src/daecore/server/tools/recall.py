@@ -176,13 +176,13 @@ def recall(
     wrong; verify advice that depends on them before following it.
     `links` names a memory's
     `cites`, `points_to` and `mentions`, `file_links` the links in a passage's file.
+    `also_in` counts other files with the same text under these filters and
+    shows up to three, with their workspace and path.
     `workspace` and `origin_workspaces` name origins, not where an item
     applies. `relevance` `low_confidence` means no item met the threshold,
     and `below_relevance_threshold` marks one below it; with `unconfirmed`
     or `unconfirmed_no_reranker`, judge the items yourself;
-    `next` suggests calls, each with a `reason`: an exact `browse` search
-    after a weak match, a full 20 without a cursor or a cursor's last page,
-    `inspect` for results marked corrected or shortened.
+    `next` suggests calls, each with the `reason` to make it.
     `pending` marks a memory saved moments ago and not yet searchable. An
     empty result does not prove absence.
 

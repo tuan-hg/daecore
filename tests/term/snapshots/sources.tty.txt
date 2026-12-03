@@ -6,6 +6,7 @@ Workspace
 Needs attention
   ▲ notes/scan.pdf — Left out · no extractable text
     fix: Convert the file to a supported format.
+    2 files · copy · `daecore sources --review` for details
 
 Agent memory
   Claude Code · Atlas  connected · 200 memories

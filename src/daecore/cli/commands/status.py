@@ -596,10 +596,14 @@ def render_status(snapshot, *, verbose=False, stream=None):
         elif workspace['availability'] != 'available':
             detail += f" {dot} {workspace['availability'].replace('_', ' ')}"
         elif corpus is not None:
-            states = count.get('state_counts', {})
-            detail += f" {dot} " + f" {dot} ".join(
-                f"{states.get(state, 0):,} {state.replace('_', ' ')}"
-                for state in ('out_of_date', 'not_indexed_yet', 'left_out'))
+            states = count.get('state_counts')
+            if states is None:
+                detail += f" {dot} file state counts unknown"
+            else:
+                for state in ('out_of_date', 'not_indexed_yet', 'left_out'):
+                    detail += f" {dot} {states[state]:,} {state.replace('_', ' ')}"
+            flagged = count.get('flagged_files')
+            detail += f" {dot} {flagged:,} flagged for review" if flagged is not None else f" {dot} review count unknown"
         if verbose:
             detail += f" {dot} {Path(workspace['root'])}"
         rows.append((workspace['name'], detail))

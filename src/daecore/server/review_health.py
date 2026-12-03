@@ -1,4 +1,5 @@
 """Dated hygiene counts for authenticated health. Polling never waits for a copy search."""
+import json
 import logging
 import sqlite3
 import threading
@@ -13,7 +14,7 @@ from daecore.storage.index.generations import (
     GenerationSnapshotChangedError,
     capture_generation_snapshot,
 )
-from daecore.storage.index.hygiene_review import flagged_file_count
+from daecore.storage.index.hygiene_review import review_counts
 from daecore.storage.index.key import IndexKeyUnavailable
 from daecore.storage.index.link_revisions import links_revision
 from daecore.storage.index.link_view import IndexLinkView
@@ -46,7 +47,7 @@ class ReviewHealth:
         self.retry = 0.
         self.error = None
 
-    def _failed(self, errors, counts=None):
+    def _failed(self, errors, counts=None, signals=None):
         """Publish under the lock. With no valid revision the next success must count again."""
         now = utc_now()
         current = {ws: (type_name(exc), _index_unavailable(exc)) for ws, exc in errors.items()}
@@ -58,6 +59,7 @@ class ReviewHealth:
         self.retry = time.monotonic() + _RETRY_SECONDS
         self.observation = {'state': 'partial' if counts else 'unknown', 'observed_at': now.isoformat(),
                             'flagged_files': counts or None,
+                            'signal_counts': signals or None,
                             'retry_at': (now + timedelta(seconds=_RETRY_SECONDS)).isoformat()}
         kinds = {kind for kind, _ in current.values()}
         if len(kinds) == 1:
@@ -84,7 +86,7 @@ class ReviewHealth:
             with self.lock:
                 self.key = self.revision = self.error = None
                 self.retry = 0.
-                self.observation = {'observed_at': utc_now().isoformat(), 'flagged_files': {}}
+                self.observation = {'observed_at': utc_now().isoformat(), 'flagged_files': {}, 'signal_counts': {}}
                 return self.observation
         snapshot = capture_generation_snapshot(context.config().index_path)
         roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces}
@@ -111,18 +113,20 @@ class ReviewHealth:
                     revision = links_revision(conn, scopes, view.visibility), tuple(r[0] if r else None for r in epochs)
                     if revision == previous:
                         return
-                    counts, errors = {}, {}
+                    counts, signals, errors = {}, {}, {}
                     for ws in scopes:
                         try:
-                            counts[ws] = flagged_file_count(conn, ws, visibility=view.visibility(ws))
+                            counts[ws], signals[ws] = review_counts(conn, ws, visibility=view.visibility(ws))
                         except Exception as exc:  # noqa: BLE001 - account for this scope and finish the others
                             errors[ws] = exc
                     with self.lock:
                         if self.key == key:
+                            _update_offer_counts(counts, claim=False)
                             if errors:
-                                self._failed(errors, counts)
+                                self._failed(errors, counts, signals)
                                 return
-                            self.observation = {'observed_at': utc_now().isoformat(), 'flagged_files': counts}
+                            self.observation = {'observed_at': utc_now().isoformat(), 'flagged_files': counts,
+                                                'signal_counts': signals}
                             self.revision = revision
                             self.error = None
             except Exception as exc:  # noqa: BLE001 - the background worker publishes a failed observation
@@ -145,3 +149,47 @@ class ReviewHealth:
             if not started:
                 self.busy = False
             return self.observation
+
+    def cleanup_offers(self, observation, scopes):
+        """Claim new or increased counts for a live agent reply. HTTP polls never consume an offer."""
+        with self.lock:
+            if observation is None or observation is not self.observation:
+                return set()
+            measured = {ws: n for ws, n in (observation.get('flagged_files') or {}).items() if ws in scopes}
+            return _update_offer_counts(measured, claim=True)
+
+
+def _update_offer_counts(counts, *, claim):
+    """Under the measurement lock, lower counts on observation and raise them only on an agent claim."""
+    from daecore._atomic_file import publish_bytes
+    from daecore.paths import home
+
+    if not counts:
+        return set()
+    receipt = home() / 'document-review-offers.json'
+    try:
+        try:
+            saved = json.loads(receipt.read_bytes())
+        except FileNotFoundError:
+            saved = {}
+        except (ValueError, RecursionError):
+            saved = None
+        previous = {ws: n for ws, n in saved.items() if type(n) is int and n >= 0} if isinstance(saved, dict) else {}
+        updated = previous.copy()
+        offers = set()
+        for ws, n in counts.items():
+            before = previous.get(ws, 0)
+            if n < before:
+                updated[ws] = n
+            elif claim and n > before:
+                updated[ws] = n
+                offers.add(ws)
+        if saved != previous or updated != previous:
+            publish_bytes(receipt, json.dumps(updated, sort_keys=True).encode())
+        return offers
+    except OSError as exc:
+        _LOG.warning('Could not record the document cleanup offer (%s)', type_name(exc))
+        return set()
+
+
+document_review = ReviewHealth()

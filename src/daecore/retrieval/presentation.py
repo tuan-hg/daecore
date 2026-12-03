@@ -1,5 +1,7 @@
 """Small, factual evidence labels for the recall package."""
-from typing import NotRequired, TypedDict
+from typing import Annotated, NotRequired, TypedDict
+
+from pydantic import ConfigDict, Field, with_config
 
 from daecore.classifier.labels import (
     DEFAULT_FOCUS,
@@ -12,6 +14,7 @@ from daecore.classifier.labels import (
     strict_roles,
 )
 from daecore.memory.read_facts import MemoryReadFacts
+from daecore.retrieval._contract_primitives import OTHER_FILES_SHOWN
 from daecore.time_utils import Calendar
 
 # The longest heading path a recall item shows before cutting it.
@@ -23,9 +26,15 @@ class FileLocation(TypedDict):
     source_path: str
 
 
+@with_config(ConfigDict(json_schema_extra={'allOf': [
+    {'if': {'properties': {'count': {'const': n} if n < OTHER_FILES_SHOWN else {'minimum': n}}},
+     'then': {'properties': {'files': {'minItems': n, 'maxItems': n}}}}
+    for n in range(1, OTHER_FILES_SHOWN + 1)
+]}))
 class OtherLocations(TypedDict):
-    count: int
-    files: list[FileLocation]
+    count: Annotated[int, Field(ge=1)]
+    files: Annotated[list[FileLocation], Field(min_length=1, max_length=OTHER_FILES_SHOWN,
+                                               json_schema_extra={'uniqueItems': True})]
 
 
 class PresentedEvidence(MemoryReadFacts):

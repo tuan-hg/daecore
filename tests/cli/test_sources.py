@@ -102,6 +102,137 @@ def test_private_health_counts_one_file_once_when_it_has_several_suggestions(sou
     assert observation.observe(context)['flagged_files'] == {'ws-alpha': 2}
 
 
+def test_sources_counts_files_per_signal_after_attention_rows(source_home, capsys, monkeypatch):
+    from contextlib import closing
+
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.storage.index.document_writers import write_document
+    from tests._helpers.hygiene import measured_markdown
+
+    home, _ = source_home
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        for path in ('first.md', 'second.md', 'third.md'):
+            write_document(conn, measured_markdown('ws-alpha', path, read_markdown(b'One short rule.', path)))
+        from daecore.time_utils import utc_now
+
+        file_ledger.write_files(conn, [LedgerFile('ws-alpha', 'queued.md', 'discovered', pending='read',
+                                                  queued_at=utc_now().isoformat())])
+        conn.commit()
+    row, = build_sources_snapshot(workspace='Alpha')['sources']
+    assert row['suggestions'] == {'nearly_empty': 3, 'copy': 2}
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'sources', '-w', 'Alpha'])
+    with pytest.raises(SystemExit) as done:
+        main()
+    output = capsys.readouterr().out
+    assert done.value.code == 0
+    assert output.index('queued.md') < output.index('nearly empty')
+    assert output.count('daecore sources --review') == 2
+
+
+def test_status_counts_flagged_files_in_an_offline_workspace(source_home, capsys, monkeypatch):
+    from contextlib import closing
+
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.storage.index.document_writers import write_document
+    from tests._helpers.hygiene import measured_markdown
+
+    home, root = source_home
+    second = root.with_name('other-workspace')
+    second.mkdir()
+    register_workspace(WorkspaceEntry('ws-beta', 'Beta', str(second)))
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        write_document(conn, measured_markdown('ws-alpha', 'rule.md', read_markdown(b'Short rule.', 'rule.md')))
+        conn.commit()
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'status', '--json'])
+    with pytest.raises(SystemExit):
+        main()
+    snapshot = json.loads(capsys.readouterr().out)
+    by_id = {row['workspace_id']: row for row in snapshot['inventory']['corpus']['data']['workspaces']}
+    assert by_id['ws-alpha']['flagged_files'] == 1
+    assert by_id['ws-beta']['flagged_files'] == 0
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'status'])
+    with pytest.raises(SystemExit):
+        main()
+    assert '1 flagged for review' in ' '.join(capsys.readouterr().out.split())
+
+
+def test_cleanup_offers_survive_restart_and_only_a_measured_increase_renews_them(source_home):
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.server.review_health import ReviewHealth
+    from daecore.storage.index.document_writers import write_document
+    from tests._helpers.hygiene import measured_markdown
+
+    home, _ = source_home
+    context = SimpleNamespace(config=lambda: SimpleNamespace(index_path=home / 'index.db'),
+                              run_background=lambda name, read: read() is None)
+
+    def offers():
+        observer = ReviewHealth()
+        observation = observer.observe(context)
+        assert observer.observe(context) == observation
+        return observer.cleanup_offers(observation, ('ws-alpha',))
+
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        for path in ('first.md', 'second.md'):
+            write_document(conn, measured_markdown('ws-alpha', path, read_markdown(b'Short rule.', path)))
+            conn.commit()
+            assert offers() == {'ws-alpha'}
+            assert offers() == set()
+        conn.execute('DELETE FROM document_hygiene')
+        conn.commit()
+        observer = ReviewHealth()
+        assert observer.observe(context)['flagged_files'] == {'ws-alpha': 0}
+        write_document(conn, measured_markdown('ws-alpha', 'third.md', read_markdown(b'Short.', 'third.md')))
+        conn.commit()
+        assert offers() == {'ws-alpha'}
+
+
+@pytest.mark.parametrize(('damaged', 'kept'), [
+    (b'broken', {}), (b'[]', {}), (b'{"other":3,"bad":true}', {'other': 3}),
+])
+def test_damaged_offer_counts_are_repaired(source_home, damaged, kept):
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.server.review_health import ReviewHealth
+    from daecore.storage.index.document_writers import write_document
+    from tests._helpers.hygiene import measured_markdown
+
+    home, _ = source_home
+    receipt = home / 'document-review-offers.json'
+    receipt.write_bytes(damaged)
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        write_document(conn, measured_markdown('ws-alpha', 'rule.md', read_markdown(b'Short rule.', 'rule.md')))
+        conn.commit()
+    observer = ReviewHealth()
+    context = SimpleNamespace(config=lambda: SimpleNamespace(index_path=home / 'index.db'),
+                              run_background=lambda name, read: read() is None)
+    observation = observer.observe(context)
+    assert observer.cleanup_offers(observation, ('ws-alpha',)) == {'ws-alpha'}
+    assert json.loads(receipt.read_bytes()) == {**kept, 'ws-alpha': 1}
+    assert not observer.cleanup_offers(observation, ('ws-alpha',))
+
+
+def test_status_without_an_index_marks_workspace_counts_unknown(source_home, monkeypatch, capsys):
+    home, _ = source_home
+    (home / 'index.db').rename(home / 'unused.db')
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'status', '--json'])
+    with pytest.raises(SystemExit):
+        main()
+    corpus = json.loads(capsys.readouterr().out)['inventory']['corpus']['data']
+    row, = corpus['workspaces']
+    assert row['workspace_id'] == 'ws-alpha' and row['state_counts'] is None and row['flagged_files'] is None
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'status'])
+    with pytest.raises(SystemExit):
+        main()
+    report = ' '.join(capsys.readouterr().out.split())
+    assert 'file state counts unknown' in report and '0 out of date' not in report
+
+
 def test_failed_review_measurement_is_unknown_until_a_success(source_home, monkeypatch, caplog):
     from contextlib import closing
     from datetime import datetime
@@ -805,7 +936,7 @@ def test_paths_and_status_read_the_same_file_states_even_without_searchable_pass
         args.json = True
         assert cmd_sources(args) == exit_code
         result = json.loads(capsys.readouterr().out)
-        assert result['schema_version'] == 6
+        assert result['schema_version'] == 7
         item, = result['sources'][0]['decisions']['entries']
         assert (item['kind'], item['state'], item['source_path']) == ('file', state, row.source_path)
         if row.notes:
@@ -865,6 +996,7 @@ def test_path_reports_the_winning_ignore_pattern_including_the_folder_it_pruned(
     for path in ('docs/raw/data.md', 'docs/private.md', 'docs/visible.md'):
         (root / path).write_text('content', encoding='utf-8')
     for path, source, pattern, matched in (
+        ('docs/raw', str(root / 'docs/.gitignore'), 'raw/', 'docs/raw'),
         ('docs/raw/data.md', str(root / 'docs/.gitignore'), 'raw/', 'docs/raw'),
         ('docs/private.md', 'daecore.toml', 'private.md', 'docs/private.md'),
     ):
@@ -874,6 +1006,18 @@ def test_path_reports_the_winning_ignore_pattern_including_the_folder_it_pruned(
         assert observed['eligibility']['ignore_rule'] == dict(source=source, pattern=pattern, path=matched)
     eligible = build_sources_snapshot(workspace='Alpha', source_path='docs/visible.md')['sources'][0]['eligibility']
     assert eligible['lane'] == 'discovered' and 'ignore_rule' not in eligible
+
+
+def test_an_ignored_folder_in_a_workspace_awaiting_build_names_its_rule(source_home, tmp_path):
+    home, _ = source_home
+    root = tmp_path / 'first-build'
+    (root / 'docs').mkdir(parents=True)
+    with (home / 'daecore.toml').open('a', encoding='utf-8') as authority:
+        authority.write('\n[workspace."ws-new".ignore]\npatterns=["/docs/"]\n')
+    register_workspace(WorkspaceEntry('ws-new', 'New', str(root), availability='catchup'))
+    row, = build_sources_snapshot(workspace='New', source_path='docs')['sources']
+    assert 'path_unavailable' not in row and row['decisions'] is None
+    assert row['eligibility']['ignore_rule'] == {'pattern': '/docs/', 'source': 'daecore.toml', 'path': 'docs'}
 
 
 def test_only_a_held_loss_lists_among_indexed_files_queued_under_a_day(source_home, capsys):
@@ -1123,7 +1267,7 @@ def test_unreadable_consent_keeps_workspace_evidence_and_returns_partial(source_
         main()
     assert outcome.value.code == 4
     result = json.loads(capsys.readouterr().out)
-    assert result['ok'] is False and result['schema_version'] == 6
+    assert result['ok'] is False and result['schema_version'] == 7
     assert result['sections']['consent']['complete'] is False
     assert result['sections']['workspaces']['complete'] is True
     assert result['sources'][0]['decisions']['summary']['walk_complete'] is True
@@ -1254,7 +1398,13 @@ def test_searchable_counts_and_read_scope_follow_availability_while_passages_sta
             for mode in ({'all': True}, {'path': 'README.md'}):
                 cmd_sources(Namespace(workspace='Alpha', json=True, **mode))
                 hidden, = json.loads(capsys.readouterr().out)['sources']
-                assert hidden['decisions']['entries'] == [] and hidden.get('eligibility') is None
+                assert hidden['decisions']['entries'] == []
+                if 'path' in mode and availability == 'catchup':
+                    assert hidden['eligibility']['path'] == mode['path'] and 'path_unavailable' not in hidden
+                else:
+                    assert hidden.get('eligibility') is None
+                if 'path' in mode and availability == 'missing':
+                    assert hidden['path_unavailable'] == mode['path'] and hidden['repair']
         for stem, expected in (
                 (FILE_CHECK, dict(fixable_files=0, overdue_files=13 if visible else 1)),
                 (FOLDER_CHECK, dict(unlisted_folders=int(visible), overdue_folders=int(visible)))):

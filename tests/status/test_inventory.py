@@ -7,6 +7,29 @@ from daecore.status import inventory
 from daecore.status.inventory import InventoryReader
 
 
+def test_offline_count_stops_after_sqlite_interrupts(tmp_path, monkeypatch):
+    from daecore.storage.index import chunk_projection, connections, hygiene_review
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    scopes = ['ws-alpha', 'ws-beta', 'ws-gamma']
+    attempted = []
+    count = hygiene_review.review_counts
+
+    def interrupted(conn, workspace, **kwargs):
+        attempted.append(workspace)
+        if workspace == 'ws-beta':
+            conn.set_progress_handler(lambda: 1, 1)
+        return count(conn, workspace, **kwargs)
+
+    monkeypatch.setattr(hygiene_review, 'review_counts', interrupted)
+    with closing(connections.open_db(tmp_path / 'index.db')) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
+        observed = inventory.offline_review_counts(conn, scopes, scopes)
+    assert attempted == ['ws-alpha', 'ws-beta']
+    assert observed['ws-alpha'] == (0, {}, None)
+    assert observed['ws-beta'] == observed['ws-gamma'] == (None, None, 'OperationalError')
+
+
 def test_inventory_refresh_is_cached_then_recovers_from_a_real_store_failure(tmp_path, monkeypatch, canonical_store_authority):
     from daecore.config import load_config, packaged_authority_template_bytes
     from daecore.memory.canonical.database import CanonicalDatabase
@@ -174,7 +197,7 @@ def test_corpus_counts_files_per_workspace_and_refuses_damaged_publication(tmp_p
     assert result['chunks'] == 3 and result['files'] == 2
     assert result['workspaces'][0] == {
         'workspace_id': 'ws-one', 'files': 1, 'chunks': 2,
-        'state_counts': {'indexed': 0, 'out_of_date': 0, 'not_indexed_yet': 0, 'left_out': 0},
+        'state_counts': None,
     }
     with closing(InventoryReader()) as observer:
         first = observer.sample()

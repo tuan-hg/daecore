@@ -165,6 +165,8 @@ COMMANDS: Mapping[str, CommandHelp] = MappingProxyType({
     ),
     'sources': CommandHelp(
         'Show connected sources and which files each workspace includes',
+        notes=('Each workspace shows up to ten file or folder rows, with problems first. '
+               'Use --review for the files behind each suggestion count, or --path to check a file or folder against the current rules.',),
         examples=('daecore sources', 'daecore sources -w Atlas --all', 'daecore sources --path notes/plan.md -v'),
         exits={_OK: 'nothing needs attention', _FAILED: None, _DRIFT: 'a source needs attention',
                _PARTIAL: 'the report is incomplete'},

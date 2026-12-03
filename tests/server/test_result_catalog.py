@@ -21,6 +21,32 @@ from tests._helpers.memory_revisions import revision_token
 from tests.server.test_recall_support import served as served
 
 
+def test_document_reply_contracts_describe_workspace_counts_other_files_and_reader_notes():
+    from daecore.server.tools.admin import health
+    from daecore.server.tools.inspect import inspect
+    from daecore.server.tools.recall import recall
+
+    schemas = {fn.__name__: public_result_schema(fn.__name__, get_type_hints(fn)['return'],
+                                                 AgentFeatures(classifier_installed=False))
+               for fn in (health, recall, inspect)}
+    definitions = schemas['health']['anyOf'][0]['$defs']
+    assert set(definitions['WorkspaceFiles']['required']) == {
+        'workspace', 'out_of_date', 'not_indexed_yet', 'left_out', 'flagged_files'}
+    assert definitions['WorkspaceFiles']['properties']['offer_cleanup']['const'] is True
+    locations = schemas['recall']['anyOf'][0]['$defs']['FileLocation']
+    assert set(locations['required']) == {'workspace', 'source_path'}
+    other = schemas['recall']['anyOf'][0]['$defs']['OtherLocations']
+    validator = Draft202012Validator({**other, '$defs': schemas['recall']['anyOf'][0]['$defs']})
+    files = [{'workspace': 'test', 'source_path': f'{i}.md'} for i in range(4)]
+    for count, examples in [(0, []), (1, []), (1, files[:2]), (4, files), (4, files[:1]), (2, [files[0]] * 2)]:
+        assert not validator.is_valid({'count': count, 'files': examples})
+    assert validator.is_valid({'count': 5, 'files': files[:3]})
+    definitions = schemas['inspect']['anyOf'][1]['$defs']
+    assert 'section' in definitions['PassageContext']['properties']
+    assert 'parent' not in definitions['PassageContext']['properties']
+    assert {'level', 'policy_revision', 'omission_notes'} <= definitions['NativeSource']['properties'].keys()
+
+
 @pytest.mark.parametrize('installed', [False, True])
 @pytest.mark.parametrize('mode', ['legacy', '2026-07-28'])
 def test_catalog_and_per_tool_resources_work_through_the_actual_sdk(installed, mode):

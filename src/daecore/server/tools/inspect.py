@@ -56,7 +56,7 @@ def inspect(
         'code reference, its '
         'workspaces and observation dates, paged). Lineage, bodies and code_references apply '
         'to owned memory only. '
-        'Passage: context (surrounding indexed passages), hashes (identities), occurrence '
+        'Passage: context (the containing section and nearby passages in file order), hashes (identities), occurrence '
         '(source occurrence details). Keep include '
         'unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the '
         'other lane are invalid_request.'
@@ -80,8 +80,7 @@ def inspect(
     ctx: Context | None = None,
 ) -> InspectionPacket:
     """Read one item by id: a memory's whole body, history, notes, citations
-    and edit tokens, or an indexed passage, file or heading. With links=true,
-    list its connections.
+    and edit tokens, or an indexed passage, file or heading.
 
     Use for exact wording, provenance or edit tokens. Find ids with `recall`, `browse` or `recent_context`; follow
     connections with `explore_link`.
@@ -92,7 +91,7 @@ def inspect(
     location. Follow `cursor`
     until absent; every paged section shares it, and bodies page up to 32 whole records toward 24,000 bytes,
     dated in `body_dates`. links=true lists its citations and written links both ways, followed or
-    not, with status, reasons and repairs; `explore_link` also walks
+    not; `explore_link` also walks
     replacements and outlines, up to 3 hops.
 
     Reading the reply:
@@ -117,7 +116,9 @@ def inspect(
       references. Check current code before correcting.
     - `watched_files`: up to 32 files the name watch tracks.
     - `more` lists omitted sections.
-    - A `corp_` shows its indexed text and source dates. A `doc_` pages the
+    - A `corp_` shows its indexed text and document date; a native file's
+      `source_document` names its reader, locations and omissions.
+      A `doc_` pages the
       indexed file or heading within 24,000 bytes: join `content` in
       `offset_chars` order; `original_chars` is the full length.
     - With links=true, the reply holds `root`, `items` (`kind`, direction,

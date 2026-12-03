@@ -378,15 +378,49 @@ class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, RecallReturnFacts
     more: list[str]
 
 
+class PassageExcerpt(TypedDict):
+    content: str
+    shortened: NotRequired[bool]
+    original_chars: NotRequired[int]
+
+
+class NearbyPassage(PassageExcerpt):
+    id: str
+    section_path: NotRequired[str | None]
+    recorded_at: NotRequired[str | None]
+    time_basis: NotRequired[str]
+
+
+class PassageContext(TypedDict, total=False):
+    siblings: list[NearbyPassage]
+    section: PassageExcerpt
+    section_path: str | None
+    unavailable: Literal[True]
+
+
+class OmissionNote(TypedDict):
+    reason: str
+    measure: str
+    extent: int | None
+    location: NotRequired[dict[str, str | int]]
+
+
+NativeSource = TypedDict('NativeSource', {
+    'format': str, 'class': str, 'provider': dict[str, str | None], 'contract': int,
+    'level': str, 'policy_revision': int, 'input_sha256': str,
+    'locations': list[dict[str, str | int]], 'omissions': list[str], 'omission_notes': list[OmissionNote],
+}, total=False)
+
+
 class PassageInspectionView(_EvidenceView, total=False):
     workspace: str
     source_path: str
     section_path: str
-    source_document: dict[str, Any]
+    source_document: NativeSource
     corpus_date: str
     corpus_date_basis: str
     revision_first_seen_at: str
-    context: dict[str, Any]
+    context: PassageContext
     hashes: dict[str, Any]
     occurrence: dict[str, Any]
     scores: dict[str, Any]
@@ -453,7 +487,7 @@ class CorrectionInspectionView(TypedDict):
 
 class DocumentPageView(DocumentInspectionView, total=False):
     workspace: str
-    source_document: dict[str, Any]
+    source_document: NativeSource
     continuation: str
 
 

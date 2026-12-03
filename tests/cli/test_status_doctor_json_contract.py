@@ -39,7 +39,7 @@ def test_status_json_is_one_versioned_snapshot() -> None:
     expected = json.loads(json.dumps(time_utils.shown_times(snapshot.as_dict(), STATUS_TIMES, time_utils.calendar())))
     assert payload == {
         **expected,
-        "schema_version": 24,
+        "schema_version": 25,
         "ok": True,
     }
     assert payload['live_updates'] == {}
@@ -167,7 +167,7 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
     assert payload == {
         "error": "workspace registry unreadable",
         "ok": False,
-        "schema_version": 24,
+        "schema_version": 25,
     }
 
 

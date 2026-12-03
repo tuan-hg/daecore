@@ -226,8 +226,8 @@ def _wire_versioning_verbs(sub, *, classifier_installed: bool = False):
     detail.add_argument('--review', action='store_true', help='Show suggested exclusions and their evidence')
     detail.add_argument('--test-ignore', action='append', metavar='LINE',
                         help='Preview one candidate ignore line per option without saving changes')
-    detail.add_argument('--path', help='Show one file\'s stored state and current eligibility; relative to '
-                                       'the current folder, or to the workspace root with -w')
+    detail.add_argument('--path', help='Show the current rule for a file or folder and any recorded file state. '
+                                       'Paths are relative to the current folder, or to the workspace root with -w')
     detail.add_argument('--all', action='store_true',
                         help='Show all recorded file decisions and unlisted folders; '
                              'requires -w WORKSPACE')

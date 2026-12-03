@@ -33,7 +33,7 @@ class InventoryReader:
             self._store.close()
             self._store = None
 
-    def sample(self, *, now=None) -> dict:
+    def sample(self, *, now=None, offline_review=False) -> dict:
         from daecore.retrieval.workspace_resolution import serving_workspace_ids
 
         now = now or utc_now()
@@ -46,13 +46,14 @@ class InventoryReader:
                 if section == 'corpus':
                     serving = serving_workspace_ids()
                     # A dated count can be reused or retained only for the same visible membership.
-                    if self._serving == serving:
+                    if self._serving == (serving, offline_review):
                         previous = prior
-                    self._serving = serving
+                    self._serving = serving, offline_review
                 if cached and previous:
                     result[section] = previous
                     continue
-                data = self._memory(now) if section == 'memory' else read_corpus_inventory(serving=serving)
+                data = self._memory(now) if section == 'memory' else read_corpus_inventory(
+                    serving=serving, offline_review=offline_review)
                 result[section] = {'state': 'available', 'observed_at': now.isoformat(),
                                    'data': data, 'error': None, 'interrupted': False}
             except Exception as exc:  # noqa: BLE001 - independent observation boundary
@@ -101,7 +102,7 @@ class InventoryReader:
         return result
 
 
-def read_corpus_inventory(*, serving=None) -> dict:
+def read_corpus_inventory(*, serving=None, offline_review=False) -> dict:
     """Group corpus rows once; no payloads, vectors, source walks or writes."""
     from daecore.storage.index import connections
     from daecore.storage.index.generations import capture_generation_snapshot, observed_index_base
@@ -110,12 +111,26 @@ def read_corpus_inventory(*, serving=None) -> dict:
     if not file_probe.path_exists(snapshot.path):
         if snapshot.generation is not None:
             raise FileNotFoundError('the published index generation is missing')
-        return {'generation': None, 'chunks': 0, 'files': 0, 'workspaces': []}
+        if serving is None:
+            from daecore.retrieval.workspace_resolution import serving_workspace_ids
+
+            serving = serving_workspace_ids()
+        return {'generation': None, 'chunks': 0, 'files': 0, 'workspaces': [
+            {'workspace_id': ws, 'files': 0, 'chunks': 0, 'state_counts': None, 'flagged_files': None}
+            for ws in sorted(serving)]}
     deadline = time.monotonic() + 2.0
     conn = connections.open_db_readonly(snapshot.path, allow_wal=True, require_current_schema=True, metadata_only=True, deadline=deadline)
     try:
         conn.execute('BEGIN')
         workspaces = corpus_counts(conn, serving=serving)
+        if offline_review:
+            scopes = [row['workspace_id'] for row in workspaces]
+            counts = offline_review_counts(conn, scopes, scopes)
+            for row in workspaces:
+                total, _, error = counts[row['workspace_id']]
+                row['flagged_files'] = total
+                if error:
+                    row['review_error'] = error
         return {'generation': snapshot.generation, 'chunks': sum(row['chunks'] for row in workspaces),
                 'files': sum(row['files'] for row in workspaces), 'workspaces': workspaces}
     finally:
@@ -142,9 +157,36 @@ def corpus_counts(conn, *, serving=None) -> list[dict]:
     return result
 
 
-def read_inventory(*, recent_returns=False, now=None) -> dict:
+def offline_review_counts(conn, serving, requested):
+    """Count visible files under the caller's existing read deadline, preserving each workspace's error."""
+    from daecore.storage.database import is_database_interruption
+    from daecore.storage.index.hygiene_review import review_counts
+    from daecore.storage.index.link_view import IndexLinkView
+    from daecore.workspace.registry import load_registry
+
+    result = {}
+    if requested:
+        try:
+            roots = {e.workspace_id: e.root_path for e in load_registry().workspaces}
+            view = IndexLinkView(conn, serving, roots=roots)
+        except Exception as exc:  # noqa: BLE001 - the ledger counts remain usable
+            return dict.fromkeys(requested, (None, None, exception_text.type_name(exc)))
+        remaining = iter(requested)
+        for scope in remaining:
+            try:
+                total, signals = review_counts(conn, scope, visibility=view.visibility(scope))
+                result[scope] = total, signals, None
+            except Exception as exc:  # noqa: BLE001 - each workspace retains its own result
+                result[scope] = None, None, exception_text.type_name(exc)
+                if isinstance(exc, TimeoutError) or is_database_interruption(exc):
+                    result.update(dict.fromkeys(remaining, result[scope]))
+                    break
+    return result
+
+
+def read_inventory(*, recent_returns=False, now=None, offline_review=False) -> dict:
     reader = InventoryReader(recent_returns=recent_returns)
     try:
-        return reader.sample(now=now)
+        return reader.sample(now=now, offline_review=offline_review)
     finally:
         reader.close()

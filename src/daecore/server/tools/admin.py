@@ -14,6 +14,7 @@ from daecore import exception_text, read_posture
 from daecore.health_readiness import HEALTH_READINESS_META_KEY, HealthReadiness
 from daecore.memory.review_queues import ReviewQueue
 from daecore.server._utils import _memory_health_block
+from daecore.server.attribution import is_agent_host
 from daecore.server.lifecycle import get_context
 from daecore.server.notices import tool_notice
 from daecore.server.packets import HealthPacket, PendingToolResult, envelope
@@ -78,30 +79,38 @@ def _names_coverage() -> dict:
     return {**{key: totals[key] for key in figures}, **published}
 
 
-def _returnable_passages(resolved_index_path) -> int | None:
-    """The source passages recall can return, counted with its own selection
-    over the enabled, available workspaces; None when they cannot be read.
-    A disabled workspace's passages stay indexed until the next refresh."""
-    from daecore.retrieval.selection import ChunkSelection
-    from daecore.storage.index import connections
-    from daecore.workspace.registry import load_registry_cached
+def _workspace_content(resolved_index_path, *, offer_cleanup: bool) -> dict:
+    """Count returnable passages and file states under one serving selection and database snapshot."""
+    from contextlib import closing
 
+    from daecore.retrieval.selection import ChunkSelection
+    from daecore.server.review_health import document_review
+    from daecore.storage.index import connections, file_ledger
+    from daecore.workspace.registry import load_registry_cached
+    from daecore.workspace.scope import display_label
+
+    content = {}
     try:
-        selection = ChunkSelection.corpus() & ChunkSelection.workspaces(
-            entry.workspace_id for entry in load_registry_cached().serving_workspaces())
-        conn = connections.open_db_readonly(resolved_index_path, allow_wal=True, require_current_schema=True, metadata_only=True)
-        try:
+        registry = load_registry_cached()
+        labels = {entry.workspace_id: display_label(entry, registry) for entry in registry.serving_workspaces()}
+        selection = ChunkSelection.corpus() & ChunkSelection.workspaces(labels)
+        with closing(connections.open_db_readonly(resolved_index_path, allow_wal=True, require_current_schema=True,
+                                                  metadata_only=True)) as conn:
             conn.execute('BEGIN')
-            return selection.count(conn)
-        finally:
-            try:
-                conn.rollback()
-            finally:
-                conn.close()
+            content['corpus_chunks'] = selection.count(conn)
+            states = file_ledger.file_state_counts(conn, labels)
     except Exception:  # noqa: BLE001 - one passive count never hides the rest of health
         if not read_posture.active():
-            logger.warning('returnable source passages could not be counted', exc_info=True)
-        return None
+            logger.warning('workspace content could not be counted', exc_info=True)
+        return content
+    review = document_review.observe(get_context()) if labels and not read_posture.active() else None
+    counts = (review or {}).get('flagged_files') or {}
+    offers = document_review.cleanup_offers(review, labels) if review and offer_cleanup else set()
+    rows = [{'workspace': label,
+             **{state: (states[ws] or {}).get(state) for state in ('out_of_date', 'not_indexed_yet', 'left_out')},
+             'flagged_files': counts.get(ws), **({'offer_cleanup': True} if ws in offers else {})}
+            for ws, label in sorted(labels.items(), key=lambda item: item[1])]
+    return {**content, 'workspace_files': rows}
 
 
 def _breach_notice() -> dict | None:
@@ -162,15 +171,18 @@ def health(
     - `readiness` says whether memory and the index can serve; `content`
       counts current memories and the passages recall can return;
       `memory_search` shows search updates still pending or failed.
-    - `models` names each model, its configured routes and realizations,
-      what each route last served on in this process, and each route's
-      latest success and standing failure with their times and worker
-      sessions; it is not a fresh inference test.
+    - `content.workspace_files` counts each serving workspace's out-of-date,
+      not-indexed-yet, left-out and flagged files, flagged ones as of the
+      latest background count. Offer the management skill's document cleanup
+      only on `offer_cleanup`.
+    - `models` names each model's configured routes and realizations, what
+      each route last served on in this process, and its latest success and
+      standing failure; it is not a fresh inference test.
     - A model is `warming` until its recall route first serves. A `degraded`
       model may name its `failure`, which only a later real inference on
-      that route clears, or its `recovery`, which gives the phase of the GPU
-      or CPU worker's recovery, or of the model's own, its failed attempts
-      and the seconds until the next use retries it. The embedder's
+      that route clears, or its `recovery`: the worker's or the model's
+      recovery phase, failed attempts and the seconds until the next use
+      retries it. The embedder's
       `semantic_retrieval` and the reranker's `calibrated_reranking` say
       whether recall gets that complete result now, null before it has
       served.
@@ -179,15 +191,14 @@ def health(
       hidden here, so check before removing; `pending` is not yet judged),
       and `recheck` gives the first five memories holding them, owned first,
       worst flag, latest recall return, then newest memory, each with the repair its worst citation
-      needs: the citation, its file, the repair tool and its revision
-      tokens, as recall's `support` shows them.
+      needs as recall's `support` shows it.
     - `code_references` counts `flagged_memories`, owned memories whose
       written code names no check has found for 24 hours,
       `recently_missing` names gone for less, names `awaiting_check` and
       names the last check was inconclusive for (`inconclusive`); `complete`
-      is false until the first check publishes its results, when nothing can
-      be flagged yet, and `published_at` says when the counted results were
-      published. `review` gives the first five flagged memories, latest recall return first, then most recently missing, with how many names each is `missing` and
+      is false until the first check publishes, when nothing can be flagged
+      yet, and `published_at` dates the counted results. `review` gives the
+      first five flagged memories with how many names each is `missing` and
       `since` when; one notice then explains the flag.
     - Saved items show the three recall return facts defined by `browse`. Follow `next` to list a queue from its first memory.
     - A memory listed with notes carries `annotations` counting them. A
@@ -210,16 +221,16 @@ def health(
     blocks = frozenset(include)
     view = read_posture.current()
     if view is None:
-        return _report(blocks)
+        return _report(blocks, offer_cleanup=is_agent_host(ctx))
     # An update window builds each requested report once and serves it for the rest of the window.
     report = view.health_reports.get(blocks)
     if report is None:
-        report = view.health_reports[blocks] = _report(blocks)
+        report = view.health_reports[blocks] = _report(blocks, offer_cleanup=False)
     return deepcopy(report)
 
 
-def _report(blocks: frozenset[str], *, listing=False, token=None) -> PendingToolResult:
-    """The service diagnosis, with the requested blocks."""
+def _report(blocks: frozenset[str], *, offer_cleanup=False, listing=False, token=None) -> PendingToolResult:
+    """The service diagnosis, with the requested blocks. A queue page never claims a cleanup offer."""
     from daecore.server.scoping import memory_only_home
 
     telemetry = 'telemetry' in blocks
@@ -238,7 +249,7 @@ def _report(blocks: frozenset[str], *, listing=False, token=None) -> PendingTool
     if reads_refused is not None:
         notices.append(reads_refused)
     else:
-        profile = _service(packet, notices)
+        profile = _service(packet, notices, offer_cleanup=offer_cleanup)
         _figures(packet, notices, profile, telemetry=telemetry)
     # The outcome describes the service; a review queue that could not be read does not change it.
     service_problems = bool(notices)
@@ -268,7 +279,7 @@ def _report(blocks: frozenset[str], *, listing=False, token=None) -> PendingTool
     return PendingToolResult(packet, meta={HEALTH_READINESS_META_KEY: state.as_metadata()})
 
 
-def _service(packet: dict, notices: list):
+def _service(packet: dict, notices: list, *, offer_cleanup: bool):
     """Memory and index readiness, content counts, models and the problems they show; the index profile
     read, or None while the store is locked."""
     from daecore.security.lock_state import snapshot as lock_snapshot
@@ -324,7 +335,7 @@ def _service(packet: dict, notices: list):
 
     _models(packet, notices)
     if profile is not None and profile.exists and readiness['index'] != 'unavailable':
-        packet['content']['corpus_chunks'] = _returnable_passages(profile.resolved_index_path)
+        packet['content'].update(_workspace_content(profile.resolved_index_path, offer_cleanup=offer_cleanup))
     return profile
 
 

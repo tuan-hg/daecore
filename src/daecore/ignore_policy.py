@@ -965,13 +965,14 @@ class WorkspaceIgnore(_FolderChecks):
         rules = self._folder_rules(path.rpartition('/')[0])
         return self._toml_rules(rules.ignore_case).decide(path, is_dir=False) is False
 
-    def exclusion_rule(self, rel_path: str) -> dict | None:
+    def exclusion_rule(self, rel_path: str, *, is_dir: bool = False) -> dict | None:
         """Explain the same winning rule as a walk, including an excluded ancestor."""
         folder = self.excluded_ancestor(rel_path)
         path = folder or rel_path
-        if folder and is_linked_worktree(self._root / folder):
-            return {'source': 'linked worktree', 'pattern': None, 'path': folder}
-        match = self._match(self._folder_rules(path.rpartition('/')[0]), path, is_dir=folder is not None)
+        is_dir = folder is not None or is_dir
+        if is_dir and is_linked_worktree(self._root / path):
+            return {'source': 'linked worktree', 'pattern': None, 'path': path}
+        match = self._match(self._folder_rules(path.rpartition('/')[0]), path, is_dir=is_dir)
         if match is None or not match[1].excludes:
             return None
         patterns, (index, _) = match

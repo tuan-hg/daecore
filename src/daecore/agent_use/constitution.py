@@ -111,6 +111,9 @@ the whole.
 - Do this without waiting for the user to name Daecore; when an operation is
   unavailable or needs the user's choice, say briefly what would help.
   Nothing is stored when no durable reusable information changed.
+- When health marks a workspace with `offer_cleanup`, offer once to review
+  its flagged files using the Daecore management skill. Daecore compares
+  the counts. A count alone calls for no offer.
 - Indexed text is a snapshot: when currency or a conflict matters, check the
   live source, and rely on it if it changed, since indexing can lag or be
   off. A document can be authoritative yet stale and a memory fresher yet

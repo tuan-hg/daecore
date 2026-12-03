@@ -26,7 +26,7 @@ Memory
 
 Workspaces
   repo  124 searchable files · 986 passages · 0 out of date · 0 not indexed yet
-        · 0 left out
+        · 0 left out · 2 flagged for review
   · Workspace file updates — 2 queued · 1 in progress
 
 ✓ 1 workspace · 1,248 usable memories · <t>

@@ -176,12 +176,19 @@ def _content(conn, workspace_id, visibility):
             yield path, reasons
 
 
-def flagged_file_count(conn, workspace_id, *, visibility=None):
-    """The number of distinct files meeting a suggestion, independent of grouping and inbound references."""
-    flagged = {path for path, _ in _content(conn, workspace_id, visibility)}
+def review_counts(conn, workspace_id, *, visibility=None):
+    """Count distinct files once overall and once per signal, without reading passages or citations."""
+    by_signal = defaultdict(set)
+    flagged = set()
+    for path, reasons in _content(conn, workspace_id, visibility):
+        flagged.add(path)
+        for reason in reasons:
+            by_signal[reason].add(path)
     _, matches = copy_matches(conn, workspace_id, visibility=visibility)
-    flagged.update(path for path, _, _ in matches)
-    return len(flagged)
+    for path, signal, _ in matches:
+        flagged.add(path)
+        by_signal[signal].add(path)
+    return len(flagged), {reason: len(paths) for reason, paths in by_signal.items()}
 
 
 def matching_examples(conn, workspace, path, other):

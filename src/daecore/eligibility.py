@@ -582,6 +582,12 @@ def decide_path(
         info = file_probe.path_stat(os.fspath(physical_path(path)))
     except OSError as exc:
         return PathVerdict(rel_path, reason=f'stat failed: {exception_text.error_kind(exc)}')
+    if info is not None and stat.S_ISDIR(info.st_mode):
+        if discovers and ignore_rules is not None:
+            rule = ignore_rules.exclusion_rule(rel_path, is_dir=True)
+            if rule:
+                return PathVerdict(rel_path, reason='ignore policy excludes this directory', ignore_rule=rule, ignored=True)
+        return PathVerdict(rel_path, reason='this path is a folder')
     if info is None or not stat.S_ISREG(info.st_mode):
         return PathVerdict(rel_path, reason='no such file')
     if isinstance(discovery, ExcludedPath):

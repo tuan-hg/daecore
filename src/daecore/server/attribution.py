@@ -44,6 +44,16 @@ def extract_agent_attribution(ctx) -> tuple[str, str]:
     return _runtime_name(ctx), _session_identity(ctx)
 
 
+def is_agent_host(ctx) -> bool:
+    """Whether the caller is an agent app that can show its user a suggestion. A name grants no access.
+
+    Agent apps send their own names, and setup cannot list them all. Setup's
+    readiness check and the installation verifier call health under the MCP
+    SDK's default name, ``mcp``; a caller that sends no name is ``unknown``.
+    """
+    return _runtime_name(ctx) not in {_UNKNOWN_RUNTIME, 'mcp'}
+
+
 def memory_producer_id(agent_runtime: str | None) -> str:
     """Return durable authored provenance for one trusted host adapter.
 

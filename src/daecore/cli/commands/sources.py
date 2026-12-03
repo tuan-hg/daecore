@@ -169,8 +169,9 @@ def _render_decisions(row, dot) -> None:
                   detail=row['decisions_error'], stream=sys.stdout)
     decisions = row['decisions']
     eligibility = row.get('eligibility')
-    if decisions and decisions['entry_scope'] == 'attention' and decisions['empty_files']:
-        term.step('info', f"{term.count(decisions['empty_files'], 'empty file')} left out", stream=sys.stdout)
+    if path := row.get('path_unavailable'):
+        term.step('info', path, detail='file status unavailable while this workspace is offline',
+                  fix=row['repair'], stream=sys.stdout)
     if not eligibility and (not decisions or not (decisions['entries'] or decisions['entries_truncated'])):
         return
     term.section('Needs attention' if decisions and decisions['entry_scope'] == 'attention' else
@@ -207,6 +208,17 @@ def render_sources(payload, *, verbose=False):
                 for row in rows:
                     term.panel('Workspace', _source_rows(row, dot, verbose=verbose), stream=sys.stdout)
                     _render_decisions(row, dot)
+                    decisions = row['decisions']
+                    if decisions and decisions['entry_scope'] == 'attention' and decisions['empty_files']:
+                        term.step('info', f"{term.count(decisions['empty_files'], 'empty file')} left out",
+                                  stream=sys.stdout)
+                    for signal, count in sorted((row.get('suggestions') or {}).items()):
+                        parts = term.count(count, 'file'), signal.replace('_', ' '), term.for_details('daecore sources --review')
+                        term.paragraph(f' {dot} '.join(parts), indent=4, stream=sys.stdout)
+                    if ('suggestions' in row and row['suggestions'] is None and row['availability'] == 'available'
+                            and row['enabled'] != 'disabled'):
+                        term.paragraph(f"Review counts unavailable {dot} {term.for_details('daecore sources --review')}",
+                                       indent=4, stream=sys.stdout)
             else:
                 term.panel(label, [line for row in rows for line in _source_rows(row, dot, verbose=verbose)],
                            stream=sys.stdout)

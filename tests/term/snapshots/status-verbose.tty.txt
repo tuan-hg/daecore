@@ -34,7 +34,7 @@ Memory
 
 Workspaces
   repo  124 searchable files · 986 passages · 0 out of date · 0 not indexed yet
-        · 0 left out · /work/repo
+        · 0 left out · 2 flagged for review · /work/repo
 
 System
      hardware  not yet measured

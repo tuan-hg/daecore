@@ -271,7 +271,14 @@ def test_each_route_reads_the_worker_that_runs_it(indexed, monkeypatch):
     assert message.startswith('The model worker exceeded its execution deadline.') and 'GPU' not in message
 
 
-def test_the_operator_figures_appear_only_on_request_while_their_notices_always_do(indexed, monkeypatch):
+@pytest.fixture
+def measured(indexed, monkeypatch):
+    # Complete the real count before comparing two replies for the same observation.
+    monkeypatch.setattr(get_context(), 'run_background', lambda name, task: task() is None)
+    return indexed
+
+
+def test_the_operator_figures_appear_only_on_request_while_their_notices_always_do(measured, monkeypatch):
     from daecore.observability.rolling import health_windows
     from daecore.server.tools.admin import TELEMETRY
 
@@ -377,6 +384,36 @@ def test_health_separates_corpus_chunks_from_projected_memory_rows(indexed):
     packet, readiness = surfaces()
     assert packet['content']['corpus_chunks'] == 1
     assert readiness['chunk_count'] == 2 and readiness['index'] == 'ready'
+
+
+def test_agent_health_counts_files_and_offers_cleanup_only_once(measured):
+    from mcp.client.session import DEFAULT_CLIENT_INFO
+
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.storage.index import file_ledger
+    from daecore.storage.index.document_writers import write_document
+    from tests._helpers.hygiene import measured_markdown
+    from tests._helpers.mcp_context import request_context
+
+    with closing(connections.open_db(measured.index_path)) as conn:
+        write_document(conn, measured_markdown('ws-test', 'guide.md', read_markdown(b'Short rule.', 'guide.md')))
+        conn.commit()
+        unsurveyed, = surfaces()[0]['content']['workspace_files']
+        assert all(unsurveyed[state] is None for state in ('out_of_date', 'not_indexed_yet', 'left_out'))
+        file_ledger.write_workspace(conn, file_ledger.LedgerWorkspace('ws-test', 'a'*64, '[]', True))
+        file_ledger.write_files(conn, [file_ledger.LedgerFile('ws-test', 'waiting.md', 'discovered', pending='read',
+                                                              queued_at='2026-12-01T00:00:00Z')])
+        conn.commit()
+    # Setup's readiness check and the installation verifier send the SDK's default name.
+    for ctx in (None, request_context(DEFAULT_CLIENT_INFO.name)[0]):
+        observed, = surfaces(ctx=ctx)[0]['content']['workspace_files']
+        assert observed['flagged_files'] == 1 and 'offer_cleanup' not in observed
+    # An agent app setup does not know by name still gets the offer.
+    first, = surfaces(ctx=request_context('openai-mcp')[0])[0]['content']['workspace_files']
+    assert first == {'workspace': 'test', 'out_of_date': 0, 'not_indexed_yet': 1, 'left_out': 0,
+                     'flagged_files': 1, 'offer_cleanup': True}
+    again, = surfaces(ctx=request_context('codex-mcp-client')[0])[0]['content']['workspace_files']
+    assert again == {key: value for key, value in first.items() if key != 'offer_cleanup'}
 
 
 def test_an_unreadable_index_is_named_and_leaves_memory_readiness(configured, monkeypatch):

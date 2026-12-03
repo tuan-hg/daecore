@@ -18,8 +18,7 @@ def observations(*, recent_returns=False):
     try:
         while True:
             try:
-                now = utc_now()
-                snapshot = build_status_snapshot(inventory=reader.sample(now=now), now=now)
+                snapshot = build_status_snapshot(inventory_reader=reader, now=utc_now())
                 previous_operations = merge_operations(previous_operations, snapshot.operations)
                 yield replace(snapshot, operations=previous_operations)
             except Exception as exc:  # noqa: BLE001 - a transient failure does not end observation

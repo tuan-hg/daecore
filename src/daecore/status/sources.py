@@ -22,7 +22,7 @@ SOURCES_TIMES = (
     ('sources', '[]', 'decisions', 'entries', '[]', 'since'),
     *(('watcher', *path) for path in LIVE_UPDATE_TIMES),
 )
-SOURCES_SCHEMA_VERSION = 6
+SOURCES_SCHEMA_VERSION = 7
 ATTENTION_LIMIT = 10
 
 
@@ -60,7 +60,7 @@ def _selection(workspace, source_path, include_all, cwd):
     except (OSError, ValueError) as exc:
         raise SourceSelectionError('--path must be inside the selected workspace') from exc
     if relative == '.':
-        raise SourceSelectionError('--path must name a file inside the selected workspace')
+        raise SourceSelectionError('--path must name a file or folder below the workspace root')
     return entry, relative
 
 
@@ -91,7 +91,7 @@ def _file_entry(item):
     return dict(item, kind='file', cause=cause, notes=notes, read_notes=read_notes, fix=fix)
 
 
-def _decisions(rows, *, source_path, include_all):
+def _decisions(rows, *, source_path, include_all, review, daemon_alive):
     from daecore.retrieval.workspace_resolution import serving_workspace_ids
     from daecore.storage.index import connections, file_ledger
     from daecore.storage.index.generations import capture_generation_snapshot, observed_index_base
@@ -99,9 +99,8 @@ def _decisions(rows, *, source_path, include_all):
     corpus = [row for row in rows if row['kind'] == 'corpus']
     selection = None
     if not corpus:
-        return (), selection
+        return selection
     conn = None
-    serving = ()
     try:
         serving = serving_workspace_ids()
         snapshot = capture_generation_snapshot(observed_index_base())
@@ -154,20 +153,36 @@ def _decisions(rows, *, source_path, include_all):
         try:
             searchable = {counts['workspace_id']: counts for counts in corpus_counts(conn, serving=serving)}
         except Exception:  # noqa: BLE001 - the decisions stand without their counts
-            return serving, selection
+            return selection
         for row in corpus:
             if row['decisions'] is not None:
                 counts = searchable.get(row['workspace_id'], {})
                 row['decisions']['state_counts'] = counts.get('state_counts')
                 row['indexed_count'] = counts.get('chunks') or 0
                 row['searchable_files'] = counts.get('files') or 0
+        if source_path is None and not include_all:
+            from daecore.status.inventory import offline_review_counts
+
+            requested = [row['workspace_id'] for row in corpus if row['workspace_id'] in serving]
+            offline = {} if daemon_alive else offline_review_counts(conn, serving, requested)
+            for row in corpus:
+                ws = row['workspace_id']
+                if ws not in serving:
+                    continue
+                if daemon_alive:
+                    row['suggestions'] = ((review or {}).get('signal_counts') or {}).get(ws)
+                    error = ((review or {}).get('workspace_errors') or {}).get(ws)
+                else:
+                    _, row['suggestions'], error = offline[ws]
+                if error:
+                    row['suggestions_error'] = error
     except Exception as exc:  # noqa: BLE001 - source connections survive an unavailable index
         for row in corpus:
             row['decisions_error'] = str(exc)
     finally:
         if conn is not None:
             conn.close()
-    return serving, selection
+    return selection
 
 
 def _eligibility(entry, relative: str, selection) -> dict:
@@ -210,17 +225,22 @@ def build_sources_snapshot(*, workspace=None, source_path=None, include_all=Fals
         row['decisions'] = None
         row['decisions_error'] = None
         row['searchable_files'] = None
-    serving, selection = _decisions(rows, source_path=relative, include_all=include_all)
+        if relative is None and not include_all and row['kind'] == 'corpus':
+            row['suggestions'] = None
+    selection = _decisions(rows, source_path=relative, include_all=include_all,
+                           review=snapshot.document_review, daemon_alive=snapshot.daemon_alive)
     eligibility_error = None
     if relative is not None:
         eligibility = None
-        if entry.workspace_id in serving:
+        if not entry.disabled and entry.availability in {'available', 'catchup'}:
             try:
                 eligibility = _eligibility(entry, relative, selection)
             except Exception as exc:  # noqa: BLE001 - the stored decisions stand without it
                 eligibility_error = str(exc)
         for row in rows:
             row['eligibility'] = eligibility
+            if eligibility is None and eligibility_error is None:
+                row['path_unavailable'] = relative
     sections = {name: {'complete': error is None, 'error': error}
                 for name, error in snapshot.sections.items()}
     if relative is not None:

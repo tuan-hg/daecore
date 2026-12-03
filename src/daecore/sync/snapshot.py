@@ -89,6 +89,7 @@ class SourceSnapshot:
     generated_at: str
     error: str | None = None
     sections: dict[str, str | None] = field(default_factory=dict)
+    document_review: dict | None = None
 
     @property
     def needs_action(self) -> bool:
@@ -200,7 +201,7 @@ def load_source_snapshot() -> SourceSnapshot:
         policy = SyncPolicy(automatic=False, source='unreadable')
         policy_readable = False
         policy_error = str(exc)
-    daemon_alive, watcher = _bounded_watcher_evidence()
+    daemon_alive, watcher, document_review = _bounded_watcher_evidence()
     sources, sections = _collect_records(policy=policy, daemon_alive=daemon_alive, watcher=watcher)
     sections['policy'] = policy_error
     sections['watcher'] = watcher.get('error')
@@ -213,6 +214,7 @@ def load_source_snapshot() -> SourceSnapshot:
     return SourceSnapshot(
         policy=policy, policy_readable=policy_readable, daemon_alive=daemon_alive,
         watcher=watcher, sources=sources, pending_unknown=pending_unknown,
+        document_review=document_review,
         generated_at=generated_at,
         error='; '.join(f'{name}: {error}' for name, error in sections.items() if error) or None,
         sections=sections,
@@ -543,9 +545,10 @@ def _native_discovered_record(
     )
 
 
-def _bounded_watcher_evidence() -> tuple[bool, dict[str, Any]]:
-    """Read live daemon watcher health without starting or scanning."""
+def _bounded_watcher_evidence() -> tuple[bool, dict[str, Any], dict | None]:
+    """Read the watcher and dated review counts from one daemon observation."""
     alive = False
+    review = None
     live_updates: dict[str, Any] = {
         'corpus': {'state': 'not_running'},
         'native_memory': {'state': 'not_running'},
@@ -555,6 +558,7 @@ def _bounded_watcher_evidence() -> tuple[bool, dict[str, Any]]:
 
         snapshot = build_snapshot()
         alive = bool(snapshot.get('alive'))
+        review = snapshot.get('document_review')
         updates = snapshot.get('live_updates')
         if isinstance(updates, dict):
             live_updates = dict(updates)
@@ -562,7 +566,7 @@ def _bounded_watcher_evidence() -> tuple[bool, dict[str, Any]]:
             live_updates['error'] = 'daemon health unavailable: ' + str(snapshot['health_error']).replace('_', ' ')
     except Exception as exc:  # noqa: BLE001 - persisted sources remain reportable
         live_updates['error'] = f'daemon health unavailable: {exception_text.reason(exc)}'
-    return alive, live_updates
+    return alive, live_updates, review
 
 
 __all__ = [

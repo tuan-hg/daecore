@@ -35,6 +35,25 @@ the current schema.
   their schema.
 - MCP protocol negotiation and stored-data versions are separate matters.
 
+## Read workspace documents
+
+- On a recall item, `also_in.count` counts other files containing the same
+  text within the query filters. `also_in.files` shows up to three workspace
+  and `source_path` pairs. This detail uses no result slot. The command-line
+  JSON search uses `workspace_id` for the workspace in each pair.
+- A passage inspection can include `context.section`, an excerpt from its
+  containing section, and `context.siblings`, nearby passages in file order.
+  Each neighbor carries its heading path and source date. A shortened excerpt
+  gives its original character count. For PDF, Word, PowerPoint and HTML,
+  `source_document` describes the reader and locations. A document inspection
+  can give each omission's reason, measure, extent and position in the file.
+- In `health`, `content.workspace_files` gives the out-of-date, not-indexed-yet,
+  left-out and flagged file counts for each serving workspace. Before its first
+  survey, the three ledger counts are null. An unknown review count is also
+  null. When `offer_cleanup` appears, offer to review that
+  workspace's files with the management skill. The memory citation and code
+  reference queues have their own counts.
+
 ## Read the result before choosing another action
 
 ### Outcome and errors

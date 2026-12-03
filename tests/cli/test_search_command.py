@@ -373,14 +373,16 @@ def test_nested_inspection_dates_use_the_same_calendar_and_preserve_days(monkeyp
     reference = 'doc_' + 'a' * 64
     payload = {'kind': 'evidence_inspection', 'id': reference, 'lane': 'source_document',
                'document': {**date, 'content': 'Retained file text.'}, 'body_dates': {'mem_example': date},
-               'context': {'parent': date, 'siblings': [date, {'recorded_at': '2026-10-22', 'time_basis': 'dated_in_document'}]}}
+               'context': {'section': {'content': 'Current section.'},
+                           'siblings': [date, {'recorded_at': '2026-10-22', 'time_basis': 'dated_in_document'}]}}
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
                         lambda request, **_waits: RetrievalResponse.success_inspection(request, payload))
     assert cmd_search(_args(query=None, inspect=reference, json=True)) == 0
     result = json.loads(capsys.readouterr().out)['inspection']
     assert {result['document']['recorded_at'], result['body_dates']['mem_example']['recorded_at'],
-            result['context']['parent']['recorded_at'], result['context']['siblings'][0]['recorded_at']} == {
+            result['context']['siblings'][0]['recorded_at']} == {
                 '2026-10-21T21:52:00-05:00'}
+    assert result['context']['section'] == {'content': 'Current section.'}
     assert result['context']['siblings'][1]['recorded_at'] == '2026-10-22'
     assert payload['document']['recorded_at'] == at
 

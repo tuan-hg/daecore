@@ -92,6 +92,7 @@ def sources():
                      'imported_count': count, 'decisions_error': None,
                      'repair': f'daecore sync connect {ref}' if consent == 'unconsented' else None,
                      'indexed_count': 986 if kind == 'corpus' else count, 'searchable_files': 124,
+                     **({'suggestions': {'copy': 2}} if kind == 'corpus' else {}),
                      'decisions': {'summary': {'walk_complete': True, 'last_sweep_at': None,
                                                 'last_full_check_at': None, 'policy_owed': None},
                                    'entries': [{'source_path': 'notes/scan.pdf', 'lane': 'discovered',
@@ -153,7 +154,8 @@ def status(*, verbose=False):
                    'root': str(DISPLAY_HOME.parent.parent / 'work' / 'repo'), 'disabled': False,
                    'availability': 'available'}]
     corpus = {'generation': 7, 'chunks': 986, 'files': 124, 'workspaces': [
-        {'workspace_id': snapshot.workspace.workspace_id, 'files': 124, 'chunks': 986}]}
+        {'workspace_id': snapshot.workspace.workspace_id, 'files': 124, 'chunks': 986, 'flagged_files': 2,
+         'state_counts': {'indexed': 124, 'out_of_date': 0, 'not_indexed_yet': 0, 'left_out': 0}}]}
     recovery = recovery_gallery()
     render_status(replace(snapshot, version='0.3.0', tool_usage=usage, operations=operations,
                           resources=recovery.resources, daecore_home=recovery.home.as_posix(), workspaces=workspaces,
