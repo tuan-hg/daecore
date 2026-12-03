@@ -7,6 +7,27 @@ passages. This page follows an edited guide through that path and explains
 where a failure leaves the earlier index intact. For everyday commands, start
 with [ongoing use](../usage.md).
 
+## Evidence for the source review
+
+The encrypted index records the original file's SHA-256, the fingerprint of
+each reader unit after whitespace normalization, and file-wide text measurements.
+A refresh that keeps a file's passages keeps this evidence with them.
+`daecore sources --review` uses it to suggest files for inspection. Exact file
+copies form groups of any size. A unit in more than 32 files cannot nominate a
+pair for comparison. It still counts when another unit nominates the pair.
+The report lists files where those common units make up at least 60 percent of
+the file. An earlier modification time can identify an older version. When
+the filenames match apart from their version numbers, those numbers must also
+agree with the date order.
+
+Private daemon health counts distinct flagged files per workspace. If the
+count fails, its observation reports an unknown count, the error class and
+when the daemon can retry.
+
+Recall can show up to three other files containing the exact ranked text. Its
+`also_in` count includes all distinct eligible workspace and path combinations,
+with the displayed file excluded.
+
 ## Workspace identity comes first
 
 The workspace registry associates an identity with a root directory. A build or

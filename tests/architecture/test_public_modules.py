@@ -69,7 +69,7 @@ PUBLIC_MODULES = {
         'daecore.classifier.labels',
     }),
     'daecore.status': frozenset({'daecore.status', 'daecore.status.memory_health', 'daecore.status.process_memory',
-                                 'daecore.status.snapshot', 'daecore.status.sources', 'daecore.status.watch'}),
+                                 'daecore.status.snapshot', 'daecore.status.sources', 'daecore.status.source_review', 'daecore.status.watch'}),
     'daecore.resources': frozenset({'daecore.resources', 'daecore.resources.artifacts'}),
     'daecore.config': frozenset({'daecore.config'}),
     'daecore.daemon': frozenset({
@@ -345,6 +345,7 @@ PUBLIC_MODULES = {
         'daecore.storage.index.errors',
         'daecore.storage.index.file_ledger',
         'daecore.storage.index.generations',
+        'daecore.storage.index.hygiene_review',
         'daecore.storage.index.key',
         'daecore.storage.index.lexical',
         'daecore.storage.index.link_revisions',

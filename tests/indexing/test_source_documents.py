@@ -129,6 +129,52 @@ def _documents(cfg: Config) -> dict[str, tuple]:
         conn.close()
 
 
+def test_build_binds_hygiene_to_each_indexed_input_and_copies_it_on_refresh(workspace):
+    import hashlib
+    import json
+
+    cfg = _config(workspace)
+
+    def evidence():
+        with closing(connections.open_db(cfg.index_path)) as conn:
+            return {path: (whole, units, json.loads(features)) for path, whole, units, features in conn.execute(
+                'SELECT d.source_path, d.input_sha256_bytes, h.units, h.features FROM documents d '
+                'LEFT JOIN document_hygiene h ON h.document_id=d.id WHERE d.workspace_id=?', (_WSID,))}
+
+    _build(cfg)
+    first = evidence()
+    assert len(first) == 6
+    for path, (whole, units, features) in first.items():
+        assert whole == hashlib.sha256((workspace / path).read_bytes()).digest()
+        assert units and not len(units) % 32 and features['line_count'] > 0
+    _build(cfg)
+    assert evidence() == first
+    _build(cfg, cold=True)
+    assert evidence() == first
+
+
+def test_ignore_line_preview_matches_the_next_build(workspace):
+    from json import dumps
+
+    from daecore.config import load_authority_document, resolve_workspace_policy
+    from daecore.status.source_review import preview_ignore_lines
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    declared = f'[[workspace."{_WSID}".sources]]\nname="manual"\npath="docs"\nfiles=["*.md"]\n'
+    (workspace / 'discard[1].md').write_bytes(b'Only the literal name should match.')
+    (workspace / 'discard1.md').write_bytes(b'A second discovered document.')
+    sync_authority_with_registry({_WSID: declared})
+    policy = resolve_workspace_policy(load_authority_document(), _WSID)
+    lines = [r'/discard\[1\].md', '/docs/']
+    preview = preview_ignore_lines(workspace, policy, lines)
+    assert preview['excluded'] == ['discard[1].md']
+    assert 'docs/guide.md' in preview['kept']
+    sync_authority_with_registry({_WSID: declared + f'[workspace."{_WSID}".ignore]\npatterns={dumps(lines)}\n'})
+    cfg = _config(workspace)
+    _build(cfg)
+    assert sorted(_documents(cfg)) == preview['kept']
+
+
 def test_per_file_and_cold_builds_record_identical_documents(workspace) -> None:
     cfg = _config(workspace)
     _build(cfg)

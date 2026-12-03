@@ -236,6 +236,15 @@ def render_sources(payload, *, verbose=False):
 
 def cmd_sources(args) -> int:
     try:
+        if getattr(args, 'review', False) or getattr(args, 'test_ignore', None):
+            from daecore.status.source_review import build_review
+
+            report = build_review(workspace=getattr(args, 'workspace', None), lines=getattr(args, 'test_ignore', None))
+            if getattr(args, 'json', False):
+                machine.emit_success(report, schema_version=SOURCES_SCHEMA_VERSION)
+            else:
+                _render_review(report)
+            return exit_codes.OK
         with nullcontext() if getattr(args, 'json', False) else term.waiting('Reading sources'):
             payload = build_sources_snapshot(
                 workspace=getattr(args, 'workspace', None), source_path=getattr(args, 'path', None),
@@ -267,3 +276,63 @@ def cmd_sources(args) -> int:
     else:
         render_sources(payload, verbose=bool(getattr(args, 'verbose', False)))
     return result
+
+
+def _render_review(report):
+    import json
+
+    def show(line):
+        term.emit_line(line, stream=sys.stdout, required=True)
+
+    for workspace in report['workspaces']:
+        term.section(workspace['name'], stream=sys.stdout)
+        if 'lines' in workspace:
+            for key in ('excluded', 'kept', 'newly_included'):
+                show(key.replace('_', ' ').capitalize())
+                for path in workspace[key]:
+                    show(f'  {path}')
+            continue
+        show(term.count(workspace['flagged_count'], 'file') + ' suggested for review')
+        lines = []
+        for group in workspace['groups']:
+            extent = (f"{group['selected_flagged_count']} flagged of {group['selected_count']} currently selected"
+                      if group['selected_count'] is not None else 'current selection incomplete')
+            show(f"{group['path']} ({extent})")
+            show('  ' + ', '.join(f"{count} {name.replace('_', ' ')}" for name, count in group['signal_counts'].items()))
+            for file in group['files']:
+                evidence = []
+                for signal, facts in file['signals'].items():
+                    label = signal.replace('_', ' ')
+                    if 'path' in facts:
+                        shared = term.count(facts['shared_units'], 'matching unit')
+                        label += f" of {facts['path']} ({facts['share']:.0%}, {shared})"
+                    elif 'words' in facts:
+                        label += f" ({term.count(facts['words'], 'word')})"
+                    elif 'templates' in facts:
+                        label += f" ({term.count(facts['templates'], 'template')} across {term.count(facts['lines'], 'line')})"
+                    else:
+                        label += f" ({facts['sentence_line_share']:.1%} of {term.count(facts['lines'], 'line')} are sentence-like)"
+                    evidence.append(label)
+                if file['memory_cites']:
+                    evidence.append('cited by a memory')
+                if not file['has_inbound_reference']:
+                    evidence.append('nothing refers to it')
+                show(f"  {file['path']} — " + ', '.join(evidence))
+                for facts in file['signals'].values():
+                    for passage in facts.get('passages', ()):
+                        show(f"    Unit {passage['unit']} also appears as unit {passage['other_unit']} in "
+                              f"{facts['path']}: {passage['text']}")
+            if group['declaration']:
+                show(f"  Narrow the declaration {group['declaration']}")
+                if source := group.get('current_declaration'):
+                    show('    path = ' + json.dumps(source['path'], ensure_ascii=False))
+                    if source['files']:
+                        show('    files = ' + json.dumps(source['files'], ensure_ascii=False))
+            else:
+                lines.append(group['ignore_line'])
+        for path in workspace['not_fully_compared']:
+            show(f'  {path} — not fully compared (unit file cap {workspace["unit_file_cap"]})')
+        if lines:
+            show('Suggested ignore patterns')
+            for line in lines:
+                show('  ' + json.dumps(line, ensure_ascii=False) + ',')

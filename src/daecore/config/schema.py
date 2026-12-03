@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore.config.settings import SETTINGS_BY_KEY, resolve_setting
+from daecore.ignore_policy import pattern_problem
 from daecore.model_ids import (
     EMBEDDER_MODEL_ID,
     RERANKER_MODEL_ID,
@@ -21,26 +22,6 @@ DEFAULT_RERANKER_MODEL = RERANKER_MODEL_ID
 
 class ConfigError(ValueError):
     """Raised when configuration input is invalid."""
-
-
-def pattern_problem(pattern: object) -> str | None:
-    """Why ``pattern`` cannot be one line of a `daecore.toml` pattern list, or None.
-
-    Every list reads as the lines of a .gitignore file, so each entry must be
-    one trimmed line holding a rule: not blank, not a comment, not a bare `!`.
-    """
-    if not isinstance(pattern, str):
-        return f'entries must be strings (got {pattern!r})'
-    if not pattern.strip():
-        return 'must not contain empty patterns'
-    if pattern != pattern.strip() or '\n' in pattern or '\r' in pattern:
-        return 'entries must be one trimmed pattern each'
-    if pattern.startswith('#') or pattern == '!':
-        return (
-            'contains a non-rule; use TOML comments outside the array '
-            f'(got {pattern!r})'
-        )
-    return None
 
 
 def validate_current_config_data(data: dict[str, Any]) -> None:

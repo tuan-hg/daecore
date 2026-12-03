@@ -22,7 +22,7 @@ SOURCES_TIMES = (
     ('sources', '[]', 'decisions', 'entries', '[]', 'since'),
     *(('watcher', *path) for path in LIVE_UPDATE_TIMES),
 )
-SOURCES_SCHEMA_VERSION = 5
+SOURCES_SCHEMA_VERSION = 6
 ATTENTION_LIMIT = 10
 
 

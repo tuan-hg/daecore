@@ -25,6 +25,187 @@ def _indexed(path):
                       reason='parsed', verdict_reader='markdown', verdict_fingerprint='b' * 64)
 
 
+def test_sources_review_json_names_the_evidence_and_never_warns_for_a_suggestion(source_home, monkeypatch, capsys):
+    from contextlib import closing
+
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.storage.index.document_writers import write_document
+    from tests._helpers.hygiene import measured_markdown
+
+    home, _ = source_home
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        for path in ('README.md', 'docs/README.md'):
+            result = read_markdown(b'One short rule.', path)
+            write_document(conn, measured_markdown('ws-alpha', path, result))
+        conn.commit()
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'sources', '--review', '--json', '-w', 'Alpha'])
+    with pytest.raises(SystemExit) as done:
+        main()
+    assert done.value.code == 0, capsys.readouterr()
+    report = json.loads(capsys.readouterr().out)['workspaces'][0]
+    assert report['flagged_count'] == 2
+    assert all(group['declaration'] == 'docs' for group in report['groups'])
+    files = [file for group in report['groups'] for file in group['files']]
+    assert all(not file['memory_cites'] and not file['has_inbound_reference'] for file in files)
+    assert files[0]['signals']['nearly_empty'] == {'words': 3}
+    assert next(file for file in files if file['path'] == 'docs/README.md')['signals']['copy']['passages'] == [
+        {'unit': 1, 'other_unit': 1, 'text': 'One short rule.'}]
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'sources', '--review', '-w', 'Alpha'])
+    with pytest.raises(SystemExit) as done:
+        main()
+    output = capsys.readouterr().out
+    assert done.value.code == 0
+    assert 'nearly empty (3 words)' in output and 'Narrow the declaration docs' in output
+
+
+def test_sources_ignore_line_option_tests_the_combination_and_preserves_authority(source_home, monkeypatch, capsys):
+    home, root = source_home
+    for path in ('docs/a.md', 'docs/keep.md', 'README.md'):
+        (root / path).write_bytes(b'Short public rule.')
+    authority = home / 'daecore.toml'
+    before = authority.read_bytes()
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'sources', '-w', 'Alpha', '--json',
+                                     '--test-ignore', 'docs/*.md', '--test-ignore', '!docs/keep.md'])
+    with pytest.raises(SystemExit) as done:
+        main()
+    assert done.value.code == 0, capsys.readouterr()
+    scope, = json.loads(capsys.readouterr().out)['workspaces']
+    assert scope['excluded'] == ['docs/a.md'] and scope['kept'] == ['README.md', 'docs/keep.md']
+    assert authority.read_bytes() == before
+
+
+def test_private_health_counts_one_file_once_when_it_has_several_suggestions(source_home):
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.server.review_health import ReviewHealth
+    from daecore.storage.index.document_writers import write_document
+    from tests._helpers.hygiene import measured_markdown
+
+    home, _ = source_home
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        for path in ('first.md', 'second.md'):
+            write_document(conn, measured_markdown('ws-alpha', path, read_markdown(b'One short rule.', path)))
+        conn.commit()
+    pending = []
+    context = SimpleNamespace(config=lambda: SimpleNamespace(index_path=home / 'index.db'),
+                              run_background=lambda name, read: pending.append(read) is None)
+    observation = ReviewHealth()
+    assert observation.observe(context) is None
+    assert observation.observe(context) is None
+    assert len(pending) == 1
+    pending.pop()()
+    assert observation.observe(context)['flagged_files'] == {'ws-alpha': 2}
+
+
+def test_failed_review_measurement_is_unknown_until_a_success(source_home, monkeypatch, caplog):
+    from contextlib import closing
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.server import review_health
+    from daecore.storage.index.document_writers import write_document
+    from tests._helpers.hygiene import measured_markdown
+
+    home, _ = source_home
+    now = [0.]
+    monkeypatch.setattr(review_health, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    pending = []
+    context = SimpleNamespace(config=lambda: SimpleNamespace(index_path=home / 'index.db'),
+                              run_background=lambda name, measure: pending.append(measure) is None)
+    observer = review_health.ReviewHealth()
+
+    def measure():
+        now[0] += 100
+        observer.observe(context)
+        pending.pop()()
+        return observer.observe(context)
+
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        doc = measured_markdown('ws-alpha', 'guide.md', read_markdown(b'Short rule.', 'guide.md'))
+        write_document(conn, doc)
+        conn.commit()
+        assert measure()['flagged_files'] == {'ws-alpha': 1}
+        features, = conn.execute('SELECT features FROM document_hygiene').fetchone()
+        conn.execute("UPDATE document_hygiene SET features='{}'")
+        conn.execute('UPDATE ledger_workspaces SET membership_epoch=membership_epoch+1')
+        conn.commit()
+        unknown = measure()
+        assert unknown['state'] == 'unknown' and unknown['error'] == 'KeyError'
+        assert unknown.get('flagged_files') is None
+        assert datetime.fromisoformat(unknown['retry_at']) > datetime.fromisoformat(unknown['observed_at'])
+        assert measure()['error'] == 'KeyError'
+        errors = [r for r in caplog.records if r.name == review_health.__name__ and 'KeyError' in r.getMessage()]
+        assert len(errors) == 1
+        conn.execute("UPDATE document_hygiene SET features=json_set(features, '$.word_count', NULL)")
+        conn.commit()
+        assert measure()['error'] == 'TypeError'
+        assert sum('TypeError' in r.getMessage() for r in caplog.records if r.name == review_health.__name__) == 1
+        conn.execute('UPDATE document_hygiene SET features=?', (features,))
+        conn.commit()
+        recovered = measure()
+        assert recovered['flagged_files'] == {'ws-alpha': 1} and 'error' not in recovered
+
+
+@pytest.mark.parametrize('changing', [False, True])
+def test_review_health_reports_a_failed_generation_lookup(source_home, monkeypatch, caplog, changing):
+    from types import SimpleNamespace
+
+    from daecore.server import review_health
+    from daecore.storage.index.generations import GenerationSnapshotChangedError
+
+    def fail(_path):
+        raise (GenerationSnapshotChangedError if changing else ValueError)('test lookup')
+
+    monkeypatch.setattr(review_health, 'capture_generation_snapshot', fail)
+    context = SimpleNamespace(config=lambda: SimpleNamespace(index_path=source_home[0] / 'index.db'))
+    observation = review_health.ReviewHealth()
+    result = observation.observe(context)
+    assert result['state'] == 'unknown' and result['retry_at'] > result['observed_at']
+    assert result['error'] == ('GenerationSnapshotChangedError' if changing else 'ValueError')
+    assert observation.observe(context) == result
+    assert [r.levelname for r in caplog.records if r.name == review_health.__name__] == ([] if changing else ['WARNING'])
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_review_reads_inbound_links_and_current_citations_at_report_time(source_home):
+    from contextlib import closing
+
+    from daecore.config import load_config
+    from daecore.documents.identity import document_id
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.memory.records.citations import CitationInput
+    from daecore.memory.store import MemoryStore
+    from daecore.status.source_review import build_review
+    from daecore.storage.index.document_writers import write_document
+    from tests._helpers.document_targets import document_target
+    from tests._helpers.hygiene import measured_markdown
+
+    home, root = source_home
+    texts = {'docs/index.md': 'Read [that rule](rule.md).', 'docs/rule.md': 'Keep the original.',
+             'docs/note.md': 'Use the second path.'}
+    (root / 'docs/addition.md').write_bytes(b'This unindexed file would also be excluded.')
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        for path, text in texts.items():
+            (root / path).write_bytes(text.encode())
+            write_document(conn, measured_markdown('ws-alpha', path, read_markdown(text.encode(), path)))
+        conn.commit()
+    path = 'docs/note.md'
+    target = document_id('ws-alpha', path)
+    with closing(MemoryStore(load_config())) as store:
+        store.remember('The second path was chosen.', citations=(CitationInput(target, target_quote=texts[path]),),
+                       corpus_resolver=lambda ref: document_target(ref, texts[path], scope='ws-alpha', path=path))
+    report = build_review(workspace='Alpha')['workspaces'][0]
+    group, = report['groups']
+    assert (group['ignore_line'], group['selected_flagged_count'], group['selected_count']) == ('/docs/', 3, 4)
+    files = {file['path']: file for group in report['groups'] for file in group['files']}
+    assert files[path]['memory_cites'] and files[path]['has_inbound_reference']
+    assert files['docs/rule.md']['has_inbound_reference'] and not files['docs/rule.md']['memory_cites']
+    assert not files['docs/index.md']['has_inbound_reference']
+
+
 @pytest.fixture
 def source_home(tmp_path, monkeypatch):
     home = tmp_path / 'home'
@@ -489,7 +670,7 @@ def test_paths_and_status_read_the_same_file_states_even_without_searchable_pass
         args.json = True
         assert cmd_sources(args) == exit_code
         result = json.loads(capsys.readouterr().out)
-        assert result['schema_version'] == 5
+        assert result['schema_version'] == 6
         item, = result['sources'][0]['decisions']['entries']
         assert (item['kind'], item['state'], item['source_path']) == ('file', state, row.source_path)
         if row.notes:
@@ -807,7 +988,7 @@ def test_unreadable_consent_keeps_workspace_evidence_and_returns_partial(source_
         main()
     assert outcome.value.code == 4
     result = json.loads(capsys.readouterr().out)
-    assert result['ok'] is False and result['schema_version'] == 5
+    assert result['ok'] is False and result['schema_version'] == 6
     assert result['sections']['consent']['complete'] is False
     assert result['sections']['workspaces']['complete'] is True
     assert result['sources'][0]['decisions']['summary']['walk_complete'] is True

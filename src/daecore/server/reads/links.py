@@ -15,6 +15,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from typing import Any
 
+from daecore.memory.citation_lookup import CitationSnapshot
 from daecore.request_deadline import ReadBudgetExceeded, read_budget
 from daecore.server.notices import tool_notice
 from daecore.server.reads.continuations import ContinuationCache
@@ -169,22 +170,6 @@ def index_generation(searcher) -> str:
     return digest([searcher.resolved_db_path, searcher.generation])
 
 
-class _SnapshotStore:
-    """A canonical store read snapshot, as the graph and citation lookups read it.
-
-    Links are read from a memory's own text, notes and citations, so these reads leave out what it replaced and
-    the dates it inherited: a link read costs the same however many corrections name the memory.
-    """
-
-    def __init__(self, reader) -> None:
-        self.database = reader
-
-    def get(self, record_id: str):
-        return self.database.get_record(record_id, correction_facts=False)
-
-    def observe(self, record_id: str):
-        return self.database.observe_record(record_id, correction_facts=False)
-
 class _NoMemory:
     """An installation that has provisioned no memory store yet: nothing cites
     and nothing is cited, while its documents still link."""
@@ -206,7 +191,7 @@ class _NoMemory:
 
 
 @contextmanager
-def link_snapshot(searcher, store, access: LinkAccess) -> Iterator[tuple[Any, _SnapshotStore | _NoMemory]]:
+def link_snapshot(searcher, store, access: LinkAccess) -> Iterator[tuple[Any, CitationSnapshot | _NoMemory]]:
     """One index snapshot and one store snapshot, yielded as the index
     connection and the store; ``store`` is None where no memory store was
     provisioned yet. A change that retires either snapshot while the read ran
@@ -224,12 +209,12 @@ def link_snapshot(searcher, store, access: LinkAccess) -> Iterator[tuple[Any, _S
                 with store.database.query_snapshot() as reader:
                     with sql_read_budget((searcher.conn, reader._connection())):
                         reader.attach_query_snapshot(searcher.conn, link_scopes=access.scopes)
-                        yield searcher.conn, _SnapshotStore(reader)
+                        yield searcher.conn, CitationSnapshot(reader)
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise SnapshotRetired(str(exc)) from exc
 
 
-def _graph(conn, snapshot: _SnapshotStore, request: WalkRequest, access: LinkAccess) -> IndexGraph:
+def _graph(conn, snapshot: CitationSnapshot, request: WalkRequest, access: LinkAccess) -> IndexGraph:
     from daecore.memory.policy import indexed_memory_selection
 
     return IndexGraph(

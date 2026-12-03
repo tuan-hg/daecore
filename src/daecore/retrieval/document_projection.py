@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from daecore.documents.hygiene import HygieneEvidence
 from daecore.documents.identity import document_id
 from daecore.documents.model import ReaderResult
 from daecore.documents.outline import explicit_text_outline, outline_document
@@ -78,6 +79,7 @@ def document_for_reader(*, workspace_id: str, source_path: str, result: ReaderRe
         time_basis=dates['time_basis'],
         first_indexed_at=first_indexed_at,
         extraction=extraction,
+        hygiene=HygieneEvidence.from_reader(result),
     )
     if document.format != result.storage_kind:
         raise AssertionError('the stored document format differs from its reader storage kind')

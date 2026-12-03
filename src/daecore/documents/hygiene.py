@@ -1,0 +1,135 @@
+"""Content measurements taken from the same decoded revision as the document's passages."""
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+import struct
+import unicodedata
+from collections import Counter
+from dataclasses import dataclass
+from statistics import median
+
+from daecore.documents.model import ReaderResult
+
+_WORDS = re.compile(r'\b\w\w+\b')
+_KEY_VALUE = re.compile(r'^\s*[\w.-]+\s*[:=]\s*\S+')
+_TIMESTAMP = re.compile(r'\b\d{4}-\d{2}-\d{2}[T ]')
+_ASSIGNMENT = re.compile(r'(?<!\w)[A-Za-z_][\w.-]*=')
+_NUMBER = re.compile(r'(?<!\w)[+-]?(?:\d+(?:\.\d+)?|0x[0-9a-fA-F]+)(?!\w)')
+_UNSPACED = re.compile(r'[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff'
+                       r'\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U000323af]')
+_OPAQUE = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]|'
+                     r'(?<!\w)[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}(?!\w)|'
+                     r'\b0[xX][\da-fA-F]{6,}\b|'
+                     r'\b(?=[\da-fA-F]*[a-fA-F])[\da-fA-F]{16,}\b|'
+                     r'(?<![A-Za-z0-9+/])(?=[A-Za-z0-9+/]*[A-Za-z])(?=[A-Za-z0-9+/]*[\d+/])'
+                     r'[A-Za-z0-9+/]{32,}={0,2}(?![A-Za-z0-9+/])')
+_TEMPLATE_FIELD = re.compile(r'\b\w*\d\w*\b')
+
+
+def unit_fingerprint(text: str) -> bytes:
+    return hashlib.sha256(' '.join(text.split()).encode('utf-8')).digest()
+
+
+def _word_count(line):
+    # Keep combining marks with their word (including vowel signs in Indic scripts).
+    # Counts, identifiers made entirely of digits, and punctuation are not words.
+    words = 0
+    has_letter = False
+    for char in line:
+        if char.isalpha():
+            if not has_letter:
+                words += 1
+            has_letter = True
+        elif not char.isdecimal() and not unicodedata.category(char).startswith('M'):
+            has_letter = False
+    return words
+
+
+def text_features(text: str, *, table_lines=()) -> dict:
+    """Keep the file-wide measurements and the counts behind the review and unreadability rules."""
+    lines = text.splitlines()
+    nonempty = [line for line in lines if line.strip()]
+    lengths = [len(line) for line in nonempty] or [0]
+    mean = math.fsum(lengths) / len(lengths)
+    chars = max(1, len(text))
+    n = max(1, len(nonempty))
+    alpha = sum(c.isalpha() for c in text)
+    digits = sum(c.isdigit() for c in text)
+    whitespace = sum(c.isspace() for c in text)
+    words = _WORDS.findall(text)
+    shapes = Counter()
+    repeated = Counter()
+    templates = set()
+    protected = set(table_lines)
+    pattern_lines = sentences = opaque_chars = unreadable = word_count = 0
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        repeated[stripped.lower()] += 1
+        shapes['heading'] += stripped.startswith(('#', '=', '*'))
+        shapes['list'] += stripped.startswith(('- ', '* ', '+ '))
+        shapes['fence'] += stripped.startswith(('\x60\x60\x60', '~~~'))
+        shapes['pipe'] += '|' in line
+        shapes['key_value'] += bool(_KEY_VALUE.match(line))
+        shapes['record'] += stripped.startswith(('{', '[')) and stripped.endswith(('}', ']'))
+        shapes['csv'] += line.count(',') >= 2
+        shapes['timestamp'] += bool(_TIMESTAMP.search(line))
+        shapes['long'] += len(line) > 160
+        shapes['multi_assignment'] += len(_ASSIGNMENT.findall(line)) >= 3
+        shapes['numeric_table'] += '|' in line and len(_NUMBER.findall(line)) >= 3
+        readable = _OPAQUE.sub(' ', stripped)
+        line_words = _word_count(readable)
+        word_count += line_words
+        if index in protected or stripped.startswith('|'):
+            continue
+        pattern_lines += 1
+        marked = sum(m.end() - m.start() for m in _OPAQUE.finditer(stripped))
+        opaque_chars += marked
+        unreadable += marked * 5 >= len(line) * 3
+        sentences += (line_words >= 5 or
+                      sum(c.isalpha() for c in _UNSPACED.findall(readable)) >= 8)
+        templates.add(' '.join(_TEMPLATE_FIELD.sub('#', _OPAQUE.sub('#', stripped)).casefold().split()))
+    return {
+        'log1p_chars': math.log1p(chars), 'log1p_lines': math.log1p(len(lines)),
+        'nonempty_line_share': len(nonempty) / max(1, len(lines)),
+        'mean_line_length': mean, 'median_line_length': float(median(lengths)),
+        'line_length_stddev': math.sqrt(math.fsum((k - mean) ** 2 for k in lengths) / len(lengths)),
+        'max_line_length': max(lengths), 'alphabetic_share': alpha / chars, 'digit_share': digits / chars,
+        'whitespace_share': whitespace / chars, 'punctuation_share': (chars - alpha - digits - whitespace) / chars,
+        'sentence_terminator_share': sum(c in '.!?。！？' for c in text) / chars, 'words_per_char': len(words) / chars,
+        'distinct_word_share': len({word.lower() for word in words}) / max(1, len(words)),
+        **{f'{shape}_line_share': shapes[shape] / n for shape in (
+            'heading', 'list', 'fence', 'pipe', 'key_value', 'record', 'csv', 'timestamp', 'long',
+            'multi_assignment', 'numeric_table')},
+        'most_repeated_line_share': max(repeated.values(), default=0) / n,
+        'word_count': word_count, 'line_count': len(nonempty), 'pattern_line_count': pattern_lines,
+        'sentence_line_share': sentences / max(1, pattern_lines), 'distinct_templates': len(templates),
+        'unreadable_token_share': opaque_chars / chars, 'unreadable_lines': unreadable,
+    }
+
+
+@dataclass(frozen=True)
+class HygieneEvidence:
+    features: dict
+    units: tuple[bytes, ...]
+    spans: bytes
+
+    @classmethod
+    def from_reader(cls, result: ReaderResult):
+        text = result.document.text
+        table_lines = set()
+        units = []
+        spans = bytearray()
+        for unit in result.units:
+            if unit.kind == 'table' and unit.span.start < unit.span.end:
+                positions = result.document.positions
+                table_lines.update(range(positions.char_line(unit.span.start), positions.char_line(unit.span.end - 1) + 1))
+            if result.storage_kind != 'records':
+                units.append(unit_fingerprint(text[unit.span.start:unit.span.end]))
+                spans.extend(struct.pack('>II', unit.span.start, unit.span.end))
+        if result.storage_kind == 'records':
+            units = [unit_fingerprint(unit) for unit in result.retained_units]
+        return cls(text_features(text, table_lines=table_lines), tuple(units), bytes(spans))

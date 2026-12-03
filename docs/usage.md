@@ -118,6 +118,13 @@ name the workspace: `daecore sources -w Cedar --path docs/previews.md`, where th
 path is relative to its root. `daecore sources -w Cedar --all` lists every stored
 file decision.
 
+`daecore sources -w Cedar --review` lists suggested exclusions and shows why
+each file was flagged. An ignore pattern applies to discovered files. For a
+declared file the report names the declaration to narrow. Add `--json` to
+read each group's file counts, evidence and memory citations. To see which
+files a set of patterns would exclude or keep, pass each pattern separately,
+for example `daecore sources -w Cedar --test-ignore "/drafts/" --test-ignore "/old.md"`.
+
 To stop indexing a workspace, preview the removal, then approve it:
 
 ```bash

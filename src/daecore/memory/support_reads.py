@@ -1,9 +1,9 @@
 """Shared passive support snapshots and erasure admission."""
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 
 
 @contextmanager
-def upkeep_snapshot(store, index_path, *, config, withdrawals_only=False):
+def upkeep_snapshot(store, index_path, *, config, withdrawals_only=False, include_text=False):
     """One passive support read, refused while erasure is owed or advances; with no ``index_path`` it reads
     the store alone and yields no index."""
     from daecore import read_posture
@@ -28,8 +28,12 @@ def upkeep_snapshot(store, index_path, *, config, withdrawals_only=False):
                 with sql_read_budget((reader._connection(), index)):
                     yield reader, index
         else:
+            from daecore.storage.index.payloads import payloads
+
             with closing(connections.open_db_readonly(index_path, allow_wal=True, require_current_schema=True,
-                                                      metadata_only=True)) as index:
+                                                      metadata_only=not include_text)) as index, (
+                payloads(index).lease() if include_text else nullcontext()
+            ):
                 index.execute('BEGIN')
                 try:
                     with sql_read_budget((reader._connection(), index)):

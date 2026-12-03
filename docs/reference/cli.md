@@ -323,6 +323,8 @@ Show connected sources and which files each workspace includes
 |---|---|
 | `-h, --help` | Show help |
 | `-w, --workspace WORKSPACE` | Workspace name or NAME@SUFFIX (default: all workspaces) |
+| `--review` | Show suggested exclusions and their evidence |
+| `--test-ignore LINE` | Preview one candidate ignore line per option without saving changes |
 | `--path PATH` | Show one file's stored state and current eligibility; relative to the current folder, or to the workspace root with -w |
 | `--all` | Show all recorded file decisions and unlisted folders; requires -w WORKSPACE |
 | `-v, --verbose` | Also show source folders and connection details |

@@ -24,6 +24,7 @@ import daecore.cli.handlers as cli_handlers
 import daecore.cli.parser.builder as parser_builder
 from daecore.doctor.contracts import DOCTOR_JSON_SCHEMA_VERSION
 from daecore.status.snapshot import STATUS_SCHEMA_VERSION
+from daecore.status.sources import SOURCES_SCHEMA_VERSION
 
 
 def _live_leaf_names() -> tuple[str, ...]:
@@ -211,7 +212,7 @@ def test_real_admission_refusals_keep_machine_results(crash_home, monkeypatch):
     ('memory revert', None), ('memory health', None),
     ('memory correct', None),
     ('status', STATUS_SCHEMA_VERSION),
-    ('sources', 5), ('sync', None), ('remove', None),
+    ('sources', SOURCES_SCHEMA_VERSION), ('sync', None), ('remove', None),
     ('doctor', DOCTOR_JSON_SCHEMA_VERSION), ('search', None),
     ('memory backup', None), ('memory restore', None),
     ('relocate', None), ('memory export', None),

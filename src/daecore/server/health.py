@@ -18,12 +18,14 @@ from daecore.server.auth_gate import (
     refusal_snapshot,
 )
 from daecore.server.lifecycle import existing_context, get_context
+from daecore.server.review_health import ReviewHealth
 
 # ---------------------------------------------------------------------------
 # Health snapshot — /health endpoint payload builder
 # ---------------------------------------------------------------------------
 
 _ACCEL_INFO_CACHE: dict | None = None
+_REVIEW_HEALTH = ReviewHealth()
 
 _ACCEL_INFO_DONE = False
 
@@ -275,7 +277,8 @@ def build_health_snapshot(*, include_private: bool = True) -> dict:
     sub-components that raise degrade to ``None`` so /health stays
     serializable even when one subsystem is broken.
     """
-    serving = get_context().snapshot()
+    context = get_context()
+    serving = context.snapshot()
     identity = _identity_block(serving)
     if not include_private:
         return identity
@@ -309,6 +312,7 @@ def build_health_snapshot(*, include_private: bool = True) -> dict:
     in_flight = _in_flight()
     readiness_block = _readiness_block()
     posture_block = _posture_block()
+    review = None if _locked.locked else _REVIEW_HEALTH.observe(context)
 
     return {
         **identity,
@@ -320,6 +324,7 @@ def build_health_snapshot(*, include_private: bool = True) -> dict:
         # Content-free refusal tallies from the authentication gate.
         'transport': refusal_snapshot(),
         'posture': posture_block,
+        'document_review': review,
         'last_index_duration_ms': _read_last_index_duration_ms(
             served_generation=generation,
         ),

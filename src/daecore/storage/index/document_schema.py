@@ -69,6 +69,24 @@ DOCUMENT_DDL = (
     CHECK (origin = 'corpus' OR format <> 'records'),
     UNIQUE (workspace_id, source_path)
 )""",
+    """CREATE INDEX IF NOT EXISTS document_input_digest
+    ON documents(workspace_id, input_sha256_bytes, source_path)""",
+    """CREATE TABLE IF NOT EXISTS document_hygiene (
+    file_id INTEGER PRIMARY KEY,
+    document_id TEXT NOT NULL UNIQUE,
+    features TEXT NOT NULL CHECK (json_type(features) = 'object'),
+    units BLOB NOT NULL CHECK (typeof(units) = 'blob' AND length(units) % 32 = 0),
+    spans BLOB NOT NULL CHECK (typeof(spans) = 'blob' AND (length(spans) = 0 OR length(spans)*4 = length(units)))
+)""",
+    f"""CREATE TABLE IF NOT EXISTS document_unit_postings (
+    workspace_id TEXT NOT NULL,
+    file_id INTEGER NOT NULL,
+    {_digest_ddl('fingerprint')},
+    occurrences INTEGER NOT NULL CHECK (occurrences > 0),
+    PRIMARY KEY (file_id, fingerprint)
+) WITHOUT ROWID""",
+    """CREATE INDEX IF NOT EXISTS document_unit_files
+    ON document_unit_postings(workspace_id, fingerprint, file_id, occurrences)""",
     """CREATE INDEX IF NOT EXISTS document_path_case
     ON documents(workspace_id, source_path_key)""",
     """CREATE INDEX IF NOT EXISTS document_file_name

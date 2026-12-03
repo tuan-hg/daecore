@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from daecore.documents.hygiene import HygieneEvidence
 from daecore.documents.identity import document_id, heading_id, normalize_path
 from daecore.documents.outline import DocumentOutline
 from daecore.documents.record_units import encode_record_units
@@ -42,6 +44,7 @@ class IndexedDocument:
     time_basis: str = FIRST_INDEXED
     # Independent observation clock, retained when a source date takes precedence.
     first_indexed_at: str | None = None
+    hygiene: HygieneEvidence | None = None
 
     @property
     def id(self) -> str:
@@ -53,6 +56,9 @@ class IndexedDocument:
 
 
 def _delete_children(conn, doc_id: str) -> None:
+    conn.execute('DELETE FROM document_unit_postings WHERE file_id = '
+                 '(SELECT file_id FROM document_hygiene WHERE document_id = ?)', (doc_id,))
+    conn.execute('DELETE FROM document_hygiene WHERE document_id = ?', (doc_id,))
     conn.execute('DELETE FROM link_keys WHERE source_id = ?', (doc_id,))
     conn.execute('DELETE FROM document_links WHERE document_id = ?', (doc_id,))
     conn.execute('DELETE FROM document_anchors WHERE document_id = ?', (doc_id,))
@@ -248,8 +254,16 @@ def write_document(conn, document: IndexedDocument) -> bool:
     row = _DocumentRow.of(document)
     existing = conn.execute(_STORED_ROW, (doc_id,)).fetchone()
     dates = _document_dates(document, existing, row.input_digest)
+    evidence = document.hygiene
+    measurements = ((json.dumps(evidence.features, separators=(',', ':'), sort_keys=True),
+                     b''.join(evidence.units), evidence.spans) if evidence else None)
     if existing is not None and row.matches(existing, dates):
-        return False
+        if measurements is None:
+            return False
+        previous_evidence = conn.execute(
+            'SELECT features, units, spans FROM document_hygiene WHERE document_id=?', (doc_id,)).fetchone()
+        if previous_evidence is not None and tuple(previous_evidence) == measurements:
+            return False
     if row.text is not None and payloads(conn).stage(row.text) != row.text_digest:
         raise ValueError('document text payload identity does not match its bytes')
     if row.units is not None and payloads(conn).stage(row.units) != row.units_digest:
@@ -277,6 +291,15 @@ def write_document(conn, document: IndexedDocument) -> bool:
             'declared_name = ?, extraction_json = ?, record_units_ref_bytes = ?, recorded_at = ?, time_basis = ?, '
             'first_indexed_at = ? WHERE id = ?',
             (*values, doc_id),
+        )
+    if evidence is not None:
+        file_id = conn.execute(
+            'INSERT INTO document_hygiene(document_id, features, units, spans) VALUES (?, ?, ?, ?)',
+            (doc_id, *measurements),
+        ).lastrowid
+        conn.executemany(
+            'INSERT INTO document_unit_postings(workspace_id, file_id, fingerprint, occurrences) VALUES (?, ?, ?, ?)',
+            ((document.workspace_id, file_id, digest, count) for digest, count in Counter(evidence.units).items()),
         )
     if document.outline is None:
         words = row.input_digest

@@ -223,6 +223,9 @@ def _wire_versioning_verbs(sub, *, classifier_installed: bool = False):
     sources_p = _command(sub, 'sources')
     _workspace_option(sources_p, 'Workspace name or NAME@SUFFIX (default: all workspaces)')
     detail = sources_p.add_mutually_exclusive_group()
+    detail.add_argument('--review', action='store_true', help='Show suggested exclusions and their evidence')
+    detail.add_argument('--test-ignore', action='append', metavar='LINE',
+                        help='Preview one candidate ignore line per option without saving changes')
     detail.add_argument('--path', help='Show one file\'s stored state and current eligibility; relative to '
                                        'the current folder, or to the workspace root with -w')
     detail.add_argument('--all', action='store_true',

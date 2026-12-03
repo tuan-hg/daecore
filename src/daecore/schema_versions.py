@@ -74,7 +74,8 @@
 # A passage keeps its section, its place among its file's passages and where its words lie in
 # the document, and no parent rows are stored.
 # Index schema 45 drops a passage's own date: a passage is dated by its file.
-INDEX_SCHEMA_VERSION = 45
+# Index schema 46 stores each document's hygiene measurements and indexes unit fingerprints.
+INDEX_SCHEMA_VERSION = 46
 # Memory payload 24 removes the record fields and event metadata that tracked
 # promotion and expiry.
 MEMORY_SCHEMA_VERSION = 24

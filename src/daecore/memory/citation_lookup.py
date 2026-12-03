@@ -27,6 +27,20 @@ Resume = tuple[str, str]
 """Resume after one citation, ordered by its holder and edge identity."""
 
 
+class CitationSnapshot:
+    """The canonical records a paired link or citation read may observe. A link needs
+    the writer's own words, notes and citations, so lookup cost is independent of corrections."""
+
+    def __init__(self, reader):
+        self.database = reader
+
+    def get(self, record_id: str):
+        return self.database.get_record(record_id, correction_facts=False)
+
+    def observe(self, record_id: str):
+        return self.database.observe_record(record_id, correction_facts=False)
+
+
 @dataclass(frozen=True, slots=True)
 class IncomingCitation:
     """A citation a memory's body makes."""
