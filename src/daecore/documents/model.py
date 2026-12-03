@@ -182,6 +182,8 @@ class ReaderNote:
 
 @dataclass(frozen=True, slots=True)
 class ReaderResult:
+    # Includes header and continuation lines when the complete input is a table.
+    tabular = False
     document: DocumentText
     storage_kind: Literal['text', 'markdown', 'records']
     # A reader can keep compact offsets and supply rows on demand. Validation

@@ -53,8 +53,8 @@ retrying; continue with [diagnosis](diagnose.md) when the cause is unclear.
    quoting each pattern and repeating `--test-ignore` for each line. In Git Bash,
    prefix the command with `MSYS_NO_PATHCONV=1` so a leading slash stays literal.
    Show the exact lines, the files
-   they exclude and which of those files a memory cites. If the test selects
-   unintended files, narrow the lines and test again.
+   they exclude and which of those files a memory cites. If any cited or
+   unintended file is selected, narrow the lines and test again. Keep every cited file.
 4. Back up `daecore.toml`. Write the tested lines into the workspace's
    ignore stanza only after the operator approves them. As in Git, a later line
    overrides an earlier one, so append the lines after any `!` line they must

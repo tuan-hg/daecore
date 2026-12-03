@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
+from dataclasses import asdict
 from pathlib import Path
 
 from daecore.eligibility import survey_workspace
@@ -25,7 +26,7 @@ def preview_ignore_lines(root, policy, lines):
         survey = _survey(root, policy, patterns)
         if not survey.complete:
             raise RuntimeError(survey.error or 'workspace listing incomplete')
-        return {file.workspace_path(key, survey.anchors) for key, file in survey.files.items()}
+        return set(survey.files)
 
     previous = listing(policy.ignore_patterns)
     proposed = listing((*policy.ignore_patterns, *lines))
@@ -60,14 +61,14 @@ def _snapshot(config):
             yield conn, CitationSnapshot(reader)
 
 
-def _references(conn, snapshot, view, scopes, consent, document):
+def _references(conn, snapshot, view, citations, scopes, consent, document):
     from daecore.memory.citation_lookup import incoming_citations
     from daecore.memory.index_projection import link_revisions
 
     after = None
     while snapshot is not None:
         rows, after, _ = incoming_citations(snapshot, conn, document.id, visible_scopes=scopes, consent=consent,
-                                            documents=view, after=after, limit=1, examine=64)
+                                            citations=citations, after=after, limit=1, examine=64)
         if rows:
             return True, True
         if after is None:
@@ -90,6 +91,8 @@ def build_review(*, workspace=None, lines=None):
     from daecore.config import load_authority_document, load_config, resolve_workspace_policy
     from daecore.memory.consent import consent_state
     from daecore.memory.policy import consented_source_ids, indexed_memory_selection
+    from daecore.server.reads.links import project_roots
+    from daecore.storage.index.citation_reading import IndexCitationView
     from daecore.storage.index.hygiene_review import (
         group_selections,
         matching_examples,
@@ -101,7 +104,7 @@ def build_review(*, workspace=None, lines=None):
 
     registry = load_registry()
     authority = load_authority_document()
-    entries = registry.serving_workspaces()
+    entries = registry.workspaces if lines is not None else registry.serving_workspaces()
     if workspace is not None:
         selected = resolve_selector(registry, workspace)
         entries = [entry for entry in entries if entry.workspace_id == selected.workspace_id]
@@ -111,18 +114,31 @@ def build_review(*, workspace=None, lines=None):
             **preview_ignore_lines(Path(entry.root_path), resolve_workspace_policy(authority, entry.workspace_id), lines),
         } for entry in entries]}
     consent = consent_state()
-    roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces}
     selected = tuple(entry.workspace_id for entry in entries)
     imports = consented_source_ids(consent)
     reports = []
     with _snapshot(load_config()) as (conn, snapshot):
+        roots = project_roots(snapshot.database if snapshot else None,
+                              {'registry': asdict(registry), 'project_registry': registry})
         view = IndexLinkView(conn, selected, roots=roots, imports=imports,
                              memory_selection=indexed_memory_selection(consent, current=True) if snapshot else
                              ('SELECT NULL AS id WHERE 0', ()))
+        scopes = (*selected, *imports)
+        citations = IndexCitationView(conn, scopes, roots=roots, documents=view)
         for entry in entries:
             ws = entry.workspace_id
             report = workspace_review(conn, ws, visibility=view.visibility(ws))
             policy = resolve_workspace_policy(authority, ws)
+            for group in report['groups']:
+                for file in group['files']:
+                    document = view.document(ws, file['path'])
+                    if document is None:
+                        raise RuntimeError('the workspace selection changed during its review')
+                    for facts in file['signals'].values():
+                        if 'shared_units' in facts:
+                            facts['passages'] = matching_examples(conn, ws, file['path'], facts['path'])
+                    file['memory_cites'], file['has_inbound_reference'] = _references(
+                        conn, snapshot, view, citations, scopes, consent, document)
             if report['groups']:
                 root = Path(entry.root_path)
                 survey = _survey(root, policy, policy.ignore_patterns)
@@ -134,14 +150,5 @@ def build_review(*, workspace=None, lines=None):
                     group['current_declaration'] = (
                         {'name': name, 'path': source.path, 'files': list(source.files)} if source else None
                     )
-                for file in group['files']:
-                    document = view.document(ws, file['path'])
-                    if document is None:
-                        raise RuntimeError('the workspace selection changed during its review')
-                    for facts in file['signals'].values():
-                        if 'shared_units' in facts:
-                            facts['passages'] = matching_examples(conn, ws, file['path'], facts['path'])
-                    file['memory_cites'], file['has_inbound_reference'] = _references(
-                        conn, snapshot, view, (*selected, *imports), consent, document)
             reports.append({'workspace_id': ws, 'name': entry.display_name, **report})
     return {'workspaces': reports}

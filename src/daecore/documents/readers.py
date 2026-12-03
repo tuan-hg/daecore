@@ -18,8 +18,9 @@ from daecore.documents.model import ReaderResult
 from daecore.documents.plaintext_reader import read_plaintext
 
 # The readers' contract. Version 12 reads every format with its own reader, so no file is read by a parser that
-# guesses its shape. A change re-reads every file.
-READER_CONTRACT_VERSION = 12
+# guesses its shape. Version 13 measures unspaced words and table rows and records unit fingerprints in
+# reader order. A change re-reads every file so a build cannot copy evidence measured under earlier rules.
+READER_CONTRACT_VERSION = 13
 
 
 @dataclass(frozen=True, slots=True)

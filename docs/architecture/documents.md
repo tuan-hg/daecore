@@ -19,7 +19,7 @@ with a short note. Declared sources, native documents and files explicitly inclu
 `!` pattern in `daecore.toml` bypass the rule.
 
 The encrypted index records the original file's SHA-256, the fingerprint of
-each reader unit after whitespace normalization, and file-wide text measurements.
+each reader unit in source order after whitespace normalization, and file-wide text measurements.
 A refresh that keeps a file's passages keeps this evidence with them.
 `daecore sources --review` uses it to suggest files for inspection. Exact file
 copies form groups of any size. A unit in more than 32 files cannot nominate a
@@ -27,15 +27,23 @@ pair for comparison. It still counts when another unit nominates the pair.
 The report lists files where those common units make up at least 60 percent of
 the file. An earlier modification time can identify an older version. When
 the filenames match apart from their version numbers, those numbers must also
-agree with the date order.
+agree with the date order. The word count treats each letter of an unspaced
+script as a word. Table rows, including CSV headers and multiline cells, are
+exempt from the sentence and line-template checks.
 
-Private daemon health counts distinct flagged files per workspace. If the
-count fails, its observation reports an unknown count, the error class and
-when the daemon can retry.
+Suggested lines follow the workspace's current declarations and discovery
+rules. The review checks citations through linked project identities.
+`daecore sources --test-ignore` can preview a registered workspace before
+its index is serving. It reports the same file paths a build records.
+
+Private daemon health counts distinct flagged files per workspace. If one
+count fails, health keeps the other counts and names the affected workspace,
+the error class and the retry time.
 
 Recall can show up to three other files containing the exact ranked text. Its
 `also_in` count includes all distinct eligible workspace and path combinations,
-with the displayed file excluded.
+with the displayed file excluded. Each continuation page checks those locations
+again against the currently serving workspaces and the original date filter.
 
 ## Workspace identity comes first
 

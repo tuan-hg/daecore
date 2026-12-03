@@ -71,33 +71,42 @@ def copy_comparisons(conn, workspace, cap=UNIT_FILE_CAP, *, visibility=None):
 def _comparisons(conn, members, parameters):
     unexamined = (row[0] for row in conn.execute(members + """
         , common AS MATERIALIZED (SELECT fingerprint FROM postings GROUP BY fingerprint HAVING count(*)>?2)
-        SELECT m.path FROM common f CROSS JOIN postings p ON p.fingerprint=f.fingerprint
-        CROSS JOIN members m ON m.file_id=p.file_id GROUP BY m.file_id
-        HAVING 5*sum(p.occurrences)>=3*m.n ORDER BY m.path
+        , totals AS (
+          SELECT p.file_id, sum(p.occurrences) AS shared FROM common f
+          CROSS JOIN postings p ON p.fingerprint=f.fingerprint GROUP BY p.file_id
+        )
+        SELECT m.path FROM totals t CROSS JOIN members m ON m.file_id=t.file_id
+        WHERE 5*t.shared>=3*m.n ORDER BY m.path
     """, parameters))
     # Drive the join by rare fingerprints. Joining the postings first expands a
     # single popular unit to billions of pairs before the cap can discard it.
-    # Only the least shared seed emits its pair; no global pair set is needed.
+    # Only the least shared seed emits its pair. Seek backwards from each seed to the preceding
+    # shared in-cap posting: the gaps scanned for one pair are disjoint in the smaller file.
     pairs = conn.execute(members + """
         , rare AS (SELECT fingerprint FROM postings GROUP BY fingerprint HAVING count(*) BETWEEN 2 AND ?2),
         seeds AS (
-          SELECT p.file_id AS a, q.file_id AS b FROM rare f
+          SELECT f.fingerprint AS seed, a.path AS a_path, a.n AS a_n, a.mtime AS a_time,
+                 b.path AS b_path, b.n AS b_n, b.mtime AS b_time,
+                 CASE WHEN a.n<=b.n THEN p.file_id ELSE q.file_id END AS smaller,
+                 CASE WHEN a.n<=b.n THEN q.file_id ELSE p.file_id END AS larger
+          FROM rare f
           CROSS JOIN postings p ON p.fingerprint=f.fingerprint
           CROSS JOIN postings q ON q.fingerprint=f.fingerprint AND q.file_id>p.file_id
-          WHERE NOT EXISTS (
-            SELECT 1 FROM document_unit_postings x JOIN document_unit_postings y
-              ON y.file_id=q.file_id AND y.fingerprint=x.fingerprint
-            WHERE x.file_id=p.file_id AND x.fingerprint<f.fingerprint AND NOT EXISTS (
+          JOIN dated a ON a.file_id=p.file_id JOIN dated b ON b.file_id=q.file_id
+          WHERE a.whole<>b.whole
+        )
+        SELECT a_path, a_n, a_time, b_path, b_n, b_time,
+               (SELECT sum(min(x.occurrences,y.occurrences)) FROM document_unit_postings x
+                CROSS JOIN document_unit_postings y ON y.file_id=s.larger AND y.fingerprint=x.fingerprint
+                WHERE x.file_id=s.smaller) AS overlap
+        FROM seeds s WHERE (
+            SELECT x.fingerprint FROM document_unit_postings x CROSS JOIN document_unit_postings y
+              ON y.file_id=s.larger AND y.fingerprint=x.fingerprint
+            WHERE x.file_id=s.smaller AND x.fingerprint<s.seed AND NOT EXISTS (
               SELECT 1 FROM postings z WHERE z.fingerprint=x.fingerprint LIMIT 1 OFFSET ?2
             )
-          )
-        )
-        SELECT a.path, a.n, a.mtime, b.path, b.n, b.mtime,
-               (SELECT sum(min(x.occurrences,y.occurrences)) FROM document_unit_postings x
-                JOIN document_unit_postings y ON y.file_id=b.file_id AND y.fingerprint=x.fingerprint
-                WHERE x.file_id=a.file_id) AS overlap
-        FROM seeds s JOIN dated a ON a.file_id=s.a JOIN dated b ON b.file_id=s.b
-        WHERE a.whole<>b.whole
+            ORDER BY x.fingerprint DESC LIMIT 1
+        ) IS NULL
     """, parameters)
     return unexamined, pairs
 
@@ -133,10 +142,18 @@ def _copy_matches(by_digest, pairs):
             previous_digest, representative = digest, path
     for row in pairs:
         left, right, shared = row[:3], row[3:6], row[6]
+        if shared * 10 >= 9 * max(left[1], right[1]):
+            if _older(left, right):
+                a, b, signal = left, right, 'older_version'
+            elif _older(right, left):
+                a, b, signal = right, left, 'older_version'
+            else:
+                a, b = sorted((left, right), reverse=True)
+                signal = 'copy'
+            yield a[0], signal, {'path': b[0], 'share': shared / a[1], 'shared_units': shared}
+            continue
         for a, b in ((left, right), (right, left)):
             if shared * 10 < 6 * a[1]:
-                continue
-            if shared * 10 >= 9 * max(a[1], b[1]) and a[0] < b[0]:
                 continue
             older = _older(a, b)
             conflict = a[2] is not None and b[2] is not None and a[2] < b[2] and not older
@@ -190,15 +207,16 @@ def matching_examples(conn, workspace, path, other):
                 break
     if not positions:
         return []
-    text, = read_text_payloads(conn, (text_key if spans else record_key,))
-    records = None if spans else decode_record_units(text)
+    text, = read_text_payloads(conn, (record_key if record_key is not None else text_key,))
+    records = decode_record_units(text) if record_key is not None else None
     examples = []
     for here, there in positions:
         if records is None:
             start, end = struct.unpack_from('>II', spans, 8 * here)
             sample = text[start:min(end, start+160)]
         else:
-            sample = records[here][:160]
+            ordinal = struct.unpack_from('>II', spans, 8 * here)[0] if spans else here
+            sample = records[ordinal][:160]
         examples.append({'unit': here+1, 'other_unit': there+1, 'text': sample})
     return examples
 
@@ -217,19 +235,23 @@ def group_selections(groups, survey, root, patterns):
         return groups
     if not survey.complete:
         for group in groups:
-            group.update(ignore_line=None, selected_count=None, selected_flagged_count=None)
+            group.update(declaration=None, ignore_line=None, selected_count=None, selected_flagged_count=None)
         return groups
     # Rules affect discovery. A declaration can only be narrowed in its own selection.
     selected = set()
     folder_sizes = Counter()
-    for group in groups:
-        path, owner = group['path'], group['declaration']
+    for i, group in enumerate(groups):
+        path = group['path']
         seen = survey.files.get(path)
-        if seen is not None and seen.source_name == owner:
+        owner = seen.source_name if seen is not None else None
+        if owner != group['declaration']:
+            group = groups[i] = _group(path, owner, group['files'], folder=False)
+        cited = any(file.get('memory_cites') for file in group['files'])
+        if seen is not None and not cited:
             selected.add((path, owner))
             folder_sizes.update((folder, owner) for folder in _folders(path))
-        group['selected_count'] = group['selected_flagged_count'] = int((path, owner) in selected)
-        if not group['selected_count']:
+        group['selected_count'] = group['selected_flagged_count'] = int(seen is not None)
+        if not group['selected_count'] or cited:
             group['ignore_line'] = None
 
     candidates = {key for key, count in folder_sizes.items() if count >= 2}

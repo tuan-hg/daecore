@@ -323,7 +323,9 @@ def _render_review(report):
                         show(f"    Unit {passage['unit']} also appears as unit {passage['other_unit']} in "
                               f"{facts['path']}: {passage['text']}")
             if group['declaration']:
-                show(f"  Narrow the declaration {group['declaration']}")
+                cited = any(file['memory_cites'] for file in group['files'])
+                instruction = 'Selected by declaration' if cited else 'Narrow the declaration'
+                show(f"  {instruction} {group['declaration']}")
                 if source := group.get('current_declaration'):
                     show('    path = ' + json.dumps(source['path'], ensure_ascii=False))
                     if source['files']:

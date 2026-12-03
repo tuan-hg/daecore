@@ -46,18 +46,24 @@ class ReviewHealth:
         self.retry = 0.
         self.error = None
 
-    def _failed(self, exc):
+    def _failed(self, errors, counts=None):
         """Publish under the lock. With no valid revision the next success must count again."""
         now = utc_now()
-        kind = type_name(exc)
-        error = kind, _index_unavailable(exc)
-        if error != self.error and not error[1]:
-            _LOG.warning('Document review count is unknown (%s)', kind)
-        self.error = error
+        current = {ws: (type_name(exc), _index_unavailable(exc)) for ws, exc in errors.items()}
+        for ws, (kind, expected) in current.items():
+            if (self.error or {}).get(ws) != (kind, expected) and not expected:
+                _LOG.warning('Document review count is unknown for %s (%s)', ws or 'the index', kind)
+        self.error = current
         self.revision = None
         self.retry = time.monotonic() + _RETRY_SECONDS
-        self.observation = {'state': 'unknown', 'observed_at': now.isoformat(), 'flagged_files': None,
-                            'error': kind, 'retry_at': (now + timedelta(seconds=_RETRY_SECONDS)).isoformat()}
+        self.observation = {'state': 'partial' if counts else 'unknown', 'observed_at': now.isoformat(),
+                            'flagged_files': counts or None,
+                            'retry_at': (now + timedelta(seconds=_RETRY_SECONDS)).isoformat()}
+        kinds = {kind for kind, _ in current.values()}
+        if len(kinds) == 1:
+            self.observation['error'], = kinds
+        if None not in current:
+            self.observation['workspace_errors'] = {ws: kind for ws, (kind, _) in current.items()}
         return self.observation
 
     def observe(self, context):
@@ -69,7 +75,7 @@ class ReviewHealth:
         except Exception as exc:  # noqa: BLE001 - scope, snapshot and scheduling failures are reported in health
             with self.lock:
                 self.key = None
-                return self._failed(exc)
+                return self._failed({None: exc})
 
     def _observe(self, context):
         registry = load_registry_cached()
@@ -105,16 +111,24 @@ class ReviewHealth:
                     revision = links_revision(conn, scopes, view.visibility), tuple(r[0] if r else None for r in epochs)
                     if revision == previous:
                         return
-                    counts = {ws: flagged_file_count(conn, ws, visibility=view.visibility(ws)) for ws in scopes}
+                    counts, errors = {}, {}
+                    for ws in scopes:
+                        try:
+                            counts[ws] = flagged_file_count(conn, ws, visibility=view.visibility(ws))
+                        except Exception as exc:  # noqa: BLE001 - account for this scope and finish the others
+                            errors[ws] = exc
                     with self.lock:
                         if self.key == key:
+                            if errors:
+                                self._failed(errors, counts)
+                                return
                             self.observation = {'observed_at': utc_now().isoformat(), 'flagged_files': counts}
                             self.revision = revision
                             self.error = None
             except Exception as exc:  # noqa: BLE001 - the background worker publishes a failed observation
                 with self.lock:
                     if self.key == key:
-                        self._failed(exc)
+                        self._failed({None: exc})
             finally:
                 with self.lock:
                     self.busy = False

@@ -30,6 +30,7 @@ _DOUBLED_QUOTE = re.compile('""')
 class CsvReaderResult(ReaderResult):
     """Header cells supply the origins of column labels without repeating them in every row."""
 
+    tabular = True
     header: tuple[RecordValue, ...] = ()
 
 

@@ -1,5 +1,7 @@
 """Content measurements describe the reader's text independently of its location."""
 
+import pytest
+
 
 def test_unreadable_rule_uses_inclusive_line_and_character_boundaries_and_keeps_table_rows():
     from daecore.documents.hygiene import HygieneEvidence
@@ -184,6 +186,63 @@ def test_different_numbered_names_use_time_to_order_shared_text():
     assert 'copy' not in earlier['signals']
 
 
+@pytest.mark.parametrize('dates,flagged,signal', [
+    ((1, 2), 0, 'older_version'), ((2, 1), 1, 'older_version'), ((1, 1), 1, 'copy')])
+def test_mutual_copies_flag_only_the_older_file_in_either_path_order(dates, flagged, signal):
+    from daecore.documents.hygiene import HygieneEvidence
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.storage.index.hygiene_review import preview_review
+
+    paths = ('draft-a.md', 'draft-b.md')
+    files = []
+    for path, mtime in zip(paths, dates, strict=True):
+        text = '\n\n'.join([*(f'shared paragraph {i}' for i in range(19)), path])
+        result = read_markdown(text.encode(), path)
+        files.append((path, None, result.document.input_digest, mtime, HygieneEvidence.from_reader(result)))
+    matches = [(file['path'], reason, facts['path'], facts['shared_units'])
+               for group in preview_review(files)['groups'] for file in group['files']
+               for reason, facts in file['signals'].items() if reason in {'copy', 'older_version'}]
+    assert matches == [(paths[flagged], signal, paths[1-flagged], 19)]
+
+
+@pytest.mark.parametrize('order', ['hash', 'private_first'])
+def test_many_shared_seeds_score_a_pair_once(tmp_path, order):
+    from contextlib import closing
+    from itertools import pairwise
+
+    from daecore.documents.hygiene import unit_fingerprint
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.storage.index import chunk_projection, connections
+    from daecore.storage.index.document_writers import write_document
+    from daecore.storage.index.hygiene_review import copy_comparisons
+    from tests._helpers.hygiene import measured_markdown
+
+    work = []
+    sizes = (160, 320, 640, 1280)
+    for n in sizes:
+        with closing(connections.open_db(tmp_path / f'{n}.db', encryption_key=b'x'*32)) as conn:
+            chunk_projection.init_schema(conn)
+            shared = 9*n//10
+            words = [f'unit {i}' for i in range(n)]
+            shared_words = words[:shared]
+            if order == 'private_first':
+                # Each seed follows the same long private prefix in the first file's postings index.
+                shared_words = sorted(words, key=unit_fingerprint)[-shared:]
+            other = [*(f'private {i}' for i in range(n-shared)), *shared_words]
+            for path, paragraphs in [('a', words), ('b', other)]:
+                text = '\n\n'.join(paragraphs)
+                write_document(conn, measured_markdown('ws', path, read_markdown(text.encode(), path)))
+            ticks = []
+            conn.set_progress_handler(lambda ticks=ticks: ticks.append(1), 100)
+            incomplete, pairs = copy_comparisons(conn, 'ws')
+            assert not list(incomplete)
+            assert list(map(tuple, pairs)) == [('a', n, None, 'b', n, None, shared)]
+            conn.set_progress_handler(None, 0)
+            work.append(100 * len(ticks))
+    print('SQLite instructions', order, dict(zip(sizes, work, strict=True)))
+    assert all(b < 2.5*a for a, b in pairwise(work)), work
+
+
 def test_common_fingerprints_drive_indexed_probes(tmp_path):
     from contextlib import closing
 
@@ -202,3 +261,105 @@ def test_common_fingerprints_drive_indexed_probes(tmp_path):
         plan = [r[3] for r in conn.execute('EXPLAIN QUERY PLAN ' + sql)]
         assert any('document_unit_files (workspace_id=? AND fingerprint=?)' in step for step in plan), plan
         assert any('INTEGER PRIMARY KEY (rowid=?)' in step for step in plan), plan
+
+
+def test_one_large_file_against_many_single_unit_files_costs_linear_work(tmp_path):
+    from contextlib import closing
+
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.storage.index import chunk_projection, connections
+    from daecore.storage.index.document_writers import write_document
+    from daecore.storage.index.hygiene_review import copy_comparisons
+    from tests._helpers.hygiene import measured_markdown
+
+    def instructions(count, large_first):
+        with closing(connections.open_db(tmp_path / f'{count}-{large_first}.db', encryption_key=b'x'*32)) as conn:
+            chunk_projection.init_schema(conn)
+            words = [f'unit {i}' for i in range(count)]
+            docs = [('large', '\n\n'.join(words)), *[(w, w) for w in words]]
+            for path, text in docs if large_first else reversed(docs):
+                write_document(conn, measured_markdown('ws', path, read_markdown(text.encode(), path)))
+            ticks = []
+            conn.set_progress_handler(lambda: ticks.append(1), 100)
+            try:
+                incomplete, pairs = copy_comparisons(conn, 'ws')
+                assert list(incomplete) == []
+                assert {tuple(sorted((a, b))) + (n,) for a, _, _, b, _, _, n in pairs} == {
+                    tuple(sorted(('large', w))) + (1,) for w in words}
+            finally:
+                conn.set_progress_handler(None, 0)
+            return len(ticks)
+
+    for first in (True, False):
+        smaller, larger = (instructions(n, first) for n in (64, 128))
+        assert larger < 2.5 * smaller, (first, smaller, larger)
+
+
+def test_common_posting_sort_holds_only_the_file_id_and_occurrences(tmp_path):
+    from contextlib import closing
+
+    from daecore.storage.index import chunk_projection, connections
+    from daecore.storage.index.hygiene_review import copy_comparisons
+
+    with closing(connections.open_db(tmp_path / 'index.db', encryption_key=b'x'*32)) as conn:
+        chunk_projection.init_schema(conn)
+        statements = []
+        conn.set_trace_callback(statements.append)
+        incomplete, _ = copy_comparisons(conn, 'ws')
+        list(incomplete)
+        conn.set_trace_callback(None)
+        sql, = (s for s in statements if 'ORDER BY m.path' in s)
+        ops = list(conn.execute('EXPLAIN ' + sql))
+        widths = [ops[i-1][3] for i, op in enumerate(ops) if op[1] == 'SorterInsert' and ops[i-1][1] == 'MakeRecord']
+        assert widths and max(widths) <= 2, widths
+
+
+def test_unspaced_letters_count_as_words_alongside_spaced_words():
+    from daecore.documents.hygiene import text_features
+    from daecore.storage.index.hygiene_review import content_signals
+
+    line = '見直した文章'
+    features = text_features('\n'.join([line] * 12))
+    assert features['word_count'] == 12 * len(line)
+    assert 'nearly_empty' not in content_signals(features)
+    assert text_features('Latin日本ABC१२३')['word_count'] == 4
+
+
+def test_csv_rows_exempt_the_header_and_multiline_cells_but_other_records_still_count():
+    from daecore.documents.hygiene import HygieneEvidence
+    from daecore.documents.readers import file_reader
+    from daecore.storage.index.hygiene_review import content_signals
+
+    for name, text, expected in [('sample.csv', 'region,value\n' + '"East\nzone",8\n' * 12, 0),
+                                 ('sample.log', 'East,8\n' * 12, 12)]:
+        read = file_reader(name, declared=True).read(text.encode(), name, {})
+        features = HygieneEvidence.from_reader(read).features
+        assert features['pattern_line_count'] == expected
+        assert ('no_readable_sentences' in content_signals(features)) == bool(expected)
+        assert ('looks_like_machine_output' in content_signals(features)) == bool(expected)
+
+
+def test_nested_record_fingerprints_and_examples_use_the_readers_order(tmp_path):
+    from contextlib import closing
+
+    from daecore.documents.hygiene import HygieneEvidence, unit_fingerprint
+    from daecore.documents.readers import file_reader
+    from daecore.storage.index import chunk_projection, connections
+    from daecore.storage.index.document_writers import IndexedDocument, write_document
+    from daecore.storage.index.hygiene_review import matching_examples
+
+    data = b'[{"label":"one","nested":[{"label":"two"}]},{"label":"three"}]'
+    with closing(connections.open_db(tmp_path / 'records.db', encryption_key=b'x'*32)) as conn:
+        chunk_projection.init_schema(conn)
+        for path in ('a.json', 'b.json'):
+            result = file_reader(path, declared=True).read(data, path, {})
+            ordinals = [unit.location.record_ordinal for unit in result.units]
+            assert ordinals == [0, 2, 1]
+            expected = [result.retained_units[i] for i in ordinals]
+            evidence = HygieneEvidence.from_reader(result)
+            write_document(conn, IndexedDocument('ws', path, 'live', result.document.input_digest.hex(), None,
+                                                 record_units=result.retained_units, hygiene=evidence))
+        examples = matching_examples(conn, 'ws', 'a.json', 'b.json')
+        assert [(e['unit'], e['other_unit'], e['text']) for e in examples] == [
+            (i, i, text) for i, text in enumerate(expected, 1)]
+        assert evidence.units == tuple(map(unit_fingerprint, expected))

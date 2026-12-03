@@ -32,9 +32,12 @@ def test_sources_review_json_names_the_evidence_and_never_warns_for_a_suggestion
     from daecore.storage.index.document_writers import write_document
     from tests._helpers.hygiene import measured_markdown
 
-    home, _ = source_home
+    home, root = source_home
+    with (home / 'daecore.toml').open('a', encoding='utf-8') as authority:
+        authority.write('\n[[workspace."ws-alpha".sources]]\nname="docs"\npath="."\nfiles=["**/*.md"]\n')
     with closing(connections.open_db(home / 'index.db')) as conn:
         for path in ('README.md', 'docs/README.md'):
+            (root / path).write_bytes(b'One short rule.')
             result = read_markdown(b'One short rule.', path)
             write_document(conn, measured_markdown('ws-alpha', path, result))
         conn.commit()
@@ -170,9 +173,11 @@ def test_review_health_reports_a_failed_generation_lookup(source_home, monkeypat
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_review_reads_inbound_links_and_current_citations_at_report_time(source_home):
+def test_review_reads_inbound_links_and_current_citations_at_report_time(source_home, capsys):
     from contextlib import closing
+    from types import SimpleNamespace
 
+    from daecore.cli.commands.sources import cmd_sources
     from daecore.config import load_config
     from daecore.documents.identity import document_id
     from daecore.documents.markdown_reader import read_markdown
@@ -186,7 +191,6 @@ def test_review_reads_inbound_links_and_current_citations_at_report_time(source_
     home, root = source_home
     texts = {'docs/index.md': 'Read [that rule](rule.md).', 'docs/rule.md': 'Keep the original.',
              'docs/note.md': 'Use the second path.'}
-    (root / 'docs/addition.md').write_bytes(b'This unindexed file would also be excluded.')
     with closing(connections.open_db(home / 'index.db')) as conn:
         for path, text in texts.items():
             (root / path).write_bytes(text.encode())
@@ -198,12 +202,20 @@ def test_review_reads_inbound_links_and_current_citations_at_report_time(source_
         store.remember('The second path was chosen.', citations=(CitationInput(target, target_quote=texts[path]),),
                        corpus_resolver=lambda ref: document_target(ref, texts[path], scope='ws-alpha', path=path))
     report = build_review(workspace='Alpha')['workspaces'][0]
-    assert {g['ignore_line'] for g in report['groups']} == {'/' + path for path in texts}
+    assert {g['ignore_line'] for g in report['groups']} == {None, '/docs/rule.md', '/docs/index.md'}
+    lines = [g['ignore_line'] for g in report['groups'] if g['ignore_line']]
+    tested, = build_review(workspace='Alpha', lines=lines)['workspaces']
+    assert set(tested['excluded']) == set(texts) - {path}
     assert all(g['selected_count'] == g['selected_flagged_count'] == 1 for g in report['groups'])
     files = {file['path']: file for group in report['groups'] for file in group['files']}
     assert files[path]['memory_cites'] and files[path]['has_inbound_reference']
     assert files['docs/rule.md']['has_inbound_reference'] and not files['docs/rule.md']['memory_cites']
     assert not files['docs/index.md']['has_inbound_reference']
+    assert cmd_sources(SimpleNamespace(workspace='Alpha', review=True, json=False)) == 0
+    body, block = capsys.readouterr().out.split('Suggested ignore patterns')
+    assert 'cited by a memory' in body
+    assert '"/docs/index.md"' in block and '"/docs/rule.md"' in block
+    assert 'note.md' not in block and '"/docs/"' not in block
 
 
 @pytest.fixture
@@ -229,6 +241,129 @@ def source_home(tmp_path, monkeypatch):
     finally:
         conn.close()
     return home, root
+
+
+def test_ignore_lines_use_registered_nonserving_workspaces_and_ledger_keys(source_home, tmp_path):
+    from daecore.status.source_review import build_review
+
+    home, root = source_home
+    other = tmp_path / 'pending'
+    other.mkdir()
+    (other / 'guide.md').write_bytes(b'text')
+    with (home / 'daecore.toml').open('a', encoding='utf-8') as authority:
+        authority.write('\n[workspace."ws-pending"]\n')
+    register_workspace(WorkspaceEntry('ws-pending', 'Pending', str(other), availability='catchup'))
+    preview, = build_review(workspace='Pending', lines=['/guide.md'])['workspaces']
+    assert preview['excluded'] == ['guide.md']
+    assert build_review(workspace='Pending')['workspaces'] == []
+
+
+def test_ignore_preview_reports_keys_for_absolute_declarations(source_home):
+    from daecore.status.source_review import build_review
+
+    home, root = source_home
+    (root / 'docs/rule.md').write_bytes(b'Keep this rule.')
+    with (home / 'daecore.toml').open('a', encoding='utf-8') as authority:
+        authority.write(f'\n[[workspace."ws-alpha".sources]]\nname="rules"\npath="{(root/"docs").as_posix()}"\n'
+                        'files=["*.md"]\n')
+    scope, = build_review(workspace='Alpha', lines=['/docs/rule.md'])['workspaces']
+    assert scope['kept'] == ['docs/rule.md'] and scope['excluded'] == []
+
+
+def test_review_uses_the_declaration_or_ignore_line_the_current_build_would_use(source_home):
+    from contextlib import closing
+
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.status.source_review import build_review
+    from daecore.storage.index.document_writers import write_document
+    from tests._helpers.hygiene import measured_markdown
+
+    home, root = source_home
+    path = 'docs/README.md'
+    body = b'A short guide.'
+    (root / path).write_bytes(body)
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        write_document(conn, measured_markdown('ws-alpha', path, read_markdown(body, path)))
+        conn.commit()
+    def suggestion():
+        group, = build_review(workspace='Alpha')['workspaces'][0]['groups']
+        assert group['selected_count'] == 1
+        return group
+    discovered = suggestion()
+    assert discovered['ignore_line'] == '/docs/README.md' and discovered['declaration'] is None
+    with (home / 'daecore.toml').open('a', encoding='utf-8') as authority:
+        authority.write('\n[[workspace."ws-alpha".sources]]\nname="manual"\npath="docs"\nfiles=["*.md"]\n')
+    declared = suggestion()
+    assert declared['ignore_line'] is None and declared['current_declaration']['name'] == 'manual'
+    (root / path).unlink()
+    gone, = build_review(workspace='Alpha')['workspaces'][0]['groups']
+    assert gone['selected_count'] == 0 and gone['declaration'] is None and gone['ignore_line'] is None
+
+
+def test_review_finds_a_citation_to_a_linked_projects_original_document(source_home):
+    from contextlib import closing
+
+    from daecore.config import load_config
+    from daecore.documents.identity import document_id
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.memory.records.citations import CitationInput
+    from daecore.memory.store import MemoryStore
+    from daecore.status.source_review import build_review
+    from daecore.storage.index.document_writers import write_document
+    from daecore.workspace.project_links import ProjectDescriptor
+    from daecore.workspace.registry import Registry, load_registry
+    from tests._helpers.document_targets import document_target
+    from tests._helpers.hygiene import measured_markdown
+
+    home, root = source_home
+    old = WorkspaceEntry('ws-old', 'Alpha', str(root.parent / 'previous'))
+    registry = load_registry()
+    local, = registry.workspaces
+    path, text = 'docs/guide.md', 'Keep the original.'
+    (root / path).write_bytes(text.encode())
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        write_document(conn, measured_markdown(local.workspace_id, path, read_markdown(text.encode(), path)))
+        conn.commit()
+    with closing(MemoryStore(load_config())) as store:
+        store.update_project(Registry((old,)), ProjectDescriptor.local(old, None))
+        target = document_id(old.workspace_id, path)
+        store.remember('The original guide explains the decision.', citations=(CitationInput(target, target_quote=text),),
+                       corpus_resolver=lambda ref: document_target(ref, text, scope=old.workspace_id, path=path))
+        store.update_project(Registry(), ProjectDescriptor.local(old, None), removed=True)
+        store.update_project(registry, ProjectDescriptor.local(local, None),
+                             accepted=store.database.project_view(registry).offers(local, None))
+    group, = build_review(workspace='Alpha')['workspaces'][0]['groups']
+    reviewed, = group['files']
+    assert reviewed['memory_cites'] and reviewed['has_inbound_reference']
+
+
+def test_one_bad_workspace_leaves_other_health_counts_readable(source_home):
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.server.review_health import ReviewHealth
+    from daecore.storage.index.document_writers import write_document
+    from tests._helpers.hygiene import measured_markdown
+
+    home, root = source_home
+    register_workspace(WorkspaceEntry('ws-other', 'Other', str(root.parent / 'other')))
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        for ws in ('ws-alpha', 'ws-other'):
+            doc = measured_markdown(ws, 'guide.md', read_markdown(b'Short guide.', 'guide.md'))
+            write_document(conn, doc)
+        conn.execute("UPDATE document_hygiene SET features='{}' WHERE document_id=?", (doc.id,))
+        conn.commit()
+    pending = []
+    ctx = SimpleNamespace(config=lambda: SimpleNamespace(index_path=home/'index.db'),
+                          run_background=lambda name, task: pending.append(task) is None)
+    observer = ReviewHealth()
+    observer.observe(ctx)
+    pending.pop()()
+    report = observer.observe(ctx)
+    assert report['flagged_files'] == {'ws-alpha': 1}
+    assert report['workspace_errors'] == {'ws-other': 'KeyError'} and report['retry_at']
+
 
 
 def test_decoder_pause_has_one_finding_and_keeps_individual_file_failures_visible(source_home):

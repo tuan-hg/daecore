@@ -49,18 +49,25 @@ def unit_fingerprint(text: str) -> bytes:
 
 
 def _word_count(line):
+    """Count words for the file, and apply the existing sentence test to runs and unspaced letters."""
     # Keep combining marks with their word (including vowel signs in Indic scripts).
     # Counts, identifiers made entirely of digits, and punctuation are not words.
-    words = 0
-    has_letter = False
+    words = runs = unspaced = 0
+    in_run = in_spaced_word = False
     for char in line:
         if char.isalpha():
-            if not has_letter:
+            runs += not in_run
+            in_run = True
+            if not char.isascii() and _UNSPACED.fullmatch(char):
                 words += 1
-            has_letter = True
+                unspaced += 1
+                in_spaced_word = False
+            else:
+                words += not in_spaced_word
+                in_spaced_word = True
         elif not char.isdecimal() and not unicodedata.category(char).startswith('M'):
-            has_letter = False
-    return words
+            in_run = in_spaced_word = False
+    return words, runs >= 5 or unspaced >= 8
 
 
 def _ruled_table_lines(lines):
@@ -92,7 +99,7 @@ def _ruled_table_lines(lines):
                     break
 
 
-def text_features(text: str, *, table_lines=()) -> dict:
+def text_features(text: str, *, table_lines=(), tabular=False) -> dict:
     """Keep the file-wide measurements and the counts behind the review and unreadability rules."""
     lines = text.splitlines()
     nonempty = [line for line in lines if line.strip()]
@@ -108,7 +115,8 @@ def text_features(text: str, *, table_lines=()) -> dict:
     repeated = Counter()
     templates = set()
     protected = set(table_lines)
-    protected.update(_ruled_table_lines(lines))
+    if not tabular:
+        protected.update(_ruled_table_lines(lines))
     pattern_lines = sentences = opaque_chars = unreadable = word_count = 0
     for index, line in enumerate(lines):
         stripped = line.strip()
@@ -127,16 +135,15 @@ def text_features(text: str, *, table_lines=()) -> dict:
         shapes['multi_assignment'] += len(_ASSIGNMENT.findall(line)) >= 3
         shapes['numeric_table'] += '|' in line and len(_NUMBER.findall(line)) >= 3
         readable = _OPAQUE.sub(' ', stripped)
-        line_words = _word_count(readable)
+        line_words, sentence_like = _word_count(readable)
         word_count += line_words
-        if index in protected or stripped.startswith('|'):
+        if tabular or index in protected or stripped.startswith('|'):
             continue
         pattern_lines += 1
         marked = sum(m.end() - m.start() for m in _OPAQUE.finditer(stripped))
         opaque_chars += marked
         unreadable += 100 * marked >= len(line) * _CHAR_PERCENT and line_words < _READABLE_WORDS
-        sentences += (line_words >= 5 or
-                      sum(c.isalpha() for c in _UNSPACED.findall(readable)) >= 8)
+        sentences += sentence_like
         templates.add(' '.join(_TEMPLATE_FIELD.sub('#', _OPAQUE.sub('#', stripped)).casefold().split()))
     return {
         'log1p_chars': math.log1p(chars), 'log1p_lines': math.log1p(len(lines)),
@@ -173,13 +180,23 @@ class HygieneEvidence:
         table_lines = set()
         units = []
         spans = bytearray()
-        for unit in result.units:
+        for index, unit in enumerate(result.units):
             if unit.kind == 'table' and unit.span.start < unit.span.end:
                 positions = result.document.positions
                 table_lines.update(range(positions.char_line(unit.span.start), positions.char_line(unit.span.end - 1) + 1))
-            if result.storage_kind != 'records':
+            if result.storage_kind == 'records':
+                ordinal = unit.location.record_ordinal
+                if ordinal is None:  # A declared prose block retains its source position.
+                    ordinal = index
+                units.append(unit_fingerprint(result.retained_units[ordinal]))
+                # Record positions usually address the retained sequence directly.
+                # Store half-open spans only when the two orders diverge.
+                if ordinal != index and not spans:
+                    for previous in range(index):
+                        spans.extend(struct.pack('>II', previous, previous + 1))
+                if spans or ordinal != index:
+                    spans.extend(struct.pack('>II', ordinal, ordinal + 1))
+            else:
                 units.append(unit_fingerprint(text[unit.span.start:unit.span.end]))
                 spans.extend(struct.pack('>II', unit.span.start, unit.span.end))
-        if result.storage_kind == 'records':
-            units = [unit_fingerprint(unit) for unit in result.retained_units]
-        return cls(text_features(text, table_lines=table_lines), tuple(units), bytes(spans))
+        return cls(text_features(text, table_lines=table_lines, tabular=result.tabular), tuple(units), bytes(spans))
