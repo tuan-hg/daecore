@@ -25,6 +25,7 @@ import pytest
 
 from daecore.daemon import pidfile as daemon_pidfile
 from tests._helpers.broken_stream import BrokenStream
+from tests.relay._attachment_support import current_pidfile_document, write_pidfile
 from tests.relay._support import LOOPBACK, installed_home, load_relay, run_http_server
 
 
@@ -34,9 +35,33 @@ def relay():
 
 
 @pytest.fixture(autouse=True)
-def _installed_home():
+def _installed_home(monkeypatch):
     """Every start here happens where Daecore is installed; a relay refuses a folder that is not there."""
     installed_home()
+    monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
+    monkeypatch.setenv("DAECORE_DAEMON_PORT", "7424")
+
+
+def _published_listener(relay, monkeypatch, *, answering=lambda: True):
+    record = current_pidfile_document()
+    write_pidfile(installed_home(), record)
+    fields = json.loads(record)
+    health = {"pid": fields["pid"], "version": fields["version"], "drain": {}}
+    monkeypatch.setattr(relay, "read_daemon_health", lambda *_: health if answering() else None)
+
+
+def _interrupted_update(relay):
+    path = relay.maintenance_manifest_path(installed_home())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"operation": "daecore.internal.runtime.update"}), encoding="utf-8")
+
+
+@pytest.fixture
+def seed_launcher(tmp_path, monkeypatch):
+    launcher = tmp_path / "launcher.exe"
+    launcher.touch()
+    monkeypatch.setenv("DAECORE_CLI", str(launcher))
+    monkeypatch.setenv("PATH", str(tmp_path))
 
 
 class _ReadyHandler(BaseHTTPRequestHandler):
@@ -113,15 +138,8 @@ def test_main_starts_the_pump_without_waiting_for_readiness(relay, monkeypatch):
     pump_kwargs = {}
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
-    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
-    monkeypatch.setattr(
-        relay,
-        "_resolve_daemon_url",
-        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
-    )
     monkeypatch.setattr(relay, "tcp_alive", lambda *a, **k: True)
-    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: True)
+    _published_listener(relay, monkeypatch)
     monkeypatch.setattr(
         relay, "maybe_spawn_daemon",
         lambda *_a, **_k: pytest.fail("a published daemon needs no start"),
@@ -162,15 +180,8 @@ def test_diagnostic_thread_start_failure_does_not_kill_the_pump(relay, monkeypat
 
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
-    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
-    monkeypatch.setattr(
-        relay,
-        "_resolve_daemon_url",
-        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
-    )
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
-    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: True)
+    _published_listener(relay, monkeypatch)
     monkeypatch.setattr(
         relay, "maybe_spawn_daemon",
         lambda *_a, **_k: pytest.fail("a published daemon needs no start"),
@@ -266,13 +277,6 @@ def test_main_demand_starts_a_missing_local_daemon(relay, monkeypatch):
     pumped = []
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
-    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
-    monkeypatch.setattr(
-        relay,
-        "_resolve_daemon_url",
-        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
-    )
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(
         relay,
@@ -296,13 +300,6 @@ def test_main_keeps_the_relay_up_when_the_daemon_is_unavailable(relay, monkeypat
     pumped = []
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
-    monkeypatch.setattr(relay, "_update_in_progress", lambda: condition == "update-in-progress")
-    monkeypatch.setattr(
-        relay,
-        "_resolve_daemon_url",
-        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
-    )
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(
         relay, "maybe_spawn_daemon", lambda *args: bool(spawned.append(args)),
@@ -314,7 +311,15 @@ def test_main_keeps_the_relay_up_when_the_daemon_is_unavailable(relay, monkeypat
     monkeypatch.setattr(relay, "run_relay", lambda **kwargs: pumped.append(kwargs))
 
     started = time.monotonic()
-    relay.main()
+    if condition == "update-in-progress":
+        from daecore.daemon.update.ownership import acquire_update_lock, update_lock_path
+
+        lock = acquire_update_lock(update_lock_path(installed_home()))
+        assert lock is not None
+        with lock:
+            relay.main()
+    else:
+        relay.main()
 
     assert time.monotonic() - started < 5.0, "a finished start must not wait out the allowance"
     assert spawned == ([] if condition == "update-in-progress" else [("127.0.0.1", 7424, 60.0)])
@@ -329,15 +334,8 @@ def test_main_stays_up_and_elects_when_the_port_has_no_published_identity(relay,
     pumped = []
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
-    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
-    monkeypatch.setattr(
-        relay,
-        "_resolve_daemon_url",
-        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
-    )
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
-    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: False)
+    monkeypatch.setattr(relay, "read_daemon_health", lambda *_: None)
     monkeypatch.setattr(
         relay, "maybe_spawn_daemon", lambda *args: bool(spawned.append(args)),
     )
@@ -358,17 +356,10 @@ def test_main_says_why_tools_are_late_when_maintenance_was_interrupted(relay, mo
     """A start that first finishes an interrupted update says so, instead of only that Daecore is not answering."""
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
-    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
-    monkeypatch.setattr(
-        relay, "_resolve_daemon_url", lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
-    )
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(relay, "maybe_spawn_daemon", lambda *_args: False)
-    monkeypatch.setattr(
-        relay, "_native_maintenance_artifact_refusal",
-        lambda: {"operation": "daecore.internal.runtime.update"} if interrupted else None,
-    )
+    if interrupted:
+        _interrupted_update(relay)
     monkeypatch.setattr(relay, "run_relay", lambda **_kwargs: None)
 
     relay.main()
@@ -387,13 +378,6 @@ def test_main_answers_the_handshake_while_a_slow_start_continues(relay, monkeypa
     pumped = []
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
-    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
-    monkeypatch.setattr(
-        relay,
-        "_resolve_daemon_url",
-        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
-    )
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(relay, "_HANDSHAKE_START_WAIT_SEC", 0.2)
     monkeypatch.setattr(
@@ -431,13 +415,6 @@ def test_main_answers_the_handshake_at_once_when_no_start_thread_can_run(relay, 
 
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
-    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
-    monkeypatch.setattr(
-        relay,
-        "_resolve_daemon_url",
-        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
-    )
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(relay.threading, "Thread", _NoThread)
     monkeypatch.setattr(
@@ -455,31 +432,21 @@ def test_main_answers_the_handshake_at_once_when_no_start_thread_can_run(relay, 
     assert pumped[0]["hold_conversation"] is True and pumped[0]["allow_spawn"] is True
 
 
-def _spawn_guards_open(relay, monkeypatch):
-    monkeypatch.setattr(relay, "_native_uninstall_spawn_refusal", lambda: None)
-    monkeypatch.setattr(relay, "_native_maintenance_artifact_refusal", lambda: None)
-    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
-    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
-    # Nothing listens yet: a listener without identity would refuse the start.
+def _no_listener(relay, monkeypatch):
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(relay, "read_daemon_health", lambda *_: None)
 
 
 def test_native_maintenance_delegates_recovery_to_package_serve(
     relay,
     monkeypatch,
 ):
-    monkeypatch.setattr(relay, "_native_uninstall_spawn_refusal", lambda: None)
-    monkeypatch.setattr(
-        relay,
-        "_native_maintenance_artifact_refusal",
-        lambda: {"kind": "daecore.lifecycle.maintenance"},
-    )
+    _interrupted_update(relay)
     monkeypatch.setattr(
         relay,
         "native_lifecycle_state",
         lambda: pytest.fail("package recovery election must happen first"),
     )
-    monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
 
     assert relay._spawn_turn(LOOPBACK, 7424, deadline=time.monotonic() + 1) == "lead"
 
@@ -487,10 +454,8 @@ def test_native_maintenance_delegates_recovery_to_package_serve(
 def test_a_listener_without_identity_is_never_started_into(relay, monkeypatch):
     """Settlement already ran for the elected caller; whatever still listens
     unidentified is no start's to replace, and a new `serve` could not bind."""
-    _spawn_guards_open(relay, monkeypatch)
+    monkeypatch.setattr(relay, "read_daemon_health", lambda *_: None)
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
-    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: False)
-    monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
     monkeypatch.setattr(relay, "_OCCUPIED_GRACE_SEC", 0.2)
     monkeypatch.setattr(
         relay, "spawn_daemon_process",
@@ -504,11 +469,9 @@ def test_a_listener_without_identity_is_never_started_into(relay, monkeypatch):
 def test_a_listener_that_proves_its_identity_within_the_grace_is_adopted(relay, monkeypatch):
     """A published daemon can answer /health slowly just after it starts; that
     is not an occupied port, and its tools belong in the handshake."""
-    _spawn_guards_open(relay, monkeypatch)
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
-    monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
     answers = iter((False, False, False, True))
-    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: next(answers, True))
+    _published_listener(relay, monkeypatch, answering=lambda: next(answers, True))
     monkeypatch.setattr(relay.time, "sleep", lambda _seconds: None)
 
     assert relay._spawn_turn(LOOPBACK, 7424, deadline=time.monotonic() + 10) == "ready"
@@ -527,12 +490,7 @@ def test_native_maintenance_with_live_lifecycle_owner_is_refused(
         "retryable": True,
         "reason": "lifecycle maintenance/startup lease is active",
     }
-    monkeypatch.setattr(relay, "_native_uninstall_spawn_refusal", lambda: None)
-    monkeypatch.setattr(
-        relay,
-        "_native_maintenance_artifact_refusal",
-        lambda: {"kind": "daecore.lifecycle.maintenance"},
-    )
+    _interrupted_update(relay)
     monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: refusal)
     monkeypatch.setattr(
         relay,
@@ -557,7 +515,7 @@ def test_spawn_wait_stops_when_package_recovery_child_exits(
     relay,
     monkeypatch,
 ):
-    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_args: False)
+    monkeypatch.setattr(relay, "read_daemon_health", lambda *_: None)
     monkeypatch.setattr(
         relay.time,
         "sleep",
@@ -580,13 +538,9 @@ def test_spawn_waits_for_lifecycle_owner_and_adopts_its_daemon(relay, monkeypatc
     becomes healthy inside this caller's budget, the first tool call must use
     it instead of returning retry-me.
     """
-    _spawn_guards_open(relay, monkeypatch)
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     health = iter((False, True))
-    monkeypatch.setattr(
-        relay,
-        "_local_daemon_identity",
-        lambda *_a, **_k: next(health, True),
-    )
+    _published_listener(relay, monkeypatch, answering=lambda: next(health, True))
     monkeypatch.setattr(
         relay,
         "_native_lifecycle_spawn_refusal",
@@ -602,22 +556,20 @@ def test_spawn_waits_for_lifecycle_owner_and_adopts_its_daemon(relay, monkeypatc
     assert relay.maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is True
 
 
-def test_spawn_waits_for_lifecycle_lease_then_starts_daemon(relay, monkeypatch):
+def test_spawn_waits_for_lifecycle_lease_then_starts_daemon(relay, monkeypatch, seed_launcher):
     """A lone relay arriving during `daecore enable` starts after the lease clears."""
-    _spawn_guards_open(relay, monkeypatch)
+    _no_listener(relay, monkeypatch)
     refusals = iter((
         {"kind": "daecore.lifecycle.maintenance", "retryable": True},
         None,
     ))
     spawned = []
-    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: False)
     monkeypatch.setattr(
         relay,
         "_native_lifecycle_spawn_refusal",
         lambda: next(refusals, None),
     )
     monkeypatch.setattr(relay.time, "sleep", lambda _seconds: None)
-    monkeypatch.setattr(relay, "_daecore_serve_commands", lambda _selection: [["daecore"]])
     monkeypatch.setattr(relay, "_open_daemon_boot_log", lambda _cmd: None)
     monkeypatch.setattr(
         relay,
@@ -638,9 +590,7 @@ def test_spawn_does_not_try_another_launcher_after_child_exit(
     relay,
     monkeypatch,
 ):
-    _spawn_guards_open(relay, monkeypatch)
-    monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
-    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: False)
+    _no_listener(relay, monkeypatch)
     monkeypatch.setattr(
         relay,
         "_daecore_serve_commands",
@@ -676,9 +626,7 @@ def test_spawn_does_not_retry_while_the_first_child_is_still_running(
     relay,
     monkeypatch,
 ):
-    _spawn_guards_open(relay, monkeypatch)
-    monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
-    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: False)
+    _no_listener(relay, monkeypatch)
     monkeypatch.setattr(
         relay,
         "_daecore_serve_commands",
@@ -702,26 +650,16 @@ def test_spawn_does_not_retry_while_the_first_child_is_still_running(
     assert [cmd[0] for cmd in spawned] == ["running"]
 
 
-def test_one_relay_issues_only_one_concurrent_spawn(relay, monkeypatch):
+def test_one_relay_issues_only_one_concurrent_spawn(relay, monkeypatch, seed_launcher):
     """The attachment worker and first tool call share one in-process election."""
-    _spawn_guards_open(relay, monkeypatch)
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     first_spawn_entered = threading.Event()
     release_first_spawn = threading.Event()
     daemon_ready = threading.Event()
     spawned = []
     results = []
 
-    monkeypatch.setattr(
-        relay,
-        "_native_lifecycle_spawn_refusal",
-        lambda: None,
-    )
-    monkeypatch.setattr(
-        relay,
-        "_local_daemon_identity",
-        lambda *_a, **_k: daemon_ready.is_set(),
-    )
-    monkeypatch.setattr(relay, "_daecore_serve_commands", lambda _selection: [["daecore"]])
+    _published_listener(relay, monkeypatch, answering=daemon_ready.is_set)
     monkeypatch.setattr(relay, "_open_daemon_boot_log", lambda _cmd: None)
 
     def _spawn(*_args, **_kwargs):
@@ -785,9 +723,8 @@ def test_recovery_refuses_a_foreign_process_on_the_managed_port(
     frame = {"jsonrpc": "2.0", "id": 17, "method": "tools/list"}
     state.observe_downstream(frame)
     monkeypatch.setattr(relay, "native_lifecycle_disabled", lambda: False)
-    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
-    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: False)
+    monkeypatch.setattr(relay, "read_daemon_health", lambda *_: None)
     monkeypatch.setattr(
         relay,
         "maybe_spawn_daemon",
