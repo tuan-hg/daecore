@@ -32,6 +32,7 @@ RESPONSE_KEYS = frozenset({
     'code',
     'retryable',
 })
+OTHER_FILES_SHOWN = 3
 ITEM_KEYS = frozenset({
     'memory_revision',
     'reference', 'kind', 'channel', 'rank', 'score', 'score_kind', 'excerpt',
@@ -73,8 +74,8 @@ def closed_keys(value: dict[str, Any], allowed: frozenset[str], *, field: str) -
         )
 
 
-def exact_keys(value: dict[str, Any], expected: frozenset[str], *, field: str) -> None:
-    closed_keys(value, expected, field=field)
+def exact_keys(value: dict[str, Any], expected: frozenset[str], *, field: str, optional: frozenset[str] = frozenset()) -> None:
+    closed_keys(value, expected | optional if optional else expected, field=field)
     missing = expected.difference(value)
     if missing:
         raise RetrievalContractError(

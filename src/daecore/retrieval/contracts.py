@@ -16,7 +16,7 @@ from ._contract_primitives import REQUEST_KEYS, RetrievalContractError, exact_ke
 from ._request_validation import normalize_request
 
 # Corpus results and inspected passages no longer carry a passage's own date; a file's date dates them.
-RETRIEVAL_RESPONSE_SCHEMA_VERSION = 10
+RETRIEVAL_RESPONSE_SCHEMA_VERSION = 11
 RetrievalMode = Literal['search', 'inspect']
 
 

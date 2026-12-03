@@ -5,6 +5,7 @@ from itertools import batched
 
 from daecore.evidence_dates import source_date
 from daecore.memory.records.coordinates import governance
+from daecore.retrieval._contract_primitives import OTHER_FILES_SHOWN
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.index.schema import drop_digest_storage
 
@@ -113,8 +114,8 @@ class SearchResultRows:
             'SELECT DISTINCT c.workspace_id, p.source_path FROM search_occurrences c '
             'JOIN chunks p ON p.id=c.id WHERE c.atom_id=? AND c.memory_id IS NULL '
             f'AND ({selected.sql}) AND (c.workspace_id, p.source_path) IS NOT (?, ?)) '
-            'ORDER BY workspace_id, source_path LIMIT 3',
-            (atom_id, *selected.parameters, workspace, source_path),
+            'ORDER BY workspace_id, source_path LIMIT ?',
+            (atom_id, *selected.parameters, workspace, source_path, OTHER_FILES_SHOWN),
         ).fetchall()
         if rows:
             return {'count': rows[0][2], 'files': [{'workspace_id': ws, 'source_path': path} for ws, path, _ in rows]}

@@ -640,6 +640,7 @@ def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
             'search_text_id': atom.get('search_text_id'),
             'provenance': atom.get('provenance') or [],
             'provenance_count': atom.get('provenance_count') or 1,
+            **({'also_in': atom['also_in']} if atom.get('also_in') else {}),
             'original_length': atom['original_length'],
             'truncated': not atom['excerpt_exact'],
             'created_at': atom.get('created_at'),

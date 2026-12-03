@@ -15,7 +15,7 @@ from tests.server.test_recall_support import served as served
 
 QUESTION = 'deployment rollback'
 # The module's own check, kept so a test can put it back over the fixture's stand-in.
-_INDEX_CHECK = recall_pages.indexed_passages
+_INDEX_CHECK = recall_pages.page_locations
 # Long enough that a result past the whole ranks is cut to its excerpt.
 PASSAGE = 'Source passage {rank}. ' + 'Roll the deployment back before the index rebuild. ' * 20
 
@@ -24,7 +24,7 @@ PASSAGE = 'Source passage {rank}. ' + 'Roll the deployment back before the index
 def ask(recall_boundary, monkeypatch):  # noqa: F811 - imported fixture
     """Recall over source passages, with every ranked passage still indexed unless a test says otherwise."""
     tool, _seen = recall_boundary
-    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, ids, _dates: dict.fromkeys(ids))
+    monkeypatch.setattr(recall_pages, 'page_locations', lambda _scope, ids, _texts, _dates: dict.fromkeys(ids))
 
     def call(question=QUESTION, **arguments):
         return json.loads(tool(question, id_prefix=['corp_'], ctx=None, **arguments))
@@ -99,7 +99,7 @@ def test_a_cursor_reads_its_page_again_until_15_minutes_after_its_last_page(ask,
 def test_a_result_that_no_longer_holds_is_left_out_and_counted_and_the_page_still_fills(ask, monkeypatch):
     _ranked(monkeypatch, [2.] * 45)
     gone = {corp_ref(str(rank)) for rank in (20, 25, 44)}
-    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, ids, _dates: dict.fromkeys(set(ids) - gone))
+    monkeypatch.setattr(recall_pages, 'page_locations', lambda _scope, ids, _texts, _dates: dict.fromkeys(set(ids) - gone))
     first = ask()
     second = ask(cursor=first['cursor'])
     # Two of the next results are gone, so the page reads two further on to fill, and numbers what it shows.
@@ -115,7 +115,7 @@ def test_a_result_that_no_longer_holds_is_left_out_and_counted_and_the_page_stil
 def test_a_last_page_with_nothing_left_says_so_instead_of_keeping_an_empty_cursor(ask, monkeypatch):
     _ranked(monkeypatch, [2.] * 23)
     first = ask()
-    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, _ids, _dates: {})
+    monkeypatch.setattr(recall_pages, 'page_locations', lambda _scope, _ids, _texts, _dates: {})
     last = ask(cursor=first['cursor'])
     assert last['outcome'] == 'empty' and last['returned'] == 0 and 'cursor' not in last
     assert _notice(last, 'ranked_results_left_out')['count'] == 3 and _notice(last, 'ranked_results_exhausted')
@@ -213,7 +213,7 @@ def test_a_check_that_cannot_run_refuses_the_page_and_leaves_the_cursor_usable(a
     first = ask()
     # With no index or registry to ask, nothing is known about a passage: that is a refusal, never
     # "no longer indexed".
-    monkeypatch.setattr(recall_pages, 'indexed_passages', _INDEX_CHECK)
+    monkeypatch.setattr(recall_pages, 'page_locations', _INDEX_CHECK)
     with monkeypatch.context() as broken:
         broken.setattr(serving_context(), 'query_searcher', lambda: None)
         refused = ask(cursor=first['cursor'])
@@ -225,8 +225,88 @@ def test_a_check_that_cannot_run_refuses_the_page_and_leaves_the_cursor_usable(a
         refused = ask(cursor=first['cursor'])
     assert refused['error']['code'] == 'workspace_registry_unavailable'
     # Nothing held changed, so the same cursor reads the page once both answer again.
-    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, ids, _dates: dict.fromkeys(ids))
+    monkeypatch.setattr(recall_pages, 'page_locations', lambda _scope, ids, _texts, _dates: dict.fromkeys(ids))
     assert [item['rank'] for item in ask(cursor=first['cursor'])['items']] == list(range(21, 26))
+
+
+def test_json_search_names_other_files_without_adding_a_result(served, monkeypatch, capsys):  # noqa: F811
+    from argparse import Namespace
+    from contextlib import closing
+
+    from daecore.cli.commands.retrieval.search import cmd_search
+    from daecore.retrieval.contracts import RetrievalResponse
+    from daecore.server.reads.execution import execute_retrieval
+    from daecore.storage.index import chunk_projection, connections
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    _, base, _ = served
+    with closing(connections.open_db(base)) as conn:
+        for chunk in project_chunks([make_chunk('Installer proof.', workspace_id='ws-test', source_path=path)
+                                     for path in ('one.md', 'two.md')]):
+            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
+        conn.commit()
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
+                        lambda request: RetrievalResponse.from_payload(execute_retrieval(request).response.to_payload()))
+    assert cmd_search(Namespace(query='Installer', all_workspaces=True, result_type='corpus', json=True)) == 0
+    item, = json.loads(capsys.readouterr().out)['items']
+    other, = {'one.md', 'two.md'} - {item['source_path']}
+    assert item['also_in'] == {'count': 1, 'files': [{'workspace_id': 'ws-test', 'source_path': other}]}
+
+
+def test_a_memory_page_only_names_files_still_served(served):  # noqa: F811
+    from contextlib import closing
+    from dataclasses import replace
+
+    from daecore.memory import index_projection
+    from daecore.retrieval.context_composer import context_items
+    from daecore.retrieval.contracts import RetrievalRequest
+    from daecore.server.reads.execution import execute_search
+    from daecore.server.scoping import resolve_workspace_selection
+    from daecore.storage.index import chunk_projection, connections
+    from daecore.workspace.registry import (
+        WorkspaceEntry,
+        load_registry,
+        register_workspace,
+        save_registry,
+    )
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    _, base, store = served
+    text = 'The installer checks the deployment.'
+    record = store.remember(text).record
+    with closing(connections.open_db(base)) as conn:
+        index_projection.project_record(conn, record, [1., 0., 0.])
+        chunk, = project_chunks([make_chunk(text, workspace_id='ws-test', source_path='copy.md')])
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
+        conn.commit()
+    request = RetrievalRequest.search('installer', workspaces='all')
+    ranked = execute_search(request)
+    item, = (r for r in context_items(ranked.corpus_results, ranked.memory_context) if r.get('memory_id') == record.id)
+    expected = {'count': 1, 'files': [{'workspace_id': 'ws-test', 'source_path': 'copy.md'}]}
+    assert item['also_in'] == expected
+    cache = ContinuationCache()
+    held = recall_pages.first_page(request, [dict(item, usefulness_probability=.9)], selection={}, ranking=None, cache=cache)
+    held.keep()
+
+    def read():
+        result, = recall_pages.next_page(request, held.cursor, scope=resolve_workspace_selection('all'), cache=cache).selected
+        assert result['memory_id'] == record.id
+        return result.get('also_in')
+
+    assert read() == expected
+    # Other files are optional for a memory: with no index to ask, the page still serves it, without them.
+    with pytest.MonkeyPatch.context() as broken:
+        broken.setattr(serving_context(), 'query_searcher', lambda: None)
+        assert read() is None
+    assert read() == expected
+    sibling = base.parent / 'other-workspace'
+    sibling.mkdir()
+    register_workspace(WorkspaceEntry('ws-other', 'Other', str(sibling)))
+    registry = load_registry()
+    save_registry(replace(registry, workspaces=tuple(
+        replace(w, disabled=True) if w.workspace_id == 'ws-test' else w for w in registry.workspaces)))
+    assert resolve_workspace_selection('all').workspace_ids == ('ws-other',)
+    assert read() is None
 
 
 def test_cursor_other_files_follow_current_scope_and_withdrawals(served):  # noqa: F811 - imported fixture

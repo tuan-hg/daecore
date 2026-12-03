@@ -30,7 +30,7 @@ from daecore.time_utils import DateSelection
 CURSOR_KIND = 'recall'
 # What a memory read again keeps from the search that ranked it.
 _RANKED_FACTS = ('score', 'score_kind', 'fused_rank', 'hybrid_rank', 'rerank_score', 'search_text_id',
-                 'provenance', 'provenance_count', 'also_in', 'usefulness_probability', 'selection_confident')
+                 'provenance', 'provenance_count', 'usefulness_probability', 'selection_confident')
 
 
 @dataclass(slots=True)
@@ -151,14 +151,17 @@ def _still_held(scope, candidates: list[dict[str, Any]], dates):
     while examined < len(candidates) and len(selected) < MAX_SELECTED:
         batch = candidates[examined:examined + MAX_SELECTED - len(selected)]
         examined += len(batch)
-        passages = indexed_passages(scope, [item['chunk_id'] for item in batch if item['channel'] == 'corpus'], dates)
         memories = current_memories([item for item in batch if item['channel'] != 'corpus'])
+        locations = page_locations(scope, [item['chunk_id'] for item in batch if item['channel'] == 'corpus'],
+                                   {row['search_text_id'] for row in memories.values() if row.get('search_text_id')}, dates)
         for item in batch:
             if item['channel'] == 'corpus':
                 chunk = item['chunk_id']
-                fresh = {**item, 'also_in': passages[chunk]} if chunk in passages else None
+                fresh = {**item, 'also_in': locations[chunk]} if chunk in locations else None
             else:
                 fresh = memories.get(item['memory_id'])
+                if fresh is not None and (other := locations.get(fresh.get('search_text_id'))):
+                    fresh['also_in'] = other
             if fresh is None:
                 left_out += 1
             else:
@@ -166,36 +169,48 @@ def _still_held(scope, candidates: list[dict[str, Any]], dates):
     return selected, left_out, examined
 
 
-def indexed_passages(scope, chunk_ids: list[str], dates):
-    """The still-visible passages and their current other locations under the original date selection.
+def page_locations(scope, chunk_ids: list[str], memory_texts: set[str], dates):
+    """Return still-visible passage IDs and other files for both kinds of ranked text in one snapshot.
 
     A registry or index that cannot be read is no answer about any passage:
     the page is refused and can be read again, where an empty answer would
-    leave them all out.
+    leave them all out. A saved memory's other files are optional, so a page
+    of memories alone is served without them instead.
     """
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.retrieval.selection import ChunkSelection
     from daecore.server.scoping import WorkspaceRegistryUnavailable
 
-    if not chunk_ids or scope is None:
+    if not (chunk_ids or memory_texts) or scope is None:
         return {}
     if scope.reason == 'registry_unreadable':
+        if not chunk_ids:
+            return {}
         raise WorkspaceRegistryUnavailable()
     if not scope.workspace_ids:
         return {}
     searcher = get_context().query_searcher()
     if searcher is None:
+        if not chunk_ids:
+            return {}
         raise RetrievalStateChanged('the search index is not available')
     readable = ChunkSelection.corpus() & scope.predicate()
     if dates is not None:
         readable &= ChunkSelection.recorded_between(dates)
     with searcher.read_snapshot(workspace_ids=scope.workspace_ids, include_memory=False):
-        rows = searcher.conn.execute(
-            "SELECT c.id, c.atom_id, c.workspace_id, p.source_path FROM search_occurrences c "
-            f"JOIN chunks p ON p.id=c.id WHERE {readable.sql} "
-            f"AND c.id IN ({','.join('?' * len(chunk_ids))})", (*readable.parameters, *chunk_ids)).fetchall()
+        rows = []
+        if chunk_ids:
+            rows.extend(searcher.conn.execute(
+                "SELECT c.id, c.atom_id, c.workspace_id, p.source_path FROM search_occurrences c "
+                f"JOIN chunks p ON p.id=c.id WHERE {readable.sql} "
+                f"AND c.id IN ({','.join('?' * len(chunk_ids))})", (*readable.parameters, *chunk_ids)))
+        if memory_texts:
+            rows.extend(searcher.conn.execute(
+                'SELECT text_sha256, atom_id, NULL, NULL FROM search_atoms '
+                f"WHERE text_sha256_bytes IN ({','.join('?' * len(memory_texts))})",
+                tuple(bytes.fromhex(digest) for digest in memory_texts)))
         reader = searcher.result_rows
-        return {chunk: reader.other_locations(atom, readable, ws, path) for chunk, atom, ws, path in rows}
+        return {key: reader.other_locations(atom, readable, ws, path) for key, atom, ws, path in rows}
 
 
 def current_memories(candidates: list[dict[str, Any]]):
@@ -232,5 +247,5 @@ def current_memories(candidates: list[dict[str, Any]]):
             for item in context['items']}
 
 
-__all__ = ['CURSOR_KIND', 'RankedTail', 'TailPage', 'current_memories', 'first_page', 'indexed_passages',
-           'next_page', 'request_digest']
+__all__ = ['CURSOR_KIND', 'RankedTail', 'TailPage', 'current_memories', 'first_page', 'next_page',
+           'page_locations', 'request_digest']

@@ -74,6 +74,28 @@ def _valid_search_payload(tmp_path) -> dict:
     ).to_payload()
 
 
+def test_other_file_locations_are_bounded_distinct_and_closed_on_the_wire(tmp_path):
+    payload = _valid_search_payload(tmp_path)
+    item, = payload['items']
+    files = [{'workspace_id': 'ws-a', 'source_path': path} for path in ('a.md', 'b.md', 'c.md')]
+    item['provenance'] = [{'id': item['reference'], 'workspace_id': 'ws-b', 'source_path': 'guide.md'}]
+    item['provenance_count'] = 6
+    files[0]['source_path'] = 'guide.md'  # A file with the same path in a different workspace qualifies.
+    item['also_in'] = {'count': 5, 'files': files}
+    assert RetrievalResponse.from_payload(payload).items[0]['also_in'] == item['also_in']
+    for bad in (
+            {'count': 1, 'files': [{'workspace_id': 'ws-b', 'source_path': 'guide.md'}]},
+            {'count': 0, 'files': []},
+            {'count': True, 'files': files[:1]},
+            {'count': 4, 'files': [*files, files[0]]},
+            {'count': 3, 'files': files[:1]},
+            {'count': 2, 'files': [files[0], files[0]]},
+            {'count': 1, 'files': [{'workspace': 'ws-a', 'source_path': 'a.md'}]}):
+        item['also_in'] = bad
+        with pytest.raises(RetrievalContractError):
+            RetrievalResponse.from_payload(payload)
+
+
 def test_search_request_round_trips_every_supported_selector(tmp_path) -> None:
     request = RetrievalRequest.search(
         'why is the daemon slow?',

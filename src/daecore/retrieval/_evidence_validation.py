@@ -9,6 +9,7 @@ from daecore.evidence_dates import MEMORY_TIME_BASES, TIME_BASES
 
 from ._contract_primitives import (
     ITEM_KEYS,
+    OTHER_FILES_SHOWN,
     PROVENANCE_KEYS,
     RetrievalContractError,
     closed_keys,
@@ -52,7 +53,7 @@ def validate_pending(pending: tuple[dict, ...]) -> None:
 
 def validate_item(item: dict[str, Any]) -> None:
     """Check one evidence row in the contract's refusal order."""
-    exact_keys(item, ITEM_KEYS, field='retrieval item')
+    exact_keys(item, ITEM_KEYS, field='retrieval item', optional=frozenset({'also_in'}))
     _item_identity(item)
     _item_score(item)
     _item_content(item)
@@ -60,6 +61,31 @@ def validate_item(item: dict[str, Any]) -> None:
     _item_disclosure(item)
     _item_dates_and_origins(item)
     _item_provenance(item)
+    if 'also_in' in item:
+        _other_files(item)
+
+
+def _other_files(item):
+    other = item['also_in']
+    exact_keys(other, frozenset({'count', 'files'}), field='also_in')
+    count = integer(other['count'], field='other file count', minimum=1)
+    files = other['files']
+    if not isinstance(files, list) or len(files) != min(count, OTHER_FILES_SHOWN):
+        raise RetrievalContractError('other files must show the bounded page of distinct locations')
+    locations = set()
+    for file in files:
+        exact_keys(file, frozenset({'workspace_id', 'source_path'}), field='other file')
+        if not all(isinstance(value, str) and value for value in file.values()):
+            raise RetrievalContractError('other files require a workspace and path')
+        locations.add((file['workspace_id'], file['source_path']))
+    if len(locations) != len(files):
+        raise RetrievalContractError('other files must be distinct')
+    if item['kind'] == 'corpus':
+        own = next((ref for ref in item['provenance'] if ref['id'] == item['reference']), {})
+        if not own.get('workspace_id') or own.get('source_path') != item['source_path']:
+            raise RetrievalContractError('other files require the displayed file in provenance')
+        if (own['workspace_id'], item['source_path']) in locations:
+            raise RetrievalContractError('other files must exclude the displayed file')
 
 
 def _item_identity(item):
