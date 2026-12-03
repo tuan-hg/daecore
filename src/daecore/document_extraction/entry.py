@@ -24,9 +24,11 @@ class ReaderPackages:
 def main():
     # The parent supplies the selected interpreter's package directories. Site startup can execute .pth
     # hooks that acquire runtime pins in the user's home. The parent already holds the runtime for this child.
-    libraries = sys.argv[1:]
+    arguments = sys.argv[1:]
+    parent_job = os.name == 'nt' and arguments[:1] == ['--parent-job']
+    libraries = arguments[1:] if parent_job else arguments
     sys.path.extend(libraries)
-    if os.name == 'nt':
+    if os.name == 'nt' and not parent_job:
         for library in libraries:
             sys.path.extend([str(Path(library, 'win32')), str(Path(library, 'win32', 'lib'))])
         import pywin32_bootstrap  # noqa: F401 - initialize the DLL search path without running .pth hooks
@@ -40,7 +42,7 @@ def main():
     finally:
         sys.meta_path.remove(packages)
 
-    serve()
+    serve(parent_job=parent_job)
 
 
 if __name__ == '__main__':

@@ -159,6 +159,7 @@ dependencies = [
  "serde_json",
  "stable_deref_trait",
  "tantivy",
+ "winapi",
 ]
 
 [[package]]

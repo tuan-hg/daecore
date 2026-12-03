@@ -19,5 +19,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 stable_deref_trait = "1"
 
+[target.'cfg(windows)'.dependencies]
+winapi = { version = "=0.3.9", features = [
+    "fileapi", "handleapi", "jobapi", "jobapi2", "processthreadsapi", "sddl",
+    "securitybaseapi", "synchapi", "sysinfoapi", "userenv", "winbase", "winerror",
+] }
+
 [profile.release]
 debug = false

@@ -112,12 +112,12 @@ def _encode(payload):
     return encoded
 
 
-def main() -> None:
+def main(*, parent_job: bool = False) -> None:
     """Serve numbered byte requests until the parent closes the pipe."""
     from contextlib import redirect_stdout
     from io import DEFAULT_BUFFER_SIZE
 
-    _memory_owner = limit_memory()
+    _memory_owner = None if parent_job else limit_memory()
     source, replies = sys.stdin.buffer, sys.stdout.buffer
     discard = bytearray(DEFAULT_BUFFER_SIZE)
     frames.send(replies, frames.READY, 0)

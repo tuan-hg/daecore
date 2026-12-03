@@ -1,6 +1,8 @@
 //! Native lexical work; Python retains transaction, eligibility and key ownership.
 use pyo3::prelude::*;
 
+#[cfg(windows)]
+mod decoder;
 mod directory;
 mod hamming;
 mod index;
@@ -10,6 +12,8 @@ mod tokenizer;
 
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    #[cfg(windows)]
+    decoder::register(module)?;
     module.add("BLOCK_ROWS", membership::ROWS)?;
     module.add("SWEEP_THREADS_MAX", hamming::MAX_THREADS)?;
     module.add(
