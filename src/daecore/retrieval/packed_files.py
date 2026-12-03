@@ -126,13 +126,7 @@ def read_file(reader: FileReader, copy: Path, *, size: int, sha256: str, source,
 
 def _captured_bytes(reader: FileReader, copy: Path, size: int, sha256: str) -> bytes:
     """The copy's bytes, charged before they are held, and only while they are the bytes the capture hashed."""
-    if reader.charges_input:
-        # The reader charges for the text and records it makes from the bytes; the bytes themselves are held here.
-        charge(allocation=size)
-    else:
-        # A reader that charges nothing itself, such as the text and log readers, is charged as much as the parsers
-        # charged for the text they kept.
-        charge(allocation=4 * size, output=size)
+    reader.charge_input_bytes(size)
     try:
         with copy.open('rb') as handle:
             raw = handle.read(size + 1)

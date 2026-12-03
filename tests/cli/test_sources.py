@@ -198,8 +198,8 @@ def test_review_reads_inbound_links_and_current_citations_at_report_time(source_
         store.remember('The second path was chosen.', citations=(CitationInput(target, target_quote=texts[path]),),
                        corpus_resolver=lambda ref: document_target(ref, texts[path], scope='ws-alpha', path=path))
     report = build_review(workspace='Alpha')['workspaces'][0]
-    group, = report['groups']
-    assert (group['ignore_line'], group['selected_flagged_count'], group['selected_count']) == ('/docs/', 3, 4)
+    assert {g['ignore_line'] for g in report['groups']} == {'/' + path for path in texts}
+    assert all(g['selected_count'] == g['selected_flagged_count'] == 1 for g in report['groups'])
     files = {file['path']: file for group in report['groups'] for file in group['files']}
     assert files[path]['memory_cites'] and files[path]['has_inbound_reference']
     assert files['docs/rule.md']['has_inbound_reference'] and not files['docs/rule.md']['memory_cites']

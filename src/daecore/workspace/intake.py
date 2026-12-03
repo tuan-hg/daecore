@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -43,6 +43,120 @@ class WorkspaceApproval:
         if (entry is None or self.workspace_id != entry.workspace_id or root_key(self.root_path) != root_key(entry.root_path)
                 or root_identity(Path(entry.root_path)) != self.root_identity):
             raise ApprovalStale('approved workspace identity does not match its registry entry')
+
+
+def review_intake(approval, entry, config):
+    """Measure local files from the listed selection before an interactive approval."""
+    from daecore.eligibility import survey_workspace
+    from daecore.file_read import ReadFailed
+    from daecore.ignore_policy import WorkspaceIgnore
+    from daecore.input_budget import DocumentLimitExceeded
+    from daecore.storage.index.hygiene_review import group_selections, preview_review
+
+    approval.validate(entry)
+    root = Path(entry.root_path)
+    roster = approval.selection.files
+    survey = survey_workspace(root, declarations=config.sources, discovers=config.discovery.enabled,
+                              ignore_rules=WorkspaceIgnore(root, config.ignore_patterns))
+    sources = {source.name: source for source in config.sources}
+    skipped = 0
+
+    def files():
+        nonlocal skipped
+        if not survey.complete:
+            skipped = len(roster)
+            return
+        for key, (lane, owner, spelling, _) in roster.items():
+            seen = survey.files.get(key)
+            if (seen is None or (lane, owner, spelling) != (seen.lane, seen.source_name, seen.spelling)
+                    or seen.locality != 'local'):
+                skipped += 1
+                continue
+            try:
+                item = _measure(root, key, seen, sources.get(owner), approval.root_identity)
+            except (OSError, ReadFailed, DocumentLimitExceeded):
+                item = None
+            if item is None:
+                skipped += 1
+            else:
+                yield item
+
+    report = preview_review(files())
+    report['groups'] = group_selections(report['groups'], survey, root, config.ignore_patterns)
+    report['unexamined'] = skipped
+    return report
+
+
+def intake_review_lines(report):
+    """Describe the signal counts and the scope of each action before indexing."""
+    lines = []
+    for group in report['groups']:
+        reasons = ', '.join(f"{n} {label.replace('_', ' ')}" for label, n in group['signal_counts'].items())
+        count = group['selected_count']
+        summary = f"{group['path']} — {group['flagged_count']} of {count} {'file' if count == 1 else 'files'} flagged ({reasons})"
+        if group['declaration']:
+            summary += f". Narrow the {group['declaration']!r} declaration to exclude these files."
+        elif not group['ignore_line']:
+            summary += '. No safe ignore line is available for this selection.'
+        lines.append(summary)
+    if not lines:
+        lines.append('No suggestions for the files previewed.')
+    lines.append('For PDF, Word, PowerPoint and HTML, this preview checks exact copies. Other signals appear after indexing.')
+    if n := report['unexamined']:
+        lines.append(f"Could not preview {n} {'file' if n == 1 else 'files'}.")
+    if paths := report['not_fully_compared']:
+        n = len(paths)
+        lines.append(f"{n} {'file' if n == 1 else 'files'} not fully compared because of common passages.")
+    lines.append('Later, ask your agent to review the suggestions from daecore sources --review.')
+    return lines
+
+
+def _measure(root, key, seen, source, expected_root):
+    import hashlib
+    import os
+
+    from daecore.documents.hygiene import HygieneEvidence
+    from daecore.documents.readers import file_reader
+    from daecore.file_read import open_checked_regular
+    from daecore.filesystem_walk import logical_relative_path
+    from daecore.input_budget import charge, parsing_budget
+    from daecore.source_capture import content_locality, file_identity, input_limit
+    from daecore.workspace.filesystem import root_identity
+
+    path = root / key
+    reader = file_reader(key, declared=source is not None)
+    with open_checked_regular(path, root=root, max_bytes=input_limit(path)) as fd:
+        info = os.fstat(fd)
+        try:
+            current_key = logical_relative_path(path, root)
+        except ValueError:  # An ancestor moved outside the approved root after the open.
+            return None
+        if (root_identity(root) != expected_root or current_key != key
+                or content_locality(info) != 'local' or not seen.identity or file_identity(info) != seen.identity
+                or (info.st_size, info.st_mtime_ns) != (seen.size, seen.mtime_ns)):
+            return None
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            if reader.decoded:
+                digest = hashlib.sha256()
+                remaining = info.st_size
+                while remaining:
+                    block = stream.read(min(65536, remaining))
+                    if not block:
+                        return None
+                    digest.update(block)
+                    remaining -= len(block)
+                return key, seen.source_name, digest.digest(), info.st_mtime_ns, None
+            with parsing_budget(key):
+                reader.charge_input_bytes(info.st_size)
+                raw = stream.read(info.st_size)
+                if len(raw) != info.st_size:
+                    return None
+                result = reader.read(raw, key, source.parser_options if source else None)
+                if result.disposition != 'parsed':
+                    return None
+                if not reader.charges_input:
+                    charge(objects=len(result.units))
+                return key, seen.source_name, result.document.input_digest, info.st_mtime_ns, HygieneEvidence.from_reader(result)
 
 
 @dataclass(frozen=True)
@@ -95,7 +209,10 @@ def _toml_value(value: Any) -> str:
     if isinstance(value, bool):
         return 'true' if value else 'false'
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        # Keep literal filenames legible while making control and bidi characters
+        # valid TOML escapes. Terminal rendering must show exactly the saved bytes.
+        return ''.join(c if c.isprintable() else f'\\u{ord(c):04x}' if ord(c) <= 0xffff else f'\\U{ord(c):08x}'
+                       for c in json.dumps(value, ensure_ascii=False))
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):
@@ -113,6 +230,17 @@ def _toml_value(value: Any) -> str:
     raise ValueError(f'unsupported workspace stanza value: {value!r}')
 
 
+@dataclass(frozen=True)
+class ReviewLines:
+    """The literal ignore table shown for a new workspace and appended on approval."""
+    patterns: tuple[str, ...]
+    day: str
+
+    def block(self, workspace_id: str) -> str:
+        return '\n'.join((f'# Document review, {self.day}', f'[workspace."{workspace_id}".ignore]',
+                          'patterns = [', *(f'    {_toml_value(p)},' for p in self.patterns), ']'))
+
+
 def _render_workspace_stanza(
     entry,
     sources,
@@ -121,6 +249,7 @@ def _render_workspace_stanza(
     enabled,
     enabled_explicit,
     ignore_patterns=(),
+    review=None,
 ) -> str:
     """Render one workspace stanza block, comment-labeled for the operator."""
     workspace_id = entry.workspace_id
@@ -135,7 +264,9 @@ def _render_workspace_stanza(
         f'# Evidence: daecore sources --workspace {selector_label}',
         f'[workspace."{workspace_id}"]',
     ]
-    if ignore_patterns:
+    if review:
+        lines.extend(('', review.block(workspace_id)))
+    elif ignore_patterns:
         lines += [
             '',
             f'[workspace."{workspace_id}".ignore]',
@@ -164,6 +295,7 @@ def preview_workspace_intake(
     declared_config,
     registry,
     ignore_patterns: tuple[str, ...],
+    review: ReviewLines | None = None,
 ) -> WorkspaceIntakePostimage:
     """Compose and fully validate intake without writing either authority.
 
@@ -184,7 +316,7 @@ def preview_workspace_intake(
         for source in sources
         if getattr(source, 'origin', 'declared') == 'declared'
     )
-    ignore_patterns = tuple(ignore_patterns)
+    ignore_patterns = review.patterns if review else tuple(ignore_patterns)
 
     active_path = authority_config_path()
     try:
@@ -227,6 +359,7 @@ def preview_workspace_intake(
             getattr(discovery, 'enabled_explicit', False)
         ),
         ignore_patterns=ignore_patterns,
+        review=review,
     )
     if payload and not payload.endswith(b'\n'):
         payload += b'\n'
@@ -256,6 +389,7 @@ def perform_workspace_intake(
     expected_authority_existed: bool | None = None,
     expected_authority_sha256: str | None = None,
     expected_policy_hash: str | None = None,
+    review: ReviewLines | None = None,
 ):
     """Register one workspace and author its stanza as one recoverable unit.
 
@@ -271,6 +405,7 @@ def perform_workspace_intake(
             declared_config=declared_config,
             registry=updated_registry,
             ignore_patterns=ignore_patterns,
+            review=review,
         )
         if (
             expected_authority_existed is not None
@@ -318,6 +453,37 @@ class WorkspaceIntakePlan:
     authority_exists: bool
     authority_hash: str | None
     registry: Any
+    review: ReviewLines | None = None
+
+    def excluding(self, patterns, flagged):
+        """Bind the preview's narrower policy and listing to the same new registration."""
+        from daecore.config import load_authority
+        from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+
+        if self.is_update:
+            raise ValueError('review lines belong to a new workspace stanza')
+        review = ReviewLines(tuple(patterns), self.entry.added_at[:10])
+        authority = load_authority('exact')
+
+        def candidate(lines):
+            policy = prospective_workspace_policy(authority, self.entry.workspace_id, self.workspace_config.sources,
+                                                  self.workspace_config.discovery, ignore_patterns=lines)
+            return CandidateWorkspace.from_policy(self.workspace_config, self.entry, policy)
+
+        workspace = candidate(review.patterns)
+        approval = WorkspaceApproval.listed(workspace)
+        current = WorkspaceApproval.listed(candidate(()))
+        if current.root_identity != approval.root_identity or approval.root_identity != self.approval.root_identity:
+            raise ValueError('workspace directory changed during the document review')
+        kept = approval.selection.files.keys()
+        if current.selection.files.keys() - kept != flagged or self.approval.selection.files.keys() - kept != flagged:
+            return None
+        # A concurrent arrival was never in the original offer. Leave it for the next sync.
+        files = {k: v for k, v in approval.selection.files.items() if k in self.approval.selection.files}
+        selection = replace(approval.selection, files=files)
+        return replace(self, workspace_config=workspace.config, approval=replace(approval, selection=selection),
+                       document_count=len(files), resolved_files=tuple(sorted(workspace.root / k for k in files)),
+                       source_count=len({v[:2] for v in files.values()}), review=review)
 
 
 @dataclass(frozen=True)

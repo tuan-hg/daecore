@@ -33,32 +33,6 @@ def preview_ignore_lines(root, policy, lines):
             'newly_included': sorted(proposed - previous)}
 
 
-def _count_selections(groups, root, policy):
-    """Count today's eligible files in each displayed action, including unflagged files."""
-    actions = {}
-    for group in groups:
-        group['selected_count'] = group['selected_flagged_count'] = 0
-        actions[group['path'], group['declaration'], group['folder']] = group, {f['path'] for f in group['files']}
-    if not actions:
-        return
-    survey = _survey(root, policy, policy.ignore_patterns)
-    if not survey.complete:
-        for group in groups:
-            group['selected_count'] = group['selected_flagged_count'] = None
-        return
-    for key, file in survey.files.items():
-        path, declaration = file.workspace_path(key, survey.anchors), file.source_name
-        action = actions.get((path, declaration, False))
-        parent = path
-        while action is None and parent:
-            parent = parent.rpartition('/')[0]
-            action = actions.get((parent or '.', declaration, True))
-        if action is not None:
-            group, flagged = action
-            group['selected_count'] += 1
-            group['selected_flagged_count'] += path in flagged
-
-
 @contextmanager
 def _snapshot(config):
     from daecore.memory.citation_lookup import CitationSnapshot
@@ -116,7 +90,11 @@ def build_review(*, workspace=None, lines=None):
     from daecore.config import load_authority_document, load_config, resolve_workspace_policy
     from daecore.memory.consent import consent_state
     from daecore.memory.policy import consented_source_ids, indexed_memory_selection
-    from daecore.storage.index.hygiene_review import matching_examples, workspace_review
+    from daecore.storage.index.hygiene_review import (
+        group_selections,
+        matching_examples,
+        workspace_review,
+    )
     from daecore.storage.index.link_view import IndexLinkView
     from daecore.workspace.registry import load_registry
     from daecore.workspace.scope import resolve_selector
@@ -145,7 +123,10 @@ def build_review(*, workspace=None, lines=None):
             ws = entry.workspace_id
             report = workspace_review(conn, ws, visibility=view.visibility(ws))
             policy = resolve_workspace_policy(authority, ws)
-            _count_selections(report['groups'], Path(entry.root_path), policy)
+            if report['groups']:
+                root = Path(entry.root_path)
+                survey = _survey(root, policy, policy.ignore_patterns)
+                report['groups'] = group_selections(report['groups'], survey, root, policy.ignore_patterns)
             declarations = {s.name: s for s in policy.sources}
             for group in report['groups']:
                 if name := group['declaration']:

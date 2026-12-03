@@ -329,6 +329,7 @@ class InstallWizard:
         return [source for group in groups if group[0].consent_key in selected for source in group]
 
     def approve(self, plan):
+        from daecore.setup.bootstrap.planning import install_review
         from daecore.setup.hosts import HOST_INTEGRATIONS
         from daecore.setup.merge.types import MergeAction
 
@@ -368,6 +369,8 @@ class InstallWizard:
             details.append('Memory discovery unavailable: ' + plan.native_memory.error)
         if plan.refresh is not None:
             details.append('Existing workspace indexes\n' + plan.refresh.detail)
+        if lines := install_review(plan):
+            details.append('Document review\n' + '\n'.join(lines))
         if plan.fs.finding is not None:
             details.append('Filesystem acknowledgement\n' + str(plan.fs.finding))
         if plan.orphan_manifest is not None:

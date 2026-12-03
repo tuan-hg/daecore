@@ -20,7 +20,12 @@ Preview commands need no approval.
 
 Full `daecore setup` prepares Daecore, selects hosts and agent memory sources,
 and shows the resulting changes for approval. Interactive selection lets you
-review the paths before continuing. In unattended runs, name the host choices:
+review the paths before continuing. When setup plans to rebuild registered
+workspaces, its approval shows document suggestions for those files. First
+setup has no workspace files to review. Use `daecore add PATH` to choose a
+workspace and review its first build.
+
+In unattended runs, name the host choices:
 
 ```bash
 daecore setup --host claude --host codex --yes
@@ -135,8 +140,16 @@ for exact paths and ownership markers.
 
 ## Workspace changes and previews
 
-`daecore add` and `daecore remove` show the affected workspace and require yes/no
-approval; `--yes` approves the same resolved scope in a script. An empty workspace
+`daecore add` previews suggestions before indexing a new workspace. The review
+shows how many files each proposed ignore line covers. It offers a folder line
+only when every eligible file the line would exclude was flagged. Other flagged
+files get individual lines when their names can be represented. Choose `s` to save the
+shown lines under their dated comment in the new workspace stanza, `y` to index
+the full listing, or `n` to cancel. For PDF, Word, PowerPoint and HTML, the
+preview checks exact copies. After indexing, `daecore sources --review` shows
+the remaining signals. With `--yes`, add indexes the full listing.
+
+`daecore remove` shows the affected workspace and asks for approval. An empty workspace
 can still be registered. Removing one leaves original files and saved memory
 intact and does not disconnect agent-memory sources.
 

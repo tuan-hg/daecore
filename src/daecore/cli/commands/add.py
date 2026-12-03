@@ -88,6 +88,7 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict]:
             entry, declared_config=plan.workspace_config, expected_registry=plan.registry,
             expected_authority_existed=plan.authority_exists, expected_authority_sha256=plan.authority_hash,
             expected_policy_hash=plan.workspace_config.policy_hash,
+            review=plan.review,
         )
     if not _builds_index(plan):
         return exit_codes.OK, 'workspace registered; nothing to index yet', {'registered': True}
@@ -194,8 +195,46 @@ def _project_offers(entry, *, preview, assume_yes, as_json, flow, out, newly_reg
     return results
 
 
+def _approve_intake(plan, prompt, assume_yes, out):
+    from daecore.approval import ApprovalDecision, ApprovalStatus, approve_binary
+
+    try:
+        interactive = not assume_yes and sys.stdin.isatty()
+    except (AttributeError, OSError, ValueError):
+        interactive = False
+    if (interactive and isinstance(plan, intake.WorkspaceIntakePlan) and not plan.is_update
+            and plan.document_count):
+        if stale := intake.validate_intake_plan(plan):
+            return plan, ApprovalDecision(ApprovalStatus.REFUSED, stale)
+        report = intake.review_intake(plan.approval, plan.entry, plan.workspace_config)
+        term.section('Document review', stream=out)
+        for line in intake.intake_review_lines(report):
+            term.paragraph(line, stream=out)
+        patterns = tuple(g['ignore_line'] for g in report['groups'] if g['ignore_line'])
+        if patterns:
+            flagged = {file['path'] for group in report['groups'] if group['ignore_line'] for file in group['files']}
+            changed = 'The listing changed during review. Run add again for updated ignore lines.'
+            smaller = plan.excluding(patterns, flagged)
+            if smaller is None:
+                term.paragraph(changed, stream=out)
+            else:
+                term.paragraph('Lines to save in daecore.toml:', stream=out)
+                term.block(smaller.review.block(plan.entry.workspace_id), stream=out)
+                choice = term.choose(prompt, [('y', 'Index everything listed'), ('s', 'Save rules and exclude matches'),
+                                              ('n', 'Cancel')], default='n', stream=out)
+                if choice == 'n':
+                    return plan, ApprovalDecision(ApprovalStatus.DECLINED, 'operator declined the plan')
+                if choice == 's':
+                    smaller = plan.excluding(patterns, flagged)
+                    if smaller is None:
+                        term.paragraph(changed, stream=out)
+                        return plan, ApprovalDecision(ApprovalStatus.DECLINED, changed)
+                    plan = smaller
+                return plan, ApprovalDecision(ApprovalStatus.APPROVED, 'approved interactively')
+    return plan, approve_binary(prompt=prompt, assume_yes=assume_yes, dry_run=False, stream=out)
+
+
 def _run(args, flow, out) -> tuple[int, str, dict]:
-    from daecore.approval import approve_binary
     from daecore.workspace.reattach import ReattachPlan
     from daecore.workspace.recovery import recover_workspace_configuration
 
@@ -234,7 +273,9 @@ def _run(args, flow, out) -> tuple[int, str, dict]:
                   else f"{'Rebuild' if plan.is_update else 'Register'} '{plan.entry.display_name}'"
                   + (' and build its corpus?' if plan.document_count else '?'))
         flow.stage('approval', 'Approval', detail='--yes' if assume_yes else 'interactive confirmation')
-        decision = approve_binary(prompt=prompt, assume_yes=assume_yes, dry_run=False, stream=out)
+        plan, decision = _approve_intake(plan, prompt, assume_yes, out)
+        if isinstance(plan, intake.WorkspaceIntakePlan) and plan.review:
+            payload = _plan_payload(plan)
         if not decision.approved:
             detail = decision.detail or 'workspace intake was not approved'
             flow.finish('skip', detail=detail, title='Workspace not moved' if isinstance(plan, ReattachPlan)

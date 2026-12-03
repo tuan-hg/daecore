@@ -119,7 +119,8 @@ path is relative to its root. `daecore sources -w Cedar --all` lists every store
 file decision.
 
 `daecore sources -w Cedar --review` lists suggested exclusions and shows why
-each file was flagged. An ignore pattern applies to discovered files. For a
+each file was flagged. A suggested folder pattern covers only flagged files
+in the current listing. An ignore pattern applies to discovered files. For a
 declared file the report names the declaration to narrow. Add `--json` to
 read each group's file counts, evidence and memory citations. To see which
 files a set of patterns would exclude or keep, pass each pattern separately,

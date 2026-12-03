@@ -29,26 +29,33 @@ def test_review_follows_the_indexed_revision_and_discloses_common_units(tmp_path
     from daecore.storage.index import chunk_projection, connections
     from daecore.storage.index.document_writers import delete_document, write_document
     from daecore.storage.index.hygiene_review import workspace_review
+    from daecore.storage.index.link_view import IndexLinkView
     from tests._helpers.hygiene import measured_markdown
 
     with closing(connections.open_db(tmp_path / 'index.db', encryption_key=b'x' * 32)) as conn:
         chunk_projection.init_schema(conn)
-        for name, raw in [('a.md', b'alpha\n\nbeta'), ('b.md', b'alpha\n\nbeta'),
+        for name, raw in [('a.md', b'alpha\n\nbeta'), ('nested/b.md', b'alpha\n\nbeta'),
                           ('c.md', b'alpha \n\nbeta'), ('d.md', b'alpha\n\ngamma')]:
             reader = read_markdown(raw, name)
             doc = measured_markdown('test', name, reader)
             write_document(conn, doc)
         report = workspace_review(conn, 'test', cap=2)
         files = {file['path']: file['signals'] for group in report['groups'] for file in group['files']}
-        assert files['b.md']['copy']['identical_file']
+        assert files['nested/b.md']['copy']['identical_file']
         assert 'copy' not in files['a.md']
-        assert report['not_fully_compared'] == ['a.md', 'b.md', 'c.md']
-        delete_document(conn, 'test', 'b.md')
+        assert report['not_fully_compared'] == ['a.md', 'c.md', 'nested/b.md']
+        view = IndexLinkView(conn, ['test'], roots={'test': str(tmp_path), 'child': str(tmp_path / 'nested')})
+        visible = workspace_review(conn, 'test', cap=2, visibility=view.visibility('test'))
+        assert not visible['not_fully_compared']
+        visible_files = {f['path']: f['signals'] for group in visible['groups'] for f in group['files']}
+        assert 'nested/b.md' not in visible_files
+        assert visible_files['c.md']['copy']['path'] == 'a.md'
+        delete_document(conn, 'test', 'nested/b.md')
         report = workspace_review(conn, 'test', cap=2)
         files = {file['path']: file['signals'] for group in report['groups'] for file in group['files']}
         assert files['c.md']['copy'] == {'path': 'a.md', 'share': 1., 'shared_units': 2}
         assert not report['not_fully_compared']
-        assert 'b.md' not in files
+        assert 'nested/b.md' not in files
 
 
 def test_line_preview_uses_build_eligibility_including_declared_lane(tmp_path):
@@ -100,3 +107,39 @@ def test_copy_search_confirms_multisets_and_exact_date_and_version_boundaries(tm
         assert flags == {('six/guide-v1.md', 'older_version'): 6, ('eight/guide-v1.md', 'older_version'): 8,
                          ('nine/guide-v1.md', 'older_version'): 9, ('nine/guide-v1.md', 'copy'): 9,
                          ('conflict/guide-v3.md', 'copy'): 6}
+
+
+def test_different_numbered_names_use_time_to_order_shared_text():
+    from daecore.documents.hygiene import HygieneEvidence
+    from daecore.documents.markdown_reader import read_markdown
+    from daecore.storage.index.hygiene_review import preview_review
+
+    files = []
+    for path, mtime in [('summary-2026.md', 1), ('meeting-notes-12.md', 2)]:
+        text = '\n\n'.join(['common'] * 6 + [path] * 4)
+        result = read_markdown(text.encode(), path)
+        files.append((path, None, result.document.input_digest, mtime, HygieneEvidence.from_reader(result)))
+    report = preview_review(files)
+    earlier, = [f for group in report['groups'] for f in group['files'] if f['path'] == 'summary-2026.md']
+    assert earlier['signals']['older_version']['share'] == .6
+    assert 'copy' not in earlier['signals']
+
+
+def test_common_fingerprints_drive_indexed_probes(tmp_path):
+    from contextlib import closing
+
+    from daecore.storage.index import chunk_projection, connections
+    from daecore.storage.index.hygiene_review import copy_comparisons
+
+    with closing(connections.open_db(tmp_path / 'index.db', encryption_key=b'x' * 32)) as conn:
+        chunk_projection.init_schema(conn)
+        statements = []
+        conn.set_trace_callback(statements.append)
+        incomplete, pairs = copy_comparisons(conn, 'ws')
+        list(incomplete)
+        list(pairs)
+        conn.set_trace_callback(None)
+        sql, = (s for s in statements if 'ORDER BY m.path' in s)
+        plan = [r[3] for r in conn.execute('EXPLAIN QUERY PLAN ' + sql)]
+        assert any('document_unit_files (workspace_id=? AND fingerprint=?)' in step for step in plan), plan
+        assert any('INTEGER PRIMARY KEY (rowid=?)' in step for step in plan), plan

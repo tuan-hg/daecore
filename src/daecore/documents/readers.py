@@ -36,6 +36,16 @@ class FileReader:
     # Whether the reader takes a leading YAML or TOML block as the file's front matter.
     front_matter: bool = False
 
+    def charge_input_bytes(self, size):
+        """Reserve the input before reading. Readers that budget their own decoded text only need the raw bytes
+        here. For other readers, allow four bytes per input byte for the in-memory text representation."""
+        from daecore.input_budget import charge
+
+        if self.charges_input:
+            charge(allocation=size)
+        else:
+            charge(allocation=4 * size, output=size)
+
 
 _MARKDOWN = FileReader('markdown', read_markdown, front_matter=True)
 _MARKUP = FileReader('markup', read_markup)

@@ -185,6 +185,10 @@ def _print_install_plan(plan: InstallPlan) -> None:
     if plan.orphan_manifest is not None:
         rows.append(('recovery bundle', 'retain marker until readiness is verified'))
     term.panel('Resolved plan', rows, stream=sys.stdout)
+    if lines := install_review(plan):
+        term.section('Document review', stream=sys.stdout)
+        for line in lines:
+            term.paragraph(line, stream=sys.stdout)
 
 
 def _approve_install_plan(plan: InstallPlan) -> tuple[bool, int]:
@@ -643,6 +647,32 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
         existing_setup=file_probe.path_is_file(record_path()) and orphan_manifest is None,
     )
     return plan
+
+
+def install_review(plan):
+    """Preview just the workspaces this setup is about to refresh. Setup never registers its launch folder."""
+    from daecore.config import parse_authority_document, resolve_workspace_policy
+    from daecore.workspace.intake import intake_review_lines, review_intake
+
+    refresh = plan.refresh
+    if refresh is None or plan.options.yes or not sys.stdin.isatty():
+        return ()
+    if not refresh.registry.enabled_workspaces():
+        return ('When you add your first workspace, daecore add lets you review suggested exclusions before indexing.',)
+    if refresh.action != 'refresh':
+        return ()
+    if stale := _validate_runtime_config_plan(refresh.runtime_config):
+        return (f'Workspace preview unavailable: {stale}',)
+    authority = parse_authority_document(refresh.runtime_config.authority_payload, source=refresh.runtime_config.source_path)
+    lines = []
+    for wsid, approval in refresh.workspace_configs:
+        if approval is None or not approval.selection.files:
+            continue
+        entry = refresh.registry.get(wsid)
+        report = review_intake(approval, entry, resolve_workspace_policy(authority, wsid))
+        lines.extend((entry.display_name, *intake_review_lines(report)))
+        lines.extend(f"Suggested ignore line: {g['ignore_line']}" for g in report['groups'] if g['ignore_line'])
+    return tuple(lines)
 
 
 def _resolve_refresh_plan(runtime_config, registry):

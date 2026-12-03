@@ -71,6 +71,68 @@ def apply(project, commands, **changes):
             plan.close()
 
 
+@pytest.mark.parametrize('registered', [False, True])
+def test_install_approval_reviews_only_the_registered_refresh_scope(
+    install_project, request, install_commands, monkeypatch, capsys, registered,
+):
+    import sys
+
+    from daecore import file_read
+    from daecore.config import authority_config_path
+    from daecore.workspace.registry import load_registry
+
+    if registered:
+        project = request.getfixturevalue('corpus')
+        (project / 'docs' / 'guide.md').write_text('A short draft.')
+    launch_only = install_project / 'launch-only.md'
+    launch_only.write_text('A short private note.')
+    real_open = file_read.open_checked_regular
+
+    def open_selected(path, **kwargs):
+        assert path != launch_only, 'setup opened an unselected file in its launch directory'
+        return real_open(path, **kwargs)
+
+    monkeypatch.setattr(file_read, 'open_checked_regular', open_selected)
+    monkeypatch.chdir(install_project)
+    path = authority_config_path()
+    before = path.read_bytes() if path.exists() else None
+    registry = load_registry()
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr('builtins.input', lambda *_: 'n')
+    result = install.run_install(intent(install_project, install_commands['commands'], yes=False))
+    assert result != 0
+    output = capsys.readouterr().out
+    assert 'Document review' in output and 'launch-only.md' not in output
+    if registered:
+        assert "1 nearly empty" in output and "Narrow the 'docs' declaration" in output
+    else:
+        assert 'daecore add' in output and 'before indexing' in output
+    assert load_registry() == registry
+    assert (path.read_bytes() if path.exists() else None) == before
+    assert not install_commands['calls']
+
+
+def test_install_wizard_displays_the_frozen_workspaces_review(corpus, install_commands, monkeypatch):
+    import sys
+
+    from daecore.setup.bootstrap.wizard import InstallWizard
+
+    (corpus / 'docs' / 'guide.md').write_text('A short draft.')
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    with term.lifecycle('test', stream=io.StringIO()) as flow:
+        plan = install.prepare_install(intent(corpus, install_commands['commands'], yes=False), flow=flow)
+        try:
+            wizard = InstallWizard(stream=io.StringIO())
+            pages = []
+            monkeypatch.setattr(wizard, 'page', lambda _n, _title, lines, **kw: pages.extend(lines))
+            assert wizard.approve(plan) == (True, 0)
+            text = '\n'.join(pages)
+            assert 'Document review' in text and '1 nearly empty' in text
+            assert "Narrow the 'docs' declaration" in text and 'daecore sources --review' in text
+        finally:
+            plan.close()
+
+
 def test_a_current_index_with_a_live_wal_needs_no_refresh_or_new_model_work(
     indexed_corpus, install_commands
 ):

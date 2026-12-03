@@ -328,7 +328,7 @@ def _render_review(report):
                     show('    path = ' + json.dumps(source['path'], ensure_ascii=False))
                     if source['files']:
                         show('    files = ' + json.dumps(source['files'], ensure_ascii=False))
-            else:
+            elif group['ignore_line']:
                 lines.append(group['ignore_line'])
         for path in workspace['not_fully_compared']:
             show(f'  {path} — not fully compared (unit file cap {workspace["unit_file_cap"]})')
