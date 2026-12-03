@@ -7,17 +7,18 @@ account for what was left out or read past.
 from __future__ import annotations
 
 import codecs
-import io
+import ctypes
 import re
+import sys
+from contextlib import ExitStack, closing
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from daecore.document_extraction.limits import (
     NESTING,
     PACKAGE_PARTS,
     PDF_PAGES,
-    XML_BYTES,
     XML_NODES,
     ExtractionLimit,
     ExtractionRefused,
@@ -60,75 +61,125 @@ def check_tree(root) -> None:
         pending.extend((child, depth + 1) for child in node)
 
 
-def pdf(data: bytes) -> NativeBuilder:
-    """A PDF's text page by page, read strictly and, when that fails, read past the damage with a note."""
-    if not data.lstrip().startswith(b'%PDF-'):
-        raise ExtractionRefused('format_mismatch', 'malformed')
+@cache
+def pdfium_reader():
+    """Initialize the process-wide font policy before opening any document, including the warm-up."""
+    import platform
+
+    # The binding asks platform.system() solely to select a BSD workaround. In a Windows
+    # AppContainer that Python lookup can open NUL and launch cmd.exe to query the OS version.
+    # Supply the known system name during this single-threaded decoder import only.
+    system = platform.system
+    if sys.platform == 'win32':
+        platform.system = lambda: 'Windows'
     try:
-        return _pdf(data, strict=True)
-    except (ExtractionLimit, ExtractionRefused, MemoryError, RecursionError):
+        import pypdfium2
+    except OSError as error:
+        # A native library that the loader cannot open is an installation fault.
+        raise ImportError('PDFium library unavailable') from error
+    finally:
+        if sys.platform == 'win32':
+            platform.system = system
+
+    pypdfium2.raw.FPDF_SetSystemFontInfo(None)
+    return pypdfium2
+
+
+def _pdf_text(text):
+    return text.replace('\u00ad', '').replace('\ufffe', '')
+
+
+def pdf(data: bytes) -> NativeBuilder:
+    """Read literal page text and link annotations without rendering, opening links or using system fonts."""
+    if data.find(b'%PDF-', 0, 1024 + len(b'%PDF-') - 1) < 0:
+        raise ExtractionRefused('format_mismatch', 'malformed')
+    library = pdfium_reader()
+    raw = library.raw
+    # The convenience bytes constructor treats a valid zero-page document as a load failure.
+    # Open the memory once and keep data alive until its owning document closes.
+    handle = raw.FPDF_LoadMemDocument64(data, len(data), None)
+    if not handle:
+        error = raw.FPDF_GetLastError()
+        if error in (raw.FPDF_ERR_PASSWORD, raw.FPDF_ERR_SECURITY):
+            raise ExtractionRefused('password_protected')
+        raise library.PdfiumError('could not open PDF', err_code=error)
+    try:
+        document = library.PdfDocument(handle)
+    except BaseException:
+        raw.FPDF_CloseDocument(handle)
         raise
-    except Exception:  # noqa: BLE001 - any failure of the strict read is retried tolerantly, and classified there
-        return _pdf(data, strict=False)
+    with closing(document), ExitStack() as resources:
+        builder = NativeBuilder('pdf')
+        if raw.FPDF_GetSecurityHandlerRevision(document) >= 0:
+            raise ExtractionRefused('password_protected')
+        if len(document) > PDF_PAGES:
+            raise ExtractionLimit(f'PDF page limit exceeded ({PDF_PAGES:,} pages)')
+        if not raw.FPDF_DocumentHasValidCrossReferenceTable(document):
+            builder.recover('PDF_damaged_structure')
+        annotations = 0
+        has_text_layer = False
+
+        @cache
+        def uri_context():
+            without_base = resources.enter_context(closing(library.PdfDocument.new()))
+            return without_base, _pdf_base(raw, document, without_base)
+
+        for index in range(len(document)):
+            location = {'page': index + 1}
+            with closing(document[index]) as page:
+                count = raw.FPDFPage_GetAnnotCount(page)
+                if count < 0:
+                    raise library.PdfiumError('could not enumerate page annotations')
+                annotations += count
+                if annotations > PACKAGE_PARTS:
+                    raise ExtractionLimit(f'PDF annotation limit exceeded ({PACKAGE_PARTS:,} annotations)')
+                targets = _pdf_links(raw, document, uri_context, page, count, builder, location)
+                with closing(page.get_textpage()) as textpage:
+                    # Let NativeBuilder count and replace any broken UTF-16 code units in a font map.
+                    text = textpage.get_text_range(errors='surrogatepass')
+            text = _pdf_text(text).replace('\r\n', '\n').replace('\r', '\n')
+            if text.strip():
+                has_text_layer = True
+            else:
+                builder.omit('pages_without_text', location, extent=1, measure='pages')
+                if not targets:
+                    continue
+            builder.heading(f'Page {index + 1}', 1, location, role='page')
+            for paragraph in re.split(r'\n[ \t]*\n', text):
+                builder.block('paragraph', [paragraph], location)
+            if targets:
+                pieces: list = ['Links: ']
+                for n, target in enumerate(targets):
+                    if n:
+                        pieces.append(' · ')
+                    pieces.append(('link', _pdf_text(target), target))
+                builder.block('paragraph', pieces, location, role='links')
+    if not has_text_layer:
+        raise ExtractionRefused('no_text_layer')
+    return builder
 
 
-def _pdf(data: bytes, *, strict: bool) -> NativeBuilder:
-    from pypdf import PdfReader
-
-    reader = PdfReader(io.BytesIO(data), strict=strict)
-    if reader.is_encrypted:
-        raise ExtractionRefused('password_protected')
-    if len(reader.pages) > PDF_PAGES:
-        raise ExtractionLimit(f'PDF page limit exceeded ({PDF_PAGES:,} pages)')
-    builder = NativeBuilder('pdf')
-    if not strict:
-        builder.recover('PDF_damaged_structure')
-    annotation_count = 0
-    for ordinal, page in enumerate(reader.pages, 1):
-        location = {'page': ordinal}
-        contents = page.get_contents()
-        if contents is not None and len(contents.get_data()) > XML_BYTES:
-            raise ExtractionLimit(f'PDF decoded page stream limit exceeded ({XML_BYTES >> 20} MiB)')
-        text = page.extract_text()
-        targets = []
-        annotations = page.get('/Annots')
-        for reference in annotations.get_object() if annotations is not None else ():
-            annotation_count += 1
-            if annotation_count > PACKAGE_PARTS:
-                raise ExtractionLimit(f'PDF annotation limit exceeded ({PACKAGE_PARTS:,} annotations)')
-            annotation = reference.get_object()
-            if annotation.get('/Subtype') != '/Link':
+def _pdf_links(raw, document, uri_context, page, count, builder, location):
+    targets = []
+    for i in range(count):
+        annotation = raw.FPDFPage_GetAnnot(page, i)
+        try:
+            if not annotation or raw.FPDFAnnot_GetSubtype(annotation) != raw.FPDF_ANNOT_LINK:
                 builder.omit('PDF_annotations', location, extent=1, measure='annotations')
                 continue
             try:
-                target = _pdf_link_target(reader, annotation)
-            except _UnreadableAddress:
+                target = _pdf_link_target(raw, document, uri_context, raw.FPDFAnnot_GetLink(annotation))
+            except ValueError:
                 builder.omit('PDF_invalid_link_targets', location, extent=1, measure='links')
                 continue
             if target:
                 targets.append(target)
             else:
                 builder.omit('PDF_unsupported_link_actions', location, extent=1, measure='links')
-        if not text.strip():
-            builder.omit('pages_without_text', location, extent=1, measure='pages')
-            continue
-        builder.heading(f'Page {ordinal}', 1, location, role='page')
-        for paragraph in re.split(r'\n[ \t]*\n', text):
-            builder.block('paragraph', [paragraph], location)
-        if targets:
-            pieces: list = ['Links: ']
-            for index, target in enumerate(targets):
-                if index:
-                    pieces.append(' · ')
-                pieces.append(('link', target, target))
-            builder.block('paragraph', pieces, location, role='links')
-    if not builder.has_text:
-        raise ExtractionRefused('no_text_layer')
-    return builder
-
-
-class _UnreadableAddress(Exception):
-    """A link address the URL rules cannot read against the document's base, such as one with a broken host."""
+        finally:
+            if annotation:
+                raw.FPDFPage_CloseAnnot(annotation)
+    return targets
 
 
 # What a browser leaves out of a link address: the spaces and control characters around it, and every tab and line
@@ -142,40 +193,82 @@ def _address(href: str) -> str:
 
 
 _PDF_ADDRESS_CONTROL = re.compile('[\x00-\x1f\x7f-\x9f]')
+# ISO 32000 PDFDocEncoding has these exceptions to Latin-1. Undefined slots become
+# controls so the same URL check rejects them. Authors also write addresses as Unicode strings.
+_PDF_DOC_ENCODING = {
+    **dict(zip(range(0x18, 0x20), '˘ˇˆ˙˝˛˚˜', strict=True)),
+    **dict(zip(range(0x80, 0xa1), '•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž\x00€', strict=True)),
+    0xad: '\x00',
+}
 
 
-def _pdf_link_target(reader, annotation) -> str | None:
-    action = annotation.get('/A')
-    action = action.get_object() if action is not None else {}
-    if action.get('/S') == '/URI':
-        target = action.get('/URI')
-        if not isinstance(target, str):
-            return None
-        uri = reader.root_object.get('/URI')
-        uri = uri.get_object() if uri is not None else None
-        base = uri.get('/Base', '') if isinstance(uri, dict) else ''
-        base = base if isinstance(base, str) else ''
-        # A PDF address is plain ASCII; a control character in it, or in its base, makes it unreadable.
-        if _PDF_ADDRESS_CONTROL.search(target) or _PDF_ADDRESS_CONTROL.search(base):
-            raise _UnreadableAddress
-        try:
-            return urljoin(base, target)
-        except ValueError:
-            raise _UnreadableAddress from None
-    if action and action.get('/S') != '/GoTo':
-        return None  # Launch, JavaScript and remote-document actions are never followed.
-    destination = action.get('/D') if action else annotation.get('/Dest')
-    if destination is not None:
-        destination = destination.get_object()
-    if isinstance(destination, str):
-        named = reader.named_destinations.get(destination)
-        page = reader.get_destination_page_number(named) if named is not None else None
-    elif isinstance(destination, list) and destination:
-        target = destination[0].get_object()
-        page = reader.get_page_number(target) if getattr(target, 'indirect_reference', None) is not None else None
+def _pdf_address(data):
+    if data.startswith((codecs.BOM_UTF16_BE, codecs.BOM_UTF16_LE)):
+        text = data.decode('utf-16')
+    elif data.startswith(b'\x00'):
+        text = data.decode('utf-16-be')
+    elif data[1:2] == b'\x00':
+        text = data.decode('utf-16-le')
+    elif data.startswith(codecs.BOM_UTF8):
+        text = data.decode('utf-8-sig')
     else:
-        page = None
-    return f'#page-{page + 1}' if page is not None and page >= 0 else None
+        text = data.decode('latin-1').translate(_PDF_DOC_ENCODING)
+    if _PDF_ADDRESS_CONTROL.search(text):
+        raise ValueError('control in PDF URI')
+    return text
+
+
+def _pdf_uri(raw, base_document, action) -> bytes:
+    size = raw.FPDFAction_GetURIPath(base_document, action, None, 0)
+    if not size:
+        return b''
+    buffer = ctypes.create_string_buffer(size)
+    if raw.FPDFAction_GetURIPath(base_document, action, buffer, size) != size:
+        raise ValueError('unreadable PDF URI')
+    return buffer.raw[:-1]
+
+
+def _pdf_base(raw, document, scratch):
+    # GetURIPath takes the catalog base from its document argument and the written URI from its action.
+    # Read the base once with a known relative action. Only the new scratch page is ever edited.
+    with closing(scratch.new_page(1, 1)) as page:
+        annotation = raw.FPDFPage_CreateAnnot(page, raw.FPDF_ANNOT_LINK)
+        try:
+            if not annotation or not raw.FPDFAnnot_SetURI(annotation, b'.'):
+                raise RuntimeError('PDFium could not create a reference to read the document base')
+            link = raw.FPDFAnnot_GetLink(annotation)
+            reference = _pdf_uri(raw, document, raw.FPDFLink_GetAction(link))
+            if not reference.endswith(b'.'):
+                raise RuntimeError('PDFium could not resolve the reference used to read the document base')
+            return reference[:-1]
+        finally:
+            if annotation:
+                raw.FPDFPage_CloseAnnot(annotation)
+
+
+def _pdf_link_target(raw, document, uri_context, link) -> str | None:
+    if not link:
+        return None
+    action = raw.FPDFLink_GetAction(link)
+    if action:
+        kind = raw.FPDFAction_GetType(action)
+        if kind == raw.PDFACTION_URI:
+            # Resolve the written components as URLs, including root-relative, query-only and fragment links.
+            without_base, base = uri_context()
+            target = _pdf_address(_pdf_uri(raw, without_base, action))
+            base = _pdf_address(base)
+            urlsplit(target)  # Validate even when urljoin has an empty base.
+            return urljoin(base, target)
+        if kind != raw.PDFACTION_GOTO:
+            return None  # Never run an action or open an external document.
+        destination = raw.FPDFAction_GetDest(document, action)
+    else:
+        destination = raw.FPDFLink_GetDest(document, link)
+    if destination:
+        index = raw.FPDFDest_GetDestPageIndex(document, destination)
+        if 0 <= index < len(document):
+            return f'#page-{index + 1}'
+    return None
 
 
 _HTML_SKIP = {'script', 'style', 'template', 'iframe', 'object', 'embed', 'svg', 'canvas', 'input'}

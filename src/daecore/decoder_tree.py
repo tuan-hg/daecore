@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import stat
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,7 +14,7 @@ from daecore.operation_files import WorkArea
 from daecore.private_files import control_directory, create_private_directory
 
 # Supporting modules in the reader closure. Python's own modules come from the versioned base.
-_SUPPORT = {'PIL', 'cryptography', 'linkify_it', 'markdown_it', 'mdurl', 'yaml'}
+_SUPPORT = {'PIL', 'linkify_it', 'markdown_it', 'mdurl', 'yaml'}
 
 
 def _contents(path, output=None):
@@ -71,7 +70,7 @@ def _inventory(root, *, source, copy_to=None, metadata=False):
         for path in root.iterdir():
             if source:
                 directory = path.name in required or path.name in _SUPPORT
-                module = path.name == 'typing_extensions.py' or re.fullmatch(r'_cffi_backend\.cp\d{2,3}t?-win_amd64\.pyd', path.name)
+                module = path.name == 'typing_extensions.py'
                 if not directory and not module:
                     continue
                 if directory != path.is_dir():

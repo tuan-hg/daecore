@@ -23,7 +23,7 @@ def identity(path):
 def installed(tmp_path):
     runtime = tmp_path / 'runtime' / 'daecore-fixture'
     site = runtime / 'Lib' / 'site-packages'
-    for name in ('docx', 'lxml', 'pypdf', 'pptx', 'unrelated'):
+    for name in ('docx', 'lxml', 'pypdfium2', 'pypdfium2_cfg', 'pypdfium2_raw', 'pptx', 'unrelated'):
         (site / name).mkdir(parents=True)
         (site / name / '__init__.py').write_bytes(name.encode())
     entry = site / DecoderTree.ENTRY
@@ -40,6 +40,8 @@ def publish(tree):
 
 def test_private_copy_is_content_checked_exact_and_idempotent(tmp_path):
     tree, site = installed(tmp_path)
+    (site / 'cryptography').mkdir()
+    (site / '_cffi_backend.cp314-win_amd64.pyd').write_bytes(b'unrelated runtime extension')
     cache = site / 'lxml' / '__pycache__'
     cache.mkdir()
     (cache / 'unused.pyc').write_bytes(b'cache')
@@ -47,6 +49,7 @@ def test_private_copy_is_content_checked_exact_and_idempotent(tmp_path):
     assert tree.entry.read_bytes() == (site / DecoderTree.ENTRY).read_bytes()
     assert not tree.entry.samefile(site / DecoderTree.ENTRY)
     assert not (tree.root / 'unrelated').exists() and not (tree.root / 'lxml' / '__pycache__').exists()
+    assert not (tree.root / 'cryptography').exists() and not (tree.root / '_cffi_backend.cp314-win_amd64.pyd').exists()
     with tree.replacement(identity(tree.runtime), bound) as stage:
         assert stage is None
     stamp = tree.entry.stat()
@@ -69,7 +72,7 @@ def test_a_wheel_with_two_import_roots_copies_its_native_payload(tmp_path, monke
     (site / 'binding_raw' / 'engine.dll').write_bytes(b'library bytes')
     publish(tree)
     assert (tree.root / 'binding_raw' / 'engine.dll').read_bytes() == b'library bytes'
-    assert (tree.root / 'binding').is_dir() and not (tree.root / 'pypdf').exists()
+    assert (tree.root / 'binding').is_dir() and not (tree.root / 'pypdfium2').exists()
 
 
 def test_start_checks_metadata_without_opening_package_contents(tmp_path, monkeypatch):

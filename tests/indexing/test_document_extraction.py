@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -15,7 +16,7 @@ from tests._helpers.extracted_documents import decoded
 pytestmark = [pytest.mark.ci, pytest.mark.usefixtures('held_decoder')]
 
 
-@pytest.mark.parametrize('suffix,unused_module', [('html', 'pypdf.errors'), ('pdf', 'lxml.etree')])
+@pytest.mark.parametrize('suffix,unused_module', [('html', 'pypdfium2'), ('pdf', 'lxml.etree')])
 def test_worker_imports_only_the_required_decoder(tmp_path, monkeypatch, suffix, unused_module):
     import sys
 
@@ -26,6 +27,37 @@ def test_worker_imports_only_the_required_decoder(tmp_path, monkeypatch, suffix,
     monkeypatch.setitem(sys.modules, unused_module, None)
     reply = worker.extract(source.read_bytes(), f'.{suffix}')
     assert json.loads(reply)['disposition'] == 'parsed'
+
+
+def test_unloadable_pdf_library_returns_unavailable_and_the_next_format_still_reads(tmp_path):
+    import io
+    import subprocess
+
+    from daecore.document_extraction import frames, limits
+    from tests._helpers.decoder_program import command
+
+    # A wheel is present but the OS loader rejects its library. Exercise both start-to-ready and requests.
+    program = """
+import runpy, sys
+class BrokenLibrary:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == 'pypdfium2_raw.bindings':
+            raise OSError('unloadable reader library')
+sys.meta_path.insert(0, BrokenLibrary())
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+    requests = io.BytesIO()
+    frames.send(requests, b'.pdf', 1, fixtures.pdf(tmp_path / 'guide.pdf').read_bytes())
+    frames.send(requests, b'.html', 2, b'<p>Read after the failed PDF.</p>')
+    cmd = command()
+    entry = cmd.index('-u') + 1
+    child = subprocess.run([*cmd[:entry], '-c', program, *cmd[entry:]], input=requests.getvalue(),
+                           capture_output=True, check=True, timeout=limits.WORKER_SECONDS)
+    wire = io.BytesIO(child.stdout)
+    frames.receive(wire, frames.READY, 0)
+    assert json.loads(frames.receive(wire, frames.RESULT, 1))['disposition'] == 'unavailable'
+    assert json.loads(frames.receive(wire, frames.RESULT, 2))['document']['text'] == 'Read after the failed PDF.'
 
 
 @pytest.mark.parametrize('suffix', ['pdf', 'html', 'htm', 'docx', 'pptx'])
@@ -158,8 +190,6 @@ def test_a_word_header_holding_only_hidden_text_is_not_named(tmp_path):
 
 
 def test_pdf_partial_coverage_empty_text_and_passwords(tmp_path):
-    from pypdf import PdfReader, PdfWriter
-
     mixed = fixtures.pdf(tmp_path / 'mixed.pdf', (fixtures.TEXT, ''))
     result = decoded(mixed)
     assert result.disposition == 'parsed'
@@ -169,15 +199,26 @@ def test_pdf_partial_coverage_empty_text_and_passwords(tmp_path):
     assert [s.title for s in result.result.outline] == ['Page 1']
     empty = fixtures.pdf(tmp_path / 'empty.pdf', ('',))
     assert decoded(empty).reason == 'no_text_layer'
+    assert decoded(fixtures.pdf(empty, ())).reason == 'no_text_layer'
     locked = tmp_path / 'locked.pdf'
-    writer = PdfWriter(clone_from=PdfReader(mixed))
-    writer.encrypt('test-only-password')
-    writer.write(locked)
-    refused = decoded(locked)
-    assert (refused.disposition, refused.reason, refused.result) == ('unsupported', 'password_protected', None)
+    with zipfile.ZipFile(Path(__file__).parents[1] / 'fixtures' / 'encrypted-pdfs.zip') as samples:
+        # Even a document that opens with an empty user password is encrypted.
+        for name in ('locked.pdf', 'empty-user.pdf'):
+            locked.write_bytes(samples.read(name))
+            refused = decoded(locked)
+            assert (refused.disposition, refused.reason, refused.result) == ('unsupported', 'password_protected', None)
 
 
-def test_a_pdf_the_strict_read_refuses_is_read_past_its_damage_with_a_note(tmp_path):
+def test_pdf_keeps_links_on_an_image_page_when_another_page_supplies_text(tmp_path):
+    annotations = (b'<< /Subtype /Link /Rect [0 0 20 20] /A << /S /URI /URI (guide.docx) >> >>',)
+    mixed = decoded(fixtures.pdf(tmp_path / 'mixed.pdf', ('', fixtures.TEXT), annotations=annotations))
+    assert 'Links: guide.docx' in mixed.text
+    assert [s.title for s in mixed.result.outline] == ['Page 1', 'Page 2']
+    assert any(note.reason == 'pages_without_text' and note.location.page == 1 for note in mixed.result.notes)
+    assert decoded(fixtures.pdf(tmp_path / 'images.pdf', ('',), annotations=annotations)).reason == 'no_text_layer'
+
+
+def test_a_pdf_read_with_a_rebuilt_cross_reference_table_reports_the_recovery(tmp_path):
     path = fixtures.pdf(tmp_path / 'damaged.pdf')
     data = path.read_bytes()
     pointer = re.search(rb'startxref\s+(\d+)', data)
@@ -188,9 +229,55 @@ def test_a_pdf_the_strict_read_refuses_is_read_past_its_damage_with_a_note(tmp_p
     assert outcome.disposition == 'parsed', outcome.reason
     assert fixtures.TEXT in outcome.text
     assert outcome.recovered == {'PDF_damaged_structure'}
-    # An input even a tolerant read cannot finish is still refused.
-    path.write_bytes(data.replace(b'%%EOF', b''))
+    # This missing end marker is recoverable too. PDFium reports that it rebuilt the table.
+    path.write_bytes(data.removesuffix(b'%%EOF\n'))
+    tolerated = decoded(path)
+    assert fixtures.TEXT in tolerated.text and tolerated.recovered == {'PDF_damaged_structure'}
+    # An input with no remaining page tree cannot be read even by a tolerant engine.
+    path.write_bytes(data[:data.index(b'1 0 obj')])
     assert (decoded(path).disposition, decoded(path).reason) == ('malformed', 'malformed_document')
+
+
+def test_pdf_header_may_follow_a_preamble_but_must_start_within_the_first_kib(tmp_path):
+    path = fixtures.pdf(tmp_path / 'prefixed.pdf')
+    original = path.read_bytes()
+    path.write_bytes(b'x' * 1023 + original)
+    assert fixtures.TEXT in decoded(path).text
+    path.write_bytes(b'x' * 1024 + original)
+    assert decoded(path).reason == 'format_mismatch'
+
+
+@pytest.mark.parametrize('ceiling', ['pages', 'annotations'])
+def test_pdf_with_a_preamble_still_enforces_document_limits(tmp_path, ceiling):
+    from daecore.document_extraction.limits import PACKAGE_PARTS, PDF_PAGES
+
+    path = tmp_path / 'prefixed.pdf'
+    if ceiling == 'pages':
+        fixtures.pdf(path, ('',) * (PDF_PAGES + 1))
+        reason = f'PDF page limit exceeded ({PDF_PAGES:,} pages)'
+    else:
+        fixtures.pdf(path, annotations=(b'<< /Subtype /Text >>',) * (PACKAGE_PARTS + 1))
+        reason = f'PDF annotation limit exceeded ({PACKAGE_PARTS:,} annotations)'
+    path.write_bytes(b'preamble\n' + path.read_bytes())
+    result = decoded(path)
+    assert (result.disposition, result.reason, result.result) == ('limit', reason, None)
+
+
+def test_pdf_removes_only_word_join_marks_and_keeps_every_repeated_page_line(tmp_path):
+    # X maps to a soft hyphen. PDFium independently emits U+FFFE when it rejoins the two drawn lines.
+    target = 'https://example.com/word\u00adjoin\ufffeing'
+    written = target.encode('utf-16').hex().encode()
+    link = b'<< /Subtype /Link /Rect [0 0 20 20] /A << /S /URI /URI <' + written + b'> >> >>'
+    path = fixtures.pdf(tmp_path / 'hyphenated.pdf', ('coXop-\nerateRLRLSecond paragraph',) * 3,
+                        mappings=((ord('X'), 0x00AD), (ord('R'), 13), (ord('L'), 10)), annotations=(link,))
+    result = decoded(path)
+    assert result.disposition == 'parsed'
+    assert result.text.count('cooperate') == 3
+    assert [s.title for s in result.result.outline] == ['Page 1', 'Page 2', 'Page 3']
+    paragraphs = [result.text[u.span.start:u.span.end] for u in result.result.units if u.kind == 'paragraph']
+    assert paragraphs == ['cooperate', 'Second paragraph', 'Links: https://example.com/wordjoining',
+                          'cooperate', 'Second paragraph', 'cooperate', 'Second paragraph']
+    assert [link.target for link in result.result.links] == [target]
 
 
 @pytest.mark.parametrize('suffix,body', [
@@ -470,14 +557,20 @@ def test_a_web_link_address_is_read_without_the_breaks_a_browser_leaves_out(tmp_
 
 
 def test_a_pdf_link_address_it_cannot_read_leaves_out_that_link_only(tmp_path):
-    path = fixtures.linked_pdf(tmp_path / 'linked.pdf', ['guide/start.html', 'http://[broken/location', 'gu\tide.pdf'],
+    path = fixtures.linked_pdf(tmp_path / 'linked.pdf', ['guide/start.html', '../other', '/root', '?at=12:00', 'café',
+                                                        'http://[broken/location', 'gu\tide.pdf'],
                                base='https://example.com/docs/')
     outcome = decoded(path)
     # The page and its readable link are kept; the broken address is one link left out, not the whole PDF.
     assert outcome.disposition == 'parsed' and fixtures.TEXT in outcome.text
-    assert [link.target for link in outcome.result.links] == ['https://example.com/docs/guide/start.html']
+    assert [link.target for link in outcome.result.links] == [
+        'https://example.com/docs/guide/start.html', 'https://example.com/other', 'https://example.com/root',
+        'https://example.com/docs/?at=12:00', 'https://example.com/docs/café']
     assert [(note.reason, note.extent) for note in outcome.result.notes
             if note.reason == 'PDF_invalid_link_targets'] == [('PDF_invalid_link_targets', 2)]
+    bad_base = fixtures.linked_pdf(path, ['https://example.com/guide'], base='https://example.com/bad\tbase')
+    outcome = decoded(bad_base)
+    assert not outcome.result.links and outcome.omissions == {'PDF_invalid_link_targets'}
 
 
 def test_a_pdf_whose_uri_entry_is_no_dictionary_keeps_its_page_and_links(tmp_path):
@@ -786,18 +879,12 @@ def test_html_parser_depth_failure_never_publishes_recovered_text(tmp_path):
 
 
 def test_pdf_annotations_preserve_uri_and_page_links_without_running_actions(tmp_path):
-    from pypdf import PdfWriter
-    from pypdf.annotations import Link
-    from pypdf.generic import DictionaryObject, NameObject, TextStringObject
-
-    path = fixtures.pdf(tmp_path / 'links.pdf', (fixtures.TEXT, 'Recovery uses the previous deployment.'))
-    writer = PdfWriter(clone_from=path)
-    writer.add_annotation(0, Link(rect=(0, 0, 20, 20), url='guide.docx#recovery'))
-    writer.add_annotation(0, Link(rect=(20, 0, 40, 20), target_page_index=1))
-    writer.add_annotation(0, DictionaryObject({NameObject('/Type'): NameObject('/Annot'),
-        NameObject('/Subtype'): NameObject('/Link'), NameObject('/A'): DictionaryObject({
-            NameObject('/S'): NameObject('/JavaScript'), NameObject('/JS'): TextStringObject('NEVER_EXECUTE')})}))
-    writer.write(path)
+    path = fixtures.pdf(tmp_path / 'links.pdf', (fixtures.TEXT, 'Recovery uses the previous deployment.'), annotations=(
+        b'<< /Subtype /Link /Rect [0 0 20 20] /A << /S /URI /URI (guide.docx#recovery) >> >>',
+        b'<< /Subtype /Link /Rect [20 0 40 20] /Dest [4 0 R /Fit] >>',
+        b'<< /Subtype /Link /A << /S /JavaScript /JS (NEVER_EXECUTE) >> >>',
+        b'<< /Subtype /Text /Contents (NEVER_INDEX) >>',
+    ))
     result = decoded(path)
     assert result.disposition == 'parsed', result.reason
     outline = explicit_text_outline(result.result)
@@ -806,6 +893,7 @@ def test_pdf_annotations_preserve_uri_and_page_links_without_running_actions(tmp
     # The page's own heading takes the anchor a page link names.
     assert [entry.slug for entry in outline.entries[1:]] == ['page-1', 'page-2']
     assert 'PDF_unsupported_link_actions' in result.omissions
+    assert 'PDF_annotations' in result.omissions
     assert 'NEVER' not in result.text
 
 

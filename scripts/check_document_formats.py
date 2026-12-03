@@ -60,7 +60,7 @@ def main() -> None:
                     raise RuntimeError(f'{suffix}: source locations are missing')
                 results[suffix] = {'units': len(result.units),
                                    'provider': decoder_identity(document_format(path.suffix))['provider']}
-    packages = ('pypdf', 'lxml', 'python-docx', 'python-pptx', 'Pillow', 'XlsxWriter', 'typing_extensions')
+    packages = ('pypdfium2', 'lxml', 'python-docx', 'python-pptx', 'Pillow', 'XlsxWriter', 'typing_extensions')
     print(json.dumps({'python': sys.version.split()[0], 'package_root': str(package), 'formats': results,
                       'dependencies': {name: {'version': metadata.version(name),
                           'license': metadata.metadata(name).get('License-Expression') or metadata.metadata(name).get('License')}

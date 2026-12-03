@@ -33,11 +33,15 @@ def _load_reader_modules():
     import pkgutil
     from importlib import import_module
 
+    from daecore.document_extraction.providers import pdfium_reader
+
     # lxml's reader surface is etree and its element-path helper. Walking all of lxml would also
     # execute unrelated programs, including usedoctest, which rewrites its caller's test runner.
     for name in ('lxml.etree', 'lxml._elementpath', 'xml.dom.expatbuilder', 'xml.parsers.expat'):
         import_module(name)
-    for name in ('pypdf', 'docx', 'pptx'):
+    # Importing the binding loads its native library and the text, page and document helpers.
+    pdfium_reader()
+    for name in ('docx', 'pptx'):
         package = import_module(name)
         for module in pkgutil.walk_packages(package.__path__, name + '.'):
             try:
@@ -45,15 +49,8 @@ def _load_reader_modules():
             except ModuleNotFoundError as error:
                 if error.name and error.name.partition('.')[0] == name:
                     raise
-                # For example pypdf's second crypto backend in a single-backend installation.
-    for optional in ('brotli', 'fontTools.cffLib'):
-        try:
-            import_module(optional)
-        except ModuleNotFoundError as error:
-            if error.name not in (optional, optional.partition('.')[0]):
-                raise
-    # Python loads a codec's module by name on first use. pypdf decodes many real fonts through the generic
-    # charmap codec, which no alias names, so load every codec module before the import system closes.
+                # An optional dependency of an installed reader may be absent.
+    # Python loads codecs on first use, including modules that no alias names.
     import encodings
 
     for module in pkgutil.iter_modules(encodings.__path__):

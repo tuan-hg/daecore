@@ -39,13 +39,16 @@ def program():
     return Path(sys._base_executable).resolve(), tuple(dict.fromkeys(libraries))
 
 
-def plain(program, entry, requests, *, pass_fds=(), env=None):
+def plain(program, entry, requests, *, pass_fds=(), env=None, before_ready=()):
     base, libraries = program
     script = (Path(extracted_documents.__file__).with_name('plain_entry.py'), entry) if entry == ENTRY else (entry, '--probe-control')
     result = subprocess.run([base, '-I', '-B', '-S', '-u', *script, *libraries], capture_output=True,
                             input=requests, timeout=limits.WORKER_SECONDS, check=True, env=env or {},
                             pass_fds=pass_fds, cwd=entry.parent)
     wire = io.BytesIO(result.stdout)
+    # A probe that reports from the worker's start-up writes its frames before the worker is ready.
+    for tag in before_ready:
+        frames.receive(wire, tag, 0)
     frames.receive(wire, frames.READY, 0)
     return wire
 
@@ -54,6 +57,23 @@ def wire_request(data):
     wire = io.BytesIO()
     frames.send(wire, b'.html', 1, data)
     return wire.getvalue()
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='real Linux decoder filter')
+def test_sealed_pdf_reads_nonembedded_tex_font_with_no_system_fonts(program, tmp_path):
+    # The warm-up uses Helvetica. This page needs a different, non-embedded font after the seal.
+    pdf = extracted_documents.pdf(tmp_path / 'paper.pdf', ('coXoperate',), font='CMR10',
+                                  mappings=((ord('X'), 0x00AD),))
+    requests = io.BytesIO()
+    frames.send(requests, b'.pdf', 1, pdf.read_bytes())
+    base, libraries = program
+    with spawn_decoder(base, probe_entry(tmp_path, 'fonts', ''), libraries) as decoder:
+        output, _ = decoder.communicate(requests.getvalue(), timeout=limits.WORKER_SECONDS)
+    assert decoder.returncode == 0
+    wire = io.BytesIO(output)
+    frames.receive(wire, frames.READY, 0)
+    reply = json.loads(frames.receive(wire, frames.RESULT, 1))
+    assert reply['disposition'] == 'parsed' and 'cooperate' in reply['document']['text']
 
 
 def probe_entry(tmp_path, mode, secret):
@@ -186,9 +206,8 @@ def test_policy_order_at_first_reader_import(program, tmp_path):
     source = extracted_documents.html(tmp_path / 'sample.html')
     data = source.read_bytes()
     base, libraries = program
-    control = plain(program, entry, wire_request(data))
-    frames.receive(control, b'import', 0)
-    frames.receive(control, b'read', 0)
+    # The worker loads PDFium before it is ready, so the first reader import precedes the ready frame.
+    control = plain(program, entry, wire_request(data), before_ready=(b'import', b'read'))
     expected = frames.receive(control, frames.RESULT, 1)
     assert json.loads(expected)['disposition'] == 'parsed'
     with spawn_decoder(base, entry, libraries) as decoder:

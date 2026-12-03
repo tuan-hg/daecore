@@ -26,30 +26,27 @@ def extract(data: bytes, suffix: str) -> bytes:
     # Damaged compressed data and an unknown compression method are malformed input, not decoder faults.
     decoder_errors = (ValueError, KeyError, IndexError, TypeError, RecursionError, OSError, BadZipFile,
                       zlib.error, NotImplementedError)
-    # Strict parsing and explicit coverage carry diagnostics. Decoder warning
+    # Typed outcomes and coverage notes carry diagnostics. Decoder warning
     # loops must not fill a parent's diagnostic file with document content.
     logging.disable(logging.CRITICAL)
     payload = {'document': None, 'disposition': 'malformed', 'reason': 'malformed_document'}
     try:
         # A reader that cannot be imported is answered below, never left to end the process.
-        if suffix == '.pdf':
-            from pypdf.errors import PdfReadError
+        from daecore.document_extraction.providers import html, pdf, pdfium_reader
 
-            decoder_errors += (PdfReadError,)
+        if suffix == '.pdf':
+            decoder_errors += (pdfium_reader().PdfiumError,)
+            builder = pdf(data)
         else:
             from lxml.etree import XMLSyntaxError
 
             decoder_errors += (XMLSyntaxError,)
-        from daecore.document_extraction.providers import html, pdf
+            if suffix in {'.html', '.htm'}:
+                builder = html(data)
+            else:
+                from daecore.document_extraction.office import office
 
-        if suffix == '.pdf':
-            builder = pdf(data)
-        elif suffix in {'.html', '.htm'}:
-            builder = html(data)
-        else:
-            from daecore.document_extraction.office import office
-
-            builder = office(data, suffix)
+                builder = office(data, suffix)
         document = builder.finish()
         omitted = any(note['kind'] == 'omission' for note in document['notes'])
         payload.update(document=document, disposition='parsed' if builder.has_text else 'empty',
@@ -86,8 +83,14 @@ def main(*, before_ready=None) -> None:
     from contextlib import redirect_stdout
     from io import DEFAULT_BUFFER_SIZE
 
+    from daecore.document_extraction.providers import pdfium_reader
+
     source, replies = sys.stdin.buffer, sys.stdout.buffer
     discard = bytearray(DEFAULT_BUFFER_SIZE)
+    try:
+        pdfium_reader()
+    except ImportError:
+        pass  # extract reports an unavailable PDF reader. Other formats can still answer.
     if before_ready is not None:
         before_ready()
     frames.send(replies, frames.READY, 0)

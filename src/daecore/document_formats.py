@@ -34,7 +34,7 @@ DOCUMENT_EXTRACTION_SUFFIXES: frozenset[str] = frozenset({
 # new version of one re-reads that format's documents and nothing else. A private decoder installation copies
 # their import roots.
 READER_PACKAGES = {
-    'pdf': {'pypdf': ('pypdf',)},
+    'pdf': {'pypdfium2': ('pypdfium2', 'pypdfium2_raw', 'pypdfium2_cfg')},
     'html': {'lxml': ('lxml',)},
     'docx': {'python-docx': ('docx',), 'lxml': ('lxml',)},
     'pptx': {'python-pptx': ('pptx',), 'lxml': ('lxml',)},

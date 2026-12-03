@@ -6,77 +6,72 @@ from pathlib import Path
 TEXT = 'Orchid keeps the previous deployment available until the replacement is healthy.'
 
 
-def pdf(path: Path, texts=(TEXT,)) -> Path:
-    from pypdf import PdfWriter
-    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+def _pdf_string(value):
+    # A hex string preserves the exact bytes of an address or text operand, including controls.
+    return b'<' + value.encode('latin-1').hex().encode() + b'>'
 
-    writer = PdfWriter()
-    for text in texts:
-        page = writer.add_blank_page(width=612, height=792)
-        if not text:
-            continue
-        font = DictionaryObject({NameObject('/Type'): NameObject('/Font'),
-                                 NameObject('/Subtype'): NameObject('/Type1'),
-                                 NameObject('/BaseFont'): NameObject('/Helvetica')})
-        page[NameObject('/Resources')] = DictionaryObject({
-            NameObject('/Font'): DictionaryObject({NameObject('/F1'): writer._add_object(font)})})
-        stream = DecodedStreamObject()
-        escaped = text.replace('\\', '\\\\').replace('(', '\\(').replace(')', '\\)')
-        stream.set_data(f'BT /F1 12 Tf 40 700 Td ({escaped}) Tj ET'.encode('ascii'))
-        page[NameObject('/Contents')] = writer._add_object(stream)
-    writer.write(path)
+
+def _stream(data):
+    return b'<< /Length %d >>\nstream\n' % len(data) + data + b'\nendstream'
+
+
+def pdf(path: Path, texts=(TEXT,), *, font='Helvetica', mappings=(), annotations=(), catalog=b'') -> Path:
+    """Small, uncompressed PDF with genuine xref offsets and a non-embedded Type 1 font.
+
+    Pages start at object 3. Optional annotations belong to the first page. ToUnicode pairs
+    let tests spell characters that a standard font cannot represent in its text operands.
+    """
+    count = len(texts)
+    pages = ' '.join(f'{3 + i} 0 R' for i in range(count)).encode()
+    objects = [b'<< /Type /Catalog /Pages 2 0 R ' + catalog + b' >>',
+               b'<< /Type /Pages /Count %d /Kids [' % count + pages + b'] >>'] + [b''] * count
+
+    def add(data):
+        objects.append(data)
+        return b'%d 0 R' % len(objects)
+
+    font_dict = b'<< /Type /Font /Subtype /Type1 /BaseFont /' + font.encode()
+    if mappings:
+        pairs = b'\n'.join(b'<%02X> <%04X>' % pair for pair in mappings)
+        cmap = b'begincmap 1 begincodespacerange <00> <FF> endcodespacerange\n'
+        font_dict += b' /ToUnicode ' + add(_stream(cmap + b'%d beginbfchar\n' % len(mappings) + pairs
+                                                   + b'\nendbfchar endcmap\n'))
+    font_ref = add(font_dict + b' >>')
+    refs = b' '.join(add(annotation) for annotation in annotations)
+    for i, text in enumerate(texts):
+        lines = b' 0 -14 Td '.join(_pdf_string(line) + b' Tj' for line in text.split('\n'))
+        content = add(_stream(b'BT /F1 12 Tf 40 700 Td ' + lines + b' ET'))
+        objects[2 + i] = (b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 '
+                          + font_ref + b' >> >> /Contents ' + content
+                          + (b' /Annots [' + refs + b']' if refs and i == 0 else b'') + b' >>')
+    data = bytearray(b'%PDF-1.7\n')
+    offsets = []
+    for index, obj in enumerate(objects, 1):
+        offsets.append(len(data))
+        data.extend(b'%d 0 obj\n' % index + obj + b'\nendobj\n')
+    xref = len(data)
+    size = len(objects) + 1
+    data.extend(b'xref\n0 %d\n0000000000 65535 f \n' % size)
+    for offset in offsets:
+        data.extend(b'%010d 00000 n \n' % offset)
+    data.extend(b'trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n' % (size, xref))
+    path.write_bytes(data)
     return path
 
 
-def linked_pdf(path: Path, addresses, *, base: str | None = None, uri_entry: str | None = None) -> Path:
-    """A one-page PDF of one sentence with a web link annotation to each address, and the document base URL
-    ``base`` when given; ``uri_entry`` instead sets the catalog's URI entry to a string, which is no dictionary."""
-    from pypdf import PdfWriter
-    from pypdf.generic import (
-        ArrayObject,
-        DictionaryObject,
-        NameObject,
-        NumberObject,
-        TextStringObject,
-    )
-
-    pdf(path)
-    writer = PdfWriter(clone_from=str(path))
-    links = [writer._add_object(DictionaryObject({
-        NameObject('/Type'): NameObject('/Annot'), NameObject('/Subtype'): NameObject('/Link'),
-        NameObject('/Rect'): ArrayObject([NumberObject(0)] * 4),
-        NameObject('/A'): DictionaryObject({NameObject('/S'): NameObject('/URI'),
-                                            NameObject('/URI'): TextStringObject(address)})}))
-        for address in addresses]
-    writer.pages[0][NameObject('/Annots')] = ArrayObject(links)
+def linked_pdf(path: Path, addresses, *, base=None, uri_entry=None) -> Path:
+    uri = b''
     if base is not None:
-        writer._root_object[NameObject('/URI')] = DictionaryObject({NameObject('/Base'): TextStringObject(base)})
-    if uri_entry is not None:
-        writer._root_object[NameObject('/URI')] = TextStringObject(uri_entry)
-    writer.write(path)
-    return path
+        uri = b'/URI << /Base ' + _pdf_string(base) + b' >>'
+    elif uri_entry is not None:
+        uri = b'/URI ' + _pdf_string(uri_entry)
+    annotations = [b'<< /Type /Annot /Subtype /Link /Rect [0 0 20 20] /A << /S /URI /URI ' +
+                   _pdf_string(address) + b' >> >>' for address in addresses]
+    return pdf(path, annotations=annotations, catalog=uri)
 
 
 def damaged_map_pdf(path: Path) -> Path:
-    """A PDF whose font map turns the letter X into half a character, as a damaged ToUnicode map does."""
-    from pypdf import PdfWriter
-    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
-
-    writer = PdfWriter()
-    page = writer.add_blank_page(width=612, height=792)
-    cmap = DecodedStreamObject()
-    cmap.set_data(b'begincmap 1 begincodespacerange <00> <FF> endcodespacerange\n'
-                  b'1 beginbfchar <58> <D800> endbfchar endcmap\n')
-    font = DictionaryObject({NameObject('/Type'): NameObject('/Font'), NameObject('/Subtype'): NameObject('/Type1'),
-                             NameObject('/BaseFont'): NameObject('/Helvetica'),
-                             NameObject('/ToUnicode'): writer._add_object(cmap)})
-    page[NameObject('/Resources')] = DictionaryObject({
-        NameObject('/Font'): DictionaryObject({NameObject('/F1'): writer._add_object(font)})})
-    stream = DecodedStreamObject()
-    stream.set_data(b'BT /F1 12 Tf 40 700 Td (Damaged X glyph in a sentence.) Tj ET')
-    page[NameObject('/Contents')] = writer._add_object(stream)
-    writer.write(path)
-    return path
+    return pdf(path, ('Damaged X glyph in a sentence.',), mappings=((ord('X'), 0xD800),))
 
 
 def docx(path: Path) -> Path:

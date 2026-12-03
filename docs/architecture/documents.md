@@ -191,9 +191,12 @@ between table cells can be quoted, so a table row can be quoted whole. Nothing i
 is markup, so authored punctuation cannot create a heading or a link. The
 [parent](https://github.com/tuan-hg/daecore/blob/main/src/daecore/documents/native.py)
 checks every field of the result against one fixed form, with its counts and
-sizes bounded, before any of it is used, and refuses a result outside it. A
-damaged PDF or HTML page is read past its damage with a note; only an input
-the decoder cannot finish is refused.
+sizes bounded, before any of it is used, and refuses a result outside it.
+
+PDFium reads PDFs with its built-in substitute fonts. It keeps repeated page
+lines and removes soft hyphens and word-join markers from the extracted text.
+If PDFium rebuilds the cross-reference table to find the document's objects,
+the reader records a recovery note. HTML retains its own parser recovery notes.
 
 ## Parsing has explicit resource limits
 

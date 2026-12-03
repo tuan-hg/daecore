@@ -24,7 +24,9 @@ For file exclusions, see [ignore rules and declared-source exclusions](../config
 | Structured records | `.csv`, `.json`, `.jsonl`, `.ndjson` | Declared sources | Rows, records and lines, each value with its column, key or pointer |
 | Logs | `.log` | Declared sources | Text |
 
-Document extraction is included in the default installation. Microsoft
+Document extraction is included in the default installation. The
+`pypdfium2` wheel supplies PDFium and the licence notices for the binding,
+the engine and its bundled libraries. Microsoft
 Office and a browser are not required. Files are checked against their actual
 format before extraction. Local HTML never fetches linked resources or runs
 scripts.
@@ -43,9 +45,9 @@ still support extraction, links, refresh and removal.
 Useful text is retained when other content cannot be extracted. Source reports
 identify omissions, and inspected passages carry the original format, provider
 and source locations. A PDF without extractable text reports `no_text_layer`.
-A PDF whose structure is damaged, or an HTML page with markup errors, is read
-past the damage and reported as recovered; a file the decoder cannot finish is
-left out. In a PDF or a web page, a character that text cannot hold, such as a
+PDFium reports recovery when it rebuilds a PDF's cross-reference table. The
+HTML reader reports markup errors it reads past. A file the decoder cannot
+finish is left out. In a PDF or a web page, a character that text cannot hold, such as a
 NUL or half of one that a damaged font map gives, becomes the replacement
 character (U+FFFD), and `daecore sources` counts it as a replaced character.
 
@@ -114,7 +116,7 @@ previous published index.
 | PDF length | 2,000 pages |
 | Presentation length | 1,000 slides |
 | Expanded Office package | 128 MiB |
-| One Office XML part or decoded PDF page stream | 8 MiB |
+| One Office XML part | 8 MiB |
 | Extracted text | 8 MiB per document |
 | Decoder startup | 30 seconds to signal readiness |
 | Decoder request | 30 seconds to send the bytes and receive the reply |
@@ -122,7 +124,8 @@ previous published index.
 | Encoded decoder reply | 16 MiB |
 
 Office packages also have limits on entries, relationships and nesting; PDF
-annotations are bounded too. Each file's reading budget and the workspace
+annotations are bounded too. PDFium expands PDF page streams inside the
+decoder's memory limit and request deadline. Each file's reading budget and the workspace
 capture budget still apply after extraction.
 These are processing ceilings, not a promise that every file below them will
 fit all other limits.

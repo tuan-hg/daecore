@@ -34,7 +34,7 @@ def run(entry, mode, secret):
 
     def audit(event, args):
         nonlocal first_import
-        if mode == 'import' and first_import and event == 'import' and args[0] in {'docx', 'pptx', 'lxml', 'pypdf'}:
+        if mode == 'import' and first_import and event == 'import' and args[0] in {'docx', 'pptx', 'lxml', 'pypdfium2'}:
             first_import = False
             from daecore.document_extraction import frames
 
@@ -73,10 +73,9 @@ def run(entry, mode, secret):
             elif mode == 'diagnostics':
                 import linecache
 
-                from pypdf._codecs.core_font_metrics import CORE_FONT_METRICS
-                from pypdf.xmp import XmpInformation
+                from pypdfium2 import PdfDocument, raw
 
-                assert CORE_FONT_METRICS and XmpInformation
+                assert PdfDocument and raw.FPDFText_LoadPage
                 try:
                     __import__('absent_decoder_optional_module')
                 except ModuleNotFoundError:
@@ -111,6 +110,28 @@ def run(entry, mode, secret):
                 limits.WORKER_SECONDS = .125
         if module == 'daecore.document_extraction.worker' and frame.f_code.co_name == 'main':
             sys.setprofile(None)
+            if mode == 'fonts':
+                # Observe the actual native calls. A host with cached fonts may read a page
+                # successfully even if the decoder forgot to disable font lookup before warming.
+                from pypdfium2 import raw
+
+                disabled = False
+                set_fonts = raw.FPDF_SetSystemFontInfo
+                load_document = raw.FPDF_LoadMemDocument64
+
+                def set_font_info(info):
+                    nonlocal disabled
+                    result = set_fonts(info)
+                    disabled = info is None
+                    return result
+
+                def load_pdf(*args):
+                    assert disabled, 'document opened with system fonts enabled'
+                    return load_document(*args)
+
+                raw.FPDF_SetSystemFontInfo = set_font_info
+                raw.FPDF_LoadMemDocument64 = load_pdf
+                return
             from daecore.document_extraction import providers
 
             original = providers.html

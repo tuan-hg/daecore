@@ -30,7 +30,7 @@ def runtime(home, name, version='3.14.10'):
         shutil.copyfile(Path(sys.base_prefix) / 'python.exe', base / 'python.exe')
     root = home / 'runtime' / ('daecore-' + name)
     site = root / 'Lib' / 'site-packages'
-    for package in ('daecore', 'docx', 'pypdf', 'pptx', 'lxml', 'unrelated'):
+    for package in ('daecore', 'docx', 'pypdfium2', 'pypdfium2_cfg', 'pypdfium2_raw', 'pptx', 'lxml', 'unrelated'):
         (site / package).mkdir(parents=True)
         (site / package / '__init__.py').write_bytes(b'')
     entry = site / DecoderTree.ENTRY
@@ -583,7 +583,7 @@ def test_uninstall_releases_access_before_runtime_disposal(installs, fake_home, 
         assert not has_entry(base, sid)
         assert root.exists() == deferred
         if deferred:
-            assert not has_entry(site / 'pypdf', sid) and not has_entry(DecoderTree(root).entry, sid)
+            assert not has_entry(site / 'pypdfium2', sid) and not has_entry(DecoderTree(root).entry, sid)
 
 
 def test_provisioned_reader_grants_decode_and_storage_denies(installs, tmp_path_factory):

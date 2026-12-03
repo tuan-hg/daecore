@@ -17,10 +17,9 @@ def audit(event, args):
     if event == 'open':
         opened.append(args[0])
 sys.addaudithook(audit)
-from pypdf.xmp import XmpInformation
-from pypdf._codecs.core_font_metrics import CORE_FONT_METRICS
-assert XmpInformation and CORE_FONT_METRICS
-# No alias names the generic charmap codec, and pypdf decodes many real fonts through it.
+from pypdfium2 import PDFIUM_INFO, PdfDocument, raw
+assert PdfDocument and raw.FPDFText_LoadPage and PDFIUM_INFO
+# No alias names the generic charmap codec.
 assert b'text'.decode('charmap') == 'text'
 try:
     import absent_optional_reader_dependency
