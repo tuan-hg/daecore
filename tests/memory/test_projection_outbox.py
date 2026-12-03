@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -651,6 +652,27 @@ def test_withdrawals_stream_in_order_and_a_retry_journals_nothing_new() -> None:
     for disorder in ([ids[1], ids[0]], [ids[0], ids[0]]):
         with pytest.raises(ValueError, match='ascending order'):
             enqueue_query_result_withdrawals(conn, disorder)
+
+
+@pytest.mark.parametrize('kept', ['all', 'mixed', 'none'])
+def test_generation_withdrawals_list_exactly_the_corpus_rows_the_candidate_lost(kept):
+    from daecore.memory.projection_outbox import journal_generation_withdrawals
+
+    with closing(sqlite3.connect(':memory:')) as source, closing(sqlite3.connect(':memory:')) as target:
+        for db in (source, target):
+            db.execute('CREATE TABLE daecore_meta(key TEXT PRIMARY KEY, value TEXT)')
+            db.execute('CREATE TABLE chunks(id TEXT PRIMARY KEY, memory_id TEXT)')
+        ids = sorted(corp_ref(str(i)) for i in range(1100))
+        source.executemany('INSERT INTO chunks VALUES (?, NULL)', ((key,) for key in reversed(ids)))
+        source.execute("INSERT INTO chunks VALUES (?, 'memory')", (corp_ref('memory only'),))
+        retained = ids if kept == 'all' else ids[::2] if kept == 'mixed' else []
+        target.executemany('INSERT INTO chunks VALUES (?, NULL)', ((key,) for key in retained))
+        if kept != 'all':
+            target.execute("INSERT INTO chunks VALUES (?, 'memory')", (ids[1],))
+        journal_generation_withdrawals(target, source)
+        written = [item for (value,) in target.execute('SELECT value FROM daecore_meta ORDER BY rowid')
+                   for item in json.loads(value)['result_ids']]
+        assert written == sorted(set(ids) - set(retained))
 
 
 @pytest.mark.usefixtures('index_and_store_write_authority')
