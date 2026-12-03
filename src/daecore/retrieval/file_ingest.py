@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from daecore import file_probe
+from daecore.document_extraction.level import reading_paused
 from daecore.document_extraction.result import DecoderCrashed
 from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
 from daecore.exception_text import type_name
@@ -78,7 +79,7 @@ Embed = Callable[[list[dict]], dict[str, bytes]]
 
 @dataclass(frozen=True)
 class IngestResult:
-    """What the step did (``indexed``, ``reused``, ``left_out``, ``attempt`` or ``withdrawn``), the row it left,
+    """What the step did (``indexed``, ``reused``, ``left_out``, ``attempt``, ``waiting`` or ``withdrawn``), the row it left,
     and the cause behind a failure or a refusal."""
 
     action: str
@@ -192,17 +193,30 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     if step.observed['observed_locality'] == 'nonlocal':
         # Reading it would download it: left out on what was observed, and never opened.
         return step.leave_out('not_local', 'the file content is not on this device', fingerprint=None)
-    with _captured(path, config.repo_root, info, workspace_id=config.workspace_id, run=run) as (capture, copy, failure):
+    # A queued new file cannot reuse an earlier verdict. A file of a different size cannot have the
+    # same bytes. Both can still be decided from the input-size limit before opening a private copy.
+    can_confirm = step.row and step.row.verdict_fingerprint and step.row.verdict_size == info.st_size
+    need_bytes = can_confirm or not decoder_wait(source, step.key)
+    with _captured(path, config.repo_root, info, workspace_id=config.workspace_id, run=run,
+                   need_bytes=need_bytes) as (capture, copy, failure):
         if isinstance(failure, SourceTooLarge):
             step.observe(failure.info)
             return step.leave_out(failure.cause, failure.reason, fingerprint=None)
         if failure is not None:
             return step.attempt('input_changed' if isinstance(failure, FileChangedError) else 'input_unreadable')
+        if capture is None:
+            return step.wait()
         if step.reusable(capture):
             return step.confirm(capture)
+        if decoder_wait(source, step.key):
+            return step.wait()
         # The reader and the document's dates read the one copy, whose stamp is the read of the file itself.
         step.capture = capture
         return step.read_packed(packed_files.reader_for(source, step.key), copy, geometry=geometry, embed=embed)
+
+
+def decoder_wait(source, key):
+    return packed_files.reader_for(source, key).decoded and reading_paused()
 
 
 def read_document(config, source, path, *, corpus, run=None, date_cache=None):
@@ -215,17 +229,20 @@ def read_document(config, source, path, *, corpus, run=None, date_cache=None):
     A caller reading many files shares the ``corpus`` projection, the workspace's run and its date cache.
     """
     path = Path(path)
+    key = build_source.normalize_source_path(path, config.repo_root)
     info = file_probe.path_stat(path)
     if info is None or not stat.S_ISREG(info.st_mode) or content_locality(info) == 'nonlocal':
         return None
     workspace_id = str(config.workspace_id)
-    with _captured(path, config.repo_root, info, workspace_id=workspace_id, run=run) as (capture, copy, failure):
+    with _captured(path, config.repo_root, info, workspace_id=workspace_id, run=run,
+                   need_bytes=not decoder_wait(source, key)) as (capture, copy, failure):
         if isinstance(failure, SourceTooLarge):
             return None
         if failure is not None:
             raise failure
-        key = build_source.normalize_source_path(path, config.repo_root)
         reader = packed_files.reader_for(source, key)
+        if capture is None:
+            raise ReadFailed('decoder_level')
         reader_id = ledger_rows.reader_identity(source, key) if reader.decoded else None
         try:
             read = packed_files.read_file(reader, copy, size=capture.size,
@@ -244,7 +261,7 @@ def read_document(config, source, path, *, corpus, run=None, date_cache=None):
 
 
 @contextmanager
-def _captured(path: Path, root: Path, info, *, workspace_id: str, run: FileRun | None):
+def _captured(path: Path, root: Path, info, *, workspace_id: str, run: FileRun | None, need_bytes):
     """The file read once into a private copy: that read's capture and the copy, or the failure that stopped it.
 
     A file that changes while it is read is read once more. A text file in a run takes the run's copy in turn,
@@ -257,6 +274,9 @@ def _captured(path: Path, root: Path, info, *, workspace_id: str, run: FileRun |
         raise ValueError('a file run belongs to a different workspace')
     if refusal := size_refusal(path, info):
         yield None, None, refusal
+        return
+    if not need_bytes:
+        yield None, None, None
         return
     shared = run is not None and path.suffix.lower() not in DOCUMENT_EXTRACTION_SUFFIXES
     with nullcontext(run.text_copy()) if shared else decoder_copy(run.decoder if run else None) as copy:
@@ -346,6 +366,16 @@ class _Step:
         self._write(row)
         return IngestResult('reused', row)
 
+    def wait(self) -> IngestResult:
+        """Normally the sweep already owes this read. A rediscovered withdrawal or a direct read needs a mark."""
+        row = self.row
+        if row is None or row.pending != 'read':
+            lane, name = ledger_rows.lane_of(self.source)
+            row = row or LedgerFile(self.workspace_id, self.key, lane, name)
+            row = replace(row, pending='read', queued_at=row.queued_at or ledger_rows.ledger_time(self.now))
+            self._write(row)
+        return IngestResult('waiting', row)
+
     def read_packed(self, reader, copy: Path, *, geometry, embed: Embed) -> IngestResult:
         """Read the copy through the file's reader and store its packed passages with the file's verdict, or, when
         the read gave none to store, withdraw them under the verdict it gives. A copy that cannot be read now, or no
@@ -393,6 +423,8 @@ class _Step:
                 return self.attempt(exc.cause, fingerprint=fingerprint)
             return self.leave_out(exc.cause, exc.reason, fingerprint=fingerprint)
         except Exception as exc:  # noqa: BLE001 - classified by whose failure it is, and raised again if not the file's
+            if isinstance(exc, ReadFailed) and exc.cause == 'decoder_level':
+                return self.wait()  # The installation paused between capture and the decoder request.
             cause = _failure_cause(exc, after_read=True, from_embedder=exc is embedding.failure)
             if cause is None:
                 raise

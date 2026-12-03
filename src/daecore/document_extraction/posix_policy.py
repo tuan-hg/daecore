@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import codecs
+import errno
 import json
 import math
 import os
@@ -12,6 +13,19 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from daecore.document_extraction import limits
+
+
+class PolicyUnavailable(SystemExit):
+    """This system could not apply the decoder's policy."""
+
+
+def _seal(function, *args):
+    try:
+        function(*args)
+    except OSError as error:
+        if error.errno in {errno.ENOMEM, errno.EAGAIN, errno.EINTR}:
+            raise
+        raise PolicyUnavailable(os.EX_UNAVAILABLE) from error
 
 
 def _load_reader_modules():
@@ -85,7 +99,7 @@ def prepare(parent_pid, program):
     from daecore_core import _native
 
     if sys.platform == 'linux':
-        _native.prepare_linux_decoder(parent_pid)
+        _seal(_native.prepare_linux_decoder, parent_pid)
     limits.limit_posix_memory()
     # CPU time accumulates across requests. The parent still enforces each request's wall deadline.
     seconds = math.ceil(limits.STARTUP_SECONDS + limits.DOCUMENTS_PER_WORKER * limits.WORKER_SECONDS)
@@ -96,7 +110,7 @@ def prepare(parent_pid, program):
         # -I -S leaves only interpreter paths and the explicitly selected package roots on sys.path.
         roots = {Path(path).resolve() for path in sys.path}
         _close_extra_descriptors()
-        _native.seal_macos_decoder(sorted(roots | {program, Path(sys.executable).resolve()}))
+        _seal(_native.seal_macos_decoder, sorted(roots | {program, Path(sys.executable).resolve()}))
     elif sys.platform != 'linux':
         raise OSError('no decoder policy for this system')
     return warm_and_seal
@@ -130,6 +144,6 @@ def warm_and_seal():
         # The archive has closed. Drop any persistent descriptors acquired by trusted library imports.
         _close_extra_descriptors()
         try:
-            _native.seal_linux_decoder()
+            _seal(_native.seal_linux_decoder)
         except (AttributeError, OSError) as error:
             raise SystemExit(os.EX_UNAVAILABLE) from error

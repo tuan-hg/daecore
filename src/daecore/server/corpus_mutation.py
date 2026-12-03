@@ -103,7 +103,7 @@ class CorpusMutation:
         })
         return action not in {'retry_read', 'unexamined'}
 
-    def reconcile(self, config, *, trigger, survey_with=None):
+    def reconcile(self, config, *, trigger, survey_with=None, after_survey=None):
         """Settle a workspace in place. The dispatcher takes and releases the writer for each operation."""
         from daecore.retrieval.sweep import next_sweep_after
 
@@ -113,6 +113,9 @@ class CorpusMutation:
         if checked.end not in {'complete', 'current', 'held', 'incomplete'}:
             return checked.end
         if checked.end != 'current':
+            from daecore.document_extraction.level import check_daemon_sweep
+
+            (after_survey or check_daemon_sweep)()  # The survey has released the writer. The drain sees this level.
             elapsed = timedelta(seconds=time.monotonic() - started)
             self._next[config.workspace_id] = time.monotonic() + next_sweep_after(elapsed).total_seconds()
         done = self._serving.file_turns.drain_ready(config, embed=self._embed)

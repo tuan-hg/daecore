@@ -324,6 +324,14 @@ _REASON_MESSAGES = {
         "the active runtime."
     ),
     "runtime_artifacts_unavailable": "The selected runtime is missing readable host integration artifacts.",
+    "decoder_level_below": (
+        "The document reader's sandbox does not hold on this device, so reading PDF, Word, PowerPoint and HTML "
+        "files is paused. Passages read earlier stay searchable."
+    ),
+    "decoder_level_unverified": (
+        "Daecore has not confirmed the document reader's sandbox on this device, so reading PDF, Word, PowerPoint "
+        "and HTML files is paused. Passages read earlier stay searchable."
+    ),
     "runtime_pointer_broken": "The active runtime pointer does not resolve to an installed runtime.",
     "runtime_unmanaged": "Daecore runs from its installed package directly, so there is no managed program to check.",
     "runtime_provider_execution_failed": "The configured accelerator could not execute a test inference.",

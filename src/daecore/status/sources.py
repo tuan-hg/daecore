@@ -95,7 +95,9 @@ def _decisions(rows, *, source_path, include_all):
         deadline = time.monotonic() + 2.0
         conn = connections.open_db_readonly(snapshot.path, allow_wal=True, require_current_schema=True, metadata_only=True, deadline=deadline)
         conn.execute('BEGIN')
-        warnings = warning_parameters(utc_now())
+        from daecore.document_extraction.level import paused_reader_suffixes
+
+        warnings = warning_parameters(utc_now(), paused_suffixes=paused_reader_suffixes())
         for row in corpus:
             try:
                 workspace_id = row['workspace_id']

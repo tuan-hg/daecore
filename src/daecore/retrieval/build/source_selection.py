@@ -17,10 +17,11 @@ class LiveSources:
         """Read every eligible file once through the checked reader, under the owner a ledger build reads it under,
         and store nothing.
 
-        A proof cannot rest on a workspace it cannot see whole: one with a folder or a name it could not list or
-        examine raises ``ProofIncomplete``, and a file whose read fails raises that read's error.
+        An incomplete listing or a required read paused by the decoder level raises ``ProofIncomplete``.
+        Other file read failures propagate to the caller.
         """
         from daecore.documents.record_units import document_dependency_texts
+        from daecore.file_read import ReadFailed
         from daecore.retrieval import file_ingest, sweep
         from daecore.retrieval.build.ledger_candidate import ProofIncomplete
         from daecore.retrieval.corpus_date import GitState
@@ -39,9 +40,14 @@ class LiveSources:
                 date_cache: dict = {}
                 with file_ingest.FileRun(workspace.workspace_id, git_state=dates) as run:
                     for key in sorted(survey.files):
-                        document = file_ingest.read_document(
-                            workspace.config, owners[survey.files[key].source_name], workspace.root / key, corpus=corpus,
-                            run=run, date_cache=date_cache)
+                        try:
+                            document = file_ingest.read_document(
+                                workspace.config, owners[survey.files[key].source_name], workspace.root / key, corpus=corpus,
+                                run=run, date_cache=date_cache)
+                        except ReadFailed as error:
+                            if error.cause != 'decoder_level':
+                                raise
+                            raise ProofIncomplete(f'{workspace.workspace_id}: no current decoder read for {key}') from error
                         if document is not None:
                             yield from document_dependency_texts(document)
 

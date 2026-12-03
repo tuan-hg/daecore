@@ -67,7 +67,8 @@ def reader_identity(source, source_path: str) -> str:
     successful one, and a changed reader can be told without opening the file. The options are part of it, so a
     file left out under some options is read again when they change.
     """
-    from daecore.document_extraction.providers import decoder_identity, document_format
+    from daecore.document_extraction.level import decoder_identity
+    from daecore.document_extraction.providers import document_format
     from daecore.documents.readers import READER_CONTRACT_VERSION
     from daecore.retrieval.packed_files import reader_for
 

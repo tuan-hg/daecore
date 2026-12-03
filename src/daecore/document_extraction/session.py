@@ -23,7 +23,7 @@ from daecore.document_extraction.result import (
     ExtractedDocument,
     read_result,
 )
-from daecore.file_read import FileChangedError, open_checked_regular
+from daecore.file_read import FileChangedError, ReadFailed, open_checked_regular
 from daecore.input_budget import (
     DocumentLimitExceeded,
     InputBudgetExceeded,
@@ -144,6 +144,15 @@ class _Worker:
         child = self.child
         if child is None:
             return
+        if owned_close := getattr(child, 'close', None):
+            # The Windows launcher owns its job, diagnostic pipe and confirmed reap on all exits.
+            owned_close()
+            if self.io is not None:
+                self.io.join(timeout=1)
+                if self.io.is_alive():
+                    raise DocumentExtractionError('document extraction pipe did not close')
+            self.child = None
+            return
         if not self.abort:
             try:
                 child.stdin.close()
@@ -206,7 +215,10 @@ class ExtractionSession:
     """One decoder at a time. Only a fresh heap's crash, limit or damaged-document verdict counts."""
 
     def __init__(self, *, on_close=None, spawn=None):
-        self._spawn = spawn
+        from daecore.document_extraction.level import installed_decoder
+
+        self.installation = installed_decoder()
+        self._spawn = self.installation.program if self.installation is not None else spawn
         self._resources = _Resources(on_close)
         self._cleanup = weakref.finalize(self, self._resources.close)
         self._stop_owed = False
@@ -231,7 +243,11 @@ class ExtractionSession:
                         self._resources.stack.callback(temporary.pop_all().close)
 
     def extract(self, path, *, suffix, sha256, reader_identity=None, validate=None):
+        from daecore.document_extraction.level import installed_decoder, reading_paused
+
         with _LOCK:
+            if self.installation is not installed_decoder() or reading_paused():
+                raise ReadFailed('decoder_level')
             if self._resources.closing or self._stop_owed:
                 raise DocumentExtractionError('document extraction session is closed')
             suffix = suffix.lower()

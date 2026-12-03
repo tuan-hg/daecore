@@ -30,6 +30,7 @@ from pathlib import Path
 
 from daecore import eligibility, file_probe
 from daecore.config import SourceConfig
+from daecore.document_extraction.level import reading_paused
 from daecore.filesystem_walk import logical_relative_path, renamed_by_case
 from daecore.retrieval import file_ingest
 from daecore.retrieval.build import ledger_rows
@@ -202,7 +203,8 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
             if row is None:
                 new.append(replace(_new_row(workspace_id, key, seen, now), selectors=selectors))
             else:
-                marks[key] = 'read'
+                if row.pending != 'read' or not file_ingest.decoder_wait(sources[seen.source_name], key):
+                    marks[key] = 'read'
                 if reason != 'retry' and row.next_attempt_at is not None and _time(row.next_attempt_at) > now:
                     woken.append(key)  # It changed since its failed read, so it need not wait for the retry.
         elif row is not None and row.pending in file_ledger.LOSS_PENDING:
@@ -827,11 +829,13 @@ class _Turns:
         self.confirmation_owed = True
         return 'confirm'
 
-    def _apply(self, row: LedgerFile, source) -> str:
+    def _apply(self, row: LedgerFile, source) -> str | None:
         """Read the file under ``source``, or withdraw it when there is none."""
         result = file_ingest.ingest_file(self.config, source, self.root / row.source_path, conn=self.conn,
                                          embed=self.embed, now=self.now, history=self.history, run=self.run,
                                          checked_geometry=self.checked_geometry, watched_edit=self.watched_edit)
+        if result.action == 'waiting':
+            return None  # Leave this read queued without making the drain take another pass.
         if self.watched_edit and result.action == 'attempt' and result.row.next_attempt_at == result.row.attempted_at:
             return 'retry_read'
         return result.action
@@ -894,9 +898,11 @@ def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for:
                 break
             if turn:
                 run.next_pass()
-            drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
-                  ignore_rules=ignore_rules_for(), embed=embed, now=now, history=history,
-                  checkpoint=checkpoint, run=run)
+            completed = drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
+                              ignore_rules=ignore_rules_for(), embed=embed, now=now, history=history,
+                              checkpoint=checkpoint, run=run)
+            if not completed and reading_paused():
+                break  # Remaining native reads stay queued until the installation recovers.
             if owes_policy():
                 break
             result = look()

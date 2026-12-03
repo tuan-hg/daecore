@@ -512,6 +512,16 @@ _OVERDUE = ("(state IN ('out_of_date', 'not_indexed_yet') OR (state = 'indexed' 
             "AND julianday(since) < julianday(?)")
 
 
+def _overdue(paused_suffixes):
+    if not paused_suffixes:
+        return _OVERDUE
+    # A queued native read without a file failure is covered by the installation finding. A suffix
+    # needs a basename before it: e.g. the dotfile 'folder/.pdf' has no PDF suffix.
+    return _OVERDUE + """ AND NOT (pending IS 'read' AND attempt_cause IS NULL AND EXISTS (
+        SELECT 1 FROM json_each(?) WHERE substr(lower(source_path), -length(value)) = value
+        AND substr(rtrim(substr('/' || source_path, 1, length(source_path) + 1 - length(value)), '.'), -1) != '/'))"""
+
+
 def empty_file_count(conn, workspace_id: str) -> int:
     return conn.execute(f"SELECT COUNT(*) FROM ledger_files WHERE workspace_id=? AND {_EMPTY_FILE}",
                         (workspace_id,)).fetchone()[0]
@@ -526,13 +536,14 @@ def folder_decisions(conn, workspace_ids, *, overdue_before: str) -> list[dict]:
             for path, since, overdue in conn.execute(query, params)]
 
 
-def file_warning_counts(conn, workspace_ids, *, fixable_reasons, overdue_before: str) -> dict[str, int]:
+def file_warning_counts(conn, workspace_ids, *, fixable_reasons, overdue_before: str, paused_suffixes=()) -> dict[str, int]:
     """Count every actionable file in the served ledger, independent of the display limit."""
     fixable, overdue = conn.execute(f"""
-        WITH decisions AS (SELECT {_FILE_STATE} AS state, pending, reason, {_SINCE} AS since FROM ledger_files
+        WITH decisions AS (SELECT {_FILE_STATE} AS state, source_path, pending, attempt_cause, reason, {_SINCE} AS since FROM ledger_files
                            WHERE workspace_id IN (SELECT value FROM json_each(?)))
-        SELECT COUNT(*) FILTER (WHERE {_FIXABLE}), COUNT(*) FILTER (WHERE {_OVERDUE}) FROM decisions
-    """, (json.dumps(workspace_ids), json.dumps(fixable_reasons), overdue_before)).fetchone()
+        SELECT COUNT(*) FILTER (WHERE {_FIXABLE}), COUNT(*) FILTER (WHERE {_overdue(paused_suffixes)}) FROM decisions
+    """, [json.dumps(workspace_ids), json.dumps(fixable_reasons), overdue_before] +
+         ([json.dumps(paused_suffixes)] if paused_suffixes else [])).fetchone()
     return dict(fixable_files=fixable, overdue_files=overdue)
 
 
@@ -549,7 +560,7 @@ def file_state_counts(conn, workspace_ids) -> dict[str, dict]:
 
 
 def file_decisions(conn, workspace_id: str, *, source_path: str | None, attention_limit: int | None,
-                   fixable_reasons: tuple[str, ...], overdue_before: str) -> list[dict]:
+                   fixable_reasons: tuple[str, ...], overdue_before: str, paused_suffixes=()) -> list[dict]:
     """Read stored states. Bounded rows carry the size of the full selection and put warnings first."""
     query = f"""WITH decisions AS (
         SELECT source_path, lane, source_name, verdict, reason, detail, notes, pending, attempt_cause,
@@ -567,9 +578,11 @@ def file_decisions(conn, workspace_id: str, *, source_path: str | None, attentio
     counting = 'COUNT(*) OVER () AS listing_size,' if attention_limit is not None else ''
     query += f""")
         SELECT decisions.*, {counting}
-               (({_FIXABLE}) OR ({_OVERDUE})) AS needs_attention
+               (({_FIXABLE}) OR ({_overdue(paused_suffixes)})) AS needs_attention
         FROM decisions"""
     params.extend((json.dumps(fixable_reasons), overdue_before))
+    if paused_suffixes:
+        params.append(json.dumps(paused_suffixes))
     if attention_limit is not None:
         # A capped list feeds the workspace warning too. Neutral rows must never hide its last warning.
         query += f" WHERE ({_LISTED_FILE}) AND NOT ({_EMPTY_FILE}) ORDER BY needs_attention DESC, source_path LIMIT ?"

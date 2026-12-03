@@ -50,6 +50,43 @@ def source_home(tmp_path, monkeypatch):
     return home, root
 
 
+def test_decoder_pause_has_one_finding_and_keeps_individual_file_failures_visible(source_home):
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.document_extraction.level import RuntimeLevel, protections
+    from daecore.retrieval.assurance_provider import FILE_CHECK, WorkspaceLedgerProvider
+    from daecore.runtime_enrollment import enroll_runtime
+    from daecore.security.key_material import home_identity, resolve_master
+    from tests._helpers.runtime_targets import make_runtime_target
+
+    home, _ = source_home
+    runtime = make_runtime_target(home, 'daecore-test')
+    (runtime.parent / 'current').write_text(str(runtime), encoding='utf-8')
+    home_identity(home=home, create=True)
+    enroll_runtime(runtime)
+    store = RuntimeLevel(home, runtime)
+    store.check(lambda _: {})
+    config = SimpleNamespace(index_path=home / 'index.db')
+    since = '2020-01-01T00:00:00Z'
+    waiting = LedgerFile('ws-alpha', 'new.PDF', 'declared', 'docs', pending='read', queued_at=since)
+    with closing(connections.open_db(config.index_path)) as conn:
+        file_ledger.write_files(conn, [waiting, replace(waiting, source_path='docs/.pdf'),
+            replace(waiting, source_path='failed.pdf', attempt_cause='decoder_start', attempted_at=since, attempt_count=1),
+            replace(_indexed('kept.html'), pending='read', queued_at=since)])
+        conn.commit()
+    report = build_sources_snapshot(workspace='Alpha', include_all=True)
+    entries = {row['source_path']: row for row in report['sources'][0]['decisions']['entries']}
+    assert not entries['new.PDF']['needs_attention'] and not entries['kept.html']['needs_attention']
+    assert entries['docs/.pdf']['needs_attention'] and entries['failed.pdf']['needs_attention']
+    health = build_builtin_catalog().health_contracts[f'{FILE_CHECK}.health']
+    provider = WorkspaceLedgerProvider(FILE_CHECK, config, resolve_master(home=home, config=config).key)
+    assert provider.observe(health).counts['overdue_files'] == 2
+    store.check(lambda _: dict.fromkeys(protections(sys.platform), 'denied'))
+    assert provider.observe(health).counts['overdue_files'] == 4
+
+
 def test_path_rules_use_cwd_or_explicit_root_without_requiring_file_existence(source_home):
     _, root = source_home
     local = build_sources_snapshot(source_path='README.md', cwd=root / 'docs')

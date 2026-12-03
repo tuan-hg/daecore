@@ -21,7 +21,7 @@ class ReaderPackages:
         return None
 
 
-def main():
+def main(handler=None, *, before_policy=None):
     # The parent supplies the selected interpreter's package directories. Site startup can execute .pth
     # hooks that acquire runtime pins in the user's home. The parent already holds the runtime for this child.
     arguments = sys.argv[1:]
@@ -40,6 +40,8 @@ def main():
     sys.meta_path.insert(0, packages)
     try:
         before_ready = None
+        if before_policy is not None:
+            before_policy()
         if confined_posix:
             from daecore.document_extraction.posix_policy import prepare
 
@@ -51,7 +53,7 @@ def main():
     finally:
         sys.meta_path.remove(packages)
 
-    serve(parent_job=parent_job, before_ready=before_ready)
+    (handler or serve)(parent_job=parent_job, before_ready=before_ready)
 
 
 if __name__ == '__main__':

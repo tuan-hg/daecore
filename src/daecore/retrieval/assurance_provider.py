@@ -540,7 +540,9 @@ class WorkspaceLedgerProvider:
         if not file_probe.path_is_file(snapshot.path):
             verdict, reason = ObservationVerdict.NOT_APPLICABLE, 'retrieval_not_initialized'
         else:
-            params = warning_parameters(at)
+            from daecore.document_extraction.level import paused_reader_suffixes
+
+            params = warning_parameters(at, paused_suffixes=paused_reader_suffixes() if self._files else ())
             serving = serving_workspace_ids()
             with closing(connections.open_db_readonly(snapshot.path, encryption_key=derive_index_key(self._master_key),
                                                       allow_wal=True, metadata_only=True, require_current_schema=True)) as conn:

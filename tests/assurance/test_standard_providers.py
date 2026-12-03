@@ -9,6 +9,49 @@ import pytest
 _VALID_DOCUMENT = SimpleNamespace(unknown_keys=())
 
 
+def test_doctor_reports_one_selected_installation_finding(tmp_path, monkeypatch):
+    import sys
+
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.document_extraction import level
+    from daecore.paths import relay_script_path
+    from daecore.runtime_enrollment import enroll_runtime
+    from daecore.security.key_material import home_identity
+
+    monkeypatch.delenv('DAECORE_SEED_VENV', raising=False)
+    monkeypatch.setattr(sys, 'executable', str(tmp_path / 'plain' / 'python'))
+    root, relay = _intact_runtime(tmp_path, b'# relay')
+    stable = relay_script_path()
+    stable.parent.mkdir(parents=True, exist_ok=True)
+    stable.write_bytes(relay.read_bytes())
+    enroll_runtime(root)
+    home_identity(home=tmp_path, create=True)
+    store = level.RuntimeLevel(tmp_path, root)
+    doctor = RuntimeConfigurationProvider(tmp_path)
+    health = _health('runtime.configuration.health')
+    evidence = dict.fromkeys(level.protections(sys.platform), 'denied')
+    evidence['network'] = 'allowed'
+    assert doctor.observe(health).reason_code == 'runtime_verified'
+    store.check(lambda _: {})
+    assert doctor.observe(health).reason_code == 'decoder_level_unverified'
+    store.check(lambda _: evidence)
+    assert doctor.observe(health).reason_code == 'decoder_level_unverified'
+    store.check(lambda _: evidence)
+    finding = doctor.observe(health)
+    assert finding.verdict is ObservationVerdict.WARN and finding.reason_code == 'decoder_level_below'
+    assert finding.details == ('The document reader can connect to the network.',)
+    evidence['network'] = 'denied'
+    store.check(lambda _: evidence)
+    assert doctor.observe(health).reason_code == 'runtime_verified'
+    evidence['process'] = 'unsupported'
+    store.check(lambda _: evidence, force=True)
+    store.check(lambda _: evidence)
+    finding = doctor.observe(health)
+    assert finding.reason_code == 'decoder_level_below'
+    assert finding.details == ("This system could not apply the document reader's sandbox.",)
+
+
 @pytest.mark.parametrize('both', [False, True])
 def test_settings_check_reports_the_registry_rename_with_a_manual_fix(tmp_path, monkeypatch, both):
     from daecore.assurance.providers import ObservationVerdict

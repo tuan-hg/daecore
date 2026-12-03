@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import re
 from contextlib import contextmanager
-from functools import partial
 from pathlib import Path
 
 from daecore import runtime_use
@@ -238,7 +237,9 @@ class Installation:
                 access.restrict_storage(storage, object_id, sid)
             access.apply_entry(base, base_id, sid)
             access.apply_entry(tree.root, record['tree'], sid)
-            return partial(profiles.spawn_decoder, base_exe, tree.entry, (tree.root,), name)
+            from daecore.document_extraction.level_probe import ProbeProgram
+
+            return ProbeProgram(base_exe, tree.entry, (tree.root,), name, storage, enrollment)
 
     def retiring(self, runtime, destination):
         """Bind the runtime-prune owner's destination before it moves the runtime with its private tree."""

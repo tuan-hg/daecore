@@ -34,6 +34,7 @@ MAIN_BLOCKS = {
     'src/daecore/_handover.py': "runs on the launcher's own Python, which holds no Daecore runtime",
     'src/daecore/cli/__main__.py': _CLI,
     'src/daecore/document_extraction/entry.py': 'decodes bytes from a pipe and returns native units to its parent',
+    'src/daecore/document_extraction/probe_entry.py': 'runs one installed decoder protection check for its parent',
     'src/daecore/entry.py': Installs('src/daecore/entry.py', '_start'),
     'src/daecore/relay.py': 'the generated relay imports no Daecore module',
     'src/daecore/relay_support/transport.py': 'relays MCP traffic to the daemon and runs no operation',
@@ -45,6 +46,7 @@ MAIN_BLOCKS = {
 
 # Files that start a Python process with -c: what that script runs.
 CODE_SCRIPTS = {
+    'src/daecore/document_extraction/probe_entry.py': 'the process-creation canary exits with a known status',
     'src/_daecore_entry.py': (_CLI, _MCP),  # the command line or the MCP launcher it redirects to
     'src/daecore/_handover.py': "continues an install in the hand-over environment, which holds no operations",
     'src/daecore/cli/update_currency.py': "reads the candidate runtime's version from its package metadata",

@@ -117,6 +117,9 @@ def test_process_spawn_site_census_is_exact() -> None:
         'src/daecore/document_extraction/session.py::_Worker.__init__',
         # The update's real search ends with its pipe; test_update_proof covers the survivor that recovery stops.
         'src/daecore/daemon/update/proof.py::_start',
+        # The decoder check's unsandboxed control ends in its exchange, which kills and reaps it;
+        # test_decoder_level_probe covers a peer left alive after a missing, wrong or late reply.
+        'src/daecore/document_extraction/level_probe.py::ProbeProgram._start',
     }
 
 

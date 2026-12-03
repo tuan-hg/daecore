@@ -178,7 +178,7 @@ ALLOWED: dict[str, set[str]] = {
     # are function-scoped so importing Doctor stays neutral.
     "doctor": {"assurance", "assurance_runtime", "backup"},
     # Native decoders run in bounded child processes with managed projection files.
-    "document_extraction": {"subprocesses", "operation_files"},
+    "document_extraction": {"_atomic_file", "subprocesses", "operation_files"},
     "inference": {"_atomic_file", "assurance", "classifier", "observability", "storage", "subprocesses", "operation_files",
                   "request_deadline"},  # Caller expiry cannot become model degradation.
     # operations: guarded store writers require admitted operation authority.

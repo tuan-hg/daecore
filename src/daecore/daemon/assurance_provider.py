@@ -1100,11 +1100,32 @@ class RuntimeConfigurationProvider:
             return self._result(ObservationVerdict.FAIL, "runtime_pointer_broken",
                                 {"runtime_pointer": int(pointer_present)})
         artifacts = self._artifacts(target, artifact_currency)
+        stale = () if artifacts.unassessable else artifacts.stale
+        from daecore.document_extraction.level import installation_observation
+
+        level = installation_observation(self._home, target)
+        if level is not None and level.state != 'held':
+            actions = {'read': 'read outside files', 'write': 'write outside files', 'network': 'connect to the network',
+                       'process': 'start another process', 'storage': 'write to its container storage'}
+            details = ()
+            if level.allowed:
+                details += ('The document reader can ' + ', '.join(actions[key] for key in level.allowed) + '.',)
+            if level.unsupported:
+                details += ("This system could not apply the document reader's sandbox.",)
+            if artifacts.unassessable:
+                details += ('The selected runtime also has unreadable host integration files.',)
+            elif stale:
+                details += ('Installed launch files also need updating.',)
+            severity = ObservationVerdict.FAIL if artifacts.unassessable else ObservationVerdict.WARN
+            reason = 'decoder_level_below' if level.state == 'below' else 'decoder_level_unverified'
+            return _result(self.provider_id, self._clock, severity, reason,
+                           {'runtime_pointer': 1, 'stale_artifacts': len(stale),
+                            **{'decoder_allowed_' + key: 1 for key in level.allowed},
+                            **{'decoder_unsupported_' + key: 1 for key in level.unsupported}}, details)
         if artifacts.unassessable:
             # Host artifacts remain separate from structural launch
             # validity and cannot enter the pointer-only repair.
             return self._result(ObservationVerdict.FAIL, "runtime_artifacts_unavailable", {"runtime_pointer": 1})
-        stale = artifacts.stale
         if stale:
             checked = sum(state.applicable for state in (artifacts.relay, artifacts.launcher))
             return self._result(ObservationVerdict.WARN, "runtime_artifacts_stale", {

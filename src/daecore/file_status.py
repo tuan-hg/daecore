@@ -59,5 +59,6 @@ def describe(code: str) -> str:
     return code.replace('_', ' ') if code.isidentifier() else code
 
 
-def warning_parameters(now):
-    return {'overdue_before': (now - FILE_WARNING_AGE).isoformat(), 'fixable_reasons': tuple(FIXABLE_REFUSAL_REASONS)}
+def warning_parameters(now, *, paused_suffixes=()):
+    return {'overdue_before': (now - FILE_WARNING_AGE).isoformat(), 'fixable_reasons': tuple(FIXABLE_REFUSAL_REASONS),
+            'paused_suffixes': paused_suffixes}

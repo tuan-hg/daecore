@@ -327,6 +327,7 @@ def stored_file(config, source, read: PackedRead, *, corpus: CorpusPass, workspa
             units = result.units[packed.unit_range[0]:packed.unit_range[1]]
             row['metadata'] = {'source_document': {
                 'format': extraction['format'], 'class': extraction['class'], 'provider': extraction['provider'],
+                **{key: extraction[key] for key in ('level', 'policy_revision') if key in extraction},
                 'input_sha256': read.outcome.input_content_hash,
                 'locations': _locations(unit.location for unit in units), 'omissions': extraction['omissions'],
             }}
@@ -336,7 +337,8 @@ def stored_file(config, source, read: PackedRead, *, corpus: CorpusPass, workspa
 def _extraction(result: ReaderResult, source_path: str) -> dict | None:
     """A native document's decoder, the place in the file of each of its headings, and what it left out: each reason,
     and each note with its measure, extent and place. None for a file no decoder reads."""
-    from daecore.document_extraction.providers import decoder_identity, document_format
+    from daecore.document_extraction.level import decoder_identity
+    from daecore.document_extraction.providers import document_format
     from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
 
     suffix = PurePosixPath(source_path).suffix.lower()

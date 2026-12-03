@@ -111,7 +111,10 @@ def _cancellation_probe(stop_event):
 
 def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cancelled=None, clock=time.time, file_turns=None):
     """Observe registered coverage under its last published discovery policy."""
+    from functools import cache
+
     from daecore.config import load_authority, resolve_workspace_policy
+    from daecore.document_extraction.level import check_daemon_sweep
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
     from daecore.retrieval.name_scan import (
@@ -143,6 +146,7 @@ def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cance
     cancelled = cancelled or _cancellation_probe(stop_event)
 
     results = []
+    after_survey = cache(check_daemon_sweep)
     with closing(open_db(opened_path)) as conn:
         if schema_version_fault(conn) or name_inventory_faults(conn):
             return None
@@ -206,6 +210,7 @@ def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cance
                     trigger='names', survey_with=shared)
                 if result.end not in {'complete', 'held', 'incomplete'}:
                     raise InterruptedError('the serving generation is unavailable for the name scan')
+                after_survey()
     return tuple(results)
 
 

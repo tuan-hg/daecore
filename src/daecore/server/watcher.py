@@ -650,10 +650,14 @@ class WatcherService:
 
     def reconcile_documents(self, trigger, *, roots=None):
         """Give each watched registration a survey when due and drain its durable file marks."""
+        from functools import cache
+
         from daecore.daemon.quiescence import background_mutation_unit
+        from daecore.document_extraction.level import check_daemon_sweep
         from daecore.workspace.identity import root_key
 
         outcomes = {}
+        after_survey = cache(check_daemon_sweep)  # All surveyed workspaces share this one check.
         for scope, config in self._workspace_config_map().items():
             if roots is not None and root_key(config.repo_root) not in roots:
                 continue
@@ -665,7 +669,7 @@ class WatcherService:
                     outcomes[scope] = 'deferred'
                     continue
                 try:
-                    outcomes[scope] = self._corpus_mutation.reconcile(config, trigger=trigger)
+                    outcomes[scope] = self._corpus_mutation.reconcile(config, trigger=trigger, after_survey=after_survey)
                 except Exception as exc:  # noqa: BLE001 - a workspace cannot prevent its neighbors running
                     outcomes[scope] = 'failed'
                     watch_events._queue_error('corpus-sweep', scope, exc)
