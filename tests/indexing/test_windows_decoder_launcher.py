@@ -117,6 +117,12 @@ def running(runtime, *, confined, probe=False, extra_handles=()):
             startup.lpAttributeList = {'handle_list': list(extra_handles)}
         child = subprocess.Popen([base, '-I', '-B', '-S', '-u', entry, site], stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, startupinfo=startup)
+    with watched_child(child, confined=confined):
+        yield child
+
+
+@contextmanager
+def watched_child(child, *, confined):
     with child:
         watchdog = threading.Timer(limits.WORKER_SECONDS, child.terminate)
         watchdog.start()

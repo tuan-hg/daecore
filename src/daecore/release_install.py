@@ -43,6 +43,11 @@ _PYTHON_FOLDER = re.compile(r'cpython-\d+\.\d+\.\d+[^-]*(?:-[^-]+){3}')
 _PYTHON_ALIAS = re.compile(r'cpython-\d+\.\d+(?:-[^-]+){3}')
 
 
+def versioned_python_folder(path: Path) -> bool:
+    """Whether this is the name of an exact uv Python, as opposed to its minor-version alias."""
+    return bool(_PYTHON_FOLDER.fullmatch(path.name))
+
+
 class InstallFailed(RuntimeError):
     """A step failed; its message says what happened and what is unchanged."""
 
@@ -323,7 +328,7 @@ def retire_unused_pythons(home: Path, running_on: tuple[str, ...]) -> list[str]:
     if (not file_probe.path_is_dir(root) or file_probe.path_exists(home / 'runtime-update.json')
             or next(iter(file_probe.path_glob(home / 'work', 'runtime-prune-*')), None) is not None):
         return []
-    folders = [folder for folder in root.iterdir() if _PYTHON_FOLDER.fullmatch(folder.name)
+    folders = [folder for folder in root.iterdir() if versioned_python_folder(folder)
                and not file_probe.path_is_symlink(folder) and not file_probe.path_is_junction(folder)]
     named = _named_interpreters(home, running_on) if folders else None
     if named is None:

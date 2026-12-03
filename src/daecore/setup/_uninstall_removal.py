@@ -1,6 +1,8 @@
 """Run the same ordered removal phases for a command or journal recovery."""
 from __future__ import annotations
 
+import os
+
 from daecore import file_probe, term
 from daecore.term import reason
 
@@ -44,6 +46,14 @@ class RemovalExecution:
         refused = self._stop_daemon()
         if refused is not None:
             return refused
+        if os.name == 'nt' and not self.dry_run:
+            from daecore.decoder_installation import Installation
+
+            try:
+                Installation(self.system_home).uninstall()
+            except (OSError, RuntimeError) as error:
+                self.notify('fail', 'Could not remove document decoder access', detail=reason(error), error_stream=True)
+                return types.UninstallResult(False, 'approved uninstall did not complete')
         if self.purge:
             self._remove_moved_from_folders()
         self._unwire_and_reduce()

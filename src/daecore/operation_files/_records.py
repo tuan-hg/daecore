@@ -23,7 +23,7 @@ _STATES = {"resumable", "retained", "ready"}
 # tests/architecture/test_work_kinds.py keeps this list equal to what the source creates.
 WORK_KINDS = frozenset({
     "checkpoint", "checkpoint-prune", "checkpoint-read", "checkpoint-source", "checkpoint-verify",
-    "export", "encrypted-snapshot", "index-rollback",
+    "decoder-tree", "export", "encrypted-snapshot", "index-rollback",
     "import", "install-refresh", "maintenance-release", "parser-input", "profile-packages", "relocation",
     "relocation-metadata", "relocation-prune", "restore-rollback", "restore-stage", "runtime-pointer",
     "runtime-prune", "runtime-update-rollback", "transfer-candidate",

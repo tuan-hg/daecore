@@ -22,12 +22,9 @@ from daecore.document_extraction.limits import (
     ExtractionLimit,
     ExtractionRefused,
 )
+from daecore.document_formats import READER_PACKAGES
 from daecore.documents.native import Cell, NativeBuilder
 from daecore.text_decoding import decode_text
-
-# The packages each format's decoder reads with. With the decoder's class and contract they name the decoder, so
-# a new version of one re-reads that format's documents and nothing else.
-_PACKAGES = {'pdf': ('pypdf',), 'html': ('lxml',), 'docx': ('python-docx', 'lxml'), 'pptx': ('python-pptx', 'lxml')}
 
 
 def document_format(suffix: str) -> str:
@@ -48,7 +45,7 @@ def decoder_identity(format: str) -> dict:
         except PackageNotFoundError:
             return None
 
-    return {'class': 'native_text', 'contract': 2, 'provider': {name: installed(name) for name in _PACKAGES[format]}}
+    return {'class': 'native_text', 'contract': 2, 'provider': {name: installed(name) for name in READER_PACKAGES[format]}}
 
 
 def check_tree(root) -> None:

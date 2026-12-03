@@ -180,6 +180,12 @@ class DaemonStartup:
             )
             raise SystemExit(exit_codes.USAGE) from None
         self._observe_home_privacy()
+        if _os.name == 'nt':
+            from daecore.decoder_installation import repair_selected
+            from daecore.paths import home
+
+            if failure := repair_selected(home()):
+                daemon_note('warn', 'could not repair document decoder access', detail=failure)
         with boot_profile.timed('key_bootstrap'):
             self._bootstrap_key()
         with boot_profile.timed('configuration_ready'):

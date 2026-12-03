@@ -199,9 +199,19 @@ def _runtime_retirement_intent(group):
     return intent
 
 
+def _release_detached_runtime(home, path, destination, pin):
+    from daecore.inference.model.cache import release_retired_runtime_lease
+
+    if os.name == 'nt':
+        from daecore.decoder_installation import Installation
+
+        Installation(home).retire(path, destination)
+    release_retired_runtime_lease(path, detached=destination, pin=pin)
+    pin.retire_gate(destination)
+
+
 def _retire_runtime_group(home, group, *, deadline):
     """Retry exact directory identities recorded before the first rename."""
-    from daecore.inference.model.cache import release_retired_runtime_lease
     from daecore.operation_files import WorkError, WorkResult
     from daecore.testing.crashpoints import crashpoint
 
@@ -227,8 +237,7 @@ def _retire_runtime_group(home, group, *, deadline):
                         or (info.st_dev, info.st_ino) != (device, inode)):
                     raise WorkError('staged runtime identity changed')
                 with runtime_use.RuntimeUsePin(destination, exclusive=True, home=home) as pin:
-                    release_retired_runtime_lease(path, detached=destination, pin=pin)
-                    pin.retire_gate(destination)
+                    _release_detached_runtime(home, path, destination, pin)
                 detached = True
                 continue
             selected = _runtime_retirement_selection(root)
@@ -271,11 +280,14 @@ def _retire_runtime_group(home, group, *, deadline):
                         or file_probe.path_exists(root / 'current.rollback', follow_symlinks=False)
                         or runtime_use.runtime_directory_identity(path) != (device, inode)):
                     raise WorkError('runtime selection or recovery dependencies changed before retirement')
+                if os.name == 'nt':
+                    from daecore.decoder_installation import Installation
+
+                    Installation(home).retiring(path, destination)
                 path.rename(destination)
                 detached = True
                 crashpoint('runtime-prune-detached')
-                release_retired_runtime_lease(path, detached=destination, pin=pin)
-                pin.retire_gate(destination)
+                _release_detached_runtime(home, path, destination, pin)
         except (OSError, WorkError) as exc:
             remaining.append([name, device, inode])
             blockers.append(f'{name}: {exc}')

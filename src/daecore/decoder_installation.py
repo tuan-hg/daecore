@@ -1,0 +1,315 @@
+"""Journal the Windows decoder's installation-owned profile and access entries outside the removable home."""
+from __future__ import annotations
+
+import json
+import re
+from contextlib import contextmanager
+from functools import partial
+from pathlib import Path
+
+from daecore import runtime_use
+from daecore._atomic_file import publish_bytes
+from daecore.decoder_tree import DecoderTree
+from daecore.document_extraction import windows_access as access
+from daecore.document_extraction import windows_launcher as profiles
+from daecore.held_lock import acquire_held_lock
+from daecore.private_files import control_directory, read_control_bytes
+from daecore.relay_support.runtime_selection import (
+    installed_package_root,
+    read_runtime_pointer,
+    venv_base_python,
+)
+
+_PREFIX = 'Daecore.Decoder.'
+_RECEIPT = 'decoder-access.json'
+_RECEIPT_BYTES = 1 << 20
+_MANIFEST_BYTES = 8 << 20
+
+
+def _sid(name):
+    try:
+        return profiles.decoder_profile_sid(name)
+    except (ImportError, AttributeError) as error:
+        raise OSError('the selected core cannot manage Windows decoder profiles') from error
+
+
+def _check_storage(path, name):
+    if (not path.is_absolute() or '..' in path.parts or path.name.casefold() != 'ac'
+            or path.parent.name.casefold() != name.casefold() or path.parent.parent.name.casefold() != 'packages'):
+        raise OSError('unexpected decoder profile storage path')
+
+
+def _layout(home, runtime):
+    from _daecore_entry import managed_python_root
+    from daecore.release_install import versioned_python_folder
+
+    if runtime.parent != home / 'runtime' or not runtime_use.is_managed_runtime_location(runtime):
+        raise OSError('decoder requires an immediate managed runtime')
+    with control_directory(runtime):
+        enrollment = runtime_use.runtime_use_record(runtime)
+        if enrollment is None or Path(enrollment['control']) != runtime_use.runtime_control_directory(home):
+            raise OSError('decoder runtime is not enrolled by this installation')
+        site = runtime / 'Lib' / 'site-packages'
+        if installed_package_root(runtime) != site / 'daecore':
+            raise OSError('decoder program must be installed in the runtime site directory')
+        base_exe = venv_base_python(runtime)
+        if (base_exe is None or base_exe.parent.parent != managed_python_root()
+                or not versioned_python_folder(base_exe.parent)):
+            raise OSError('decoder base interpreter is outside its versioned installation folder')
+        return enrollment['id'], access.identity(runtime), base_exe
+
+
+class Installation:
+    """One durable namespace for all retained runtimes of this installation."""
+
+    def __init__(self, home):
+        self.home = Path(home).absolute()
+        self.pool = runtime_use.runtime_control_directory(self.home)
+        self.receipt = self.pool / _RECEIPT
+
+    @contextmanager
+    def _locked(self, *, create=False):
+        if not create:
+            try:
+                self.receipt.lstat()
+            except FileNotFoundError:
+                yield None
+                return
+        runtime_use.ensure_runtime_control_pool(self.pool, self.home)
+        with control_directory(self.pool, private=True):
+            lock = acquire_held_lock(self.pool / 'decoder-access.lock', purpose='decoder-provision')
+            if lock is None:
+                raise OSError('decoder provisioning is already active')
+            with lock:
+                try:
+                    raw = read_control_bytes(self.receipt, max_bytes=_RECEIPT_BYTES)
+                except FileNotFoundError:
+                    state = None
+                else:
+                    try:
+                        state = json.loads(raw)
+                        self._validate(state)
+                    except (KeyError, TypeError, ValueError, AttributeError) as error:
+                        raise OSError('invalid decoder provisioning receipt') from error
+                yield state
+
+    def _validate(self, state):
+        from _daecore_entry import managed_python_root
+        from daecore.release_install import versioned_python_folder
+
+        if (not isinstance(state, dict) or Path(state['home']) != self.home
+                or not re.fullmatch(r'[0-9a-f]{32}', state.get('installation', ''))
+                or state.get('sid') != _sid(_PREFIX + state['installation'])
+                or state.get('access_mask') != access.READ_EXECUTE
+                or state.get('phase') not in {'active', 'removing'}):
+            raise OSError('decoder provisioning receipt does not identify this installation')
+        if state['storage'] is not None:
+            _check_storage(Path(state['storage']['path']), _PREFIX + state['installation'])
+        for name, record in state['runtimes'].items():
+            root = self.home / 'runtime' / name
+            if (root.name != name or not runtime_use.is_managed_runtime_location(root)
+                    or not re.fullmatch(r'[0-9a-f]{32}', record['enrollment'])):
+                raise OSError('invalid decoder runtime receipt')
+            if 'retiring' in record:
+                destination = Path(record['retiring'])
+                if (not destination.is_absolute() or '..' in destination.parts or destination.name != name
+                        or destination.parent.name != 'payload'
+                        or not re.fullmatch(r'runtime-prune-[0-9a-f]{32}', destination.parent.parent.name)):
+                    raise OSError('invalid decoder retirement destination')
+            if record['identity'] is None:
+                raise OSError('missing decoder runtime identity')
+            for identity in (record['identity'], record['tree']):
+                if identity is not None and (not isinstance(identity, list) or len(identity) != 2
+                                             or not all(type(n) is int for n in identity)):
+                    raise OSError('invalid decoder directory identity')
+            if record['base'] not in state['bases']:
+                raise OSError('decoder receipt lacks its base interpreter')
+        for key in state['bases']:
+            path = Path(key)
+            if path.parent != managed_python_root() or not versioned_python_folder(path):
+                raise OSError('decoder receipt names an unexpected base folder')
+
+    def _save(self, state):
+        self._validate(state)
+        body = json.dumps(state, sort_keys=True).encode()
+        if len(body) > _RECEIPT_BYTES:
+            raise OSError('decoder provisioning receipt exceeds its read bound')
+        publish_bytes(self.receipt, body)
+
+    @contextmanager
+    def _storage(self, state):
+        storage = access.storage_folder(state['sid'])
+        _check_storage(storage, _PREFIX + state['installation'])
+        with control_directory(storage):
+            binding = {'path': str(storage), 'identity': access.identity(storage)}
+            if state['storage'] is None:
+                state['storage'] = binding  # The directory identity first exists after profile creation.
+                self._save(state)
+            elif state['storage'] != binding:
+                raise OSError('decoder profile storage was rebound')
+            yield storage, binding['identity']
+
+    @staticmethod
+    def _revoke(tree, record, sid):
+        if tree.present(record['tree']):
+            access.apply_entry(tree.root, record['tree'], sid, remove=True)
+
+    def _manifest_path(self, record):
+        return self.pool / ('decoder-tree-' + record['enrollment'] + '.json')
+
+    def select(self, runtime, *, first=False, full=True):
+        """Return the enrolled reader's launcher after repairing its private copy and access."""
+        with self._locked(create=first) as state:
+            if state is None and not first:
+                return
+            from daecore.security.key_material import home_identity
+
+            if runtime is None:
+                runtime = read_runtime_pointer(self.home / 'runtime' / 'current')
+                if runtime is None:
+                    raise OSError('decoder installation has no selected runtime')
+            runtime = Path(runtime).absolute()
+            enrollment, runtime_id, base_exe = _layout(self.home, runtime)
+            base = base_exe.parent
+            installation = home_identity(home=self.home)
+            if installation is None or (state is not None and state['installation'] != installation):
+                raise OSError('decoder installation has no matching Daecore home identity')
+            if state is None:
+                name = _PREFIX + installation
+                sid = _sid(name)
+                if access.profile_exists(name, sid):
+                    raise OSError('new decoder profile name already exists')
+                state = dict(installation=installation, home=str(self.home), sid=sid, phase='active',
+                             access_mask=access.READ_EXECUTE, storage=None, runtimes={}, bases={})
+            if state['phase'] != 'active':
+                raise OSError('decoder profile removal is pending')
+            before = json.dumps(state, sort_keys=True)
+            name, sid = _PREFIX + state['installation'], state['sid']
+            prior = state['runtimes'].get(runtime.name)
+            if prior and (prior['enrollment'] != enrollment or prior['identity'] != runtime_id
+                          or prior['base'] != str(base)):
+                raise OSError('decoder runtime enrollment was rebound')
+            tree = DecoderTree(runtime)
+            record = prior or dict(enrollment=enrollment, identity=runtime_id, base=str(base), tree=None)
+            tree.present(record['tree'])
+            record.pop('retiring', None)
+            state['runtimes'][runtime.name] = record
+            base_id = access.identity(base)
+            if str(base) not in state['bases']:
+                access.apply_entry(base, base_id, sid, fresh=True)
+                state['bases'][str(base)] = base_id
+            elif state['bases'][str(base)] != base_id:
+                raise OSError('decoder base interpreter was rebound')
+            if before != json.dumps(state, sort_keys=True):
+                self._save(state)
+            manifest_path = self._manifest_path(record)
+            manifest = None
+            if prior and not full:
+                try:
+                    manifest = read_control_bytes(manifest_path, max_bytes=_MANIFEST_BYTES)
+                except FileNotFoundError:
+                    pass  # Publication stopped before the verified manifest became durable.
+            with tree.replacement(runtime_id, record['tree'], manifest=manifest) as staged:
+                if staged is not None:
+                    if tree.present(record['tree']):
+                        self._revoke(tree, record, sid)
+                        tree.root.rename(staged.parent / 'previous')
+                    record['tree'] = access.identity(staged)
+                    # A crash on either side of the rename leaves a missing or identifiable complete copy.
+                    self._save(state)
+                    staged.rename(tree.root)
+                if staged is not None or manifest is None:
+                    metadata = tree.manifest()
+                    if len(metadata) > _MANIFEST_BYTES:
+                        raise OSError('private decoder manifest exceeds its read bound')
+                    publish_bytes(manifest_path, metadata)
+            if not access.profile_exists(name, sid):
+                if state['storage'] is not None:
+                    previous = Path(state['storage']['path'])
+                    if previous.parent.exists():
+                        if access.identity(previous) != state['storage']['identity']:
+                            raise OSError('unregistered decoder storage belongs to an unknown generation')
+                    else:
+                        state['storage'] = None
+                        self._save(state)
+                # The OS can name the storage directory only after creating the profile.
+                profiles.create_decoder_profile(name)
+            with self._storage(state) as (storage, object_id):
+                access.restrict_storage(storage, object_id, sid)
+            access.apply_entry(base, base_id, sid)
+            access.apply_entry(tree.root, record['tree'], sid)
+            return partial(profiles.spawn_decoder, base_exe, tree.entry, (tree.root,), name)
+
+    def retiring(self, runtime, destination):
+        """Bind the runtime-prune owner's destination before it moves the runtime with its private tree."""
+        with self._locked() as state:
+            if state is None or runtime.name not in state['runtimes']:
+                return
+            prior = state['runtimes'][runtime.name]
+            if runtime.parent != self.home / 'runtime' or access.identity(runtime) != prior['identity']:
+                raise OSError('decoder retirement target changed')
+            prior['retiring'] = str(destination)
+            self._save(state)
+
+    def retire(self, runtime, destination):
+        """Finish under the exclusive pin, on either side of a restart after detachment."""
+        with self._locked() as state:
+            if state is None or runtime.name not in state['runtimes']:
+                return
+            prior = state['runtimes'][runtime.name]
+            if runtime.parent != self.home / 'runtime' or prior.get('retiring') != str(destination):
+                raise OSError('decoder retirement lacks its recorded destination')
+            self._revoke_runtime(destination, prior, state['sid'])
+            self._manifest_path(prior).unlink(missing_ok=True)
+            del state['runtimes'][runtime.name]
+            if all(item['base'] != prior['base'] for item in state['runtimes'].values()):
+                access.apply_entry(Path(prior['base']), state['bases'][prior['base']], state['sid'], remove=True)
+                del state['bases'][prior['base']]
+            self._save(state)
+
+    def _revoke_runtime(self, path, record, sid):
+        with control_directory(path):
+            if access.identity(path) != record['identity']:
+                raise OSError('decoder removal target was rebound')
+            self._revoke(DecoderTree(path), record, sid)
+
+    def uninstall(self):
+        """Revoke access while the control receipt still exists, even when runtime deletion is deferred."""
+        with self._locked() as state:
+            if state is None:
+                return
+            state['phase'] = 'removing'
+            self._save(state)
+            for name, record in state['runtimes'].items():
+                runtime = self.home / 'runtime' / name
+                if 'retiring' in record:
+                    destination = Path(record['retiring'])
+                    try:
+                        destination.lstat()
+                    except FileNotFoundError:
+                        pass  # The runtime-prune rename never happened.
+                    else:
+                        runtime = destination
+                self._revoke_runtime(runtime, record, state['sid'])
+                self._manifest_path(record).unlink(missing_ok=True)
+            for base, identity in state['bases'].items():
+                access.apply_entry(Path(base), identity, state['sid'], remove=True)
+            name, sid = _PREFIX + state['installation'], state['sid']
+            if access.profile_exists(name, sid):
+                with self._storage(state):
+                    pass  # Windows must be able to delete the directory when the profile is removed.
+                profiles.delete_decoder_profile(name)
+            if access.profile_exists(name, sid):
+                raise OSError('decoder profile removal is incomplete')
+            if state['storage'] is not None and Path(state['storage']['path']).parent.exists():
+                raise OSError('Windows has not finished removing the decoder profile folder')
+            self.receipt.unlink()
+
+
+def repair_selected(home, *, full=False):
+    """A single unsuccessful repair is a reportable infrastructure fault. It does not set a machine level."""
+    try:
+        Installation(home).select(None, full=full)
+    except (OSError, RuntimeError) as error:
+        return str(error)
+    return None

@@ -80,6 +80,9 @@ LEAF_FOUNDATIONS = {
 # justified by a live edge (the reverse check enforces it); the comment names
 # the load-bearing dependency, not every file.
 ALLOWED: dict[str, set[str]] = {
+    # Runtime access enrollment journals its grants and operates the native decoder profile.
+    "(root):decoder_installation": {"_atomic_file", "decoder_tree", "document_extraction"},
+    "(root):decoder_tree": {"operation_files"},
     # Shared root helpers that reach managed work are not leaves. Every
     # module-level caller declares the dependency below.
     "(root):corpus_pause": {"_atomic_file"},

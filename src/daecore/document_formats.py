@@ -29,6 +29,17 @@ DOCUMENT_EXTRACTION_SUFFIXES: frozenset[str] = frozenset({
     ".pdf", ".html", ".htm", ".docx", ".pptx",
 })
 
+# Each format's installed distributions and the import directories shipped by each wheel.
+# Reader identity uses distribution names: with the decoder's class and contract they name the decoder, so a
+# new version of one re-reads that format's documents and nothing else. A private decoder installation copies
+# their import roots.
+READER_PACKAGES = {
+    'pdf': {'pypdf': ('pypdf',)},
+    'html': {'lxml': ('lxml',)},
+    'docx': {'python-docx': ('docx',), 'lxml': ('lxml',)},
+    'pptx': {'python-pptx': ('pptx',), 'lxml': ('lxml',)},
+}
+
 # Formats with an explicit parser dispatch contract. Parser support does not imply
 # automatic discovery: plain `.txt`, `.log`, HTML and structured records are
 # declared-source only.
@@ -55,6 +66,7 @@ __all__ = [
     "DOCUMENT_EXTRACTION_SUFFIXES",
     "PARSER_DOCUMENT_SUFFIXES",
     "PLAINTEXT_DOCUMENT_SUFFIXES",
+    "READER_PACKAGES",
     "TEXT_HEAD_BYTES",
     "text_format_refusal",
 ]
