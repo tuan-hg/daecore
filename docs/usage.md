@@ -120,13 +120,31 @@ file decision. If discovery left out a file made almost entirely of unreadable
 tokens, both reports show the `!` pattern to add to the workspace's ignore
 lines in `daecore.toml`. Run `daecore sync` to read it again.
 
-`daecore sources -w Cedar --review` lists suggested exclusions and shows why
-each file was flagged. A suggested folder pattern covers only flagged files
-in the current listing. An ignore pattern applies to discovered files. For a
-declared file the report names the declaration to narrow. Add `--json` to
+Each workspace shows its searchable files and passages. The first ten file or
+folder rows put problems first. A count below them tells you how many more
+there are. An out-of-date file still has searchable passages from its last
+good read. A file marked “not indexed yet” has none. A left-out file shows
+its reason and any available fix. Empty files share one counted line. Partial
+and recovered reads are informational. For an ignored path, `--path` shows
+the matching rule and where it came from.
+
+A fixable refusal or a file or folder still awaiting attention after 24 hours
+can make `sources` and Doctor exit with code 3. Suggestions, unreadable-token
+exclusions and files with no text are informational.
+
+Below the rows, each suggestion has its own file count. A file can have
+several suggestions. `daecore sources -w Cedar --review` lists suggested exclusions and shows why
+each file was flagged. Suggested patterns cover only flagged files in the
+current listing and leave cited files searchable. An ignore pattern applies
+to discovered files. For a declared file the report names its declaration. Add `--json` to
 read each group's file counts, evidence and memory citations. To see which
 files a set of patterns would exclude or keep, pass each pattern separately,
 for example `daecore sources -w Cedar --test-ignore "/drafts/" --test-ignore "/old.md"`.
+In Git Bash prefix the command with `MSYS_NO_PATHCONV=1` to keep the leading
+slashes. As in Git, a later pattern overrides an earlier one, but a `!`
+pattern cannot bring back a file whose folder is excluded: exclude the
+folder's contents (`/drafts/*`) instead of the folder. After saving the
+approved lines, run `daecore sync` to update search.
 
 To stop indexing a workspace, preview the removal, then approve it:
 

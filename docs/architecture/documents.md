@@ -36,9 +36,12 @@ rules. The review checks citations through linked project identities.
 `daecore sources --test-ignore` can preview a registered workspace before
 its index is serving. It reports the same file paths a build records.
 
-Private daemon health counts distinct flagged files per workspace. If one
-count fails, health keeps the other counts and names the affected workspace,
-the error class and the retry time.
+Daecore counts distinct flagged files per workspace in the background.
+`daecore status` and the agent's `health` tool show this count alongside
+out-of-date, not-indexed-yet and left-out files. With the service stopped,
+status counts files from the local index within its read deadline.
+If one review count fails, its value is unknown. The daemon's health
+observation records the affected workspace, error class and retry time.
 
 Recall can show up to three other files containing the exact ranked text. Its
 `also_in` count includes all distinct eligible workspace and path combinations,
