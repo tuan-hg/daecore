@@ -20,6 +20,7 @@ from daecore.operations.registry import (
 )
 from daecore.transfer.contracts import ExportOutcome, ImportOutcome
 from daecore.transfer.export_file import ExportCode
+from tests.term.shape import terminal_screen
 
 
 @pytest.fixture
@@ -155,7 +156,8 @@ def import_command(tmp_path, terminal, monkeypatch, capsys):
             refused = json.loads(streams.out)
             assert refused['refusal_code'] == expected_code
             return refused['detail']
-        return ' '.join((streams.out + streams.err).split())
+        # The screen as shown, with styles applied: a styled line break puts escape codes between words.
+        return ' '.join(' '.join(terminal_screen(streams.out + streams.err)).split())
 
     return homes, run
 
