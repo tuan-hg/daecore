@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import sys
-
 import pytest
 
 from daecore.documents import outline as outline_module
 from daecore.documents.outline import HeadingLocator, match_heading, outline_document
 from daecore.documents.slugs import SlugCounter, github_slug
+from tests._helpers.python_steps import python_steps
 
 # Captured from github-slugger 2.0.0 itself (its own `slug` and `BananaSlug`).
 _GITHUB_SLUGS = [
@@ -166,11 +165,7 @@ def _outline_work(count: int, monkeypatch) -> tuple[int, int]:
     counts of work, the same on any machine."""
     # Every section also holds a list-nested heading, which becomes an anchor.
     text = ''.join(f'## Section {number}\n\n- ### Nested {number}\n\n' for number in range(count))
-    steps = hashed = 0
-
-    def step(*_event):
-        nonlocal steps
-        steps += 1
+    hashed = 0
 
     def counted(digest):
         def counting(value, *rest):
@@ -179,24 +174,11 @@ def _outline_work(count: int, monkeypatch) -> tuple[int, int]:
             return digest(value, *rest)
         return counting
 
-    events = sys.monitoring.events
-    tool = next(tool for tool in (3, 4, sys.monitoring.PROFILER_ID) if sys.monitoring.get_tool(tool) is None)
     with monkeypatch.context() as patch:
         # Hashing runs in C, where steps cannot see it, so the text handed to it is counted too.
         patch.setattr(outline_module, 'fingerprint', counted(outline_module.fingerprint))
         patch.setattr(outline_module, 'word_fingerprint', counted(outline_module.word_fingerprint))
-        # A monitoring tool of its own leaves any coverage or debugging tracer running beside it.
-        sys.monitoring.use_tool_id(tool, 'outline-work')
-        try:
-            for event in (events.LINE, events.JUMP):
-                sys.monitoring.register_callback(tool, event, step)
-            sys.monitoring.set_events(tool, events.LINE | events.JUMP)
-            outline_document(text, markdown=True)
-        finally:
-            sys.monitoring.set_events(tool, 0)
-            for event in (events.LINE, events.JUMP):
-                sys.monitoring.register_callback(tool, event, None)
-            sys.monitoring.free_tool_id(tool)
+        steps = python_steps(lambda: outline_document(text, markdown=True), name='outline-work')
     return steps, hashed
 
 
