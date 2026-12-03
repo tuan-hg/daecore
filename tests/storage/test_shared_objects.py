@@ -36,7 +36,7 @@ def _root(catalog):
         return root.identity
 
 
-def test_reopening_checks_the_current_catalog_definitions_in_one_read(catalog, monkeypatch):
+def _catalog_statements(monkeypatch):
     from daecore.storage.index import shared_objects
 
     statements = []
@@ -48,6 +48,11 @@ def test_reopening_checks_the_current_catalog_definitions_in_one_read(catalog, m
         return conn
 
     monkeypatch.setattr(shared_objects, 'open_encrypted_db', traced)
+    return statements
+
+
+def test_reopening_checks_the_current_catalog_definitions_in_one_read(catalog, monkeypatch):
+    statements = _catalog_statements(monkeypatch)
     # Equivalent SQL may have different spelling. A same-named index over other columns is a fault.
     with closing(open_encrypted_db(catalog.path, KEY)) as writer:
         writer.execute('DROP INDEX retired_roots')
@@ -128,6 +133,89 @@ def test_creation_lease_protects_an_unpublished_descriptor(catalog, tmp_path):
     result = collect_roots(catalog, KEY)
     assert (result.retired, result.references_removed, result.roots_removed) == (1, 1, 1)
     assert _counts(catalog) == (0, 0, 0)
+
+
+def test_descriptor_copy_acquires_its_text_and_vector_references_in_one_commit(tmp_path, monkeypatch):
+    from daecore.storage.index import chunk_projection, connections
+    from daecore.storage.index.payloads import verify_payloads
+    from tests._helpers.chunks import projected_chunk
+
+    base = tmp_path / 'index.db'
+    with closing(connections.open_db(base)) as writer:
+        chunk_projection.init_schema(writer, embed_dim=3)
+        chunk_projection.insert_chunk(writer, chunk=projected_chunk('Exact payload'),
+                                      embedding=[1., 0., 0.], now_epoch=1)
+        writer.commit()
+    statements = _catalog_statements(monkeypatch)
+    copied = connections.snapshot_index_copy(base, base.with_name('copied.db'))
+    transactions = []
+    inserts = 0
+    for sql in statements:
+        if sql.startswith('INSERT OR IGNORE INTO root_objects'):
+            inserts += 1
+        elif sql == 'COMMIT' and inserts:
+            transactions.append(inserts)
+            inserts = 0
+    assert len(transactions) == 1
+    with closing(connections.open_db_readonly(copied)) as conn:
+        verify_payloads(conn)
+
+
+def test_windows_within_one_hold_link_in_one_commit_or_none(catalog):
+    with catalog.create_root() as source, catalog.create_root() as target:
+        first, second = source.put([b'first payload', b'second payload'])
+        statements = []
+        catalog._conn.set_trace_callback(statements.append)
+        try:
+            target.link([])
+            assert not statements
+            with pytest.raises(SchemaMismatchError, match='missing'):
+                target.link_batches(([first], [bytes(32)]))
+            with pytest.raises(SchemaMismatchError, match='missing'):
+                target.read([first])
+            statements.clear()
+            target.link_batches(([first], [second, first]))
+            assert statements.count('COMMIT') == 1
+            assert target.read([second, first]) == [b'second payload', b'first payload']
+        finally:
+            catalog._conn.set_trace_callback(None)
+
+
+def test_a_long_link_frees_the_catalog_between_holds(catalog, monkeypatch):
+    """Other catalog writers wait at most 5 s, so a long copy commits in turns and pauses between them; a missing
+    reference undoes only its own turn, and earlier turns stay with the root until it is collected."""
+    from daecore.storage.index import shared_objects
+
+    with catalog.create_root() as source, catalog.create_root() as target, catalog.create_root() as damaged:
+        first, second = source.put([b'first payload', b'second payload'])
+        events = []
+
+        class Clock:
+            """Every window outlasts a hold."""
+
+            @staticmethod
+            def monotonic():
+                events.append('read')
+                return events.count('read') * shared_objects._LINK_HOLD_SECONDS
+
+            @staticmethod
+            def sleep(seconds):
+                events.append(seconds)
+
+        statements = []
+        catalog._conn.set_trace_callback(statements.append)
+        try:
+            with monkeypatch.context() as patched:
+                patched.setattr(shared_objects, 'time', Clock)
+                target.link_batches(([first], [second]))
+                assert statements.count('COMMIT') == 2
+                assert events.count(shared_objects._LINK_YIELD_SECONDS) == 1
+                with pytest.raises(SchemaMismatchError, match='missing'):
+                    damaged.link_batches(([first], [bytes(32)]))
+        finally:
+            catalog._conn.set_trace_callback(None)
+        assert target.read([second, first]) == [b'second payload', b'first payload']
+        assert damaged.read([first]) == [b'first payload']
 
 
 def test_process_death_during_root_allocation_leaves_collectible_ownership(catalog):

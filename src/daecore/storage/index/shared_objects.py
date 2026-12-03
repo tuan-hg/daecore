@@ -29,6 +29,11 @@ from daecore.storage.database import open_encrypted_db
 from daecore.storage.index.errors import SchemaMismatchError
 
 BATCH_ROWS = 512
+# Linking a large index's references takes minutes, while other catalog writers wait at most 5 s for the write lock.
+# Windows therefore share one commit for at most the hold, then the lock stays free for longer than SQLite's
+# longest busy-retry step (100 ms), so a waiting writer gets its turn.
+_LINK_HOLD_SECONDS = 1.0
+_LINK_YIELD_SECONDS = 0.15
 _COLLECTION_BYTES = 8 << 20
 _MAX_COLLECTION_OBJECT_BYTES = 32 << 20
 _DDL = (
@@ -123,6 +128,13 @@ def _window(values: Iterable) -> list:
     if len(result) > BATCH_ROWS:
         raise ValueError(f'shared payload operations accept at most {BATCH_ROWS} entries per batch')
     return result
+
+
+def _reference_window(references: Iterable[bytes]) -> list[bytes]:
+    keys = _window(references)
+    if any(type(key) is not bytes or len(key) != 32 for key in keys):
+        raise ValueError('invalid shared retrieval payload reference')
+    return keys
 
 
 def path_locator(path: Path, parent: Path) -> str:
@@ -694,19 +706,33 @@ class Root:
 
     def link(self, references: Iterable[bytes]) -> None:
         """Reuse existing bytes without reading or copying their payloads."""
+        self.link_batches((references,))
+
+    def link_batches(self, batches: Iterable[Iterable[bytes]]) -> None:
+        """Protect a descriptor's references, reading one bounded window at a time.
+
+        Windows share a transaction for up to ``_LINK_HOLD_SECONDS``. A missing reference rolls back its own
+        transaction's links; links committed before it stay with the root until the root is collected, as with any
+        interrupted root.
+        """
         self._check()
-        keys = _window(references)
-        if any(type(key) is not bytes or len(key) != 32 for key in keys):
-            raise ValueError('invalid shared retrieval payload reference')
-        if not keys:
-            return
-        with self._catalog._transaction() as conn:
-            placeholders = ','.join('?' for _ in keys)
-            count = conn.execute(f'SELECT count(*) FROM objects WHERE digest IN ({placeholders})', keys).fetchone()[0]
-            if count != len(set(keys)):
-                raise SchemaMismatchError('Shared retrieval payload is missing; rebuild the search index.')
-            conn.execute('INSERT OR IGNORE INTO root_objects(root,digest) '
-                         f'SELECT ?,digest FROM objects WHERE digest IN ({placeholders})', (self.identity, *keys))
+        windows = (keys for keys in map(_reference_window, batches) if keys)
+        keys = next(windows, None)
+        while keys is not None:
+            with self._catalog._transaction() as conn:
+                release = time.monotonic() + _LINK_HOLD_SECONDS
+                while keys is not None:
+                    placeholders = ','.join('?' for _ in keys)
+                    count = conn.execute(f'SELECT count(*) FROM objects WHERE digest IN ({placeholders})', keys).fetchone()[0]
+                    if count != len(set(keys)):
+                        raise SchemaMismatchError('Shared retrieval payload is missing; rebuild the search index.')
+                    conn.execute('INSERT OR IGNORE INTO root_objects(root,digest) '
+                                 f'SELECT ?,digest FROM objects WHERE digest IN ({placeholders})', (self.identity, *keys))
+                    keys = next(windows, None)
+                    if time.monotonic() >= release:
+                        break
+            if keys is not None:
+                time.sleep(_LINK_YIELD_SECONDS)
 
     def read(self, references: Iterable[bytes]) -> list[bytes]:
         """Read a bounded batch in request order, refusing missing or corrupt bytes."""

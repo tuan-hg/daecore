@@ -233,8 +233,7 @@ def snapshot_index_copy(
 
                 catalog = owner.catalog
                 protection = ownership.enter_context(catalog.create_root(target))
-                for references in reference_batches(conn):
-                    protection.link(references)
+                protection.link_batches(reference_batches(conn))
                 destination.execute('UPDATE shared_payloads SET catalog=?,root=? WHERE id=1',
                                     (path_locator(catalog.path, target.parent), protection.identity))
             destination.commit()
