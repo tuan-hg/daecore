@@ -41,3 +41,23 @@ unattended run. Check the result and `daecore sources -v`.
 `daecore status --watch` observes ongoing work. Stopping the view stops only
 the view. If an operation fails, read its reported recovery state before
 retrying; continue with [diagnosis](diagnose.md) when the cause is unclear.
+
+## Review a workspace for cleanup
+
+1. Read `daecore sources -w WORKSPACE --review --json`. Inspect the signals,
+   matching passages and memory citations. Open files when the evidence is
+   insufficient to decide what to keep.
+2. Propose the fewest ignore lines that cover the intended discovered files.
+   A declared file requires a change to its declaration.
+3. Test all the lines together with `daecore sources -w WORKSPACE --json --test-ignore '/drafts/'`,
+   quoting each pattern and repeating `--test-ignore` for each line. In Git Bash,
+   prefix the command with `MSYS_NO_PATHCONV=1` so a leading slash stays literal.
+   Show the exact lines, the files
+   they exclude and which of those files a memory cites. If the test selects
+   unintended files, narrow the lines and test again.
+4. Back up `daecore.toml`. Write the tested lines into the workspace's
+   ignore stanza only after the operator approves them. As in Git, a later line
+   overrides an earlier one, so append the lines after any `!` line they must
+   override. A `!` line cannot bring back a file whose folder is excluded: to keep
+   one file of a folder, exclude the folder's contents (`/drafts/*`), not the
+   folder. Search reflects the change after the next sync. Never delete a file.
