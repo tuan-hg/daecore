@@ -14,6 +14,7 @@ from daecore.documents.native import (
     NativeResultRefused,
     read_native,
 )
+from tests._helpers.python_steps import python_steps
 
 _DIGEST = hashlib.sha256(b'the captured file').digest()
 
@@ -212,16 +213,20 @@ def test_text_over_its_limit_is_refused_by_the_parent_and_stopped_in_the_decoder
         NativeBuilder('pdf').block('paragraph', ['x' * len(wire['text'])], {'page': 1})
 
 
-@pytest.mark.perf
-def test_a_long_table_with_spanning_cells_is_built_in_time():
-    """Covered cells are found by row, so a long table's cost grows with its size, not with its square."""
-    import time
-
+def _table_steps(count: int) -> int:
+    """The Python steps of building a ``count``-row table in which every other row starts a two-row cell."""
     builder = NativeBuilder('html')
-    rows = [[Cell(['Group'], rows=2), Cell([f'{n}'])] if n % 2 == 0 else [Cell([f'{n}'])] for n in range(20_000)]
-    started = time.perf_counter()
-    builder.table(rows, {'block': 1})
-    assert time.perf_counter() - started < 1.0
+    rows = [[Cell(['Group'], rows=2), Cell([f'{n}'])] if n % 2 == 0 else [Cell([f'{n}'])] for n in range(count)]
+    return python_steps(lambda: builder.table(rows, {'block': 1}), name='table-work')
+
+
+def test_a_long_table_with_spanning_cells_takes_linear_work():
+    """Covered cells are found by row, so a long table's work grows with its size, not with its square."""
+    # Four times the rows takes four times the Python steps (4.0 here). Counting, not timing, keeps a busy machine
+    # from changing the answer: finding each row's covered cells among all placed cells took 14.9 times the steps.
+    _table_steps(10)
+    small, large = _table_steps(2_000), _table_steps(8_000)
+    assert large / small < 5
 
 
 def test_past_the_note_bound_a_note_adds_to_its_reasons_note_with_no_place(monkeypatch):
