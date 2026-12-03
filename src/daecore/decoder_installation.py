@@ -19,7 +19,6 @@ from daecore.relay_support.runtime_selection import (
     venv_base_python,
 )
 
-_PREFIX = 'Daecore.Decoder.'
 _RECEIPT = 'decoder-access.json'
 _RECEIPT_BYTES = 1 << 20
 _MANIFEST_BYTES = 8 << 20
@@ -61,10 +60,14 @@ def _layout(home, runtime):
 class Installation:
     """One durable namespace for all retained runtimes of this installation."""
 
-    def __init__(self, home):
+    def __init__(self, home, *, profile_prefix='Daecore.Decoder.'):
         self.home = Path(home).absolute()
+        self._profile_prefix = profile_prefix
         self.pool = runtime_use.runtime_control_directory(self.home)
         self.receipt = self.pool / _RECEIPT
+
+    def _profile_name(self, installation):
+        return self._profile_prefix + installation
 
     @contextmanager
     def _locked(self, *, create=False):
@@ -98,12 +101,12 @@ class Installation:
 
         if (not isinstance(state, dict) or Path(state['home']) != self.home
                 or not re.fullmatch(r'[0-9a-f]{32}', state.get('installation', ''))
-                or state.get('sid') != _sid(_PREFIX + state['installation'])
+                or state.get('sid') != _sid(self._profile_name(state['installation']))
                 or state.get('access_mask') != access.READ_EXECUTE
                 or state.get('phase') not in {'active', 'removing', 'relocating'}):
             raise OSError('decoder provisioning receipt does not identify this installation')
         if state['storage'] is not None:
-            _check_storage(Path(state['storage']['path']), _PREFIX + state['installation'])
+            _check_storage(Path(state['storage']['path']), self._profile_name(state['installation']))
         for name, record in state['runtimes'].items():
             root = self.home / 'runtime' / name
             if (root.name != name or not runtime_use.is_managed_runtime_location(root)
@@ -138,7 +141,7 @@ class Installation:
     @contextmanager
     def _storage(self, state):
         storage = access.storage_folder(state['sid'])
-        _check_storage(storage, _PREFIX + state['installation'])
+        _check_storage(storage, self._profile_name(state['installation']))
         with control_directory(storage):
             binding = {'path': str(storage), 'identity': access.identity(storage),
                        'profile_folder': access.identity(storage.parent)}
@@ -173,11 +176,10 @@ class Installation:
                 raise OSError('document reader enrollment is unavailable')
             return self._program(base, tree, state, enrollment)
 
-    @staticmethod
-    def _program(base, tree, state, enrollment):
+    def _program(self, base, tree, state, enrollment):
         from daecore.document_extraction.level_probe import ProbeProgram
 
-        return ProbeProgram(base, tree.entry, (tree.root,), _PREFIX + state['installation'],
+        return ProbeProgram(base, tree.entry, (tree.root,), self._profile_name(state['installation']),
                             Path(state['storage']['path']), enrollment)
 
     def select(self, runtime, *, first=False, full=True):
@@ -202,7 +204,7 @@ class Installation:
             if installation is None or (state is not None and state['installation'] != installation):
                 raise OSError('decoder installation has no matching Daecore home identity')
             if state is None:
-                name = _PREFIX + installation
+                name = self._profile_name(installation)
                 sid = _sid(name)
                 if access.profile_exists(name, sid):
                     raise OSError('new decoder profile name already exists')
@@ -211,7 +213,7 @@ class Installation:
             if state['phase'] != 'active':
                 raise OSError('decoder profile removal is pending')
             before = json.dumps(state, sort_keys=True)
-            name, sid = _PREFIX + state['installation'], state['sid']
+            name, sid = self._profile_name(state['installation']), state['sid']
             prior = state['runtimes'].get(runtime.name)
             if prior and (prior['enrollment'] != enrollment or prior['identity'] != runtime_id
                           or prior['base'] != str(base)):
@@ -339,7 +341,7 @@ class Installation:
             self._manifest_path(record).unlink(missing_ok=True)
         for base, identity in state['bases'].items():
             access.apply_entry(Path(base), identity, state['sid'], remove=True)
-        name, sid = _PREFIX + state['installation'], state['sid']
+        name, sid = self._profile_name(state['installation']), state['sid']
         if access.profile_exists(name, sid):
             try:
                 with self._storage(state):

@@ -65,7 +65,7 @@ def installs(tmp_path_factory, monkeypatch):
             root = pool.base / name / 'program'
             root.mkdir(parents=True)
             with monkeypatch.context() as patch:
-                patch.setattr(provision, '_PREFIX', pool.prefix)
+                patch.setattr(provision, 'Installation', partial(provision.Installation, profile_prefix=pool.prefix))
                 patch.setenv('LOCALAPPDATA', str(root / 'local'))
                 home = root / 'home'
                 seed.rename(home)
@@ -250,8 +250,7 @@ def test_unsafe_target_precedes_external_change(tmp_path, monkeypatch):
     from _daecore_entry import managed_python_root
 
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local'))
-    monkeypatch.setattr(provision, '_PREFIX', 'DaecoreTest.')
-    owner = provision.Installation(tmp_path / 'home')
+    owner = provision.Installation(tmp_path / 'home', profile_prefix='DaecoreTest.')
     root, _, _ = runtime(owner.home, 'first')
     (root / 'pyvenv.cfg').write_text(f'home = {managed_python_root()}')
     with pytest.raises(OSError, match='base interpreter'):
@@ -378,22 +377,24 @@ def test_relocation_reenrolls_the_surviving_home(installs, monkeypatch, moved_by
 
 @pytest.mark.parametrize('rebound', [False, True])
 def test_retry_after_registration_disappears_checks_profile_folder_identity(tmp_path, monkeypatch, rebound):
+    from daecore.runtime_use import ensure_runtime_control_pool
+
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local'))
-    owner = provision.Installation(tmp_path / 'home')
+    owner = provision.Installation(tmp_path / 'home', profile_prefix='DaecoreTest.')
     owner.home.mkdir()
     name = 'a' * 32
     sid = 'S-1-15-2-42'
     monkeypatch.setattr(provision.profiles, 'decoder_profile_sid', lambda _: sid)
     monkeypatch.setattr(provision.access, 'profile_exists', lambda *_: False)
-    profile = tmp_path / 'Packages' / (provision._PREFIX + name)
+    profile = tmp_path / 'Packages' / ('DaecoreTest.' + name)
     storage = profile / 'AC'
     storage.mkdir(parents=True)
     receipt = dict(installation=name, home=str(owner.home), sid=sid, phase='removing', runtimes={}, bases={},
                    access_mask=provision.access.READ_EXECUTE,
                    storage=dict(path=str(storage), identity=provision.access.identity(storage),
                                 profile_folder=provision.access.identity(profile)))
-    with owner._locked(create=True):
-        owner._save(receipt)
+    ensure_runtime_control_pool(owner.pool, owner.home)
+    owner.receipt.write_bytes(json.dumps(receipt).encode())
     if rebound:
         profile.rename(profile.with_name('original'))
         profile.mkdir()
