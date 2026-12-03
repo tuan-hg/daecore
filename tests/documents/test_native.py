@@ -122,6 +122,8 @@ NEAR_MISSES = {
     'a copied cell before its authored cell': lambda w: w['units'][2]['cells'][2].update(inherited=True),
     'a link leaving its unit': lambda w: w['links'][0].update(end=w['units'][2]['start'] + 1),
     'a link before the one before it': lambda w: w['links'].append(dict(w['links'][0], start=0, end=1)),
+    'a link overlapping the one before it': lambda w: w['links'].append(
+        dict(w['links'][0], start=w['links'][0]['start'] + 1)),
     'a link with a control character': _set(['links', 0, 'target'], 'guide\x07.pdf'),
     'a link with half a character': _set(['links', 0, 'target'], 'guide\ud800.pdf'),
     'a link with a tab': _set(['links', 0, 'target'], 'gu\tide.pdf'),

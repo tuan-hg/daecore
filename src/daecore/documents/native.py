@@ -459,12 +459,13 @@ def read_native(wire, *, format: str, input_digest: bytes, options: Mapping[str,
 
     starts = [u.span.start for u in units]
     links = []
-    previous_start = 0
+    previous_end = 0
     for raw in _list(wire['links'], LINKS, 'links'):
         link = _keys(raw, {'start', 'end', 'target'}, set(), 'link')
-        start = _int(link['start'], previous_start, size, 'link start')
+        # Links are units of one kind: each starts at or after the end of the one before, so none overlap.
+        start = _int(link['start'], previous_end, size, 'link start')
         end = _int(link['end'], start + 1, size, 'link end')
-        previous_start = start
+        previous_end = end
         owner = bisect_right(starts, start) - 1
         if owner < 0 or end > units[owner].span.end:
             _refuse('a link leaves its unit')
