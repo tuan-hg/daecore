@@ -12,10 +12,12 @@ from __future__ import annotations
 import os
 import stat
 from collections.abc import Callable, Iterable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import exception_text, file_probe
+from daecore._survey_store import WINDOW, scratch_database
 
 # Safety limits, not eligibility rules: crossing one makes the traversal
 # incomplete and callers must refuse publication. Cost grows with the folders
@@ -274,6 +276,8 @@ def _leads_elsewhere(entry: os.DirEntry) -> bool:
     Only such a directory can resolve outside the folder that lists it; the
     answer comes from the listing itself, so ordinary folders cost nothing.
     """
+    if isinstance(entry, _SpilledEntry):
+        return entry.kind == 'link'
     try:
         if entry.is_symlink():
             return True
@@ -424,33 +428,93 @@ class _Walk:
         return WalkOutcome(TraversalResult(files=tuple(self.files), report=report), self.raised)
 
 
-def _listed(physical: str, rel_path: str, listing: dict) -> list[os.DirEntry] | None:
-    """A folder's entries in a stable order, read once for every caller listing it; None when none can use them.
+class _SpilledEntry:
+    """The same directory-entry classification that the in-memory listing exposes."""
 
-    A caller whose walk ends while the folder is read leaves ``listing``.
-    """
+    def __init__(self, folder, name, kind, error):
+        self.name, self.path = name, os.path.join(folder, name)
+        self.kind, self.error = kind, error
+
+    def is_dir(self, *, follow_symlinks):
+        if self.error is not None:
+            raise self.error
+        return self.kind in ('folder', 'link')
+
+    def is_file(self, *, follow_symlinks):
+        return self.kind == 'file'
+
+
+class _SpilledListing:
+    def __init__(self, conn, folder, *, names_only):
+        self.conn, self.folder, self.names_only = conn, folder, names_only
+        self.errors = {}
+        conn.execute('CREATE TABLE names(folded TEXT,name TEXT,kind TEXT,PRIMARY KEY(folded,name)) WITHOUT ROWID')
+
+    def add(self, entries):
+        def records():
+            for entry in entries:
+                kind = 'other'
+                if not self.names_only:
+                    try:
+                        if entry.is_dir(follow_symlinks=True):
+                            kind = 'link' if _leads_elsewhere(entry) else 'folder'
+                        elif entry.is_file(follow_symlinks=True):
+                            kind = 'file'
+                    except OSError as exc:
+                        self.errors[entry.name] = exc.with_traceback(None)
+                yield _normal_name(entry.name), entry.name, kind
+
+        self.conn.executemany('INSERT INTO names VALUES(?,?,?)', records())
+
+    def __iter__(self):
+        return (_SpilledEntry(self.folder, name, kind, self.errors.get(name)) for name, kind in self.conn.execute(
+            'SELECT name,kind FROM names ORDER BY folded,name'))
+
+
+def _listed(physical: str, rel_path: str, listing: dict, scope):
+    """List once for all observers. Spill a high-fanout folder in sorted windows."""
     try:
         with os.scandir(physical) as iterator:
-            entries: list[os.DirEntry] = []
+            entries = []
+            count, spilled = 0, None
+            limit = min(walk.entry_limit for walk in listing)
+            cancellable = [walk for walk in listing if walk.rules.cancelled is not None]
+
             for entry in iterator:
-                for walk in [walk for walk in listing if walk.stopped(rel_path)]:
-                    if walk.raised is None:
-                        walk.note(rel_path, 'TraversalCancelled', True, 'cancelled')
-                    del listing[walk]
-                for walk in [walk for walk in listing if len(entries) >= walk.entry_limit]:
-                    walk.end('TraversalEntryLimitExceeded', rel_path, 'TraversalEntryLimitExceeded', 'limit')
-                    del listing[walk]
+                for walk in tuple(cancellable):
+                    if walk.stopped(rel_path):
+                        if walk.raised is None:
+                            walk.note(rel_path, 'TraversalCancelled', True, 'cancelled')
+                        del listing[walk]
+                        cancellable.remove(walk)
+                if count >= limit:
+                    for walk in tuple(listing):
+                        if count >= walk.entry_limit:
+                            walk.end('TraversalEntryLimitExceeded', rel_path, 'TraversalEntryLimitExceeded', 'limit')
+                            del listing[walk]
+                            if walk in cancellable:
+                                cancellable.remove(walk)
+                    limit = min((walk.entry_limit for walk in listing), default=0)
                 if not listing:
                     return None
                 try:
                     entry.name.encode('utf-8')
                 except UnicodeError:
-                    # A hole in this folder's listing; its other names are still listed.
                     for walk in listing:
                         walk.note(rel_path, 'a name that cannot be encoded', True, 'hole',
                                   error='TraversalNameEncodingError')
                     continue
                 entries.append(entry)
+                count += 1
+                if len(entries) == WINDOW:
+                    if spilled is None:
+                        spilled = _SpilledListing(scratch_database(scope), physical,
+                                                  names_only=all(w.rules.listed_names for w in listing))
+                    spilled.add(entries)
+                    entries.clear()
+            if spilled is not None:
+                spilled.add(entries)
+                return spilled
             entries.sort(key=lambda entry: (_normal_name(entry.name), entry.name))
             return entries
     except OSError as exc:
@@ -524,52 +588,53 @@ def walk_shared(
                 listing[walk] = entered
         if not listing:
             continue
-        entries = _listed(current_physical, current_rel, listing)
-        if entries is None:
-            continue
-        for walk in tuple(listing):
-            if walk.rules.listed_names is not None:
-                if walk.error is None:
-                    walk.call(walk.rules.listed_names, (entry.name for entry in entries))
-                del listing[walk]
+        with ExitStack() as scope:
+            entries = _listed(current_physical, current_rel, listing, scope)
+            if entries is None:
+                continue
+            for walk in tuple(listing):
+                if walk.rules.listed_names is not None:
+                    if walk.error is None:
+                        walk.call(walk.rules.listed_names, (entry.name for entry in entries))
+                    del listing[walk]
 
-        child_directories = []
-        for entry in entries:
-            entry_rel = f'{current_rel}/{entry.name}' if current_rel else entry.name
-            listing = {walk: ancestors for walk, ancestors in listing.items() if not walk.stopped(entry_rel)}
-            if not listing:
-                break
-            try:
-                is_directory = entry.is_dir(follow_symlinks=True)
-                is_file = (
-                    False
-                    if is_directory
-                    else entry.is_file(follow_symlinks=True)
-                )
-            except OSError as exc:
+            child_directories = []
+            for entry in entries:
+                entry_rel = f'{current_rel}/{entry.name}' if current_rel else entry.name
+                listing = {walk: ancestors for walk, ancestors in listing.items() if not walk.stopped(entry_rel)}
+                if not listing:
+                    break
+                try:
+                    is_directory = entry.is_dir(follow_symlinks=True)
+                    is_file = (
+                        False
+                        if is_directory
+                        else entry.is_file(follow_symlinks=True)
+                    )
+                except OSError as exc:
+                    for walk in listing:
+                        walk.note(entry_rel, f'unreadable: {exception_text.error_kind(exc)}', True, 'unexamined',
+                                  error=exception_text.type_name(exc))
+                    continue
+
+                if is_directory:
+                    inside = {walk: ancestors for walk, ancestors in listing.items()
+                              if walk.descends(entry.name, entry_rel, current_depth)}
+                    if inside:
+                        child_directories.append((entry.path, entry_rel, current_depth + 1, _leads_elsewhere(entry),
+                                                  inside))
+                    continue
+                if not is_file:
+                    continue
+                resolved: list[str] = []
+
+                def identity(entry: os.DirEntry = entry, resolved: list[str] = resolved) -> str:
+                    if not resolved:
+                        resolved.append(_resolved_path_identity(entry.path))
+                    return resolved[0]
+
                 for walk in listing:
-                    walk.note(entry_rel, f'unreadable: {exception_text.error_kind(exc)}', True, 'unexamined',
-                              error=exception_text.type_name(exc))
-                continue
-
-            if is_directory:
-                inside = {walk: ancestors for walk, ancestors in listing.items()
-                          if walk.descends(entry.name, entry_rel, current_depth)}
-                if inside:
-                    child_directories.append((entry.path, entry_rel, current_depth + 1, _leads_elsewhere(entry),
-                                              inside))
-                continue
-            if not is_file:
-                continue
-            resolved: list[str] = []
-
-            def identity(entry: os.DirEntry = entry, resolved: list[str] = resolved) -> str:
-                if not resolved:
-                    resolved.append(_resolved_path_identity(entry.path))
-                return resolved[0]
-
-            for walk in listing:
-                walk.take(entry, entry_rel, identity)
+                    walk.take(entry, entry_rel, identity)
 
         # The stack is LIFO; reverse to visit the sorted first directory first.
         stack.extend(reversed(child_directories))

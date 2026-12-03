@@ -8,8 +8,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import namedtuple
 from collections.abc import Iterator
-from dataclasses import astuple, dataclass, field, fields, replace
+from dataclasses import astuple, dataclass, field, fields
 from functools import cached_property
 from pathlib import Path
 
@@ -267,6 +268,9 @@ class RecordedMembership:
 
 
 _FILE_COLUMNS = tuple(field.name for field in fields(LedgerFile))
+# The survey walks every row. A tuple view gives it named fields without constructing a
+# frozen record for every unchanged file. Only rows retained by callers become LedgerFiles.
+_ScanRow = namedtuple('_ScanRow', _FILE_COLUMNS)
 _RECHECK = _FILE_COLUMNS.index('recheck')
 _WORKSPACE_COLUMNS = tuple(field.name for field in fields(LedgerWorkspace))
 # What a row can be owed for a loss: proven, waiting for a look that can prove it, or held by a guard.
@@ -372,17 +376,27 @@ def clear_all(conn) -> None:
     conn.execute('DELETE FROM ledger_workspaces')
 
 
-def _file(row) -> LedgerFile:
-    return replace(LedgerFile(*tuple(row)), recheck=bool(row[_RECHECK]))
+def file_record(row) -> LedgerFile:
+    values = list(row)
+    values[_RECHECK] = bool(values[_RECHECK])
+    return LedgerFile(*values)
+
+
+def iter_files(conn, workspace_id: str) -> Iterator[_ScanRow]:
+    """Stream one snapshot of the workspace's ledger in path order."""
+    cursor = conn.execute(
+        f"SELECT {', '.join(_FILE_COLUMNS)} FROM ledger_files WHERE workspace_id = ? ORDER BY source_path",
+        (workspace_id,),
+    )
+    try:
+        yield from map(_ScanRow._make, cursor)
+    finally:
+        cursor.close()
 
 
 def read_files(conn, workspace_id: str) -> dict[str, LedgerFile]:
-    """A workspace's rows by path, for the checks that compare the ledger with the tables it will replace."""
-    rows = conn.execute(
-        f"SELECT {', '.join(_FILE_COLUMNS)} FROM ledger_files WHERE workspace_id = ? ORDER BY source_path",
-        (workspace_id,),
-    ).fetchall()
-    return {row[1]: _file(row) for row in rows}
+    """A workspace's rows by path, for callers that need random access to a whole snapshot."""
+    return {row.source_path: file_record(row) for row in iter_files(conn, workspace_id)}
 
 
 def holds_files(conn, workspace_id: str) -> bool:
@@ -408,6 +422,14 @@ def unmarked_files(conn, workspace_id: str, source_name: str | None = None, *, l
 _DUE = ("(pending = 'withdraw' OR (pending = 'read' AND "
         "(next_attempt_at IS NULL OR julianday(next_attempt_at) <= julianday(?))))")
 _PAGE_SIZE = 32
+
+
+def first_queued_read(conn, workspace_id: str, now: str) -> str | None:
+    """A runnable read already in the ledger before a scheduled listing begins."""
+    row = conn.execute(
+        f"SELECT source_path FROM ledger_files WHERE workspace_id=? AND pending='read' AND {_DUE} "
+        "ORDER BY source_path LIMIT 1", (workspace_id, now)).fetchone()
+    return row[0] if row else None
 
 
 def due_files(conn, workspace_id: str, now: str) -> Iterator[list[str]]:
@@ -476,7 +498,7 @@ def read_file(conn, workspace_id: str, source_path: str, *, due_at: str | None =
         f"SELECT {', '.join(_FILE_COLUMNS)} FROM ledger_files WHERE workspace_id = ? AND source_path = ?{due}",
         (workspace_id, source_path) if due_at is None else (workspace_id, source_path, due_at),
     ).fetchone()
-    return None if row is None else _file(row)
+    return None if row is None else file_record(row)
 
 
 def passage_faults(conn):
@@ -669,6 +691,9 @@ __all__ = [
     'delete_file',
     'due_files',
     'due_page',
+    'file_record',
+    'first_queued_read',
+    'iter_files',
     'file_ledger_faults',
     'holds_files',
     'init_file_ledger',

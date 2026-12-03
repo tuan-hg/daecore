@@ -238,3 +238,62 @@ def test_a_callback_that_raises_ends_only_its_callers_walk(tree):
     assert read[-1] == 'a/one.md' and documents.result() == documents_alone
     with pytest.raises(PermissionError):
         walk_files(tree, recursive=True, preserve_aliases=True, keep_file=keep)
+
+def test_large_survey_releases_observations_and_preserves_full_path_order(tmp_path, monkeypatch):
+    from weakref import WeakValueDictionary
+
+    from daecore import eligibility
+    from daecore.ignore_policy import WorkspaceIgnore
+    from daecore.source_capture import file_identity
+
+    # A depth-first walk encounters a/b before a-c. Both must match their own ledger keys.
+    folder = tmp_path / 'a'
+    folder.mkdir()
+    (tmp_path / 'z').mkdir()
+    keys = ['a-c.md', *(f'a/{i}.md' for i in range(1100)), *(f'z/{i}.md' for i in range(25))]
+    for key in keys:
+        (tmp_path / key).write_bytes(b'x')
+    observation = eligibility.Observed
+    live = WeakValueDictionary()
+    peak = 0
+
+    def count(*args):
+        nonlocal peak
+        fact = observation(*args)
+        live[id(fact)] = fact
+        peak = max(peak, len(live))
+        return fact
+
+    monkeypatch.setattr(eligibility, 'Observed', count)
+    survey = eligibility.survey_workspace(tmp_path, discovers=True, ignore_rules=WorkspaceIgnore(tmp_path))
+    assert survey.complete
+    for key in keys:
+        seen = survey.ownership(key).file
+        info = (tmp_path / key).stat()
+        assert (seen.size, seen.mtime_ns, seen.identity) == (1, info.st_mtime_ns, file_identity(info))
+    assert peak < len(keys) // 2
+    assert [key for key, _, _ in survey.entries()] == sorted(keys)
+
+
+def test_large_approval_survey_needs_no_core_or_scratch_file(tmp_path, monkeypatch):
+    import sys
+    import tempfile
+    from types import SimpleNamespace
+
+    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+    from daecore.workspace.intake import WorkspaceApproval
+
+    root, scratch = tmp_path / 'workspace', tmp_path / 'temporary'
+    root.mkdir()
+    scratch.mkdir()
+    names = {f'private-{n}.md' for n in range(1100)}
+    for name in names:
+        (root / name).write_bytes(b'x')
+    monkeypatch.setitem(sys.modules, 'daecore_core', None)
+    monkeypatch.setattr(tempfile, 'tempdir', str(scratch))
+    workspace = CandidateWorkspace(SimpleNamespace(workspace_id='ws-a', root_path=str(root)), None,
+                                   SimpleNamespace(sources=(), ignore_patterns=(),
+                                                   discovery=SimpleNamespace(enabled=True), policy_hash='approved'))
+    approval = WorkspaceApproval.listed(workspace)
+    assert set(approval.selection.files) == names
+    assert list(scratch.iterdir()) == []

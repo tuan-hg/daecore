@@ -26,6 +26,8 @@ from collections.abc import Callable, Collection, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from functools import lru_cache
+from itertools import batched
 from pathlib import Path
 
 from daecore import eligibility, file_probe
@@ -34,6 +36,7 @@ from daecore.document_extraction.level import reading_paused
 from daecore.filesystem_walk import logical_relative_path, renamed_by_case
 from daecore.retrieval import file_ingest
 from daecore.retrieval.build import ledger_rows
+from daecore.retrieval.survey_storage import runtime_survey_storage
 from daecore.source_capture import SourceTooLarge, capture_source
 from daecore.storage.index import file_ledger
 from daecore.storage.index.file_ledger import LedgerFile, LedgerWorkspace, RecordedMembership
@@ -60,10 +63,11 @@ class SweepResult:
     complete: bool
     # Rows (or absent rows) the comparison could not authorize changing.
     membership_wait: dict[str, LedgerFile | None] = field(default_factory=dict)
+    examined: int = 0
 
 
 def next_sweep_after(last_duration: timedelta) -> timedelta:
-    """How long after a sweep the next one runs: fifteen minutes, or a hundred times the sweep, if longer."""
+    """The start-to-start interval: fifteen minutes, or a hundred times the sweep, if longer."""
     return max(SWEEP_INTERVAL, last_duration * 100)
 
 
@@ -77,7 +81,8 @@ def workspace_sources(policy) -> dict[str | None, SourceConfig]:
 
 def sweep_workspace(conn, workspace_id: str, root: Path, survey_for: Callable[[], object], *, sources: Mapping,
                     policy_sha256: str, now: datetime, fingerprint_all: bool = False,
-                    release_held: bool = False, predecessor: Predecessor | None = None) -> SweepResult:
+                    release_held: bool = False, predecessor: Predecessor | None = None,
+                    publish=None, checkpoint=None, requested_before=None) -> SweepResult:
     """Survey one workspace, compare the survey with its ledger and mark what is due, in one transaction.
 
     ``survey_for`` takes the survey under the policy ``policy_sha256``; the requests for a sweep made before it is
@@ -91,14 +96,21 @@ def sweep_workspace(conn, workspace_id: str, root: Path, survey_for: Callable[[]
     the sweep records that pass as owed and leaves its requests owed.
     """
     start = _started(conn, workspace_id)
-    survey = survey_for()
+    if requested_before is not None:
+        # A sync can reuse the same listing after a policy pass advanced the epoch.
+        # Its second comparison still answers only requests preceding that listing.
+        start = replace(start, covers=min(start.covers, requested_before))
+    with runtime_survey_storage():
+        survey = survey_for()
     compared = _compare(conn, workspace_id, root, survey, sources=sources, now=now,
                         fingerprint_all=fingerprint_all, release_held=release_held, predecessor=predecessor)
     found = compared.result
     # A full comparison can leave reads due. A new file has no stored fingerprint to compare.
-    if not _write(conn, workspace_id, survey, now, compared, policy_sha256=policy_sha256,
-                  full_check=fingerprint_all and found.complete, complete=found.complete, start=start):
-        return SweepResult({}, {}, {}, False)
+    with (publish(compared) if publish else nullcontext(conn)) as writer:
+        if writer is None or not _write(writer, workspace_id, survey, now, compared, policy_sha256=policy_sha256,
+                                        full_check=fingerprint_all and found.complete, complete=found.complete, start=start,
+                                        checkpoint=checkpoint):
+            return SweepResult({}, {}, {}, False)
     return found
 
 
@@ -148,6 +160,30 @@ class _Comparison:
     settled: list[tuple[str, str | None]]
     owned: dict[str, tuple[str, str | None, str | None, str]]
 
+    def affected_keys(self):
+        """Rows whose newer evidence must win over this comparison at publication."""
+        return (self.result.due.keys() | self.result.held.keys() | self.result.membership_wait.keys()
+                | self.marks.keys() | self.owned.keys() | set(self.woken) | {key for key, _ in self.settled})
+
+
+def _paired(entries, rows):
+    """Join two binary path orders; directory encounter order is insufficient (a-c precedes a/b)."""
+    seen = iter(entries)
+    entry = next(seen, None)
+    for row in rows:
+        key = row.source_path
+        while entry and entry[0] < key:
+            yield *entry, None
+            entry = next(seen, None)
+        if entry and entry[0] == key:
+            yield *entry, row
+            entry = next(seen, None)
+        else:
+            yield key, (), (), row
+    while entry:
+        yield *entry, None
+        entry = next(seen, None)
+
 
 def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, now: datetime,
              fingerprint_all: bool = False, release_held: bool = False, predecessor: Predecessor | None = None) -> _Comparison:
@@ -156,7 +192,6 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
     A later look decides what a file is owed: a loss an earlier sweep proved is held when a guard now holds it,
     waits for a complete look when this one cannot prove it again, and is dropped when the file is seen eligible.
     """
-    rows = file_ledger.read_files(conn, workspace_id)
     root = Path(root)
     due: dict[str, str] = {}
     unexamined = dict(survey.unexamined)
@@ -167,32 +202,52 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
     owned: dict[str, tuple[str, str | None, str | None, str]] = {}
     membership_wait: dict[str, LedgerFile | None] = {}
     record = file_ledger.read_workspace(conn, workspace_id)
-    local = RecordedMembership(rows, record)
     prior = predecessor(survey) if predecessor else None
+    held_files = Counter()
+    examined = 0
+    leaving: dict[str, LedgerFile] = {}
+    gone: dict[str, str] = {}
 
-    def decide(key):
-        return survey.ownership(key, prior if prior and key in prior.rows else local)
+    @lru_cache(maxsize=128)
+    def built_under(name, suffix):
+        return ledger_rows.built_under(sources[name], 'file' + suffix)
 
-    selected = set()
-    for key in survey.observations:
-        row = rows.get(key)
-        decision = decide(key)
+    for key, facts, names, row in _paired(survey.entries(), file_ledger.iter_files(conn, workspace_id)):
+        if not facts and row is None:
+            continue
+        if row is not None:
+            held_files[''] += 1
+            if row.lane == 'declared':
+                held_files[row.source_name] += 1
+        previous = prior if prior and key in prior.rows else None
+        if previous is None and not survey.complete and row is not None:
+            previous = RecordedMembership({key: row}, record)
+        decision = survey.choose(key, facts, names, previous)
         if decision.undecided:
+            if previous is not None and facts and survey.choose(key, facts, names).file is not None:
+                examined += 1
             unexamined[key] = decision.undecided
-            membership_wait[key] = row
+            membership_wait[key] = file_ledger.file_record(row) if row is not None else None
             continue
         seen = decision.file
         if seen is None:
+            if row is not None:
+                proven, loss = _loss(root, key, decision)
+                if proven:
+                    leaving[key], gone[key] = row, loss
+                else:
+                    unexamined[key] = loss
+                    membership_wait[key] = file_ledger.file_record(row)
             continue
-        selected.add(key)
+        examined += 1
         unexamined.pop(key, None)  # A later failed claim does not invalidate the established owner's observation.
-        selectors = json.dumps(survey.selectors.get(key, ()), separators=(',', ':'))
+        selectors = json.dumps(names, separators=(',', ':')) if names else '[]'
         selection = (seen.lane, seen.source_name, seen.spelling, selectors)
         if row is not None and (row.lane, row.source_name, row.selected_as, row.selectors) != selection:
             owned[key] = selection
-        reason = _changed(row, seen, sources, key, now) if row is not None else 'new'
+        reason = _changed(row, seen, built_under, key, now) if row is not None else 'new'
         if reason is None and row is not None and (row.recheck or fingerprint_all):
-            reason = _fingerprinted(root, key, row, seen)
+            reason = _fingerprinted(root, key, file_ledger.file_record(row), seen)
             if reason == 'unreadable':
                 unexamined[key] = 'could not be fingerprinted'
                 reason = None
@@ -210,39 +265,34 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
         elif row is not None and row.pending in file_ledger.LOSS_PENDING:
             # Seen eligible: no loss is owed, though a failed read still waits for its retry.
             marks[key] = 'read' if row.attempt_cause is not None else None
-
-    absent = [key for key in rows if key not in selected and key not in membership_wait]
-    gone, unproven = _proven_gone(root, absent, decide)
-    unexamined.update(unproven)
-    membership_wait.update((key, rows[key]) for key in unproven)
+        if key in unexamined and row is not None and row.pending == 'withdraw':
+            marks[key] = 'confirm'
 
     anchors = record.anchors if record else {}
-    held = _guarded(conn, workspace_id, rows, survey, gone, release_held, anchors=anchors)
+    held = _guarded(conn, workspace_id, held_files, leaving, survey, release_held, anchors=anchors)
     for key, reason in gone.items():
         if key in held:
             marks[key] = 'held'
         else:
             due[key] = reason
             marks[key] = 'withdraw'
-    for key in unexamined:
-        if key in rows and rows[key].pending == 'withdraw' and key not in membership_wait:
+        if key in unexamined and leaving[key].pending == 'withdraw':
             marks[key] = 'confirm'
-
-    result = SweepResult(due, held, unexamined, survey.complete and not unexamined, membership_wait)
+    result = SweepResult(due, held, unexamined, survey.complete and not unexamined, membership_wait, examined)
     return _Comparison(result, new, marks, woken, settled, owned)
 
 
-def _changed(row: LedgerFile, seen, sources: Mapping, key: str, now: datetime) -> str | None:
+def _changed(row: LedgerFile, seen, built_under, key: str, now: datetime) -> str | None:
     """Why a file the survey saw must be read again, from metadata alone; None when its row still holds."""
     if (row.lane, row.source_name) != (seen.lane, seen.source_name):
         return 'owner'
     stamp = (seen.size, seen.mtime_ns, seen.identity)
-    source = sources[seen.source_name if seen.lane == 'declared' else None]
+    built = built_under(seen.source_name, eligibility.discovery_suffix(key))
     if row.attempt_cause is not None:
         # A failed read waits out its delay unless the file or its reader changed since that attempt.
         if stamp != (row.observed_size, row.observed_mtime_ns, row.observed_identity):
             return 'changed'
-        if row.attempt_reader != ledger_rows.reader_identity(source, key):
+        if row.attempt_reader != built['stored_reader']:
             return 'reader'
         return 'retry' if row.next_attempt_at is None or _time(row.next_attempt_at) <= now else None
     if row.verdict is None:
@@ -253,10 +303,9 @@ def _changed(row: LedgerFile, seen, sources: Mapping, key: str, now: datetime) -
     if seen.locality != row.observed_locality and 'nonlocal' in {seen.locality, row.observed_locality}:
         return 'local' if seen.locality == 'local' else 'changed'
     if row.verdict == 'indexed':
-        built = ledger_rows.built_under(source, key)
         if any(getattr(row, name) != value for name, value in built.items()):
             return 'reader'
-    elif row.verdict_reader != ledger_rows.reader_identity(source, key):
+    elif row.verdict_reader != built['stored_reader']:
         return 'reader'
     return None
 
@@ -282,29 +331,17 @@ def within(key: str, folders) -> bool:
     return any(folder == '.' or key == folder or key.startswith(f'{folder}/') for folder in folders)
 
 
-def _proven_gone(root: Path, keys, decide) -> tuple[dict[str, str], dict[str, str]]:
-    """Of files a look did not select, those proven gone or ineligible, and those it could not examine, each with
-    why."""
-    gone: dict[str, str] = {}
-    unexamined: dict[str, str] = {}
-    for key in keys:
-        decision = decide(key)
-        if decision.undecided:
-            unexamined[key] = decision.undecided
-            continue
-        if decision.file:
-            unexamined[key] = 'could not be read'
-            continue
-        try:
-            info = file_probe.path_stat(root / key)
-        except OSError:
-            unexamined[key] = 'could not be examined'
-            continue
-        if info is None:
-            gone[key] = 'gone'
-        else:
-            gone[key] = 'ineligible'
-    return gone, unexamined
+def _loss(root: Path, key: str, decision) -> tuple[bool, str]:
+    """Classify a missing selection after applying ownership and listing guards."""
+    if decision.undecided:
+        return False, decision.undecided
+    if decision.file:
+        return False, 'could not be read'
+    try:
+        info = file_probe.path_stat(root / key)
+    except OSError:
+        return False, 'could not be examined'
+    return True, 'gone' if info is None else 'ineligible'
 
 
 def unproven_losses(conn, workspace_id: str, root: Path, survey, previous: RecordedMembership,
@@ -312,22 +349,31 @@ def unproven_losses(conn, workspace_id: str, root: Path, survey, previous: Recor
     """What a build that keeps only ``kept`` of ``rows``, the files an earlier index ``conn`` serves, would lose
     without proof, each with why: a file the look selected but the build could not read, one the look could not
     examine, and a loss a data-loss guard holds, as a sweep would hold it."""
-    missing = (key for key in previous.rows if key not in kept)
-    gone, lost = _proven_gone(Path(root), missing, lambda key: survey.ownership(key, previous))
-    lost.update(_guarded(conn, workspace_id, previous.rows, survey, gone, release_held=False, anchors=anchors))
+    lost = {}
+    leaving = {}
+    held_files = Counter()
+    for key, row in previous.rows.items():
+        held_files[''] += 1
+        if row.lane == 'declared':
+            held_files[row.source_name] += 1
+        if key not in kept:
+            proven, loss = _loss(root, key, survey.ownership(key, previous))
+            if proven:
+                leaving[key] = row
+            else:
+                lost[key] = loss
+    lost.update(_guarded(conn, workspace_id, held_files, leaving, survey, release_held=False, anchors=anchors))
     return lost
 
 
-def _guarded(conn, workspace_id: str, rows: Mapping[str, LedgerFile], survey, gone: Mapping[str, str],
+def _guarded(conn, workspace_id: str, held_files: Counter, leaving: Mapping[str, LedgerFile], survey,
              release_held: bool, *, anchors: dict) -> dict[str, str]:
-    """The withdrawals a data-loss guard holds."""
+    """The withdrawals a data-loss guard holds. Only proven losses reach the guards."""
     held: dict[str, str] = {}
     if release_held:
-        return held  # Only proven losses reach the guards.
-    leaving = {key: rows[key] for key in gone}
-    # The workspace counts under '' and each declaration under its name: how many files each held, and lost.
-    held_files = Counter(['' for _ in rows] + [row.source_name for row in rows.values() if row.lane == 'declared'])
-    lost = Counter(['' for _ in leaving] + [row.source_name for row in leaving.values() if row.lane == 'declared'])
+        return held
+    lost = Counter(row.source_name for row in leaving.values() if row.lane == 'declared')
+    lost[''] = len(leaving)
     for key, row in leaving.items():
         name = row.source_name if row.lane == 'declared' else None
         if held_files[''] > MASS_LOSS_FILES and lost[''] == held_files['']:
@@ -423,7 +469,7 @@ def record_sweep_owed(conn, workspace_id: str, reason: str, now: datetime) -> No
 
 
 def _write(conn, workspace_id: str, survey, now: datetime, compared: _Comparison, *, policy_sha256: str,
-           full_check: bool, complete: bool, start: _Start) -> bool:
+           full_check: bool, complete: bool, start: _Start, checkpoint=None) -> bool:
     """Add the new rows, give rows their owner as the walk found it, record what each file is owed and clear
     settled recheck marks, touching no other field: a row the ingestion step wrote since the comparison keeps what
     it wrote. A survey taken under rules the workspace's policy was not applied with records only that the policy
@@ -437,9 +483,10 @@ def _write(conn, workspace_id: str, survey, now: datetime, compared: _Comparison
                 file_ledger.write_workspace(conn, replace(
                     current or LedgerWorkspace(workspace_id, None, '[]', survey.complete), policy_owed=policy_sha256))
             return
-        _record(conn, workspace_id, compared, at, compared.marks)
-        for key, fingerprint in compared.settled:
-            file_ledger.settle_recheck(conn, workspace_id, key, fingerprint)
+        _record(conn, workspace_id, compared, at, compared.marks, checkpoint)
+        for batch in _batches(compared.settled, checkpoint):
+            for key, fingerprint in batch:
+                file_ledger.settle_recheck(conn, workspace_id, key, fingerprint)
         file_ledger.write_workspace(conn, _swept(current, workspace_id, survey, now, full_check=full_check,
                                                  complete=complete, covers=start.covers,
                                                  membership_wait=compared.result.membership_wait))
@@ -456,12 +503,25 @@ def _under_other_rules(current: LedgerWorkspace | None, survey, policy_sha256: s
             or ('.' not in survey.inaccessible and current.ignore_files != ledger_rows.ignore_files_json(survey.ignore_files)))
 
 
-def _record(conn, workspace_id: str, compared: _Comparison, at: str, marks: Mapping[str, str | None]) -> None:
-    """Write what a comparison found about each file, inside the caller's transaction."""
-    file_ledger.add_files(conn, compared.new)
-    file_ledger.move_files(conn, workspace_id, compared.owned)
-    file_ledger.mark(conn, workspace_id, marks, at)
-    file_ledger.wake(conn, workspace_id, compared.woken, at)
+def _batches(items, checkpoint):
+    """Give a queued edit the writer before the next window. An interrupted publication rolls back."""
+    for window in batched(items, 128):
+        if checkpoint is not None:
+            checkpoint()
+        yield window
+
+
+def _record(conn, workspace_id: str, compared: _Comparison, at: str, marks: Mapping[str, str | None],
+            checkpoint) -> None:
+    """Write the changes in bounded batches within the membership transaction."""
+    for batch in _batches(compared.new, checkpoint):
+        file_ledger.add_files(conn, batch)
+    for batch in _batches(compared.owned.items(), checkpoint):
+        file_ledger.move_files(conn, workspace_id, dict(batch))
+    for batch in _batches(marks.items(), checkpoint):
+        file_ledger.mark(conn, workspace_id, dict(batch), at)
+    for batch in _batches(compared.woken, checkpoint):
+        file_ledger.wake(conn, workspace_id, batch, at)
 
 
 def _commit(conn, write: Callable[[], object]) -> None:
@@ -511,7 +571,8 @@ def needs_policy_pass(conn, workspace_id: str, policy_sha256: str, *, survey=Non
 
 
 def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], object], *, policy_sha256: str,
-                 sources: Mapping, now: datetime, release_held: bool = False, predecessor: Predecessor | None = None) -> PolicyResult:
+                 sources: Mapping, now: datetime, release_held: bool = False, predecessor: Predecessor | None = None,
+                 publish=None, checkpoint=None) -> PolicyResult:
     """Apply a changed policy, ignore file, declaration or parser option: the first of two steps.
 
     ``survey_for`` takes the survey under the new policy. One transaction records that policy with its
@@ -524,9 +585,22 @@ def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], o
     approval's leave to withdraw what a guard would hold, never what rests on a folder that could not be listed.
     """
     start = _started(conn, workspace_id)
-    survey = survey_for()
+    with runtime_survey_storage():
+        survey = survey_for()
     compared = _compare(conn, workspace_id, root, survey, sources=sources, now=now, release_held=release_held,
                         predecessor=predecessor)
+    withdrawn = {key for key, reason in compared.result.due.items() if reason in {'gone', 'ineligible'}}
+    due = {key: reason for key, reason in compared.result.due.items() if key not in withdrawn}
+    marks = {key: pending for key, pending in compared.marks.items() if key not in withdrawn}
+    withdrawn = tuple(sorted(withdrawn))
+    with (publish(compared) if publish else nullcontext(conn)) as writer:
+        if writer is None:
+            return PolicyResult(False, SweepResult({}, {}, {}, False), ())
+        return _apply_compared(writer, workspace_id, survey, compared, start, policy_sha256, now,
+                               withdrawn, due, marks, checkpoint)
+
+
+def _apply_compared(conn, workspace_id, survey, compared, start, policy_sha256, now, withdrawn, due, marks, checkpoint):
     found = compared.result
     # A root that is missing or could not be listed is recorded as '.'.
     if '.' in survey.inaccessible:
@@ -542,14 +616,13 @@ def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], o
         _commit_unless_overtaken(conn, workspace_id, start.epoch, owe)
         return PolicyResult(False, found, ())
     at = ledger_rows.ledger_time(now)
-    withdrawn = tuple(sorted(key for key, reason in found.due.items() if reason in {'gone', 'ineligible'}))
-    due = {key: reason for key, reason in found.due.items() if key not in withdrawn}
 
     def write(current: LedgerWorkspace | None) -> None:
         for key in withdrawn:
+            if checkpoint is not None:
+                checkpoint()
             file_ingest.withdraw_file(conn, workspace_id, key)
-        _record(conn, workspace_id, compared, at,
-                {key: pending for key, pending in compared.marks.items() if key not in withdrawn})
+        _record(conn, workspace_id, compared, at, marks, checkpoint)
         file_ledger.write_workspace(conn, replace(
             _swept(current, workspace_id, survey, now, full_check=False, complete=found.complete,
                    covers=start.covers, membership_wait=found.membership_wait),

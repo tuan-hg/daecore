@@ -38,6 +38,7 @@ from daecore.retrieval.build import (
 )
 from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.metrics import BuildMetrics
+from daecore.retrieval.survey_storage import runtime_survey_storage
 from daecore.schema_versions import INDEX_SCHEMA_VERSION
 from daecore.storage.index import chunk_projection, file_ledger, metadata, search_atoms
 from daecore.storage.index.document_reads import retained_document_texts
@@ -144,8 +145,7 @@ class CandidateWorkspace:
 
     def survey(self):
         return survey_workspace(self.root, declarations=self.policy.sources,
-                                discovers=self.policy.discovery.enabled,
-                                ignore_rules=self.ignore_rules())
+                                discovers=self.policy.discovery.enabled, ignore_rules=self.ignore_rules())
 
 
 class ApprovalStale(ValueError):
@@ -361,6 +361,7 @@ def _start(root_config: Config, workspaces: tuple[CandidateWorkspace, ...], serv
                                     approvals=approvals, restore=restore, scope=scope, requested_workspace=requested_workspace))
 
 
+@runtime_survey_storage()
 def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWorkspace, ...], candidate_path: Path,
                            serving_path: Path | None, embed: Callable[[list[dict]], dict[str, bytes]], embedder,
                            target_encryption_key: bytes | None, now: datetime,

@@ -915,6 +915,21 @@ class WorkspaceIgnore(_FolderChecks):
         match = self._match(rules, path, is_dir=is_dir)
         return bool(match and match[1].excludes)
 
+    def files_in(self, folder: str):
+        """The file-only decision for canonical names inside an already admitted folder."""
+        rules = self._folder_rules(folder)
+        patterns = self._toml_rules(rules.ignore_case).lists
+        if rules.repository is not None:
+            patterns += rules.rules.lists
+        if not any(pattern.matching_rules for pattern in patterns):
+            return lambda path: False
+
+        def excludes(path):
+            match = self._match(rules, path, is_dir=False)
+            return bool(match and match[1].excludes)
+
+        return excludes
+
     def _match(self, rules, path, *, is_dir):
         match = self._toml_rules(rules.ignore_case).match(path, is_dir=is_dir)
         if match is None and rules.repository is not None:

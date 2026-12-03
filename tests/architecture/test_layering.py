@@ -61,7 +61,8 @@ LEAF_FOUNDATIONS = {
     # Readers use the shared byte decoder and convert authored timestamps to UTC before taking the day.
     'documents': {'text_decoding', 'time_utils'},
     # The eligibility survey selects corpus files with the shared walker and the workspace's ignore rules.
-    'eligibility': {'filesystem_walk', 'ignore_policy'},
+    'filesystem_walk': {'_survey_store'},
+    'eligibility': {'filesystem_walk', 'ignore_policy', '_survey_store', '_windows_directory'},
     # Coverage proofs reuse the ignore matcher and name eligibility rules.
     'name_coverage': {'ignore_policy', 'name_presence'},
     # Name observations decode the same marked Unicode as imported text.

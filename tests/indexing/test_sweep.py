@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
+from weakref import WeakValueDictionary
 
 import numpy as np
 import pytest
@@ -187,6 +188,16 @@ def test_an_unchanged_workspace_is_swept_without_opening_a_document(tmp_path):
     assert workspace.workspace().last_sweep_at is not None
 
 
+def test_an_unchanged_sweep_pairs_files_whose_folder_order_differs_from_path_order(tmp_path):
+    """A folder walk lists docs/a/ before docs/a-c.md, but in full paths docs/a-c.md comes first ('-' sorts before
+    '/'). A comparison that paired the two orders would find docs/a-c.md both gone and new."""
+    workspace = _Workspace(tmp_path, {'docs/a/b.md': _NOTE, 'docs/a-c.md': _NOTE + b'c', 'docs/a.md': _NOTE + b'a'})
+
+    result = workspace.sweep(_T0 + timedelta(hours=1))
+
+    assert (result.due, result.held, result.complete) == ({}, {}, True)
+
+
 def test_ordinary_changes_are_marked_due_and_settle(tmp_path):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/b.md': _NOTE + b'b'})
     workspace.write('docs/a.md', _NOTE + b'\n## Later\n\nAn added section.\n')
@@ -199,6 +210,34 @@ def test_ordinary_changes_are_marked_due_and_settle(tmp_path):
     assert workspace.drain(_T0) == {'docs/a.md': 'indexed', 'docs/new.md': 'indexed',
                                             'docs/b.md': 'withdrawn'}
     assert workspace.sweep(_T0).due == {}
+
+
+def test_unchanged_ledger_rows_are_released_during_the_comparison(tmp_path):
+    workspace = _Workspace(tmp_path, {f'docs/{n:02}.md': _NOTE for n in range(32)})
+    live = WeakValueDictionary()
+    peak = count = 0
+
+    class TracedRow(list):
+        pass
+
+    with workspace.connect() as conn:
+        factory = conn.row_factory
+
+        def observed(cursor, raw):
+            nonlocal peak, count
+            if cursor.description[0][0] == 'workspace_id' and cursor.description[1][0] == 'source_path':
+                row = TracedRow(raw)
+                live[id(row)] = row
+                count += 1
+                peak = max(peak, len(live))
+                return row
+            return factory(cursor, raw)
+
+        conn.row_factory = observed
+        result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey, sources=workspace.sources(),
+                                      policy_sha256=workspace.policy().policy_hash, now=_T0)
+    assert result.complete and result.due == {}
+    assert count == 32 and peak <= 2
 
 
 def test_an_edit_that_keeps_size_and_time_is_found_only_by_sync(tmp_path):

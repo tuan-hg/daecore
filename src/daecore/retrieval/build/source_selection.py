@@ -26,11 +26,13 @@ class LiveSources:
         from daecore.retrieval.build.ledger_candidate import ProofIncomplete
         from daecore.retrieval.corpus_date import GitState
         from daecore.retrieval.document_projection import CorpusPass
+        from daecore.retrieval.survey_storage import runtime_survey_storage
 
         corpus = CorpusPass.without_history(at=time.time())
         with closing(GitState()) as dates:
             for workspace in self.workspaces:
-                survey = workspace.survey()
+                with runtime_survey_storage():
+                    survey = workspace.survey()
                 if not survey.complete:
                     unseen = [*survey.unlisted, *survey.unexamined] or [survey.error]
                     more = f' (and {len(unseen) - 5} more)' if len(unseen) > 5 else ''

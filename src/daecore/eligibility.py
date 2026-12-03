@@ -11,13 +11,16 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path, PurePosixPath
 from typing import Literal, Protocol
 
 from daecore import exception_text, file_probe
+from daecore._survey_store import WINDOW, SurveyStore
 from daecore.document_formats import CONVENTION_DOCUMENT_SUFFIXES
 from daecore.file_read import lexical_path
 from daecore.filesystem_walk import (
@@ -241,8 +244,7 @@ def _discovery_rules(ignore_rules: WorkspaceIgnore, extra_skip_dirs: tuple[str, 
 
 
 def _discovered(root: Path, traversal: TraversalResult, ignore_rules: WorkspaceIgnore,
-                extra_skip_dirs: tuple[str, ...], *, declared_files: dict[str, _SurveyFile] | None = None,
-                preserve_spellings: bool = False
+                extra_skip_dirs: tuple[str, ...]
                 ) -> tuple[list[DiscoveredFile], list[ExcludedPath], TraversalReport]:
     """Apply the discovery rules to each file a discovery walk held."""
     files: list[DiscoveredFile] = []
@@ -254,10 +256,8 @@ def _discovered(root: Path, traversal: TraversalResult, ignore_rules: WorkspaceI
     for item in traversal.files:
         # Collapse aliases by their current resolved path, including ignored and outside files in the
         # traversal receipt. Keep the first spelling the walk reached, as for other traversal callers.
-        seen = declared_files.get(str(logical_path(item.path))) if declared_files else None
-        if seen is None:
-            seen = _SurveyFile.observe(item.path, root)
-        if seen.target in targets and not preserve_spellings:
+        seen = _SurveyFile.observe(item.path, root)
+        if seen.target in targets:
             continue
         targets.add(seen.target)
         decision = _discovery_decision(root, item.path, seen, ignore_rules, extra_skip_dirs)
@@ -336,6 +336,7 @@ class DeclaredWalk:
                  take: Callable[[Path], None] | None = None, *, cancelled: Callable[[], bool] | None = None,
                  preserve_aliases: bool = False, defer_members: bool = False):
         self.repo_root, self.cancelled = repo_root, cancelled
+        self.capture = None
         self.defer_members = defer_members
         self.members: list[Path] = []
         self.take = take if take is not None else self.members.append
@@ -398,7 +399,10 @@ class DeclaredWalk:
 
         def keep_file(relative: str) -> bool:
             if taken.is_ignored(relative):
-                self._take(self.anchor / relative)
+                if self.capture is None:
+                    self._take(self.anchor / relative)
+                else:
+                    self.capture(relative)
             return False
 
         return WalkRules(
@@ -417,10 +421,6 @@ class DeclaredWalk:
     def _take(self, path: Path) -> None:
         if self.cancelled is not None and self.cancelled():
             raise InterruptedError('declared source visit cancelled')
-        if self.defer_members:
-            # The survey checks containment and intrinsic folders after enumeration, before taking any member.
-            self.members.append(path)
-            return
         contained = _ensure_within_repo(path, self.repo_root)
         rel_parts = PurePosixPath(logical_relative_path(contained, self.repo_root)).parts
         if not _enters_intrinsic(rel_parts[:-1]):
@@ -434,7 +434,10 @@ class DeclaredWalk:
         if self.failure is not None:
             raise self.failure
         if self.kind == 'file':
-            self._take(self.anchor)
+            if self.capture is None:
+                self._take(self.anchor)
+            else:
+                self.capture('')
         if self.rules is None:
             return
         result = outcome.result()
@@ -564,12 +567,13 @@ def decide_path(
     except (OSError, ValueError):
         return PathVerdict(str(path).replace('\\', '/'), reason='resolves outside repo_root (symlink/junction)')
     survey = survey_workspace(root, declarations=declarations, discovers=False, ignore_rules=None, strict=True)
+    facts = list(survey.observations.get(rel_path, ()))
     discovery = None
     if discovers and ignore_rules is not None:
         discovery = consider_discovered(root, path, ignore_rules=ignore_rules)
         if isinstance(discovery, DiscoveredFile) and discovery.rel_path == rel_path:
-            survey.observations.setdefault(rel_path, []).append(_discovery_observation(discovery, root))
-    choice = survey.ownership(rel_path, previous)
+            facts.append(_discovery_observation(discovery, root))
+    choice = survey.choose(rel_path, facts, survey.selectors.get(rel_path, ()), previous)
     if choice.file:
         return PathVerdict(rel_path, choice.file.lane, choice.file.source_name, survey.selectors.get(rel_path, ())[1:])
     if reason := choice.undecided or choice.excluded:
@@ -680,7 +684,7 @@ class Survey:
     Each positive observation keeps its spelling and selection evidence. Another walk may have failed to list
     an ancestor; membership decides what the combined evidence establishes for the file's row.
     """
-    observations: dict[str, list[Observed]]
+    observations: Mapping[str, list[Observed]]
     unexamined: dict[str, str]     # names whose details could not be read, with the reason
     unlisted: dict[str, str]       # reportable listing problems, including a hole in an otherwise listed folder
     pruned: tuple[str, ...]        # folders the rules left out
@@ -694,7 +698,7 @@ class Survey:
     # The declarations in stanza order, the order in which they take files.
     declarations: tuple[str, ...] = ()
     # The declarations observed to select each key, in stanza order. An earlier claim can still be unresolved.
-    selectors: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    selectors: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     # Original declaration path and the kind seen at that path, independent of who won a selected file.
     anchors: dict[str, tuple[str, str]] = field(default_factory=dict)
     unresolved_claims: dict[str, list[UnresolvedClaim]] = field(default_factory=dict)
@@ -714,10 +718,21 @@ class Survey:
 
     def ownership(self, key: str, previous: PreviousMembership | None = None) -> Ownership:
         """Choose the first selecting declaration, then discovery. An earlier unresolved claim holds this path."""
-        facts = self.observations.get(key, ())
-        selectors = self.selectors.get(key, ())
+        return self.choose(key, self.observations.get(key, ()), self.selectors.get(key, ()), previous)
+
+    def entries(self):
+        """Keys in ledger order, with all their facts, including selectors of nonregular entries."""
+        if isinstance(self.observations, dict):
+            for key in sorted(self.observations.keys() | self.selectors.keys()):
+                yield key, self.observations.get(key, ()), self.selectors.get(key, ())
+        else:
+            yield from self.observations.store.records()
+
+    def choose(self, key, facts, selectors, previous=None) -> Ownership:
+        """Decide from the supplied evidence; a streaming comparison already has it in hand."""
         owner = selectors[0] if selectors else None
-        seen = next((fact for fact in facts if fact.source_name == owner), None)
+        seen = (facts[0] if facts and facts[0].source_name == owner else
+                next((fact for fact in facts if fact.source_name == owner), None))
         previous_path = previous.selected_path(key) if previous and not self.complete else None
         if self.inaccessible:
             path = seen.workspace_path(key, self.anchors) if seen else self.anchors[owner][0] if owner is not None else None
@@ -755,16 +770,18 @@ class Survey:
     @cached_property
     def files(self) -> dict[str, Observed]:
         """Files with an established owner. Undecided positives remain in observations."""
-        return {key: seen for key in self.observations if (seen := self.ownership(key).file) is not None}
+        return {key: seen for key, facts, names in self.entries()
+                if (seen := self.choose(key, facts, names).file) is not None}
 
     @cached_property
     def empty_declared(self) -> frozenset[str]:
-        return frozenset(key for key in self.selectors if self.ownership(key).excluded == 'empty file')
+        return frozenset(key for key, facts, names in self.entries()
+                         if names and self.choose(key, facts, names).excluded == 'empty file')
 
     def restricted_to(self, roster: Collection[str]) -> Survey:
         """Keep evidence of uncertainty while limiting positive selections to an approved roster."""
-        return replace(self, observations={key: facts for key, facts in self.observations.items() if key in roster},
-                       selectors={key: names for key, names in self.selectors.items() if key in roster})
+        return replace(self, observations={key: facts for key in roster if (facts := self.observations.get(key))},
+                       selectors={key: names for key in roster if (names := self.selectors.get(key))})
 
     def anchor_evidence(self, previous: dict) -> dict:
         """Keep the last known kind for the same declaration path while it cannot be observed."""
@@ -786,21 +803,22 @@ class SurveyWalk:
 
     Making it checks the root and each declaration's path; ``rules`` are the walks the survey needs, discovery's
     and one for each declared folder, and ``finish`` takes their outcomes, in the same order, and returns the
-    ``Survey``. ``survey_workspace`` runs one alone.
+    ``Survey``. A caller that only needs the finished survey can omit the duplicate discovery listing
+    from the walk outcome. ``survey_workspace`` runs one alone.
     """
 
     def __init__(self, root: Path, *, declarations: Sequence = (), discovers: bool,
-                 ignore_rules: WorkspaceIgnore | None, limits: TraversalLimits | None = None):
+                 ignore_rules: WorkspaceIgnore | None, limits: TraversalLimits | None = None,
+                 retain_discovery_listing: bool = True):
         self.root = resolved_logical_path(root)
         self.root_spelling = root
         self.ignore_rules = ignore_rules
-        self.observations: dict[str, list[Observed]] = {}
+        self.store = SurveyStore((d.name for d in declarations), Observed)
         self.unexamined: dict[str, str] = {}
         self.unlisted: dict[str, str] = {}
         self.inaccessible: dict[str, str] = {}
         self.errors: list[str] = []
         self.matches: dict[str, int] = {}
-        self.selectors: dict[str, list[str]] = {}
         self.unlisted_declarations: set[str] = set()
         self.claims: dict[str, list[UnresolvedClaim]] = {}
         self.unfinished: dict[str, str] = {}
@@ -817,10 +835,21 @@ class SurveyWalk:
         if self.root_unavailable:
             return
         if self.discovers:
-            self.rules.append(_discovery_rules(ignore_rules, (), limits))
+            discovery = _discovery_rules(ignore_rules, (), limits)
+            capture = self._capture(self.root, len(declarations))
+
+            def listed(key):
+                if discovery.keep_file(key):
+                    capture(key)
+                    return retain_discovery_listing
+                return False
+
+            self.rules.append(replace(discovery, keep_file=listed))
         missing: dict[Path, dict[str, list[DeclaredWalk]]] = {}
-        for declaration in declarations:
+        for lane, declaration in enumerate(declarations):
             walk = DeclaredWalk(declaration.path, declaration.files, self.root, defer_members=True)
+            if walk.anchor is not None:
+                walk.capture = self._capture(walk.anchor, lane)
             self.declared.append((declaration, walk, len(self.rules) if walk.rules is not None else None))
             if walk.rules is not None:
                 self.rules.append(walk.rules)
@@ -848,22 +877,18 @@ class SurveyWalk:
             self.rules.append(WalkRules(start='' if start == '.' else start, recursive=False, listed_names=listed,
                                         limits=limits))
 
-    def _take_declared(self, declaration, walk: DeclaredWalk, outcome: WalkOutcome | None,
-                       observe: Callable[[Path], _SurveyFile], *, strict: bool) -> None:
-        """Take the files one declaration selects, or record why it could not be listed."""
-        failure, members = None, []
-        try:
-            partial = walk.finish(outcome, allow_partial=True)
-            if walk.kind == 'file':
-                target = _contained(walk.anchor, observe(walk.anchor).target, self.root)
-                _reject_intrinsic_source_anchor(target.relative_to(self.root))
-                members = [(usable_path(target), walk.anchor)]
-            else:
-                members = list(_member_paths(walk.members, self.root, lambda path: observe(path).target))
-        except (OSError, ValueError) as exc:
-            if strict and isinstance(exc, ValueError):
-                raise
-            failure = exc
+    def _capture(self, anchor, lane):
+        base = anchor.as_posix()
+        store = self.store
+
+        def add(relative):
+            path = f'{base.rstrip("/")}/{relative}' if relative else base
+            folder, _, name = path.rpartition('/')
+            store.list(folder, name, lane, relative)
+
+        return add
+
+    def _declared_failure(self, declaration, walk, failure):
         if isinstance(failure, TraversalIncompleteError):
             self._record_issues(failure.report, start=walk.rules.start, name=declaration.name)
             self.unlisted[declaration.path] = f'declaration {declaration.name!r} could not be listed'
@@ -875,30 +900,6 @@ class SurveyWalk:
             self.errors.append('DeclarationUnlistable')
             self.unlisted[declaration.path] = f'declaration {declaration.name!r}: its path leads to no file or folder'
             self.inaccessible[declaration.path] = self.unlisted[declaration.path]
-        else:
-            if partial is not None:
-                self._record_issues(partial, start=walk.rules.start, name=declaration.name)
-                # A positive match is known. Zero matches in a partial walk cannot prove a declaration empty.
-                self.unlisted_declarations.add(declaration.name)
-            count = 0
-            for member, reached in members:
-                key = logical_path(member).relative_to(self.root).as_posix()
-                selectors = self.selectors.setdefault(key, [])
-                if not selectors or selectors[-1] != declaration.name:
-                    selectors.append(declaration.name)
-                    count += 1
-                info = observe(reached).info
-                if isinstance(info, OSError):
-                    self.unexamined[key] = f'stat failed: {exception_text.error_kind(info)}'
-                    self._unresolved(declaration.name, reached.relative_to(self.root).as_posix(), 'entry', self.unexamined[key])
-                    continue
-                if not stat.S_ISREG(info.st_mode):
-                    continue
-                spelling = reached.relative_to(walk.anchor).as_posix()
-                self.observations.setdefault(key, []).append(
-                    _observed('declared', declaration.name, info, '' if spelling == '.' else spelling))
-            self.matches[declaration.name] = count
-            return
         self.unlisted_declarations.add(declaration.name)
         if not isinstance(failure, ValueError):
             # A declaration rejected for its configuration or containment cannot select a member.
@@ -933,34 +934,135 @@ class SurveyWalk:
         if not report.complete:
             self.errors.append(report.error or 'TraversalIncomplete')
 
+    def _examine(self, eligible, *, strict):
+        """Examine each distinct spelling once after listing. A rejected declaration loses all its facts."""
+        from daecore.source_capture import content_locality, file_identity
+
+        discovery = len(self.declared)
+        problems = {}
+        batch = []
+        for folder, entries in self.store.folders():
+            parent = Path(folder + '/')
+            try:
+                prefix = parent.relative_to(self.root).as_posix()
+            except ValueError:
+                prefix = None
+            ordinary = {}
+            if os.name == 'nt' and self.store.large and prefix is not None:
+                from daecore._windows_directory import ordinary_files
+                ordinary = ordinary_files(str(physical_path(parent)), WINDOW)
+            excludes_file = None
+            for name, claims in groupby(entries, itemgetter(1)):
+                if self.declared:
+                    claims = [claim for claim in claims if claim[2] == discovery or claim[2] in eligible]
+                    if not claims:
+                        continue
+                info = ordinary.get(name)
+                seen = None
+                if info is None:
+                    path = parent / name
+                    try:
+                        seen = _SurveyFile.observe(path, self.root)
+                    except (OSError, ValueError) as exc:
+                        for _, _, lane, _, _ in claims:
+                            if lane == discovery or (strict and isinstance(exc, ValueError)):
+                                raise
+                            if lane in eligible:
+                                declaration, walk, _ = self.declared[lane]
+                                self._declared_failure(declaration, walk, exc)
+                                eligible.remove(lane)
+                        continue
+                    try:
+                        key = seen.target.relative_to(self.root).as_posix()
+                    except ValueError:
+                        key = None
+                    info = seen.info
+                else:
+                    key = name if prefix == '.' else f'{prefix}/{name}'
+                for _, _, lane, spelling, seq in claims:
+                    if lane == discovery:
+                        if key is None:
+                            continue
+                        if seen is None and spelling == key and type(self.ignore_rules) is WorkspaceIgnore:
+                            # The discovery walk already admitted this exact folder and suffix.
+                            if excludes_file is None:
+                                excludes_file = self.ignore_rules.files_in('' if prefix == '.' else prefix)
+                            if excludes_file(key):
+                                continue
+                        elif _policy_exclusion(key, self.ignore_rules, ()):
+                            continue
+                        if isinstance(info, OSError):
+                            self.unexamined.setdefault(key, f'stat failed: {exception_text.error_kind(info)}')
+                            continue
+                        if file_exclusion(info):
+                            continue
+                        spelling = spelling if spelling != key else None
+                    elif lane in eligible:
+                        decl, walk, _ = self.declared[lane]
+                        try:
+                            if key is None:
+                                _contained(path, seen.target, self.root)
+                            if walk.kind == 'file':
+                                _reject_intrinsic_source_anchor(PurePosixPath(key))
+                            elif _enters_intrinsic(PurePosixPath(key).parts[:-1]):
+                                continue
+                        except ValueError as exc:
+                            if strict:
+                                raise
+                            self._declared_failure(decl, walk, exc)
+                            eligible.remove(lane)
+                            continue
+                        if isinstance(info, OSError):
+                            reached = path.relative_to(self.root).as_posix()
+                            problems.setdefault(lane, []).append((key, reached, exception_text.error_kind(info)))
+                    else:
+                        continue
+                    stamp = ((info.st_size, info.st_mtime_ns, file_identity(info), content_locality(info))
+                             if not isinstance(info, OSError) and stat.S_ISREG(info.st_mode) else (None,) * 4)
+                    batch.append((key, lane, seq, spelling, *stamp))
+                    if len(batch) == WINDOW:
+                        self.store.facts(batch)
+                        batch.clear()
+        self.store.facts(batch)
+        for lane, (decl, _, _) in enumerate(self.declared):
+            if lane not in eligible:
+                self.store.reject(lane)
+                continue
+            for key, reached, error in problems.get(lane, ()):
+                self.unexamined[key] = f'stat failed: {error}'
+                self._unresolved(decl.name, reached, 'entry', self.unexamined[key])
+
     def finish(self, outcomes: Sequence[WalkOutcome], *, strict: bool = False) -> Survey:
         """The survey, from the outcomes of the walks in ``rules``, in the same order."""
         if self.root_unavailable:
             # A root that is missing or cannot be examined proves nothing about the files it held.
+            self.store.cleanup()
             return Survey({}, {}, self.unlisted, (), False, 'WorkspaceRootUnavailable', inaccessible=self.unlisted)
-        # Only share observations made after the walk, never a target remembered while listing. Keep
-        # the original spelling case-sensitive: Windows can host case-sensitive directories.
-        declared_files: dict[str, _SurveyFile] = {}
-
-        def observe_declared(path: Path) -> _SurveyFile:
-            spelling = str(logical_path(path))
-            if spelling not in declared_files:
-                declared_files[spelling] = _SurveyFile.observe(path, self.root)
-            return declared_files[spelling]
-
-        # Collect every lane's facts; a failed claim and another lane's observation can name the same file.
-        for declaration, walk, index in self.declared:
-            self._take_declared(declaration, walk, outcomes[index] if index is not None else None,
-                                observe_declared, strict=strict)
-        pruned: list[str] = []
+        eligible = set()
+        partial_reports = {}
+        for lane, (declaration, walk, index) in enumerate(self.declared):
+            try:
+                partial = walk.finish(outcomes[index] if index is not None else None, allow_partial=True)
+            except (ValueError, OSError) as exc:
+                if strict and isinstance(exc, ValueError):
+                    raise
+                self._declared_failure(declaration, walk, exc)
+                continue
+            if walk.kind == 'unlistable':
+                self._declared_failure(declaration, walk, None)
+                continue
+            if partial is not None:
+                partial_reports[lane] = partial
+            eligible.add(lane)
+        self._examine(eligible, strict=strict)
+        for lane, partial in partial_reports.items():
+            if lane in eligible:
+                declaration, walk, _ = self.declared[lane]
+                self._record_issues(partial, start=walk.rules.start, name=declaration.name)
+                self.unlisted_declarations.add(declaration.name)
+        pruned = []
         if self.discovers:
-            found, excluded, report = _discovered(self.root, outcomes[0].result(), self.ignore_rules, (),
-                                                 declared_files=declared_files, preserve_spellings=True)
-            for item in found:
-                self.observations.setdefault(item.rel_path, []).append(_discovery_observation(item, self.root))
-            for item in excluded:
-                if not item.examined:
-                    self.unexamined.setdefault(item.rel_path, item.reason)
+            report = outcomes[0].result().report
             self._record_issues(report)
             pruned.extend(issue.rel_path for issue in report.issues if issue.kind == 'pruned')
         # A stopped walk gives no negative evidence for the rest of its scope. Other walks can still see files there.
@@ -972,14 +1074,18 @@ class SurveyWalk:
             moved_root = True
         if moved_root:
             failure = {'.': 'the workspace root changed during the walk'}
+            self.store.cleanup()
             return Survey({}, {}, failure, (), False, 'WorkspaceRootUnavailable', inaccessible=failure)
         anchors = {d.name: (d.path, walk.kind or 'unlistable') for d, walk, _index in self.declared}
-        return Survey(self.observations, self.unexamined, self.unlisted, tuple(sorted(pruned)),
+        counts = self.store.counts()
+        self.matches = {self.declared[i][0].name: counts.get(i, 0) for i in eligible}
+        observations, selectors = self.store.views()
+        return Survey(observations, self.unexamined, self.unlisted, tuple(sorted(pruned)),
                       not (self.errors or self.unexamined or self.unlisted), self.errors[0] if self.errors else None,
                       self.matches, frozenset(self.unlisted_declarations),
                       self.ignore_rules.ignore_files() if self.ignore_rules is not None else (),
                       tuple(declaration.name for declaration, _, _ in self.declared),
-                      {key: tuple(names) for key, names in self.selectors.items()},
+                      selectors,
                       anchors, self.claims, self.inaccessible)
 
 
@@ -1014,7 +1120,7 @@ def survey_workspace(
     declaration or a containment failure raises its own error. Incomplete listings remain survey evidence.
     """
     survey = SurveyWalk(root, declarations=declarations, discovers=discovers, ignore_rules=ignore_rules,
-                        limits=limits)
+                        limits=limits, retain_discovery_listing=False)
     outcomes = walk_shared(survey.root, survey.rules, containment_root=survey.root) if survey.rules else ()
     return survey.finish(outcomes, strict=strict)
 

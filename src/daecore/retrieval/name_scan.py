@@ -34,6 +34,7 @@ from daecore.ignore_policy import (
 )
 from daecore.name_coverage import NameCoverage
 from daecore.name_presence import MAX_CODE_BYTES, code_file, code_tokens, matching_policy_digest
+from daecore.retrieval.survey_storage import runtime_survey_storage
 from daecore.storage.index.name_inventory import (
     InventoryFile,
     InventoryWriter,
@@ -320,6 +321,7 @@ class NameScanWalk:
                                   coverage=coverage, error=error, files_read=self.files_read)
 
 
+@runtime_survey_storage()
 def scan_workspace(conn, **options) -> NameScan:
     """Cache one scan and publish completion only with unchanged authority.
 
@@ -329,6 +331,7 @@ def scan_workspace(conn, **options) -> NameScan:
     return scan.finish(walk_shared(scan.root, scan.rules, containment_root=scan.root) if scan.rules else ())
 
 
+@runtime_survey_storage()
 def scan_with_survey(scan: NameScanWalk, survey: SurveyWalk) -> tuple[NameScan, Survey]:
     """Observe a workspace's names and survey its files with one walk of its folders.
 

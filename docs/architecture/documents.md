@@ -347,6 +347,12 @@ that lost events request, catch up beyond the live event stream, and
 `daecore sync` checks every file's fingerprint. A running watcher is therefore
 not a promise that every notification has already become searchable.
 
+Before a scheduled sweep, the watcher gives an already queued read a turn. It
+releases the index writer while listing files and comparing them with the
+ledger. The runtime spills large listings to encrypted temporary storage.
+Workspace approval before the runtime exists keeps its listing in memory. If an edit needs the
+writer during a long batch of marks, the sweep rolls back its marks and retries.
+
 The [queue owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/watch_queues.py)
 keeps blocked work visible rather than growing an unlimited in-memory backlog.
 Model or passage-contract changes may require an explicit full refresh; they

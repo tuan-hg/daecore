@@ -105,25 +105,37 @@ class CorpusMutation:
 
     def reconcile(self, config, *, trigger, survey_with=None, after_survey=None):
         """Settle a workspace in place. The dispatcher takes and releases the writer for each operation."""
+        from functools import cache
+
+        from daecore.document_extraction.level import check_daemon_sweep
+        from daecore.retrieval.file_ingest import FileRun
         from daecore.retrieval.sweep import next_sweep_after
 
-        started = time.monotonic()
-        checked = self._serving.file_turns.check_workspace(config, trigger=trigger, survey_with=survey_with,
-                                                           scheduled=started >= self._next.get(config.workspace_id, 0))
-        if checked.end not in {'complete', 'current', 'held', 'incomplete'}:
-            return checked.end
-        if checked.end != 'current':
-            from daecore.document_extraction.level import check_daemon_sweep
-
-            (after_survey or check_daemon_sweep)()  # The survey has released the writer. The drain sees this level.
-            elapsed = timedelta(seconds=time.monotonic() - started)
-            self._next[config.workspace_id] = time.monotonic() + next_sweep_after(elapsed).total_seconds()
-        done = self._serving.file_turns.drain_ready(config, embed=self._embed)
+        check_level = cache(after_survey or check_daemon_sweep)
+        turns = self._serving.file_turns
+        scheduled = time.monotonic() >= self._next.get(config.workspace_id, 0)
+        first = None
+        with FileRun(config.workspace_id) as run:
+            if trigger in {'startup', 'timer'} and scheduled:
+                first = turns.read_before_survey(config, embed=self._embed, run=run, before_read=check_level)
+                if first:
+                    run.next_pass()
+            started = time.monotonic()
+            checked = turns.check_workspace(config, trigger=trigger, survey_with=survey_with, scheduled=scheduled)
+            if checked.end not in {'complete', 'current', 'held', 'incomplete'}:
+                return checked.end
+            if checked.end != 'current':
+                check_level()
+                elapsed = timedelta(seconds=time.monotonic() - started)
+                # Limit the share from start to start. Adding the full interval after the
+                # finish would count this pass twice against the lost-event deadline.
+                self._next[config.workspace_id] = started + next_sweep_after(elapsed).total_seconds()
+            done = turns.drain_ready(config, embed=self._embed, run=run)
         if trigger == 'startup' or checked.end != 'current':
             watch_events.append_reindex_event({
                 'kind': 'watcher_sweep', 'pid': os.getpid(), 'workspace_count': 1, 'skipped': 0,
                 'degraded': int(checked.end in {'incomplete', 'held'}), 'enumerated': checked.counts.get('examined', 0),
-                'replay_count': sum(done.counts.values()), 'substages': {'total_ms': (time.monotonic() - started) * 1000},
+                'replay_count': int(first is not None) + sum(done.counts.values()), 'substages': {'total_ms': (time.monotonic() - started) * 1000},
             })
         if checked.end in {'incomplete', 'held'}:
             return checked.end

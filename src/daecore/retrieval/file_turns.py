@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,6 +13,7 @@ from daecore.config import Config
 from daecore.ignore_policy import WorkspaceIgnore, ignore_file_digest
 from daecore.retrieval import file_ingest, sweep, workspace_resolution
 from daecore.retrieval.build.ledger_rows import ledger_time
+from daecore.retrieval.survey_storage import runtime_survey_storage
 from daecore.stage_timings import stage
 from daecore.storage.index import connections, errors, file_ledger, generations
 
@@ -31,6 +32,23 @@ class MarkedEdit:
     key: str
     generation: tuple
     action: str | None
+
+
+def _generation(config):
+    token = generations.generation_token(config.index_path)
+    if token[0] < 0:
+        # A direct descriptor has no publication pointer.
+        info = Path(config.index_path).stat()
+        token = (info.st_dev, info.st_ino)
+    return config.index_path, token
+
+
+class _EditWaiting(Exception):
+    """Roll back a long membership publication so a waiting edit can start."""
+
+
+# How many times one listing is compared with a fresh snapshot when a turn changed a row the pass would change.
+_COMPARISONS = 3
 
 
 class _TurnIndex:
@@ -55,12 +73,7 @@ class _TurnIndex:
         from daecore.retrieval.file_passages import check_index_contracts
 
         if shared:
-            token = generations.generation_token(config.index_path)
-            if token[0] < 0:
-                # A direct descriptor has no publication pointer.
-                info = Path(config.index_path).stat()
-                token = (info.st_dev, info.st_ino)
-            generation = (config.index_path, token)
+            generation = _generation(config)
             if self.generation != generation:
                 self.close()
                 self.generation = generation
@@ -221,59 +234,145 @@ class FileTurnDispatcher:
             sweep.owe_sweep(index.conn, config.workspace_id, reason, datetime.now(UTC))
         return 'owed'
 
+    @runtime_survey_storage()
     def check_workspace(self, config, *, trigger, survey_with=None, scheduled=True):
         """Apply policy and compare this workspace. Only an explicit sync releases a proven mass loss."""
-        with self._connection(config, foreground=False) as index:
-            if isinstance(index, str):
-                return PassResult(index, {})
-            conn = index.conn
-            policy = workspace_resolution.available_workspace_policy(config)
-            if policy is None:
-                return PassResult('deferred', {})
-            scope, root = config.workspace_id, Path(config.repo_root)
-            sources = sweep.workspace_sources(policy)
-            current = file_ledger.read_workspace(conn, scope)
-            # A failed or held look retries on the normal cadence. A new loss, policy,
-            # or served generation wakes it sooner, even when the last look was incomplete.
-            request = (generations.generation_token(config.index_path), policy.policy_hash,
-                       current.sweep_requested if current else None, current.policy_owed if current else None)
-            if trigger == 'timer' and not scheduled and self._surveyed_request.get(scope) == request:
-                return PassResult('current', {})
+        # Close the snapshot before the last writable descriptor so SQLite can checkpoint the WAL.
+        # drain_index retains a descriptor, while _connection releases the lease and writer each turn.
+        with self.drain_index(), ExitStack() as held:
+            with self._connection(config, foreground=False) as index:
+                if isinstance(index, str):
+                    return PassResult(index, {})
+                policy = workspace_resolution.available_workspace_policy(config)
+                if policy is None:
+                    return PassResult('deferred', {})
+                scope, root = config.workspace_id, Path(config.repo_root)
+                generation = _generation(config)
+                current = file_ledger.read_workspace(index.conn, scope)
+                request = (generation, policy.policy_hash, current.sweep_requested if current else None,
+                           current.policy_owed if current else None)
+                if trigger == 'timer' and not scheduled and self._surveyed_request.get(scope) == request:
+                    return PassResult('current', {})
+                reader = held.enter_context(closing(connections.open_db_readonly(
+                    config.index_path, allow_wal=True, metadata_only=True)))
+                version = reader.execute('PRAGMA data_version').fetchone()[0]
+                reader.execute('BEGIN')
+                current = file_ledger.read_workspace(reader, scope)
+
+            options = dict(declarations=policy.sources, discovers=policy.discovery.enabled,
+                           ignore_rules=WorkspaceIgnore(root, policy.ignore_patterns))
+            surveyed = (survey_with(eligibility.SurveyWalk(root, retain_discovery_listing=False, **options))
+                        if survey_with is not None else eligibility.survey_workspace(root, **options))
             full = trigger == 'sync'
             now = datetime.now(UTC)
-            looked = None
+            stopped = None
 
-            def look():
-                nonlocal looked
-                if looked is None:
-                    options = dict(declarations=policy.sources, discovers=policy.discovery.enabled,
-                                   ignore_rules=WorkspaceIgnore(root, policy.ignore_patterns))
-                    looked = (survey_with(eligibility.SurveyWalk(root, **options)) if survey_with is not None
-                              else eligibility.survey_workspace(root, **options))
-                return looked
+            @contextmanager
+            def publish(compared):
+                nonlocal stopped, version
+                # Name observation commits on this same database during a shared walk, and
+                # edits to other workspaces can commit too. Validate only rows this pass
+                # would change, from its original snapshot, before reacquiring the writer.
+                expected = {key: file_ledger.read_file(reader, scope, key) for key in compared.affected_keys()}
+                reader.rollback()
+                checked_version = reader.execute('PRAGMA data_version').fetchone()[0]
+                def rows_changed(conn, *, holding_writer=False):
+                    for key, row in expected.items():
+                        if holding_writer:
+                            checkpoint()
+                        if file_ledger.read_file(conn, scope, key) != row:
+                            return True
+                    return False
 
-            args = dict(sources=sources, policy_sha256=policy.policy_hash, now=now, release_held=full)
-            surveyed = look()
-            present = workspace_resolution.available_workspace_policy(config)
-            if present is None:
-                return PassResult('deferred', {})
-            if (present.policy_hash != policy.policy_hash or
-                    any(ignore_file_digest(Path(path), in_tree=in_tree) != digest
-                        for path, in_tree, digest in surveyed.ignore_files)):
-                sweep.owe_sweep(conn, scope, 'policy changed during the survey', now)
-                return PassResult('policy', {})
+                if checked_version != version and rows_changed(reader):
+                    stopped = 'overlap'
+                    yield None
+                    return
+                changed = any(ignore_file_digest(Path(path), in_tree=in_tree) != digest
+                              for path, in_tree, digest in surveyed.ignore_files)
+                with self._connection(config, foreground=False) as index:
+                    if isinstance(index, str):
+                        stopped = index
+                    elif _generation(config) != generation:
+                        stopped = 'incomplete'
+                    else:
+                        present = workspace_resolution.available_workspace_policy(config)
+                        if present is None:
+                            stopped = 'deferred'
+                        elif changed or present.policy_hash != policy.policy_hash:
+                            sweep.owe_sweep(index.conn, scope, 'policy changed during the survey', now)
+                            stopped = 'policy'
+                        elif (expected and reader.execute('PRAGMA data_version').fetchone()[0] != checked_version
+                              and rows_changed(index.conn, holding_writer=True)):
+                            stopped = 'overlap'
+                    yield None if stopped else index.conn
+                    if not stopped:
+                        # A sync may make a second comparison after applying policy. Start its
+                        # snapshot here, before releasing the writer that applied the first.
+                        snapshot()
+
+            def snapshot():
+                nonlocal version
+                version = reader.execute('PRAGMA data_version').fetchone()[0]
+                reader.execute('BEGIN')
+                file_ledger.read_workspace(reader, scope)
+
+            def checkpoint():
+                with self._order:
+                    if self._foreground:
+                        raise _EditWaiting
+
+            try:
+                args = dict(sources=sweep.workspace_sources(policy), policy_sha256=policy.policy_hash, now=now,
+                            release_held=full, publish=publish, checkpoint=checkpoint)
+                # A turn may change a row this pass would change while it lists, as when the watcher withdraws a file
+                # that a new ignore line names. Compare the same listing with a fresh snapshot rather than defer.
+                for _ in range(_COMPARISONS):
+                    stopped, result = None, None
+                    if sweep.needs_policy_pass(reader, scope, policy.policy_hash, survey=surveyed):
+                        applied = sweep.apply_policy(reader, scope, root, lambda: surveyed, **args)
+                        if not applied.applied:
+                            if stopped == 'overlap':
+                                snapshot()
+                                continue
+                            if stopped:
+                                self._surveyed_request.pop(scope, None)
+                            else:
+                                self._surveyed_request[scope] = request
+                            return PassResult(stopped or ('held' if applied.sweep.held else 'incomplete'), {})
+                        result = applied.sweep
+                    if full or result is None:
+                        result = sweep.sweep_workspace(reader, scope, root, lambda: surveyed, fingerprint_all=full,
+                                                       requested_before=current.sweep_requested if current else 0,
+                                                       **args)
+                        if stopped == 'overlap':
+                            snapshot()
+                            continue
+                    break
+                else:
+                    stopped = 'incomplete'
+            except _EditWaiting:
+                self._surveyed_request.pop(scope, None)
+                return PassResult('incomplete', {})
+            if stopped:
+                self._surveyed_request.pop(scope, None)
+                return PassResult(stopped, {})
             self._surveyed_request[scope] = request
-            if sweep.needs_policy_pass(conn, scope, policy.policy_hash, survey=surveyed):
-                applied = sweep.apply_policy(conn, scope, root, look, **args)
-                if not applied.applied:
-                    return PassResult('held' if applied.sweep.held else 'incomplete', {})
-                result = applied.sweep
-            else:
-                result = None
-            if full or result is None:
-                result = sweep.sweep_workspace(conn, scope, root, look, fingerprint_all=full, **args)
             end = 'held' if result.held else 'complete' if result.complete else 'incomplete'
-            return PassResult(end, {'examined': len(surveyed.files)})
+            return PassResult(end, {'examined': result.examined})
+
+    def read_before_survey(self, config, *, embed, run, before_read):
+        """Give durable read work one turn before a possibly cold walk on the same thread."""
+        now = datetime.now(UTC)
+        with self._connection(config, foreground=False) as index:
+            if isinstance(index, str):
+                return None
+            key = file_ledger.first_queued_read(index.conn, config.workspace_id, ledger_time(now))
+        if key is None:
+            return None
+        before_read()
+        action = self._turn(config, key, foreground=False, embed=embed, now=now, run=run)
+        return None if action in {'policy', 'deferred', 'contract', 'no-index', 'index-fault'} else action
 
     def drain_pass(self, config, *, embed, now=None, on_turn=None):
         """Read due files before withdrawals, reporting contention separately from exhaustion. The pass
@@ -307,10 +406,10 @@ class FileTurnDispatcher:
             return PassResult('unexamined', dict(done))
         return PassResult('visited' if done else 'waiting' if pending else 'empty', dict(done))
 
-    def drain_ready(self, config, *, embed, now=None, on_turn=None):
+    def drain_ready(self, config, *, embed, now=None, on_turn=None, run=None):
         """Restart at the first key after a productive pass. A blocked or unreadable file waits for a later tick."""
         total = Counter()
-        with self.drain_index(), file_ingest.FileRun(config.workspace_id) as run:
+        with self.drain_index(), (nullcontext(run) if run is not None else file_ingest.FileRun(config.workspace_id)) as run:
             while True:
                 result = self._drain_pass(config, embed=embed, now=now, on_turn=on_turn, run=run)
                 total.update(result.counts)
