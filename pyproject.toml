@@ -141,8 +141,10 @@ runtime = [
     # Live reindex is enabled by default and advertised as normal operation.
     # Watchdog uses native filesystem events, so it adds no polling loop or
     # meaningful idle cost; keeping it in the base runtime also ensures the
-    # side-by-side updater cannot silently drop live reindex.
-    "watchdog>=4.0",
+    # side-by-side updater cannot silently drop live reindex. 7.1 is the first
+    # release with the inotify queue-overflow hook that turns lost Linux events
+    # into a sweep.
+    "watchdog>=7.1",
     # uv ships as a base dependency because runtimes are created without pip:
     # `daecore update` uses this uv, or one on PATH, to build source wheels,
     # install packages and check dependencies (package_install.require_uv).
