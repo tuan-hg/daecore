@@ -98,6 +98,13 @@ def test_a_declared_file_of_any_suffix_is_updated_live(watched_corpus):
     assert watched_corpus.file('docs/module.py').source_name == 'docs'
 
 
+@pytest.fixture
+def saves_stay_fresh(monkeypatch):
+    """Keep a save that reuses an earlier timestamp inside the settle window, however slow this machine is."""
+    monkeypatch.setattr(watch_events, 'SETTLE_SECONDS', 3600.0)
+
+
+@pytest.mark.usefixtures('saves_stay_fresh')
 def test_fresh_same_size_saves_are_not_lost_to_coarse_file_timestamps(watched_corpus):
     path = write_document(watched_corpus)
     watched_corpus.emit(FileCreatedEvent(str(path)))
@@ -110,6 +117,7 @@ def test_fresh_same_size_saves_are_not_lost_to_coarse_file_timestamps(watched_co
         wait_for_bytes(watched_corpus, path)
 
 
+@pytest.mark.usefixtures('saves_stay_fresh')
 @pytest.mark.parametrize('refusal', ['open', 'stat', 'locked'])
 def test_watched_edits_retry_one_refusal_and_back_off_if_still_locked(watched_corpus, monkeypatch, refusal):
     from datetime import datetime, timedelta

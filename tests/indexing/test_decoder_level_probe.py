@@ -114,14 +114,11 @@ def test_storage_needs_independent_registry_and_folder_denials(tmp_path, monkeyp
 
 @pytest.mark.parametrize('fault', ['missing', 'wrong', 'timeout'])
 def test_missing_or_late_canary_is_inconclusive(tmp_path, monkeypatch, fault):
-    import psutil
-
     child_program = tmp_path / 'program'
     child_program.mkdir()
     peer = child_program / 'probe_entry.py'
-    pid = child_program / 'pid'
     peer.write_text(
-        f'import os,sys,time\nfrom pathlib import Path\nPath({str(pid)!r}).write_text(str(os.getpid()))\n'
+        'import sys,time\nfrom pathlib import Path\n'
         f'sys.path.insert(0,{str(Path(session.__file__).resolve().parents[2])!r})\n'
         'from daecore.document_extraction import frames\n'
         'nonce=frames.receive(sys.stdin.buffer,frames.RESULT,0)\n'
@@ -133,9 +130,14 @@ def test_missing_or_late_canary_is_inconclusive(tmp_path, monkeypatch, fault):
     monkeypatch.setattr(level_probe.limits, 'STARTUP_SECONDS', .7)
     monkeypatch.setattr(level_probe.limits, 'WORKER_SECONDS', .5)
     program = level_probe.ProbeProgram(Path(sys._base_executable).resolve(), child_program / 'entry.py', ())
+    peers = []
+    launch = level_probe.ProbeProgram.probe_child
+    monkeypatch.setattr(level_probe.ProbeProgram, 'probe_child',
+                        lambda self, confined: peers.append(launch(self, confined)) or peers[-1])
     assert program.observe('read', tmp_path, confined=False) == 'unconfirmed'
     assert (child_program / 'entered').exists()
-    assert not psutil.pid_exists(int(pid.read_text()))
+    # The check itself saw its peer exit. A process list can still name a process just after that.
+    assert [peer.returncode is not None for peer in peers] == [True]
 
 
 @pytest.mark.skipif(sys.platform not in ('linux', 'darwin'), reason='native POSIX seal')
@@ -180,17 +182,13 @@ def test_seal_failure_reaches_the_parent_over_the_real_probe_protocol(tmp_path, 
 def test_loopback_grace_starts_at_entered_and_reaps_the_peer(tmp_path, monkeypatch, behavior, expected):
     import subprocess
 
-    import psutil
-
     from daecore.document_extraction import windows_launcher
 
     peer = tmp_path / 'probe_entry.py'
-    pid = tmp_path / 'pid'
     peer.write_text(
-        'import json, os, socket, sys, time\nfrom pathlib import Path\n'
+        'import json, socket, sys, time\n'
         f'sys.path.insert(0, {str(Path(session.__file__).resolve().parents[2])!r})\n'
         'from daecore.document_extraction import frames\n'
-        f'Path({str(pid)!r}).write_text(str(os.getpid()))\n'
         'incoming, outgoing = sys.stdin.buffer, sys.stdout.buffer\n'
         'nonce = frames.receive(incoming, frames.RESULT, 0)\n'
         'frames.send(outgoing, frames.RESULT, 0, nonce)\n'
@@ -207,14 +205,17 @@ def test_loopback_grace_starts_at_entered_and_reaps_the_peer(tmp_path, monkeypat
     monkeypatch.setattr(level_probe.limits, 'STARTUP_SECONDS', 2)
     monkeypatch.setattr(level_probe.limits, 'WORKER_SECONDS', 2)
     monkeypatch.setattr(level_probe, 'LOOPBACK_GRACE_SECONDS', .5)
+    peers = []
     def launch_peer(base, entry, libraries, profile):
-        return subprocess.Popen([base, '-I', '-B', '-S', '-u', entry], stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                creationflags=subprocess.CREATE_NO_WINDOW)
+        peers.append(subprocess.Popen([base, '-I', '-B', '-S', '-u', entry], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                      creationflags=subprocess.CREATE_NO_WINDOW))
+        return peers[-1]
     monkeypatch.setattr(windows_launcher, 'spawn_decoder', launch_peer)
     program = level_probe.ProbeProgram(Path(sys._base_executable).resolve(), peer.with_name('entry.py'), ())
     assert program.observe('network', tmp_path, confined=True) == expected
-    assert not psutil.pid_exists(int(pid.read_text()))
+    # The check itself saw its peer exit. A process list can still name a process just after that.
+    assert [peer.returncode is not None for peer in peers] == [True]
 
 
 @pytest.mark.parametrize('operation', ['write', 'storage'])

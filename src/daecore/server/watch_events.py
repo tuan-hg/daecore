@@ -75,6 +75,12 @@ def _stat_identity(path: Path) -> tuple[int, int] | None:
     return (stat.st_mtime_ns, stat.st_size)
 
 
+# FAT, exFAT, and some SMB shares round mtime to whole seconds, so two
+# same-size saves inside one tick share an identity. A file written within
+# this window is admitted regardless; the bytes check settles it.
+SETTLE_SECONDS = 2.0
+
+
 class _ModificationGate:
     """Admit a modified event only when the file's identity moved.
 
@@ -88,11 +94,6 @@ class _ModificationGate:
     transition, and a handler consults it only for paths it accepts, so the
     map holds source files and nothing else.
     """
-
-    # FAT, exFAT, and some SMB shares round mtime to whole seconds, so two
-    # same-size saves inside one tick share an identity. A file written within
-    # this window is admitted regardless; the bytes check settles it.
-    SETTLE_SECONDS = 2.0
 
     def __init__(self) -> None:
         self._seen: dict[str, tuple[int, int]] = {}
@@ -113,7 +114,7 @@ class _ModificationGate:
             self._seen[key] = identity
         if previous != identity:
             return True
-        return time.time() - identity[0] / 1e9 < self.SETTLE_SECONDS
+        return time.time() - identity[0] / 1e9 < SETTLE_SECONDS
 
     def forget(self, path: Path) -> None:
         with self._lock:

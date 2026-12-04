@@ -38,7 +38,7 @@ def _sync_asks() -> list:
 
     asked = []
     lanes = catch_up_all(refresh=lambda entry: asked.append(None if entry is None else entry.workspace_id) or 0)
-    assert all(lane.ok for lane in lanes if lane.family == 'corpus')
+    assert [lane for lane in lanes if lane.family == 'corpus' and not lane.ok] == []  # A failure names its lane.
     return asked
 
 

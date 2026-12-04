@@ -328,6 +328,7 @@ def test_cleanup_reclaims_a_checked_parser_input_after_its_process_is_killed(tmp
     import sys
 
     from daecore.operation_files import WorkArea
+    from tests._helpers.processes import kill_process_tree
     from tests._helpers.watching import wait_for
 
     home = tmp_path / 'home'
@@ -364,8 +365,8 @@ with patch.object(ExtractionSession, 'extract', reading), decoder_copy() as copy
             assert (group / 'payload').read_bytes() == guide.read_bytes()
             assert {r.path: r.status for r in area.collect()}[group] == 'deferred'
         finally:
-            child.kill()
-            child.wait(timeout=10)
+            # The interpreter that holds the lease is the launcher's child and outlives it for a moment.
+            kill_process_tree(child)
 
     assert (group / 'payload').is_file()
     assert {r.path: r.status for r in WorkArea(home).collect()}[group] == 'removed'
