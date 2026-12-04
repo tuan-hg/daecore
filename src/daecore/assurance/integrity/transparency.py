@@ -69,16 +69,16 @@ class InclusionProof:
 
 
 def build_inclusion_proof(
-    event_hashes: list[str],
+    layers: list[list[str]],
     leaf_index: int,
 ) -> InclusionProof:
-    if not event_hashes:
+    """Read the sibling hashes for one event from an already constructed tree."""
+    if not layers:
         raise IndexError("cannot build an inclusion proof against an empty ledger")
-    if leaf_index < 0 or leaf_index >= len(event_hashes):
+    if leaf_index < 0 or leaf_index >= len(layers[0]):
         raise IndexError(
-            f"leaf_index {leaf_index} out of range for {len(event_hashes)} events"
+            f"leaf_index {leaf_index} out of range for {len(layers[0])} events"
         )
-    layers = build_merkle_tree(event_hashes)
     index = leaf_index
     path: list[tuple[str, bool]] = []
     for layer in layers[:-1]:

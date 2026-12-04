@@ -13,9 +13,9 @@ from daecore.assurance.integrity.breach import BreachKind, BreachState, BreachWa
 from daecore.assurance.integrity.transparency import (
     LEDGER_SEGMENT_ID,
     build_inclusion_proof,
+    build_merkle_tree,
     canonical_checkpoint_digest,
     derive_signing_seed,
-    merkle_root,
     verify_checkpoint_signature,
     verify_inclusion_proof,
 )
@@ -329,13 +329,13 @@ class AssuranceIntegrityOwner:
                 "checkpoint_boundary_invalid", head, projection, checkpoints
             )
         event_hashes = [event.event_hash for event in events[:boundary]]
-        calculated_root = merkle_root(event_hashes)
-        if calculated_root != stored_root or signed_root != stored_root:
+        layers = build_merkle_tree(event_hashes)
+        if layers[-1][0] != stored_root or signed_root != stored_root:
             return self._failed_full(
                 "checkpoint_root_invalid", head, projection, checkpoints
             )
         for index in dict.fromkeys((0, boundary - 1)):
-            proof = build_inclusion_proof(event_hashes, index)
+            proof = build_inclusion_proof(layers, index)
             if proof.expected_root != stored_root or not verify_inclusion_proof(proof):
                 return self._failed_full(
                     "checkpoint_inclusion_failed", head, projection, checkpoints

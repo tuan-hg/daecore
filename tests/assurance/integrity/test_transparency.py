@@ -22,32 +22,35 @@ def test_merkle_root_is_deterministic_and_empty_safe() -> None:
 def test_every_leaf_has_a_valid_logarithmic_inclusion_proof(leaf_count: int) -> None:
     from daecore.assurance.integrity.transparency import (
         build_inclusion_proof,
+        build_merkle_tree,
         verify_inclusion_proof,
     )
 
     hashes = [f"{index:064x}" for index in range(leaf_count)]
+    tree = build_merkle_tree(hashes)
     for index in range(leaf_count):
-        proof = build_inclusion_proof(hashes, index)
+        proof = build_inclusion_proof(tree, index)
         assert verify_inclusion_proof(proof)
         assert len(proof.audit_path) <= math.ceil(math.log2(leaf_count))
 
 
 @pytest.mark.parametrize("hashes,index", [([], 0), (["a" * 64], -1), (["a" * 64], 1)])
 def test_inclusion_proof_rejects_invalid_index(hashes: list[str], index: int) -> None:
-    from daecore.assurance.integrity.transparency import build_inclusion_proof
+    from daecore.assurance.integrity.transparency import build_inclusion_proof, build_merkle_tree
 
     with pytest.raises(IndexError):
-        build_inclusion_proof(hashes, index)
+        build_inclusion_proof(build_merkle_tree(hashes), index)
 
 
 def test_tampered_inclusion_proof_fails() -> None:
     from daecore.assurance.integrity.transparency import (
         InclusionProof,
         build_inclusion_proof,
+        build_merkle_tree,
         verify_inclusion_proof,
     )
 
-    proof = build_inclusion_proof([f"{index:064x}" for index in range(8)], 3)
+    proof = build_inclusion_proof(build_merkle_tree([f"{index:064x}" for index in range(8)]), 3)
     tampered = InclusionProof(
         leaf_index=proof.leaf_index,
         leaf_hash="f" * 64,
