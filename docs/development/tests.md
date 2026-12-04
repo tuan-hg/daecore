@@ -72,7 +72,7 @@ behind.
 - two tests share a name or a body;
 - a test package is empty.
 
-Two ratchets sit beside it in `tests/architecture/`, with their baselines in
+Three ratchets sit beside it in `tests/architecture/`, with their baselines in
 `tests/architecture/_baselines/`. A ratchet is a recorded baseline that may
 shrink but never grow.
 
@@ -87,6 +87,19 @@ shrink but never grow.
   inside functions that close a loop between packages, the cycles the layering
   guard cannot see, with the files that carry each pair. A new pair or file
   fails; the baseline shrinks as modules are deepened.
+- **`test_timing_patterns.py`** records, per test file, three patterns that
+  pass on a fast machine and fail on a slow one:
+  - an assertion that elapsed time stays below a bound, also in a `perf` test.
+    Count the work, or run the code on a clock the test controls. A timeout on
+    a wait for an event is not this pattern;
+  - `psutil.pid_exists` to tell whether a process ended. Read the exit from the
+    process's own handle, such as `Popen.returncode`;
+  - `kill()` on a child started with `sys.executable`. In a Windows virtual
+    environment that is a launcher, and the interpreter it started outlives it
+    for a moment. Use `tests._helpers.processes.kill_process_tree`.
+
+  A new occurrence fails. Remove one, then regenerate the baseline with
+  `python -m tests.architecture.test_timing_patterns --write`.
 
 > [!NOTE]
 > These are drift guards, not coverage quotas. A name left in the private-reach

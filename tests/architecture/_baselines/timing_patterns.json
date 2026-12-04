@@ -1,0 +1,180 @@
+{
+ "tests/backup/checkpoint/test_engine.py": {
+  "launcher kill": 1
+ },
+ "tests/cli/test_status_watch.py": {
+  "launcher kill": 1
+ },
+ "tests/core/test_operation_files.py": {
+  "wall-clock bound": 4
+ },
+ "tests/core/test_subprocess_policies.py": {
+  "process list": 1
+ },
+ "tests/daemon/test_daemon_drain.py": {
+  "wall-clock bound": 1
+ },
+ "tests/daemon/test_heartbeat.py": {
+  "wall-clock bound": 2
+ },
+ "tests/daemon/test_lifecycle_gate.py": {
+  "wall-clock bound": 2
+ },
+ "tests/daemon/test_model_cache_scheduler.py": {
+  "wall-clock bound": 2
+ },
+ "tests/daemon/test_outdated_runtime_gate.py": {
+  "launcher kill": 1
+ },
+ "tests/daemon/test_process_liveness.py": {
+  "launcher kill": 1
+ },
+ "tests/daemon/test_update_progress.py": {
+  "launcher kill": 1
+ },
+ "tests/daemon/test_update_transaction.py": {
+  "launcher kill": 1,
+  "wall-clock bound": 1
+ },
+ "tests/daemon/test_update_transaction_crashes.py": {
+  "launcher kill": 1,
+  "wall-clock bound": 2
+ },
+ "tests/doctor/test_campaign.py": {
+  "wall-clock bound": 1
+ },
+ "tests/documents/test_links.py": {
+  "wall-clock bound": 1
+ },
+ "tests/e2e/test_update_proof.py": {
+  "launcher kill": 1
+ },
+ "tests/indexing/test_document_extraction_session.py": {
+  "wall-clock bound": 1
+ },
+ "tests/indexing/test_posix_decoder_launcher.py": {
+  "launcher kill": 2
+ },
+ "tests/inference/test_batch_geometry.py": {
+  "wall-clock bound": 1
+ },
+ "tests/inference/test_classifier_fault_policy.py": {
+  "wall-clock bound": 3
+ },
+ "tests/inference/test_execution_admission.py": {
+  "launcher kill": 2,
+  "wall-clock bound": 1
+ },
+ "tests/inference/test_execution_queue_faults.py": {
+  "launcher kill": 1
+ },
+ "tests/inference/test_memory_state.py": {
+  "launcher kill": 1
+ },
+ "tests/inference/test_model_cache_lifecycle.py": {
+  "wall-clock bound": 1
+ },
+ "tests/inference/test_model_worker.py": {
+  "wall-clock bound": 1
+ },
+ "tests/inference/test_reranker_batches.py": {
+  "wall-clock bound": 1
+ },
+ "tests/memory/test_access_lock.py": {
+  "wall-clock bound": 3
+ },
+ "tests/memory/test_memory.py": {
+  "wall-clock bound": 1
+ },
+ "tests/memory/test_mutation_invocations.py": {
+  "launcher kill": 2,
+  "wall-clock bound": 2
+ },
+ "tests/memory/test_native_folder_absence.py": {
+  "wall-clock bound": 1
+ },
+ "tests/observability/test_semconv.py": {
+  "wall-clock bound": 1
+ },
+ "tests/operations/test_control_plane.py": {
+  "wall-clock bound": 1
+ },
+ "tests/operations/test_observation_admission.py": {
+  "wall-clock bound": 1
+ },
+ "tests/packaging/test_core_build_environment.py": {
+  "launcher kill": 1
+ },
+ "tests/relay/test_http_deadline.py": {
+  "wall-clock bound": 2
+ },
+ "tests/relay/test_readiness.py": {
+  "wall-clock bound": 4
+ },
+ "tests/relay/test_startup.py": {
+  "wall-clock bound": 4
+ },
+ "tests/relay/test_windows_broker.py": {
+  "launcher kill": 1
+ },
+ "tests/resources/test_databases.py": {
+  "wall-clock bound": 1
+ },
+ "tests/resources/test_resources.py": {
+  "wall-clock bound": 1
+ },
+ "tests/server/test_attach_endpoints.py": {
+  "wall-clock bound": 4
+ },
+ "tests/server/test_content_publication.py": {
+  "launcher kill": 1
+ },
+ "tests/server/test_link_read_deadlines.py": {
+  "wall-clock bound": 1
+ },
+ "tests/server/test_readiness.py": {
+  "wall-clock bound": 2
+ },
+ "tests/server/test_remember_reply.py": {
+  "wall-clock bound": 2
+ },
+ "tests/server/test_return_transport.py": {
+  "launcher kill": 1
+ },
+ "tests/server/test_server_remember_tool.py": {
+  "wall-clock bound": 1
+ },
+ "tests/setup/test_bootstrap_ordering.py": {
+  "launcher kill": 1
+ },
+ "tests/setup/test_install_wizard.py": {
+  "launcher kill": 1
+ },
+ "tests/setup/test_refresh_snapshot.py": {
+  "launcher kill": 1
+ },
+ "tests/storage/test_read_budget.py": {
+  "wall-clock bound": 2
+ },
+ "tests/storage/test_read_deadlines.py": {
+  "wall-clock bound": 4
+ },
+ "tests/storage/test_shared_generations.py": {
+  "wall-clock bound": 1
+ },
+ "tests/storage/test_sqlite_space.py": {
+  "wall-clock bound": 1
+ },
+ "tests/storage/test_text_match.py": {
+  "wall-clock bound": 2
+ },
+ "tests/testing/test_launch.py": {
+  "launcher kill": 1
+ },
+ "tests/transfer/test_export_file.py": {
+  "wall-clock bound": 1
+ },
+ "tests/workspace/test_root_probes.py": {
+  "wall-clock bound": 2
+ }
+}
