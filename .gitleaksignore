@@ -5,3 +5,6 @@
 
 # A test placeholder path, docs/SECRET-7f3a.md.
 5b671c273dde5342fcdf47aeffa2b960dd6171b7:tests/server/test_explore_link_tool.py:generic-api-key:390
+
+# A sixteen-digit hexadecimal test token, 0123456789abcdef, for the unreadable-file rule.
+73737138ae8d01f8747ed6680ff8d2568f52815f:tests/indexing/test_hygiene_evidence.py:generic-api-key:50
