@@ -309,3 +309,13 @@ def test_an_unmeasured_construction_learns_nothing_from_later_batches(tmp_path):
         with tracker.batch(None, {}):
             used[0] = 3000
     assert owner.estimate(CPU_PROVIDER, artifact, adapter='gpu-a') == 5
+
+
+def test_probe_env_var_registered():
+    """Behavior: DAECORE_RESIDENCY_PROBE must be registered or the typed read
+    falls over. Mutation killed: forgetting the registration."""
+    from daecore import envconf
+
+    spec = envconf.REGISTRY["DAECORE_RESIDENCY_PROBE"]
+    assert spec.type_ is str and spec.default == "auto"
+    assert spec.owner is envconf.OwnerCategory.SEARCH

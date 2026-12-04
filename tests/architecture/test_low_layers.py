@@ -83,8 +83,8 @@ CALL_TIME = {
         'daecore.source_identity',
         'daecore.workspace.identity',
     }),
-    # The memory probe's off switch and absolute executable resolution.
-    'hardware': frozenset({'daecore.envconf', 'daecore.relay_support.spawn_broker', 'daecore.runtime_use'}),
+    # Resolve the executable used to inspect a runtime's accelerator.
+    'hardware': frozenset({'daecore.relay_support.spawn_broker', 'daecore.runtime_use'}),
     'native': frozenset(),
 }
 # Layer -> the packages outside its own that importing it loads; root modules aside.
