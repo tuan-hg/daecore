@@ -178,7 +178,7 @@ class OperationRecoveryVerification:
 
 
 class OperationRecoveryAdapter(Protocol):
-    """Domain-owned inspection, continuation, and cleanup contract."""
+    """Shared inspection, continuation, and cleanup. Only post-commit plans need a verifier."""
 
     def inspect(
         self,
@@ -202,12 +202,6 @@ class OperationRecoveryAdapter(Protocol):
         *,
         operation_context: OperationContext,
     ) -> None: ...
-
-    def verify(
-        self,
-        config: Any,
-        plan: OperationRecoveryPlan,
-    ) -> OperationRecoveryVerification: ...
 
 
 __all__ = [
