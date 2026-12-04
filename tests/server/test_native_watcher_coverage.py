@@ -148,3 +148,19 @@ def test_native_start_receipt_keeps_its_original_requested_coverage(native, monk
     assert receipt['watch_count'] == 2  # The original watch map now includes the added root.
     current = watchers.snapshot()['native_memory']
     assert current['watch_count'] == current['requested_watch_count'] == 2
+
+
+def test_shutdown_while_native_roots_are_read_schedules_nothing_afterwards(native, monkeypatch):
+    watchers, routes, sources, observers = native
+    routes.append(sources[0])
+    watchers.reconcile_native_coverage()
+    consented = native_import.consented_native_memory_routes
+
+    def retired_meanwhile():
+        # The tick already holds the observer; it is retired before the tick reaches its watches.
+        watchers.close()
+        return consented()
+
+    monkeypatch.setattr(native_import, 'consented_native_memory_routes', retired_meanwhile)
+    watchers.reconcile_native_coverage()
+    assert not observers[0].is_alive() and not observers[0].emitters

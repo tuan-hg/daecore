@@ -315,7 +315,9 @@ class ObserverLifetime:
             return False
         watches = self._watches
         if watches is None:
-            watches = self._watches = {}
+            # The observer was retired while its roots were read. Scheduling them again here
+            # would leave watches on an observer that nothing owns any longer.
+            return False
         self._requested = len(specs)
         desired = {root_key(path) for path, _ in specs}
         coverage = _WatchCoverage(observer, handler, watches)
