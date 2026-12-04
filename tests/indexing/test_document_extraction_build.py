@@ -16,9 +16,10 @@ from daecore.server.rendering import ReplyView, render
 from daecore.storage.index import connections, document_writers, file_ledger, model_policy
 from daecore.storage.index.link_view import IndexLinkView
 from daecore.storage.index.pointer import read_pointer
-from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry
 from tests._helpers import extracted_documents as fixtures
 from tests._helpers.watching import apply_file_turn
+from tests._helpers.workspace_registry import register_workspace
 from tests.indexing.test_source_documents import _build, _documents
 
 pytestmark = [pytest.mark.ci, pytest.mark.usefixtures('held_decoder', 'index_and_store_write_authority', 'model_free_release')]

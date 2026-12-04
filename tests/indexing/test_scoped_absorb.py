@@ -91,8 +91,8 @@ def _persist_registry_and_stanzas(
     Every workspace gets the declared-docs stanza unless ``overrides``
     supplies its body ('' = a source-less, discovery-only stanza).
     """
-    from daecore.workspace.registry import save_registry
     from tests._authority_fixtures import docs_source_stanza, write_stanzas
+    from tests._helpers.workspace_registry import save_registry
 
     save_registry(registry)
     bodies = {

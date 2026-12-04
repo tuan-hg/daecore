@@ -17,8 +17,8 @@ from daecore.workspace.registry import (
     Registry,
     WorkspaceEntry,
     load_registry,
-    save_registry,
 )
+from tests._helpers.workspace_registry import save_registry
 
 
 @pytest.fixture

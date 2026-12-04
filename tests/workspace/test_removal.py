@@ -12,10 +12,11 @@ from daecore.storage.index import chunk_projection, connections, file_ledger, me
 from daecore.storage.index.payloads import verify_payloads
 from daecore.workspace import config_transaction
 from daecore.workspace.availability import RemovalDeferred, request_removal
-from daecore.workspace.registry import Registry, WorkspaceEntry, load_registry, save_registry
+from daecore.workspace.registry import Registry, WorkspaceEntry, load_registry
 from tests._authority_fixtures import write_authority
 from tests._helpers.chunks import projected_chunk, write_source_document
 from tests._helpers.records import make_record
+from tests._helpers.workspace_registry import save_registry
 
 pytestmark = pytest.mark.usefixtures('absorb_authority')
 

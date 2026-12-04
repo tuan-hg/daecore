@@ -391,7 +391,8 @@ def test_composite_cursor_refuses_different_sections_or_reference(served):
 def test_document_pages_recheck_workspace_access_and_recover(served, access):
     from dataclasses import replace
 
-    from daecore.workspace.registry import load_registry, registry_path, save_registry
+    from daecore.workspace.registry import load_registry, registry_path
+    from tests._helpers.workspace_registry import save_registry
 
     tools, base, _store = served
     reference = _write(base, '# Private\n' + 'Retained workspace text.\n' * 2000)

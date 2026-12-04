@@ -1842,7 +1842,8 @@ def test_update_rebuilds_an_index_owing_new_stamps_without_losing_source_content
     from daecore.reconcile import RECONCILE_RULES, package_fingerprints, plan_current
     from daecore.retrieval import embedders, rebuild
     from daecore.storage.index import connections, metadata, pointer
-    from daecore.workspace.registry import load_registry, register_workspace
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.workspace_registry import register_workspace
     from tests.indexing.test_global_build import (
         _entry,
         _FakeEmbedder,

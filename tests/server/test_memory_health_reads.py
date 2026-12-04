@@ -61,8 +61,9 @@ def test_names_upkeep_stops_after_a_record_batch_and_remains_readable(served, mo
 
     from daecore.memory.name_support import NameSupportRead, read_names_upkeep
     from daecore.request_deadline import ReadBudgetExceeded, read_budget
-    from daecore.workspace.registry import load_registry, save_registry
+    from daecore.workspace.registry import load_registry
     from tests._helpers.name_rounds import publish_round
+    from tests._helpers.workspace_registry import save_registry
 
     _with_index(served.config)
     registry = load_registry()

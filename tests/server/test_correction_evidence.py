@@ -43,7 +43,8 @@ def test_citations_do_not_copy_retained_text_from_an_ineligible_workspace(correc
     from daecore.documents.identity import document_id, heading_id
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
-    from daecore.workspace.registry import load_registry, save_registry
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.workspace_registry import save_registry
 
     serving, store, target = correction_store
     path = gens.begin_generation(serving.config().index_path)
@@ -330,7 +331,8 @@ def _publish_two_readmes(serving):
 
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     home = Path(os.environ['DAECORE_HOME'])
     other = home / 'other'
@@ -381,7 +383,8 @@ def test_a_relative_path_finds_nothing_once_the_callers_workspace_stops_serving(
 
     from daecore.memory.records.citations import CitationError, CitationInput
     from daecore.server.tools._evidence import corpus_citation_resolver
-    from daecore.workspace.registry import load_registry, save_registry
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.workspace_registry import save_registry
 
     serving, _store, _target = correction_store
     _publish_two_readmes(serving)

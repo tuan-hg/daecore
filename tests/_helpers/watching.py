@@ -48,8 +48,9 @@ def record_native_closes(monkeypatch):
 
 def register_watch_root(root, *, name='ws-watched', declarations=1):
     """Register the folder a daemon watcher should own, with its actual source settings."""
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
     from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
+    from tests._helpers.workspace_registry import register_workspace
 
     register_workspace(WorkspaceEntry(name, name, str(root)))
     stanza = ''.join(docs_source_stanza(name, name=f'docs_{i}', path=f'docs/{i}') + '\n'

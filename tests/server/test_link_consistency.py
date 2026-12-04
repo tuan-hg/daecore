@@ -136,7 +136,8 @@ def test_a_held_citation_target_is_unresolved_in_health_as_in_statistics(served)
 def test_health_lists_the_citations_every_workspace_read_counts_while_one_is_unavailable(served):
     from dataclasses import replace
 
-    from daecore.workspace.registry import load_registry, save_registry
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.workspace_registry import save_registry
 
     _remember(served, 'Other words are supporting evidence.', (OTHER, 'docs/other.md'))
     registry = load_registry()

@@ -12,8 +12,9 @@ import pytest
 from daecore.config import AuthorityConfigError, load_config
 from daecore.eligibility import walk_discovered
 from daecore.ignore_policy import WorkspaceIgnore
-from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry
 from tests._authority_fixtures import write_authority
+from tests._helpers.workspace_registry import register_workspace
 
 
 def _registered_workspace(monkeypatch, tmp_path, *, stanza_body: str = ""):

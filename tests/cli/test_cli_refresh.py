@@ -49,6 +49,7 @@ def _register_cwd(root):
     from daecore.workspace import identity as ident
     from daecore.workspace import registry as reg
     from tests._authority_fixtures import sync_authority_with_registry
+    from tests._helpers.workspace_registry import register_workspace
 
     resolved = ident.normalize_root(root)
     taken = {w.workspace_id for w in reg.load_registry().workspaces}
@@ -59,7 +60,7 @@ def _register_cwd(root):
         git_remote=ident.describe_root(resolved).git_remote,
         added_at="2026-06-19T00:00:00Z",
     )
-    reg.register_workspace(entry)
+    register_workspace(entry)
     sync_authority_with_registry()
     return entry
 
@@ -1003,8 +1004,9 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
 
 
 def _register_extra(tmp_path, ws_id):
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
     from tests._authority_fixtures import sync_authority_with_registry
+    from tests._helpers.workspace_registry import register_workspace
 
     register_workspace(
         WorkspaceEntry(
@@ -1091,7 +1093,8 @@ def test_refresh_skips_missing_root_and_publishes_healthy_workspace(
     _register_cwd(repo)
 
     # Register a SECOND workspace whose root does not exist on disk.
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     ghost_root = tmp_path / "deleted-repo"  # never created
     register_workspace(

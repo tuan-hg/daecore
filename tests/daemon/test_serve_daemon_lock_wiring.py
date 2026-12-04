@@ -138,8 +138,9 @@ class CmdServeLockWiringTests:
         from daecore import exit_codes
         from daecore.config import load_authority_document, write_runtime_config_stamp
         from daecore.server import transport as srv_mod
-        from daecore.workspace.registry import WorkspaceEntry, register_workspace
+        from daecore.workspace.registry import WorkspaceEntry
         from tests._authority_fixtures import write_authority
+        from tests._helpers.workspace_registry import register_workspace
 
         root = tmp_path / 'repo'
         root.mkdir()

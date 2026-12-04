@@ -36,7 +36,8 @@ def workspace():
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
     from daecore.retrieval import name_scan
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     configured_server(_BASIC_TOML)
     serving = get_context()

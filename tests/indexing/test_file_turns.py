@@ -15,7 +15,8 @@ import pytest
 
 from daecore.server.lifecycle import ServingContext
 from daecore.storage.index import connections, file_ledger, generations
-from daecore.workspace.registry import load_registry, save_registry
+from daecore.workspace.registry import load_registry
+from tests._helpers.workspace_registry import save_registry
 from tests.indexing.test_sweep import (
     _DECLARED,
     _DISCOVERY,

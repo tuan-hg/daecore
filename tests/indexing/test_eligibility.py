@@ -69,9 +69,10 @@ def test_sync_never_reads_a_discovered_file_an_ignore_line_now_names(tmp_path, m
 
     from daecore.config import load_config
     from daecore.retrieval import embedders, rebuild
-    from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry, load_registry
     from tests._authority_fixtures import sync_authority_with_registry
     from tests._helpers.opens import counted_opens
+    from tests._helpers.workspace_registry import register_workspace
 
     embedder = SimpleNamespace(embed=lambda texts, **_options: [np.ones(768, dtype=np.float32) for _ in texts],
                                close=lambda: None)

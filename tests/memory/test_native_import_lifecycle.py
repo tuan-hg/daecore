@@ -535,7 +535,8 @@ def test_unreadable_directory_preserves_only_its_mirrored_subtree(
 
 
 def _registered_claude_memory(fake_home, tmp_path, *, disabled=False):
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     project = tmp_path / 'sample-app'
     project.mkdir()
@@ -584,7 +585,8 @@ def test_a_disconnected_workspace_stays_disconnected(tmp_path, monkeypatch):
 
 def test_folders_someone_refused_stay_out_when_their_parent_is_registered(tmp_path, monkeypatch):
     from daecore.sync.consent import decline_install_sources
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     repo = tmp_path / 'repo'
@@ -610,7 +612,8 @@ def test_folders_someone_refused_stay_out_when_their_parent_is_registered(tmp_pa
 @pytest.mark.parametrize('still_connected', [True, False])
 def test_a_folder_another_source_lists_never_connects_by_itself(tmp_path, monkeypatch, still_connected):
     from daecore.sync.consent import decline_install_sources
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     mono = tmp_path / 'mono'

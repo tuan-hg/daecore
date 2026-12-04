@@ -130,9 +130,8 @@ def test_startup_reports_outstanding_work_in_serving_workspaces(served_index_wit
     from daecore.workspace.registry import (
         WorkspaceEntry,
         load_registry,
-        register_workspace,
-        save_registry,
     )
+    from tests._helpers.workspace_registry import register_workspace, save_registry
 
     config = SimpleNamespace(index_path=served_index_with_live_wal)
     entry = WorkspaceEntry('field', 'Field', str(served_index_with_live_wal.parent))

@@ -19,9 +19,9 @@ from daecore.storage.index import connections, metadata
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
-    register_workspace,
 )
 from tests._helpers.memory_capacity import build_memory
+from tests._helpers.workspace_registry import register_workspace
 
 # Every build here runs under the projection-outbox capability (LIVE posture), the production
 # surface that both mutates the store and replaces index generations — the same posture that makes

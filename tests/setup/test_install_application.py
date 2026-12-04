@@ -213,7 +213,8 @@ def test_a_root_returning_after_setup_approval_cannot_expand_the_approved_repair
     from daecore.cli.commands.retrieval.refresh import cmd_refresh
     from daecore.config import authority_config_path
     from daecore.storage.index.pointer import read_pointer
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     project, config = indexed_corpus
     other = tmp_path / 'returning'
@@ -365,7 +366,8 @@ def test_registered_workspace_commands_receive_the_same_frozen_configuration(
 def test_lost_workspace_registration_is_a_failure_and_never_an_implicit_skip(
     corpus, install_commands, when
 ):
-    from daecore.workspace.registry import Registry, save_registry
+    from daecore.workspace.registry import Registry
+    from tests._helpers.workspace_registry import save_registry
 
     def models(*_a, **_kw):
         save_registry(Registry())

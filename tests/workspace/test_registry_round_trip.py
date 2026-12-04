@@ -9,8 +9,8 @@ from daecore.workspace.registry import (  # noqa: F401
     load_registry,
     load_registry_cached,
     registry_path,
-    save_registry,
 )
+from tests._helpers.workspace_registry import save_registry
 
 
 def _entry(pid="ws-aaa", name="repo-a", root=None, **kw):
@@ -77,7 +77,8 @@ def test_a_saved_registry_loads_back_as_the_same_value(tmp_path, monkeypatch):
     reports a change on a registry nobody touched, and `daecore setup`
     refuses its own refresh step on a first install.
     """
-    from daecore.workspace.registry import Registry, WorkspaceEntry, save_registry
+    from daecore.workspace.registry import Registry, WorkspaceEntry
+    from tests._helpers.workspace_registry import save_registry
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     projected = Registry(
@@ -103,7 +104,7 @@ def test_a_saved_registry_loads_back_as_the_same_value(tmp_path, monkeypatch):
 
 
 def test_internal_registration_rejects_an_alias_of_an_owned_root(tmp_path):
-    from daecore.workspace.registry import register_workspace
+    from tests._helpers.workspace_registry import register_workspace
 
     root = tmp_path / 'source'
     root.mkdir()
@@ -185,7 +186,8 @@ def test_a_posix_backslash_filename_survives_the_round_trip(
     # Where a backslash is not a separator it is an ordinary filename
     # character; rewriting it (as the emitter once did) corrupts the
     # path, and TOML escaping it round-trips exactly.
-    from daecore.workspace.registry import Registry, load_registry, save_registry
+    from daecore.workspace.registry import Registry, load_registry
+    from tests._helpers.workspace_registry import save_registry
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     odd = _entry(root='/srv/odd\\name')

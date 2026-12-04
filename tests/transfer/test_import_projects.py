@@ -6,8 +6,9 @@ import pytest
 from daecore.config import load_config
 from daecore.memory.store import MemoryStore
 from daecore.transfer.completion import result_path
-from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry, load_registry
 from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
+from tests._helpers.workspace_registry import register_workspace
 from tests.transfer._project_fixture import seed_linkable_project
 
 

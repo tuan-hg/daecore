@@ -15,8 +15,9 @@ from daecore.retrieval.name_history import (
     reconcile_name_history,
 )
 from daecore.workspace.filesystem import root_identity
-from daecore.workspace.registry import Registry, load_registry, save_registry
+from daecore.workspace.registry import Registry, load_registry
 from tests._authority_fixtures import write_authority
+from tests._helpers.workspace_registry import save_registry
 from tests.memory.test_name_history import NOW
 
 pytest_plugins = ('tests.daemon.test_name_observation',)

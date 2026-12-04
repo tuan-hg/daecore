@@ -18,8 +18,8 @@ _BODY = (
 
 def _stanza_workspace(repo: Path, wsid: str, source_lines: str) -> WorkspaceEntry:
     """Register `repo` and author its stanza in the configuration authority."""
-    from daecore.workspace.registry import register_workspace
     from tests._authority_fixtures import write_stanzas
+    from tests._helpers.workspace_registry import register_workspace
 
     entry = WorkspaceEntry(
         workspace_id=wsid,

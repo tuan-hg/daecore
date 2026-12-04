@@ -22,11 +22,11 @@ from daecore.storage.index.pointer import resolve_index_path
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
-    register_workspace,
 )
 from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
 from tests._config_factory import load_test_config as load_config
 from tests._helpers.model_stubs import model_free_release_stack
+from tests._helpers.workspace_registry import register_workspace
 
 pytestmark = pytest.mark.usefixtures('isolated_daecore_home')
 

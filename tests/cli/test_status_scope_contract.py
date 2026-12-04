@@ -11,8 +11,9 @@ import pytest
 
 from _daecore_entry import NOT_SET_UP
 from daecore.status.snapshot import build_status_snapshot
-from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry
 from tests._helpers.access import grant_others_write
+from tests._helpers.workspace_registry import register_workspace
 
 
 def _tree_digest(root: Path) -> tuple[tuple[str, str], ...]:

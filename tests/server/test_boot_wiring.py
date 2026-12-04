@@ -423,7 +423,8 @@ def test_native_observer_survives_independent_startup_failures(monkeypatch, tmp_
 
 
 def _workspaces(tmp_path, names):
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     home = paths.home()
     home.mkdir(parents=True, exist_ok=True)

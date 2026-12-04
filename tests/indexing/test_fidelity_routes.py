@@ -19,8 +19,9 @@ from daecore.inference import passage_geometry
 from daecore.retrieval import embedders, rebuild
 from daecore.storage.index import connections, file_ledger
 from daecore.storage.index.payloads import hydrate_text_rows
-from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry, load_registry
 from tests._helpers.watching import apply_file_turn
+from tests._helpers.workspace_registry import register_workspace
 from tests.indexing.test_file_ingest import _Embedder, _served
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')

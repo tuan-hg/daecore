@@ -67,7 +67,7 @@ def _stanza_workspace(
     repo = tmp_path / "repo"
     repo.mkdir(parents=True, exist_ok=True)
 
-    from daecore.workspace.registry import register_workspace
+    from tests._helpers.workspace_registry import register_workspace
     register_workspace(_entry(wsid, repo, repo.name))
 
     body_parts: list[str] = []

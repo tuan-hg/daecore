@@ -58,10 +58,11 @@ def _resolve(reference):
 def served(monkeypatch):
     """browse and fetch_stats over a provisioned store and a serving index of two workspaces."""
     from daecore.memory.store import MemoryStore
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.chunks import make_chunk, project_chunks, source_map
     from tests._helpers.execution_profile import stamp_embedding_execution
+    from tests._helpers.workspace_registry import register_workspace
 
     server, _ = configured_server(_BASIC_TOML)
     other = Path(os.environ['DAECORE_HOME']) / 'other'

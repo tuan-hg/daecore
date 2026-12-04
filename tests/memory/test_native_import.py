@@ -196,7 +196,8 @@ def test_one_unreadable_file_marks_scan_incomplete_without_hiding_source(
 def test_claude_discovery_with_project_root_selects_exact_project_dir(
     tmp_path, monkeypatch,
 ):
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     project = tmp_path / 'Test User' / 'sample-app'
@@ -274,7 +275,8 @@ def test_import_reattributes_prior_claude_records_when_root_registered(
     # workspace is registered: global discovery resolves attribution from the
     # registry, so a root that is already registered is attributed on the
     # first import and has nothing left to repair.
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     project = tmp_path / 'Test User' / 'sample-app'
@@ -489,7 +491,8 @@ def test_workspace_claude_directories_share_consent_and_reconcile_together(
     """Different Claude cwd buckets are physical parts of one workspace source."""
     from daecore.sync.consent import grant_install_sources
     from daecore.sync.discovery import persist_native_discovery
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     workspace_root = tmp_path / 'daecore'
@@ -639,7 +642,8 @@ def test_absorbing_parent_preserves_an_existing_claude_record_identity(
     tmp_path,
     monkeypatch,
 ):
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     parent = tmp_path / 'workspace'
@@ -696,9 +700,8 @@ def test_workspace_claude_identity_survives_reattachment(tmp_path, monkeypatch):
     from daecore.workspace.registry import (
         Registry,
         WorkspaceEntry,
-        register_workspace,
-        save_registry,
     )
+    from tests._helpers.workspace_registry import register_workspace, save_registry
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     old_root = tmp_path / 'old-root'
@@ -770,7 +773,8 @@ def test_partial_group_reconciliation_does_not_touch_an_unscanned_segment(
     tmp_path,
     monkeypatch,
 ):
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     root = tmp_path / 'workspace'
@@ -1544,7 +1548,8 @@ def test_claude_discovery_follows_its_configuration_directory(tmp_path, monkeypa
 
 
 def test_a_workspace_path_with_punctuation_keeps_its_attribution(tmp_path, monkeypatch):
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     project = tmp_path / 'my_app.v2'
@@ -1621,7 +1626,8 @@ def test_two_custom_memory_folders_never_share_a_consent(tmp_path, monkeypatch):
 
 
 def test_a_custom_memory_folder_set_to_a_project_folder_belongs_to_no_workspace(tmp_path, monkeypatch):
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     project = tmp_path / 'sample-app'

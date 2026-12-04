@@ -119,8 +119,9 @@ def test_intake_resumes_declared_sources_without_discovery_admits(tmp_path, caps
 
     from daecore.paths import home
     from daecore.workspace.filesystem import root_identity
-    from daecore.workspace.registry import Registry, WorkspaceEntry, save_registry
+    from daecore.workspace.registry import Registry, WorkspaceEntry
     from tests._authority_fixtures import docs_source_stanza, write_authority
+    from tests._helpers.workspace_registry import save_registry
 
     root = tmp_path / 'declared'
     _make_workspace(root, doc_name='guide.md', body='# Declared guide\n\nRead this workspace guide.\n')
@@ -532,8 +533,8 @@ def test_add_refuses_a_disabled_registered_workspace_before_planning(
     )
     from daecore.workspace.registry import (
         WorkspaceEntry,
-        register_workspace,
     )
+    from tests._helpers.workspace_registry import register_workspace
 
     root = tmp_path / "repo-disabled"
     _make_workspace(

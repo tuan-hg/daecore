@@ -14,8 +14,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from daecore.config import load_config
-from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry
 from tests._authority_fixtures import write_authority
+from tests._helpers.workspace_registry import register_workspace
 
 _WS_DOC = "# Heading\n\nLesson body text for the workspace corpus.\n"
 

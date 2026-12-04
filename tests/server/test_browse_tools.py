@@ -345,7 +345,8 @@ def test_continuations_survive_sync_bookkeeping_but_restart_when_access_changes(
     from dataclasses import replace
 
     from daecore.memory.consent import record_import_complete
-    from daecore.workspace.registry import load_registry, save_registry
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.workspace_registry import save_registry
 
     source = SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
                              path=Path(tmp_path) / 'native-memory', segment_key='', files=())

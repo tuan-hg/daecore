@@ -355,7 +355,8 @@ def test_the_workspace_refusal_names_the_registered_workspace_safely(
     tmp_path, monkeypatch, capsys,
 ):
     """The exact command uses the shell-safe human workspace name."""
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     home = tmp_path / 'home'
     home.mkdir(parents=True)

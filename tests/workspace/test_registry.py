@@ -13,11 +13,11 @@ from daecore.workspace.registry import (
     Registry,
     WorkspaceEntry,
     load_registry,
-    register_workspace,
     registry_path,
 )
 from daecore.workspace.scope import workspace_at_root
 from tests._helpers.processes import PROCESS_START
+from tests._helpers.workspace_registry import register_workspace
 
 
 @pytest.fixture(autouse=True)
@@ -109,6 +109,14 @@ class TestDisabledFlag:
 
 
 class TestRegisterIdempotency:
+    def test_stale_expected_registry_preserves_the_other_registration(self):
+        before = load_registry()
+        register_workspace(_entry())
+        after = load_registry()
+        with pytest.raises(ValueError, match='registry changed'):
+            register_workspace(_entry(name='unapproved'), expected_registry=before)
+        assert load_registry() == after
+
     def test_reregister_same_id_updates_in_place(self):
         register_workspace(_entry(name="old-name"))
         register_workspace(_entry(name="new-name"))
@@ -132,10 +140,12 @@ class TestRegisterIdempotency:
         assert holder is not None
         marker = tmp_path / 'registered'
         env = os.environ.copy()
-        env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2] / 'src')
+        root = Path(__file__).resolve().parents[2]
+        env['PYTHONPATH'] = os.pathsep.join(map(str, (root / 'src', root)))
         script = (
             'from pathlib import Path\n'
-            'from daecore.workspace.registry import WorkspaceEntry, register_workspace\n'
+            'from daecore.workspace.registry import WorkspaceEntry\n'
+            'from tests._helpers.workspace_registry import register_workspace\n'
             'print("READY", flush=True)\n'
             'register_workspace(WorkspaceEntry('
             'workspace_id="ws-child", display_name="child", root_path="C:/child"))\n'
@@ -161,13 +171,15 @@ class TestRegisterIdempotency:
         workers = 8
         gate = tmp_path / 'go'
         env = os.environ.copy()
-        env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2] / 'src')
+        root = Path(__file__).resolve().parents[2]
+        env['PYTHONPATH'] = os.pathsep.join(map(str, (root / 'src', root)))
         processes = []
         for index in range(workers):
             script = (
                 'import time\n'
                 'from pathlib import Path\n'
-                'from daecore.workspace.registry import WorkspaceEntry, register_workspace\n'
+                'from daecore.workspace.registry import WorkspaceEntry\n'
+                'from tests._helpers.workspace_registry import register_workspace\n'
                 f'gate = Path({str(gate)!r})\n'
                 'while not gate.exists(): time.sleep(0.005)\n'
                 'register_workspace(WorkspaceEntry('

@@ -26,9 +26,9 @@ from daecore.storage.index.pointer import read_pointer
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
-    register_workspace,
 )
 from tests._authority_fixtures import sync_authority_with_registry
+from tests._helpers.workspace_registry import register_workspace
 
 pytestmark = pytest.mark.usefixtures(
     'isolated_daecore_home',

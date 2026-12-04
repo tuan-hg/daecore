@@ -9,8 +9,9 @@ from daecore.config import load_config
 from daecore.retrieval.rebuild import rebuild_index
 from daecore.storage.index import connections
 from daecore.storage.index.pointer import read_pointer
-from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry, load_registry
 from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
+from tests._helpers.workspace_registry import register_workspace
 
 
 @pytest.mark.usefixtures('index_and_store_write_authority')

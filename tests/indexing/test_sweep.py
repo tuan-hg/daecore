@@ -27,7 +27,8 @@ from daecore.eligibility import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval import embedders, file_ingest, rebuild, sweep
 from daecore.storage.index import chunk_projection, connections, file_ledger, vector_encoding
-from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry, load_registry
+from tests._helpers.workspace_registry import register_workspace
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
 

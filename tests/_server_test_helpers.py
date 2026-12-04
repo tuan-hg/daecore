@@ -27,7 +27,8 @@ def configured_server(toml_text: str, *, live_reindex=None):
     from daecore.config import pin_daemon_config, resolve_daemon_authority
     from daecore.server import application
     from daecore.server.lifecycle import get_context
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     close_server()
     fixture_parent = Path.home() / 'server-fixtures'

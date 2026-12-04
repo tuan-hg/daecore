@@ -58,7 +58,8 @@ def test_index_observers_bound_open_and_recover(tmp_path, monkeypatch, isolated_
     from daecore.status.snapshot import build_status_snapshot
     from daecore.status.sources import build_sources_snapshot
     from daecore.storage.index import chunk_projection, connections, file_ledger
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     index, workspace = home() / 'index.db', 'ws-abcdefgh'
     register_workspace(WorkspaceEntry(workspace_id=workspace, display_name='Fixture', root_path=str(tmp_path / 'workspace')))

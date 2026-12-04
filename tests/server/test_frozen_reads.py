@@ -869,7 +869,8 @@ def test_response_construction_never_waits_for_a_return_write(frozen_world):
 def test_live_privacy_changes_revoke_the_whole_view(frozen_world, monkeypatch, change):
     from dataclasses import replace
 
-    from daecore.workspace.registry import load_registry, save_registry
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.workspace_registry import save_registry
 
     world = frozen_world
     if change == 'registry':

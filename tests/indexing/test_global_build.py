@@ -29,9 +29,9 @@ from daecore.storage.index.pointer import generation_path, read_pointer
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
-    register_workspace,
 )
 from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
+from tests._helpers.workspace_registry import register_workspace
 from tests.indexing.build.equivalence import assert_semantic_equivalent
 
 pytestmark = pytest.mark.usefixtures(

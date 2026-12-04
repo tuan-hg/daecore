@@ -7,7 +7,8 @@ import pytest
 
 from daecore.config import load_config
 from daecore.storage.index import connections, file_ledger
-from daecore.workspace.registry import load_registry, register_workspace
+from daecore.workspace.registry import load_registry
+from tests._helpers.workspace_registry import register_workspace
 from tests.indexing.test_global_build import (
     _build_global,
     _chunks_by_workspace,

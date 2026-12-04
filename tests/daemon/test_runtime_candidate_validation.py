@@ -231,7 +231,8 @@ def test_state_compatibility_skips_key_resolution_when_state_is_absent(
 
 
 def _registry():
-    from daecore.workspace.registry import Registry, registry_path, save_registry
+    from daecore.workspace.registry import Registry, registry_path
+    from tests._helpers.workspace_registry import save_registry
 
     save_registry(Registry())
     return registry_path(), 'registry_version'

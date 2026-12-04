@@ -865,8 +865,9 @@ def test_scheduled_cleanup_retries_a_numeric_generation_without_another_build(tm
 @pytest.fixture
 def publication_config(tmp_path, isolated_daecore_home, model_free_release):
     from daecore.config import load_config
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
     from tests._authority_fixtures import write_authority
+    from tests._helpers.workspace_registry import register_workspace
 
     root = tmp_path / 'docs'
     root.mkdir()

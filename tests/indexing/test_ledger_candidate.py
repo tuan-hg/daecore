@@ -34,8 +34,9 @@ from daecore.storage.index import (
 )
 from daecore.storage.index.payloads import hydrate_text_rows
 from daecore.storage.index.schema import digest_column
-from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry, load_registry
 from tests._helpers.held_files import held_open
+from tests._helpers.workspace_registry import register_workspace
 from tests.indexing.build.equivalence import assert_semantic_equivalent
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')

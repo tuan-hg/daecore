@@ -6,7 +6,8 @@ import pytest
 from daecore.config import load_config, load_daemon_config
 from daecore.daemon_process.watch import effective_config_identity
 from daecore.paths import home
-from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry
+from tests._helpers.workspace_registry import register_workspace
 
 
 @pytest.fixture(autouse=True)

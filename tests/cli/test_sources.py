@@ -12,7 +12,8 @@ from daecore.cli.entry import main
 from daecore.status.sources import SourceSelectionError, build_sources_snapshot
 from daecore.storage.index import chunk_projection, connections, file_ledger
 from daecore.storage.index.file_ledger import LedgerFile, LedgerWorkspace
-from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry
+from tests._helpers.workspace_registry import register_workspace
 
 
 def _failed_folders(since):
@@ -1354,8 +1355,9 @@ def test_searchable_counts_and_read_scope_follow_availability_while_passages_sta
     from daecore.server.scoping import resolve_workspace_selection
     from daecore.status.snapshot import build_status_snapshot
     from daecore.status.watch import observations
-    from daecore.workspace.registry import load_registry, save_registry
+    from daecore.workspace.registry import load_registry
     from tests._helpers.chunks import projected_chunk
+    from tests._helpers.workspace_registry import save_registry
 
     home, root = source_home
     register_workspace(WorkspaceEntry('ws-beta', 'Beta', str(root.parent / 'other')))

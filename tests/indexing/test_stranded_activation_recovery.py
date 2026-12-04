@@ -41,8 +41,9 @@ def test_workspace_build_falls_back_to_the_global_rebuild_that_heals(
     from contextlib import closing
 
     from daecore.storage.index import connections
-    from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry, load_registry
     from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
+    from tests._helpers.workspace_registry import register_workspace
 
     for workspace_id in ('ws-a', 'ws-b'):
         root = tmp_path / workspace_id

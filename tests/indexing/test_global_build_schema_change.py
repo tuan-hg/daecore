@@ -12,7 +12,8 @@ from daecore.inference.roles import classifier as classifier_role
 from daecore.retrieval import embedders, rebuild
 from daecore.storage.index import connections, metadata, schema
 from daecore.storage.index.pointer import read_pointer
-from daecore.workspace.registry import load_registry, register_workspace
+from daecore.workspace.registry import load_registry
+from tests._helpers.workspace_registry import register_workspace
 from tests.indexing.test_global_build import (
     _DIM,
     _chunks_by_workspace,

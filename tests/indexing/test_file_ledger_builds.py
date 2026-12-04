@@ -11,8 +11,9 @@ import pytest
 from daecore.config import load_config
 from daecore.retrieval import embedders, rebuild
 from daecore.storage.index import connections, file_ledger
-from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry, load_registry
 from tests._helpers import extracted_documents
+from tests._helpers.workspace_registry import register_workspace
 
 pytestmark = pytest.mark.usefixtures('held_decoder', 'index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
 

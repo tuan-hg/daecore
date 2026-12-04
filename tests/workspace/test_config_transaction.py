@@ -25,9 +25,9 @@ from daecore.workspace.registry import (
     Registry,
     WorkspaceEntry,
     load_registry,
-    register_workspace,
 )
 from tests._authority_fixtures import write_authority
+from tests._helpers.workspace_registry import register_workspace
 
 pytestmark = pytest.mark.usefixtures('configuration_authority')
 

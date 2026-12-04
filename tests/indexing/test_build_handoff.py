@@ -13,10 +13,9 @@ from daecore.testing import crashpoints
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
-    register_workspace,
-    save_registry,
 )
 from tests._authority_fixtures import sync_authority_with_registry
+from tests._helpers.workspace_registry import register_workspace, save_registry
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
 

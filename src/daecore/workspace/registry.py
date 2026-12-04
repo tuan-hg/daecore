@@ -402,7 +402,7 @@ def load_registry(home_dir: Path | None = None) -> Registry:
         workspaces=tuple(workspaces),
         registry_version=REGISTRY_VERSION,
     )
-    _validate_registry_integrity(loaded)
+    validate_registry_integrity(loaded)
     return loaded
 
 
@@ -459,7 +459,7 @@ def save_registry_unlocked(registry: Registry) -> Path:
     from daecore.workspace.identity import normalize_root
 
     require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
-    _validate_registry_integrity(registry)
+    validate_registry_integrity(registry)
     previous = load_registry()
     # Observation-only writes never resolve foreign/offline roots. Every new
     # or relocated root still passes the physical alias check at publication.
@@ -469,7 +469,7 @@ def save_registry_unlocked(registry: Registry) -> Path:
         else entry
         for entry in registry.workspaces
     ))
-    _validate_registry_integrity(checked)
+    validate_registry_integrity(checked)
     for entry, resolved in zip(registry.workspaces, checked.workspaces, strict=True):
         if (entry.root_path != resolved.root_path
                 and root_key(Path(entry.root_path).absolute()) != root_key(resolved.root_path)):
@@ -485,9 +485,9 @@ def save_registry_unlocked(registry: Registry) -> Path:
     return path
 
 
-def _validate_registry_integrity(registry: Registry, *, resolve_roots: bool = False) -> None:
+def validate_registry_integrity(registry: Registry) -> None:
+    """Validate the supplied registry without contacting its workspace roots."""
     from daecore.workspace.identity import (
-        normalize_root,
         reject_workspace_source_ref_collisions,
         reject_workspace_suffix_collisions,
         short_suffix,
@@ -517,7 +517,7 @@ def _validate_registry_integrity(registry: Registry, *, resolve_roots: bool = Fa
             raise ValueError('workspace registry disabled must be true or false')
         # Registered paths are already resolved by intake. Loading or recording
         # an observation must not touch every root (an offline share can hang).
-        key = root_key(normalize_root(entry.root_path) if resolve_roots else entry.root_path)
+        key = root_key(entry.root_path)
         prior = roots.get(key)
         if prior is not None and prior != entry.workspace_id:
             raise ValueError(
@@ -533,22 +533,6 @@ def _validate_registry_integrity(registry: Registry, *, resolve_roots: bool = Fa
         (short_suffix(entry.workspace_id), entry.workspace_id)
         for entry in registry.workspaces
     ])
-
-
-def save_registry(registry: Registry) -> Path:
-    """Atomically write the registry under the user-wide writer lock."""
-    from daecore.operations.contract import Authority, Effect
-    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-    from daecore.operations.runtime import domain_authority_scope
-
-    with domain_authority_scope(
-        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
-        authority=Authority.CONFIGURATION,
-        effect=Effect.MUTATE,
-    ):
-        with registry_writer_lock():
-            _validate_registry_integrity(registry, resolve_roots=True)
-            return save_registry_unlocked(registry)
 
 
 def project_registry_with_entry(
@@ -577,35 +561,6 @@ def project_registry_with_entry(
         workspaces=(*kept, entry),
         registry_version=current.registry_version,
     ), entry
-
-
-def register_workspace(
-    entry: WorkspaceEntry,
-    *,
-    expected_registry: Registry | None = None,
-) -> Registry:
-    """Add or replace `entry` (matched by workspace_id) and persist. Returns the
-    updated registry. Idempotent: re-absorbing a workspace updates its row in
-    place rather than duplicating it."""
-    from daecore.operations.contract import Authority, Effect
-    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-    from daecore.operations.runtime import domain_authority_scope
-
-    with domain_authority_scope(
-        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
-        authority=Authority.CONFIGURATION,
-        effect=Effect.MUTATE,
-    ):
-        with registry_writer_lock():
-            current = load_registry()
-            if expected_registry is not None and current != expected_registry:
-                raise ValueError(
-                    'workspace registry changed after action-plan resolution; '
-                    'refusing to overwrite concurrent operator state'
-                )
-            updated, _ = project_registry_with_entry(current, entry)
-            save_registry_unlocked(updated)
-    return updated
 
 
 def _toml_str(value: str) -> str:
@@ -681,11 +636,10 @@ __all__ = [
     "load_registry",
     "load_registry_cached",
     "project_registry_with_entry",
-    "register_workspace",
     "registry_path",
     "registry_writer_lock",
     "registry_writer_lock_path",
     "require_current_registry_name",
-    "save_registry",
     "save_registry_unlocked",
+    "validate_registry_integrity",
 ]

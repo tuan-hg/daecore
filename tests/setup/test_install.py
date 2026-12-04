@@ -18,6 +18,7 @@ def _register_root(root, workspace_id=None, *, name=None):
     """Register ``root`` the way intake does and return the entry."""
     from daecore.workspace import identity as ident
     from daecore.workspace import registry as reg
+    from tests._helpers.workspace_registry import register_workspace
 
     resolved = ident.normalize_root(root)
     taken = {w.workspace_id for w in reg.load_registry().workspaces}
@@ -27,7 +28,7 @@ def _register_root(root, workspace_id=None, *, name=None):
         root_path=str(resolved),
         git_remote=ident.describe_root(resolved).git_remote,
     )
-    reg.register_workspace(entry)
+    register_workspace(entry)
     return entry
 
 

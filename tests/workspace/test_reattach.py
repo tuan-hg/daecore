@@ -30,8 +30,8 @@ from daecore.workspace.reattach import (
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
-    register_workspace,
 )
+from tests._helpers.workspace_registry import register_workspace
 
 
 @pytest.fixture(autouse=True)
@@ -210,7 +210,8 @@ class TestPlanning:
 
     def test_losing_git_provenance_is_declared_before_approval(self, tmp_path):
         entry = _register(tmp_path / "old", "widget")
-        from daecore.workspace.registry import Registry, save_registry
+        from daecore.workspace.registry import Registry
+        from tests._helpers.workspace_registry import save_registry
 
         save_registry(Registry(workspaces=(WorkspaceEntry(
             **{**entry.__dict__, "git_remote": "github.com/acme/widget"},
@@ -441,7 +442,8 @@ class TestRecovery:
 
     def test_a_journal_for_a_removed_workspace_refuses(self, tmp_path):
         self._interrupted(tmp_path)
-        from daecore.workspace.registry import Registry, save_registry
+        from daecore.workspace.registry import Registry
+        from tests._helpers.workspace_registry import save_registry
 
         save_registry(Registry(workspaces=()))
         outcome = recover_reattach()

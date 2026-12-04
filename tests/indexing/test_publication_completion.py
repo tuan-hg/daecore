@@ -16,8 +16,8 @@ from daecore.storage.index.pointer import read_pointer
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
-    register_workspace,
 )
+from tests._helpers.workspace_registry import register_workspace
 
 pytestmark = pytest.mark.usefixtures(
     # Index builds reach guarded writers that refuse without an admitted operation.

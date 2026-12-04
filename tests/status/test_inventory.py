@@ -173,10 +173,9 @@ def test_corpus_counts_files_per_workspace_and_refuses_damaged_publication(tmp_p
     from daecore.workspace.registry import (
         WorkspaceEntry,
         load_registry,
-        register_workspace,
-        save_registry,
     )
     from tests._helpers.chunks import projected_chunk
+    from tests._helpers.workspace_registry import register_workspace, save_registry
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     base = tmp_path / 'index.db'

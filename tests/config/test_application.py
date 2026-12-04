@@ -17,8 +17,9 @@ from daecore.config import (
     write_setup_config_stamp,
 )
 from daecore.paths import home
-from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry
 from tests._authority_fixtures import write_authority
+from tests._helpers.workspace_registry import register_workspace
 
 
 def _install(tmp_path, monkeypatch, *, top_level: str = ''):

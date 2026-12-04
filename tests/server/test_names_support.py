@@ -12,10 +12,11 @@ from daecore.memory import index_projection, name_state
 from daecore.memory.name_state import ABSENCE_SECONDS, outside_every_root, root_parts, target_key
 from daecore.storage.index import connections
 from daecore.time_utils import utc_now
-from daecore.workspace.registry import Registry, load_registry, save_registry
+from daecore.workspace.registry import Registry, load_registry
 from tests._helpers.evidence_ids import shown
 from tests._helpers.name_rounds import publish_round
 from tests._helpers.replies import rendered
+from tests._helpers.workspace_registry import save_registry
 from tests.server.test_memory_read_facts import _views
 from tests.server.test_recall_support import served as served
 
@@ -668,7 +669,8 @@ def test_a_withdrawn_acknowledgment_counts_its_name_only_if_flagged_again(served
     """Withdrawing returns a name to its state now, which need not be flagged: here the only
     workspace that ever held the name is disabled, so after the next check no workspace tracks it."""
     from daecore.paths import home
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     tools, _, store = served
     record = remember(served, 'The installer uses `OldInstaller`.')

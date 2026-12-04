@@ -20,8 +20,9 @@ from daecore.operations.runtime import operation_scope
 from daecore.retrieval.name_history import reconcile_name_history
 from daecore.storage.index.connections import open_db, open_db_readonly
 from daecore.workspace.filesystem import root_identity
-from daecore.workspace.registry import Registry, WorkspaceEntry, load_registry, save_registry
+from daecore.workspace.registry import Registry, WorkspaceEntry, load_registry
 from tests._helpers.name_rounds import histories
+from tests._helpers.workspace_registry import save_registry
 
 pytest_plugins = ('tests.daemon.test_name_observation',)
 NOW = datetime(2026, 10, 20, tzinfo=UTC)

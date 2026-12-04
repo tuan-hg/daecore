@@ -25,8 +25,9 @@ from daecore.server.config_observer import (
     start_config_observer,
 )
 from daecore.server.lifecycle import get_context as serving_context
-from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry
 from tests._authority_fixtures import write_authority
+from tests._helpers.workspace_registry import register_workspace
 
 pytestmark = pytest.mark.usefixtures('isolated_daecore_home')
 

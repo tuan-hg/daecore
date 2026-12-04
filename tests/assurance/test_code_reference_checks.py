@@ -332,7 +332,8 @@ def test_doctor_reads_what_the_hourly_check_writes(installed_workspace, tmp_path
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     config, home, _entry = installed_workspace
     register_workspace(WorkspaceEntry(workspace_id='ws-away', display_name='Away',
@@ -417,7 +418,8 @@ def test_doctor_states_what_it_counted():
 
 
 def test_doctor_reads_the_registry_of_the_home_it_examines(tmp_path, monkeypatch):
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     examined, ambient = tmp_path / 'examined', tmp_path / 'ambient'
     for home, workspace_id, name in ((examined, 'ws-examined', 'Examined'), (ambient, 'ws-ambient', 'Ambient')):
@@ -435,7 +437,8 @@ def test_a_line_written_while_doctor_runs_leaves_the_check_subject_unchanged(tmp
     from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.assurance_runtime.provider_set import build_assurance_provider_set
     from daecore.config import ResourcesConfig
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     write_log(tmp_path, times(2, checked(**BOTH)))

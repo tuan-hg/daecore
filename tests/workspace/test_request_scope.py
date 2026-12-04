@@ -26,12 +26,12 @@ from daecore.workspace.registry import (
     WorkspaceEntry,
     current_process_scope,
     load_registry,
-    register_workspace,
 )
 from daecore.workspace.scope import (
     WorkspaceScope,
     resolve_request_scope,
 )
+from tests._helpers.workspace_registry import register_workspace
 
 
 @pytest.fixture(autouse=True)

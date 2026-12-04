@@ -200,8 +200,9 @@ def test_real_import_preview_names_both_clones_and_points_to_add(homes, tmp_path
     from daecore.cli.commands.memory.transfer import approve_import
     from daecore.config import load_config
     from daecore.memory.store import MemoryStore
-    from daecore.workspace.registry import load_registry, register_workspace
+    from daecore.workspace.registry import load_registry
     from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
+    from tests._helpers.workspace_registry import register_workspace
 
     homes.seed_source(imported=False)
     homes.add_claude_family()

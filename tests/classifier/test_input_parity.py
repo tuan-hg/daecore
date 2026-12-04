@@ -19,11 +19,12 @@ from daecore.memory.store import MemoryStore
 from daecore.retrieval import rebuild
 from daecore.storage.index import connections, document_reads, model_policy
 from daecore.storage.index.payloads import hydrate_text_rows
-from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry, load_registry
 from tests._authority_fixtures import sync_authority_with_registry
 from tests._helpers.classification import FakeClassifier, label_owed, use_classifier
 from tests._helpers.memory_store import store_config
 from tests._helpers.native_import import _config, _grant_consent, _wire_home
+from tests._helpers.workspace_registry import register_workspace
 
 _WORKSPACE = 'ws-parity'
 _GUIDE_PATH = 'docs/guide.html'

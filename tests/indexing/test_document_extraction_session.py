@@ -278,8 +278,9 @@ def test_failed_finalizer_keeps_leases_until_the_next_decoder_retries_stop(tmp_p
 def test_a_checked_copy_is_kept_until_its_decoder_finishes(tmp_path, monkeypatch, failed_stop):
     from daecore.config import load_config
     from daecore.retrieval.build.source_selection import live_sources
-    from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry, load_registry
     from tests._authority_fixtures import sync_authority_with_registry
+    from tests._helpers.workspace_registry import register_workspace
 
     root = tmp_path / 'workspace'
     root.mkdir()

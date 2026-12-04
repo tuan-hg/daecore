@@ -168,7 +168,8 @@ def test_one_observation_failure_does_not_drop_other_roots(installation, monkeyp
 
 def test_wake_keeps_actions_for_a_registration_added_during_observation(installation, monkeypatch):
     from daecore.workspace.filesystem import RootObservation
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.workspace_registry import register_workspace
 
     first, _second, _base, _memory = installation
     new = WorkspaceEntry('ws-newentry', 'new', str(Path(first.root_path).with_name('new')),

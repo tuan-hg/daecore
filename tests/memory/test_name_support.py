@@ -196,7 +196,7 @@ def test_disabling_the_project_that_holds_a_path_sets_it_aside_with_its_history(
 
 def test_each_flag_carries_the_date_of_its_latest_missing_name(observed):
     from daecore.memory.review_queues import code_reference_queue
-    from daecore.workspace.registry import save_registry
+    from tests._helpers.workspace_registry import save_registry
 
     save_registry(observed.registry)
     earlier = observed.store.remember('Use `old_a.py`.', now=NOW).record

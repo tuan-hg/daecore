@@ -20,11 +20,12 @@ from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
 from daecore.storage.index.connections import open_db_readonly
 from daecore.storage.index.name_inventory import decode_tokens, inventory_files, read_scan
-from daecore.workspace.registry import Registry, WorkspaceEntry, register_workspace, save_registry
+from daecore.workspace.registry import Registry, WorkspaceEntry
 from tests._authority_fixtures import docs_source_stanza, write_authority
 from tests._helpers.git import run_git
 from tests._helpers.name_rounds import flags, histories
 from tests._helpers.serving_index import create_index
+from tests._helpers.workspace_registry import register_workspace, save_registry
 
 
 @pytest.fixture

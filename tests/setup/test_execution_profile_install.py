@@ -287,6 +287,7 @@ def test_early_activation_rechecks_the_frozen_registry_after_provisioning(
     apply_install_plan, install_project, install_commands, monkeypatch, change,
 ):
     from daecore.workspace import registry
+    from tests._helpers.workspace_registry import register_workspace
 
     select(monkeypatch, 'cpu.r4')
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
@@ -295,7 +296,7 @@ def test_early_activation_rechecks_the_frozen_registry_after_provisioning(
         if label != 'Local storage':
             return
         if change == 'registered':
-            registry.register_workspace(registry.WorkspaceEntry(
+            register_workspace(registry.WorkspaceEntry(
                 workspace_id='not-approved', display_name='Not approved', root_path=str(install_project)))
         else:
             def unreadable():

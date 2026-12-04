@@ -220,8 +220,9 @@ def test_workspace_access_applies_to_both_id_forms_and_recovers(served, access):
 
     from daecore.evidence_identity import abbreviate
     from daecore.storage.index import chunk_projection, connections
-    from daecore.workspace.registry import load_registry, registry_path, save_registry
+    from daecore.workspace.registry import load_registry, registry_path
     from tests._helpers.chunks import make_chunk, project_chunks
+    from tests._helpers.workspace_registry import save_registry
 
     tools, base, store = served
     content = 'An indexed source passage must obey current workspace access.'

@@ -17,9 +17,10 @@ from daecore.retrieval.build.memory import project_memory_records
 from daecore.storage.index import chunk_projection, connections
 from daecore.sync import consent as sc
 from daecore.sync.discovery import persist_native_discovery
-from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.native_import import _claude_project_dir_name, _config, _wire_home
+from tests._helpers.workspace_registry import register_workspace
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 

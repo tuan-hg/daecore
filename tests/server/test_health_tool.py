@@ -873,8 +873,9 @@ def test_health_reports_inaccessible_citation_targets_as_unresolved_and_recovers
         delete_document,
         write_document,
     )
-    from daecore.workspace.registry import load_registry, save_registry
+    from daecore.workspace.registry import load_registry
     from tests._helpers.document_targets import document_target
+    from tests._helpers.workspace_registry import save_registry
 
     text = '# Guide\n\nVerify the deployment.\n'
     target = document_id('ws-test', 'guide.md')
@@ -909,8 +910,9 @@ def test_health_counts_only_the_passages_recall_can_return(indexed):
     recall cannot return them, so health does not count them."""
     from dataclasses import replace
 
-    from daecore.workspace.registry import load_registry, save_registry
+    from daecore.workspace.registry import load_registry
     from tests._helpers.chunks import make_chunk, project_chunks
+    from tests._helpers.workspace_registry import save_registry
 
     with closing(connections.open_db(indexed.index_path)) as conn:
         for workspace in ('ws-test', 'ws-unregistered'):

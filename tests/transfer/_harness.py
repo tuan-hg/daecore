@@ -230,8 +230,9 @@ class TransferHomes:
         """Connect one workspace-scoped Claude family on the source through the real path."""
         from daecore.sync.consent import apply_connect, plan_connect
         from daecore.sync.discovery import persist_native_discovery
-        from daecore.workspace.registry import WorkspaceEntry, register_workspace
+        from daecore.workspace.registry import WorkspaceEntry
         from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
+        from tests._helpers.workspace_registry import register_workspace
 
         memory = self.source_claude_root / 'memory'
         memory.mkdir(parents=True, exist_ok=True)
@@ -1005,8 +1006,9 @@ class TransferHomes:
 
     def prepare_destination(self) -> None:
         """Register a workspace with a document that has never been indexed."""
-        from daecore.workspace.registry import WorkspaceEntry, register_workspace
+        from daecore.workspace.registry import WorkspaceEntry
         from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
+        from tests._helpers.workspace_registry import register_workspace
 
         docs = self.workspace / 'docs'
         docs.mkdir(parents=True, exist_ok=True)

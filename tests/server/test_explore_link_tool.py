@@ -287,7 +287,8 @@ def test_a_walk_continues_by_cursor_and_restarts_when_access_changes(tool):
 def test_a_refused_packet_does_not_consume_its_continuation(tool, monkeypatch, groups):
     from dataclasses import replace
 
-    from daecore.workspace.registry import load_registry, save_registry
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.workspace_registry import save_registry
 
     groups_cited, expected = [], set()
     for group in range(groups):
@@ -334,7 +335,8 @@ def test_a_change_the_reader_cannot_see_leaves_the_walk_unchanged(tool):
     and the walk is not marked as changed."""
     from dataclasses import replace
 
-    from daecore.workspace.registry import WorkspaceEntry, load_registry, save_registry
+    from daecore.workspace.registry import WorkspaceEntry, load_registry
+    from tests._helpers.workspace_registry import save_registry
 
     registry = load_registry()
     entry = registry.get(WS)
@@ -701,8 +703,9 @@ def test_file_names_starting_like_ids_remain_file_paths(tool, path):
 def test_passage_ids_resolve_only_among_passages_a_reader_can_reach(tool):
     from dataclasses import replace
 
-    from daecore.workspace.registry import WorkspaceEntry, load_registry, save_registry
+    from daecore.workspace.registry import WorkspaceEntry, load_registry
     from tests._helpers.chunks import make_chunk, project_chunks
+    from tests._helpers.workspace_registry import save_registry
 
     registry = load_registry()
     entry = registry.get(WS)

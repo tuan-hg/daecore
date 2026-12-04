@@ -17,10 +17,11 @@ from daecore.security.key_material import bootstrap_master
 from daecore.storage.index.connections import open_db_readonly
 from daecore.storage.index.document_reads import retained_document_texts
 from daecore.time_utils import utc_now
-from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from daecore.workspace.registry import WorkspaceEntry
 from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
 from tests._helpers.erasure import seal_erasure
 from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.workspace_registry import register_workspace
 from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
     _canonical_mutation,
     _offline_restore_host,

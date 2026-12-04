@@ -266,10 +266,9 @@ def test_a_memory_page_only_names_files_still_served(served):  # noqa: F811
     from daecore.workspace.registry import (
         WorkspaceEntry,
         load_registry,
-        register_workspace,
-        save_registry,
     )
     from tests._helpers.chunks import make_chunk, project_chunks
+    from tests._helpers.workspace_registry import register_workspace, save_registry
 
     _, base, store = served
     text = 'The installer checks the deployment.'

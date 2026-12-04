@@ -11,9 +11,9 @@ from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
     load_registry_cached,
-    register_workspace,
     registry_path,
 )
+from tests._helpers.workspace_registry import register_workspace
 
 
 @pytest.fixture

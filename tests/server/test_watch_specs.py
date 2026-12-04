@@ -156,9 +156,10 @@ def test_new_watch_coverage_settles_files_already_present_and_retries_an_incompl
 
     from daecore.retrieval.file_turns import FileTurnDispatcher
     from daecore.storage.index import connections, file_ledger
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from daecore.workspace.registry import WorkspaceEntry
     from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
     from tests._helpers.watching import wait_for
+    from tests._helpers.workspace_registry import register_workspace
 
     harness = watched_corpus
     root = harness.root / 'docs' / 'nested' if nested else harness.root.with_name('another')
