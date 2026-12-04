@@ -80,7 +80,7 @@ def _remember(content, citations):
 def test_a_path_no_index_holds_is_watched_through_the_text_that_names_it(workspace):
     store, inventory = workspace('src/app.py')
     content = 'The worker pool size lives in src/app.py.'
-    citations = [{'target_path': 'docs/guide.md'}, {'target_path': 'src/app.py'}]
+    citations = [{'target_path': 'docs/guide.md', 'target_quote': 'Run it.'}, {'target_path': 'src/app.py'}]
 
     saved = _remember(content, citations)
 
@@ -196,7 +196,8 @@ def test_a_watched_file_never_replaces_a_citation(workspace):
     store, _inventory = workspace('src/app.py')
     target = store.remember('The pool size lives in src/app.py, as the guide says.').record
     added = shown_packet(memory.update_citations(
-        target.id, model='claude-test', add=[{'target_path': 'docs/guide.md'}], **tool_revision_arguments(target.id)))
+        target.id, model='claude-test', add=[{'target_path': 'docs/guide.md', 'target_quote': 'Run it.'}],
+        **tool_revision_arguments(target.id)))
     assert added['ok'] is True, added
     (made,) = store.get(target.id).citations
     before = store.get(target.id).to_dict()

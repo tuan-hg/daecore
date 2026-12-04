@@ -20,7 +20,16 @@ from daecore.storage.index.document_writers import delete_document
 from tests._helpers.evidence_ids import shown
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.replies import rendered
-from tests.server._link_fixture import OTHER, TEXTS, WS, _project, _remember, _resolve, _write
+from tests.server._link_fixture import (
+    OTHER,
+    QUOTES,
+    TEXTS,
+    WS,
+    _project,
+    _remember,
+    _resolve,
+    _write,
+)
 from tests.server._link_fixture import served as served
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -251,7 +260,8 @@ def test_a_retired_root_needs_no_history_opt_in(served):
 
 def test_fresh_walk_judgments_do_not_relabel_an_unjudged_cached_citation(served):
     source = served.store.remember('This unprojected claim cites the guide.',
-        citations=(CitationInput(document_id(WS, 'docs/guide.md')),), corpus_resolver=_resolve,
+        citations=(CitationInput(document_id(WS, 'docs/guide.md'), target_quote=QUOTES['docs/guide.md']),),
+        corpus_resolver=_resolve,
     ).record.id
     before = read(served, 'fetch_stats', query={'where': {'id_prefix': ['mem_']}, 'reports': ['links']}, workspaces='all')
     assert before['links']['citations']['pending'] == 1

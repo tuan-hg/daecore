@@ -114,7 +114,8 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
             served.store.update_citations(
                 memory,
                 memory_revision=served.store.observe(memory).memory_revision,
-                add=(CitationInput(document_id(WS, 'docs/guide.md')),), corpus_resolver=_resolve,
+                add=(CitationInput(document_id(WS, 'docs/guide.md'), target_quote=QUOTES['docs/guide.md']),),
+                corpus_resolver=_resolve,
             )
 
     def racing(reader, connection, **kwargs):

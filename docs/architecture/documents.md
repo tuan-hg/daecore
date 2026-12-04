@@ -311,8 +311,8 @@ owns these choices.
 ## Citations preserve what was cited
 
 A [document locator](https://github.com/tuan-hg/daecore/blob/main/src/daecore/documents/locators.py)
-records the document scope and path, heading context, quoted text where present,
-and fingerprints of the file and cited region. It is written when the citation
+records the document scope and path, heading context, the quoted text, and
+fingerprints of the file and cited region. It is written when the citation
 is made, not silently rewritten after each edit. Heading matching can find
 support after a heading rename by examining the words beneath it. Exact-text
 fingerprints then distinguish unchanged support from changed surroundings or
@@ -320,6 +320,15 @@ missing text. In a PDF, Word or PowerPoint file a heading's fingerprints also
 cover which of its lines the decoder wrote, so words that pass between the
 author and the decoder count as a change. The whole-file fingerprint stays the
 digest of the text, so a moved file is still found.
+
+A citation of a document, a passage or an imported memory must quote the words
+its claim rests on, and one without a quote is refused: a citation of a whole
+section or file would be flagged by any later edit to it. A records file, which
+keeps no text to quote, is cited whole. A passage that holds only lines the
+decoder wrote, such as a page heading, has no words to quote, so the agent cites
+its file or a heading instead. A citation saved without a quote is still judged
+by its whole section or file and cannot be renewed; editing it to quote the
+words fixes both.
 
 Quote matching tolerates differences in whitespace and line endings. The words
 must still identify one span; an ambiguous match is refused with the matching
@@ -329,10 +338,11 @@ correction carries the citation to its replacement.
 
 The resulting `current`, `changed` or `gone` status describes indexed evidence,
 not the truth of the saved claim. The original file may have changed again
-since indexing. A file citation, section citation and quoted passage cover
-different amounts of text, so an unrelated edit need not have the same effect
-on each. This is why preserving both document structure and passage identity
-matters beyond ranking search results.
+since indexing. Because a citation is judged by its quoted words, the text right
+beside them and the headings above them, an edit elsewhere in the file leaves it
+`current`, while an edit to those words or their surroundings flags it. This is
+why preserving both document structure and passage identity matters beyond
+ranking search results.
 
 ## Following one edited guide
 

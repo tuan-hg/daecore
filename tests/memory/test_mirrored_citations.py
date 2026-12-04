@@ -162,18 +162,30 @@ def test_a_quote_must_lie_in_the_cited_memorys_own_passage(tmp_path, monkeypatch
     assert refused.value.code == 'quote_not_found'
 
 
+def test_an_imported_memory_cited_without_a_quote_is_refused_and_nothing_is_saved(tmp_path, monkeypatch):
+    _home, cfg, _note = _import(tmp_path, monkeypatch)
+    with closing(MemoryStore(cfg)) as store:
+        mirror = _mirror_holding(store, BETA)
+        before = (len(store.list_records()), len(store.list_events()))
+        with pytest.raises(CitationError) as refused:
+            store.remember('the second section explains beta', citations=(CitationInput(mirror.id),))
+        assert (refused.value.code, refused.value.field) == ('quote_required', 'target_quote')
+        assert (len(store.list_records()), len(store.list_events())) == before
+
+
 def test_words_the_file_repeats_are_cited_where_the_cited_memory_holds_them(tmp_path, monkeypatch):
     words = 'Run the checks first.'
     _home, cfg, _note = _import(tmp_path, monkeypatch,
                                 text=f'# Notes\n\n## Deploys\n\n{words}\n\n## Releases\n\n{words}\n')
     with closing(MemoryStore(cfg)) as store:
         releases = _mirror_holding(store, '## Releases')
-        whole = store.remember('releases run the checks first', citations=(CitationInput(releases.id),)).record
+        full = store.remember('releases run the checks first',
+                              citations=(CitationInput(releases.id, target_quote=words),)).record
         quoted = store.remember(
             'releases check first', citations=(CitationInput(releases.id, target_quote='the checks'),),
         ).record
 
-    for record in (whole, quoted):
+    for record in (full, quoted):
         (entry,) = record.citations
         locator = locator_from_binding(entry['target_binding'], quote=entry['target_quote'], span=entry['target_span'])
         assert locator.heading.path == ('Notes', 'Releases')
@@ -213,21 +225,20 @@ def test_a_quote_that_left_the_cited_memory_is_not_current_where_a_neighbour_hol
 
 
 def test_two_memories_of_one_section_cited_by_the_same_words_are_two_citations(tmp_path, monkeypatch):
-    """A long section is two memories; citing each, with the same quote or with none, keeps both citations, while
-    citing one memory again by the same words stays one citation."""
+    """A long section is two memories; citing each with the same quote keeps both citations, while citing one
+    memory again by the same words stays one citation."""
     filler = 'These words fill out one paragraph of the notes. ' * 30
     sentence = 'The needle sits in the middle of this sentence. '
     text = f'# Notes\n\n## Long\n\nAlpha opens. {filler}{sentence}{filler}\n\nBeta follows. {filler}{sentence}{filler}\n'
     _home, cfg, _note = _import(tmp_path, monkeypatch, text=text)
     with closing(MemoryStore(cfg)) as store:
         alpha, beta = _mirror_holding(store, 'Alpha opens.'), _mirror_holding(store, 'Beta follows.')
-        for quote in ('needle', None):
-            cited = store.remember(f'both memories, quoted by {quote}', citations=(
-                CitationInput(alpha.id, target_quote=quote), CitationInput(beta.id, target_quote=quote),
-                CitationInput(beta.id, target_quote=quote),
-            )).record.citations
-            assert [entry['target_id'] for entry in cited] == [alpha.id, beta.id]
-            assert len({entry['edge_id'] for entry in cited}) == 2
+        cited = store.remember('both memories hold the needle', citations=(
+            CitationInput(alpha.id, target_quote='needle'), CitationInput(beta.id, target_quote='needle'),
+            CitationInput(beta.id, target_quote='needle'),
+        )).record.citations
+        assert [entry['target_id'] for entry in cited] == [alpha.id, beta.id]
+        assert len({entry['edge_id'] for entry in cited}) == 2
 
 
 def test_a_memory_that_left_its_file_is_refused_until_the_next_sync(tmp_path, monkeypatch):

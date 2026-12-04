@@ -936,7 +936,8 @@ def test_a_memory_listing_judges_its_citations_as_the_full_listing_does(served):
     from tests.server.test_recall_support import GUIDE, GUIDE_ID, _remember, _write
 
     tools, base, store = served
-    cited = shown(_remember(store, base, 'The installer guide is short.', CitationInput(GUIDE_ID)))
+    cited = shown(_remember(store, base, 'The installer guide is short.',
+                           CitationInput(GUIDE_ID, target_quote='Keep the logs')))
     _write(base, GUIDE.replace('Keep the logs.', 'Keep the logs for a week.'))
     tool = tools['recent_context']
 

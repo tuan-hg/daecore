@@ -62,8 +62,12 @@ def _resolve(reference):
     return None
 
 
+# The words a citation of each file rests on when a test names none: its title, distinct from the quoted sentences.
+TITLES = {'docs/deploy.md': 'Deploys', 'docs/rollback.md': 'Rollback', 'notes/ops.md': 'Operations'}
+
+
 def _cite(path, quote=None):
-    return CitationInput(_doc(path), target_quote=quote)
+    return CitationInput(_doc(path), target_quote=quote or TITLES[path])
 
 
 @pytest.fixture
@@ -397,7 +401,7 @@ def test_cached_citation_outside_project_access_is_unavailable(tmp_path, store, 
                        input_sha256=hashlib.sha256(DEPLOY.encode()).hexdigest(), outline=outline_document(DEPLOY, markdown=True)))
         index_projection.project_record(conn, record, [0.25] * DIMENSIONS, citation_roots=roots)
         before = IndexCitationView(conn, (active.workspace_id,), roots=roots)
-        assert before.cached(binding, quote=None, edge_id=edge).status == 'current'
+        assert before.cached(binding, quote=entry['target_quote'], edge_id=edge).status == 'current'
         selected = (active.workspace_id,)
         if visibility == 'unselected':
             selected = ()
@@ -409,13 +413,14 @@ def test_cached_citation_outside_project_access_is_unavailable(tmp_path, store, 
             registry = Registry()
             store.update_project(registry, ProjectDescriptor.local(active, None), removed=True)
         hidden = IndexCitationView(conn, selected, roots=store.database.project_view(registry).roots())
-        assert hidden.cached(binding, quote=None, edge_id=edge) == NOT_AVAILABLE
+        assert hidden.cached(binding, quote=entry['target_quote'], edge_id=edge) == NOT_AVAILABLE
         assert read_citation(entry, hidden, lambda _: None, lambda _: True).status == 'unresolved'
 
 
 @pytest.mark.parametrize(('paths', 'text', 'status', 'moved'), [
     (('docs/deploy.md',), DEPLOY, 'current', False),
-    (('docs/deploy.md',), DEPLOY.replace('Rebuild the index', 'Rebuild everything'), 'modified', False),
+    # The heading above the quote changed, so the file still holds the words but the citation reads modified.
+    (('docs/deploy.md',), DEPLOY.replace('## Install', '## Setup'), 'modified', False),
     ((), DEPLOY, 'stale', False),
     (('docs/moved.md',), DEPLOY, 'current', True),
     (('one.md', 'two.md'), DEPLOY, 'stale', False),
@@ -430,7 +435,7 @@ def test_a_linked_locator_uses_the_new_scope_for_forward_and_reverse_readings(tm
     old = WorkspaceEntry(WS, 'Atlas', str(tmp_path / 'old'))
     new = WorkspaceEntry('ws-b', 'Atlas', str(tmp_path / 'new'))
     store.update_project(Registry((old,)), ProjectDescriptor.local(old, None))
-    memory = _remember(store, 'Retain this decision.', _cite('docs/deploy.md'))
+    memory = _remember(store, 'Retain this decision.', _cite('docs/deploy.md', 'Run the installer twice.'))
     (_, entry), = record_citations(memory)
     binding, edge = entry['target_binding'], entry['edge_id']
     empty = Registry()
@@ -452,9 +457,9 @@ def test_a_linked_locator_uses_the_new_scope_for_forward_and_reverse_readings(tm
         conn.commit()
         store.database.complete_projection(linked.seq)
         view = IndexCitationView(conn, (new.workspace_id,), roots=roots)
-        direct = view.read(binding, quote=None)
+        direct = view.read(binding, quote=entry['target_quote'])
         assert (direct.status, direct.moved) == (status, moved)
-        assert view.cached(binding, quote=None, edge_id=edge) == direct
+        assert view.cached(binding, quote=entry['target_quote'], edge_id=edge) == direct
         judgment = read_citation(entry, view, lambda key: None, lambda item: True)
         assert judgment.status == ('moved' if moved else {'stale': 'gone', 'modified': 'changed'}.get(status, status))
         support = citation_support(store.observe(memory.id), [judgment])
@@ -466,13 +471,13 @@ def test_a_linked_locator_uses_the_new_scope_for_forward_and_reverse_readings(tm
         for state in ('missing', 'removing', 'inaccessible'):
             unavailable = Registry((replace(new, availability=state),))
             hidden = IndexCitationView(conn, (new.workspace_id,), roots=store.database.project_view(unavailable).roots())
-            assert hidden.read(binding, quote=None).document_id is None
+            assert hidden.read(binding, quote=entry['target_quote']).document_id is None
         disabled = Registry((replace(new, disabled=True),))
         hidden = IndexCitationView(conn, (new.workspace_id,), roots=store.database.project_view(disabled).roots())
-        assert hidden.read(binding, quote=None).document_id is None
+        assert hidden.read(binding, quote=entry['target_quote']).document_id is None
         store.update_project(empty, target, removed=True)
         (unlinked,) = store.database.pending_projection()
         assert (unlinked.record_id, unlinked.op) == (memory.id, 'links')
         after = IndexCitationView(conn, (new.workspace_id,), roots=store.database.project_view(empty).roots())
-        assert after.cached(binding, quote=None, edge_id=edge) == NOT_AVAILABLE
-        assert after.read(binding, quote=None).document_id is None
+        assert after.cached(binding, quote=entry['target_quote'], edge_id=edge) == NOT_AVAILABLE
+        assert after.read(binding, quote=entry['target_quote']).document_id is None

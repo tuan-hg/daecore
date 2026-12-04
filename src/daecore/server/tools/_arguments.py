@@ -250,14 +250,14 @@ _CITATIONS = (
     '`mem_`, `imp_`, `corp_` or `doc_` id a read tool returned) or `target_path` (a file in an enabled '
     'workspace, as explore_link takes a root path, optionally `path#heading`; a relative path is read in your '
     'own workspace), with optional `source_quote` '
-    '(words occurring exactly once in this text) and optional '
+    '(words occurring exactly once in this text) and '
     '`target_quote` (source words occurring once in the cited passage, memory or file, or once under the '
     'cited heading; without added display titles); the spacing and line breaks '
-    'between quoted words need not match, and a document quote is kept as the document spaces it. A quoted '
-    'citation of a document is flagged only when its words, their spacing, the text right beside them or the '
-    'headings above them change, so quote the words the claim rests on. Without a target '
-    'quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or '
-    'whole file, flagged when anything in it changes. A '
+    'between quoted words need not match, and a document quote is kept as the document spaces it. A '
+    'citation of a document, a passage or an imported memory needs a `target_quote`, or it is refused '
+    '(`quote_required`): copy the phrase or sentence the claim rests on, as the document writes it. It is then '
+    'flagged only when those words, their spacing, the text right beside them or the headings above them '
+    'change. A `mem_` citation may leave the quote out, and then cites the whole memory. A '
     'records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A file no index '
     'holds, such as a source file, is never cited, only watched: this text must name its path, or the call is '
     "refused. A watched path takes no quote, stays watched while the text names it, and the reply's "
@@ -288,8 +288,8 @@ class CitationEdit(TypedDict):
 
 CitationEdits = Annotated[list[CitationEdit] | None, Field(description=(
     "This memory's citations to change in place, up to 32 objects: `edge_id`, one of its citations as inspect "
-    'or a `support` block shows it, with its new `target_id` or `target_path` and optional `source_quote` and '
-    '`target_quote`, '
+    'or a `support` block shows it, with its new `target_id` or `target_path` and its quotes (`source_quote`, '
+    '`target_quote`), '
     'read as in `add`. A changed one is replaced under a new edge id; to bind one again to its source as it '
     'reads now, name it in `renew`.'
 ))]

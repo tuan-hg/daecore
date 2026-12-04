@@ -110,7 +110,8 @@ def test_projection_refreshes_cached_support_after_add_links_a_folder(
     vector = [0.25] * model_policy.infer_embed_dim(config.embedder_model)
     with closing(MemoryStore(config)) as store:
         def save(body):
-            return store.remember(body, citations=[CitationInput(cited)], corpus_resolver=lambda _: target).record
+            return store.remember(body, citations=[CitationInput(cited, target_quote='Use a tagged release.')],
+                                  corpus_resolver=lambda _: target).record
 
         projection = MemoryProjection(config=lambda: config, model=lambda: SimpleNamespace(embed=lambda *_a, **_k: [vector]),
                                       store=lambda: store, handoff=SimpleNamespace(take=lambda *_a, **_k: None))

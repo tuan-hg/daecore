@@ -105,9 +105,9 @@ def world(tmp_path, store):
     remember = lambda content, *cited: store.remember(content, citations=cited, corpus_resolver=_resolve).record  # noqa: E731
     memories = {
         'first': remember('Installs run twice; see [usage](docs/guide.md#usage).',
-                          _cite(_doc('docs/guide.md'), QUOTE), _cite(_doc('docs/deploy.md'))),
+                          _cite(_doc('docs/guide.md'), QUOTE), _cite(_doc('docs/deploy.md'), 'Restore the last generation.')),
         'same_words': remember('The installer really runs twice.', _cite(_doc('docs/guide.md'), QUOTE)),
-        'same_section': remember('Installing is covered.', _cite(_doc('docs/guide.md', 'Guide', 'Install'))),
+        'same_section': remember('Installing is covered.', _cite(_doc('docs/guide.md', 'Guide', 'Install'), 'installer twice')),
         'gone': remember('Deploys rebuild first.', _cite(_doc('docs/deploy.md'), 'Rebuild the index before every deploy.')),
     }
     memories['citer'] = remember('The install memory is right.', _cite(memories['first'].id))
@@ -204,7 +204,7 @@ def test_a_memory_follows_direct_links_then_reaches_co_citers_at_depth_two(world
     pages = _walk(conn, store, first.id)
     items = _items(pages)
     install, usage, deploy = (_doc('docs/guide.md', 'Guide', 'Install'),
-                             _doc('docs/guide.md', 'Guide', 'Usage'), _doc('docs/deploy.md'))
+                             _doc('docs/guide.md', 'Guide', 'Usage'), _doc('docs/deploy.md', 'Deploy', 'Rollback'))
     assert set(items) == {first.id, install, deploy, usage, memories['citer'].id}
     assert items[install].presentation['content'].startswith(QUOTE)
     assert items[install].presentation['section_path'] == ['Guide', 'Install']
@@ -600,7 +600,7 @@ def test_imported_local_annotation_links_follow_consent_and_current_revision(wor
 def test_a_citation_of_a_duplicate_heading_lands_on_that_heading(tmp_path, store):
     text = '# Doc\n\n## Notes\n\nFirst notes body, about apples.\n\n## Notes\n\nSecond notes body, about pears.\n'
     first, second = (heading_id(WS, 'docs/dup.md', ('Doc', 'Notes'), number) for number in (0, 1))
-    record = store.remember('Pears are covered.', citations=(_cite(second),), corpus_resolver=lambda reference: (
+    record = store.remember('Pears are covered.', citations=(_cite(second, 'notes body, about'),), corpus_resolver=lambda reference: (
         document_target(reference, text, scope=WS, path='docs/dup.md', entry=3) if reference == second else None
     )).record
     path = tmp_path / 'index.db'
@@ -618,10 +618,13 @@ def test_a_citation_of_a_duplicate_heading_lands_on_that_heading(tmp_path, store
 
 def test_a_deleted_file_is_no_longer_walked(world, store):
     conn, memories = world
+    # The quoted words lie under the Rollback heading, where the citation lands.
+    landed = _doc('docs/deploy.md', 'Deploy', 'Rollback')
+    assert landed in _items(_walk(conn, store, memories['first'].id, direction='out'))
     delete_document(conn, WS, 'docs/deploy.md')
     conn.commit()
     items = _items(_walk(conn, store, memories['first'].id, direction='out'))
-    assert _doc('docs/deploy.md') not in items
+    assert landed not in items and _doc('docs/deploy.md') not in items
 
 
 def test_document_link_expansion_reads_only_its_requested_page(world, store):

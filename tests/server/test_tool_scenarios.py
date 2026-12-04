@@ -229,13 +229,13 @@ def test_changed_evidence_is_re_cited_and_a_note_records_what_it_needs(world):
         # recovery (inspect for the current token, decide again) goes through.
         late = await call('update_citations', id=memory['id'], model=MODEL,
                           memory_revision=detail['memory_revision'],
-                          add=[{'target_id': shown(GUIDE_ID)}])
+                          add=[{'target_id': shown(GUIDE_ID), 'target_quote': 'Rebuild the cache nightly.'}])
         assert late['code'] == 'memory_changed'
         current = await call('inspect', id=memory['id'])
         assert current['memory_revision'] == recited['memory_revision']
         retried = await call('update_citations', id=memory['id'], model=MODEL,
                              memory_revision=current['memory_revision'],
-                             add=[{'target_id': shown(GUIDE_ID)}])
+                             add=[{'target_id': shown(GUIDE_ID), 'target_quote': 'Rebuild the cache nightly.'}])
         assert retried['outcome'] == 'updated'
 
         # Context the claim does not state goes in a note, not a rewrite.

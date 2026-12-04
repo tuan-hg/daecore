@@ -162,8 +162,9 @@ def test_a_citation_list_reads_one_generation_and_reuses_duplicate_targets(corre
 
     monkeypatch.setattr(searcher, 'read_snapshot', counted)
     # A file named by its path is read in the same snapshot as the ids.
-    result = _cite(store, target, [*({'target_id': ref} for ref in [*refs, refs[0]]),
-                                   {'target_path': f"{chunks[0]['source_path']}"}])
+    result = _cite(store, target, [
+        *({'target_id': ref, 'target_quote': 'Corpus evidence number'} for ref in [*refs, refs[0]]),
+        {'target_path': f"{chunks[0]['source_path']}", 'target_quote': 'Corpus evidence number 0'}])
     assert result['ok'] is True
     assert len(snapshots) == 1
     assert len(store.get(target.id).citations) == 4
@@ -202,7 +203,7 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
     records = document_id('ws-test', 'data/records.jsonl')
 
     assert _cite(store, target, [
-        {'target_id': guide}, {'target_id': install, 'target_quote': 'Run the installer.'},
+        {'target_id': guide, 'target_quote': 'Intro words.'}, {'target_id': install, 'target_quote': 'Run the installer.'},
         {'target_id': records},
     ])['ok'] is True
     whole, heading, data = store.get(target.id).citations
@@ -211,10 +212,12 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
         locator_from_binding(entry['target_binding'], quote=entry['target_quote'], span=entry['target_span'])
         for entry in (whole, heading, data)
     ]
+    # Quoted words bind in the section that holds them, whichever handle names their file; a records file has no
+    # text to quote and is cited whole.
     assert [(locator.path, locator.cited) for locator in located] == [
-        ('docs/guide.md', 'file'), ('docs/guide.md', 'section'), ('data/records.jsonl', 'file'),
+        ('docs/guide.md', 'section'), ('docs/guide.md', 'section'), ('data/records.jsonl', 'file'),
     ]
-    assert located[1].heading.path == ('Guide', 'Install')
+    assert (located[0].heading.path, located[1].heading.path) == (('Guide',), ('Guide', 'Install'))
     assert located[2].file_fingerprint == hashlib.sha256(records_bytes).digest()
 
     # A records file is cited as a whole, so it cannot be quoted.
@@ -248,9 +251,9 @@ def test_a_citation_names_an_indexed_file_by_its_path_as_explore_link_reads_one(
 
     cited = _cite(store, target, [
         {'target_path': 'docs/guide.md#Install', 'target_quote': 'Run the installer.'},
-        {'target_path': 'notes.md'},
+        {'target_path': 'notes.md', 'target_quote': 'Kept.'},
         # Folders that do not match still find the one file of that name, as explore_link does.
-        {'target_path': 'elsewhere/guide.md'},
+        {'target_path': 'elsewhere/guide.md', 'target_quote': 'Guide'},
     ])
 
     assert cited['ok'] is True, cited
@@ -302,7 +305,7 @@ def test_remember_correct_memory_and_an_edit_each_cite_a_file_by_its_path(correc
     _publish_guide(serving, '# Guide\n\n## Install\n\nRun the installer.\n')
 
     saved = shown_packet(memory.remember('The installer is documented.', model='claude-test',
-                                         citations=[{'target_path': 'docs/guide.md'}]))
+                                         citations=[{'target_path': 'docs/guide.md', 'target_quote': 'Run the installer.'}]))
     assert saved['ok'] is True, saved
     saved_id = stored(store, saved['id'])
     assert [entry['target_id'] for entry in store.get(saved_id).citations] == [document_id('ws-test', 'docs/guide.md')]
@@ -310,14 +313,15 @@ def test_remember_correct_memory_and_an_edit_each_cite_a_file_by_its_path(correc
     replacement = 'The installer and its notes are documented.'
     corrected = shown_packet(correction.correct_memory(
         operation='replace', correction_reason='Notes too.', model='claude-test', new_content=replacement,
-        citations=[{'target_path': 'docs/notes.md'}], **correction_arguments(saved_id, replacement)))
+        citations=[{'target_path': 'docs/notes.md', 'target_quote': 'Kept.'}], **correction_arguments(saved_id, replacement)))
     assert corrected['ok'] is True, corrected
     replacement_id = stored(store, corrected['id'])
     (made,) = store.get(replacement_id).citations
     assert made['target_id'] == document_id('ws-test', 'docs/notes.md')
 
     edited = shown_packet(memory.update_citations(
-        replacement_id, model='claude-test', edit=[{'edge_id': made['edge_id'], 'target_path': 'docs/guide.md#Install'}],
+        replacement_id, model='claude-test', edit=[{'edge_id': made['edge_id'], 'target_path': 'docs/guide.md#Install',
+                                         'target_quote': 'Run the installer.'}],
         **tool_revision_arguments(replacement_id)))
     assert edited['ok'] is True, edited
     assert [entry['target_id'] for entry in store.get(replacement_id).citations] == [
@@ -362,7 +366,7 @@ def test_a_relative_path_is_read_in_the_callers_own_workspace(correction_store):
     def cite(written, cwd):
         ctx, _ = request_context('codex', meta={CWD_META_KEY: cwd} if cwd else None)
         return shown_packet(memory.update_citations(
-            target.id, model='claude-test', add=[{'target_path': written}], ctx=ctx,
+            target.id, model='claude-test', add=[{'target_path': written, 'target_quote': 'Hello.'}], ctx=ctx,
             **tool_revision_arguments(target.id)))
 
     # Both workspaces hold README.md: the caller's own is meant, and an absolute path names the other.
@@ -420,8 +424,8 @@ def test_a_file_whose_name_holds_a_hash_is_found_whole_before_a_heading_is_read(
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
         gens.commit_generation(base, path)
 
-    cited = _cite(store, target, [{'target_path': 'docs/release.md#draft.md'},
-                                  {'target_path': 'docs/release.md#Release'}])
+    cited = _cite(store, target, [{'target_path': 'docs/release.md#draft.md', 'target_quote': 'Words.'},
+                                  {'target_path': 'docs/release.md#Release', 'target_quote': 'Notes.'}])
 
     assert cited['ok'] is True, cited
     assert [entry['target_id'] for entry in store.get(target.id).citations] == [
@@ -438,7 +442,7 @@ def test_renewing_a_document_citation_binds_it_to_the_document_as_it_reads_now(c
     install = heading_id('ws-test', 'docs/guide.md', ('Guide', 'Install'), 0)
     guide, notes = document_id('ws-test', 'docs/guide.md'), document_id('ws-test', 'docs/notes.md')
     assert _cite(store, target, [{'target_id': install, 'target_quote': 'Run the installer.'},
-                                 {'target_id': notes}])['ok'] is True
+                                 {'target_id': notes, 'target_quote': 'Kept.'}])['ok'] is True
     made, _notes = store.get(target.id).citations
     read, reader = [], document_reads.read_document_by_id
 
@@ -559,13 +563,15 @@ def test_a_line_the_decoder_wrote_places_a_passage_but_never_binds_a_quote(corre
     assert (refused['ok'], refused['code']) == (False, 'quote_not_found')
     assert _cite(store, target, [{'target_id': passage, 'target_quote': 'lists the totals.'}])['ok'] is True
 
-    # The last piece of a long links line holds no words of its own, yet it is cited by its place.
+    # The last piece of a long links line holds no words of its own, so nothing in it can be quoted or cited:
+    # the refusal sends the agent to the file or a heading.
     alone = _publish_passage(serving, line, document=document,
                              source_map=[[0, len(line), start, start + len(line), 'generated']])
     refused = _cite(store, target, [{'target_id': alone, 'target_quote': 'guide.pdf'}])
     assert (refused['ok'], refused['code']) == (False, 'quote_not_found')
-    assert _cite(store, target, [{'target_id': alone}])['ok'] is True
-    assert store.get(target.id).citations[-1]['target_binding']['heading']['path'] == ['Page 1']
+    refused = _cite(store, target, [{'target_id': alone}])
+    assert (refused['ok'], refused['code'], refused['field']) == (False, 'quote_required', 'add[0].target_quote')
+    assert 'has no words to quote' in refused['error']
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
@@ -745,7 +751,7 @@ def test_an_ambiguous_id_is_refused_for_the_citation_that_names_it(correction_st
         return resolve(ref, **kwargs)
 
     monkeypatch.setattr(reference, 'resolve_evidence_reference', several)
-    refused = _cite(store, target, [{'target_id': passage}, {'target_id': ambiguous}])
+    refused = _cite(store, target, [{'target_id': passage, 'target_quote': 'Restart the worker'}, {'target_id': ambiguous}])
 
     assert (refused['ok'], refused['code']) == (False, 'ambiguous_id')
     assert refused['error'].startswith('add[1]: '), refused['error']
@@ -825,7 +831,7 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
         return value
 
     monkeypatch.setattr(reference_module, 'resolve_evidence_reference', flip_between_reads)
-    result = _cite(store, target, [{'target_id': reference}])
+    result = _cite(store, target, [{'target_id': reference, 'target_quote': 'Current corpus evidence'}])
     assert len(calls) >= 2, 'the retired reader was not retried'
     assert result['ok'] is retained
     if retained:
@@ -878,7 +884,7 @@ def test_an_unreadable_index_refuses_a_carrying_correction_as_retryable(correcti
     pool = corp_ref('pool')
     served = {pool: document_target(pool, '# Pool\n\nThe pool size was measured at ten.\n', scope='ws-test',
                                     words='The pool size was measured at ten.')}
-    target = store.remember('The pool size is ten.', citations=(CitationInput(pool),),
+    target = store.remember('The pool size is ten.', citations=(CitationInput(pool, target_quote='measured at ten'),),
                             corpus_resolver=served.get).record
 
     def locked(*, allow_build):

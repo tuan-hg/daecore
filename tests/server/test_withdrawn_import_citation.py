@@ -65,7 +65,8 @@ def cited(served, tmp_path):
         SOURCE_PATH_KEY: str(folder / 'MEMORY.md'),
     })
     citer = make_record('The installer has a log we can check.')
-    citation = build_citation_entry(source_record=citer, source_quote=None, target_quote=None, now=utc_now(),
+    citation = build_citation_entry(source_record=citer, source_quote=None, now=utc_now(),
+                                    target_quote='The installer writes its log beside the binary.',
                                     target=CitationTarget(id=imported.id, content=text, document=DocumentTarget(
                                         scope, 'MEMORY.md', outline_document(text, markdown=True), digest,
                                         passage=placed(text, text))))

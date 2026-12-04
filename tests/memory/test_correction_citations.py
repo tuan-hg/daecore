@@ -146,7 +146,7 @@ def _cited_document(store: MemoryStore, content: str, **kwargs):
     sized = corp_ref('sized')
     corpus = {sized: document_target(sized, '# Pools\n\nThe pool size was measured at ten.\n',
                                      words='The pool size was measured at ten.')}
-    return sized, _remember(store, content, citations=(CitationInput(sized, **kwargs),), corpus_resolver=corpus.get)
+    return sized, _remember(store, content, citations=(CitationInput(sized, target_quote='measured at ten', **kwargs),), corpus_resolver=corpus.get)
 
 
 @pytest.mark.parametrize('status', ['current', 'modified'])
@@ -172,6 +172,38 @@ def test_a_carried_citation_keeps_the_binding_it_was_made_with(store, status) ->
     assert {key: carried[key] for key in unchanged} == {key: made[key] for key in unchanged}
     assert carried['source_span'] == [len('the pool size is '), len('the pool size is ten')]
     assert carried['edge_id'] != made['edge_id']
+
+
+def test_a_citation_saved_without_a_quote_is_carried_and_restored_as_it_was(store) -> None:
+    """Carry-over never asks a citation it moves for a quote, and undoing the correction gives the old memory back
+    the citation it made."""
+    from daecore.memory.citation_resolution import resolve_citation_target
+    from tests._helpers.document_targets import document_target
+    from tests._helpers.evidence_ids import corp_ref
+    from tests._helpers.unquoted_citations import store_unquoted_citations
+
+    sized = corp_ref('sized')
+    corpus = {sized: document_target(sized, '# Pools\n\nThe pool size was measured at ten.\n',
+                                     words='The pool size was measured at ten.')}
+    target = _remember(store, 'the pool size is ten')
+    target = store_unquoted_citations(
+        store, target.id, [resolve_citation_target(sized, store=store, corpus_resolver=corpus.get)], now=NOW)
+    winner = _hidden_winner(store, 'the pool size is ten under load', target.id)
+
+    result = supersede_record(
+        store, target.id, CorrectionRequest(
+            reason='load matters', carry_citations=True, judge_documents=_judging('current', []),
+            now=NOW + timedelta(seconds=1),
+            expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
+        ), replacement=Replacement(winner, created=True, activate=True),
+    )
+
+    (made,), (carried,) = target.citations, store.get(winner.id).citations
+    assert result['citations_carried'] == [sized] and made['target_quote'] is None
+    unchanged = ('target_id', 'target_binding', 'target_quote', 'target_span')
+    assert {key: carried[key] for key in unchanged} == {key: made[key] for key in unchanged}
+    revert_correction(store, result['correction_id'], now=NOW + timedelta(seconds=2))
+    assert store.get(target.id).citations == [made]
 
 
 def test_a_reused_winner_keeps_its_citations_and_takes_only_what_fits(store) -> None:
@@ -206,8 +238,8 @@ def test_another_occurrence_of_a_cited_section_leaves_the_winners_citation_as_ma
     corpus = {old: document_target(old, text, words='Run the command twice.'),
               current: document_target(current, text + '\n# Appendix\nUnrelated later words.\n',
                                        words='Run the command twice.')}
-    target = _remember(store, 'The old instruction.', citations=(CitationInput(old),), corpus_resolver=corpus.get)
-    winner = _remember(store, 'The current instruction.', citations=(CitationInput(current),),
+    target = _remember(store, 'The old instruction.', citations=(CitationInput(old, target_quote='Run the command twice.'),), corpus_resolver=corpus.get)
+    winner = _remember(store, 'The current instruction.', citations=(CitationInput(current, target_quote='Run the command twice.'),),
                        corpus_resolver=corpus.get)
 
     result = supersede_record(
@@ -236,8 +268,8 @@ def test_a_stale_citation_of_the_same_words_never_shuts_out_a_current_one(store,
               current: document_target(current, text + '\n# Appendix\nUnrelated later words.\n',
                                        words='Run the command twice.')}
     other_content = ({'The old instruction.', 'The newer instruction.'} - {stale_content}).pop()
-    stale = _remember(store, stale_content, citations=(CitationInput(old),), corpus_resolver=corpus.get)
-    valid = _remember(store, other_content, citations=(CitationInput(current),), corpus_resolver=corpus.get)
+    stale = _remember(store, stale_content, citations=(CitationInput(old, target_quote='Run the command twice.'),), corpus_resolver=corpus.get)
+    valid = _remember(store, other_content, citations=(CitationInput(current, target_quote='Run the command twice.'),), corpus_resolver=corpus.get)
     winner = _remember(store, 'The consolidated instruction.')
 
     def judge_documents(entries):
@@ -309,7 +341,7 @@ def test_a_citation_judged_in_a_later_batch_still_lands_in_target_order(store) -
     # A merge reads its targets in id order; these ids put the stale citation first and the
     # independent one last, so the current citation of the stale words waits for a later batch.
     assert sorted(cited, key=memory_id) == list(cited)
-    targets = [_remember(store, content, citations=(CitationInput(ref),), corpus_resolver=corpus.get)
+    targets = [_remember(store, content, citations=(CitationInput(ref, target_quote=corpus[ref]['content']),), corpus_resolver=corpus.get)
                for content, ref in cited.items()]
     sources = [_remember(store, f'Existing support {index}.') for index in range(CITATIONS_PER_RECORD_MAX - 2)]
     winner = _remember(store, 'Run the command twice; logs stay for a week.',
@@ -487,11 +519,13 @@ def test_revert_removes_only_the_document_citations_its_correction_added(store) 
         sized: document_target(sized, guide, words='The pool size was measured at ten.'),
         loaded: document_target(loaded, guide, words='Load peaks at noon.'),
     }
-    existing = _remember(store, 'the pool size is ten', citations=(CitationInput(sized),), corpus_resolver=corpus.get)
+    existing = _remember(store, 'the pool size is ten', corpus_resolver=corpus.get,
+                         citations=(CitationInput(sized, target_quote='measured at ten'),))
     target = _remember(store, 'the pool size is eight')
     correction = supersede_record(
         store, target.id, CorrectionRequest(
-            reason='ten was measured', citations=(CitationInput(sized), CitationInput(loaded)),
+            reason='ten was measured', citations=(CitationInput(sized, target_quote='measured at ten'),
+                                                  CitationInput(loaded, target_quote='Load peaks at noon.')),
             corpus_resolver_for=lambda _citations: corpus.get, now=NOW + timedelta(seconds=1),
             expected_revisions=reviewed_revisions(store, target.id, winner=existing, winner_created=False),
         ), replacement=Replacement(existing),

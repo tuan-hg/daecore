@@ -229,7 +229,7 @@ def test_canonical_link_revision_follows_committed_links_not_projection_or_label
     annotated = store.database.links_revision(())
     assert annotated > before
     store.update_citations(
-        record.id, add=(CitationInput(GUIDE_ID),),
+        record.id, add=(CitationInput(GUIDE_ID, target_quote='Run the installer twice.'),),
         corpus_resolver=_resolve,
         memory_revision=store.observe(record.id).memory_revision,
     )

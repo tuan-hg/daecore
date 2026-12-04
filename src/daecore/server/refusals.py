@@ -23,7 +23,8 @@ _RESTART = 'Call again without the cursor to start over.'
 _RETRY = 'Retry the identical call shortly.'
 _RETRY_THEN_HEALTH = 'Retry the call; if it fails again, run health to see what is unavailable.'
 _DOCTOR = 'The operator runs `daecore doctor`; then retry the identical call.'
-_QUOTE = 'Quote words that occur exactly once in the text, or drop the quote.'
+_QUOTE = ('Quote words that occur exactly once where the error says; only a source_quote, or the quote of a '
+          'cited memory, may be dropped instead.')
 # Model work that could not run: the error text names the cause and its own recovery.
 _MODEL_WORK = 'Retry shortly, once model work is free; if it fails again, run health to see what is unavailable.'
 
@@ -112,6 +113,10 @@ _STEPS: dict[str, NextStep] = {
     'empty_request': NextStep('Name at least one change: add, remove or edit.', _AGENT),
     'quote_not_found': NextStep(_QUOTE, _AGENT),
     'ambiguous_quote': NextStep(_QUOTE, _AGENT),
+    'quote_required': NextStep('Add target_quote: the words the claim rests on, copied as the document writes them; '
+                               'if the error says the passage has none, cite its file or a heading instead. To '
+                               'renew a citation saved without one, edit it, naming its target again with a '
+                               'target_quote.', _AGENT),
     'self_citation': NextStep('Cite other evidence: a memory cannot cite itself.', _AGENT),
     'replacement_cites_target': NextStep('Drop the citation of a memory this correction retires: from this call, '
                                          'or from the existing replacement with update_citations; then correct '

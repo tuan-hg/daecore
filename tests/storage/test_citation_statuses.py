@@ -34,6 +34,7 @@ from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
 from tests._helpers.records import make_record
 from tests._helpers.serving_index import create_index
+from tests._helpers.unquoted_citations import citation_entry
 
 NOTES = (
     '# Deploys\n\nRebuild the index before every deploy.\n\nThen restart the daemon.\n\n'
@@ -363,9 +364,13 @@ def _build(conn, records, *, now_epoch):
 
 
 def test_a_full_build_caches_what_live_saves_cache(tmp_path, index):
+    # A heading cited without a quote, as a memory can still hold one, is judged by its whole section.
+    rollback = make_record('The rollback restores a generation.')
+    rollback = dataclasses.replace(rollback, citations=[
+        citation_entry(source_record=rollback, target=_target(entry=2), now=utc_now())])
     records = [
         _citing('Deploys rebuild first.', (_target(), QUOTE)),
-        _citing('The rollback restores a generation.', (_target(entry=2), None)),
+        rollback,
         _citing('Deploys once named a file that is gone.', (_target('docs/gone.md', NOTES + '\nGone.\n'), QUOTE)),
     ]
     dropped = _citing('A memory the store no longer holds.', (_target(), QUOTE))

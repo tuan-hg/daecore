@@ -33,7 +33,8 @@ def test_the_reference_index_stays_true_to_the_store_through_withdrawal_and_eras
     file = DocumentTarget(imported.metadata[SOURCE_ID_KEY], 'MEMORY.md', outline_document(text, markdown=True),
                           hashlib.sha256(text.encode()).hexdigest(), passage=placed(text, text))
     citer = replace(citer, citations=[build_citation_entry(
-        source_record=citer, source_quote=None, target_quote=None, now=utc_now(),
+        source_record=citer, source_quote=None, now=utc_now(),
+        target_quote='The installer writes its log beside the binary.',
         target=CitationTarget(id=imported.id, content=text, document=file))])
     # A structural link, unlike a citation, may only name a record the store holds.
     linker = make_record('A memory that links the import in its structure.', evidence={'related': [imported.id]})

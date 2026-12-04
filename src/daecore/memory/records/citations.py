@@ -71,6 +71,15 @@ CITATION_OPERATIONS = frozenset({'create', 'reaffirm', 'readopt', 'update', 'cor
 _CITED_KINDS = (
     EvidenceKind.MEMORY, EvidenceKind.IMPORTED, EvidenceKind.CORPUS, EvidenceKind.DOCUMENT,
 )
+_QUOTE_REQUIRED = (
+    'a citation of a document, a passage or an imported memory needs target_quote: the phrase or sentence this '
+    'claim rests on, copied as the document writes it; a citation saved without one cannot be renewed: edit '
+    'it, naming its target again with a target_quote'
+)
+_NOTHING_TO_QUOTE = (
+    "this passage holds only lines the file's reader wrote, such as a page heading, so it has no words to quote "
+    'and cannot be cited; cite its file or one of its headings with a target_quote'
+)
 
 
 class CitationError(ValueError):
@@ -131,8 +140,8 @@ class DocumentTarget:
     """Where a document citation's words are placed.
 
     ``outline`` is the file's outline, or None for a records file, which keeps
-    no text. A citation without a quote cites the heading ``entry`` names (0 is
-    the whole file). A passage target, an indexed passage or an imported
+    no text. ``entry`` names the cited heading (0 is the whole file), where the
+    citation's quote is sought. A passage target, an indexed passage or an imported
     memory, carries ``passage``, where it lies in the file as UTF-8 byte
     offsets: the citation's scope and any quote stay inside that passage.
     An indexed passage also carries ``runs``, the ranges of its own text, and a
@@ -314,13 +323,19 @@ def _bind(
 
     An owned memory's words are placed in its body. A document citation's
     words are placed in its file, whose locator becomes the binding, and are
-    kept as the file writes them.
+    kept as the file writes them. A document citation must quote the words it
+    rests on, because without them any edit to its whole section or file would
+    flag it; a records file keeps no text to quote and is cited whole.
     """
     if target.document is None:
         span = (quote_span(target.content, target_quote, role='target_quote', within='the cited memory')
                 if target_quote is not None else None)
         return target, span, target_quote
     document = target.document
+    if document.outline is not None and target_quote is None:
+        nothing_to_quote = document.runs is not None and not document.runs
+        raise CitationError('quote_required', _NOTHING_TO_QUOTE if nothing_to_quote else _QUOTE_REQUIRED,
+                            field='target_quote')
     try:
         if document.outline is None:
             locator = locate_records_file(

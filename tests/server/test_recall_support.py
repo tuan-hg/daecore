@@ -125,25 +125,26 @@ def test_changed_and_gone_support_is_flagged_while_ranking_stays_as_it_was(serve
     recall = tools['recall']
     quoted = _remember(store, base, 'The installer runs twice.',
                        CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
-    whole = _remember(store, base, 'The installer guide is short.', CitationInput(GUIDE_ID))
+    logs = _remember(store, base, 'The installer guide is short.', CitationInput(GUIDE_ID, target_quote='Keep the logs'))
     plain = _remember(store, base, 'The installer has no flags of its own.')
     before = _recall(recall)
     # Responses name each memory by its short form.
-    quoted, whole, plain = shown(quoted), shown(whole), shown(plain)
-    assert {item['id'] for item in before['items']} == {quoted, whole, plain}
+    quoted, logs, plain = shown(quoted), shown(logs), shown(plain)
+    assert {item['id'] for item in before['items']} == {quoted, logs, plain}
     assert not any('support' in item for item in before['items'])
     assert 'links_hint' not in before
-    # Another section changes: only the whole-file citation's support changed.
-    _write(base, GUIDE.replace('Keep the logs.', 'Keep the logs for a week.'))
+    # The text beside one quote changes in another section: only that citation's support changed.
+    longer = GUIDE.replace('Keep the logs.', 'Keep the logs for a week.')
+    _write(base, longer)
     changed = _recall(recall)
     assert {item['id']: item.get('support', {}).get('status') for item in changed['items']} == {
-        quoted: None, whole: 'changed', plain: None,
+        quoted: None, logs: 'changed', plain: None,
     }
-    # The quoted words go: that citation's support is gone.
-    _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
+    # The other quoted words go: that citation's support is gone.
+    _write(base, longer.replace('Run the installer twice.', 'Run the installer once.'))
     gone = _recall(recall)
     assert {item['id']: item.get('support', {}).get('status') for item in gone['items']} == {
-        quoted: 'gone', whole: 'changed', plain: None,
+        quoted: 'gone', logs: 'changed', plain: None,
     }
     assert 'links_hint' not in gone
     # The flags are additions only: the same items in the same places.
@@ -154,7 +155,7 @@ def test_links_add_only_the_flags(served, monkeypatch):
     tools, base, store = served
     recall = tools['recall']
     _remember(store, base, 'The installer runs twice.', CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
-    _remember(store, base, 'The installer guide is short.', CitationInput(GUIDE_ID))
+    _remember(store, base, 'The installer guide is short.', CitationInput(GUIDE_ID, target_quote='Keep the logs'))
     _remember(store, base, 'The installer has no flags of its own.')
     _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
     linked = recall('installer', workspaces='all')
@@ -222,7 +223,8 @@ def test_failed_later_support_lookup_keeps_independently_known_warning(served, m
 
 def test_body_support_can_be_removed_with_the_returned_token_and_no_replacement(served):
     tools, base, store = served
-    memory = _remember(store, base, 'The installer guide supports this.', CitationInput(GUIDE_ID))
+    memory = _remember(store, base, 'The installer guide supports this.',
+                       CitationInput(GUIDE_ID, target_quote='Keep the logs.'))
     _write(base, GUIDE.replace('Keep the logs.', 'Keep them for one week.'))
     repair = _recall(tools['recall'])['items'][0]['support']
     result = shown_packet(tools[repair['tool']](id=repair['memory_id'], model='test-model',
@@ -555,7 +557,7 @@ def test_a_changed_citation_and_one_of_a_memory_state_only_what_applies(served):
     tools, base, store = served
     cited = _remember(store, base, 'The installer writes a log.')
     memory = _remember(store, base, 'The installer guide is short and logs.',
-                       CitationInput(GUIDE_ID), CitationInput(cited))
+                       CitationInput(GUIDE_ID, target_quote='Keep the logs'), CitationInput(cited))
     _write(base, GUIDE.replace('Keep the logs.', 'Keep the logs for a week.'))
 
     view = rendered(tools['inspect'](id=memory))
@@ -657,7 +659,8 @@ def test_a_citation_whose_judgment_fails_fails_the_link_hint_too(served, monkeyp
 
     _tools, base, store = served
     memory = _remember(store, base, 'The installer guide runs twice and is short.',
-                       CitationInput(GUIDE_ID, target_quote='Run the installer twice.'), CitationInput(GUIDE_ID))
+                       CitationInput(GUIDE_ID, target_quote='Run the installer twice.'),
+                       CitationInput(GUIDE_ID, target_quote='Keep the logs.'))
     broken = store.get(memory).citations[0]['edge_id']
     read_cached = IndexCitationView.cached
 

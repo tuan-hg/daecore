@@ -583,7 +583,8 @@ def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None
     homes.seed_source()
     # The source has no index behind it here; a stand-in serves the passage.
     citing = homes.remember_on_source(
-        'The absorbed design document says the same thing.', citations=(CitationInput(corpus_ref),),
+        'The absorbed design document says the same thing.',
+        citations=(CitationInput(corpus_ref, target_quote='served corpus passage'),),
         corpus_resolver=lambda ref: document_target(ref, 'served corpus passage\n', words='served corpus passage'),
     )
     homes.prepare_destination()
@@ -1629,7 +1630,8 @@ def test_a_retracted_citation_history_follows_the_record_into_its_owned_identity
     seeded = homes.seed_source()
     (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
     citing_id = homes.remember_on_source(
-        'Money handling follows the decimal rule.', citations=(CitationInput(native_id),),
+        'Money handling follows the decimal rule.',
+        citations=(CitationInput(native_id, target_quote='never a binary float'),),
     )
     with homes.as_source():
         store = MemoryStore(load_config())
@@ -1666,6 +1668,6 @@ def test_a_retracted_citation_history_follows_the_record_into_its_owned_identity
     assert added['edge_id'] == edge_identity(
         source_id=citing.id, source_incarnation_id=citing.incarnation_id,
         target=CitationTarget(id=target, content=converted.content, binding=binding),
-        source_quote=None, target_quote=None,
+        source_quote=None, target_quote='never a binary float',
     )
     assert native_id not in json.dumps([event.to_dict() for event in history])

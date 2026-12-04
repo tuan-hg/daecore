@@ -149,7 +149,7 @@ def test_convergence_accounts_for_derived_rows_left_without_a_memory(tmp_path, s
                     scope='ws-a', path='docs/guide.md', outline=outline_document(text, markdown=True),
                     input_digest=hashlib.sha256(text.encode()).hexdigest(),
                 ),
-            ), source_quote=None, target_quote=None, now=utc_now(),
+            ), source_quote=None, target_quote='Follow these steps.', now=utc_now(),
         )])
     with closing(connections.open_db(config.index_path)) as conn:
         project_record(conn, record, [0.125] * model_policy.infer_embed_dim(config.embedder_model))

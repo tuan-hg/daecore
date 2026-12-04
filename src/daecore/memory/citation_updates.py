@@ -39,10 +39,18 @@ def _resolved_edge(edge: str, *, record: MemoryRecord, candidates: list[str], fi
 
 
 def renewal_sources(entry: dict[str, Any]) -> tuple[str, ...]:
-    """The targets a renewal of this citation may read: its own, and the file that held quoted words it must find
-    again where they were bound."""
-    place = _bound_place(entry)
-    return (entry['target_id'],) if place is None else (entry['target_id'], _file_of(entry))
+    """The targets a renewal of this citation may read: its own, and its file when that holds quoted words it must
+    find again where they were bound, or a passage or heading the citation quotes nothing from."""
+    sought = _bound_place(entry) is not None or _quotes_nothing_in_part(entry)
+    return (entry['target_id'], _file_of(entry)) if sought else (entry['target_id'],)
+
+
+def _quotes_nothing_in_part(entry: dict[str, Any]) -> bool:
+    """Whether a citation of a text file's passage or heading quotes nothing: a renewal seeks it through its
+    file once its own id no longer resolves. A records file's passage, bound to the whole file, is not one."""
+    return (cites_document(entry) and not entry.get('target_quote')
+            and entry['target_id'].startswith(('corp_', 'doc_')) and entry['target_id'] != _file_of(entry)
+            and entry['target_binding'].get('cited') != 'file')
 
 
 def _file_of(entry: dict[str, Any]) -> str:
@@ -75,19 +83,23 @@ def _renewal(record: MemoryRecord, edge: str, *, field: str) -> tuple[CitationIn
     and for quoted words bound in a section, those words sought again only there, in its file as it reads now.
 
     A quoted heading citation is never asked for as made, since a heading binds a quote found anywhere in its
-    file; a quoted passage is, since a passage binds only its own words."""
+    file; a quoted passage is, since a passage binds only its own words. A passage or heading citation that
+    quotes nothing is sought through its file once its own id no longer resolves, so renewing one in a text
+    file is refused for the quote it lacks, not for an id that reindexing replaced."""
     entry = next(entry for entry in record.citations if entry['edge_id'] == edge)
     quotes = dict(source_quote=entry.get('source_quote'), target_quote=entry.get('target_quote'), entry=field)
     place = _bound_place(entry)
     if place is None:
-        return CitationInput(entry['target_id'], **quotes), None
+        return CitationInput(entry['target_id'], **quotes), (CitationInput(_file_of(entry), **quotes)
+                                                             if _quotes_nothing_in_part(entry) else None)
     again = CitationInput(_file_of(entry), **quotes, renewing=place)
     return (CitationInput(entry['target_id'], **quotes) if entry['target_id'].startswith('corp_') else None), again
 
 
 def _bound(resolved_entries, change: CitationInput | None, again: CitationInput | None) -> dict[str, Any]:
     """The entry a renewal resolves to: as made, and for quoted words bound in a section, a passage whose id no
-    longer resolves, or a heading, binds them again where they were bound."""
+    longer resolves, or a heading, binds them again where they were bound; a passage or heading citation that
+    quotes nothing whose id no longer resolves is sought through its file."""
     if change is None:
         return resolved_entries((again,), watching=False)[0]
     try:

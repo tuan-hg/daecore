@@ -428,7 +428,7 @@ def test_first_workspace_joins_a_memory_index_without_a_full_rebuild(tmp_path, m
     with closing(MemoryStore(config)) as store:
         store.remember(
             "Alpha content needs a review.",
-            citations=(CitationInput(document_id("ws-a", "docs/main.md")),),
+            citations=(CitationInput(document_id("ws-a", "docs/main.md"), target_quote="Content alpha."),),
             corpus_resolver=lambda ref: document_target(ref, text, scope="ws-a", path="docs/main.md"),
         )
     with _patch_embedder(seed=1):

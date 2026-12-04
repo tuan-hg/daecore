@@ -175,7 +175,8 @@ def test_exact_memory_keeps_its_text_when_support_index_is_unavailable(served, m
     from daecore.server.lifecycle import get_context
 
     tools, base, store = served
-    identity = _remember(store, base, 'The installer support must be checked.', CitationInput(GUIDE_ID))
+    identity = _remember(store, base, 'The installer support must be checked.',
+                         CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
 
     def unavailable():
         raise OSError('support index unavailable')
@@ -194,7 +195,7 @@ def test_source_lookup_failure_preserves_known_memory_citation_trouble(served, m
 
     tools, base, store = served
     target = store.remember('The installer needs its original support.').record
-    citations = [CitationInput(target.id), CitationInput(GUIDE_ID)]
+    citations = [CitationInput(target.id), CitationInput(GUIDE_ID, target_quote='Run the installer twice.')]
     identity = _remember(store, base, 'The installer has mixed support.',
                          *(reversed(citations) if document_first else citations))
     supersede_record(store, target.id, CorrectionRequest(

@@ -291,6 +291,7 @@ what changed, choose the repair below. Use `update_citations` for citation edits
 | Status | Repair |
 |---|---|
 | `changed`, and the source still supports the claim | Renew it by its edge id, binding it to the source as it reads now |
+| `changed`, the source still supports the claim, and the citation quotes nothing from a file other than a records file | Edit it in place by its edge id, naming its target again with the words the claim rests on as `target_quote`; it cannot be renewed |
 | `moved` | Edit it in place by its edge id, with the target and quotes it should have now |
 | `gone`, because the source no longer exists | Remove it |
 | The claim is wrong | Correct the memory instead |

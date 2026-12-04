@@ -130,7 +130,9 @@ def remember(
     a `retirement_revision`, pass `readopt` with it and a new reason; or save
     different wording. A current replacement exists
     (`current_replacement_required`): correct that memory with
-    `correct_memory` instead. A quote missing from its text or repeated in it
+    `correct_memory` instead. A citation of a document, a passage or an
+    imported memory without a `target_quote` (`quote_required`): quote the
+    words the claim rests on. A quote missing from its text or repeated in it
     (`quote_not_found`, `ambiguous_quote`), or a citation target that is
     unknown (`not_found`), retired (`target_retired`) or no longer current
     (`stale_id`): fix or drop that citation. `invalid_model`: pass the model
@@ -255,7 +257,9 @@ def update_citations(
     edit: CitationEdits = None,
     renew: Annotated[list[str] | None, Field(description=(
         "`edge_` ids of this memory's citations to bind again to their sources as they read now, each keeping its "
-        'target and quotes, as a `support` block or inspect shows them. Omitted or [] renews nothing.'
+        'target and quotes, as a `support` block or inspect shows them. A document citation saved without a '
+        '`target_quote`, other than of a records file, cannot be renewed: edit it, naming its target again with '
+        'one. Omitted or [] renews nothing.'
     ))] = None,
     ctx: Context | None = None,
 ) -> CitationsPacket:
@@ -274,7 +278,9 @@ def update_citations(
     cited source first; indexed targets are snapshots, not a live check. If
     the claim no longer holds, correct it with `correct_memory` instead. To
     repair a flagged citation: `changed`, renew it once the source still
-    supports the claim; `moved`, edit it to the target and quotes it should
+    supports the claim, or, when it quotes nothing from a file other than a
+    records file, edit it, naming its target again with the words the
+    claim rests on; `moved`, edit it to the target and quotes it should
     have now; `gone`, remove it, which is the repair when the source no
     longer exists; `unresolved`, the cited target is missing or hidden from
     you, perhaps behind a disconnected source or workspace: check access
@@ -295,6 +301,9 @@ def update_citations(
     Refusals name the citation where the call wrote it, such as `renew[0]`.
     No `add`, `remove`, `edit` or `renew` (`empty_request`): name a change. An `edge_id` that is not one of this
     memory's citations (`citation_edge_unknown`): copy it from inspect. A
+    document citation without a `target_quote`, other than of a records
+    file (`quote_required`), new or renewed: add it with the words the
+    claim rests on, or edit it, naming its target again with them. A
     renewal whose source is gone, or whose quote no longer occurs exactly
     once in the section that held it: remove or edit that citation instead. A changed memory
     (`memory_changed`): read it again before deciding. A retired memory

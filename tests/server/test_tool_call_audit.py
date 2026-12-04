@@ -69,7 +69,7 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
             await call('inspect', id='mem_' + '0' * 16)
             updated = await call('update_citations', id=saved['id'], model=MODEL,
                        memory_revision=detail['memory_revision'],
-                       add=[{'target_id': shown(GUIDE_ID)}])
+                       add=[{'target_id': shown(GUIDE_ID), 'target_quote': 'Rebuild the cache nightly.'}])
             await call('annotate_memory', id=saved['id'], model=MODEL, content=SECRET,
                        memory_revision=updated['memory_revision'])
             replaced = await call('correct_memory', operation='replace', model=MODEL,

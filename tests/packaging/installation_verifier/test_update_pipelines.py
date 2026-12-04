@@ -505,7 +505,7 @@ def test_pipeline_probe_checks_real_memory_and_derived_projection(tmp_path, monk
                 scope='ws-a', path='docs/guide.md', outline=outline_document(text, markdown=True),
                 input_digest=hashlib.sha256(text.encode()).hexdigest(),
             ),
-        ), source_quote=None, target_quote=None, now=utc_now(),
+        ), source_quote=None, target_quote='Follow these steps.', now=utc_now(),
     )])
     with closing(MemoryStore(config)) as store:
         set_exact_record_state(store, [record])

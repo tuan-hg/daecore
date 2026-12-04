@@ -37,7 +37,8 @@ _MESSAGES = {
     'calibration_rejected': 'Relevance calibration was rejected; returning best-available evidence.',
     'files_mentioned_uncited': (
         'Saved; it names the indexed `files` listed here but cites none. Cite what it relies on (citations, or '
-        'update_citations) so a later change to those files reaches it.'
+        'update_citations), quoting the words it rests on (a records file is cited whole), so a later change to '
+        'them reaches it.'
     ),
     'links_incomplete': (
         'Citation statuses and written links were not counted in the time the other counts left; '

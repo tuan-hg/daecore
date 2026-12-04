@@ -30,6 +30,7 @@ def seed_linkable_project(homes, *, holders=1):
         path = 'docs/guide.md'
         doc = document_id(old, path)
         target = document_target(doc, (homes.workspace / path).read_text(encoding='utf-8'), scope=old, path=path, entry=0)
-        kept = [store.remember(f'Keep guide citation {i}.', author=MemoryAuthor(workspace_id='ws-previous'), citations=[CitationInput(doc)],
+        kept = [store.remember(f'Keep guide citation {i}.', author=MemoryAuthor(workspace_id='ws-previous'),
+                               citations=[CitationInput(doc, target_quote='corpus document.')],
                                corpus_resolver=lambda _: target).record.id for i in range(holders)]
     return added.id, kept

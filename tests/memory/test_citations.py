@@ -100,12 +100,22 @@ def test_a_quote_refusal_names_the_citation_and_the_text_it_searched(tmp_path) -
         store.remember('the rebuild is fast', citations=(CitationInput(evidence.id, target_quote='nine minutes'),))
 
 
+def test_a_passage_cited_without_a_quote_is_refused_and_nothing_is_saved(tmp_path) -> None:
+    store = MemoryStore(_config(tmp_path))
+    before = (len(store.list_records()), len(store.list_events()))
+    with pytest.raises(CitationError) as refused:
+        store.remember('deploys rebuild first', citations=(CitationInput(PASSAGE),), corpus_resolver=_corpus(CORPUS))
+    assert (refused.value.code, refused.value.field) == ('quote_required', 'target_quote')
+    assert (len(store.list_records()), len(store.list_events())) == before
+
+
 def test_remember_with_citations_binds_targets_and_mints_one_replayable_event(tmp_path) -> None:
     store = MemoryStore(_config(tmp_path))
     evidence = store.remember('the index rebuild takes eight minutes').record
     result = store.remember(
         'deploys must rebuild the index first',
-        citations=(CitationInput(evidence.id, target_quote='eight minutes'), CitationInput(PASSAGE)),
+        citations=(CitationInput(evidence.id, target_quote='eight minutes'),
+                   CitationInput(PASSAGE, target_quote='Rebuild first.')),
         corpus_resolver=_corpus(CORPUS), author=MemoryAuthor(client='codex', model='claude-test'),
     )
     record = result.record
@@ -115,11 +125,13 @@ def test_remember_with_citations_binds_targets_and_mints_one_replayable_event(tm
     assert owned['target_id'] == evidence.id and owned['target_span'] == [len('the index rebuild takes '), len('the index rebuild takes eight minutes')]
     assert owned['target_binding'] == {'incarnation_id': evidence.incarnation_id, 'content_revision': evidence.correction_revision_identity}
     # A passage is cited through its file: the section holding it, located by its words.
-    locator = locator_from_binding(corpus['target_binding'], quote=None, span=None)
+    locator = locator_from_binding(corpus['target_binding'], quote=corpus['target_quote'], span=None)
     assert (locator.scope, locator.path, locator.cited, locator.heading.path) == (
         'ws-docs', 'docs/deploy.md', 'section', ('Deploys',),
     )
-    assert corpus['target_span'] is None
+    # Its quote is placed where the file writes it.
+    start = DEPLOY_NOTES.index('Rebuild first.')
+    assert corpus['target_span'] == [start, start + len('Rebuild first.')]
     events = [e for e in store.subject_events_for_record(record.id) if e.event_type is MemoryEventType.CITATIONS_CHANGED]
     assert len(events) == 1 and events[0].metadata['operation'] == 'create'
     assert events[0].metadata['client'] == 'codex' and events[0].metadata['model'] == 'claude-test'
@@ -137,20 +149,20 @@ def test_remember_with_citations_binds_targets_and_mints_one_replayable_event(tm
 
 def test_a_passage_before_any_heading_is_cited_as_that_section(tmp_path) -> None:
     """The text before a file's first heading is a section without a heading;
-    citing a passage there without a quote stores and replays like any other."""
+    citing a passage there stores and replays like any other."""
     opening = corp_ref('opening')
     words = 'Opening words before any heading.'
     corpus = {opening: document_target(opening, f'{words}\n\n# Later\n\nMore.\n', words=words)}
     store = MemoryStore(_config(tmp_path))
 
     record = store.remember(
-        'the notes open before their first heading', citations=(CitationInput(opening),),
+        'the notes open before their first heading', citations=(CitationInput(opening, target_quote=words),),
         corpus_resolver=_corpus(corpus),
     ).record
 
     (entry,) = record.citations
-    locator = locator_from_binding(entry['target_binding'], quote=None, span=None)
-    assert (locator.cited, locator.heading, locator.quote) == ('section', None, None)
+    locator = locator_from_binding(entry['target_binding'], quote=entry['target_quote'], span=None)
+    assert (locator.cited, locator.heading, locator.quote) == ('section', None, words)
     assert store.get(record.id).citations == record.citations
 
 
@@ -453,18 +465,18 @@ def test_colliding_short_citation_ids_refuse_without_removing_either(tmp_path, m
     assert [entry['edge_id'] for entry in store.get(record.id).citations] == [edges[0]]
 
 
-@pytest.mark.parametrize('target_quote', [None, 'index was stale'])
-def test_reciting_rechunked_corpus_refreshes_the_binding(tmp_path, target_quote) -> None:
+def test_reciting_rechunked_corpus_refreshes_the_binding(tmp_path) -> None:
+    target_quote = 'index was stale'
     store = MemoryStore(_config(tmp_path))
     record = store.remember(
         'the deployment needs an index rebuild',
         citations=(CitationInput(PASSAGE, target_quote=target_quote),), corpus_resolver=_corpus(CORPUS),
     ).record
     edge = record.citations[0]['edge_id']
-    # The file was re-indexed under a new passage id; a quoted citation's
-    # section also gained words around the quote.
+    # The file was re-indexed under a new passage id, and the section gained
+    # words around the quote.
     new_id = corp_ref('rechunked-deploy-notes')
-    words = f'New words first. {PASSAGE_WORDS}' if target_quote else PASSAGE_WORDS
+    words = f'New words first. {PASSAGE_WORDS}'
     text = f'# Deploys\n\n{words}\n'
     refreshed = document_target(new_id, text, path='docs/deploy.md', words=words)
     request = (CitationInput(new_id, target_quote=target_quote),)
@@ -481,7 +493,7 @@ def test_reciting_rechunked_corpus_refreshes_the_binding(tmp_path, target_quote)
         quote=target_quote, passage=placed(text, words),
     )
     assert entry['target_binding'] == expected.to_binding()
-    assert entry['target_span'] == (list(expected.span) if target_quote else None)
+    assert entry['target_span'] == list(expected.span)
     replayed, revision, consistent = reduce_citations(
         store.subject_events_for_record(record.id), incarnation_id=current.incarnation_id,
     )
@@ -502,6 +514,25 @@ def test_a_document_quote_keeps_the_files_spacing_so_retyping_it_renews_the_cita
         edit=((entry['edge_id'], CitationInput(PASSAGE, target_quote='failed  because the\nindex')),),
     )
     assert result['edited'] == [{'from': entry['edge_id'], 'to': entry['edge_id']}]
+
+
+@pytest.mark.parametrize('cited', ['passage', 'file'])
+def test_the_fixture_for_citations_without_a_quote_binds_as_a_save_does(cited) -> None:
+    """Tests that need a citation without a quote build it outside the binder, so a quoted one pins the two
+    together: built either way, it is the same citation."""
+    from daecore.documents.identity import document_id
+    from daecore.memory.citation_resolution import resolve_citation_target
+    from daecore.memory.records.citations import build_citation_entry
+    from daecore.time_utils import utc_now
+    from tests._helpers.unquoted_citations import citation_entry
+
+    whole = document_id('ws-docs', 'docs/deploy.md')
+    passages = {**CORPUS, whole: document_target(whole, DEPLOY_NOTES, path='docs/deploy.md', entry=0)}
+    reference, quote = (PASSAGE, 'Rebuild first.') if cited == 'passage' else (whole, 'the index was stale')
+    record, now = make_record('deploys rebuild first'), utc_now()
+    target = resolve_citation_target(reference, store=None, corpus_resolver=_corpus(passages))
+    saved = build_citation_entry(source_record=record, target=target, source_quote=None, target_quote=quote, now=now)
+    assert citation_entry(source_record=record, target=target, now=now, target_quote=quote) == saved
 
 
 def test_erasure_drops_whole_citation_entries_but_never_rewrites_quotes() -> None:
@@ -607,7 +638,8 @@ def test_a_stale_memory_revision_is_refused_before_any_target_is_resolved(tmp_pa
         return CORPUS.get(ref)
 
     with pytest.raises(MemoryRevisionError) as moved:
-        store.update_citations(record.id, add=(CitationInput(PASSAGE),), corpus_resolver=resolver,
+        store.update_citations(record.id, add=(CitationInput(PASSAGE, target_quote='Rebuild first.'),),
+                               corpus_resolver=resolver,
                                memory_revision=stale)
     assert moved.value.code == 'memory_changed'
     assert looked_up == [], 'a stale token refuses before the corpus index is read'
@@ -616,7 +648,8 @@ def test_a_stale_memory_revision_is_refused_before_any_target_is_resolved(tmp_pa
     with pytest.raises(CitationError, match='at least one addition, removal, edit or renewal'):
         store.update_citations(record.id, corpus_resolver=resolver, memory_revision=reviewed)
 
-    result = store.update_citations(record.id, add=(CitationInput(PASSAGE),), corpus_resolver=resolver,
+    result = store.update_citations(record.id, add=(CitationInput(PASSAGE, target_quote='Rebuild first.'),),
+                                    corpus_resolver=resolver,
                                     memory_revision=reviewed)
     assert looked_up == [PASSAGE] and result['memory_revision'] != reviewed
 

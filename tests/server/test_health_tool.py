@@ -664,7 +664,8 @@ def test_a_recheck_entry_is_enough_to_repair_its_citation(indexed):
     text = '# Guide\n\nVerify the deployment.\n'
     with closing(MemoryStore(indexed)) as store:
         record = store.remember(
-            'A deployment rule.', citations=(CitationInput(document_id('ws-test', 'guide.md')),),
+            'A deployment rule.',
+            citations=(CitationInput(document_id('ws-test', 'guide.md'), target_quote='Verify the deployment.'),),
             corpus_resolver=lambda reference: document_target(reference, text, scope='ws-test', path='guide.md'),
         ).record
         with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
@@ -730,7 +731,7 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
     target = document_id('ws-test', 'guide.md')
     with closing(MemoryStore(indexed)) as store:
         record = store.remember(
-            'A deployment rule.', citations=(CitationInput(target),),
+            'A deployment rule.', citations=(CitationInput(target, target_quote='Verify the deployment.'),),
             corpus_resolver=lambda reference: document_target(reference, text, scope='ws-test', path='guide.md'),
         ).record
         with closing(connections.open_db(indexed.index_path)) as conn:
@@ -836,7 +837,7 @@ def test_health_marks_citations_into_a_disconnected_source_unresolved_until_reco
             awaiting=[])
         record = make_record('Deploys rebuild first, as the notes say.')
         record = replace(record, citations=[build_citation_entry(
-            source_record=record, source_quote=None, target_quote=None, now=utc_now(),
+            source_record=record, source_quote=None, target_quote='Deploys rebuild first.', now=utc_now(),
             target=CitationTarget(id=imported.id, content=text, document=DocumentTarget(
                 scope, 'notes.md', outline, digest, passage=words)))])
         set_exact_record_state(store, [record])
@@ -881,7 +882,7 @@ def test_health_reports_inaccessible_citation_targets_as_unresolved_and_recovers
     target = document_id('ws-test', 'guide.md')
     with closing(MemoryStore(indexed)) as store:
         record = store.remember(
-            'Deployment needs verification.', citations=(CitationInput(target),),
+            'Deployment needs verification.', citations=(CitationInput(target, target_quote='Verify the deployment.'),),
             corpus_resolver=lambda ref: document_target(ref, text, scope='ws-test', path='guide.md'),
         ).record
         with closing(connections.open_db(indexed.index_path)) as conn:

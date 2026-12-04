@@ -76,7 +76,7 @@ def test_a_memory_moves_it_only_when_its_links_or_citations_change(index):
     record = make_record('Deploys follow `docs/deploy.md`.')
     record = dataclasses.replace(record, citations=[build_citation_entry(
         source_record=record, target=CitationTarget(id=document_id('ws-a', 'docs/deploy.md'), content='', document=cited),
-        source_quote=None, target_quote=None, now=utc_now(),
+        source_quote=None, target_quote='Rebuild the index', now=utc_now(),
     )])
     # Memory is walked by every reader, whatever workspaces it selects.
     assert _changed(index, lambda: _project(index, record), scopes=())

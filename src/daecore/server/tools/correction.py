@@ -130,7 +130,9 @@ def correct_memory(
     One that re-syncs from a source document (`authority_denied`): change it
     at its source. An empty or over-long reason, a wrong target count, two
     ids naming one memory, or text missing or given against the operation
-    (`invalid_request`): fix the call. A target changed since you read it
+    (`invalid_request`): fix the call. A named citation of a document, a
+    passage or an imported memory without a `target_quote`
+    (`quote_required`): quote the words the claim rests on. A target changed since you read it
     (`memory_changed`): read it again and decide. Retired wording whose
     current replacement is not a target (`current_replacement_required`
     names it): make that replacement a target. Other exact wording of an
