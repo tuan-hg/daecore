@@ -131,11 +131,6 @@ def _ledger_stamp(path: Path) -> tuple[tuple[int, int, int], ...]:
     return tuple(stamp)
 
 
-def erasure_ledger_stamp(config) -> tuple[tuple[int, int, int], ...]:
-    """A cheap identity of the erasure ledger files; any request or erasure changes it."""
-    return _ledger_stamp(erasure_ledger_path(_home(config)))
-
-
 def _invalidate_watermark(config) -> None:
     with _watermark_lock:
         _watermark_cache.pop(str(erasure_ledger_path(_home(config))), None)
@@ -650,7 +645,6 @@ __all__ = [
     'due_forget_mutation_unit',
     'erasure_convergence_required',
     'ensure_erasure_ready',
-    'erasure_ledger_stamp',
     'execute_due_forgets',
     'find_request',
     'forget_watermark',

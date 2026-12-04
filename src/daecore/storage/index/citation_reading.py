@@ -94,12 +94,6 @@ def _binding_text(binding: Mapping[str, Any]) -> str:
     return json.dumps(binding, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
 
 
-def citation_visibility_keys(scopes: Iterable[str], roots: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Compile normal-read policy keys without reading document content or rows."""
-    view = IndexCitationView(None, None, roots=roots)
-    return {scope: view.visibility(scope).key for scope in scopes}
-
-
 class IndexCitationView:
     """Document citations as one reader may read them.
 
@@ -505,7 +499,6 @@ __all__ = [
     'CitationReading',
     'IndexCitationView',
     'citation_status_keys',
-    'citation_visibility_keys',
     'clear_citation_statuses',
     'delete_citation_statuses',
     'judged_statuses',

@@ -370,12 +370,6 @@ def clear_workspace(conn, workspace_id: str) -> None:
     conn.execute('DELETE FROM ledger_workspaces WHERE workspace_id = ?', (workspace_id,))
 
 
-def clear_all(conn) -> None:
-    """Remove every row, inside the caller's transaction: a whole build writes them again."""
-    conn.execute('DELETE FROM ledger_files')
-    conn.execute('DELETE FROM ledger_workspaces')
-
-
 def file_record(row) -> LedgerFile:
     values = list(row)
     values[_RECHECK] = bool(values[_RECHECK])
@@ -686,7 +680,6 @@ __all__ = [
     'ListingHistory',
     'TurnPages',
     'add_files',
-    'clear_all',
     'clear_workspace',
     'contents_sha256',
     'count_files',

@@ -5,7 +5,6 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from functools import wraps
 
 # Allocation is cumulative work, not a sample of the process's changing RSS.
 # Charging before construction also bounds short-lived parser amplification.
@@ -142,15 +141,6 @@ def admit_json(text):
     charge(allocation=len(text) * 8 + nodes * 256, work=len(text), objects=nodes)
 
 
-def bounded_parse(function):
-    """Give direct parser/splitter consumers the same budget as auto dispatch."""
-    @wraps(function)
-    def run(source, *args, **kwargs):
-        with parsing_budget(source if hasattr(source, '__fspath__') else '<text>'):
-            return function(source, *args, **kwargs)
-    return run
-
-
 def check_disk_reserve(directory, source, *, writing: int = 0) -> None:
     """Keep 256 MiB free on the volume holding private inputs."""
     from daecore import disk_capacity
@@ -160,5 +150,5 @@ def check_disk_reserve(directory, source, *, writing: int = 0) -> None:
 
 
 __all__ = ['MAX_SECTION_CHARS', 'DocumentLimitExceeded', 'InputBudgetExceeded', 'admit_json',
-           'bounded_parse', 'charge', 'check_disk_reserve',
+           'charge', 'check_disk_reserve',
            'document_input_limit', 'limit_size', 'parsing_budget']

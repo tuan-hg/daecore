@@ -130,12 +130,6 @@ def inventory_files(conn, scan: NameScan):
         yield InventoryFile(*row)
 
 
-def inventory_paths(conn, scan: NameScan):
-    """Logical and physical paths only, without loading compressed code tokens."""
-    for path, signature in _inventory_rows(conn, scan, 'path,signature'):
-        yield path, json.loads(signature)[1]
-
-
 class ScannedFiles:
     """Which files completed scans saw, within one read snapshot.
 
@@ -276,6 +270,6 @@ class InventoryWriter:
         return read_scan(self.conn, self.workspace_id)
 
 
-__all__ = ['init_name_inventory', 'name_inventory_faults', 'encode_tokens', 'decode_tokens', 'inventory_paths',
+__all__ = ['init_name_inventory', 'name_inventory_faults', 'encode_tokens', 'decode_tokens',
            'InventoryFile', 'NameScan', 'read_scan', 'inventory_files', 'InventoryWriter', 'remove_workspace_inventory',
            'ScannedFiles']

@@ -271,15 +271,6 @@ def _discovered(root: Path, traversal: TraversalResult, ignore_rules: WorkspaceI
     return files, excluded, replace(traversal.report, files_returned=len(targets))
 
 
-def discovery_check(root: Path, ignore_patterns: Sequence[str] = ()) -> Callable[[Path], bool]:
-    """A test of whether the discovery rules take a path now, decided from its name and metadata.
-
-    The workspace's ignore files are read once, however many paths the test is asked about.
-    """
-    rules = WorkspaceIgnore(root, tuple(ignore_patterns))
-    return lambda path: isinstance(consider_discovered(root, path, ignore_rules=rules), DiscoveredFile)
-
-
 def _ensure_within_repo(p: Path, repo_root: Path) -> Path:
     """Reject source paths that resolve outside `repo_root`.
 
@@ -1136,7 +1127,7 @@ def survey_workspace(
 __all__ = [
     'DeclaredWalk', 'DiscoveredFile', 'ExcludedPath', 'Observed', 'Ownership', 'PathVerdict', 'Survey', 'SurveyWalk',
     'UnresolvedClaim',
-    'below_failed_listing', 'consider_discovered', 'decide_path', 'discovery_check', 'discovery_suffix', 'expand_paths',
+    'below_failed_listing', 'consider_discovered', 'decide_path', 'discovery_suffix', 'expand_paths',
     'file_exclusion', 'selected_by',
     'survey_workspace', 'visit_source_files', 'walk_discovered', 'within_declaration',
 ]
