@@ -656,16 +656,15 @@ def _dangerous_root_reason(target: Path) -> str | None:
     # would recursively delete the live repository and its siblings. `X.is_relative_to(resolved)`
     # is True when `resolved` is `X` itself OR any ancestor of `X`, so it covers
     # both the equality and the ancestor case in one check.
-    try:
-        if Path.home().resolve().is_relative_to(resolved):
-            return 'refusing to operate on the user home directory or an ancestor of it'
-    except OSError:
-        pass
-    try:
-        if Path.cwd().resolve().is_relative_to(resolved):
-            return 'refusing to operate on the current working directory or an ancestor of it'
-    except OSError:
-        pass
+    for name, anchor in (('user home directory', Path.home), ('current working directory', Path.cwd)):
+        try:
+            protected = anchor()
+            # A named user profile may not exist yet. Keep its path protected.
+            protected = protected.resolve(strict=file_probe.path_exists(protected))
+        except (OSError, RuntimeError) as exc:
+            return f'cannot resolve the {name} ({exception_text.reason(exc)})'
+        if protected.is_relative_to(resolved):
+            return f'refusing to operate on the {name} or an ancestor of it'
     return None
 
 
@@ -788,13 +787,10 @@ def _is_fs_link(path: Path) -> bool:
     a linked directory can target a location outside the Daecore home, so
     recursing through it would delete files this process does not own.
     """
-    try:
-        return file_probe.path_is_symlink(path) or file_probe.path_is_junction(path)
-    except OSError:
-        return False
+    return file_probe.path_is_symlink(path) or file_probe.path_is_junction(path)
 
 
-def _remove_path(path: Path, *, dry_run: bool) -> UninstallReport:
+def _remove_path(path: Path, *, dry_run: bool, bundle_payload: bool = False) -> UninstallReport:
     """Remove one non-bundle home artifact (file or dir tree), best-effort.
 
     A busy or ACL-denied path reports ``error`` rather than raising, so the
@@ -808,17 +804,28 @@ def _remove_path(path: Path, *, dry_run: bool) -> UninstallReport:
         kind='remove-non-bundle',
         rationale='Non-bundle home artifact (index, model cache, config/registry, backups, logs, assurance state)',
     )
-    if not file_probe.path_exists(path) and not _is_fs_link(path):
-        return UninstallReport(item=item, status='noop', detail='absent')
-    if dry_run:
-        return UninstallReport(item=item, status='removed', detail=f'dry-run: would remove {path}')
     try:
-        if file_probe.path_is_dir(path) and not _is_fs_link(path):
+        linked = _is_fs_link(path)
+        if not linked and not file_probe.path_exists(path):
+            return UninstallReport(item=item, status='noop', detail='absent')
+        if dry_run:
+            return UninstallReport(item=item, status='removed', detail=f'dry-run: would remove {path}')
+        linked_store = path.resolve(strict=True) if bundle_payload and linked else None
+        if not linked and file_probe.path_is_dir(path):
             shutil.rmtree(physical_path(path))
         else:
             path.unlink()
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         return UninstallReport(item=item, status='error', detail=exception_text.reason(exc))
+    if linked_store is not None:
+        return UninstallReport(
+            item=UninstallItem(
+                target_path=path, kind='purge-store-residue',
+                rationale='linked store: contents survive at the physical location',
+            ),
+            status='warn',
+            detail=f'removed the link only; store contents at {linked_store} were left on disk — remove them manually',
+        )
     return UninstallReport(item=item, status='removed', detail=f'removed {path}')
 
 
@@ -991,30 +998,7 @@ def remove_bundle_payload(
         ) if file_probe.path_exists(path)
     )
     for path in targets:
-        linked_to: Path | None = None
-        if _is_fs_link(path):
-            try:
-                linked_to = path.resolve()
-            except OSError:
-                linked_to = None
-        report = _remove_path(path, dry_run=dry_run)
-        if linked_to is not None and report.status == 'removed' and not dry_run:
-            # A distinct kind so the CLI can tell this apart from a benign warn
-            # (a busy runtime venv) and refuse to claim "purged" while the store
-            # bytes provably survive at the link target.
-            report = UninstallReport(
-                item=UninstallItem(
-                    target_path=report.item.target_path,
-                    kind='purge-store-residue',
-                    rationale='linked store: contents survive at the physical location',
-                ),
-                status='warn',
-                detail=(
-                    f'removed the link only; store contents at {linked_to} '
-                    'were left on disk — remove them manually'
-                ),
-            )
-        reports.append(report)
+        reports.append(_remove_path(path, dry_run=dry_run, bundle_payload=True))
     return reports
 
 

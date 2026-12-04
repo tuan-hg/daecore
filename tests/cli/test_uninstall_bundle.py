@@ -467,6 +467,45 @@ def test_dangerous_root_refuses_ancestor_of_cwd(tmp_path, monkeypatch):
     assert 'current working directory' in reason
 
 
+@pytest.mark.parametrize('anchor', ['cwd', 'home'])
+def test_reduction_refuses_an_unreadable_protected_root(tmp_path, monkeypatch, anchor):
+    target = tmp_path / 'candidate'
+    target.mkdir()
+    (target / 'daemon_events.jsonl').touch()
+    keep = target / 'keep.txt'
+    keep.write_text('keep')
+
+    def unavailable(cls):
+        raise OSError('protected root unavailable')
+
+    monkeypatch.setattr(Path, anchor, classmethod(unavailable))
+    reason = uninstall.preflight_home_reduction(target)
+    assert reason and 'protected root unavailable' in reason
+    assert uninstall.reduce_home_to_bundle(target)[0].status == 'error'
+    assert keep.read_text() == 'keep'
+
+
+def test_entry_with_unreadable_link_metadata_is_preserved(tmp_path, monkeypatch):
+    target = tmp_path / 'candidate'
+    target.mkdir()
+    (target / 'daemon_events.jsonl').touch()
+    entry = target / 'folder'
+    entry.mkdir()
+    protected = entry / 'sample'
+    protected.write_text('keep')
+    original = uninstall.file_probe.path_stat
+
+    def stat(path, *, follow_symlinks=True):
+        if path == entry and not follow_symlinks:
+            raise PermissionError('entry metadata unavailable')
+        return original(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(uninstall.file_probe, 'path_stat', stat)
+    reports = uninstall.reduce_home_to_bundle(target)
+    assert any(row.item.target_path == entry and row.status == 'error' for row in reports)
+    assert protected.read_text() == 'keep'
+
+
 def test_dangerous_root_refuses_ancestor_of_home(tmp_path, monkeypatch):
     # Same disaster, the other anchor: `target` CONTAINS the user home
     # (not equal to it) — a misconfigured DAECORE_HOME above the operator's
@@ -685,6 +724,30 @@ def test_purge_linked_store_removes_link_and_warns(tmp_path):
     assert any(
         r.status == 'warn' and 'remove them manually' in r.detail for r in reports
     )
+
+
+def test_purge_keeps_a_store_link_when_its_target_cannot_be_resolved(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    (home / 'projects').mkdir(parents=True)
+    external = tmp_path / 'external'
+    external.mkdir()
+    (external / 'store.enc').write_bytes(b'store')
+    link = home / 'projects' / 'default'
+    if not _make_link(link, external):
+        pytest.skip('platform cannot create directory links')
+    resolve = Path.resolve
+
+    def unavailable(path, *args, **kwargs):
+        if path == link:
+            raise PermissionError('link target unavailable')
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', unavailable)
+    report, = uninstall.remove_bundle_payload(home)
+    assert report.status == 'error'
+    assert 'link target unavailable' in report.detail
+    assert os.path.lexists(link)
+    assert (external / 'store.enc').read_bytes() == b'store'
 
 
 # --------------------------------------------------------------------------
