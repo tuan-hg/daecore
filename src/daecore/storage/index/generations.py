@@ -295,7 +295,7 @@ def _read_build_priority_owner() -> int | None:
         text = path.read_text(encoding='utf-8')
     except FileNotFoundError:
         return None
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise BuildPriorityFenceError(
             f'cannot read manual build-priority fence at {path}'
         ) from exc

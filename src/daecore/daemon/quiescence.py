@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Iterator
@@ -41,27 +42,22 @@ _INDEX_MUTATION_UNITS = frozenset({
 })
 
 
+
 def _manual_priority_blocks(name: str) -> bool:
     """True when a live manual refresh holds build priority over ``name``.
 
     Refusal here rides the existing maintenance-refusal retry semantics: the
     deferred work retries after the fence clears — automatic synchronization
-    resumes by itself, nothing is toggled. An unreadable or future-schema
-    fence keeps admission closed: it may belong to a side-by-side runtime, so
-    uncertainty cannot authorize a competing mutation.
+    resumes by itself, nothing is toggled. A failed check raises, and the
+    caller keeps admission closed: an unreadable or future-schema fence may
+    belong to a side-by-side runtime, so uncertainty cannot authorize a
+    competing mutation.
     """
     if name not in _INDEX_MUTATION_UNITS:
         return False
-    try:
-        from daecore.storage.index import generations as gens
-    except Exception:  # noqa: BLE001 - unavailable optional probe is no fence
-        return False
-    try:
-        return gens.manual_build_priority_requested_by_other()
-    except gens.BuildPriorityFenceError:
-        return True
-    except Exception:  # noqa: BLE001 - process probes remain best-effort
-        return False
+    from daecore.storage.index import generations as gens
+
+    return gens.manual_build_priority_requested_by_other()
 
 
 class MaintenanceQuiescenceController:
@@ -72,6 +68,25 @@ class MaintenanceQuiescenceController:
         self._requested = False
         self._reason: str | None = None
         self._active: dict[str, int] = {}
+        # Report a failing priority check once per failure, not once per admission attempt.
+        self._priority_check_failed = False
+
+    def _priority_blocks(self, name: str) -> bool:
+        try:
+            blocked = _manual_priority_blocks(name)
+        except Exception as exc:  # noqa: BLE001 - defer index writes until the check succeeds
+            if not self._priority_check_failed:
+                from daecore.exception_text import type_name
+
+                logging.getLogger(__name__).warning(
+                    'Could not check manual build priority (%s). Index maintenance waits until the check succeeds.',
+                    type_name(exc),
+                )
+                self._priority_check_failed = True
+            return True
+        if name in _INDEX_MUTATION_UNITS:
+            self._priority_check_failed = False
+        return blocked
 
     def request_quiescence(self, reason: str) -> None:
         normalized = str(reason).strip()
@@ -97,7 +112,7 @@ class MaintenanceQuiescenceController:
         if not normalized:
             raise ValueError("background mutation name must be non-empty")
         durable_blocked = _durable_gate_closed()
-        priority_blocked = _manual_priority_blocks(normalized)
+        priority_blocked = self._priority_blocks(normalized)
         with self._condition:
             if self._requested or durable_blocked or priority_blocked:
                 return False

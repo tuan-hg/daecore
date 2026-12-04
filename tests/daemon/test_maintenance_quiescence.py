@@ -218,13 +218,14 @@ def test_index_mutation_admission_defers_to_manual_priority(monkeypatch):
         assert admitted is True
 
 
-def test_index_mutation_admission_fails_closed_on_unknown_priority_fence(
-    monkeypatch,
-):
+@pytest.mark.parametrize("failure", ["schema", "unreadable"])
+def test_index_mutation_admission_fails_closed_on_unknown_priority_fence(monkeypatch, failure):
     from daecore.daemon import quiescence
     from daecore.storage.index import generations as gens
 
     def _unknown_fence():
+        if failure == "unreadable":
+            raise OSError('priority check unavailable')
         raise gens.BuildPriorityFenceError('unsupported fence schema')
 
     monkeypatch.setattr(
@@ -236,3 +237,56 @@ def test_index_mutation_admission_fails_closed_on_unknown_priority_fence(
 
     with controller.mutation_unit('automatic-index-build') as admitted:
         assert admitted is False
+    monkeypatch.setattr(gens, 'manual_build_priority_requested_by_other', lambda: False)
+    with controller.mutation_unit('automatic-index-build') as admitted:
+        assert admitted is True
+
+
+def test_a_failing_priority_check_is_reported_once_per_failure(monkeypatch, caplog):
+    from daecore.daemon import quiescence
+    from daecore.storage.index import generations as gens
+
+    state = {'fail': True}
+
+    def _probe():
+        if state['fail']:
+            raise OSError('priority check unavailable')
+        return False
+
+    monkeypatch.setattr(gens, 'manual_build_priority_requested_by_other', _probe)
+    controller = quiescence.MaintenanceQuiescenceController()
+
+    def attempt():
+        with controller.mutation_unit('automatic-index-build') as admitted:
+            return admitted
+
+    def warnings():
+        return [r for r in caplog.records if 'manual build priority' in r.getMessage()]
+
+    with caplog.at_level('WARNING', logger=quiescence.__name__):
+        assert [attempt(), attempt()] == [False, False]
+        assert len(warnings()) == 1
+        state['fail'] = False
+        assert attempt() is True
+        state['fail'] = True
+        assert attempt() is False
+        assert len(warnings()) == 2
+
+
+def test_unreadable_priority_file_defers_only_index_writes_until_recovery(isolated_daecore_home):
+    from daecore.daemon import quiescence
+    from daecore.storage.index import generations
+
+    path = generations.build_priority_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'\xff')
+    with pytest.raises(generations.BuildPriorityFenceError):
+        generations.manual_build_priority_requested_by_other()
+    controller = quiescence.MaintenanceQuiescenceController()
+    with controller.mutation_unit('automatic-index-build') as admitted:
+        assert not admitted
+    with controller.mutation_unit('native-memory-sync') as admitted:
+        assert admitted
+    path.unlink()
+    with controller.mutation_unit('automatic-index-build') as admitted:
+        assert admitted
