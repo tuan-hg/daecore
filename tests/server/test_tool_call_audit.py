@@ -126,6 +126,12 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
     assert all(row['response_bytes'] > 0 for row in rows if row.get('code') != 'invalid_arguments'
                or row['tool'] == 'browse')
     recalled = by_tool['recall'][0]
+    from daecore.stage_timings import STAGES
+
+    for measured in (recalled, by_tool['remember'][0]):
+        assert set(measured['call_stages']) == {name + '_ms' for name in STAGES}
+        assert all(value >= 0 for value in measured['call_stages'].values())
+    assert 'call_stages' not in by_tool['recall'][1]  # refused before the guard
     assert recalled['records_read'] >= 1
     # How its search went reaches the written row: the selection, how many cleared the bar, and whether
     # anything reduced coverage.

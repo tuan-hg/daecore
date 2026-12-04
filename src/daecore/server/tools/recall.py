@@ -361,6 +361,8 @@ def recall(
         'degraded': bool(reduced),
         'degradation_reason': reduced[0] if reduced else None,
     }
+    if execution.stages and 'query_forms' in execution.stages:
+        audit['query_forms'] = execution.stages['query_forms']
     packet['duration_ms'] = round(elapsed_ms, 1)
     try:
         if cursor is None:

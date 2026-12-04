@@ -52,11 +52,13 @@ def test_a_fault_in_either_channel_marks_the_row_degraded(recall_boundary, monke
 def test_the_row_carries_the_selection_its_counts_and_the_stage_times(recall_boundary, monkeypatch):  # noqa: F811
     tool, _seen = recall_boundary
     # Twenty-three passages clear the bar and two fall below it; a reply holds twenty.
-    _ranked(monkeypatch, [2.] * 23 + [0.] * 2, stages={'lexical_ms': 3.14159, 'rerank_ms': 12., 'reranked': 25})
+    _ranked(monkeypatch, [2.] * 23 + [0.] * 2,
+            stages={'lexical_ms': 3.14159, 'rerank_ms': 12., 'reranked': 25, 'query_forms': 2})
     facts = _facts(tool, 'deployment rollback', id_prefix=['corp_'])
     assert (facts['selection'], facts['records_read'], facts['qualified'], facts['left_out']) == ('confident', 20, 20, 3)
     # Durations only: a count that a stage measured is not a time.
     assert facts['stages'] == {'lexical_ms': 3.1, 'rerank_ms': 12.}
+    assert facts['query_forms'] == 2
     assert facts['degraded'] is False, 'a full reply is whole coverage'
 
     # Nothing clears the bar: the best three are served, none of them counted as qualified.
@@ -64,3 +66,4 @@ def test_the_row_carries_the_selection_its_counts_and_the_stage_times(recall_bou
     facts = _facts(tool, 'deployment rollback', id_prefix=['corp_'])
     assert (facts['selection'], facts['records_read'], facts['qualified']) == ('low_confidence_best_available', 3, 0)
     assert 'left_out' not in facts and facts['stages'] == {}
+    assert 'query_forms' not in facts

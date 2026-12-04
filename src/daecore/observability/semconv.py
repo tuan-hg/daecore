@@ -120,6 +120,7 @@ _COUNT_FIELDS = {
 # many records it read, and which argument and filter NAMES it used; never an
 # argument value, a query, an id or a body. Older rows hold a subset.
 _TOOL_CALL_AUDIT = {
+    'call_stages': DICT,
     'tool': STR,
     'requester': STR,
     'client_id': STR,
@@ -155,6 +156,7 @@ _MCP_EVENTS = {
         'qualified': INT,
         'left_out': INT,
         'stages': DICT,
+        'query_forms': INT,
         'degraded': BOOL,
         'degradation_reason': NULLABLE_STR,
     }, closed=True),
