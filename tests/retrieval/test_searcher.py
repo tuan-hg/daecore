@@ -85,6 +85,27 @@ class QueryVariantTests(unittest.TestCase):
         q = "How do webhook retries and idempotency interact?"
         self.assertEqual(searcher.query_variants(q), [q])
 
+    def test_shared_questions_keep_both_needs_attached_to_the_event(self):
+        for question in (
+            "When and why didn't the workers retry on Tuesday?",
+            "Why and when did retries change?",
+            "When did webhook retries change and why?",
+            "Why did webhook retries change and when?",
+            "When did webhook retries change? Why?",
+            "Why?",
+        ):
+            for limit in (1, 2, 3):
+                with self.subTest(question=question, limit=limit):
+                    self.assertEqual(searcher.query_variants(question, max_variants=limit), [question])
+
+    def test_an_independent_question_still_splits_beside_a_shared_one(self):
+        q = "What is the cache size? When and why did webhook retries change?"
+        self.assertEqual(
+            searcher.query_variants(q),
+            [q, "What is the cache size", "When and why did webhook retries change"],
+        )
+        self.assertEqual(searcher.query_variants("How was it fixed; when?"), ["How was it fixed; when?"])
+
     def test_does_not_duplicate_original_when_only_punctuation_differs(self):
         q = "How did we patch the directory escape vulnerability when storing files?"
         self.assertEqual(searcher.query_variants(q), [q])

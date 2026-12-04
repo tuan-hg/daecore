@@ -201,7 +201,7 @@ def ranking_pipeline(embedder_model: str) -> dict:
         'eligibility': 'current-canonical-before-limit',
         'dense': ranking_policy(),
         'first_stage_depth': RERANK_MAX, 'rrf_k': RRF_K_DEFAULT,
-        'query_forms': _QUERY_VARIANT_MAX,
+        'query_forms': {'limit': _QUERY_VARIANT_MAX, 'split': 'whole-shared-question'},
     }
 
 
@@ -1110,18 +1110,23 @@ def query_variants(query_text: str, max_variants: int = _QUERY_VARIANT_MAX) -> l
     if len(fragments) <= 1:
         fragments = [_clean_query_fragment(original)]
 
+    # A bare question word ("When", "why") borrows its subject from an adjacent
+    # clause, so it never becomes a search of its own. A bare question after a
+    # `?` or `;` leaves its clause uncertain: keep the whole query. A bare word
+    # from an "and <question word>" split keeps just its own question whole.
+    def bare(part: str) -> bool:
+        return wh_re.fullmatch(_clean_query_fragment(part)) is not None
+
+    if len(fragments) > 1 and any(bare(fragment) for fragment in fragments):
+        return [original]
+
     for fragment in fragments:
-        if len(variants) >= max_variants:
-            break
-        if len(wh_re.findall(fragment)) < 2:
-            if len(fragments) > 1:
-                _append_unique_variant(variants, seen, fragment)
-            continue
-        for part in _re.split(
-            r'\s+\band\s+(?=(?:' + '|'.join(_WH_WORDS) + r')\b)',
-            fragment,
-            flags=_re.I,
-        ):
+        parts = [fragment]
+        if len(wh_re.findall(fragment)) >= 2:
+            split = _re.split(r'\s+\band\s+(?=(?:' + '|'.join(_WH_WORDS) + r')\b)', fragment, flags=_re.I)
+            if not any(bare(part) for part in split):
+                parts = split
+        for part in parts:
             if len(variants) >= max_variants:
                 break
             _append_unique_variant(variants, seen, part)
