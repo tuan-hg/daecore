@@ -180,9 +180,9 @@ def browse(
       listing exactly, or says why it cannot; past about 60, narrow by date
       or workspace.
 
-    Rows carry `id`, `recorded_at`, `time_basis` and a preview; memories `memory_revision`, retired ones their
-    retirement and any successor.
-    With `full_text`, bodies replace previews by ID; inspect a `shortened` one whole.
+    Rows carry `id`, `recorded_at`, `time_basis` and a preview; memories `memory_revision` and recall's
+    `support`, retired ones their retirement and successor.
+    With `full_text`, bodies replace previews; inspect a `shortened` one whole.
     A cursor means more may remain, even after
     a short or empty page. No cursor ends the listing; its notices name what
     it could not read, and nothing outside the selection was searched.

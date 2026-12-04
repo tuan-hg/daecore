@@ -129,7 +129,7 @@ What the schema cannot say:
 - Order by recorded time (undated last), `last_returned_by_recall_first` (missing times last), or `by` a number (largest first unless `desc` is false), among records carrying it.
 - `include`: `record_facts` adds citation count and recall return facts; `link_counts`, each condition's `items` and `occurrences`; `full_text`, whole bodies and fewer items per page; `totals` sizes the listing exactly, or says why it cannot; past about 60, narrow by date or workspace.
 
-Rows carry `id`, `recorded_at`, `time_basis` and a preview; memories `memory_revision`, retired ones their retirement and any successor. With `full_text`, bodies replace previews by ID; inspect a `shortened` one whole. A cursor means more may remain, even after a short or empty page. No cursor ends the listing; its notices name what it could not read, and nothing outside the selection was searched.
+Rows carry `id`, `recorded_at`, `time_basis` and a preview; memories `memory_revision` and recall's `support`, retired ones their retirement and successor. With `full_text`, bodies replace previews; inspect a `shortened` one whole. A cursor means more may remain, even after a short or empty page. No cursor ends the listing; its notices name what it could not read, and nothing outside the selection was searched.
 
 Refusals: fix what `invalid_request` or `invalid_filter` names. Restart without the cursor after `cursor_stale` or `invalid_cursor`; retry one marked `retryable`.
 
