@@ -32,12 +32,9 @@ _SOURCE_NOTE = (
 
 
 def chunk_row(index_conn, chunk_id: str):
-    try:
-        row = index_conn.execute(
-            'SELECT rowid, * FROM chunks WHERE id = ?', (chunk_id,),
-        ).fetchone()
-    except Exception:  # noqa: BLE001 — a missing table/column reads as absent
-        return None
+    row = index_conn.execute(
+        'SELECT rowid, * FROM chunks WHERE id = ?', (chunk_id,),
+    ).fetchone()
     if row is None:
         return None
     from daecore.storage.index.payloads import hydrate_text_rows

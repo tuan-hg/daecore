@@ -800,7 +800,7 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
     from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
     from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
     from daecore.memory.name_support import current_name_support
-    from daecore.storage.database import ReadPoolRetired
+    from daecore.storage.database import DB_ERRORS, ReadPoolRetired, is_database_interruption
 
     reference = request.reference or ''
     kind = require_kind(
@@ -837,6 +837,10 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
             raise InspectionUnavailable('Memory or its reader generation changed; retry the inspection.') from exc
         except MemoryStoreReadError as exc:
             raise InspectionUnavailable(str(exc)) from exc
+        except DB_ERRORS as exc:
+            if is_database_interruption(exc):
+                raise
+            raise InspectionUnavailable('The evidence could not be read. Retry the inspection.') from exc
         if kind is EvidenceKind.CORPUS:
             occurrence = payload['occurrence']
             occurrence['workspace_root'] = _inspection_workspace_root(

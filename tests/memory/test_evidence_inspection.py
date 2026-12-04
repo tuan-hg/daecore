@@ -626,6 +626,22 @@ class _FailingNeighbours:
         return self._conn.execute(sql, *args)
 
 
+def test_failed_passage_fetch_preserves_the_database_error(_index_conn):
+    record_id = corp_ref('unreadable')
+    conn = _index_conn([{'id': record_id, 'content': 'Existing passage.', 'source_path': 'a.md'}])
+    class FailedFetch:
+        def __getattr__(self, name):
+            return getattr(conn, name)
+
+        def execute(self, sql, *args):
+            if sql.startswith('SELECT rowid, * FROM chunks'):
+                raise sqlite3.OperationalError('passage reader unavailable')
+            return conn.execute(sql, *args)
+
+    with pytest.raises(sqlite3.OperationalError, match='passage reader unavailable'):
+        inspect_evidence(record_id, index_conn=FailedFetch())
+
+
 @pytest.mark.parametrize('code', [sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_ERROR], ids=['interrupted', 'unreadable'])
 def test_only_an_interrupted_context_read_stops_the_inspection(_index_conn, code):
     """Unknown context still shows the passage; an interruption is the request's deadline, not missing context."""
