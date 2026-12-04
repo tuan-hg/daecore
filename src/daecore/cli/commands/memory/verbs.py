@@ -285,7 +285,9 @@ def cmd_memory_correct(args):
                     else:
                         observed.append(current)
                 # The id the correction will give this text, so an existing memory is found as it will be.
-                reused = store.observe(memory_id(replacement_content(text))) if text is not None else None
+                reused = store.observe(memory_id(replacement_content(
+                    text, config=store.authority_config,
+                    held=lambda key: store.database.get_record(key) is not None))) if text is not None else None
 
             scope = current_process_scope()
             workspace_id = scope.workspace_id if scope.resolved else None

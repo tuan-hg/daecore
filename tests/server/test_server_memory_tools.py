@@ -140,7 +140,7 @@ class RecallSurfaceTests(unittest.TestCase):
         tools = {tool.name: tool for tool in asyncio.run(server.mcp.list_tools())}
         # The argument that takes the text states how much one memory may hold.
         content = tools['remember'].input_schema['properties']['content']['description']
-        self.assertIn('at most 16 kib of utf-8', ' '.join(content.lower().split()))
+        self.assertIn('must fit one search passage', ' '.join(content.lower().split()))
         # Hosts learn that recall changes nothing from its read-only annotation.
         self.assertIs(tools['recall'].annotations.read_only_hint, True)
 

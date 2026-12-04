@@ -13,7 +13,6 @@ from daecore.evidence_identity import (
 from daecore.memory.records.contracts import (
     DUPLICATE_ARRIVAL_OUTCOME,
     MAX_MEMORY_CONTENT_BYTES,
-    NEW_MEMORY_TEXT_BYTES,
     MemoryEventType,
     correction_revision_identity,
     duplicate_arrival_metadata,
@@ -101,14 +100,43 @@ def content_too_long(size: str, max_bytes: int) -> str:
             'keep the claim and its reason, and cite a document for the detail or split it into coherent records')
 
 
-def validate_new_memory_text(content: str, *, held=None) -> str:
-    """Return memory text as given, or refuse it: new text holds at most ``NEW_MEMORY_TEXT_BYTES``. Text a
-    stored memory already holds, which ``held`` answers for a memory id, is no new text: an exact repeat
-    or a readoption of a larger memory saved before the limit is accepted up to the store's ceiling."""
+def memory_text_window(config):
+    """How many tokens the embedding model reads from new memory text, and its passage window.
+
+    Returns ``(count, limit)``: ``count(text)`` is the text's token count with the embedding prefix and
+    special tokens, as the embedding model encodes a passage. A memory is one search passage, so text past
+    the window would be cut from its meaning and from the related-memories check. Reads only the
+    tokenizers setup prepared; never downloads or loads a model.
+    """
+    from daecore.inference.model.registry import get_embed_spec
+    from daecore.inference.passage_geometry import PassageGeometryError, passage_geometry_for_config
+
+    try:
+        counter = passage_geometry_for_config(config, prepared_only=True).counter
+    except PassageGeometryError as exc:
+        raise ValueError(f'new memory text cannot be measured because {exc}; run `daecore setup` to finish '
+                         'setup, or `daecore update --models` to repair the models') from exc
+    spec = get_embed_spec(str(config.embedder_model))
+    if spec is None:
+        raise ValueError(f'the embedding model {config.embedder_model!r} is not registered by this release')
+    return (lambda text: counter.count_each(spec.document_prefix + text)['retrieval']), spec.max_seq_len
+
+
+def content_over_window(tokens: int, limit: int) -> str:
+    """The refusal of new memory text longer than one search passage."""
+    return (f'memory content is {tokens} tokens and exceeds the {limit}-token limit of one search passage; '
+            'save one memory for each claim, and cite a document for the detail')
+
+
+def validate_new_memory_text(content: str, *, config, held=None) -> str:
+    """Return memory text as given, or refuse it: new text fits one search passage (``memory_text_window``).
+    Text a stored memory already holds, which ``held`` answers for a memory id, is no new text: an exact
+    repeat or a readoption of a longer memory saved before the limit is accepted up to the store's ceiling."""
     content = validate_memory_content(content)
-    size = len(content.encode('utf-8'))
-    if size > NEW_MEMORY_TEXT_BYTES and (held is None or not held(memory_id(content))):
-        raise ValueError(content_too_long(str(size), NEW_MEMORY_TEXT_BYTES))
+    count, limit = memory_text_window(config)
+    tokens = count(content)
+    if tokens > limit and (held is None or not held(memory_id(content))):
+        raise ValueError(content_over_window(tokens, limit))
     return content
 
 

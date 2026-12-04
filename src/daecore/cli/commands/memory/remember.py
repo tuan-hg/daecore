@@ -13,18 +13,28 @@ from daecore.cli.commands.memory.common import complete_memory_write
 from daecore.cli.content_output import emit_content
 from daecore.memory.publication import preparation_scope
 from daecore.memory.records.authorship import MemoryAuthor
-from daecore.memory.records.contracts import NEW_MEMORY_TEXT_BYTES
+from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 from daecore.memory.records.remember import (
     RememberDisposition,
     RememberWriteResult,
 )
-from daecore.memory.records.schema import content_too_long, validate_new_memory_text
+from daecore.memory.records.schema import (
+    content_too_long,
+    validate_memory_content,
+    validate_new_memory_text,
+)
+
+
+class _InvalidContent(ValueError):
+    """New text the write refused before opening the store, reported as invalid content."""
+
+    code = 'remember.invalid_content'
 
 
 def _remember_content(argument: str | None, *, stream: TextIO | None = None) -> str:
-    """Resolve direct text or bounded redirected stdin through one validator."""
+    """Resolve direct text or bounded redirected stdin; the write checks it against the passage window."""
     if argument is not None:
-        return validate_new_memory_text(argument)
+        return validate_memory_content(argument)
 
     source = stream if stream is not None else sys.stdin
     try:
@@ -38,11 +48,11 @@ def _remember_content(argument: str | None, *, stream: TextIO | None = None) -> 
 
     binary = getattr(source, 'buffer', None)
     if binary is not None:
-        raw = binary.read(NEW_MEMORY_TEXT_BYTES + 1)
+        raw = binary.read(MAX_MEMORY_CONTENT_BYTES + 1)
         if not isinstance(raw, bytes):
             raise TypeError('redirected standard input must provide bytes')
-        if len(raw) > NEW_MEMORY_TEXT_BYTES:
-            raise ValueError(content_too_long(f'more than {NEW_MEMORY_TEXT_BYTES}', NEW_MEMORY_TEXT_BYTES))
+        if len(raw) > MAX_MEMORY_CONTENT_BYTES:
+            raise ValueError(content_too_long(f'more than {MAX_MEMORY_CONTENT_BYTES}', MAX_MEMORY_CONTENT_BYTES))
         try:
             content = raw.decode('utf-8')
         except UnicodeDecodeError as exc:
@@ -50,8 +60,8 @@ def _remember_content(argument: str | None, *, stream: TextIO | None = None) -> 
     else:
         # Injected text streams used by embedders and tests have no byte
         # buffer. Their content still reaches the same UTF-8 byte validator.
-        content = source.read(NEW_MEMORY_TEXT_BYTES + 1)
-    return validate_new_memory_text(content)
+        content = source.read(MAX_MEMORY_CONTENT_BYTES + 1)
+    return validate_memory_content(content)
 
 
 def _emit_error(
@@ -174,6 +184,10 @@ def cmd_remember(args) -> int:
         from daecore.inference.memory_budget import pin_gpu_reserve_mb
 
         config = load_config()
+        try:
+            checked = validate_new_memory_text(content, config=config)
+        except ValueError as exc:
+            raise _InvalidContent(str(exc)) from exc
         pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
         store = MemoryStore(config)
 
@@ -181,7 +195,7 @@ def cmd_remember(args) -> int:
             nonlocal workspace
             preparation.enter_context(preparation_scope(config, store))
             result = store.remember(
-                content,
+                checked,
                 author=MemoryAuthor(producer_id="cli", workspace_id=scope.workspace_id if scope.resolved else None),
             )
             if not json_mode:

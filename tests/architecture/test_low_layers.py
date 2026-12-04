@@ -69,6 +69,9 @@ CALL_TIME = {
         # Validation checks a mirrored record's header frame by the chunker's rule.
         'daecore.chunking.structural',
         'daecore.source_identity',
+        # New memory text must fit one search passage: the embedding model's prepared counter and window.
+        'daecore.inference.model.registry',
+        'daecore.inference.passage_geometry',
     }),
     'consent': frozenset({
         # The write and transition guards: their lock files, the operation

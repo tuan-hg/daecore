@@ -78,7 +78,8 @@ def correct_memory(
     ))],
     model: Model,
     new_content: Annotated[str | None, Field(description=(
-        'The corrected body, at most 16 KiB of UTF-8 when the text is new: required for `replace` and `merge`, '
+        'The corrected body, which as new text must fit one search passage (about 4,000 characters of '
+        'prose): required for `replace` and `merge`, '
         'refused for `retire`. '
         + WORK_NAMING
     ))] = None,

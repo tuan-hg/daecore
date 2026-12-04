@@ -446,6 +446,18 @@ def _isolate_external_control_state(
 
 
 @pytest.fixture(autouse=True)
+def _offline_memory_text_window(request, monkeypatch):
+    """Test homes prepare no models, so in-process tests measure new memory text with the offline subword
+    counter at the release passage window. A test marked `real_memory_text_window` uses the prepared tokenizers."""
+    if request.node.get_closest_marker('real_memory_text_window'):
+        return
+    from daecore.memory.records import schema
+    from tests._helpers.memory_text import offline_memory_text_window
+
+    monkeypatch.setattr(schema, 'memory_text_window', offline_memory_text_window)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_reranker_download(monkeypatch):
     """Every profile serves a reranker, the CPU floor that tests select by
     default included, so a real searcher would otherwise download the release

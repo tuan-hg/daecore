@@ -354,6 +354,7 @@ markers = [
     "contract: contract tests pinning cross-module discriminators (enums, name registries, action vocabularies)",
     "property: hypothesis-driven property tests over Tier-1 invariants",
     "own_operation_authority: test sequences its own operation scopes instead of the module's ambient authority fixture",
+    "real_memory_text_window: measure new memory text with the tokenizers setup prepares, not the offline counter",
     "ci: run by the per-push CI contracts job; tests/architecture and tests/packaging carry it by directory",
 ]
 # Suppress DeprecationWarning noise from third-party deps (sentence-

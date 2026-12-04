@@ -143,12 +143,12 @@ def require_new_content(operation, new_content) -> None:
                                 field='new_content')
 
 
-def replacement_content(new_content: str, *, held=None) -> str:
+def replacement_content(new_content: str, *, config, held=None) -> str:
     """The body a correction's new text becomes: validated and kept exactly as given, as remember keeps it;
     ``held`` answers whether a stored memory already holds a text, by its memory id."""
     from daecore.memory.records.schema import validate_new_memory_text
 
-    return validate_new_memory_text(new_content, held=held)
+    return validate_new_memory_text(new_content, config=config, held=held)
 
 
 @dataclass(frozen=True)
@@ -201,7 +201,8 @@ def check_correction(
         # Mirror remember's content-addressed id to detect a replacement identical
         # to a target and a fresh mint as opposed to a collapse onto an existing record.
         try:
-            content = replacement_content(new_content, held=lambda key: store.database.get_record(key) is not None)
+            content = replacement_content(new_content, config=store.authority_config,
+                                          held=lambda key: store.database.get_record(key) is not None)
         except ValueError as exc:
             raise CorrectionRefused('invalid_request', str(exc), field='new_content') from exc
         if memory_id(content) in set(target_ids):

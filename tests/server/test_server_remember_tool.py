@@ -71,22 +71,18 @@ def test_remember_creates_a_record_with_request_provenance(name, subtype):
     assert (record.origin.value, record.origin_subtype) == ('authored', subtype)
 
 
-def test_new_text_over_sixteen_kib_is_refused_with_its_size_and_without_a_write():
-    from daecore.memory.records.contracts import NEW_MEMORY_TEXT_BYTES
-
-    # Two bytes a character: one byte over the limit in fewer characters than the limit.
-    packet = write('é' * (NEW_MEMORY_TEXT_BYTES // 2) + 'x')
+def test_new_text_over_one_passage_is_refused_with_its_tokens_and_without_a_write():
+    # The offline test counter takes one token per short word; the embedding prefix takes six.
+    packet = write('word ' * 1019)
     assert not packet['ok'] and packet['code'] == 'invalid_request'
-    assert f'memory content is {NEW_MEMORY_TEXT_BYTES + 1} UTF-8 bytes' in packet['error']
+    assert 'memory content is 1025 tokens and exceeds the 1024-token limit' in packet['error']
     assert get_context().memory_store().list_records(include_inactive=True) == []
-    assert write('x' * NEW_MEMORY_TEXT_BYTES)['ok']
+    assert write('word ' * 1018)['ok']
 
 
 def test_saving_the_text_of_a_larger_memory_again_is_no_new_text():
-    from daecore.memory.records.contracts import NEW_MEMORY_TEXT_BYTES
-
     # Saved before the limit, through the store's own ceiling.
-    larger = 'The archive layout is described here. ' + 'x' * NEW_MEMORY_TEXT_BYTES
+    larger = 'The archive layout is described here. ' + 'word ' * 1100
     record = get_context().memory_store().remember(larger).record
 
     packet = write(larger)

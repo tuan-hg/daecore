@@ -265,7 +265,8 @@ def prepare_memory_action(
 
         try:
             normalized_content = validate_new_memory_text(
-                content, held=None if store is None else lambda key: store.database.get_record(key) is not None)
+                content, config=store.authority_config,
+                held=lambda key: store.database.get_record(key) is not None)
         except (TypeError, ValueError) as exc:
             return _refuse(intent, "invalid_request", str(exc), field="content")
         producer_id = author.producer_id if author is not None else None

@@ -53,9 +53,8 @@ def normalize_correction_reason(value: object) -> str:
 # A native file may be larger than one memory. If any framed member exceeds
 # this byte ceiling, the importer refuses the complete file.
 MAX_MEMORY_CONTENT_BYTES = 200 * 1024
-# New text written as a memory, by remember or a correction, holds one claim with its reason; detail belongs in a
-# document the memory cites. Memories stored before this limit stay readable and correctable up to the ceiling.
-NEW_MEMORY_TEXT_BYTES = 16 * 1024
+# New text written as a memory, by remember or a correction, must also fit one search passage
+# (`schema.validate_new_memory_text`). Memories stored before that limit stay readable and correctable.
 
 
 

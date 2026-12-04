@@ -191,6 +191,9 @@ class RealMcpImportTests:
             "    os.environ['DAECORE_MODELS_HOME'] = str(Path(raw) / 'models')\n"
             "    os.environ['DAECORE_MODELS_READ_ONLY'] = '1'\n"
             "    os.environ['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'\n"
+            "    from daecore.memory.records import schema\n"
+            "    from tests._helpers.memory_text import offline_memory_text_window\n"
+            "    schema.memory_text_window = offline_memory_text_window  # this home prepares no models\n"
             "    import daecore.server.application as srv\n"
             "    tool = srv.create_application(srv.AgentFeatures(classifier_installed=True))._tool_manager._tools['remember']\n"
             "    assert set(tool.parameters['properties']) == {'content', 'model', 'citations', 'readopt'}\n"
@@ -317,18 +320,16 @@ async def main():
                 assert all(isinstance(item['content'], str) and item['content']
                            for item in json.loads(history.content[0].text).get('items', []))
 
+                # This home prepares no models, so the real path cannot measure new text and says how to fix it.
                 remembered = await session.call_tool(
                     "remember",
                     {{"content": "Real registered MCP remember path preserves durable rights.", "model": "claude-test"}},
                 )
-                assert not remembered.is_error, remembered
-                remembered_text = "\\n".join(
-                    getattr(block, "text", "") for block in remembered.content
-                )
-                assert "mem_" in remembered_text, remembered_text
-                packet = json.loads(remembered.content[0].text)
-                assert packet["outcome"] == "created" and not {{"tool", "ok"}} & packet.keys(), packet
-                assert packet["id"].startswith("mem_"), packet
+                assert remembered.is_error and len(remembered.content) == 1, remembered
+                refusal = json.loads(remembered.content[0].text)
+                assert refusal["error"]["code"] == "invalid_request", refusal
+                assert "`daecore setup`" in refusal["error"]["message"], refusal
+                assert not {{"tool", "ok"}} & refusal.keys(), refusal
                 print("OK", len(names))
     finally:
         if pidfile.exists():

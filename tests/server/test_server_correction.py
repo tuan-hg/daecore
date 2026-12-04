@@ -147,21 +147,20 @@ class CorrectionReasonTests(_CorrectionToolCase):
 
 
 class SupersedeValidationTests(_CorrectionToolCase):
-    def test_new_text_over_sixteen_kib_is_refused_while_a_larger_stored_memory_stays_correctable(self):
-        from daecore.memory.records.contracts import NEW_MEMORY_TEXT_BYTES
-
+    def test_new_text_over_one_passage_is_refused_while_a_larger_stored_memory_stays_correctable(self):
         store = self._fresh_store()
         # Saved before the limit, through the store's own ceiling: larger than new text may be.
-        target = store.remember('The archive layout is described here. ' + 'x' * NEW_MEMORY_TEXT_BYTES).record
+        target = store.remember('The archive layout is described here. ' + 'word ' * 1100).record
         events = len(store.list_events())
-        oversized = 'y' * (NEW_MEMORY_TEXT_BYTES + 1)
+        # The offline test counter takes one token per short word; the embedding prefix takes six.
+        oversized = 'grow ' * 1019
 
         refused = json.loads(_text(server_tools_correction.correct_memory(
             operation='replace', correction_reason='shorter', new_content=oversized, model=None,
             **correction_arguments(target.id, oversized))))
 
         assert (refused['outcome'], refused['error']['code']) == ('refused', 'invalid_request')
-        assert f'memory content is {NEW_MEMORY_TEXT_BYTES + 1} UTF-8 bytes' in refused['error']['message']
+        assert 'memory content is 1025 tokens and exceeds the 1024-token limit' in refused['error']['message']
         assert len(store.list_events()) == events
         shorter = 'The archive layout is described in the storage guide.'
         replaced = json.loads(_text(server_tools_correction.correct_memory(

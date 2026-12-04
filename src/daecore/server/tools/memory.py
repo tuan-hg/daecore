@@ -63,7 +63,8 @@ def _readoption(readopt):
 @mcp_tool_guard('remember')
 def remember(
     content: Annotated[str, Field(description=(
-        'The memory body, at most 16 KiB of UTF-8 when the text is new: coherent free-form prose, leading with '
+        'The memory body, which as new text must fit one search passage (about 4,000 characters of prose): '
+        'coherent free-form prose, leading with '
         'the claim, then who it '
         'concerns, its reason and any condition that limits it. Include event or applicability dates, including '
         'future plans; Daecore records the write time. Distinguish what was reported from what was verified. '
