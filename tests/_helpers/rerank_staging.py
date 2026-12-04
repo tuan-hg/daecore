@@ -7,11 +7,15 @@ leaking the models-home overrides between tests.
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
+import json
 import os
 import tempfile
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 _REV = "0123abcd" * 5
 
@@ -114,3 +118,52 @@ def copy_download(source: Path):
         return str(target)
 
     return download
+
+
+_INSTALLED_MODEL = Path(".daecore/models/managed/ettin-150m-memory-reranker-ft-v1")
+_RELEASE_MANIFEST = (
+    Path(__file__).resolve().parents[1]
+    / "fixtures/model_records/packaging/ettin-150m-memory-reranker-ft-v1/cuda-vulkan"
+    / "publication-manifest.json"
+)
+
+
+def _account_home() -> Path:
+    """The account's own home, which the suite's sandboxed HOME and USERPROFILE hide.
+
+    Only read here, to find the operator's installed model; its hash is checked below.
+    """
+    if os.name == "nt":
+        found = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 0x28, None, 0, found):  # CSIDL_PROFILE
+            pytest.skip("the Windows profile folder is unavailable")
+        return Path(found.value)
+    import pwd
+
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def registered_tokenizer_path() -> Path:
+    """The published tokenizer from installed models; a clean machine skips."""
+    release = json.loads(_RELEASE_MANIFEST.read_text(encoding="utf-8"))
+    expected = release["files"]["tokenizer.json"]["sha256"]
+    for path in sorted((_account_home() / _INSTALLED_MODEL).glob("*/tokenizer.json")):
+        if hashlib.sha256(path.read_bytes()).hexdigest() == expected:
+            return path
+    pytest.skip("published Ettin tokenizer is not installed on this machine")
+
+
+def registered_reranker_envelope():
+    from daecore.inference.roles import lora_reranker as reranker_module
+    from daecore.inference.sequence_budget import PRODUCTION_RERANK_SEQUENCE_PROFILE
+
+    tokenizers = pytest.importorskip("tokenizers")
+    tokenizer_path = registered_tokenizer_path()
+    instance = reranker_module.LoraOnnxReranker.__new__(
+        reranker_module.LoraOnnxReranker
+    )
+    instance.tokenizer = tokenizers.Tokenizer.from_file(str(tokenizer_path))
+    instance.tokenizer.no_padding()
+    instance.tokenizer.no_truncation()
+    instance.sequence_profile = PRODUCTION_RERANK_SEQUENCE_PROFILE
+    return instance

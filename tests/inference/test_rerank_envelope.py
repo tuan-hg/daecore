@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-import ctypes
 import dataclasses
-import hashlib
 import json
-import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -22,63 +18,17 @@ from daecore.inference.sequence_budget import (
     RETRIEVAL_PASSAGE_TOTAL_TOKENS,
     RerankQueryOverflow,
     content_tokenizer_fingerprint,
-    materialize_hf_rerank_pairs,
     rerank_contract_identity,
-    tokenize_hf_rerank_pairs,
     tokenizer_post_processor_fingerprint,
 )
-
-_INSTALLED_MODEL = Path(".daecore/models/managed/ettin-150m-memory-reranker-ft-v1")
-_RELEASE_MANIFEST = (
-    Path(__file__).resolve().parents[1]
-    / "fixtures/model_records/packaging/ettin-150m-memory-reranker-ft-v1/cuda-vulkan"
-    / "publication-manifest.json"
-)
-
-
-def _account_home() -> Path:
-    """The account's own home, which the suite's sandboxed HOME and USERPROFILE hide.
-
-    Only read here, to find the operator's installed model; its hash is checked below.
-    """
-    if os.name == "nt":
-        found = ctypes.create_unicode_buffer(260)
-        if ctypes.windll.shell32.SHGetFolderPathW(None, 0x28, None, 0, found):  # CSIDL_PROFILE
-            pytest.skip("the Windows profile folder is unavailable")
-        return Path(found.value)
-    import pwd
-
-    return Path(pwd.getpwuid(os.getuid()).pw_dir)
-
-
-def _registered_tokenizer_path() -> Path:
-    """The published tokenizer from installed models; a clean machine skips."""
-    release = json.loads(_RELEASE_MANIFEST.read_text(encoding="utf-8"))
-    expected = release["files"]["tokenizer.json"]["sha256"]
-    for path in sorted((_account_home() / _INSTALLED_MODEL).glob("*/tokenizer.json")):
-        if hashlib.sha256(path.read_bytes()).hexdigest() == expected:
-            return path
-    pytest.skip("published Ettin tokenizer is not installed on this machine")
-
-
-def _envelope_only_reranker():
-    tokenizers = pytest.importorskip("tokenizers")
-    tokenizer_path = _registered_tokenizer_path()
-    instance = reranker_module.LoraOnnxReranker.__new__(
-        reranker_module.LoraOnnxReranker
-    )
-    instance.tokenizer = tokenizers.Tokenizer.from_file(str(tokenizer_path))
-    instance.tokenizer.no_padding()
-    instance.tokenizer.no_truncation()
-    instance.sequence_profile = PRODUCTION_RERANK_SEQUENCE_PROFILE
-    return instance
+from tests._helpers.rerank_staging import registered_reranker_envelope, registered_tokenizer_path
 
 
 def _content(token_count: int) -> str:
     # Under the registered, fingerprint-pinned tokenizer, leading-space "a"
     # is one content token. The assertion makes a tokenizer drift fail loudly.
     value = " a" * token_count
-    tokenizer = _envelope_only_reranker().tokenizer
+    tokenizer = registered_reranker_envelope().tokenizer
     assert len(tokenizer.encode(value, add_special_tokens=False).ids) == token_count
     return value
 
@@ -102,7 +52,7 @@ def test_passage_boundary_is_independent_of_query(
     passage_total: int,
     visible_content: int,
 ) -> None:
-    instance = _envelope_only_reranker()
+    instance = registered_reranker_envelope()
     query_encoding = instance._encode_query(_content(RERANK_QUERY_CONTENT_TOKENS))
     pair = instance._encode_pairs(
         query_encoding,
@@ -118,7 +68,7 @@ def test_passage_boundary_is_independent_of_query(
 
 @pytest.mark.parametrize("query_tokens", (127, 128))
 def test_query_boundary_does_not_change_passage_tokens(query_tokens: int) -> None:
-    instance = _envelope_only_reranker()
+    instance = registered_reranker_envelope()
     query_encoding = instance._encode_query(_content(query_tokens))
     pair = instance._encode_pairs(query_encoding, [_content(1023)])[0]
 
@@ -127,7 +77,7 @@ def test_query_boundary_does_not_change_passage_tokens(query_tokens: int) -> Non
 
 
 def test_the_query_window_counts_what_scoring_reads() -> None:
-    instance = _envelope_only_reranker()
+    instance = registered_reranker_envelope()
 
     assert instance.query_window(_content(128)) == (128, RERANK_QUERY_CONTENT_TOKENS)
     assert instance.query_window(_content(129)) == (129, RERANK_QUERY_CONTENT_TOKENS)
@@ -136,7 +86,7 @@ def test_the_query_window_counts_what_scoring_reads() -> None:
 
 
 def test_query_overflow_is_typed_before_pair_assembly() -> None:
-    instance = _envelope_only_reranker()
+    instance = registered_reranker_envelope()
 
     with pytest.raises(RerankQueryOverflow) as caught:
         instance._encode_query(_content(129))
@@ -149,48 +99,12 @@ def test_query_overflow_is_typed_before_pair_assembly() -> None:
     )
 
 
-def test_training_pair_ids_match_registered_serving_assembly() -> None:
-    tokenizer_path = _registered_tokenizer_path()
-
-    from tokenizers import Tokenizer
-
-    backend = Tokenizer.from_file(str(tokenizer_path))
-
-    def _pad(features, **_kwargs):
-        assert len(features) == 1
-        return {
-            name: [feature[name] for feature in features]
-            for name in features[0]
-        }
-
-    tokenizer = SimpleNamespace(
-        backend_tokenizer=backend,
-        model_input_names=("input_ids", "attention_mask"),
-        pad=_pad,
-    )
-    query = "why did the deployment fail?"
-    passage = "The rollout stopped because the signed configuration drifted."
-
-    training = tokenize_hf_rerank_pairs(
-        tokenizer,
-        query,
-        [passage],
-        profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
-        return_tensors=None,
-    )
-    serving = _envelope_only_reranker()
-    pair = serving._encode_pairs(serving._encode_query(query), [passage])[0]
-
-    assert training["input_ids"][0] == pair.ids
-    assert training["attention_mask"][0] == pair.attention_mask
-
-
 @pytest.mark.parametrize('query,passages', [
     ('', []),
     ('hello', ['', 'hello', 'hello world', 'hello', '\u4f60\u597d caf\u00e9']),
     ('hello ' * 128, ['hello ' * 1021, 'hello ' * 1022, 'hello ' * 1023, '']),
 ])
-def test_batched_passages_match_training_tokens_without_private_assets(tmp_path, query, passages):
+def test_batched_passages_match_scalar_encoding(tmp_path, query, passages):
     from tokenizers import Tokenizer
 
     from tests._helpers.rerank_staging import build_pair_tokenizer
@@ -202,13 +116,16 @@ def test_batched_passages_match_training_tokens_without_private_assets(tmp_path,
     instance.tokenizer.no_truncation()
     instance.sequence_profile = PRODUCTION_RERANK_SEQUENCE_PROFILE
     pairs = instance._encode_pairs(instance._encode_query(query), passages)
-    expected = materialize_hf_rerank_pairs(
-        SimpleNamespace(backend_tokenizer=Tokenizer.from_file(str(path)),
-                        model_input_names=('input_ids', 'attention_mask', 'token_type_ids')),
-        query, passages, profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
-    )
-    assert [{'input_ids': pair.ids, 'attention_mask': pair.attention_mask,
-             'token_type_ids': pair.type_ids} for pair in pairs] == expected
+    scalar = Tokenizer.from_file(str(path))
+    scalar_query = scalar.encode(query, add_special_tokens=False)
+    expected = []
+    for passage in passages:
+        encoded = scalar.encode(passage, add_special_tokens=False)
+        encoded.truncate(PRODUCTION_RERANK_SEQUENCE_PROFILE.passage_content_tokens)
+        expected.append(scalar.post_process(scalar_query, encoded))
+    assert [(pair.ids, pair.attention_mask, pair.type_ids) for pair in pairs] == [
+        (pair.ids, pair.attention_mask, pair.type_ids) for pair in expected
+    ]
 
 
 @pytest.mark.parametrize('passage', [('hello', 'world'), ['hello', 'world'], None, b'hello', 1])
@@ -222,7 +139,7 @@ def test_batched_passages_preserve_scalar_input_refusal(passage):
 def test_tokenizer_identity_separates_content_from_pair_template(
     tmp_path: Path,
 ) -> None:
-    tokenizer_path = _registered_tokenizer_path()
+    tokenizer_path = registered_tokenizer_path()
     original = json.loads(tokenizer_path.read_text(encoding="utf-8"))
     changed_geometry = {**original, "padding": None, "truncation": None}
     changed_content = {

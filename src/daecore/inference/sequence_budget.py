@@ -182,27 +182,6 @@ def _tokenizer_post_processor_fingerprint(payload: dict[str, object]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def verify_hf_tokenizer_contract(
-    tokenizer,
-    *,
-    content_tokenizer_sha256: str,
-    pair_template_sha256: str,
-) -> None:
-    """Fail before training when a loaded fast tokenizer drifts from its contract."""
-
-    backend = getattr(tokenizer, "backend_tokenizer", None)
-    to_str = getattr(backend, "to_str", None)
-    if not callable(to_str):
-        raise ValueError("reranker training requires a fast tokenizer identity")
-    payload = json.loads(to_str())
-    if not isinstance(payload, dict):
-        raise ValueError("reranker tokenizer identity is malformed")
-    if _content_tokenizer_fingerprint(payload) != content_tokenizer_sha256:
-        raise ValueError("reranker content tokenizer does not match the training contract")
-    if _tokenizer_post_processor_fingerprint(payload) != pair_template_sha256:
-        raise ValueError("reranker pair template does not match the training contract")
-
-
 def rerank_contract_identity(
     *,
     profile: RerankSequenceProfile,
@@ -251,91 +230,6 @@ def rerank_contract_identity(
     return {**material, "sha256": hashlib.sha256(encoded).hexdigest()}
 
 
-def materialize_hf_rerank_pairs(
-    tokenizer,
-    query: str,
-    passages: list[str],
-    *,
-    profile: RerankSequenceProfile,
-):
-    """Materialize unpadded independently bounded Hugging Face pair features.
-
-    A production bypass/refusal remains fail-closed for training. The governed
-    training material must satisfy the served query envelope; this helper never
-    hides an out-of-contract row by silently truncating it.
-    """
-
-    backend = getattr(tokenizer, "backend_tokenizer", None)
-    if backend is None:
-        raise ValueError("reranker training requires a fast tokenizer backend")
-    backend.no_padding()
-    backend.no_truncation()
-
-    query_encoding = backend.encode(query, add_special_tokens=False)
-    if len(query_encoding.ids) > profile.query_content_tokens:
-        if profile.query_overflow_action == "truncate-query":
-            query_encoding.truncate(profile.query_content_tokens)
-        else:
-            raise RerankQueryOverflow(
-                actual_tokens=len(query_encoding.ids),
-                limit=profile.query_content_tokens,
-                action=profile.query_overflow_action,
-            )
-
-    features: list[dict[str, object]] = []
-    for passage in passages:
-        passage_encoding = backend.encode(passage, add_special_tokens=False)
-        passage_encoding.truncate(profile.passage_content_tokens)
-        pair = backend.post_process(
-            query_encoding,
-            passage_encoding,
-            add_special_tokens=True,
-        )
-        expected_length = (
-            len(query_encoding.ids)
-            + len(passage_encoding.ids)
-            + profile.pair_template_tokens
-        )
-        if len(pair.ids) != expected_length:
-            raise RuntimeError(
-                "training tokenizer pair template does not match the "
-                "registered sequence profile"
-            )
-        if len(pair.ids) > profile.pair_total_tokens:
-            raise RuntimeError("training tokenizer emitted an over-budget pair")
-        feature: dict[str, object] = {
-            "input_ids": list(pair.ids),
-            "attention_mask": list(pair.attention_mask),
-        }
-        if "token_type_ids" in getattr(tokenizer, "model_input_names", ()):
-            feature["token_type_ids"] = list(pair.type_ids)
-        features.append(feature)
-
-    return features
-
-
-def tokenize_hf_rerank_pairs(
-    tokenizer,
-    query: str,
-    passages: list[str],
-    *,
-    profile: RerankSequenceProfile,
-    return_tensors: str = "pt",
-):
-    """Materialize and pad independently bounded Hugging Face pairs."""
-
-    return tokenizer.pad(
-        materialize_hf_rerank_pairs(
-            tokenizer,
-            query,
-            passages,
-            profile=profile,
-        ),
-        padding=True,
-        return_tensors=return_tensors,
-    )
-
-
 __all__ = [
     "MODERNBERT_CONTENT_TOKENIZER_SHA256",
     "MODERNBERT_PAIR_TEMPLATE_SHA256",
@@ -354,10 +248,7 @@ __all__ = [
     "RerankQueryOverflow",
     "RerankSequenceProfile",
     "content_tokenizer_fingerprint",
-    "materialize_hf_rerank_pairs",
     "rerank_contract_identity",
     "tokenizer_post_processor_fingerprint",
     "tokenizer_identity_fingerprints",
-    "verify_hf_tokenizer_contract",
-    "tokenize_hf_rerank_pairs",
 ]
