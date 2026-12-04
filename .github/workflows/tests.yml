@@ -134,16 +134,8 @@ jobs:
         # Limit collection to these metadata checks; the root conftest and
         # runtime suites require the compiled core and the full dependency set.
         run: |
-          python scripts/ci_pytest.py "$RUNNER_TEMP/pytest-reports/preflight" --confcutdir=tests/packaging \
-            tests/packaging/test_ci_policy.py \
-            tests/packaging/test_model_transfer_dependencies.py \
-            tests/packaging/test_pyproject_dependencies.py::test_mcp_qualifies_one_exact_runtime_release \
-            tests/packaging/test_pyproject_dependencies.py::test_direct_runtime_imports_are_declared_directly \
-            tests/packaging/test_pyproject_dependencies.py::test_cpu_onnx_runtime_matches_the_execution_profile_contract \
-            tests/packaging/test_pyproject_dependencies.py::test_rich_is_declared_as_base_runtime_dependency \
-            tests/packaging/test_pyproject_dependencies.py::test_compiled_core_is_one_pinned_runtime_dependency \
-            tests/packaging/test_pyproject_dependencies.py::test_uv_is_declared_as_base_runtime_dependency \
-            tests/packaging/test_pyproject_dependencies.py::test_retired_optional_runtime_surfaces_are_absent
+          python scripts/ci_policy.py preflight-tests > "$RUNNER_TEMP/preflight-tests.txt"
+          python scripts/ci_pytest.py "$RUNNER_TEMP/pytest-reports/preflight" --confcutdir=tests/packaging "@$RUNNER_TEMP/preflight-tests.txt"
       - name: Resolve third-party runtime and development dependencies
         if: steps.policy.outputs.coverage == 'light'
         # The repository-built core is verified in the full tier. Resolve the

@@ -89,17 +89,19 @@ def test_a_machine_runs_only_its_phases_and_shard(monkeypatch, tmp_path) -> None
 
 def test_hosted_phases_keep_separate_reports_and_do_not_restart_a_crashed_worker(monkeypatch, tmp_path, capsys):
     runner = _load_runner()
-    commands = []
+    commands, environments = [], []
     reports = tmp_path / 'reports'
 
-    def run(command, **_kwargs):
+    def run(command, **kwargs):
         if not commands:
             reports.mkdir()
             (reports / 'main.flaky.json').write_text('[{"nodeid": "a"}, {"nodeid": "b"}]', encoding='utf-8')
         commands.append(command)
+        environments.append(kwargs['env'])
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(runner.subprocess, 'run', run)
+    monkeypatch.setenv('NO_COLOR', '1')
     assert runner.main(['--basetemp', str(tmp_path), '--report-dir', str(reports)]) == 0
     main, perf = commands
     assert main[1:3] == [str(ROOT / 'scripts/ci_pytest.py'), str(reports / 'main')]
@@ -107,5 +109,7 @@ def test_hosted_phases_keep_separate_reports_and_do_not_restart_a_crashed_worker
     assert '--max-worker-restart=0' in main and '--max-worker-restart=0' not in perf
     # The entry point reads pytest's record of failed tests to run each once more alone.
     assert 'no:cacheprovider' not in main + perf
+    # A test of plain output must not pass only because the developer's shell sets this.
+    assert all('NO_COLOR' not in environment for environment in environments)
     shown = capsys.readouterr().out
     assert ' main: passed, 2 flaky in' in shown and ' perf: passed in' in shown

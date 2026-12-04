@@ -112,8 +112,7 @@ resolution only; it is not an operating-system sandbox.
 ## Before you push
 
 A pull request needs at least the checks [CONTRIBUTING.md](../../CONTRIBUTING.md)
-lists. The steps below are the complete check before a push to `main`; each
-should finish without a failure.
+lists. While you work, each of these should finish without a failure:
 
 1. Run the tests that exercise the change, and the tests of the code that calls
    it.
@@ -124,25 +123,30 @@ should finish without a failure.
    python -m pytest -m smoke
    ```
 
-4. Run the full suite once before every push, for a release sweep, or when you
-   cannot bound what a change affects:
-
-   ```text
-   python scripts/run_full_suite.py --basetemp <dir>
-   ```
-
-5. Run `ruff check src tests tools scripts core` and `git diff --check`.
-6. For a documentation change, run `python scripts/check_doc_links.py` and
+4. Run `ruff check src tests tools scripts core` and `git diff --check`.
+5. For a documentation change, run `python scripts/check_doc_links.py` and
    `python scripts/doc_lint.py`. After changing a command, setting,
    environment variable or MCP tool, regenerate its reference with the matching
    `scripts/gen_*_doc.py` and confirm it with `--check`.
-7. Run the lint job's workflow and secret checks from the repository root, with
-   the releases CI uses (see [dependency updates](dependencies.md)):
 
-   ```text
-   actionlint
-   gitleaks git --redact --no-banner --log-opts="--full-history --all --diff-merges=first-parent --diff-filter=ACMRT" .
-   ```
+Then, once before every push to `main`, run the check that matches the hosted
+run, on the commit you will push:
+
+```text
+python scripts/prepush.py --basetemp <dir>
+```
+
+It refuses a working tree with changed or untracked files, which could pass
+here and be missing from the push; while you are still working, run it from a
+clean clone. It runs the lint job's checks first: `ruff`, `actionlint`, the
+secret scan over every commit on `origin` and those the push adds, the runtime
+lock check and the dependency-policy tests. `actionlint` and `gitleaks` must be
+installed at the releases CI uses (see [dependency updates](dependencies.md)),
+and so must ShellCheck, which `actionlint` needs to check the workflows' shell
+steps as the hosted runner does. When every lint check passes, it runs the whole
+suite, about half an hour. It stops with its own exit status when a test fails
+in the suite and passes alone: a hosted run would stay green and only warn about
+that flaky test.
 
 ### Full-suite runs
 
@@ -150,7 +154,9 @@ should finish without a failure.
 pytest-xdist, then runs the timing-sensitive `perf` tests last in one process.
 Each worker imports every test module it collects, so the defaults suit a
 machine with 16 GB of memory. Give `--basetemp` a short directory that no other
-run uses, and lower `--workers` when free memory runs short.
+run uses, and lower `--workers` when free memory runs short. The runner removes
+`NO_COLOR` for the tests, as a hosted runner has none, so a test of plain output
+cannot pass only because a shell sets it.
 
 > [!IMPORTANT]
 > A test that fails only in parallel has found shared state or a timing

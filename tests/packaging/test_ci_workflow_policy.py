@@ -450,8 +450,6 @@ def test_lint_scans_every_commit_with_checksum_pinned_tools(test_workflow) -> No
     assert '--redact' in scan and '--diff-merges=first-parent' in scan
     assert _index(steps, name='Install gitleaks and actionlint') < _index(steps, name='Workflow files') < _index(
         steps, run='gitleaks git')
-    # The before-push check in the test guide is the same command.
-    assert scan.strip() in (REPO / 'docs' / 'development' / 'tests.md').read_text(encoding='utf-8')
 
 
 def test_the_secret_scan_exception_covers_only_tokenizer_checksums() -> None:
@@ -502,10 +500,14 @@ def test_preflight_runs_metadata_checks_and_resolves_only_the_light_tier(test_wo
     assert 'if' not in plan
     constraints = next(step for step in lint['steps'] if '--confcutdir' in step.get('run', ''))
     assert 'if' not in constraints
+    # One list names the checks, for this step and for the local check before a push.
+    assert 'ci_policy.py preflight-tests > "$RUNNER_TEMP/preflight-tests.txt"' in constraints['run']
+    assert '"@$RUNNER_TEMP/preflight-tests.txt"' in constraints['run']
     for check in ('test_ci_policy.py', 'test_model_transfer_dependencies.py',
                   'test_cpu_onnx_runtime_matches_the_execution_profile_contract',
                   'test_compiled_core_is_one_pinned_runtime_dependency'):
-        assert check in constraints['run']
+        assert any(check in test for test in ci_policy.PREFLIGHT_TESTS)
+    assert all((REPO / test.partition('::')[0]).is_file() for test in ci_policy.PREFLIGHT_TESTS)
     resolution = next(step for step in lint['steps'] if 'uv pip compile' in step.get('run', ''))
     assert resolution['if'] == "steps.policy.outputs.coverage == 'light'"
     for argument in ('ci_policy.py requirements', '--only-binary :all:', '--python-version "$python"',

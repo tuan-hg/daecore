@@ -20,6 +20,20 @@ ROUTINE_PACKAGES = frozenset({
     'pytest', 'pytest-xdist', 'hypothesis',
 })
 PREFLIGHT_TOOLS = frozenset({'packaging', 'pytest', 'hatchling', 'ruff', 'uv'})
+# The metadata checks the lint job runs before any expensive job starts. They need
+# neither the compiled core nor the full dependency set; scripts/prepush.py runs
+# the same list.
+PREFLIGHT_TESTS = (
+    'tests/packaging/test_ci_policy.py',
+    'tests/packaging/test_model_transfer_dependencies.py',
+    'tests/packaging/test_pyproject_dependencies.py::test_mcp_qualifies_one_exact_runtime_release',
+    'tests/packaging/test_pyproject_dependencies.py::test_direct_runtime_imports_are_declared_directly',
+    'tests/packaging/test_pyproject_dependencies.py::test_cpu_onnx_runtime_matches_the_execution_profile_contract',
+    'tests/packaging/test_pyproject_dependencies.py::test_rich_is_declared_as_base_runtime_dependency',
+    'tests/packaging/test_pyproject_dependencies.py::test_compiled_core_is_one_pinned_runtime_dependency',
+    'tests/packaging/test_pyproject_dependencies.py::test_uv_is_declared_as_base_runtime_dependency',
+    'tests/packaging/test_pyproject_dependencies.py::test_retired_optional_runtime_surfaces_are_absent',
+)
 
 
 def _name(requirement: str) -> str:
@@ -149,10 +163,12 @@ def gate_errors(needs: dict) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('tooling', 'requirements', 'plan', 'gate'))
+    parser.add_argument('command', choices=('tooling', 'requirements', 'preflight-tests', 'plan', 'gate'))
     args = parser.parse_args()
     if args.command in ('tooling', 'requirements'):
         print('\n'.join(requirements(ROOT, tooling=args.command == 'tooling')))
+    elif args.command == 'preflight-tests':
+        print('\n'.join(PREFLIGHT_TESTS))
     elif args.command == 'plan':
         event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
         coverage, reason = select_coverage(os.environ['GITHUB_EVENT_NAME'], event, ROOT)

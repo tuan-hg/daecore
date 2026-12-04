@@ -9,6 +9,8 @@ two phases:
 The defaults suit a machine with 16 GB of memory: a worker starts at about
 330 MB. Every phase runs even after one fails, each in its own directory under
 ``--basetemp``, and the exit status is nonzero when any phase failed.
+``NO_COLOR`` is removed for the tests, as on a hosted runner, so a test of
+plain output that passes only where a shell sets it fails here too.
 
 With ``--report-dir`` each phase keeps its output and JUnit report there, and a
 test that fails is run once more alone (``scripts/ci_pytest.py``). One that then
@@ -80,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     args.basetemp.mkdir(parents=True, exist_ok=True)
     source = str(ROOT / 'src')
     env = {**os.environ, 'PYTHONPATH': os.pathsep.join(filter(None, (source, os.environ.get('PYTHONPATH'))))}
+    env.pop('NO_COLOR', None)
     results = []
     for name, arguments in phases(args.workers):
         if name not in selected:
