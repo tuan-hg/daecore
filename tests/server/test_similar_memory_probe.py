@@ -23,6 +23,13 @@ from tests._helpers.serving_index import config_for_index, create_index
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
+@pytest.fixture(autouse=True)
+def unflagged(monkeypatch):
+    """These replies are built beside the serving lifetime the support read uses; the probe's index flags none
+    of the listed memories' citations."""
+    monkeypatch.setattr('daecore.server.reads.links.read_support', lambda _references, _revisions, **_options: ({}, {}))
+
+
 @pytest.fixture
 def duplicate_context(tmp_path, monkeypatch):
     def prepare(*, project_memory=True, canonical_memory=True, corpus=0, imported=0, threshold=0.94, vectors=True,

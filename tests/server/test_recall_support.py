@@ -810,3 +810,33 @@ def test_a_memory_saved_without_a_workspace_names_the_one_that_saved_it_again(se
     (item,) = [item for item in _recall(tools['recall'])['items'] if item['id'] == shown(memory)]
 
     assert (item['workspace_id'], item['origin_workspace_ids']) == (None, ['ws-test'])
+
+
+def test_a_saves_related_memories_show_their_citation_status_from_one_read(served, monkeypatch):
+    """A memory listed to compare with a new one says how its citations read, so a stale one is not taken as
+    settled; the statuses of every listed memory come from one support read."""
+    from daecore.server.reads import links
+
+    tools, base, store = served
+    cited = _remember(store, base, 'The installer runs twice.',
+                      CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
+    plain = _remember(store, base, 'The installer keeps its logs.')
+    _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
+    monkeypatch.setattr(serving_context(), 'similarity_warmup_pending', lambda: False)
+    monkeypatch.setattr(serving_context(), 'probe_similar_memory',
+                        lambda _content, *, limit: [(cited, 0.9), (plain, 0.8)])
+    reads = []
+    read_support = links.read_support
+
+    def counted(references, *args, **kwargs):
+        reads.append(list(references))
+        return read_support(references, *args, **kwargs)
+
+    monkeypatch.setattr(links, 'read_support', counted)
+    saved = shown_packet(tools['remember'](content='The installer must run twice.', model='test-model',
+                                           ctx=_in_workspace()))
+
+    assert {item['id']: item.get('citation_status') for item in saved['neighbors']} == {
+        shown(cited): 'gone', shown(plain): None}
+    assert reads == [[cited, plain]]
+    assert 'notices' not in saved

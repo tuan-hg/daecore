@@ -656,6 +656,8 @@ class MemoryNeighbor(TypedDict):
     annotations: NotRequired[NoteDisclosure]
     # Close enough, at the configured bar, to state the same claim.
     near_duplicate: NotRequired[bool]
+    # How its citations read now, as recall flags them, when one needs a look.
+    citation_status: NotRequired[LinkProblem | Literal['unavailable']]
 
 
 class LinkSummaryItem(TypedDict):

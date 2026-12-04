@@ -1,13 +1,14 @@
 """What a write's reply adds once its commit stands.
 
-A new memory is shown the memories closest to it and the files it names
-without citing them; a memory that already held the text shows its notes and
-support flags. A correction shows the notes its retired memories keep. Every
-write shows the links its commit touched. None of it can fail the write: a
-step that cannot finish leaves the reply without it and says so, and only the
-call's own expiry reaches the tool boundary, whose reply says an identical
-retry is safe. A replayed call builds it all again from the store as it reads
-now, so the replay ledger keeps none of it.
+A new memory is shown the memories closest to it, each with how its
+citations read, and the files it names without citing them; a memory that
+already held the text shows its notes and support flags. A correction shows
+the notes its retired memories keep. Every write shows the links its commit
+touched. None of it can fail the write: a step that cannot finish leaves the
+reply without it and says so, and only the call's own expiry reaches the tool
+boundary, whose reply says an identical retry is safe. A replayed call builds
+it all again from the store as it reads now, so the replay ledger keeps none
+of it.
 """
 from __future__ import annotations
 
@@ -65,6 +66,9 @@ def _remembered(packet: dict, *, store, context, cwd, calendar) -> None:
     if created:
         with _step(packet, 'related_memories_unavailable'):
             _related(packet, record, store=store, context=context, calendar=calendar)
+        if packet.get('neighbors'):
+            with _step(packet, 'link_support_unavailable'):
+                _neighbor_citations(packet, cwd=cwd)
         # The nudge is advice; a check that cannot run leaves it out.
         with _step(packet, None):
             _uncited_files(packet, record, context=context)
@@ -116,6 +120,23 @@ def _related(packet: dict, record, *, store, context, calendar) -> None:
                 break
     if listed := memory_neighbors(shown, near_duplicate_at=float(hints.similar_memory_threshold), calendar=calendar):
         packet['neighbors'] = listed
+
+
+def _neighbor_citations(packet: dict, *, cwd) -> None:
+    """Each listed memory's citation status as recall flags it, read for all of them at once, so a memory
+    whose evidence changed is not compared as if it were settled."""
+    from daecore.server.notices import tool_notice
+    from daecore.server.reads.links import read_support
+
+    listed = packet['neighbors']
+    read = read_support([item['id'] for item in listed], {item['id']: item['memory_revision'] for item in listed},
+                        workspaces='current', cwd=cwd)
+    if read is None:
+        _notice(packet, tool_notice('link_support_unavailable'))
+        return
+    for item in listed:
+        if (status := read[0].get(item['id'], {}).get('status')) is not None:
+            item['citation_status'] = status
 
 
 def _await_query_encoder(context, end: float) -> None:

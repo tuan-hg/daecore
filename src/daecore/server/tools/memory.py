@@ -117,13 +117,14 @@ def remember(
     A new memory lists up to three owned `related_memories`, looked up once
     it is saved, never imported memory or documents: each with its
     similarity, dates, first 300 bytes (`shortened` with `original_chars`
-    when cut) and any `annotations` count, read whole with `inspect`; a
-    notice says when they could not be looked up in time. An exact repeat
-    or a readoption shows the memory's `annotations` and `support` flags,
-    as recall does. A notice lists indexed `files` the text names without
-    citing them. Recall preserves selected passages and marks any cut. An
-    identical retry within an hour replays the committed result
-    (`retry.replayed`).
+    when cut), any `annotations` count and, when its citations need a
+    look, their `citation_status` as recall flags it, read whole with
+    `inspect`; a notice says when they could not be looked up in time.
+    An exact repeat or a readoption shows the memory's `annotations` and
+    `support` flags, as recall does. A notice lists indexed `files` the
+    text names without citing them. Recall preserves selected passages and
+    marks any cut. An identical retry within an hour replays the committed
+    result (`retry.replayed`).
 
     Refusals: exact retired wording (`memory_retired`): read `retirement`.
     With a `current_id`, correct that replacement with `correct_memory`; with

@@ -123,8 +123,10 @@ def test_projection_wakeup_failure_keeps_the_successful_write(monkeypatch):
 
 
 def related_to(monkeypatch, *found):
-    """Make the serving lifetime's similarity probe find ``found``, as ``(memory_id, cosine)`` pairs."""
+    """Make the serving lifetime's similarity probe find ``found``, as ``(memory_id, cosine)`` pairs, in an
+    index that flags none of their citations."""
     monkeypatch.setattr(get_context(), 'probe_similar_memory', lambda _content, *, limit: list(found))
+    monkeypatch.setattr('daecore.server.reads.links.read_support', lambda _references, _revisions, **_options: ({}, {}))
 
 
 def test_a_near_duplicate_is_marked_in_the_list_while_the_new_text_is_saved(monkeypatch):

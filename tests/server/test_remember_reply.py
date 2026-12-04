@@ -47,6 +47,12 @@ class Serving:
         return None
 
 
+@pytest.fixture(autouse=True)
+def unflagged(monkeypatch):
+    """The scripted probe stands in for the index, which flags none of the listed memories' citations."""
+    monkeypatch.setattr('daecore.server.reads.links.read_support', lambda _references, _revisions, **_options: ({}, {}))
+
+
 @pytest.fixture
 def store(tmp_path):
     with closing(MemoryStore(store_config(tmp_path))) as value:
@@ -88,6 +94,33 @@ def test_a_new_memory_lists_the_closest_current_memories_once_it_is_saved(store)
     assert first['memory_revision'] == store.observe(near.id).memory_revision
     assert serving.probed == [(text, write_reply.RELATED_CANDIDATES)]
     assert 'notices' not in packet
+
+
+def test_each_listed_memory_shows_its_citation_status_read_once_for_all(store, monkeypatch):
+    flagged = store.remember('The payment retry budget is three attempts.').record
+    settled = store.remember('Payments retry with jitter.').record
+    reads = []
+
+    def support(references, revisions, **_options):
+        reads.append((list(references), dict(revisions)))
+        return {flagged.id: {'status': 'gone'}, settled.id: {'code_references': {'missing': 1}}}, {}
+
+    monkeypatch.setattr('daecore.server.reads.links.read_support', support)
+    _result, packet = saved(store, Serving([(flagged.id, 0.9), (settled.id, 0.8)]))
+
+    # Only a citation's status is shown; code references are left to recall and inspect.
+    assert [item.get('citation_status') for item in packet['neighbors']] == ['gone', None]
+    assert reads == [([flagged.id, settled.id], {item['id']: item['memory_revision'] for item in packet['neighbors']})]
+
+
+def test_an_unread_citation_status_keeps_the_list_and_says_so(store, monkeypatch):
+    near = store.remember('The payment retry budget is three attempts.').record
+    monkeypatch.setattr('daecore.server.reads.links.read_support', lambda *_args, **_options: None)
+
+    _result, packet = saved(store, Serving([(near.id, 0.9)]))
+
+    assert [item['id'] for item in packet['neighbors']] == [near.id] and 'citation_status' not in packet['neighbors'][0]
+    assert codes(packet) == ['link_support_unavailable']
 
 
 def test_listing_a_neighbor_records_no_return(store):
