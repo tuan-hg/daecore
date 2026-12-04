@@ -331,8 +331,7 @@ class _InstallApplication:
 
     def _activate_after_preparation(self):
         if not (
-            'models' not in self.opts.skip
-            and not self.activated_during_models
+            not self.activated_during_models
             and self.plan.accelerator.action in ('activate', 'unfinished')
             and not any(result.status in {'failed', 'blocked'} for result in self.results)
         ):

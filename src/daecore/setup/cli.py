@@ -61,10 +61,10 @@ def build_parser() -> argparse.ArgumentParser:
         help='Choose how models run, or `auto` to let Daecore pick; for troubleshooting',
     ))
     selector.add_argument('--guide', action='store_true', help='Print the agent skill and its connection, maintenance and diagnosis references')
-    from daecore.setup import STEP_NAMES
+    from daecore.setup import SKIPPABLE_STEPS
 
-    p.add_argument('--skip', action='append', choices=STEP_NAMES, default=[], metavar='STAGE',
-                   help='Skip a stage and leave setup incomplete: models (prepare models), setup (configure '
+    p.add_argument('--skip', action='append', choices=SKIPPABLE_STEPS, default=[], metavar='STAGE',
+                   help='Skip a stage and leave setup incomplete: setup (configure '
                         'agent apps), refresh (build workspace indexes), doctor (final checks); repeatable')
     p.add_argument('--confirm-detected', action='store_true',
                    help='Connect every newly detected agent memory source')

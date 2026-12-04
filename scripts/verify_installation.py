@@ -697,6 +697,8 @@ def _exercise_quick(
 ) -> None:
     passed = lifecycle.exercise_quick(drive)
     result.cacheable = passed
+    if passed:
+        result.model_blobs = _keep_model_blobs(drive.box)
     _remove_completely(drive, args, tooling_root=tooling_root, passed=passed,
                        reason='the quick exercise did not pass')
 

@@ -23,7 +23,7 @@ from installation_verifier.receipt import (
 
 
 def exercise_quick(drive: runner.Runner) -> bool:
-    """Prove the fast installed boundary without downloading or loading models."""
+    """Prepare the models and prove a fresh install can write and read memory."""
     runner.workspace_seed(drive.box.workspace)
     setup = host_wiring.setup_installed(
         drive,
@@ -31,12 +31,9 @@ def exercise_quick(drive: runner.Runner) -> bool:
         "--host",
         "codex",
         "--skip",
-        "models",
-        "--skip",
         "refresh",
         "--skip",
         "doctor",
-        timeout=600,
         accept=(0, 4),
     )
     host_ready = host_wiring.record_host_setup(
@@ -55,8 +52,7 @@ def exercise_quick(drive: runner.Runner) -> bool:
 
     # `install` may demand-start a daemon.  The first-call proof is meaningful
     # only after the ordinary no-attachment grace has stopped it; otherwise the
-    # probe would test a warm daemon while claiming a cold launcher path. This
-    # lane is model-free, so it proves the boundary without banking a number.
+    # probe would test a warm daemon while claiming a cold launcher path.
     exact, payload = daemon_readiness.record_cold_mcp_recall(drive, bank_cold=False)
     if payload is None:
         return False
@@ -71,9 +67,8 @@ def exercise_quick(drive: runner.Runner) -> bool:
     )
     written = runner.json_object(remembered) or {}
     reference = written.get('memory_id')
-    # Quick deliberately has no models or index. Exact inspection proves
-    # canonical durability through the daemon; release/update still prove
-    # indexed retrieval through memory_search_readback after projection.
+    # Quick skips the document build. Inspect the returned ID to prove that
+    # the daemon stored the exact body independently of index projection.
     memory = (drive.run('search', '--inspect', reference, '--json')
               if isinstance(reference, str) and reference else remembered)
     payload = runner.json_object(memory) or {}
@@ -91,13 +86,15 @@ def exercise_quick(drive: runner.Runner) -> bool:
         duration_ms=memory.duration_ms,
     )
 
-    doctor, doctor_completed, doctor_evidence = doctor_readback.doctor_campaign_readback(drive)
+    doctor, doctor_completed, doctor_evidence = doctor_readback.doctor_campaign_readback(
+        drive, require_model_inference=True,
+    )
     if not doctor_completed:
         drive.retain_for_diagnosis(doctor)
     runner.check(
         drive, "doctor_campaign", doctor_completed,
-        passed="Doctor sealed a complete evidence campaign",
-        failed="Doctor did not seal a complete evidence campaign",
+        passed="Doctor completed and verified model inference",
+        failed="Doctor could not establish a complete campaign with working model inference",
         data=doctor_evidence,
         duration_ms=doctor.duration_ms,
     )

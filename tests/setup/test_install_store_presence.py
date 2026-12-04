@@ -8,6 +8,7 @@ import pytest
 
 from daecore import term
 from daecore.paths import home
+from daecore.setup import SKIPPABLE_STEPS
 from daecore.setup import bootstrap as install
 from daecore.setup.bootstrap.types import InstallOptions, InstallPreparationError
 from tests._helpers.install_commands import unreachable_install_commands
@@ -17,7 +18,7 @@ def prepare(project):
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
         plan = install.prepare_install(
             InstallOptions(
-                skip=frozenset(install.STEP_NAMES),
+                skip=frozenset(SKIPPABLE_STEPS),
                 yes=True,
                 refresh_templates=False,
                 host=("codex",),

@@ -161,8 +161,7 @@ async def _probe(
                 # If it fails, the probe fails; no verifier-side retry can make a
                 # broken cold-start boundary look healthy. Release asks for a
                 # real `recall` over the seeded query so the cold number compares
-                # with the warm recall the same run measures; quick, which
-                # installs model-free, keeps the model-free recent-context read.
+                # with warm recall. Quick checks recent context on first contact.
                 result["first_call"] = args.first_call
                 arguments = {"query": args.query} if args.first_call == "recall" else {}
                 result["first_call_started"] = 1

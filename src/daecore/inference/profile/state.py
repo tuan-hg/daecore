@@ -14,7 +14,7 @@ import datetime as _dt
 import json
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from daecore import exception_text, paths
@@ -644,7 +644,7 @@ def write_activation(
     acceleration_unfinished: dict | None = None,
     home: Path | None = None,
 ) -> ProfileRecord:
-    """Build and atomically persist one activation record."""
+    """Record a verified activation, preserving its date when the same setup is repeated."""
     record = build_activation_record(
         requested_mode=requested_mode,
         requested_source=requested_source,
@@ -655,6 +655,12 @@ def write_activation(
         verification_detail=verification_detail,
         acceleration_unfinished=acceleration_unfinished,
     )
+    previous = load_state(home).record
+    if previous is not None and previous == replace(
+        record, updated_at=previous.updated_at,
+        verification={**record.verification, 'verified_at': previous.verification['verified_at']},
+    ):
+        return previous
     path = state_path(home)
     with _locked(path):
         return _write(path, record)

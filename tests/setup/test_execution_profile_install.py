@@ -414,17 +414,9 @@ def test_a_transition_left_pending_after_update_is_reported_unfinished(
     assert result.readiness.retry_command == 'daecore setup --accelerator auto'
 
 
-def test_skipped_models_do_not_resolve_or_record_a_profile(
-    apply_install_plan, install_commands, monkeypatch
-):
-    monkeypatch.setattr(
-        "daecore.inference.profile.resolve_requested",
-        lambda *_a, **_kw: pytest.fail("skipped model work was resolved"),
-    )
-    _, result = apply_install_plan(skip=frozenset({"models"}))
-    assert result.exit_code == 4
-    assert profile.active_profile().provenance == "unconfigured"
-    assert "models" not in [call[0] for call in install_commands["calls"]]
+def test_programmatic_install_cannot_skip_model_preparation(apply_install_plan):
+    with pytest.raises(ValueError, match="setup cannot skip: models"):
+        apply_install_plan(skip=frozenset({"models"}))
 
 
 

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore.health_readiness import HealthReadiness
+from daecore.setup import SKIPPABLE_STEPS
 
 STEP_LABELS = {
     'filesystem': 'Local storage', 'models': 'Models', 'setup': 'Agent configuration',
@@ -52,6 +53,11 @@ class InstallOptions:
     confirm_detected: bool = False
     plan_file: Path | None = None
     interactive_host_selection: bool = False
+
+    def __post_init__(self) -> None:
+        invalid = self.skip.difference(SKIPPABLE_STEPS)
+        if invalid:
+            raise ValueError('setup cannot skip: ' + ', '.join(sorted(invalid)))
 
 
 @dataclass
@@ -192,12 +198,11 @@ class AcceleratorInstallPlan:
     ``'record'`` (the CPU floor, an explicit cpu choice, or a profile the
     current runtime already realizes — only the profile record is written),
     ``'unfinished'`` (automatic resolution could not be completed; the CPU
-    floor is recorded with a repair),
-    ``'skip'`` (the models step was skipped), ``'refused'`` (an explicit
+    floor is recorded with a repair), ``'refused'`` (an explicit
     override this machine cannot serve; install refuses at plan time).
     """
 
-    action: str = 'skip'
+    action: str
     requested_mode: str = 'auto'
     requested_source: str = 'auto'
     profile_id: str | None = None

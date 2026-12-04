@@ -69,8 +69,7 @@ def _attention_supported(row: dict) -> bool:
 def _supported_update_attention(rows: object) -> bool:
     """Accept only the sandbox limitations this run is known to cause.
 
-    Two model limitations of a processor-only sandbox on accelerator
-    hardware.
+    A processor-only sandbox can run inference on accelerator hardware.
     """
     if not isinstance(rows, list | tuple):
         return False
@@ -193,6 +192,7 @@ def doctor_campaign_readback(
     drive: runner.Runner,
     *,
     require_no_failures: bool = False,
+    require_model_inference: bool = False,
 ) -> tuple[runner.Outcome, bool, dict[str, object]]:
     """Run and parse one complete installed Doctor campaign."""
     outcome = drive.run(
@@ -202,12 +202,18 @@ def doctor_campaign_readback(
     scan = payload.get("scan") if payload is not None else None
     providers = scan.get("providers") if isinstance(scan, dict) else None
     checks = _doctor_checks(payload)
+    model_verdict = next((row["verdict"] for row in checks or () if row["id"] == "models.inference.health"), None)
     provider_evidence, providers_valid = _read_providers(providers, require_no_failures=require_no_failures)
+    inference_observed = providers_valid and any(
+        row["health_id"] == "models.inference.health" and row["terminal"] == "observed" and row["verdict"] == "pass"
+        for row in providers
+    )
     supported_attention = _attention_is_supported(checks, providers)
     completed = bool(
         _campaign_sealed(outcome, payload, scan)
         and checks is not None
         and providers_valid
+        and (not require_model_inference or (model_verdict == "pass" and inference_observed))
         and (
             not require_no_failures
             or (_nothing_failed(outcome, payload, checks) and supported_attention)
@@ -221,6 +227,8 @@ def doctor_campaign_readback(
         "evidence_persisted": payload.get("evidence_persisted") if payload is not None else None,
         "provider_count": len(providers) if isinstance(providers, list) else None,
         "provider_evidence": provider_evidence,
+        "model_inference_verdict": model_verdict,
+        "model_inference_observed": inference_observed,
         "attention_checks": _checks_with_verdict(checks, "attention"),
         "failed_checks": _checks_with_verdict(checks, "failed"),
     }

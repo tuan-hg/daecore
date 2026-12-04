@@ -93,11 +93,8 @@ _PROFILES = {
             *FULL_REMOVAL_SCENARIOS,
             "no_daemon_left_listening",
         ),
-        use_model_blob_cache=False,
+        use_model_blob_cache=True,
         allow_weak_encryption=True,
-        # Model-free by construction: the cold launcher is proven here as a
-        # behavior, and measured in the release lane where the required models
-        # make the number comparable with recall_warm.
     ),
     UPDATE: Profile(
         name=UPDATE,

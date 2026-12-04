@@ -226,8 +226,8 @@ def record_cold_mcp_recall(
     """Prove a cold launcher's first recall once; optionally bank ``recall_cold``.
 
     The claim is cold only when nothing listens on the run port first, so the
-    probe demand-starts the daemon itself. Quick drives it model-free as a
-    behavioral proof with the model-free recent-context read; release drives a real
+    probe demand-starts the daemon itself. Quick checks the recent-context
+    read as a behavioral proof; release drives a real
     ``recall`` over the seeded query with the required models resident and
     banks the measurement the optimization admission rule compares with the
     warm recall of the same run.

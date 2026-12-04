@@ -167,7 +167,7 @@ def _print_install_plan(plan: InstallPlan) -> None:
             # approval table.
             (
                 plan.accelerator.notice
-                or 'not established (models step skipped)'
+                or plan.accelerator.label or 'unavailable'
             ).partition('. ')[0],
         ),
         ('external memory', term.count(len(selected_sources), 'selected source')),
@@ -556,14 +556,7 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
 
     pin_gpu_reserve_mb(runtime_config.config.resources.gpu_reserve_mb)
 
-    # Resolve the execution profile only when the models lane is selected.
-    # The approval preview covers the later side-by-side transition too.
-    accelerator_needed = 'models' if 'models' not in opts.skip else None
-    accelerator_plan = (
-        _resolve_acceleration_plan()
-        if accelerator_needed is not None
-        else AcceleratorInstallPlan()
-    )
+    accelerator_plan = _resolve_acceleration_plan()
     if accelerator_plan.action == 'refused':
         flow.stage(
             'preflight',

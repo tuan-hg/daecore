@@ -1705,6 +1705,7 @@ def _prepare_bundle_adoption(system_home, monkeypatch):
     import io
 
     from daecore import term
+    from daecore.setup import SKIPPABLE_STEPS
     from daecore.setup import bootstrap as install
     from daecore.setup.bootstrap.types import InstallOptions
     from tests._helpers.setup import allow_source_checkout_setup
@@ -1713,7 +1714,7 @@ def _prepare_bundle_adoption(system_home, monkeypatch):
     allow_source_checkout_setup(monkeypatch)
     with term.lifecycle('install test', stream=io.StringIO()) as flow:
         plan = install.prepare_install(InstallOptions(
-            skip=frozenset(install.STEP_NAMES), yes=True, refresh_templates=False,
+            skip=frozenset(SKIPPABLE_STEPS), yes=True, refresh_templates=False,
              host=('codex',),
             commands=unreachable_install_commands(),
         ), flow=flow)

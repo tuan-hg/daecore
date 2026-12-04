@@ -94,7 +94,7 @@ def passage_geometry_for_config(
     """Construct exact passage geometry for every registered consumer.
 
     ``prepared_only`` reads only tokenizers already prepared on this device and never downloads one: agent-memory
-    imports use it, so setup's ``--skip models`` stays true and an import waits for the models instead.
+    imports use it so they wait for model preparation when the required files are missing.
     """
     from daecore.chunking.geometry import PassageGeometry
     from daecore.inference.model.registry import get_embed_spec

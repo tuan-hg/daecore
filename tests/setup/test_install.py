@@ -41,7 +41,7 @@ class CliParserTests:
         with pytest.raises(SystemExit):
             parser.parse_args(["--help"])
         out = capsys.readouterr().out
-        for step in ("models", "setup", "refresh", "doctor"):
+        for step in ("setup", "refresh", "doctor"):
             assert step in out
 
     @pytest.mark.parametrize('width', [40, 80, 100, 140])
@@ -61,8 +61,15 @@ class CliParserTests:
     def test_repeated_skip_flags_aggregate(self):
         from daecore.setup.cli import build_parser
 
-        args = build_parser().parse_args(["--skip", "models", "--skip", "refresh"])
-        assert set(args.skip) == {"models", "refresh"}
+        args = build_parser().parse_args(["--skip", "setup", "--skip", "refresh"])
+        assert set(args.skip) == {"setup", "refresh"}
+
+    def test_full_setup_cannot_skip_model_preparation(self):
+        from daecore.setup.cli import build_parser
+
+        with pytest.raises(SystemExit) as refused:
+            build_parser().parse_args(['--skip', 'models'])
+        assert refused.value.code == 2
 
     def test_force_virtualized_fs_flag_is_exposed(self):
         from daecore.setup.cli import build_parser
@@ -149,7 +156,7 @@ class CliParserTests:
 class OrchestratorTests:
     """`run_install` walks steps in order, honours `--skip`, summarises results."""
 
-    def test_skip_set_short_circuits_runners(self, tmp_path, capsys, monkeypatch):
+    def test_skip_set_short_circuits_runners(self, tmp_path, capsys, monkeypatch, install_commands):
         from daecore.setup import bootstrap as install
 
         # Redirect Path.home() so user-scope hook writes land in tempdir.
@@ -164,11 +171,11 @@ class OrchestratorTests:
         (tmp_path / "AGENTS.md").write_text("# Project\n", encoding="utf-8")
 
         opts = install_types.InstallOptions(
-            skip=frozenset({"models", "refresh", "doctor"}),
+            skip=frozenset({"refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
             host=("detected",),
-            commands=unreachable_install_commands(),
+            commands=install_commands['commands'],
             force_virtualized_fs=True,
         )
         rc = install.run_install(opts)
@@ -180,7 +187,8 @@ class OrchestratorTests:
         assert "APPLY summary:" not in out
         # Requested skips remain durable exceptions even though routine success
         # receipts are folded into the live row.
-        for step_name in ("models", "refresh", "doctor"):
+        assert [name for name, _args, _kwargs in install_commands["calls"]] == ["models"]
+        for step_name in ("refresh", "doctor"):
             # '—' on a UTF-8 stream, '--' on the ASCII tier.
             assert re.search(rf"{step_name} (—|--) --skip flag", out), step_name
         assert "live readiness withheld by requested skip:" in out
@@ -211,7 +219,7 @@ class OrchestratorTests:
             lambda *_a, **_kw: pytest.fail("planning failure must precede application"),
         )
         opts = install_types.InstallOptions(
-            skip=frozenset({"models", "add", "refresh", "doctor"}),
+            skip=frozenset({"refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
             host=("codex",),
@@ -229,6 +237,7 @@ class OrchestratorTests:
         tmp_path,
         monkeypatch,
         offline_passage_geometry,
+        install_commands,
     ):
         from daecore.memory.store import MemoryStore
         from daecore.setup import bootstrap as install
@@ -248,11 +257,11 @@ class OrchestratorTests:
         )
 
         opts = install_types.InstallOptions(
-            skip=frozenset({"models", "setup", "refresh", "doctor"}),
+            skip=frozenset({"setup", "refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
             host=("detected",),
-            commands=unreachable_install_commands(),
+            commands=install_commands['commands'],
             force_virtualized_fs=True,
             confirm_detected=True,
         )
@@ -278,6 +287,7 @@ class OrchestratorTests:
         capsys,
         monkeypatch,
         ci_value,
+        install_commands,
     ):
         from daecore.memory.store import MemoryStore
         from daecore.setup import bootstrap as install
@@ -302,11 +312,11 @@ class OrchestratorTests:
         )
 
         opts = install_types.InstallOptions(
-            skip=frozenset({"models", "setup", "refresh", "doctor"}),
+            skip=frozenset({"setup", "refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
             host=("detected",),
-            commands=unreachable_install_commands(),
+            commands=install_commands['commands'],
             force_virtualized_fs=True,
         )
 
@@ -328,6 +338,7 @@ class OrchestratorTests:
         self,
         tmp_path,
         monkeypatch,
+        install_commands,
     ):
         """Detection-backed setup installs user-scoped Claude artifacts.
 
@@ -352,11 +363,11 @@ class OrchestratorTests:
         mem_home.mkdir(parents=True)
 
         opts = install_types.InstallOptions(
-            skip=frozenset({"models", "refresh", "doctor"}),
+            skip=frozenset({"refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
             host=("detected",),
-            commands=unreachable_install_commands(),
+            commands=install_commands['commands'],
             force_virtualized_fs=True,
         )
 
@@ -379,6 +390,7 @@ class OrchestratorTests:
         tmp_path,
         capsys,
         monkeypatch,
+        install_commands,
     ):
         """A step that fails during apply — not at preflight — exits 1.
 
@@ -399,11 +411,11 @@ class OrchestratorTests:
         monkeypatch.setenv("DAECORE_HOME", str(fake_home / ".daecore"))
 
         opts = install_types.InstallOptions(
-            skip=frozenset({"models", "add", "refresh", "doctor"}),
+            skip=frozenset({"refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
             host=("claude",),
-            commands=unreachable_install_commands(),
+            commands=install_commands['commands'],
             force_virtualized_fs=True,
         )
 
@@ -416,7 +428,7 @@ class OrchestratorTests:
         # flow; reading the wrong stream here would hide that regression.
         assert "preflight failed" not in captured.err
 
-    def test_run_install_is_idempotent(self, tmp_path, capsys, monkeypatch):
+    def test_run_install_is_idempotent(self, tmp_path, capsys, monkeypatch, install_commands):
         """Second call on an already-configured workspace returns rc=0 and
         setup reports 'nothing to do' (no file writes)."""
         from daecore.setup import bootstrap as install
@@ -435,11 +447,11 @@ class OrchestratorTests:
         (tmp_path / "AGENTS.md").write_text("# Project\n", encoding="utf-8")
 
         opts = install_types.InstallOptions(
-            skip=frozenset({"models", "refresh", "doctor"}),
+            skip=frozenset({"refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
             host=("detected",),
-            commands=unreachable_install_commands(),
+            commands=install_commands['commands'],
             force_virtualized_fs=True,
         )
 
@@ -575,10 +587,10 @@ class FsVirtualizationInstallTests:
     """`daecore setup` refuses virtualized Daecore homes unless forced."""
 
     def _opts(self, project: Path, *, force: bool = False) -> object:
-        from daecore.setup import bootstrap as install
+        from daecore.setup import SKIPPABLE_STEPS
 
         return install_types.InstallOptions(
-            skip=frozenset(install.STEP_NAMES),
+            skip=frozenset(SKIPPABLE_STEPS),
             yes=True,
             refresh_templates=False,
             host=("detected",),
@@ -622,7 +634,10 @@ class FsVirtualizationInstallTests:
         tmp_path,
         monkeypatch,
         capsys,
+        install_commands,
     ):
+        from dataclasses import replace
+
         from daecore.setup import bootstrap as install
         from daecore.storage.database import FsSafetyVerdict, FsVirtualizationFinding
 
@@ -643,7 +658,7 @@ class FsVirtualizationInstallTests:
             or (found.path / "fs_virtualization_acknowledged.json"),
         )
 
-        rc = install.run_install(self._opts(tmp_path, force=True))
+        rc = install.run_install(replace(self._opts(tmp_path, force=True), commands=install_commands['commands']))
 
         captured = capsys.readouterr()
         assert rc == 4
@@ -749,7 +764,7 @@ def test_interactive_install_closes_with_one_logo(monkeypatch, install_project):
 
     monkeypatch.setattr(install, "apply_install", apply)
     opts = install_types.InstallOptions(
-        skip=frozenset({'models', 'setup', 'refresh', 'doctor'}),
+        skip=frozenset({'setup', 'refresh', 'doctor'}),
         yes=True, refresh_templates=False,  host=(),
         commands=unreachable_install_commands(),
     )

@@ -79,16 +79,17 @@ number of samples per measurement.
 `--profile quick` installs the exact wheel through pipx or uv into a disposable
 tool environment, then:
 
-1. connects an isolated Codex host;
-2. proves the first MCP recall call succeeds once, with no retry by the
-   verifier;
-3. writes synthetic memory and reads it back;
+1. prepares the required models and connects an isolated Codex host;
+2. reads recent context on the first MCP call;
+3. writes a synthetic memory and reads back its exact body by the returned ID;
 4. checks that every protected route of the local service refuses a request
    without credentials, while its public health check answers;
-5. seals a bounded Doctor run;
+5. verifies model inference in a bounded Doctor run;
 6. removes the installation completely and proves shutdown.
 
-It skips the model download and building a document index.
+On the first run with an empty verifier cache, setup downloads and verifies the
+required model files. Allow time and disk space for these downloads. Later runs
+can reuse the verified files. Quick skips the document index build.
 
 The receipt records the installer and the actual tool interpreter, and refuses
 an interpreter that does not match `--python-version`. Use
@@ -367,10 +368,8 @@ Every profile ends a passed run the way a user leaves:
 3. No file under the sandbox's host folders may still carry setup's ownership
    markers.
 
-What the purge proves depends on where it runs. `quick` skips the models step,
-so setup selects no managed runtime and the purge runs from the tool
-environment. `update` purges from inside a managed runtime, which proves the
-launcher finishes the removal on Windows.
+Both `quick` and `update` exercise removal after setup selects a managed
+runtime. On Windows the launcher finishes removing the running environment.
 
 The per-user control directory is not part of the home. The purge removes its
 lock files, apart from the model queue's two, which a process running a model
@@ -380,9 +379,9 @@ that cannot be listed, fails the check, and the receipt lists every remaining
 entry.
 
 A run whose exercise failed skips the removal, so a sandbox kept with
-`--keep-sandbox` still holds the failed installation. The `update` profile first
-copies its proved model files out of the home, so the warm model cache is still
-published after shutdown.
+`--keep-sandbox` still holds the failed installation. The `quick` and `update`
+profiles copy model files out of the home before removal and publish the
+verified bytes to the warm cache after shutdown.
 
 ## Isolation and cleanup
 
@@ -394,7 +393,7 @@ one run. Teardown happens before the receipt is sealed, so its result counts.
   the uv package installed in the verifier's interpreter and records its
   version.
 - **Downloads.** Package download caches stay inside each disposable run.
-- **Models.** An update may reuse model files from a bounded cache keyed by
+- **Models.** Quick and update runs may reuse model files from a bounded cache keyed by
   content. The verifier hashes each one when it is added and reused, and never
   copies Daecore's verification records with it, so the new build runs its
   ordinary full verification.

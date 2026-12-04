@@ -376,7 +376,7 @@ def test_back_rebuilds_the_actual_plan_before_the_only_apply(install_project, mo
         monkeypatch.setattr(prompt_toolkit.application, 'Application', application)
         monkeypatch.setattr('daecore.inference.system.system_details', lambda _: ('System: fixture',))
         monkeypatch.setattr(bootstrap, 'apply_install', apply)
-        options = InstallOptions(skip=frozenset({'models', 'refresh', 'doctor'}), yes=False,
+        options = InstallOptions(skip=frozenset({'refresh', 'doctor'}), yes=False,
                                  refresh_templates=False, host=(), interactive_host_selection=True,
                                  commands=unreachable_install_commands())
         monkeypatch.setattr('daecore.setup.bootstrap.wizard.available', lambda _: True)

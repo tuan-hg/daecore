@@ -61,7 +61,7 @@ def _doctor_campaign_payload(*, verdict: str = "pass") -> dict[str, object]:
 
 def test_profiles_are_closed_and_release_alone_requires_a_cold_model_cache() -> None:
     assert profiles.names() == ("quick", "update", "published-update", "release")
-    assert profiles.resolve("quick").use_model_blob_cache is False
+    assert profiles.resolve("quick").use_model_blob_cache is True
     assert profiles.resolve("quick").allow_weak_encryption is True
     assert profiles.resolve("update").requires_baseline is True
     assert "baseline_workspace_absorbed" in profiles.resolve("update").scenarios
@@ -69,10 +69,8 @@ def test_profiles_are_closed_and_release_alone_requires_a_cold_model_cache() -> 
     assert "candidate_doctor_campaign" in profiles.resolve("update").scenarios
     assert profiles.resolve("release").use_model_blob_cache is False
     assert profiles.resolve("release").allow_weak_encryption is False
-    # Quick is model-free: it proves the cold launcher and the credential-free
-    # route sweep as behavior and banks no measurement. Release measures the
-    # cold recall beside the warm one so the admission rule compares like
-    # with like.
+    # Quick checks first contact and the route sweep. Release measures cold
+    # and warm recall against the same query.
     assert profiles.resolve("quick").measurements == ()
     assert "first_mcp_recall" in profiles.resolve("quick").scenarios
     assert "unauthenticated_routes_refused" in profiles.resolve("quick").scenarios
@@ -214,11 +212,15 @@ def test_a_failed_classifier_switch_keeps_the_installation_for_diagnosis(verify_
     assert [claim["name"] for claim in claims] == list(profiles.FULL_REMOVAL_SCENARIOS)
 
 
-def test_update_publishes_the_models_it_kept_before_the_purge(verify_installation, tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("profile", [profiles.QUICK, profiles.UPDATE])
+def test_cached_profiles_publish_the_models_kept_before_purge(verify_installation, tmp_path, monkeypatch, profile):
     box = SimpleNamespace(root=tmp_path / "box", models_home=tmp_path / "box" / "home" / "models")
-    blob = box.models_home / "blobs" / "sha256" / "ab" / ("ab" * 32)
+    content = b"model bytes"
+    digest = hashlib.sha256(content).hexdigest()
+    blob = box.models_home / "blobs" / "sha256" / digest[:2] / digest
     blob.parent.mkdir(parents=True)
-    blob.write_bytes(b"model bytes")
+    blob.write_bytes(content)
+    monkeypatch.setattr(lifecycle, "exercise_quick", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(update_exercise, "exercise_update", lambda *_args, **_kwargs: True)
     mapped = []
     monkeypatch.setattr(memory_readback, "record_relevance_mapping",
@@ -241,19 +243,21 @@ def test_update_publishes_the_models_it_kept_before_the_purge(verify_installatio
     )
     result = verify_installation._ExerciseResult()
 
-    verify_installation._EXERCISES[profiles.UPDATE](
+    verify_installation._EXERCISES[profile](
         SimpleNamespace(box=box), args, result, manifest=Path("candidate.json"),
         payload={"package": {"version": "1.0"}}, baseline=(Path("w.whl"), Path("s.tar.gz"), {}),
         tooling_root=tmp_path / "tooling",
     )
 
-    assert mapped == [{"mode": "cpu", "token": "promotaris"}]
+    assert mapped == ([{"mode": "cpu", "token": "promotaris"}] if profile == profiles.UPDATE else [])
     assert removed == [Path("installer-python")]
     assert not box.models_home.exists()
     assert result.cacheable is True
     assert result.model_blobs is not None and not result.model_blobs.is_relative_to(box.root / "home")
-    kept = result.model_blobs / "blobs" / "sha256" / "ab" / ("ab" * 32)
-    assert kept.read_bytes() == b"model bytes"
+    kept = result.model_blobs / blob.relative_to(box.models_home)
+    assert kept.read_bytes() == content
+    published = tooling.publish_model_blobs(tooling.ensure_root(tmp_path / "tooling"), result.model_blobs)
+    assert (published.files, published.bytes) == (1, len(content))
 
 
 def test_update_doctor_campaign_rejects_a_complete_but_failed_campaign() -> None:
@@ -274,6 +278,36 @@ def test_update_doctor_campaign_rejects_a_complete_but_failed_campaign() -> None
 
     assert healthy is False
     assert evidence["verdict"] == "failed"
+
+
+def test_quick_requires_working_models_even_if_doctor_completed():
+    payload = _doctor_campaign_payload(verdict="failed")
+    check = next(row for area in payload["areas"] for row in area["checks"]
+                 if row["id"] == "models.inference.health")
+    check.update(verdict="failed", reason_code="required_model_missing")
+    provider = next(row for row in payload["scan"]["providers"] if row["health_id"] == check["id"])
+    provider.update(verdict="fail", reason_code=check["reason_code"])
+    outcome = runner.Outcome(command=("daecore", "doctor", "--json"), returncode=1, stdout=json.dumps(payload),
+                             stderr="", duration_ms=1.0, accept=(0, 1))
+    drive = SimpleNamespace(run=lambda *_args, **_kwargs: outcome)
+
+    assert doctor_readback.doctor_campaign_readback(drive)[1]
+    _, passed, evidence = doctor_readback.doctor_campaign_readback(drive, require_model_inference=True)
+    assert not passed
+    assert evidence["model_inference_verdict"] == "failed"
+
+
+def test_quick_requires_the_provider_evidence_for_a_passing_model_check():
+    payload = _doctor_campaign_payload()
+    providers = payload["scan"]["providers"]
+    providers[:] = [row for row in providers if row["health_id"] != "models.inference.health"]
+    outcome = runner.Outcome(command=("daecore", "doctor", "--json"), returncode=0, stdout=json.dumps(payload),
+                             stderr="", duration_ms=1.0, accept=(0, 1))
+    drive = SimpleNamespace(run=lambda *_args, **_kwargs: outcome)
+    _, passed, evidence = doctor_readback.doctor_campaign_readback(drive, require_model_inference=True)
+    assert not passed
+    assert evidence["model_inference_verdict"] == "pass"
+    assert not evidence["model_inference_observed"]
 
 
 def _status(failed: dict) -> runner.Outcome:
@@ -1990,7 +2024,6 @@ class _QuickDrive:
         outputs = {
             (
                 "setup", "--yes", "--host", "codex",
-                "--skip", "models",
                 "--skip", "refresh", "--skip", "doctor",
             ): "partial installation configured",
             ("remember", "The quoralis marker proves durable installed-runtime readback.", "--json"): json.dumps({
@@ -2086,7 +2119,7 @@ def test_quick_profile_probes_the_first_call_once_after_a_cold_boundary(
     assert sweep["status"] == STATUS_PASSED
     assert sweep["data"]["mismatched"] == []
     assert sweep["data"]["route_count"] == len(runner.UNAUTHENTICATED_ROUTE_SWEEP)
-    # Quick is model-free, so its cold call is behavior, not a banked number.
+    # Quick checks cold first contact without recording a latency measurement.
     assert [row["name"] for row in drive.receipt.measured] == []
 
 

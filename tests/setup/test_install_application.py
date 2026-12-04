@@ -605,7 +605,7 @@ def test_native_import_failure_keeps_independent_corpus_work_but_blocks_readines
     assert steps["doctor"].status == "blocked"
 
 
-@pytest.mark.parametrize("skipped", ["models", "setup", "refresh", "doctor"])
+@pytest.mark.parametrize("skipped", ["setup", "refresh", "doctor"])
 def test_selected_skips_withhold_live_readiness(corpus, install_commands, skipped):
     _, result = apply(corpus, install_commands["commands"], skip=frozenset({skipped}))
     assert result.exit_code == 4, result.readiness
@@ -613,6 +613,7 @@ def test_selected_skips_withhold_live_readiness(corpus, install_commands, skippe
     assert not result.readiness.verified
     assert "connect" not in [call[0] for call in install_commands["calls"]]
     assert next(step for step in result.steps if step.name == skipped).status == "skipped"
+    assert next(step for step in result.steps if step.name == "models").status == "ok"
 
 
 def test_failed_host_publication_keeps_independent_refresh_but_blocks_readiness(

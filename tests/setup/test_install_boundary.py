@@ -19,7 +19,7 @@ from tests._helpers.setup import run_host_setup
 
 def options(project: Path) -> InstallOptions:
     return InstallOptions(
-        skip=frozenset({"models", "refresh", "doctor"}),
+        skip=frozenset({"refresh", "doctor"}),
         yes=True,
         refresh_templates=False,
         host=("codex",),
@@ -46,11 +46,11 @@ def project(tmp_path, monkeypatch):
         yield root
 
 
-def test_prepare_is_read_only_and_apply_keeps_the_approved_host_without_registration(project):
+def test_prepare_is_read_only_and_apply_keeps_the_approved_host_without_registration(project, install_commands):
     from daecore.workspace.registry import load_registry, registry_path
 
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
-        plan = install.prepare_install(options(project), flow=flow)
+        plan = install.prepare_install(replace(options(project), commands=install_commands['commands']), flow=flow)
         try:
             assert not (home() / "daecore.toml").exists()
             assert not registry_path().exists()
@@ -70,7 +70,7 @@ def test_prepare_is_read_only_and_apply_keeps_the_approved_host_without_registra
     assert (Path.home() / ".codex" / "AGENTS.md").is_file()
 
 
-def test_application_passes_the_exact_approved_host_subplan_to_its_owner(project, monkeypatch):
+def test_application_passes_the_exact_approved_host_subplan_to_its_owner(project, monkeypatch, install_commands):
     from daecore.setup.cli import apply_setup_plan
 
     calls = []
@@ -81,7 +81,7 @@ def test_application_passes_the_exact_approved_host_subplan_to_its_owner(project
 
     monkeypatch.setattr("daecore.setup.cli.apply_setup_plan", apply_setup)
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
-        plan = install.prepare_install(options(project), flow=flow)
+        plan = install.prepare_install(replace(options(project), commands=install_commands['commands']), flow=flow)
         try:
             result = install.apply_install(plan, flow=flow)
         finally:
@@ -133,7 +133,7 @@ def test_prepare_does_not_apply_recovery_for_an_earlier_operation(project, monke
 def test_apply_refuses_a_different_home_even_without_host_or_workspace_steps(project, monkeypatch):
     approved_home = home()
     other_home = approved_home.with_name("other-home")
-    intent = replace(options(project), skip=frozenset({"models", "setup", "add", "refresh", "doctor"}))
+    intent = replace(options(project), skip=frozenset({"setup", "refresh", "doctor"}))
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
         plan = install.prepare_install(intent, flow=flow)
         try:

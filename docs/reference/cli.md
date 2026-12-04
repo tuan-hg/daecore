@@ -138,7 +138,7 @@ Use --guide to connect any other app that supports MCP.
 | `--plan FILE` | Path to a YAML plan file (`-` for stdin) |
 | `--accelerator MODE` | Advanced. Choose how models run, or `auto` to let Daecore pick; for troubleshooting. Choices: `auto`, `cpu`, `cuda`, `vulkan`, `metal`. |
 | `--guide` | Print the agent skill and its connection, maintenance and diagnosis references |
-| `--skip STAGE` | Skip a stage and leave setup incomplete: models (prepare models), setup (configure agent apps), refresh (build workspace indexes), doctor (final checks); repeatable. Choices: `models`, `setup`, `refresh`, `doctor`. |
+| `--skip STAGE` | Skip a stage and leave setup incomplete: setup (configure agent apps), refresh (build workspace indexes), doctor (final checks); repeatable. Choices: `setup`, `refresh`, `doctor`. |
 | `--confirm-detected` | Connect every newly detected agent memory source |
 | `--force-virtualized-fs` | Accept the cloud-folder advisory; unsafe filesystems stay blocked |
 | `--refresh-templates` | Update Daecore's instructions and settings in your agent apps where they are out of date |

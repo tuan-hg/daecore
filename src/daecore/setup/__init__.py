@@ -21,7 +21,8 @@ from __future__ import annotations
 from importlib import resources
 from pathlib import Path
 
-STEP_NAMES = ('models', 'setup', 'refresh', 'doctor')
+SKIPPABLE_STEPS = ('setup', 'refresh', 'doctor')
+STEP_NAMES = ('models', *SKIPPABLE_STEPS)
 
 def template_root() -> Path:
     """Return the absolute path to the bundled template directory.
@@ -33,4 +34,4 @@ def template_root() -> Path:
     return Path(resources.files(__name__).joinpath('templates'))
 
 
-__all__ = ['STEP_NAMES', 'template_root']
+__all__ = ['SKIPPABLE_STEPS', 'STEP_NAMES', 'template_root']

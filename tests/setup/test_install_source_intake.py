@@ -22,7 +22,7 @@ from tests._helpers.install_commands import unreachable_install_commands
 
 def options(project):
     return InstallOptions(
-        skip=frozenset({"models", "refresh", "doctor"}),
+        skip=frozenset({"refresh", "doctor"}),
         yes=True,
         refresh_templates=False,
         host=("codex",),
