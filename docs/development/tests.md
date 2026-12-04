@@ -207,6 +207,23 @@ is public. Each upload runs in an environment that accepts only its own release
 tags, and the compiled core is published before the package that requires it.
 [Releasing](releasing.md) has the steps.
 
+**A test that fails in a hosted run** is run once more, alone, in its own
+process, by the entry point every hosted pytest job uses
+(`scripts/ci_pytest.py`):
+
+- One that fails again fails the job.
+- One that passes alone is flaky: it does not fail the job. It shows as a
+  warning on the run and a line in the job's summary, and the job's log keeps
+  its first failure.
+- Nothing is run again when pytest was interrupted, when a module could not be
+  imported, when a worker process crashed, or when more than ten tests failed.
+
+A green run can therefore carry warnings: read them after every push. A flaky
+test is still a defect, so fix it rather than leaving it to repeat; some earlier
+ones were races in the product that only a stalled machine exposed. A test that
+always fails beside other tests and always passes alone also counts as flaky
+here, so a warning that comes back on every run points at shared state.
+
 `ci-gate` is the one aggregator: a branch rule that requires anything should
 require only that name. Cheap preflight checks must pass before expensive jobs
 start, and the gate requires every job the preflight selected. Only jobs left

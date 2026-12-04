@@ -10,6 +10,10 @@ The defaults suit a machine with 16 GB of memory: a worker starts at about
 330 MB. Every phase runs even after one fails, each in its own directory under
 ``--basetemp``, and the exit status is nonzero when any phase failed.
 
+With ``--report-dir`` each phase keeps its output and JUnit report there, and a
+test that fails is run once more alone (``scripts/ci_pytest.py``). One that then
+passes is listed as flaky and does not fail the phase.
+
 Continuous integration spreads the suite over several machines: ``--phases``
 picks the phases one machine runs, and ``--shard K/N`` gives it shard K of N of
 the main phase, split by test file.
@@ -17,6 +21,7 @@ the main phase, split by test file.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -86,22 +91,27 @@ def main(argv: list[str] | None = None) -> int:
             listing.write_text('\n'.join(main_phase_files(*shard)) + '\n', encoding='utf-8')
             arguments = [*arguments[:-1], f'@{listing}']
         started = time.monotonic()
+        flaky = None
         if args.report_dir is None:
-            command = [sys.executable, '-m', 'pytest', '-q']
+            command = [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider']
         else:
-            command = [sys.executable, str(ROOT / 'scripts/ci_pytest.py'), str(args.report_dir.resolve() / name)]
+            # The hosted entry point keeps pytest's record of failed tests, to run each once more alone.
+            report = args.report_dir.resolve() / name
+            flaky = report.with_suffix('.flaky.json')
+            command = [sys.executable, str(ROOT / 'scripts/ci_pytest.py'), str(report)]
             if name == 'main':
                 arguments = ['--max-worker-restart=0', *arguments]
         code = subprocess.run(
-            [*command, '-p', 'no:cacheprovider', '-rfE',
-             '--basetemp', str(args.basetemp / name), *arguments],
+            [*command, '-rfE', '--basetemp', str(args.basetemp / name), *arguments],
             cwd=ROOT, env=env, check=False,
         ).returncode
-        results.append((name, code, time.monotonic() - started))
+        found = len(json.loads(flaky.read_text(encoding='utf-8'))) if flaky is not None and flaky.is_file() else 0
+        results.append((name, code, time.monotonic() - started, found))
     print()
-    for name, code, seconds in results:
-        print(f'{name:>5}: {"passed" if code == 0 else f"failed (exit {code})"} in {seconds / 60:.1f} min')
-    return 1 if any(code for _, code, _ in results) else 0
+    for name, code, seconds, found in results:
+        verdict = 'passed' if code == 0 else f'failed (exit {code})'
+        print(f'{name:>5}: {verdict}{f", {found} flaky" if found else ""} in {seconds / 60:.1f} min')
+    return 1 if any(code for _, code, _, _ in results) else 0
 
 
 if __name__ == '__main__':

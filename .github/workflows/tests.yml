@@ -22,6 +22,11 @@ name: tests
 #   wheel      the exact attested wheel installed with the compiled core,
 #              its console entry points loaded, its version reported.
 #
+# In the lint, contracts and suite jobs a test that fails is run once more
+# alone, by scripts/ci_pytest.py. One that fails again fails the job. One that
+# passes alone is flaky and does not fail it: it shows as a warning on the run
+# and a line in the job's summary (operator ruling, 2026-12-03).
+#
 # The installed-system scenarios are release work owned by
 # scripts/verify_installation.py. Every supported operating system and Python
 # version is exercised by the publish workflow on a release candidate.
