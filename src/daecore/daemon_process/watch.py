@@ -2,9 +2,11 @@
 listener fails or its lifecycle is fenced."""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from daecore.daemon_process import stop
+from daecore.exception_text import type_name
 
 
 def default_last_seen_path():
@@ -60,34 +62,41 @@ def start_heartbeat(last_seen_path: Path, cadence_sec: int = 60, stop_event=None
 _OBSERVER_UNSTARTED = object()
 
 
-class _ConfigurationObservation:
-    """Retry failed construction while retaining a successfully disabled observer."""
+class _WatcherObservation:
+    """Retry each watcher independently and report the first failure until it recovers."""
 
     def __init__(self, serving, baseline_doc):
         self.serving = serving
         self.baseline_doc = baseline_doc
         self._observer = _OBSERVER_UNSTARTED
+        self._failed: set[str] = set()
 
-    @property
-    def dispatch_scope(self):
-        if self._observer is _OBSERVER_UNSTARTED or self._observer is None:
-            return None
-        return self._observer.dispatch_scope
+    def _reconcile_corpus(self):
+        dispatch = None if self._observer is _OBSERVER_UNSTARTED or self._observer is None else self._observer.dispatch_scope
+        self.serving.watchers.reconcile_corpus(on_available=dispatch)
+
+    def _reconcile_native(self):
+        self.serving.watchers.reconcile_native_coverage()
+
+    def _observe_config(self):
+        if self._observer is _OBSERVER_UNSTARTED:
+            from daecore.server.config_observer import start_config_observer
+
+            self._observer = start_config_observer(serving=self.serving, baseline_doc=self.baseline_doc)
+        if self._observer is not None:
+            self._observer.poll()
 
     def poll(self):
-        if self._observer is _OBSERVER_UNSTARTED:
+        for name, observe in (('corpus', self._reconcile_corpus), ('native sources', self._reconcile_native),
+                              ('configuration', self._observe_config)):
             try:
-                from daecore.server.config_observer import start_config_observer
-
-                self._observer = start_config_observer(serving=self.serving, baseline_doc=self.baseline_doc)
-            except Exception:  # noqa: BLE001 - failed construction remains owed next tick
-                return
-        if self._observer is None:
-            return
-        try:
-            self._observer.poll()
-        except Exception:  # noqa: BLE001 - retain the stable-save baseline after a failed poll
-            pass
+                observe()
+            except Exception as exc:  # noqa: BLE001 - the failed observation remains owed next tick
+                if name not in self._failed:
+                    logging.getLogger(__name__).warning('Could not observe %s (%s). Will retry.', name, type_name(exc))
+                    self._failed.add(name)
+            else:
+                self._failed.discard(name)
 
 
 def start_lifecycle_watcher(pidfile, *, listener_failed, baseline_doc=None):
@@ -99,7 +108,7 @@ def start_lifecycle_watcher(pidfile, *, listener_failed, baseline_doc=None):
 
     serving = get_context()
     stop_event = _threading.Event()
-    observation = _ConfigurationObservation(serving, baseline_doc)
+    observation = _WatcherObservation(serving, baseline_doc)
 
     def _watch() -> None:
         while not stop_event.is_set():
@@ -115,23 +124,8 @@ def start_lifecycle_watcher(pidfile, *, listener_failed, baseline_doc=None):
                 return
             try:
                 with serving.request():
-                    # Root probes run in bounded helper processes, independent of
-                    # automatic sync. This tick only publishes completed samples
-                    # and dispatches work; it never visits workspace filesystems.
-                    try:
-                        watcher = serving.watchers
-                        watcher.reconcile_corpus(
-                            on_available=observation.dispatch_scope,
-                        )
-                        watcher.reconcile_native_coverage()
-                    except Exception:  # noqa: BLE001 - reconciliation must not kill the poller
-                        pass
-                    # The configuration authority rides the same one-second tick:
-                    # stable saves classify and reconcile, invalid saves pause,
-                    # absence restores from the recovery copy. A failed construction
-                    # retries on the next tick, while a poll failure keeps the observer
-                    # (and its stable-save baseline) alive. The boot path alone owns
-                    # the runtime-config stamp.
+                    # Publish completed root probes and poll the stable-save
+                    # observer. The boot path owns the runtime-config stamp.
                     observation.poll()
             except ServingClosed:
                 return

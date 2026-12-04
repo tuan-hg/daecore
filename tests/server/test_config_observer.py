@@ -87,6 +87,58 @@ def _settle(observer: ConfigObserver, ticks: int = 3) -> None:
         observer.poll()
 
 
+def test_watcher_retries_each_observation_and_reports_each_failure_once(monkeypatch, caplog, tmp_path):
+    import threading
+    from types import SimpleNamespace
+
+    from daecore.daemon_process import stop, watch
+
+    serving = serving_context()
+    callbacks = []
+    native = []
+    config_polls = []
+    starts = []
+    baseline = object()
+    dispatch = object()
+    recovered = threading.Event()
+
+    def corpus(*, on_available):
+        callbacks.append(on_available)
+        if len(callbacks) in (1, 2, 4):
+            raise PermissionError('private source')
+
+    def poll_config():
+        config_polls.append(True)
+        if len(config_polls) < 3:
+            raise ValueError('private configuration')
+        if len(config_polls) == 4:
+            recovered.set()
+
+    def construct(*, serving, baseline_doc):
+        starts.append(baseline_doc)
+        if len(starts) == 1:
+            raise OSError('private load error')
+        return SimpleNamespace(dispatch_scope=dispatch, poll=poll_config)
+
+    monkeypatch.setattr(serving.watchers, 'reconcile_corpus', corpus)
+    monkeypatch.setattr(serving.watchers, 'reconcile_native_coverage', lambda: native.append(True))
+    monkeypatch.setattr('daecore.server.config_observer.start_config_observer', construct)
+    monkeypatch.setattr(stop, 'shutdown_daemon_if_lifecycle_fenced', lambda _pidfile: False)
+    stopped = watch.start_lifecycle_watcher(tmp_path / 'daemon.pid', listener_failed=threading.Event(),
+                                            baseline_doc=baseline)
+    try:
+        assert recovered.wait(30)
+    finally:
+        stopped.set()
+    assert starts == [baseline, baseline]
+    assert callbacks == [None, None, dispatch, dispatch, dispatch]
+    assert len(native) == 5 and len(config_polls) == 4
+    warnings = [r.getMessage() for r in caplog.records if r.name == 'daecore.daemon_process.watch']
+    assert sum('observe corpus' in row for row in warnings) == 2
+    assert sum('observe configuration' in row for row in warnings) == 1
+    assert all('private' not in row for row in warnings)
+
+
 def test_a_running_configuration_rebuild_holds_its_serving_lifetime(monkeypatch):
     import threading
     from types import SimpleNamespace
