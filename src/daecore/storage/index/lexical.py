@@ -392,11 +392,15 @@ def connection_factory(connection_class, cursor_class):
                 if before_publish is not None:
                     before_publish()
                 super().commit()
-            except BaseException:
+            except BaseException as publication_error:
                 try:
                     self.rollback()
-                except Exception:  # noqa: BLE001 - the publication failure is raised; the connection is retired
-                    pass
+                except Exception as rollback_error:  # noqa: BLE001 - discard an uncertain transaction
+                    try:
+                        self.close()
+                    except Exception as close_error:  # noqa: BLE001 - preserve the original publication failure
+                        rollback_error.add_note(f'Closing the index connection also failed: {close_error}')
+                    raise publication_error from rollback_error
                 raise
 
         def rollback(self):

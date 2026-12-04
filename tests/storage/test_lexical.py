@@ -418,6 +418,30 @@ def test_native_write_failure_rolls_back_source_files_and_statistics(catalog, mo
         assert [tuple(row) for row in conn.execute(f'SELECT * FROM {name} ORDER BY 1,2')] == expected
 
 
+def test_failed_rollback_retires_the_index_connection(catalog, monkeypatch):
+    conn, path, key = catalog
+    _put(conn, 1, 'durable')
+    conn.commit()
+    _put(conn, 2, 'uncommitted')
+
+    def failed_publish():
+        raise OSError('publication failed')
+
+    def failed_rollback():
+        raise OSError('rollback failed')
+
+    monkeypatch.setattr(conn.payloads, 'rollback', failed_rollback)
+    with pytest.raises(OSError, match='publication failed'):
+        conn.commit(before_publish=failed_publish)
+    with pytest.raises(sqlcipher.ProgrammingError):
+        conn.execute('SELECT 1')
+    reader = open_db_readonly(path, encryption_key=key)
+    try:
+        assert [row[0] for row in reader.execute('SELECT atom_id FROM search_atoms')] == [1]
+    finally:
+        reader.close()
+
+
 def _commit_forced_hashes(conn, text, monkeypatch):
     from daecore.storage.index import payloads as index_payloads
 
