@@ -1,11 +1,12 @@
 """The calls a reply suggests next: one reply-level list an agent can run as written.
 
-A reply carries at most three entries. An entry for the one item a reply
-shows names that item's id; an entry for several leaves `id` out of its
-arguments, and its reason names the mark those items carry, so an entry's
-size never depends on how many items carry the mark. The list is derived
-from the reply as it is finally shown, so every size bound measures it and
-detail added or trimmed later changes it.
+A reply carries at most three entries. An entry for a mark only one shown
+item carries names that item's id, or for a listed link the record writing
+it; an entry for several leaves `id` out of its arguments, and its reason
+names the mark those items carry, so an entry's size never depends on how
+many items carry the mark. The list is derived from the reply as it is
+finally shown, so every size bound measures it and detail added or trimmed
+later changes it.
 """
 from __future__ import annotations
 
@@ -64,11 +65,20 @@ def _inspect(include: tuple[str, ...], reason: str, *, memory_id: str | None = N
 
 def items_next(items, *, first=(), left_out: bool = False) -> list[NextCall]:
     """``first``, the tool's own suggestions, then a fuller read for what the shown items leave out;
-    ``left_out`` says the reply left out some item's metadata."""
-    marks = set().union(*(_marks(item) for item in items)) if items else set()
+    ``left_out`` says the reply left out some item's metadata, without naming the item."""
+    holders: dict[str, set] = {mark: set() for mark, *_reads in _FULLER_READS}
+    for item in items or ():
+        for mark in _marks(item):
+            holders[mark].add(item.get('id', item.get('from')))
     if left_out:
-        marks.add('whole')
-    calls = [*first, *(_inspect(include, several) for mark, include, several, _one in _FULLER_READS if mark in marks)]
+        holders['whole'].add(None)
+    calls = list(first)
+    for mark, include, several, one in _FULLER_READS:
+        ids = holders[mark]
+        if len(ids) == 1 and None not in ids:
+            calls.append(_inspect(include, one, memory_id=next(iter(ids))))
+        elif ids:
+            calls.append(_inspect(include, several))
     return calls[:NEXT_LIMIT]
 
 
