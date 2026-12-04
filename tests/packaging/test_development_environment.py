@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import importlib.metadata
 import json
+import subprocess
+import sys
 import tomllib
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -74,6 +76,20 @@ def _core_bills() -> list[dict]:
 def test_declared_dependencies_hold_in_this_interpreter() -> None:
     problems = unsatisfied(_declared())
     assert not problems, 'the environment is out of date with pyproject.toml: ' + '; '.join(problems)
+
+
+def test_cpu_inference_from_the_development_setup(tmp_path) -> None:
+    from daecore.package_install import runtime_executable
+
+    python = Path(sys.executable)
+    if sys.prefix == sys.base_prefix:
+        # Some CI runners install the test dependencies in the base interpreter.
+        import venv
+        venv.EnvBuilder(system_site_packages=True).create(tmp_path / 'dev')
+        python = runtime_executable(tmp_path / 'dev', 'python')
+    result = subprocess.run([str(python), str(ROOT / 'scripts' / 'prepare_dev_accelerator.py'),
+                             '--accelerator', 'cpu'], cwd=tmp_path, check=True, capture_output=True, text=True)
+    assert result.stdout.strip() == f'{python}: CPUExecutionProvider verified'
 
 
 @pytest.mark.smoke

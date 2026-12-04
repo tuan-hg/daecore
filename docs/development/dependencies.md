@@ -124,8 +124,22 @@ development interpreter:
    uv pip install --python <interpreter> --group runtime --group dev
    ```
 
+3. Prepare acceleration and check the providers in that same environment:
+
+   ```text
+   <interpreter> scripts/prepare_dev_accelerator.py
+   ```
+
+   The command uses the hardware selection and locked accelerator packages
+   that Daecore ships. It executes a small model on the selected GPU and
+   separately on the CPU. On a CPU-only machine it checks the CPU. Pass
+   `--accelerator cpu` to run just the CPU check in an existing GPU environment.
+   Source runs use the execution profile recorded in their Daecore home.
+   An empty home starts on CPU. For GPU benchmarks, use an isolated home
+   with a verified GPU profile.
+
 The smoke gate's environment test should then pass. For a new Python minor,
-create the environment with that interpreter first, then run both steps.
+create the environment with that interpreter first, then repeat these steps.
 
 ## Related pages
 

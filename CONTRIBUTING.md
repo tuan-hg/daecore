@@ -25,16 +25,22 @@ clone of the repository:
 
 ```text
 uv venv --managed-python --seed --python 3.14
-uv pip install --require-hashes -r src/daecore/_release/core.lock -r src/daecore/_release/runtime.lock -r .github/ci-dev.lock
+uv pip install --require-hashes -r src/daecore/_release/runtime.lock -r .github/ci-dev.lock
+uv pip install --no-deps ./core
 uv pip install --no-deps --build-constraint .github/ci-dev.lock -e .
+uv run --no-sync python scripts/prepare_dev_accelerator.py
 ```
 
-These install the locked dependencies the tests run with, including the
-published compiled core, into `.venv`. Activate it as `uv venv` prints before
+These install the locked dependencies and build this checkout's compiled
+core into `.venv`. The [core build guide](core/README.md#prerequisites) lists the
+required build tools. Activate the venv as `uv venv` prints before
 running the commands below. uv's own Python builds can load SQLite extensions,
 which the compiled core needs on macOS, and `--seed` adds pip, which some tests
-use. Changing the core itself means building it from `core/`, which
-[core/README.md](core/README.md) describes.
+use.
+
+The last command checks the machine's hardware and runs a small inference on
+the CPU and the selected accelerator. A machine with a supported GPU can
+exercise both in the same venv. On a CPU-only machine it checks CPU inference.
 
 ## Making a change
 
