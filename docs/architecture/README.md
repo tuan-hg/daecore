@@ -9,6 +9,8 @@ ranking while keeping its identity and source visible. Start with
 Continue with the deep dives on [storage](storage.md),
 [documents](documents.md), [discovery](discovery.md) and [chunking](chunking.md).
 
+**On this page:** [Running parts](#the-parts-of-a-running-installation) · [Agent to service](#from-your-agent-to-the-service) · [Scope](#scope-belongs-to-each-request) · [Service lifetime](#the-service-starts-on-demand-and-stops-when-idle) · [Updates](#an-update-never-pulls-a-runtime-from-under-a-process) · [Settings and packages](#settings-and-packages) · [Shared owners](#shared-owners)
+
 ## The parts of a running installation
 
 <picture>
@@ -40,162 +42,161 @@ Continue with the deep dives on [storage](storage.md),
   system confines: it reads only its own program files and, on Windows, what
   the system grants to every app; it cannot write files, reach the network or
   start a process; and it has a time limit for each document and a 512 MiB
-  memory limit. Daecore checks these protections on the running system and
-  decodes nothing while one fails. Windows is the tested platform; on Linux
-  and macOS the confinement may work but has not been fully tested.
+  memory limit. Windows is the tested platform; on Linux and macOS the
+  confinement may work but has not been fully tested.
 - **The stores.** Saved memory lives in one encrypted store and is the source
   of truth for what agents saved. The index is encrypted too. It holds passages
   from your files and a searchable copy of saved memory, and it can be rebuilt;
   saved memory cannot. [Storage and recovery](storage.md#which-files-own-the-data)
   covers both.
 
+Setup and update check the decoder's sandbox. The service checks it again on the
+running system and, in the background, repairs the decoder's private copy of its
+program and that copy's access rights. While
+a protection cannot be confirmed, Daecore decodes nothing: passages read earlier
+stay searchable, new or changed documents wait, and Doctor reports the cause.
+The command line and the service apply the same checks, and the installation
+keeps the selected runtime pinned while its decoder is in use.
+
 ## From your agent to the service
 
-The standard host connection uses a small relay between the host's MCP stream
-and the daemon. The relay discovers the service's capabilities, forwards
-requests and stamps its launch directory on them. It avoids loading the
-compiled search and model libraries, allowing that connection process to survive
-replacement of the managed runtime. The daemon owns the actual tools and their
-serving resources; the relay does not implement a second memory store or search
-pipeline.
+The relay stands between the agent app's MCP stream and the service. It
+discovers the service's tools, forwards each request and stamps it with the
+folder the relay was started in, which is how a request selects its workspace.
+It loads none of the compiled search and model libraries, which is what lets it
+survive an update to the managed runtime. The service owns the tools and
+everything they use; the relay keeps no memory store or search pipeline of its
+own.
 
-Launchers and the application share a standard-library-only runtime admission
-module. Each enrolled managed process holds its environment through process exit, and
-launchers pass that protection into children before Python starts. Cleanup
-can retire an environment only after those users and its recovery references
-have ended. The standalone launcher copies are generated from the same owner.
-
-An application factory receives fixed agent capabilities from its caller before
-registering the public tools and checking the public inventory. The shared
-capability value lives in `agent_use`; each application owns its argument
-validators, descriptions, instructions and discovery resources. Constructing a
-second application cannot change the first one's contract. Tool handlers
-validate requests and call the shared read or memory services. This keeps the advertised interface
-connected to the implementation without making every internal helper a public
-tool. Use the generated [MCP reference](../reference/mcp-tools.md) for arguments and
-responses, and the [CLI reference](../reference/cli.md) for command syntax.
-
-The dependency-free `link_contract` module owns link kinds, directions and
-citation-condition names shared by filters and tools. Graph links retain their
-writer and target identities; traversal steps separately describe the direction
-and item followed from a selected file, heading, passage or memory. Map walks,
-root counts and detailed inspection consume that same traversal context.
-
-The `read_vocabulary` module is the one list of what exact reads select and
-group by: each field with its shape, the kinds of record that carry it and its
-allowed values. The filter compiler, the grouping dimensions and the argument
-types served to agents are built from those rows, so a field is declared once. It also names
-the keys of a request. One compiler under `server/reads` turns a written
-request into the selection, order, grouping and optional parts that a list or
-a count reads, for agents and for programs such as memory health alike.
-
-## A shared serving lifetime
-
-One serving context owns the searcher, model resources, memory store, file
-watchers and background memory publication work. Resources can be prepared
-lazily or warmed outside a request. If a required search component is still
-cold, the service can report a retryable warm-up condition; an unavailable
-reranker can instead permit the documented search fallback. A listening process
-is therefore not, by itself, proof that every read path is ready.
-
-The daemon's lifetime follows authenticated attachments and work in progress.
-After the final attachment ends and work finishes, an idle grace period allows
-it to stop. The keep-running setting can retain it after a demand start. On
-shutdown, the serving context stops watchers and new work, waits for accepted
-work to finish, then stops the publication worker and closes owned resources.
-Cleanup failures are reported and retained for another close attempt instead of
-being treated as completed shutdown.
+When the service starts, it registers the public tools from one fixed
+description of what agents may do, then checks them against the published
+inventory, so the tools an agent sees always match the implementation. Each tool
+validates its arguments and calls the shared read or memory services; internal
+helpers never become tools. The generated [MCP reference](../reference/mcp-tools.md)
+lists every argument and reply, and the [CLI reference](../reference/cli.md)
+gives command syntax.
 
 ## Scope belongs to each request
 
-The request's working directory selects the deepest matching registered
-workspace by default. Explicit workspace selectors can widen document searches
-when needed. There is no daemon-wide “current workspace” borrowed from whichever
-host connected first. Two hosts can share the daemon while keeping their
-document scopes separate. If a usable workspace cannot be resolved, document
-search is excluded with a notice rather than silently widened. A readable,
-empty registry is a normal memory-only setup: it selects no documents and
-needs no unresolved-workspace notice.
+By default, the folder a request comes from selects the deepest registered
+workspace that contains it. A request can name workspaces explicitly to widen a
+document search. There is no service-wide "current workspace" borrowed from
+whichever agent app connected first, so two apps can share the service while
+keeping their document scopes separate.
 
-Saved memory is installation-wide. Its originating workspace is attribution,
-not a visibility boundary or ranking boost. Imported memory has additional
-source-consent checks, and retired or otherwise ineligible records are excluded
-before search selection. These distinctions let a reusable decision travel
-across workspaces without treating every document in every workspace as part of
-every query.
+- If no usable workspace can be resolved, document search is left out with a
+  notice rather than silently widened.
+- A readable, empty workspace registry is a normal memory-only setup: it selects
+  no documents and needs no such notice.
 
-## Settings and package boundaries
+Saved memory is installation-wide. The workspace a memory was saved from is
+attribution, not a visibility boundary or a ranking boost. Imported memory also
+passes source-consent checks, and retired or otherwise ineligible records are
+excluded before search selects anything. A reusable decision therefore travels
+across workspaces, without every document in every workspace joining every
+query.
 
-The dependency-free `runtime_contracts` module owns accelerator mode names,
-runtime pins and repair commands shared by setup, update, inference and Doctor.
-Hardware probes and execution-profile selection remain in inference.
+## The service starts on demand and stops when idle
 
-Document extraction owns decoding and source locations. Its providers
-run in a confined child shared by a workspace batch. Setup and update verify the
-reader's operating-system sandbox. The daemon repairs its enrollment in the
-background. While the reader is unavailable, previously indexed passages stay
-searchable, new or changed documents wait, and Doctor reports the cause.
-The installation pins the selected runtime while its reader is active. CLI
-commands and the background daemon share the same activation and level checks.
-The parent sends captured bytes and reads the
-numbered replies through pipes. The native document reader validates each
-decoded document and passes its text and structure to ingestion for indexing.
-The extraction package uses the shared process and work-lifetime
-helpers, while byte-capture limits remain
-in the low-level input-budget module. Source resolution propagates decoder
-failures so an incomplete discovery pass cannot replace existing indexed content.
+One serving context owns the searcher, the model resources, the memory store,
+the file watchers and the background work that publishes saved memory to the
+index. Resources can load on first use or warm up before a request arrives.
+While a required search part is still loading, a request can get a retryable
+warm-up reply; when only the reranker is unavailable, search can use its
+[documented fallback](search.md#rerank-when-the-selected-profile-supports-it).
+A service that accepts connections is therefore not, on its own, proof that
+every read is ready.
 
-The installation settings file controls service and workspace source policy;
-the workspace registry records registered locations. The running service uses
-its resolved configuration rather than the directory that happened to launch
-it. Ordinary configuration reads can use a validated last-accepted copy when an
-edited file is invalid. Operations that must check the active file exactly,
-such as update, refuse the invalid file instead. With no usable configuration,
-the error is reported rather than silently replacing established settings with
-defaults. See [settings and workspace sources](../configuring.md).
+The service stays up while an authenticated connection is open or accepted work
+is running. Once the last connection ends and its work finishes, an idle grace
+period lets it stop; `[daemon] keep_running` keeps a service started on demand
+running instead. On shutdown it stops the watchers and new work, waits for
+accepted work to finish, then stops the publication worker and closes what it
+owns. A failure while closing is reported and kept for another attempt, never
+treated as a completed shutdown.
 
-The Python application package owns the CLI, MCP application and coordination
-of search and memory work. Its matching `daecore-core` companion supplies compiled
-storage and retrieval components, and starts the decoder inside the operating
-system's sandbox. The relay is kept separate from those compiled dependencies. Within the application, the saved memory record and its history
-are distinct from the search entry published from them: a completed save can
-precede search visibility, and current-record checks prevent stale search
-entries from reviving retired memory.
+## An update never pulls a runtime from under a process
 
-One base module owns content-free stage timings. Storage reader acquisition,
-retrieval stages and model admission share its collector for a tool call, and the
-tool guard carries that collector into its worker. Each file update has a collector
-of its own for its stages, from opening the index to writing the file's passages.
-Health reports the bounded process windows. Timings do not change storage, ranking
-or execution admission.
+An update installs a new managed runtime beside the running one. The launchers
+and the application share one standard-library module that enrolls each new
+runtime before its first process starts and tracks which processes use it.
+Every managed process holds the runtime it started from until it exits, and a
+launcher passes that hold to its child before Python starts, so the child is
+never unprotected. Cleanup retires an old runtime only after those processes
+have ended and no recovery record still refers to it. The standalone launcher
+copies are generated from the same module.
 
-Captured evidence dates share their vocabulary and calendar display in
-`evidence_dates`. That owner reads no storage or memory state. Memory's origin
-rules choose its source-written or save time; source projection keeps file and
-passage observation clocks bound to their own bytes. Readers carry those facts
-with their captured text instead of looking them up again while rendering.
+## Settings and packages
 
-Workspace name observations reuse discovery's traversal and ignore rules and
-the parser's declared-source membership. The scheduler invokes `retrieval.name_scan`
-in the background; `storage.index.name_inventory` owns its encrypted file cache
-and completion records. `name_presence` owns code-file eligibility and exact
-matching, while `named_references` extracts candidates from written memory.
-Incomplete scans supply no absence evidence. These observations do not change
-search ranking or recall returns.
+The installation settings file controls the service and each workspace's source
+rules; the workspace registry records where the workspaces are. The running
+service uses its resolved configuration, not the folder that happened to start
+it.
 
-Disk admission shares one standard-library-only helper for free-space
-observations and requirements grouped by volume. Each operation owns its
-required bytes, safety margin and response to missing capacity information.
-An incomplete estimate cannot prove that the work fits, and an observation
-does not reserve space against other writers.
+- Ordinary reads can use a validated copy of the last accepted settings when an
+  edited file is invalid.
+- Operations that must check the active file exactly, such as update, refuse an
+  invalid file instead.
+- With no usable configuration, the error is reported rather than replacing your
+  established settings with defaults.
 
-Scheduled and pressure-triggered cleanup share the same artifact owners,
-including model downloads. A known shortfall permits one eligible cleanup pass
-and a fresh measurement, only under the caller's admitted deletion authority.
-Read-only checks and offline phases that forbid deletion refuse the shortage.
-Checkpoint source capture, publication and update rollback copies assess their
-own additional allocation before copying. Existing recovery material remains
-protected and already contributes to the volume's observed used space.
+[Settings and workspace sources](../configuring.md) lists every setting and
+when it takes effect.
+
+The Python application package owns the command line, the MCP application and
+the coordination of search and memory work. Its matching `daecore-core` package
+supplies the compiled storage and retrieval components and starts the decoder
+inside the operating system's sandbox. The relay stays free of both. Within the
+application, a saved memory record and its history are kept apart from the
+search entry published from them: a save can finish before it is searchable,
+and a check against the current record stops a stale search entry from bringing
+back a retired memory.
+
+## Shared owners
+
+A few small modules each own one rule that several parts share, so a change to
+that rule lands in one place:
+
+| Owner | What it owns |
+|---|---|
+| `runtime_contracts` | Accelerator mode names, runtime pins and the repair commands that setup, update, inference and Doctor share. Hardware probes and the choice of execution profile stay in inference. |
+| `agent_use` | The fixed description of what agents may do. Each MCP application receives it before registering its tools, so building a second application cannot change the first one's contract. |
+| `link_contract` | Link kinds, directions and citation-condition names, shared by filters and tools. Links keep their writer's and target's identities, and a walk records the direction and item it followed from each file, heading, passage or memory. |
+| `read_vocabulary` | What exact reads select and group by: each field's shape, the records that carry it and its allowed values. The filter compiler, the grouping dimensions and the argument types agents see are all built from it. |
+| `server/reads` | One compiler that turns a written request into the selection, order, grouping and optional parts of a list or a count, for agents and for programs such as memory health alike. |
+| `stage_timings` | Content-free stage times for a tool call or a file update. |
+| `evidence_dates` | The vocabulary and calendar display of evidence dates. It reads no stored state. |
+| `disk_capacity` | Free-space readings grouped by volume. Each operation sets its own requirement, margin and response to missing information. |
+| `artifact_cleanup` | Scheduled and low-space cleanup, model downloads included. |
+
+**Stage times.** A tool call records how long it waited for a worker, a reader
+and the model queue, and how long query embedding, search, reranking and its
+reply took. A recall also records how many forms of the question it searched.
+The times go into the call's record in `mcp_events.jsonl` and into a rolling
+window that `health` reports, with no query text. A file update records its own
+stages, from opening the index to writing the file's passages. Timings never
+change storage, ranking or which work is admitted.
+
+**Dates.** Memory's origin rules choose its source-written or save time, and a
+file's and its passages' dates come from the bytes that were read. Readers carry
+these dates with the text they captured instead of looking them up again.
+
+**Code names.** In the background, Daecore notes which file and code names each
+workspace holds, so it can flag a saved memory whose named code has disappeared.
+The scan (`retrieval.name_scan`) reuses discovery's walk and ignore rules and
+keeps an encrypted cache (`storage.index.name_inventory`). `name_presence`
+decides which code files count and matches names exactly, and
+`named_references` finds candidate names in memory text. An incomplete scan
+proves no name absent, and these observations never change search ranking or
+recall returns.
+
+**Disk space.** An incomplete estimate cannot prove that work fits, and a reading
+does not reserve space against other writers. A known shortfall allows one
+eligible cleanup pass and a fresh reading, only where the caller may delete;
+read-only checks and offline phases that forbid deletion refuse the shortfall
+instead. Checkpoints, index publication and update rollback copies each check
+their own extra space before copying, and existing recovery material stays
+protected.
 
 For setup and daily use, follow [first use](../quickstart.md) and
 [ongoing use](../usage.md). The [environment reference](../reference/environment.md)

@@ -295,7 +295,7 @@ new settings stay optional.
   when a rebuild is required.
 - [Environment variables](reference/environment.md): temporary troubleshooting
   and process controls.
-- [Architecture](architecture/README.md#settings-and-package-boundaries): how the
+- [Architecture](architecture/README.md#settings-and-packages): how the
   service reads settings, and when it uses the last accepted copy.
 - [Documents and indexing](architecture/documents.md#declared-sources-and-discovery-take-different-routes):
   how a declared source and discovery each reach a file.
