@@ -1,99 +1,126 @@
-<svg xmlns="http://www.w3.org/2000/svg" class="rich-terminal" viewBox="0 0 854 391.59999999999997" width="854" height="391.59999999999997">
+<svg xmlns="http://www.w3.org/2000/svg" class="rich-terminal" viewBox="0 0 854 562.4" width="854" height="562.4">
     
     <style>
 
     
     
 
-    .terminal-1438519735-matrix {
+    .terminal-1082110880-matrix {
         font-family: Consolas, "Liberation Mono", monospace;
         font-size: 20px;
         line-height: 24.4px;
         font-variant-east-asian: full-width;
     }
 
-    .terminal-1438519735-title {
+    .terminal-1082110880-title {
         font-size: 18px;
         font-weight: bold;
         font-family: arial;
     }
 
-    .terminal-1438519735-r1 { fill: #00656b }
-.terminal-1438519735-r2 { fill: #16281f }
-.terminal-1438519735-r3 { fill: #16281f;font-weight: bold }
-.terminal-1438519735-r4 { fill: #59685e }
-.terminal-1438519735-r5 { fill: #287545;font-weight: bold }
+    .terminal-1082110880-r1 { fill: #59685e }
+.terminal-1082110880-r2 { fill: #16281f }
+.terminal-1082110880-r3 { fill: #16281f;font-weight: bold }
+.terminal-1082110880-r4 { fill: #287545 }
     </style>
 
     <defs>
-    <clipPath id="terminal-1438519735-clip-terminal">
-      <rect x="0" y="0" width="835.0" height="340.59999999999997" />
+    <clipPath id="terminal-1082110880-clip-terminal">
+      <rect x="0" y="0" width="835.0" height="511.4" />
     </clipPath>
-    <clipPath id="terminal-1438519735-line-0">
+    <clipPath id="terminal-1082110880-line-0">
     <rect x="0" y="1.5" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-1438519735-line-1">
+<clipPath id="terminal-1082110880-line-1">
     <rect x="0" y="25.9" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-1438519735-line-2">
+<clipPath id="terminal-1082110880-line-2">
     <rect x="0" y="50.3" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-1438519735-line-3">
+<clipPath id="terminal-1082110880-line-3">
     <rect x="0" y="74.7" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-1438519735-line-4">
+<clipPath id="terminal-1082110880-line-4">
     <rect x="0" y="99.1" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-1438519735-line-5">
+<clipPath id="terminal-1082110880-line-5">
     <rect x="0" y="123.5" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-1438519735-line-6">
+<clipPath id="terminal-1082110880-line-6">
     <rect x="0" y="147.9" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-1438519735-line-7">
+<clipPath id="terminal-1082110880-line-7">
     <rect x="0" y="172.3" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-1438519735-line-8">
+<clipPath id="terminal-1082110880-line-8">
     <rect x="0" y="196.7" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-1438519735-line-9">
+<clipPath id="terminal-1082110880-line-9">
     <rect x="0" y="221.1" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-1438519735-line-10">
+<clipPath id="terminal-1082110880-line-10">
     <rect x="0" y="245.5" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-1438519735-line-11">
+<clipPath id="terminal-1082110880-line-11">
     <rect x="0" y="269.9" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-1438519735-line-12">
+<clipPath id="terminal-1082110880-line-12">
     <rect x="0" y="294.3" width="836" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-1082110880-line-13">
+    <rect x="0" y="318.7" width="836" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-1082110880-line-14">
+    <rect x="0" y="343.1" width="836" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-1082110880-line-15">
+    <rect x="0" y="367.5" width="836" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-1082110880-line-16">
+    <rect x="0" y="391.9" width="836" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-1082110880-line-17">
+    <rect x="0" y="416.3" width="836" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-1082110880-line-18">
+    <rect x="0" y="440.7" width="836" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-1082110880-line-19">
+    <rect x="0" y="465.1" width="836" height="24.65" />
             </clipPath>
     </defs>
 
-    <rect fill="#f5f3ed" stroke="rgba(255,255,255,0.35)" stroke-width="1" x="1" y="1" width="852" height="389.59999999999997" rx="8" /><text class="terminal-1438519735-title" fill="#16281f" text-anchor="middle" x="426" y="27">Add documents</text>
+    <rect fill="#f5f3ed" stroke="#d5d0c3" stroke-width="1" x="1" y="1" width="852" height="560.4" rx="8" /><text class="terminal-1082110880-title" fill="#16281f" text-anchor="middle" x="426" y="27">Add documents</text>
             <g transform="translate(26,22)">
             
             
             
             </g>
         
-    <g transform="translate(9, 41)" clip-path="url(#terminal-1438519735-clip-terminal)">
+    <g transform="translate(9, 41)" clip-path="url(#terminal-1082110880-clip-terminal)">
     
-    <g class="terminal-1438519735-matrix">
-    <text class="terminal-1438519735-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0" y="20" clip-path="url(#terminal-1438519735-line-0)">$ daecore add "C:/projects/cedar"</text><text class="terminal-1438519735-r2" x="836.0" y="20" clip-path="url(#terminal-1438519735-line-0)">
-</text><text class="terminal-1438519735-r2" x="836.0" y="44.4" clip-path="url(#terminal-1438519735-line-1)">
-</text><text class="terminal-1438519735-r3" x="33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0" y="68.8" clip-path="url(#terminal-1438519735-line-2)">Adding C:\projects\cedar</text><text class="terminal-1438519735-r2" x="836.0" y="68.8" clip-path="url(#terminal-1438519735-line-2)">
-</text><text class="terminal-1438519735-r2" x="836.0" y="93.2" clip-path="url(#terminal-1438519735-line-3)">
-</text><text class="terminal-1438519735-r3" x="33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0" y="117.6" clip-path="url(#terminal-1438519735-line-4)">Workspace</text><text class="terminal-1438519735-r2" x="836.0" y="117.6" clip-path="url(#terminal-1438519735-line-4)">
-</text><text class="terminal-1438519735-r4" x="33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="142" clip-path="url(#terminal-1438519735-line-5)">  workspace  </text><text class="terminal-1438519735-r2" x="176.0 187.0 198.0 209.0 220.0" y="142" clip-path="url(#terminal-1438519735-line-5)">cedar</text><text class="terminal-1438519735-r2" x="836.0" y="142" clip-path="url(#terminal-1438519735-line-5)">
-</text><text class="terminal-1438519735-r4" x="33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="166.4" clip-path="url(#terminal-1438519735-line-6)">       root  </text><text class="terminal-1438519735-r2" x="176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0" y="166.4" clip-path="url(#terminal-1438519735-line-6)">C:\projects\cedar</text><text class="terminal-1438519735-r2" x="836.0" y="166.4" clip-path="url(#terminal-1438519735-line-6)">
-</text><text class="terminal-1438519735-r4" x="33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="190.8" clip-path="url(#terminal-1438519735-line-7)">  documents  </text><text class="terminal-1438519735-r2" x="176.0 187.0 198.0" y="190.8" clip-path="url(#terminal-1438519735-line-7)">781</text><text class="terminal-1438519735-r2" x="836.0" y="190.8" clip-path="url(#terminal-1438519735-line-7)">
-</text><text class="terminal-1438519735-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0" y="215.2" clip-path="url(#terminal-1438519735-line-8)">Register 'cedar' and build its corpus? [y/N] y</text><text class="terminal-1438519735-r2" x="836.0" y="215.2" clip-path="url(#terminal-1438519735-line-8)">
-</text><text class="terminal-1438519735-r1" x="33.0" y="239.6" clip-path="url(#terminal-1438519735-line-9)">·</text><text class="terminal-1438519735-r2" x="44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0" y="239.6" clip-path="url(#terminal-1438519735-line-9)"> Approval </text><text class="terminal-1438519735-r4" x="154.0 165.0" y="239.6" clip-path="url(#terminal-1438519735-line-9)">— </text><text class="terminal-1438519735-r4" x="176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0" y="239.6" clip-path="url(#terminal-1438519735-line-9)">interactive approval granted</text><text class="terminal-1438519735-r2" x="836.0" y="239.6" clip-path="url(#terminal-1438519735-line-9)">
-</text><text class="terminal-1438519735-r2" x="11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0" y="264" clip-path="url(#terminal-1438519735-line-10)">  Workspace registered</text><text class="terminal-1438519735-r2" x="836.0" y="264" clip-path="url(#terminal-1438519735-line-10)">
-</text><text class="terminal-1438519735-r2" x="11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0" y="288.4" clip-path="url(#terminal-1438519735-line-11)">  Workspace files indexed</text><text class="terminal-1438519735-r2" x="836.0" y="288.4" clip-path="url(#terminal-1438519735-line-11)">
-</text><text class="terminal-1438519735-r5" x="33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0" y="312.8" clip-path="url(#terminal-1438519735-line-12)">✓ Workspace ready</text><text class="terminal-1438519735-r4" x="231.0 242.0" y="312.8" clip-path="url(#terminal-1438519735-line-12)">— </text><text class="terminal-1438519735-r4" x="253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0" y="312.8" clip-path="url(#terminal-1438519735-line-12)">8,701 chunks in workspace 'cedar'</text><text class="terminal-1438519735-r2" x="836.0" y="312.8" clip-path="url(#terminal-1438519735-line-12)">
+    <g class="terminal-1082110880-matrix">
+    <text class="terminal-1082110880-r1" x="0.0 11.0" y="20" clip-path="url(#terminal-1082110880-line-0)">$ </text><text class="terminal-1082110880-r2" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0" y="20" clip-path="url(#terminal-1082110880-line-0)">daecore add "C:/projects/cedar"</text><text class="terminal-1082110880-r2" x="836.0" y="20" clip-path="url(#terminal-1082110880-line-0)">
+</text><text class="terminal-1082110880-r2" x="836.0" y="44.4" clip-path="url(#terminal-1082110880-line-1)">
+</text><text class="terminal-1082110880-r3" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0" y="68.8" clip-path="url(#terminal-1082110880-line-2)">Adding C:\projects\cedar</text><text class="terminal-1082110880-r2" x="836.0" y="68.8" clip-path="url(#terminal-1082110880-line-2)">
+</text><text class="terminal-1082110880-r2" x="836.0" y="93.2" clip-path="url(#terminal-1082110880-line-3)">
+</text><text class="terminal-1082110880-r3" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0" y="117.6" clip-path="url(#terminal-1082110880-line-4)">Workspace</text><text class="terminal-1082110880-r2" x="836.0" y="117.6" clip-path="url(#terminal-1082110880-line-4)">
+</text><text class="terminal-1082110880-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="142" clip-path="url(#terminal-1082110880-line-5)">     workspace  </text><text class="terminal-1082110880-r2" x="176.0 187.0 198.0 209.0 220.0" y="142" clip-path="url(#terminal-1082110880-line-5)">cedar</text><text class="terminal-1082110880-r2" x="836.0" y="142" clip-path="url(#terminal-1082110880-line-5)">
+</text><text class="terminal-1082110880-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="166.4" clip-path="url(#terminal-1082110880-line-6)">          root  </text><text class="terminal-1082110880-r2" x="176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0" y="166.4" clip-path="url(#terminal-1082110880-line-6)">C:\projects\cedar</text><text class="terminal-1082110880-r2" x="836.0" y="166.4" clip-path="url(#terminal-1082110880-line-6)">
+</text><text class="terminal-1082110880-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="190.8" clip-path="url(#terminal-1082110880-line-7)">    provenance  </text><text class="terminal-1082110880-r2" x="176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0" y="190.8" clip-path="url(#terminal-1082110880-line-7)">no git provenance</text><text class="terminal-1082110880-r2" x="836.0" y="190.8" clip-path="url(#terminal-1082110880-line-7)">
+</text><text class="terminal-1082110880-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="215.2" clip-path="url(#terminal-1082110880-line-8)">       sources  </text><text class="terminal-1082110880-r2" x="176.0" y="215.2" clip-path="url(#terminal-1082110880-line-8)">1</text><text class="terminal-1082110880-r2" x="836.0" y="215.2" clip-path="url(#terminal-1082110880-line-8)">
+</text><text class="terminal-1082110880-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="239.6" clip-path="url(#terminal-1082110880-line-9)">     documents  </text><text class="terminal-1082110880-r2" x="176.0 187.0 198.0" y="239.6" clip-path="url(#terminal-1082110880-line-9)">781</text><text class="terminal-1082110880-r2" x="836.0" y="239.6" clip-path="url(#terminal-1082110880-line-9)">
+</text><text class="terminal-1082110880-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="264" clip-path="url(#terminal-1082110880-line-10)">  agent memory  </text><text class="terminal-1082110880-r2" x="176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0 737.0 748.0 759.0 770.0" y="264" clip-path="url(#terminal-1082110880-line-10)">Claude Code memory for this folder connects at the next</text><text class="terminal-1082110880-r2" x="836.0" y="264" clip-path="url(#terminal-1082110880-line-10)">
+</text><text class="terminal-1082110880-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0 737.0 748.0 759.0 770.0" y="288.4" clip-path="url(#terminal-1082110880-line-11)">                sync, unless you disconnected it or left it unticked in</text><text class="terminal-1082110880-r2" x="836.0" y="288.4" clip-path="url(#terminal-1082110880-line-11)">
+</text><text class="terminal-1082110880-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0" y="312.8" clip-path="url(#terminal-1082110880-line-12)">                setup</text><text class="terminal-1082110880-r2" x="836.0" y="312.8" clip-path="url(#terminal-1082110880-line-12)">
+</text><text class="terminal-1082110880-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0" y="337.2" clip-path="url(#terminal-1082110880-line-13)">Register 'cedar' and build its corpus? [y/N] y</text><text class="terminal-1082110880-r2" x="836.0" y="337.2" clip-path="url(#terminal-1082110880-line-13)">
+</text><text class="terminal-1082110880-r1" x="22.0" y="361.6" clip-path="url(#terminal-1082110880-line-14)">·</text><text class="terminal-1082110880-r2" x="33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0" y="361.6" clip-path="url(#terminal-1082110880-line-14)"> Approval </text><text class="terminal-1082110880-r1" x="143.0 154.0" y="361.6" clip-path="url(#terminal-1082110880-line-14)">— </text><text class="terminal-1082110880-r1" x="165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0" y="361.6" clip-path="url(#terminal-1082110880-line-14)">interactive approval granted</text><text class="terminal-1082110880-r2" x="836.0" y="361.6" clip-path="url(#terminal-1082110880-line-14)">
+</text><text class="terminal-1082110880-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0" y="386" clip-path="url(#terminal-1082110880-line-15)">  Workspace registered</text><text class="terminal-1082110880-r2" x="836.0" y="386" clip-path="url(#terminal-1082110880-line-15)">
+</text><text class="terminal-1082110880-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0" y="410.4" clip-path="url(#terminal-1082110880-line-16)">  cedar </text><text class="terminal-1082110880-r1" x="88.0 99.0" y="410.4" clip-path="url(#terminal-1082110880-line-16)">— </text><text class="terminal-1082110880-r1" x="110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0" y="410.4" clip-path="url(#terminal-1082110880-line-16)">781 files indexed</text><text class="terminal-1082110880-r2" x="836.0" y="410.4" clip-path="url(#terminal-1082110880-line-16)">
+</text><text class="terminal-1082110880-r2" x="836.0" y="434.8" clip-path="url(#terminal-1082110880-line-17)">
+</text><text class="terminal-1082110880-r4" x="0.0" y="459.2" clip-path="url(#terminal-1082110880-line-18)">✓</text><text class="terminal-1082110880-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0" y="459.2" clip-path="url(#terminal-1082110880-line-18)">Workspace ready</text><text class="terminal-1082110880-r2" x="836.0" y="459.2" clip-path="url(#terminal-1082110880-line-18)">
+</text><text class="terminal-1082110880-r1" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0" y="483.6" clip-path="url(#terminal-1082110880-line-19)">8,701 passages in workspace 'cedar'</text><text class="terminal-1082110880-r2" x="836.0" y="483.6" clip-path="url(#terminal-1082110880-line-19)">
 </text>
-    <path d="M5.5 62.5H11.0M5.5 62.5V74.7" fill="none" stroke="#00656b" stroke-width="1.4" stroke-linecap="square" /><path d="M5.5 86.9V74.7M5.5 86.9V99.10000000000001" fill="none" stroke="#59685e" stroke-width="1.4" stroke-linecap="square" /><path d="M5.5 111.3V99.1M5.5 111.3V123.5" fill="none" stroke="#59685e" stroke-width="1.4" stroke-linecap="square" /><path d="M5.5 135.7V123.5M5.5 135.7V147.9" fill="none" stroke="#59685e" stroke-width="1.4" stroke-linecap="square" /><path d="M5.5 160.1V147.9M5.5 160.1V172.3" fill="none" stroke="#59685e" stroke-width="1.4" stroke-linecap="square" /><path d="M5.5 184.5V172.3M5.5 184.5V196.70000000000002" fill="none" stroke="#59685e" stroke-width="1.4" stroke-linecap="square" /><path d="M5.5 233.29999999999998V221.1M5.5 233.29999999999998V245.5" fill="none" stroke="#59685e" stroke-width="1.4" stroke-linecap="square" /><path d="M5.5 257.7V245.5M5.5 257.7V269.9" fill="none" stroke="#59685e" stroke-width="1.4" stroke-linecap="square" /><path d="M5.5 282.09999999999997V269.9M5.5 282.09999999999997V294.29999999999995" fill="none" stroke="#59685e" stroke-width="1.4" stroke-linecap="square" /><path d="M5.5 306.5V294.3M5.5 306.5H11.0" fill="none" stroke="#287545" stroke-width="1.4" stroke-linecap="square" /></g>
+    </g>
     </g>
 </svg>

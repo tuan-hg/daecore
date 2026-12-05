@@ -21,8 +21,12 @@ from rich.terminal_theme import TerminalTheme
 from rich.text import Text
 
 from daecore import term
-from daecore.term.progress import _bar_row
-from daecore.term.rendering import _wrap_row
+from daecore.term.loader import FRAME_SECONDS, LABEL_COLUMN
+from daecore.term.loader import frame as loader_frame
+from daecore.term.loader import lead as loader_lead
+from daecore.term.loader import working as loader_working
+from daecore.term.progress import _bar_row, _count_row
+from daecore.term.rendering import _with_reason, _wrap_row
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'assets' / 'terminal'
@@ -46,12 +50,14 @@ def render_frames(sample: dict, name: str, columns: int) -> list[tuple[str, int]
     """Illustrate a condensed command flow with recorded counts, omitting timing."""
     stream = Terminal()
     command = 'daecore add "C:/projects/cedar"' if name == 'ingestion' else 'daecore status'
-    frames = [(term.style('$ ' + command[:index] + '▍', 'cyan', stream=stream),
+    frames = [(term.style('$ ', 'dim', stream=stream) + command[:index] + '▍',
                500 if index == 0 else 60) for index in range(len(command) + 1)]
-    prompt = term.style('$ ' + command + '\n\n', 'cyan', stream=stream)
+    prompt = term.style('$ ', 'dim', stream=stream) + command + '\n\n'
     with patch.dict(os.environ, {'COLUMNS': str(columns), 'FORCE_COLOR': '1', 'NO_COLOR': ''}):
         if name == 'ingestion':
             row = sample['ingestion']
+            files = row['files']
+            passages = row['passages']
             # A historical rebuild is not a first-add benchmark. Keep timing
             # out of this illustration rather than inventing a faster result.
             with patch('daecore.term.lifecycle.fmt_secs', return_value=''):
@@ -59,46 +65,69 @@ def render_frames(sample: dict, name: str, columns: int) -> list[tuple[str, int]
                 # Freeze animation only; the actual flow owns receipts and wrapping.
                 flow._live = False
                 with flow:
-                    flow.stage('preflight', 'Resolving workspace intake')
+                    flow.stage('preflight', 'Resolving workspace intake', detail=r'C:\projects\cedar')
                     prefix = prompt + stream.getvalue()
-                    for index in range(12):
-                        mark = '◐◓◑◒'[index % 4]
-                        loading = _wrap_row(
-                            'detecting relevant files (cedar)',
-                            columns - 2, prefix=term.style(f'│ {mark} ', 'cyan', stream=stream),
-                            hang='│   ')
-                        frames.append((prefix + loading, 200))
+                    margin = ' ' * LABEL_COLUMN
+                    body = _with_reason(loader_working('Resolving workspace intake'), r'C:\projects\cedar', stream)
+                    for index in range(8):
+                        mark = term.style(loader_frame(index * FRAME_SECONDS, stream), 'bold', stream=stream)
+                        loading = _wrap_row(body, columns - 2, prefix=loader_lead(stream) + mark + ' ', hang=margin)
+                        frames.append((prefix + loading, 180))
                     # The real add command resolves its files before the plan
                     # and approval. Keep the reviewed document count visible.
-                    term.panel('Workspace', [('workspace', 'cedar'),
-                                             ('root', r'C:\projects\cedar'),
-                                             ('documents', f"{row['admitted_files']:,}")], stream=stream)
+                    term.panel('Workspace', [
+                        ('workspace', 'cedar'),
+                        ('root', r'C:\projects\cedar'),
+                        ('provenance', 'no git provenance'),
+                        ('sources', '1'),
+                        ('documents', f'{files:,}'),
+                        ('agent memory',
+                         'Claude Code memory for this folder connects at the next sync, '
+                         'unless you disconnected it or left it unticked in setup'),
+                    ], stream=stream)
                     question = "Register 'cedar' and build its corpus? [y/N] "
                     frames.append((prompt + stream.getvalue() + question + '▍', 1100))
                     frames.append((prompt + stream.getvalue() + question + 'y', 400))
                     stream.write(question + 'y\n')
                     flow.stage('approval', 'Approval', detail='interactive confirmation')
                     flow.approval_granted(detail='interactive approval granted')
-                    flow.stage('apply', 'Adding workspace', settled='Workspace registered')
-                    flow.stage('verify', 'Indexing workspace files', settled='Workspace files indexed')
+                    flow.stage('apply', 'Adding workspace', detail='cedar', settled='Workspace registered')
+                    flow.stage('verify', 'Indexing workspace files', detail='cedar')
                     prefix = prompt + stream.getvalue()
-                    for mark in '◐◓◑◒':
-                        loading = _wrap_row(
-                            'Reading workspace files', columns - 2,
-                            prefix=term.style(f'│ {mark} ', 'cyan', stream=stream), hang='│   ')
-                        frames.append((prefix + loading, 180))
-                    for label, total in (
-                        ('Classifying sections', row['sections']),
-                        ('Embedding texts', row['texts']),
+                    sample_folders = ('docs/', 'docs/decisions/', 'docs/runbooks/', 'guides/', 'notes/')
+                    for index in range(6):
+                        ratio = (index + 1) / 6
+                        mark = term.style(loader_frame(index * FRAME_SECONDS, stream), 'bold', stream=stream)
+                        frame = _count_row(
+                            'Finding files', round(files * ratio), 'found',
+                            width=columns - 2, mark=mark,
+                            place=sample_folders[index % len(sample_folders)],
+                            heading=('cedar', None), stream=stream,
+                        )
+                        frames.append((prefix + frame, 160))
+                    sample_places = (
+                        'docs/overview.md', 'docs/previews.md', 'docs/architecture.md',
+                        'docs/deploy.md', 'docs/runbooks/restore.md', 'docs/guide.pdf',
+                        'docs/decisions/0002-storage.md',
+                    )
+                    for label, steps in (
+                        ('Looking for changes', 7),
+                        ('Indexing files', 13),
                     ):
-                        for index in range(13):
-                            ratio = index / 12
-                            frame = _bar_row(label, round(total * ratio), total,
-                                             width=columns - 2, cells=24, prefix='│ ',
+                        for index in range(steps):
+                            ratio = index / (steps - 1)
+                            place = sample_places[index % len(sample_places)]
+                            frame = _bar_row(label, round(files * ratio), files,
+                                             width=columns - 2, cells=24,
+                                             place=place, heading=('cedar', None),
                                              stream=stream)
                             frames.append((prefix + frame, 150))
+                    term.step('ok', 'cedar', detail=f'{files:,} files indexed',
+                              persistent=True, stream=stream)
+                    term.step('info', 'Ingestion evidence', detail='daecore sources --workspace cedar',
+                              stream=stream)
                     flow.finish('ready', title='Workspace ready',
-                                detail=f"{row['chunks']:,} chunks in workspace 'cedar'")
+                                detail=f"{passages:,} passages in workspace 'cedar'")
             frames.append((prompt + stream.getvalue().rstrip(), 3500))
         else:
             frames.append((prompt.rstrip(), 180))
@@ -126,7 +155,7 @@ def export_frame(frame: str, columns: int, rows: int, theme, title: str, *, dim_
     return re.sub(r'<circle[^>]*/>', '', svg)
 
 
-def fixed_cells(svg: str, height: float) -> str:
+def fixed_cells(svg: str, height: float, *, border_color: str) -> str:
     """Keep glyphs on fixed terminal cells; never stretch a growing text run."""
     namespace = 'http://www.w3.org/2000/svg'
     ET.register_namespace('', namespace)
@@ -137,6 +166,8 @@ def fixed_cells(svg: str, height: float) -> str:
     root.set('height', str(height))
     for rect in root.findall(f'{{{namespace}}}rect'):
         rect.set('height', str(height - 2))
+        rect.set('stroke', border_color)
+        rect.set('stroke-width', '1')
     css = root.find(f'{{{namespace}}}style').text
     rules = {name: {key: value.strip() for key, value in re.findall(r'([\w-]+)\s*:\s*([^;]+)', body)}
              for name, body in re.findall(r'\.([\w-]+)\s*\{([^}]*)\}', css)}
@@ -239,7 +270,8 @@ def main() -> None:
                                         dim_color='#59685e' if appearance == 'light' else None)
                            for frame, _ in frames]
                 height = max(float(re.search(r'viewBox="0 0 [\d.]+ ([\d.]+)"', svg)[1]) for svg in artwork)
-                artwork = [fixed_cells(svg, height) for svg in artwork]
+                border = '#2a3b33' if appearance == 'dark' else '#d5d0c3'
+                artwork = [fixed_cells(svg, height, border_color=border) for svg in artwork]
                 svg = artwork[-1]
                 stem = f'{name}{suffix}-{appearance}'
                 (OUTPUT / f'{stem}.svg').write_text(svg, encoding='utf-8')

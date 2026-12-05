@@ -1,101 +1,113 @@
-<svg xmlns="http://www.w3.org/2000/svg" class="rich-terminal" viewBox="0 0 854 416.0" width="854" height="416.0">
+<svg xmlns="http://www.w3.org/2000/svg" class="rich-terminal" viewBox="0 0 854 489.2" width="854" height="489.2">
     
     <style>
 
     
     
 
-    .terminal-2174637011-matrix {
+    .terminal-2951390258-matrix {
         font-family: Consolas, "Liberation Mono", monospace;
         font-size: 20px;
         line-height: 24.4px;
         font-variant-east-asian: full-width;
     }
 
-    .terminal-2174637011-title {
+    .terminal-2951390258-title {
         font-size: 18px;
         font-weight: bold;
         font-family: arial;
     }
 
-    .terminal-2174637011-r1 { fill: #70cfcf }
-.terminal-2174637011-r2 { fill: #eeeae2 }
-.terminal-2174637011-r3 { fill: #eeeae2;font-weight: bold }
-.terminal-2174637011-r4 { fill: #95958f }
+    .terminal-2951390258-r1 { fill: #95958f }
+.terminal-2951390258-r2 { fill: #eeeae2 }
+.terminal-2951390258-r3 { fill: #eeeae2;font-weight: bold }
     </style>
 
     <defs>
-    <clipPath id="terminal-2174637011-clip-terminal">
-      <rect x="0" y="0" width="835.0" height="365.0" />
+    <clipPath id="terminal-2951390258-clip-terminal">
+      <rect x="0" y="0" width="835.0" height="438.2" />
     </clipPath>
-    <clipPath id="terminal-2174637011-line-0">
+    <clipPath id="terminal-2951390258-line-0">
     <rect x="0" y="1.5" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-2174637011-line-1">
+<clipPath id="terminal-2951390258-line-1">
     <rect x="0" y="25.9" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-2174637011-line-2">
+<clipPath id="terminal-2951390258-line-2">
     <rect x="0" y="50.3" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-2174637011-line-3">
+<clipPath id="terminal-2951390258-line-3">
     <rect x="0" y="74.7" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-2174637011-line-4">
+<clipPath id="terminal-2951390258-line-4">
     <rect x="0" y="99.1" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-2174637011-line-5">
+<clipPath id="terminal-2951390258-line-5">
     <rect x="0" y="123.5" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-2174637011-line-6">
+<clipPath id="terminal-2951390258-line-6">
     <rect x="0" y="147.9" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-2174637011-line-7">
+<clipPath id="terminal-2951390258-line-7">
     <rect x="0" y="172.3" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-2174637011-line-8">
+<clipPath id="terminal-2951390258-line-8">
     <rect x="0" y="196.7" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-2174637011-line-9">
+<clipPath id="terminal-2951390258-line-9">
     <rect x="0" y="221.1" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-2174637011-line-10">
+<clipPath id="terminal-2951390258-line-10">
     <rect x="0" y="245.5" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-2174637011-line-11">
+<clipPath id="terminal-2951390258-line-11">
     <rect x="0" y="269.9" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-2174637011-line-12">
+<clipPath id="terminal-2951390258-line-12">
     <rect x="0" y="294.3" width="836" height="24.65" />
             </clipPath>
-<clipPath id="terminal-2174637011-line-13">
+<clipPath id="terminal-2951390258-line-13">
     <rect x="0" y="318.7" width="836" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2951390258-line-14">
+    <rect x="0" y="343.1" width="836" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2951390258-line-15">
+    <rect x="0" y="367.5" width="836" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2951390258-line-16">
+    <rect x="0" y="391.9" width="836" height="24.65" />
             </clipPath>
     </defs>
 
-    <rect fill="#101714" stroke="rgba(255,255,255,0.35)" stroke-width="1" x="1" y="1" width="852" height="414.0" rx="8" /><text class="terminal-2174637011-title" fill="#eeeae2" text-anchor="middle" x="426" y="27">Selected status output</text>
+    <rect fill="#101714" stroke="#2a3b33" stroke-width="1" x="1" y="1" width="852" height="487.2" rx="8" /><text class="terminal-2951390258-title" fill="#eeeae2" text-anchor="middle" x="426" y="27">Selected status output</text>
             <g transform="translate(26,22)">
             
             
             
             </g>
         
-    <g transform="translate(9, 41)" clip-path="url(#terminal-2174637011-clip-terminal)">
+    <g transform="translate(9, 41)" clip-path="url(#terminal-2951390258-clip-terminal)">
     
-    <g class="terminal-2174637011-matrix">
-    <text class="terminal-2174637011-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="20" clip-path="url(#terminal-2174637011-line-0)">$ daecore status</text><text class="terminal-2174637011-r2" x="836.0" y="20" clip-path="url(#terminal-2174637011-line-0)">
-</text><text class="terminal-2174637011-r2" x="836.0" y="44.4" clip-path="url(#terminal-2174637011-line-1)">
-</text><text class="terminal-2174637011-r3" x="0.0 11.0 22.0 33.0 44.0 55.0" y="68.8" clip-path="url(#terminal-2174637011-line-2)">Agents</text><text class="terminal-2174637011-r2" x="836.0" y="68.8" clip-path="url(#terminal-2174637011-line-2)">
-</text><text class="terminal-2174637011-r4" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0" y="93.2" clip-path="url(#terminal-2174637011-line-3)">       sessions  </text><text class="terminal-2174637011-r2" x="187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0" y="93.2" clip-path="url(#terminal-2174637011-line-3)">2 connected now</text><text class="terminal-2174637011-r2" x="836.0" y="93.2" clip-path="url(#terminal-2174637011-line-3)">
-</text><text class="terminal-2174637011-r4" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0" y="117.6" clip-path="url(#terminal-2174637011-line-4)">      last call  </text><text class="terminal-2174637011-r2" x="187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0" y="117.6" clip-path="url(#terminal-2174637011-line-4)">19 min ago · remember</text><text class="terminal-2174637011-r2" x="836.0" y="117.6" clip-path="url(#terminal-2174637011-line-4)">
-</text><text class="terminal-2174637011-r4" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0" y="142" clip-path="url(#terminal-2174637011-line-5)">  last 24 hours  </text><text class="terminal-2174637011-r2" x="187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0" y="142" clip-path="url(#terminal-2174637011-line-5)">145 calls · 8 of 14 tools</text><text class="terminal-2174637011-r2" x="836.0" y="142" clip-path="url(#terminal-2174637011-line-5)">
-</text><text class="terminal-2174637011-r2" x="836.0" y="166.4" clip-path="url(#terminal-2174637011-line-6)">
-</text><text class="terminal-2174637011-r3" x="0.0 11.0 22.0 33.0 44.0 55.0" y="190.8" clip-path="url(#terminal-2174637011-line-7)">Memory</text><text class="terminal-2174637011-r2" x="836.0" y="190.8" clip-path="url(#terminal-2174637011-line-7)">
-</text><text class="terminal-2174637011-r4" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0" y="215.2" clip-path="url(#terminal-2174637011-line-8)">     saved  </text><text class="terminal-2174637011-r2" x="132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0" y="215.2" clip-path="url(#terminal-2174637011-line-8)">1,645 · 125 long-term · 1,520 short-term</text><text class="terminal-2174637011-r2" x="836.0" y="215.2" clip-path="url(#terminal-2174637011-line-8)">
-</text><text class="terminal-2174637011-r4" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0" y="239.6" clip-path="url(#terminal-2174637011-line-9)">  imported  </text><text class="terminal-2174637011-r2" x="132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0" y="239.6" clip-path="url(#terminal-2174637011-line-9)">910 · Claude Code 633 · Codex 277</text><text class="terminal-2174637011-r2" x="836.0" y="239.6" clip-path="url(#terminal-2174637011-line-9)">
-</text><text class="terminal-2174637011-r2" x="836.0" y="264" clip-path="url(#terminal-2174637011-line-10)">
-</text><text class="terminal-2174637011-r3" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0" y="288.4" clip-path="url(#terminal-2174637011-line-11)">Workspaces</text><text class="terminal-2174637011-r2" x="836.0" y="288.4" clip-path="url(#terminal-2174637011-line-11)">
-</text><text class="terminal-2174637011-r4" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0" y="312.8" clip-path="url(#terminal-2174637011-line-12)">  Workspace 1  </text><text class="terminal-2174637011-r2" x="165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0" y="312.8" clip-path="url(#terminal-2174637011-line-12)">769 files · 7,119 chunks</text><text class="terminal-2174637011-r2" x="836.0" y="312.8" clip-path="url(#terminal-2174637011-line-12)">
-</text><text class="terminal-2174637011-r4" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0" y="337.2" clip-path="url(#terminal-2174637011-line-13)">  Workspace 2  </text><text class="terminal-2174637011-r2" x="165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0" y="337.2" clip-path="url(#terminal-2174637011-line-13)">154 files · 1,363 chunks</text><text class="terminal-2174637011-r2" x="836.0" y="337.2" clip-path="url(#terminal-2174637011-line-13)">
+    <g class="terminal-2951390258-matrix">
+    <text class="terminal-2951390258-r1" x="0.0 11.0" y="20" clip-path="url(#terminal-2951390258-line-0)">$ </text><text class="terminal-2951390258-r2" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="20" clip-path="url(#terminal-2951390258-line-0)">daecore status</text><text class="terminal-2951390258-r2" x="836.0" y="20" clip-path="url(#terminal-2951390258-line-0)">
+</text><text class="terminal-2951390258-r2" x="836.0" y="44.4" clip-path="url(#terminal-2951390258-line-1)">
+</text><text class="terminal-2951390258-r3" x="0.0 11.0 22.0 33.0 44.0 55.0" y="68.8" clip-path="url(#terminal-2951390258-line-2)">Agents</text><text class="terminal-2951390258-r2" x="836.0" y="68.8" clip-path="url(#terminal-2951390258-line-2)">
+</text><text class="terminal-2951390258-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0" y="93.2" clip-path="url(#terminal-2951390258-line-3)">       sessions  </text><text class="terminal-2951390258-r2" x="187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0" y="93.2" clip-path="url(#terminal-2951390258-line-3)">2 connected now</text><text class="terminal-2951390258-r2" x="836.0" y="93.2" clip-path="url(#terminal-2951390258-line-3)">
+</text><text class="terminal-2951390258-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0" y="117.6" clip-path="url(#terminal-2951390258-line-4)">      last call  </text><text class="terminal-2951390258-r2" x="187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0" y="117.6" clip-path="url(#terminal-2951390258-line-4)">19 min ago · remember</text><text class="terminal-2951390258-r2" x="836.0" y="117.6" clip-path="url(#terminal-2951390258-line-4)">
+</text><text class="terminal-2951390258-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0" y="142" clip-path="url(#terminal-2951390258-line-5)">  last 24 hours  </text><text class="terminal-2951390258-r2" x="187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0" y="142" clip-path="url(#terminal-2951390258-line-5)">145 recorded MCP calls · 8 of 12 tools</text><text class="terminal-2951390258-r2" x="836.0" y="142" clip-path="url(#terminal-2951390258-line-5)">
+</text><text class="terminal-2951390258-r2" x="836.0" y="166.4" clip-path="url(#terminal-2951390258-line-6)">
+</text><text class="terminal-2951390258-r3" x="0.0 11.0 22.0 33.0 44.0 55.0" y="190.8" clip-path="url(#terminal-2951390258-line-7)">Memory</text><text class="terminal-2951390258-r2" x="836.0" y="190.8" clip-path="url(#terminal-2951390258-line-7)">
+</text><text class="terminal-2951390258-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="215.2" clip-path="url(#terminal-2951390258-line-8)">         saved  </text><text class="terminal-2951390258-r2" x="176.0 187.0 198.0 209.0 220.0" y="215.2" clip-path="url(#terminal-2951390258-line-8)">1,645</text><text class="terminal-2951390258-r2" x="836.0" y="215.2" clip-path="url(#terminal-2951390258-line-8)">
+</text><text class="terminal-2951390258-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="239.6" clip-path="url(#terminal-2951390258-line-9)">  agent memory  </text><text class="terminal-2951390258-r2" x="176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0" y="239.6" clip-path="url(#terminal-2951390258-line-9)">910 · Claude Code 633 · Codex 277</text><text class="terminal-2951390258-r2" x="836.0" y="239.6" clip-path="url(#terminal-2951390258-line-9)">
+</text><text class="terminal-2951390258-r2" x="836.0" y="264" clip-path="url(#terminal-2951390258-line-10)">
+</text><text class="terminal-2951390258-r3" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0" y="288.4" clip-path="url(#terminal-2951390258-line-11)">Workspaces</text><text class="terminal-2951390258-r2" x="836.0" y="288.4" clip-path="url(#terminal-2951390258-line-11)">
+</text><text class="terminal-2951390258-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0" y="312.8" clip-path="url(#terminal-2951390258-line-12)">  Workspace 1  </text><text class="terminal-2951390258-r2" x="165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0 737.0 748.0 759.0 770.0 781.0 792.0 803.0 814.0 825.0" y="312.8" clip-path="url(#terminal-2951390258-line-12)">769 searchable files · 7,119 passages · 0 out of date · 0 not</text><text class="terminal-2951390258-r2" x="836.0" y="312.8" clip-path="url(#terminal-2951390258-line-12)">
+</text><text class="terminal-2951390258-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0" y="337.2" clip-path="url(#terminal-2951390258-line-13)">               indexed yet · 0 left out · 0 flagged for review</text><text class="terminal-2951390258-r2" x="836.0" y="337.2" clip-path="url(#terminal-2951390258-line-13)">
+</text><text class="terminal-2951390258-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0" y="361.6" clip-path="url(#terminal-2951390258-line-14)">  Workspace 2  </text><text class="terminal-2951390258-r2" x="165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0 737.0 748.0 759.0 770.0 781.0 792.0 803.0 814.0 825.0" y="361.6" clip-path="url(#terminal-2951390258-line-14)">154 searchable files · 1,363 passages · 0 out of date · 0 not</text><text class="terminal-2951390258-r2" x="836.0" y="361.6" clip-path="url(#terminal-2951390258-line-14)">
+</text><text class="terminal-2951390258-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0" y="386" clip-path="url(#terminal-2951390258-line-15)">               indexed yet · 0 left out · 0 flagged for review</text><text class="terminal-2951390258-r2" x="836.0" y="386" clip-path="url(#terminal-2951390258-line-15)">
+</text><text class="terminal-2951390258-r2" x="836.0" y="410.4" clip-path="url(#terminal-2951390258-line-16)">
+</text><text class="terminal-2951390258-r2" x="836.0" y="434.8" clip-path="url(#terminal-2951390258-line-17)">
 </text>
     </g>
     </g>

@@ -285,7 +285,7 @@ and the number of current saved memories returned by recall in the last 30 days.
   <source media="(max-width: 600px)" srcset="../assets/terminal/status-mobile-light.gif">
   <source media="(prefers-color-scheme: dark)" srcset="../assets/terminal/status-dark.gif">
   <source srcset="../assets/terminal/status-light.gif">
-  <img src="../assets/terminal/status-light.gif" alt="Type daecore status to see two connected agent sessions with 145 tool calls in the last 24 hours, 1,645 saved memories, 910 agent memories, and two workspaces with 923 searchable files and 8,482 chunks in total." width="854">
+  <img src="../assets/terminal/status-light.gif" alt="Type daecore status to see two connected agent sessions with 145 recorded MCP calls in the last 24 hours, 1,645 saved memories, 910 agent memories, and two workspaces with 923 searchable files and 8,482 passages in total." width="854">
 </picture>
 
 *Local installation snapshot; workspace names are anonymized. These are selected

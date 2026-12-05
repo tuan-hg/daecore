@@ -14,7 +14,7 @@
         ],
         [
           "last 24 hours",
-          "145 calls \u00b7 8 of 14 tools"
+          "145 recorded MCP calls \u00b7 8 of 12 tools"
         ]
       ]
     },
@@ -23,10 +23,10 @@
       "rows": [
         [
           "saved",
-          "1,645 \u00b7 125 long-term \u00b7 1,520 short-term"
+          "1,645"
         ],
         [
-          "imported",
+          "agent memory",
           "910 \u00b7 Claude Code 633 \u00b7 Codex 277"
         ]
       ]
@@ -36,20 +36,18 @@
       "rows": [
         [
           "Workspace 1",
-          "769 files \u00b7 7,119 chunks"
+          "769 searchable files \u00b7 7,119 passages \u00b7 0 out of date \u00b7 0 not indexed yet \u00b7 0 left out \u00b7 0 flagged for review"
         ],
         [
           "Workspace 2",
-          "154 files \u00b7 1,363 chunks"
+          "154 searchable files \u00b7 1,363 passages \u00b7 0 out of date \u00b7 0 not indexed yet \u00b7 0 left out \u00b7 0 flagged for review"
         ]
       ]
     }
   ],
   "ingestion": {
     "recorded_date": "2026-10-20",
-    "admitted_files": 781,
-    "sections": 8003,
-    "texts": 8536,
-    "chunks": 8701
+    "files": 781,
+    "passages": 8701
   }
 }
