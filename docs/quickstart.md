@@ -11,7 +11,7 @@ them.
 | Windows 11 x64 | The tested platform. macOS and Linux [may work but have not been fully tested](limitations.md#supported-operating-conditions). |
 | Python `>=3.12` | Only for the `daecore` command, and uv can fetch it. Setup then fetches the Python Daecore runs on, `>=3.14,<3.15`, into a private folder and changes nothing else. |
 | uv, or pipx 1.12 or later | One tool installer. Step 1 installs uv if you have neither. |
-| Local storage | Daecore's folder must sit outside cloud-sync folders and network drives, with room for runtime packages, models, indexes and backups. |
+| Local storage | Daecore's folder must sit outside cloud-sync folders and network drives, with room for runtime packages, models, indexes and backups; see [measured download and disk sizes](../README.md#what-to-expect). |
 | Internet access | For package and model downloads during setup and some updates. |
 | An MCP-compatible agent | Such as Claude Code or Codex; see the [supported agents](integrations/README.md#hosts). The command line also works on its own. |
 
