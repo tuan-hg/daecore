@@ -635,7 +635,8 @@ Usage
 
 Options
   -h, --help     Show help
-  -v, --verbose  List every memory with citations to recheck
+  -v, --verbose  List every memory to recheck and show full code-reference
+                 details
   --json         Emit a JSON result
 
 Examples

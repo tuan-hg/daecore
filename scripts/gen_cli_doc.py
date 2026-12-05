@@ -34,7 +34,7 @@ def render():
              'details.', '',
              "Output shows times in the machine's local time, a source's timestamps included, and a JSON "
              'result writes each one as an ISO 8601 timestamp to the second with the offset then in force. '
-             "A date written without a time, and a transfer peer's own message, show as written; stored "
+             'A date written without a time shows as written; stored '
              'records keep UTC.', '']
     for name, parser, is_advanced_command in pages:
         lines.extend([f'## `{name}`', ''])
