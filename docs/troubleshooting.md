@@ -16,7 +16,7 @@ line the failing command printed, or with Doctor. To install, see the
 | Doctor reports access by another account | [Another account](#doctor-reports-access-by-another-account) |
 | An update or model download fails | [Update fails](#an-update-or-model-preparation-fails) |
 | A setting or stored format is refused | [Refused configuration](#configuration-or-a-stored-format-is-refused) |
-| A file is missing from search | [Missing file](#a-file-is-missing-or-refresh-finds-no-chunks) |
+| A file is missing from search | [Missing file](#a-file-is-missing-or-refresh-finds-no-passages) |
 | Search results look wrong or incomplete | [Search results](#search-results) |
 | Search says `unconfirmed_no_reranker`, or times out on the CPU | [Unconfirmed results](#a-search-reports-unconfirmed_no_reranker-or-times-out-on-the-cpu) |
 | A question is refused as too long | [Too long](#a-question-is-refused-as-too-long) |
@@ -267,7 +267,7 @@ under maintenance, while an automatic background rebuild is deferred and reports
 the action to take. A deferred rebuild leaves the old results available, not
 current results proved fresh.
 
-### A file is missing or refresh finds no chunks
+### A file is missing or refresh finds no passages
 
 ```bash
 daecore sources

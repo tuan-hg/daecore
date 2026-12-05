@@ -388,7 +388,7 @@ class _RefreshExecution:
 
             source_entries = configured_source_entries(self.config)
             term.step(
-                'warn', 'No chunks indexed',
+                'warn', 'No passages indexed',
                 detail='configured source paths and files matched nothing',
                 stream=sys.stderr,
             )
@@ -494,7 +494,7 @@ class _RefreshExecution:
             )
         elif not self.connected:
             term.summary(
-                f"Indexed {term.count(self.chunk_count, 'chunk')}",
+                f"Indexed {term.count(self.chunk_count, 'passage')}",
                 elapsed=term.fmt_secs(self.elapsed),
                 ok=self.chunk_count > 0,
                 stream=sys.stdout,

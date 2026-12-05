@@ -110,7 +110,7 @@ def test_while_another_process_labels_it_shows_that_progress_instead(config, mon
     assert envelope['owed']['inputs'] == 0
     # It waited once and its progress counted the other process's labels.
     assert len(waits) == 1
-    assert '2 / 2' in captured.err
+    assert '2/2' in captured.err
     assert len(_labels(config, classifier.contract_digest)) == 2
 
 

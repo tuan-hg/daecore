@@ -339,30 +339,17 @@ def _cmd_workspace_availability(args, *, disable: bool) -> int:
 
 def _show_workspace_availability(*, disable: bool, already: bool, label: str, root, token: str,
                                  warning: str | None) -> None:
-    """Say the workspace's new state, and what it means for recall and sync."""
-    state_word = 'disabled' if disable else 'enabled'
-    term.step(
-        'ok',
-        f'workspace {state_word}' + (' (already)' if already else ''),
-        detail=f'{label} ({Path(root)})',
-        stream=sys.stdout,
-    )
+    """Say the workspace's new state as the verdict, with what it means for recall and sync beneath it."""
     if warning:
         term.step('warn', warning, stream=sys.stderr)
     if disable:
-        term.summary(
-            'Recall, indexing, watching, and hooks skip this workspace until '
-            f'`daecore enable {token}`',
-            stream=sys.stdout,
-        )
+        notes = (f'recall, indexing, watching and hooks skip it until `daecore enable {token}`',)
     else:
-        term.summary(
-            "With automatic sync on, Daecore catches up this workspace's file "
-            'changes while it runs or at its next start; otherwise run '
-            '`daecore sync`. If a full refresh ran while it was disabled, run '
-            '`daecore refresh` in the workspace to restore its rows',
-            stream=sys.stdout,
-        )
+        notes = ('automatic sync catches up its file changes; without it, run `daecore sync`',
+                 'if a full refresh ran while it was disabled, run `daecore refresh` in it')
+    state = 'disabled' if disable else 'enabled'
+    term.summary(f'{label} {"already " if already else ""}{state}', notes=(str(Path(root)), *notes),
+                 stream=sys.stdout)
 
 
 def cmd_disable(args):

@@ -99,7 +99,7 @@ def test_measured_progress_uses_one_owner_and_clears_at_next_activity():
     with WizardFlow(output) as flow:
         with term.Progress('Real work', 20, stream=output) as progress:
             progress.update(7)
-            assert flow.measured == ('Real work', 7, 20, '')
+            assert flow.measured == ('Real work', 7, 20, '', None)  # no unit: plain counts
             assert progress._rich is None
         assert flow.measured is None
         with term.task('Unknown duration', stream=output):

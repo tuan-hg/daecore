@@ -77,7 +77,7 @@ def test_the_worklist_comes_first_and_lists_a_few_memories_by_their_opening():
     # Worst first, each under the id agents see in tool replies.
     assert len(SHOWN_IDS[FLAGGED[0]['id']]) == len('mem_') + DISPLAY_BODY_LENGTH
     assert lines[start + 2] == f"    {SHOWN_IDS[FLAGGED[0]['id']]}  removed  Memory number 0 opens like this…"
-    assert lines[start + 3] == '      Last returned by recall: never · Times returned by recall: 0 · Distinct returns: 0'
+    assert lines[start + 3] == '      never returned by recall'
     assert lines[start + 6] == f"    {SHOWN_IDS[FLAGGED[2]['id']]}  changed  Memory number 2 opens like this…"
     assert lines[start + 8] == '    … 2 more · `daecore memory health -v` for details'
     assert lines[start + 9] == '    fix: ask your agent to recheck the citations Daecore flagged'

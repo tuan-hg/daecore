@@ -446,7 +446,7 @@ def lifecycle():
         flow.stage('approval', 'Approve workspace intake')
         flow.approval_granted(detail='Fixture approval; no files are changed')
         flow.stage('apply', 'Indexing files', settled='Workspace files indexed')
-        flow.finish('complete', title='Workspace ready', detail='986 file chunks indexed')
+        flow.finish('complete', title='Workspace ready', detail='986 passages indexed')
 
 
 def _installed(title: str) -> None:

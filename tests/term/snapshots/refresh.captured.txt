@@ -1,4 +1,4 @@
 Refreshing every workspace
 
 ✓ Ready · <t>
-  Indexed 986 chunks
+  Indexed 986 passages

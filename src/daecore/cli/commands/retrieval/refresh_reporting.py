@@ -148,7 +148,7 @@ def _show_served(state, geometry_version, chunking_version):
     if state.served_chunks is None:
         served_detail = "no readable served corpus"
     else:
-        served_detail = f"{term.count(state.served_chunks, 'corpus chunk')} currently served"
+        served_detail = f"{term.count(state.served_chunks, 'passage')} currently served"
     term.step("info", "Served corpus", detail=served_detail, stream=sys.stdout)
 
     if state.served_chunks:
@@ -159,13 +159,13 @@ def _show_served(state, geometry_version, chunking_version):
         )
         term.step(
             "info",
-            "Chunk geometry",
+            "Passage geometry",
             detail=(
                 "current; source files are still checked for content changes"
                 if geometry_current
                 else (
                     "geometry migration required; source files must be reparsed; "
-                    "exact new chunk count follows parsing"
+                    "exact new passage count follows parsing"
                 )
             ),
             stream=sys.stdout,
@@ -206,7 +206,7 @@ def _show_candidate(state, cold):
         durable = "durable work present"
         if state.candidate_chunks is not None and state.candidate_vectors is not None:
             durable = (
-                f"{term.count(state.candidate_chunks, 'chunk')} and "
+                f"{term.count(state.candidate_chunks, 'passage')} and "
                 f"{term.count(state.candidate_vectors, 'vector')} already durable"
             )
         candidate_detail = (
@@ -234,7 +234,7 @@ def _show_candidate(state, cold):
             )
             if delta > 0:
                 size_detail = (
-                    f"{term.count(delta, 'more chunk')} than the served corpus — expected "
+                    f"{term.count(delta, 'more passage')} than the served corpus — expected "
                     "when files or workspaces were added"
                     + (
                         "; review the largest prepared sources below; "
@@ -244,9 +244,9 @@ def _show_candidate(state, cold):
                     )
                 )
             elif delta < 0:
-                size_detail = f"{term.count(abs(delta), 'fewer chunk')} than the served corpus"
+                size_detail = f"{term.count(abs(delta), 'fewer passage')} than the served corpus"
             else:
-                size_detail = "same chunk count as the served corpus"
+                size_detail = "same passage count as the served corpus"
             term.step(
                 "warn" if large_growth else "info",
                 "Candidate corpus size",
@@ -316,7 +316,7 @@ def build_receipt(result: dict) -> int:
     term.step(
         'ok',
         'Corpus',
-        detail=f"{term.count(chunk_count, 'chunk')} indexed · {mode_label}",
+        detail=f"{term.count(chunk_count, 'passage')} indexed · {mode_label}",
         stream=sys.stdout,
     )
 
@@ -356,7 +356,7 @@ def verified_receipt(
     flow.stage(
         'verify',
         'Verifying refresh receipt',
-        detail=f'indexed {term.count(chunk_count, "chunk")}',
+        detail=f'indexed {term.count(chunk_count, "passage")}',
     )
     if finish:
         flow.finish(
@@ -366,7 +366,7 @@ def verified_receipt(
                 else 'partial'
             ),
             detail=(
-                f'indexed {term.count(chunk_count, "chunk")}'
+                f'indexed {term.count(chunk_count, "passage")}'
                 + ('; Daecore restart deferred' if restart_failed else '')
                 + (
                     '; memory left out of the index'

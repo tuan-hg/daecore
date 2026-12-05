@@ -145,7 +145,7 @@ def test_refresh_after_a_ledger_build_yields_preserves_it_until_full_refresh(tmp
     with pytest.raises(SystemExit) as completed:
         main()
     assert completed.value.code == 0
-    assert 'Indexed 3 chunks' in capsys.readouterr().out
+    assert 'Indexed 3 passages' in capsys.readouterr().out
     assert workspaces.served_path() == args['candidate_path']
     # The full refresh continues the committed file. Only the outstanding file needs embedding.
     assert len(model.texts) == 1

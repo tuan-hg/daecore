@@ -320,7 +320,7 @@ def test_removal_preview_keeps_its_impact_on_a_strict_ascii_stream(installation,
         assert cmd_remove(SimpleNamespace(workspace=first.workspace_id, dry_run=True, yes=False, json=False)) == 0
     stream.flush()
     text = output.getvalue().decode('ascii')
-    for expected in (first.display_name, str(Path(first.root_path)), '1 file - 1 chunk',
+    for expected in (first.display_name, str(Path(first.root_path)), '1 file - 1 passage',
                      'saved memories', 'kept with their provenance', 'original files', 'untouched on disk'):
         assert expected in text
 

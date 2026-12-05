@@ -1,5 +1,6 @@
 """Approved live layout: complete text, nearby timing and one owned region."""
 import io
+import re
 import time
 
 import pytest
@@ -30,7 +31,7 @@ def test_progress_keeps_label_counts_time_and_note(monkeypatch, width):
         frame = stream.getvalue()
     assert all(cell_len(row) <= width - 2 for row in frame.splitlines())
     compact = ''.join(frame.split())
-    for text in (label, note, '1,234 / 9,876', '12%', '58.0s elapsed', 'left'):
+    for text in (label, note, '1,234/9,876', '12%', '58.0s', 'left'):
         assert ''.join(text.split()) in compact
     assert frame.index('58.0s') < frame.index('1,234')
 
@@ -55,7 +56,7 @@ def test_a_bar_that_takes_over_a_loaders_wait_keeps_its_time(monkeypatch):
     stream = ColorTTY()
     with term.Progress('Analyzing', 10, stream=stream, started=45.0) as progress:
         progress.update(5)
-    assert '5.0s elapsed' in stream.getvalue().splitlines()[0]
+    assert '5.0s' in stream.getvalue().splitlines()[0]
 
 
 def test_live_details_wrap_and_disappear_after_stage_change(monkeypatch):
@@ -72,7 +73,7 @@ def test_live_details_wrap_and_disappear_after_stage_change(monkeypatch):
         plain = strip_ansi(captured.getvalue())
         assert 'stored data' in plain
         assert 'saved memories' in plain
-        assert 'elapsed' in plain
+        assert re.search(r'· \d+\.\ds', plain), plain  # the timer stays beside the work
         flow.stage('verify', 'Finishing')
         screen = '\n'.join(terminal_screen(stream.getvalue()))
         assert 'stored data' not in screen
@@ -121,7 +122,7 @@ def test_progress_taller_than_the_viewport_reaches_scrollback_in_coarse_steps(mo
                        min_interval=0) as progress:
         for done in range(1, 1001):
             progress.update(done)
-    frames = strip_ansi(stream.getvalue()).count(' / 1,000 ')
+    frames = strip_ansi(stream.getvalue()).count('/1,000 ')
     assert 2 <= frames <= 11  # one per 10% step, never one per update
 
 

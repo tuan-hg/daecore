@@ -175,5 +175,5 @@ def test_retrieval_failure_detail_names_the_broken_invariant() -> None:
     )
 
     assert detail == (
-        "1 configuration mismatch · 17,435 indexed chunks · 303 sources"
+        "1 configuration mismatch · 17,435 indexed passages · 303 sources"
     )

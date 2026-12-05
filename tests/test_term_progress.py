@@ -59,7 +59,7 @@ class NonTtyTests(unittest.TestCase):
         # A log reads like the finished screen: no milestones, one row.
         self.assertEqual(len(lines), 1, lines)
         self.assertIn('embedding', lines[0])
-        self.assertIn('1,000 / 1,000', lines[0])
+        self.assertIn('1,000/1,000', lines[0])
         self.assertNotIn('%', lines[0])
 
     def test_zero_total_renders_nothing(self):
@@ -92,11 +92,11 @@ class TtyTests(unittest.TestCase):
                 for i in range(1, 5):
                     p.update(i)
         self.assertEqual(out.getvalue().splitlines(), [
-            '    embedding... - 0.0s elapsed  [######..................]  1 / 4 - 25%',
-            '    embedding... - 0.0s elapsed  [############............]  2 / 4 - 50%',
-            '    embedding... - 0.0s elapsed  [##################......]  3 / 4 - 75%',
-            '    embedding... - 0.0s elapsed  [########################]  4 / 4 - 100%',
-            '  embedding - 0.0s -- 4 / 4',  # B′: quiet settled row, no ok-glyph
+            '    embedding... - 0.0s  [######..................]  1/4 - 25%',
+            '    embedding... - 0.0s  [############............]  2/4 - 50%',
+            '    embedding... - 0.0s  [##################......]  3/4 - 75%',
+            '    embedding... - 0.0s  [########################]  4/4 - 100%',
+            '  embedding - 0.0s -- 4/4',  # B′: quiet settled row, no ok-glyph
         ])
 
     def test_done_never_exceeds_total(self):
@@ -107,8 +107,8 @@ class TtyTests(unittest.TestCase):
             p.update(99)
             p.close()
         self.assertEqual(out.getvalue().splitlines(), [
-            '    x... - 0.0s elapsed  [########################]  3 / 3 - 100%',
-            '  x - 0.0s -- 3 / 3',
+            '    x... - 0.0s  [########################]  3/3 - 100%',
+            '  x - 0.0s -- 3/3',
         ])
 
     def test_update_after_close_is_ignored(self):
@@ -125,7 +125,7 @@ class TtyTests(unittest.TestCase):
             p = Progress('embedding', 100, stream=out, min_interval=0.0)
             for _ in range(10):
                 p.update(1)
-        self.assertEqual(out.getvalue().count('1 / 100'), 1)
+        self.assertEqual(out.getvalue().count('1/100'), 1)
 
     def test_cursor_is_hidden_and_restored_only_on_color_utf8_tty(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1'}, clear=False):
@@ -196,7 +196,7 @@ class TtyTests(unittest.TestCase):
         self.assertNotIn('failed', text)
 
     def test_live_row_shape_spin_label_bar_pct(self):
-        # The animated row carries label + percent — never a raw count or a
+        # The animated row carries label, measured count and percent — never a
         # rate. Rendered deterministically from the live region's renderable
         # on a standalone console (no refresh-tick race), shape-asserted
         # rather than byte-pinned.
@@ -212,7 +212,7 @@ class TtyTests(unittest.TestCase):
                 p.close()
         self.assertIn('classifying', clean)
         self.assertIn('62%', clean)
-        self.assertNotIn('62/100', clean)   # no raw count
+        self.assertIn('62/100 · 62%', clean)  # one compact count, then the share
         self.assertNotIn('/s', clean)       # no rate
 
 

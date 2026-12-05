@@ -4,5 +4,5 @@ Moving Daecore to D:\Daecore
   · Pause — Daecore stops while it copies and checks the home; agent apps reconnect by themselves
   · Afterwards — the old copy is removed automatically once nothing uses it
 
-✓ Complete · <t>
-  Dry run: nothing was moved
+✓ Preview only · <t>
+  Nothing was moved

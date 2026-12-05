@@ -370,6 +370,36 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         self.assertIsNotNone(row, live)
         self.assertTrue(row.startswith('    ingesting sources... · '), repr(row))
 
+    def test_a_measured_loader_shows_its_bytes_as_the_bar_then_returns_to_the_loader(self):
+        # A download or copy with a known size takes its own row's place as the bar,
+        # sizes written once in the total's unit, and the loader returns for the work after it.
+        with self._color_env():
+            s = ColorTTY()
+            with term.lifecycle('Update', stream=s) as flow:
+                flow.stage('apply', 'Preparing models')
+                with term.task('Preparing classifier', stream=s) as task:
+                    task.measure(380 << 20, 500 << 20, unit='bytes')
+                    measuring = '\n'.join(terminal_screen(s.getvalue()))
+                    task.measure(500 << 20, 500 << 20, unit='bytes')
+                    task.set_note('Checking files and running a model test')
+                    flow._rich[0].refresh()
+                    checking = '\n'.join(terminal_screen(s.getvalue()))
+                flow.finish('complete')
+        self.assertIn('Preparing classifier... · ', measuring)
+        self.assertIn('380/500 MiB · 76%', measuring)
+        self.assertNotIn('MiB', checking)
+        self.assertIn('Checking files and running a model test', checking)
+
+    def test_a_measured_loader_outside_a_flow_states_the_size_as_its_note(self):
+        # Without a flow there is no row to lend, so the size reads beside the loader.
+        with self._color_env():
+            s = ColorTTY()
+            with term.task('Copying', stream=s) as task:
+                task.measure(3 << 30, 6 << 30, unit='bytes')
+                screen = '\n'.join(terminal_screen(s.getvalue()))
+        self.assertIn('Copying... · ', screen)
+        self.assertIn('3.0/6.0 GiB', screen)
+
     def test_captured_lifecycle_matches_the_finished_screen_and_buffers_approval(self):
         s = Plain()
         with mock.patch.object(time, 'monotonic', return_value=100.0):

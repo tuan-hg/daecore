@@ -49,8 +49,8 @@ def test_disable_flips_registry_and_writes_the_mirror(tmp_path, capsys):
     assert mirror.exists(), "hook-visible mirror sentinel must be written"
     assert not (Path(entry.root_path) / '.daecore').exists(), 'nothing is written in the workspace'
     out = capsys.readouterr().out
-    assert "workspace disabled" in out
-    assert entry.display_name in out
+    assert f"{entry.display_name} disabled" in out
+    assert "until `daecore enable" in out
 
 
 def test_enable_clears_registry_flag_and_mirror(tmp_path, capsys):
@@ -64,9 +64,9 @@ def test_enable_clears_registry_flag_and_mirror(tmp_path, capsys):
     mirror = enablement.sentinel_path('project', Path(entry.root_path))
     assert not mirror.exists()
     out = capsys.readouterr().out
-    assert "workspace enabled" in out
+    assert f"{entry.display_name} enabled" in out
     # The catch-up contract is stated on the receipt.
-    assert "catches up this workspace" in out
+    assert "automatic sync catches up its file changes" in out
     assert "daecore sync" in out
     assert "daecore refresh" in out
 

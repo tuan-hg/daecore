@@ -34,7 +34,7 @@ def test_file_commands_render_each_wait_and_its_measured_work(homes, monkeypatch
             assert len(working) == 1 and label + '...' in working[0], rows
             if counts:
                 done, total = counts
-                assert f'{done:,} / {total:,}' in ' '.join(rows[-3:])
+                assert f'{done:,}/{total:,}' in ' '.join(rows[-3:])
         else:
             assert label + '...' not in stream.getvalue()
 

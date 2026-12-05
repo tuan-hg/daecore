@@ -42,7 +42,7 @@ def test_a_wait_shows_nothing_for_its_first_second_then_the_loader(clock):
         clock[0] += 0.1
         active._rich[0].refresh()
         row = terminal_screen(stream.getvalue())[-1]
-    assert row == f' {loader.frame(0.0, stream)} Checking sources... · 1.0s elapsed'
+    assert row == f' {loader.frame(0.0, stream)} Checking sources... · 1.0s'
 
 
 def test_work_that_ends_within_a_second_shows_only_its_result(clock):
@@ -65,7 +65,7 @@ def test_a_bar_draws_after_a_second_without_waiting_for_its_next_update(clock):
         bar._rich[0].refresh()
         row = terminal_screen(stream.getvalue())[-1]
     # Its time counts from the start of the work, not from when it appeared.
-    assert row.startswith('    Embedding texts... · 1.0s elapsed  ')
+    assert row.startswith('    Embedding texts... · 1.0s  ')
 
 
 def test_a_slow_first_batch_shows_its_bar_once_the_hold_ends(monkeypatch):
@@ -114,7 +114,7 @@ def test_a_plain_bar_borrows_the_flow_without_a_second_loader_or_result(monkeypa
     with term.lifecycle('Adding memories', stream=stream) as flow:
         with term.Progress('Embedding texts', 3, stream=stream) as bar:
             bar.update(1)
-            assert '1 / 3' in stream.getvalue().splitlines()[-1]
+            assert '1/3' in stream.getvalue().splitlines()[-1]
         with term.loading('Verifying', flow=flow):
             assert 'Verifying...' in stream.getvalue().splitlines()[-1]
         flow.finish('complete', title='Memories added')
@@ -131,7 +131,7 @@ def test_after_a_flows_first_second_each_new_stage_shows_at_once(clock):
         clock[0] += 1.5
         flow.stage('verify', 'Verifying the index')
         flow._rich[0].refresh()
-        assert terminal_screen(stream.getvalue())[-1].endswith('Verifying the index... · 0.0s elapsed')
+        assert terminal_screen(stream.getvalue())[-1].endswith('Verifying the index... · 0.0s')
         flow.finish('complete')
 
 
@@ -289,9 +289,9 @@ def test_a_wait_inside_a_flow_is_one_of_its_steps_and_ends_with_the_wait(clock):
         clock[0] += 1.5
         with term.waiting('Reading status', stream=stream):
             flow._rich[0].refresh()
-            assert terminal_screen(stream.getvalue())[-1].endswith('Reading status... · 0.0s elapsed')
+            assert terminal_screen(stream.getvalue())[-1].endswith('Reading status... · 0.0s')
         flow._rich[0].refresh()
-        assert terminal_screen(stream.getvalue())[-1].endswith('Parent work... · 0.0s elapsed')
+        assert terminal_screen(stream.getvalue())[-1].endswith('Parent work... · 0.0s')
         flow.finish('complete')
 
 
@@ -303,7 +303,7 @@ def test_a_child_repeating_its_step_keeps_the_parents_time(clock):
         clock[0] += 1.5
         child.stage('apply', 'Searching')
         flow._rich[0].refresh()
-        assert terminal_screen(stream.getvalue())[-1].endswith('Searching... · 1.5s elapsed')
+        assert terminal_screen(stream.getvalue())[-1].endswith('Searching... · 1.5s')
         child.finish('complete')
         flow.finish('complete')
 
@@ -344,7 +344,7 @@ def test_without_animation_a_bar_holds_its_early_frames_then_shows_the_latest(mo
         assert stream.getvalue() == ''
         # No further update arrives; the latest frame shows once the hold ends.
         _wait_for(lambda: 'Embedding texts...' in stream.getvalue())
-        assert stream.getvalue().count('Embedding texts...') == 1 and '4 / 10' in stream.getvalue()
+        assert stream.getvalue().count('Embedding texts...') == 1 and '4/10' in stream.getvalue()
 
 
 @pytest.mark.parametrize('ending', [None, RuntimeError, KeyboardInterrupt], ids=['done', 'failed', 'ctrl-c'])
@@ -354,7 +354,7 @@ def test_a_report_wait_leaves_no_row_whatever_ends_it(clock, ending):
         with term.waiting('Reading status', stream=stream) as wait:
             clock[0] += 1.5
             wait._flow._rich[0].refresh()
-            assert terminal_screen(stream.getvalue())[-1].endswith('Reading status... · 1.5s elapsed')
+            assert terminal_screen(stream.getvalue())[-1].endswith('Reading status... · 1.5s')
             if ending:
                 raise ending
     assert 'Reading status' not in ''.join(terminal_screen(stream.getvalue()))

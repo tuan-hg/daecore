@@ -564,7 +564,7 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
         term.step(
             'info',
             'Index contents',
-            detail=f'chunks={outcome.index_chunk_count}',
+            detail=term.count(outcome.index_chunk_count, 'passage'),
             persistent=True,
             stream=sys.stdout,
         )

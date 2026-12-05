@@ -124,11 +124,11 @@ def _finish_build(result, config, connected, flow, finish_flow):
         if finish_flow and not flow.finished:
             flow.finish(
                 'ready' if chunk_count > 0 and code == exit_codes.OK else 'partial',
-                detail=f'rebuilt {term.count(chunk_count, "chunk")} under exclusive maintenance',
+                detail=f'rebuilt {term.count(chunk_count, "passage")} under exclusive maintenance',
             )
     elif not connected:
         term.summary(
-            f"Indexed {term.count(chunk_count, 'chunk')} under exclusive maintenance",
+            f"Indexed {term.count(chunk_count, 'passage')} under exclusive maintenance",
             ok=chunk_count > 0,
             stream=sys.stdout,
         )

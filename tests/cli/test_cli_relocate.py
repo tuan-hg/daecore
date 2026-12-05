@@ -175,7 +175,7 @@ def test_relocate_dry_run_has_one_connected_lifecycle_verdict(monkeypatch, tmp_p
     assert code == 0
     assert sum(line.startswith('Moving Daecore to ') for line in rendered.splitlines()) == 1
     assert f'From — {source} (2 KiB)' in rendered
-    assert [verdict for verdict in closing_verdicts(rendered)] == ['Complete — Dry run: nothing was moved']
+    assert [verdict for verdict in closing_verdicts(rendered)] == ['Preview only — Nothing was moved']
 
 
 def test_relocate_live_move_renders_one_success_with_its_four_parts(monkeypatch, tmp_path, capsys):

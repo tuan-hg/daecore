@@ -33,6 +33,7 @@ from daecore.term.rendering import (
     _visible_len,
     _wrap_row,
     fmt_secs,
+    measured,
     step,
 )
 from daecore.term.safety import safe_text
@@ -98,6 +99,7 @@ class _Task:
         self._flow = None
         self._hold = None
         self._note = ''
+        self._bar: Progress | None = None
         self._observer = _OBSERVER.get()
 
     def __enter__(self) -> _Task:
@@ -133,6 +135,7 @@ class _Task:
         ``path`` and ``fix`` lines beneath it. Idempotent."""
         if self._done:
             return
+        self._end_measure()
         self._done = True
         if self._hold is not None:
             self._hold.cancel()
@@ -168,11 +171,37 @@ class _Task:
         if interrupted:
             _mark_interrupt_receipt()
 
+    def measure(self, done: int, total: int, *, unit: str | None = None) -> None:
+        """Show measured work on this row as the shared bar, with the same label
+        and timer, until ``done`` reaches ``total``; the loader then returns.
+
+        Only a row inside a lifecycle flow can lend its place to a bar; a row
+        on its own shows the measured text as its note instead."""
+        if self._done:
+            return
+        if total <= 0 or done >= total:
+            self._end_measure()
+            return
+        if self._flow is None:
+            self.set_note(measured(done, total, unit=unit))
+            return
+        if self._bar is None:
+            self._bar = Progress(self.label, total, stream=self._s, unit=unit, started=self._t0)
+            self._bar.__enter__()
+        self._bar.update(done)
+
+    def _end_measure(self) -> None:
+        if self._bar is not None:
+            bar, self._bar = self._bar, None
+            bar.close()
+
     def set_note(self, text: str) -> None:
         """Update transient detail within the existing live region."""
         text = safe_text(text or '').strip()
         if text == self._note or self._done:
             return
+        if self._flow is not None:
+            self._end_measure()
         self._note = text
         _notify(self._observer, self.label, None, None, text)
         if self._flow is not None:
@@ -226,31 +255,33 @@ def _bar_row(
     note: str = '',
     elapsed: str = '',
     counts: bool = True,
+    unit: str | None = None,
     stream=None,
 ) -> str:
     """Operation and timing first; measured work and notes wrap without loss.
 
     The text starts in the loader rows' text column, so a bar lines up with
     the loader it replaces. Without ``counts`` the bar shows only its
-    percentage, for work whose units mean nothing to a reader."""
+    percentage, for work whose units mean nothing to a reader; ``unit='bytes'``
+    writes the counts as sizes."""
     dot = glyph('·', stream)
     pct = f'{done * 100 // total if total > 0 else 0}%'
-    header = _timed(working(label), f'{elapsed} elapsed' if elapsed else '', stream)
+    header = _timed(working(label), elapsed, stream)
     header = _timed(header, f'{eta} left' if eta else '', stream)
-    meta = f'{done:,} / {total:,} {dot} {pct}' if counts else pct
+    meta = f'{measured(done, total, unit=unit)} {dot} {pct}' if counts else pct
     room = width - _visible_len(prefix)
     extra = 0 if use_unicode(stream) else 2
     inline_cells = room - _visible_len(header) - len(meta) - 4 - extra
     inline = inline_cells >= 6
     cells = max(6, min(cells, inline_cells if inline else room - len(meta) - 2 - extra))
-    measured = (_bar(done, total, cells, stream=stream)
+    drawn = (_bar(done, total, cells, stream=stream)
                 + '  ' + style(meta, 'dim', stream=stream))
     lead = style(prefix, 'dim', stream=stream)
 
     def wrapped(text):
         return _wrap_row(text, width, prefix=lead, hang=lead)
 
-    rows = [wrapped(header + '  ' + measured)] if inline else [wrapped(header), wrapped(measured)]
+    rows = [wrapped(header + '  ' + drawn)] if inline else [wrapped(header), wrapped(drawn)]
     if note:
         if _visible_len(rows[-1].split('\n')[-1]) + 2 + _visible_len(note) <= width:
             rows[-1] += '  ' + style(note, 'dim', stream=stream)
@@ -268,6 +299,7 @@ def _start_rich_bar(
     started: float,
     appear_at: float,
     counts: bool = True,
+    unit: str | None = None,
 ):
     """A transient Rich region drawing :func:`_bar_row`.
 
@@ -292,7 +324,7 @@ def _start_rich_bar(
                 str(task.description), int(task.completed), int(task.total or 0),
                 width=rp.console.width, cells=width,
                 eta=str(task.fields.get('eta') or ''), note=str(task.fields.get('note') or ''),
-                elapsed=fmt_secs(max(0.0, now - started)), counts=counts, stream=stream,
+                elapsed=fmt_secs(max(0.0, now - started)), counts=counts, unit=unit, stream=stream,
             )
             return Text.from_ansi(row, no_wrap=True)
 
@@ -311,7 +343,8 @@ class Progress:
     throttled by ``min_interval``, from the end of the bar's first second.
     Captured output receives nothing while work runs. ``close()`` prints one
     settled row, the same on every tier. ``counts=False`` shows only the
-    percentage, for a total in units that mean nothing to a reader.
+    percentage, for a total in units that mean nothing to a reader, and
+    ``unit='bytes'`` shows sizes such as ``380/500 MiB``.
     ``started``, an earlier ``time.monotonic()`` reading, times a bar that
     continues a wait its loader already showed under the same label.
 
@@ -332,6 +365,7 @@ class Progress:
         show_eta: bool = True,
         work_total: int | None = None,
         counts: bool = True,
+        unit: str | None = None,
         started: float | None = None,
     ) -> None:
         # Call sites disagree on whether to pre-indent the label; the register
@@ -352,6 +386,7 @@ class Progress:
         self.eta_min_updates = max(1, int(eta_min_updates))
         self.show_eta = bool(show_eta)
         self.counts = bool(counts)
+        self.unit = unit
         # A bar that takes over a loader's wait under the same label keeps its time.
         self._start = time.monotonic() if started is None else started
         self._last_render = 0.0
@@ -521,7 +556,7 @@ class Progress:
             self.label, self._done, self.total,
             width=self._width.read(), cells=self._requested_width,
             eta=eta, note=self._note, elapsed=fmt_secs(time.monotonic() - self._start),
-            counts=self.counts, stream=self.stream,
+            counts=self.counts, unit=self.unit, stream=self.stream,
         )
 
     def _held_frame(self) -> str:
@@ -557,7 +592,8 @@ class Progress:
                     return
             shown_at = self._appear_at()
             self._rich = _start_rich_bar(self.stream, self.label, self.total, self.width,
-                                         started=self._start, appear_at=shown_at, counts=self.counts)
+                                         started=self._start, appear_at=shown_at, counts=self.counts,
+                                         unit=self.unit)
             self._schedule_reveal(shown_at)
         except BaseException as exc:
             if self._borrowed_live:
@@ -634,7 +670,7 @@ class Progress:
         now = time.monotonic()
         eta = self._eta(now - self._start)
         if self._flow is not None and self._flow._update_progress(
-            self.label, self._done, self.total, self._note,
+            self.label, self._done, self.total, self._note, unit=self.unit,
         ):
             return
         if self._flow is not None and not self._flow._live and self._plain_flow is None:
@@ -741,7 +777,7 @@ class Progress:
              detail=(
                  'cancelled' if interrupted
                  else 'failed' if status == 'fail'
-                 else f'{self._done:,} / {self.total:,}' if self.counts
+                 else measured(self._done, self.total, unit=self.unit) if self.counts
                  else None
              ),
              elapsed=elapsed, stream=self.stream)

@@ -3,14 +3,11 @@ Memory health
 Needs attention
   ▲ 5 citations to recheck — 4 with a changed source · 1 with a removed source
     mem_c7a484ff0e3e668b  removed  The retry budget for writes is three…
-      Last returned by recall: never · Times returned by recall: 0 · Distinct
-      returns: 0
+      never returned by recall
     mem_140a31f66892265a  changed  Recall reads the published index…
-      Last returned by recall: never · Times returned by recall: 0 · Distinct
-      returns: 0
+      never returned by recall
     mem_17e75f6206207ad8  changed  Workspaces are added explicitly; setup…
-      Last returned by recall: never · Times returned by recall: 0 · Distinct
-      returns: 0
+      never returned by recall
     … 1 more · daecore memory health -v for details
     fix: ask your agent to recheck the citations Daecore flagged
 

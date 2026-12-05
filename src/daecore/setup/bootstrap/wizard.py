@@ -111,8 +111,8 @@ class WizardFlow(LifecycleFlow):
         if reset_clock:
             self.measured = None
 
-    def _update_progress(self, label, done, total, note):
-        self.measured = (label, done, total, note)
+    def _update_progress(self, label, done, total, note, *, unit=None):
+        self.measured = (label, done, total, note, unit)
         return True
 
 
@@ -151,7 +151,7 @@ class InstallWizard:
         if self.live is not None:
             self.live.console.width = max(1, term_width(self.stream) - 1)
         return progress_frame(title=self.current, elapsed=time.monotonic() - self.started,
-                              measured=self.flow.measured, activity=self.flow._display_state(),
+                              measured_work=self.flow.measured, activity=self.flow._display_state(),
                               output=self.transcript.snapshot()[-2:],
                               completed=self.completed, height=self.live.console.height if self.live else 24,
                               stream=self.transcript)

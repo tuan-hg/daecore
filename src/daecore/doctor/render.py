@@ -166,7 +166,7 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("source_coverage_faults", "source-coverage fault", "source-coverage faults", False),
         ("functional_probe_faults", "retrieval probe fault", "retrieval probe faults", False),
         ("publication_faults", "publication fault", "publication faults", False),
-        ("chunks", "indexed chunk", "indexed chunks", False),
+        ("chunks", "indexed passage", "indexed passages", False),
         ("sources", "source", "sources", False),
     ),
     "service_busy": (

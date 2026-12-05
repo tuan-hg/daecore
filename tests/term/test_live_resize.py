@@ -108,7 +108,7 @@ def test_plain_tty_resize_preserves_every_field_without_cursor_controls(monkeypa
             assert max(map(cell_len, frame.splitlines())) <= width - 2
             assert '42%' in frame
             assert ''.join(label.split()) in ''.join(frame.split())
-            assert '42 / 100' in frame
+            assert '42/100' in frame
         assert '42%' in '\n'.join(terminal_screen(stream.getvalue()))
 
 

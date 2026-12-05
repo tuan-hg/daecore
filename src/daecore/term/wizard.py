@@ -4,7 +4,7 @@ from __future__ import annotations
 from daecore.term._console import console_for
 from daecore.term.capabilities import glyph
 from daecore.term.loader import frame, working
-from daecore.term.rendering import _bar, _visible_len, fmt_secs
+from daecore.term.rendering import _bar, _visible_len, fmt_secs, measured
 
 
 def literal_transcript_line(line):
@@ -38,7 +38,7 @@ def progress_screen(stream, render):
                 screen=True, refresh_per_second=20, redirect_stdout=False, redirect_stderr=False)
 
 
-def progress_frame(*, title, elapsed, measured, activity, completed, height, stream, output=()):
+def progress_frame(*, title, elapsed, measured_work, activity, completed, height, stream, output=()):
     """Setup's full-screen progress, drawn with the shared rows: the loader,
     the bar row, quiet completed steps and the shared problem marks."""
     from rich.console import Group
@@ -48,11 +48,11 @@ def progress_frame(*, title, elapsed, measured, activity, completed, height, str
     dot = glyph('·', stream)
     rows = [Text('Daecore', style='bold'), Text(''),
             Text.assemble((frame(elapsed, stream), 'bold'), f' {working(title)}  ', (fmt_secs(elapsed), 'dim'))]
-    if measured is not None:
-        label, done, total, note = measured
+    if measured_work is not None:
+        label, done, total, note, unit = measured_work
         pct = done * 100 // total if total else 0
         row = Text.assemble(f'{working(label)}  ', Text.from_ansi(_bar(done, total, width=16, stream=stream)),
-                            f'  {done:,} / {total:,} ', (f'{dot} {pct}%', 'dim'))
+                            f'  {measured(done, total, unit=unit)} ', (f'{dot} {pct}%', 'dim'))
         if note:
             row.append(f'  {note}', style='dim')
         rows.append(row)

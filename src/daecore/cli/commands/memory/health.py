@@ -58,6 +58,20 @@ def _nonzero(parts, dot: str) -> str:
     return f' {dot} '.join(f'{count:,} {label}' for count, label in parts if count)
 
 
+def _recall_returns(item, *, verbose: bool, dot: str) -> str:
+    """How often recall returned a flagged memory, so the most used flags get fixed first; verbose adds
+    the distinct returns."""
+    times, last = item['times_returned_by_recall'], item['last_returned_by_recall']
+    if not times:
+        return 'never returned by recall'
+    text = f"returned by recall {term.count(times, 'time')}"
+    if last:
+        text += f' {dot} last {term.format_when(last)}'
+    if verbose:
+        text += f" {dot} {term.count(item['distinct_returns'], 'distinct return')}"
+    return text
+
+
 def _work_list(items, total, *, verbose, stream, dot):
     from daecore.evidence_identity import DISPLAY_BODY_LENGTH, abbreviate_many
 
@@ -68,9 +82,7 @@ def _work_list(items, total, *, verbose, stream, dot):
                   f"{item['missing']} missing since {term.format_when(item['since'])}")
         term.paragraph(f"{identity}  {reason}", indent=4, stream=stream)
         if 'last_returned_by_recall' in item:
-            last = term.format_when(item['last_returned_by_recall']) if item['last_returned_by_recall'] else 'never'
-            term.paragraph(f"Last returned by recall: {last} {dot} Times returned by recall: {item['times_returned_by_recall']} "
-                           f"{dot} Distinct returns: {item['distinct_returns']}", indent=6, stream=stream)
+            term.paragraph(_recall_returns(item, verbose=verbose, dot=dot), indent=6, stream=stream)
     if total > len(shown):
         term.paragraph(f"… {total - len(shown):,} more {dot} {term.for_details('daecore memory health -v')}",
                        indent=4, stream=stream, copy=True)

@@ -130,7 +130,7 @@ def cmd_remove(args) -> int:
             else:
                 term.step('info', 'Saved memories kept; original files untouched', persistent=True, stream=out)
                 flow.finish('complete',
-                            title=f"{label}: {term.count(result['removed_chunks'], 'file chunk')} removed from Daecore")
+                            title=f"{label}: {term.count(result['removed_chunks'], 'passage')} removed from Daecore")
         else:
             flow.finish('partial' if result['pending'] else 'failed', title='Workspace removal incomplete',
                         detail=result['error'])
@@ -141,7 +141,7 @@ def _render_plan(plan, label: str, *, stream) -> None:
     chunks, files = plan.inventory.chunk_count, len(plan.inventory.documents)
     term.panel('Remove workspace', [
         ('workspace', label), ('root', str(Path(plan.entry.root_path))),
-        ('remove from Daecore', f'{term.count(files, "file")} {term.glyph("·", stream)} {term.count(chunks, "chunk")}'),
+        ('remove from Daecore', f'{term.count(files, "file")} {term.glyph("·", stream)} {term.count(chunks, "passage")}'),
         ('saved memories', 'kept with their provenance'),
         ('original files', 'untouched on disk'),
         ('removal pending', 'yes; can be cancelled until it commits' if plan.entry.availability == 'removing' else 'no'),

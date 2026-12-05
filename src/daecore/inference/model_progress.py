@@ -74,7 +74,8 @@ def prepare_or_refuse(config, *, rerun: str, stream, collect, capacity, require_
 def _staging_note(
     task, bundle, stop: threading.Event, note_lock: threading.Lock,
 ) -> None:
-    """Feed an honest upper-bound remaining-bytes note while a bundle stages.
+    """Show the bytes staged so far as the row's bar while a bundle stages: a
+    lower bound, so the bar never runs ahead of the download.
 
     ``note_lock`` serializes each note against the observer's final
     ``task.stop`` — the walk below can outlast a bounded join, and a note
@@ -108,14 +109,13 @@ def _staging_note(
                         done -= artifact_path(
                             staging, item.source_path
                         ).stat().st_size
-            remaining = max(0, total - done)
             with note_lock:
                 if stop.is_set():
                     return
-                task.set_note(
-                    f'≤ {format_bytes(remaining)} remaining'
-                    if remaining else 'Checking files and running a model test'
-                )
+                if done < total:
+                    task.measure(done, total, unit='bytes')
+                else:
+                    task.set_note('Checking files and running a model test')
         except Exception:  # noqa: BLE001 — progress is cosmetic; a note fault
             continue       # must never spray a traceback into live output
 
@@ -148,8 +148,8 @@ def _tracked_bundle(role: str, config):
 
 
 def model_preparation_observer(config, *, rerun: str):
-    """A ``prepare_models`` observer: one live task row per role, with byte
-    notes while the bundle stages, ending in the glyph the outcome earned —
+    """A ``prepare_models`` observer: one live task row per role, with a byte
+    bar while the bundle stages, ending in the glyph the outcome earned —
     ``✓`` ready, ``▲`` documented degradation, ``✗`` failure. A degraded role
     must never render as a failed one: the ▲ row IS the honest record. A
     refused folder follows its row with the path and a fix ending in

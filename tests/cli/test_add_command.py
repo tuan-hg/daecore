@@ -254,7 +254,7 @@ def test_add_reports_its_workspace_chunks_apart_from_the_shared_index(tmp_path, 
         payload = json.loads(capsys.readouterr().out)
     assert payload['chunk_count'] == 2
     assert payload['workspace_chunk_count'] == 1
-    assert payload['detail'] == "1 chunk in workspace 'beta'"
+    assert payload['detail'] == "1 passage in workspace 'beta'"
 
 
 @pytest.mark.parametrize('key', ['s', 'y', 'n'])

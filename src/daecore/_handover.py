@@ -256,7 +256,7 @@ class Screen:
         label, since = self._step
         frame = _FRAMES[int(max(0.0, now - (self.started + DELAY)) / FRAME_SECONDS) % len(_FRAMES)]
         lead = ' ' * (LABEL_COLUMN - len(frame) - 1)
-        timing = f' {_glyph("·", self.stream)} {fmt_secs(max(0.0, now - since))} elapsed'
+        timing = f' {_glyph("·", self.stream)} {fmt_secs(max(0.0, now - since))}'
         row = (lead + _style(frame, 'bold', stream=self.stream) + ' ' + self._working(label)
                + _style(timing, 'dim', stream=self.stream))
         width = _width(self.stream)

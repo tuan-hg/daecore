@@ -47,15 +47,15 @@ def cmd_rebuild_word_index(args):
 def _finish(found: dict, *, flow) -> int:
     """Close the flow with what the comparison found, and return the command's exit code."""
     if not found['entry_faults'] and found['text_error'] is None:
-        flow.finish('done', title='The word index matches the stored memories')
+        flow.finish('complete', title='The word index matches the stored memories')
         return exit_codes.OK
     # SQLite's own reason stays out of the screen: it names internals, not what to do.
     detail = (term.count(found['entry_faults'], 'memory', 'memories') + ' missing from or left over in the index'
               if found['entry_faults'] else 'indexed words differ from the stored text')
     if found['rebuilt']:
-        flow.finish('done', title='Word index rebuilt from the stored memories', detail=f'it had {detail}')
+        flow.finish('complete', title='Word index rebuilt from the stored memories', detail=f'it had {detail}')
         return exit_codes.OK
     term.step('warn', 'The word index differs from the stored memories', detail=detail, fix=_COMMAND,
               stream=sys.stdout)
-    flow.finish('done', title='Rebuild needed')
+    flow.finish('partial', title='Rebuild needed')
     return exit_codes.DRIFT

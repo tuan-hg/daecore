@@ -6,5 +6,5 @@ Moving Daecore to D:\Daecore
     themselves
   · Afterwards — the old copy is removed automatically once nothing uses it
 
-✓ Complete · <t>
-  Dry run: nothing was moved
+✓ Preview only · <t>
+  Nothing was moved

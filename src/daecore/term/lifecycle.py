@@ -137,7 +137,7 @@ def _start_state_line(stream, *, appear_at: float, label: str = ''):
                 return Text('')
             t0 = task.fields.get('t0')
             elapsed = fmt_secs(max(0.0, now - t0)) if t0 is not None else ''
-            body = _timed(working(str(task.description)), f'{elapsed} elapsed' if elapsed else '', stream)
+            body = _timed(working(str(task.description)), elapsed, stream)
             body = _with_reason(body, task.fields.get('detail'), stream)
             mark = style(frame(now - appear_at, stream), 'bold', stream=stream)
             row = _wrap_row(body, rp.console.width, prefix=lead(stream) + mark + ' ', hang=hang)
@@ -431,7 +431,7 @@ class LifecycleFlow:
                 self._set_live_state(reset_clock=True)
             raise
 
-    def _update_progress(self, label: str, done: int, total: int, note: str) -> bool:
+    def _update_progress(self, label: str, done: int, total: int, note: str, *, unit: str | None = None) -> bool:
         """Let a full-screen owner render measured work in its existing region."""
         return False
 
@@ -681,8 +681,8 @@ class ChildFlow:
             return self._activities[-1]
         return self._current
 
-    def _update_progress(self, label: str, done: int, total: int, note: str) -> bool:
-        return self._parent is not None and self._parent._update_progress(label, done, total, note)
+    def _update_progress(self, label: str, done: int, total: int, note: str, *, unit: str | None = None) -> bool:
+        return self._parent is not None and self._parent._update_progress(label, done, total, note, unit=unit)
 
     def _set_live_state(self, *, reset_clock: bool = False) -> None:
         if self._finished:

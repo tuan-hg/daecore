@@ -372,7 +372,7 @@ def _verify_install_readiness(
                 'partial',
                 True,
                 exit_codes.PARTIAL,
-                f'Daecore, MCP, and the index verified ({term.count(chunk_count, "chunk")}); '
+                f'Daecore, MCP, and the index verified ({term.count(chunk_count, "passage")}); '
                 f'{unfinished_note}',
                 acceleration_repair,
             )
@@ -380,7 +380,7 @@ def _verify_install_readiness(
             'ready',
             True,
             0,
-            f'Daecore, MCP, and the index verified ({term.count(chunk_count, "chunk")})',
+            f'Daecore, MCP, and the index verified ({term.count(chunk_count, "passage")})',
         )
     if corpus_applicable is not False:
         detail = (

@@ -126,7 +126,7 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict]:
     term.step('info', 'Ingestion evidence', detail=f'daecore sources --workspace {selector_argument(entry, registry)}', stream=out)
     # The shared total also holds other workspaces and saved or imported memory.
     workspace_chunks = stats['workspace_chunks'].get(entry.workspace_id, 0)
-    detail = (f"{term.count(workspace_chunks, 'chunk')} in workspace '{entry.display_name}'" if workspace_chunks
+    detail = (f"{term.count(workspace_chunks, 'passage')} in workspace '{entry.display_name}'" if workspace_chunks
               else 'workspace registered; nothing to index yet')
     return exit_codes.OK, detail, {
         'registered': True, 'publication_complete': True, 'chunk_count': stats['chunk_count'],
@@ -160,7 +160,7 @@ def _apply_reattach(plan, flow, out) -> tuple[int, str, dict]:
     pending = PublicationStatus.from_result(stats).pending_corpus_reason
     if pending:
         return exit_codes.PARTIAL, 'workspace root moved; corpus catch-up is pending', {'root_moved': True, 'publication_complete': False}
-    return exit_codes.OK, f"{plan.display_name} now lives at {plan.new_root} ({term.count(stats.get('chunk_count', 0), 'chunk')})", {
+    return exit_codes.OK, f"{plan.display_name} now lives at {plan.new_root} ({term.count(stats.get('chunk_count', 0), 'passage')})", {
         'root_moved': True, 'publication_complete': True, 'chunk_count': stats.get('chunk_count', 0),
     }
 

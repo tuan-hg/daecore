@@ -1717,7 +1717,7 @@ class Loader:
         """The row as the terminal package draws a wait: the diamond, the work and its time,
         cut to the terminal's width, since a wrapped row could not be repainted in place."""
         frame = self.FRAMES[int(max(0.0, now - self.started - self.DELAY) / self.FRAME_SECONDS) % len(self.FRAMES)]
-        timing = f' · {_fmt_secs(max(0.0, now - self.started))} elapsed'
+        timing = f' · {_fmt_secs(max(0.0, now - self.started))}'
         lead = ' ' * (4 - len(frame) - 1)
         width = _row_width(self.stream)
         if len(lead + frame + ' ' + self.label + '...' + timing) > width:

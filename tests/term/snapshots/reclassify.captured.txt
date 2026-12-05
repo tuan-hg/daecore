@@ -1,4 +1,4 @@
 ▲ Owed labels: 42 memories, 1,310 document passages (1,290 distinct texts) · <t>
-  Labeling memories and documents · <t> — 1,352 / 1,352
+  Labeling memories and documents · <t> — 1,352/1,352
 
 ✓ Labeled 1,290 texts; nothing is owed · <t>

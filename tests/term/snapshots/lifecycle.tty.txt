@@ -3,4 +3,4 @@ Adding C:\Users\person\atlas
   Workspace files indexed · <t>
 
 ✓ Workspace ready · <t>
-  986 file chunks indexed
+  986 passages indexed

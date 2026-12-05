@@ -139,14 +139,14 @@ def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
     out = capsys.readouterr().out
     assert "2 registered workspaces" in out
     assert "geometry migration required" in out
-    assert "exact new chunk count follows parsing" in out
+    assert "exact new passage count follows parsing" in out
     assert "byte-identical text" in out
     assert "exact reuse count follows preparation" in out
     assert "900 vectors already durable" in out
     assert "semantic contract validation" in out
     # The compute row is terse: provider — device, nothing else.
     assert "Vulkan — GPU 0: Synthetic RTX" in out
-    assert "80 fewer chunks than the served corpus" in out
+    assert "80 fewer passages than the served corpus" in out
     assert "docs/large.md (700)" in out
 
 
@@ -183,7 +183,7 @@ def test_refresh_preflight_warns_when_unserved_candidate_expanded(capsys, monkey
     )
 
     out = capsys.readouterr().out
-    assert "15,548 more chunks than the served corpus" in out
+    assert "15,548 more passages than the served corpus" in out
     assert "scripts/kaggle/classifier-refit/dataset/train.jsonl (7,868)" in out
     assert "review the largest prepared sources below" in out
     assert "press Ctrl-C now if they are unexpected" in out
@@ -233,7 +233,7 @@ def test_refresh_receipt_explains_reused_and_new_vectors_without_debug_syntax(ca
     })
 
     out = capsys.readouterr().out
-    assert "1,000 chunks indexed" in out
+    assert "1,000 passages indexed" in out
     assert "full source refresh" in out
     assert "900 reused" in out
     assert "850 by byte-identical text" in out
@@ -998,7 +998,7 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
     captured = capsys.readouterr()
     assert calls == ["full"]
     from tests.term.shape import closing_verdicts
-    assert 'Needs attention — Indexed 0 chunks' in closing_verdicts(captured.out)
+    assert 'Needs attention — Indexed 0 passages' in closing_verdicts(captured.out)
     # The retired incremental detail fields must not surface.
     assert "updated_files" not in captured.out
 

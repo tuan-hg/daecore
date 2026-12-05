@@ -172,8 +172,10 @@ def _apply(plan: RelocatePlan, flow, *, rename_refused: str | None = None) -> in
         with term.task("Moving Daecore's home", stream=sys.stdout) as task:
 
             def copied(done: int, total: int) -> None:
-                task.set_note('checking the copy' if done >= total else
-                              f'copying {term.format_bytes(done)} of {term.format_bytes(total)}')
+                if done < total:
+                    task.measure(done, total, unit='bytes')
+                else:
+                    task.set_note('checking the copy')
 
             try:
                 result = coordinator.relocate_home(plan, copied_bytes=copied)
@@ -277,7 +279,7 @@ def _after_launcher(outcome: dict, source: Path, target: Path, flow) -> int:
 
 def _preview(plan: RelocatePlan, flow) -> int:
     _render_plan(plan, stream=sys.stdout)
-    flow.finish('complete', detail='dry run: nothing was moved')
+    flow.finish('complete', title='Preview only', detail='nothing was moved')
     return exit_codes.OK
 
 

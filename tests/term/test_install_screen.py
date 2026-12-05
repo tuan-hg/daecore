@@ -131,7 +131,7 @@ def test_the_loader_row_matches_the_terminal_package(monkeypatch, frozen):
     for elapsed in (1.0, 1.2, 41.25, 64.4):
         now = started + elapsed
         for label, row in (('Installing v0.3.1', screen._row(now)), ('Checking for updates', gate._row(now))):
-            body = _timed(loader.working(label), f'{rendering.fmt_secs(elapsed)} elapsed', stream)
+            body = _timed(loader.working(label), rendering.fmt_secs(elapsed), stream)
             frame = capabilities.style(loader.frame(elapsed - _shipped(loader, 'DELAY'), stream), 'bold', stream=stream)
             assert row == loader.lead(stream) + frame + ' ' + body
 

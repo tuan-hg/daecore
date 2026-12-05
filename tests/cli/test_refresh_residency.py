@@ -348,7 +348,7 @@ def test_refresh_reports_the_publication_under_either_execution_mode(
                            _daecore_residency_decision=_offline_decision() if offline else None)
     assert retrieval.cmd_refresh(args, connected=True) == code
     rendered = capsys.readouterr()
-    assert '9 chunks' in rendered.out
+    assert '9 passages' in rendered.out
     assert ('ws-b: missing' in rendered.err) == ('unavailable_workspaces' in facts)
     assert ('Memory left out' in rendered.err) == bool(facts.get('memory_projection_degraded'))
     assert ('config-revision-advanced' in rendered.err) == ('publication_incomplete' in facts)

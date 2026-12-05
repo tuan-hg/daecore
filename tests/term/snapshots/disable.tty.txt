@@ -1,5 +1,5 @@
 ✓ Complete · <t> — disabled; Daecore stopped
-  workspace disabled — atlas (C:\Users\person\atlas)
 
-✓ Recall, indexing, watching, and hooks skip this workspace until daecore
-  enable atlas · <t>
+✓ atlas disabled · <t>
+  C:\Users\person\atlas
+  recall, indexing, watching and hooks skip it until daecore enable atlas

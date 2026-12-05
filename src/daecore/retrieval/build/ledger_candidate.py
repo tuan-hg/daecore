@@ -60,20 +60,20 @@ def _guard_unmatched_sources(zero_names, prev_counts_by_source, *, workspace_id,
     for name in sorted(zero_names):
         prev = prev_counts_by_source.get(name, 0)
         prev_note = (
-            f' (previously contributed {term.count(prev, "indexed chunk")})' if prev else ''
+            f' (previously contributed {term.count(prev, "indexed passage")})' if prev else ''
         )
         term.step(
             'warn',
             'Declared source matched no files',
             detail=(
                 f'{name!r} in workspace {workspace_id!r}{prev_note}; '
-                f'other sources still provide {term.count(other_chunk_count, "chunk")}'
+                f'other sources still provide {term.count(other_chunk_count, "passage")}'
             ),
             stream=sys.stderr,
         )
     if not collapsed:
         return ()
-    names = ", ".join(f"{n!r} ({term.count(c, 'chunk')})" for n, c in collapsed)
+    names = ", ".join(f"{n!r} ({term.count(c, 'passage')})" for n, c in collapsed)
     if allow_empty:
         term.step(
             'warn',

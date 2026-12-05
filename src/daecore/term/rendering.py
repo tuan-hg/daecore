@@ -707,9 +707,11 @@ def summary(
     *,
     elapsed: str | None = None,
     ok: bool | None = True,
+    notes: tuple[str, ...] = (),
     stream=None,
 ) -> None:
-    """Render one terminal verdict with elapsed time beside the outcome.
+    """Render one terminal verdict with elapsed time beside the outcome, and
+    each of ``notes`` as a dim line beneath it, as a titled flow's detail reads.
 
     ``True`` is success, ``False`` is failure, and ``None`` is attention. The
     tri-state keeps a warning-only command from ending with a contradictory
@@ -721,9 +723,13 @@ def summary(
         elapsed = fmt_secs(max(0.0, time.monotonic() - started)) if started else '0.0s'
     line = _timed(verdict_line('partial' if ok is None else 'complete' if ok else 'failed', text, s),
                   safe_text(elapsed), s)
+    room = 0
     if _is_tty(s):
         line = _wrap_row(line, _row_width(s), hang='  ')
-    _emit_text(s, '\n' + line + '\n')
+        room = max(8, _row_width(s) - 2)
+    rows = ['', line, *('  ' + _marked(chunk, ('dim',), s) for note in notes
+                        for chunk in _wrap_copy(safe_text(note), room))]
+    _emit_text(s, '\n'.join(rows) + '\n')
 
 
 # A verdict's mark carries its colour; its words are bold.
@@ -912,6 +918,19 @@ def format_ago(seconds: float) -> str:
 def count(value: int, noun: str, plural: str | None = None) -> str:
     """A counted noun with thousands separators: ``1 chunk``, ``4,753 chunks``."""
     return f'{value:,} {noun if value == 1 else plural or noun + "s"}'
+
+
+_BYTE_SCALES = {'B': 1, 'KiB': 1 << 10, 'MiB': 1 << 20, 'GiB': 1 << 30}
+
+
+def measured(done: int, total: int, *, unit: str | None = None) -> str:
+    """Measured work beside a bar: ``14/32``, or ``380/500 MiB`` when ``unit`` is
+    ``'bytes'``. Both numbers use the total's unit, so the unit is written once."""
+    if unit != 'bytes':
+        return f'{done:,}/{total:,}'
+    number, name = format_bytes(total).split(' ')
+    digits = 1 if name == 'GiB' else 0
+    return f'{max(0, done) / _BYTE_SCALES[name]:.{digits}f}/{number} {name}'
 
 
 def format_bytes(size: int | None) -> str:
