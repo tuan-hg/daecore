@@ -16,6 +16,29 @@ from daecore.inference.sequence_budget import QueryWindowExceeded
 from tests._helpers.model_memory import held_sessions, wait_until_released
 
 
+def test_queries_and_memory_validation_share_only_equivalent_vocabularies(tmp_path, monkeypatch):
+    from tokenizers import AddedToken, Tokenizer, models, pre_tokenizers
+
+    from daecore.inference import passage_geometry
+    from daecore.tokenizer_assets import query_tokenizer_for_bundle
+
+    passage = Tokenizer(models.WordLevel({'[UNK]': 0, 'two': 1, 'words': 2}, unk_token='[UNK]'))
+    passage.pre_tokenizer = pre_tokenizers.Whitespace()
+    passage.save(str(tmp_path / 'tokenizer.json'))
+    passage.enable_padding(length=8)
+    passage.enable_truncation(max_length=4)
+    monkeypatch.setattr(passage_geometry, 'resolve_staged_embedder_bundle', lambda _model: tmp_path)
+    counting = passage_geometry.prepared_retrieval_tokenizer('fixture')
+    assert query_tokenizer_for_bundle(tmp_path, passage) is counting
+    assert counting.encode('two words').ids == [1, 2]
+    # FastEmbed may add sidecar tokens when constructing the serving encoder.
+    passage.add_special_tokens([AddedToken('two words', single_word=True)])
+    query = query_tokenizer_for_bundle(tmp_path, passage)
+    assert query.encode('two words').ids == [3]
+    assert counting.encode('two words').ids == [1, 2]
+    assert passage.padding['length'] == 8 and passage.truncation['max_length'] == 4
+
+
 @pytest.fixture
 def embedding(tmp_path, request):
     import onnx

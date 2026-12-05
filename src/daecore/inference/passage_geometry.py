@@ -5,6 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from daecore import file_probe
+from daecore.tokenizer_assets import load_untruncated_tokenizer
 
 
 class PassageGeometryError(ValueError):
@@ -85,6 +86,26 @@ def _cached_passage_counter(
     return CompositeTotalTokenCounter.from_files(files)
 
 
+def _prepared_embedder_bundle(model_id: str) -> Path:
+    bundle = resolve_staged_embedder_bundle(model_id)
+    if bundle is None:
+        raise PassageGeometryError('the embedding model is not prepared yet')
+    return bundle
+
+
+@lru_cache(maxsize=1)
+def _cached_retrieval_tokenizer(path: Path, stamp: tuple[int, int, int, int, int]):
+    del stamp
+    tokenizer, _ = load_untruncated_tokenizer(path)
+    return tokenizer
+
+
+def prepared_retrieval_tokenizer(model_id: str):
+    """Keep the current embedding tokenizer for validation without retaining saved texts."""
+    path = stage_passage_tokenizer(model_id, embedder_bundle_path=_prepared_embedder_bundle(model_id))
+    return _cached_retrieval_tokenizer(path.resolve(), _tokenizer_file_stamp(path))
+
+
 def passage_geometry_for_config(
     config,
     *,
@@ -105,9 +126,7 @@ def passage_geometry_for_config(
     if embedder_bundle_path is not None:
         bundle = embedder_bundle_path
     elif prepared_only:
-        bundle = resolve_staged_embedder_bundle(model_id)
-        if bundle is None:
-            raise PassageGeometryError('the embedding model is not prepared yet')
+        bundle = _prepared_embedder_bundle(model_id)
     else:
         bundle = stage_embedder_bundle(model_id)
     tokenizer = stage_passage_tokenizer(
@@ -189,6 +208,7 @@ def passage_geometry_for_config(
 __all__ = [
     "PassageGeometryError",
     "passage_geometry_for_config",
+    "prepared_retrieval_tokenizer",
     "resolve_staged_embedder_bundle",
     "stage_embedder_bundle",
     "stage_passage_tokenizer",

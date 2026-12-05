@@ -230,7 +230,7 @@ def test_live_pressure_reduces_the_next_window_before_allocating(planned):
     assert [len(batch) for batch in planned.model.calls] == [4, 1, 1, 1, 1]
 
 
-def test_rebuild_publishes_only_fully_configured_tokenizers(monkeypatch):
+def test_rebuild_publishes_only_fully_configured_tokenizers(monkeypatch, tmp_path):
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
@@ -243,6 +243,7 @@ def test_rebuild_publishes_only_fully_configured_tokenizers(monkeypatch):
 
     ready, finish = threading.Event(), threading.Event()
     replacement = tokenizer()
+    replacement.save(str(tmp_path / 'tokenizer.json'))
 
     class PublishingTokenizer:
         def enable_truncation(self, **kwargs):
@@ -262,7 +263,7 @@ def test_rebuild_publishes_only_fully_configured_tokenizers(monkeypatch):
     monkeypatch.setattr(embedding, 'LockedSession', lambda session: session)
     monkeypatch.setattr('daecore.inference.sessions.model_worker.create_resident_session', lambda *a, **kw: object())
     with ThreadPoolExecutor(max_workers=1) as pool:
-        rebuilt = pool.submit(encoder._load_onnx_model, '.', 'model.onnx', 1, ['CUDAExecutionProvider'])
+        rebuilt = pool.submit(encoder._load_onnx_model, tmp_path, 'model.onnx', 1, ['CUDAExecutionProvider'])
         try:
             assert ready.wait(1)
             assert len(encoder.tokenize(['word ' * 100])[0].ids) == 8

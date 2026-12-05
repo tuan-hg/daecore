@@ -109,17 +109,20 @@ def memory_text_window(config):
     tokenizers setup prepared; never downloads or loads a model.
     """
     from daecore.inference.model.registry import get_embed_spec
-    from daecore.inference.passage_geometry import PassageGeometryError, passage_geometry_for_config
+    from daecore.inference.passage_geometry import (
+        PassageGeometryError,
+        prepared_retrieval_tokenizer,
+    )
 
     try:
-        counter = passage_geometry_for_config(config, prepared_only=True).counter
+        tokenizer = prepared_retrieval_tokenizer(str(config.embedder_model))
     except PassageGeometryError as exc:
         raise ValueError(f'new memory text cannot be measured because {exc}; run `daecore setup` to finish '
                          'setup, or `daecore update --models` to repair the models') from exc
     spec = get_embed_spec(str(config.embedder_model))
     if spec is None:
         raise ValueError(f'the embedding model {config.embedder_model!r} is not registered by this release')
-    return (lambda text: counter.count_each(spec.document_prefix + text)['retrieval']), spec.max_seq_len
+    return (lambda text: len(tokenizer.encode(spec.document_prefix + text))), spec.max_seq_len
 
 
 def content_over_window(tokens: int, limit: int) -> str:

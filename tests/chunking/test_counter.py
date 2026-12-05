@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import gc
 import hashlib
+import weakref
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from tokenizers import Tokenizer
@@ -10,6 +13,7 @@ from tokenizers.processors import ByteLevel as TrimByteOffsets
 from tokenizers.processors import TemplateProcessing
 
 from daecore.chunking.counter import CompositeTotalTokenCounter
+from daecore.tokenizer_assets import load_untruncated_tokenizer
 
 
 def test_counter_counts_complete_single_passage_and_binds_tokenizer_bytes(tmp_path):
@@ -48,6 +52,27 @@ def test_counter_identity_ignores_consumer_labels_for_shared_tokenizer(tmp_path)
     # Stored geometry uses this exact identity material for either set of labels.
     stored_material = f'{{"tokenizer_artifacts":["{artifact}"]}}'.encode()
     assert first.identity == hashlib.sha256(stored_material).hexdigest()
+
+
+def test_consumers_share_one_parse_until_the_bytes_change_or_the_last_owner_leaves(tmp_path):
+    path = tmp_path / 'tokenizer.json'
+    _word_tokenizer(Whitespace()).save(str(path))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        parsed = list(pool.map(load_untruncated_tokenizer, [path] * 4))
+    encoder, digest = parsed.pop()
+    assert all(other is encoder and identity == digest for other, identity in parsed)
+    reference = weakref.ref(encoder)
+    counter = CompositeTotalTokenCounter.from_files({'retrieval': path})
+    del encoder, parsed
+    assert reference() is not None
+    assert counter.count_total('a,b') == 3
+    _word_tokenizer(WhitespaceSplit()).save(str(path))
+    new, new_digest = load_untruncated_tokenizer(path)
+    assert new_digest != digest and new is not reference()
+    assert len(new.encode('a,b')) == 1
+    del counter
+    gc.collect()
+    assert reference() is None
 
 
 def _word_tokenizer(splitter, *, framed=False):

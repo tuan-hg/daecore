@@ -11,7 +11,6 @@ from pathlib import Path
 
 from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.text.custom_text_embedding import CustomTextEmbedding
-from tokenizers import Tokenizer
 
 from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.batch_geometry import (
@@ -26,6 +25,7 @@ from daecore.inference.profile import ModelRole
 from daecore.inference.role_health import ROLE_HEALTH, session_identity
 from daecore.inference.sequence_budget import QueryWindowExceeded
 from daecore.inference.sessions.locked_session import LockedSession
+from daecore.tokenizer_assets import query_tokenizer_for_bundle
 
 
 class _RoleEncoder(CustomTextEmbedding):
@@ -41,23 +41,14 @@ class _RoleEncoder(CustomTextEmbedding):
             raise ValueError("managed embedding requires an explicit provider chain")
         tokenizer, special_token_to_id = load_tokenizer(model_dir=model_dir)
         spec = self.input_spec
-        # The passage tokenizer retains the constructor/padding controls used
-        # by admission and Vulkan. Queries own a separate fixed tokenizer;
-        # configure replacements completely before publishing either tokenizer.
+        # The passage view alone is mutable. Query and chunk encodings share
+        # the disk vocabulary when FastEmbed's special-token map preserves it.
         tokenizer.enable_truncation(max_length=spec.max_seq_len)
         if providers[0] == "WebGpuExecutionProvider":
             tokenizer.enable_padding(
                 **{**tokenizer.padding, "pad_to_multiple_of": PAD_MULTIPLE}
             )
-        query_tokenizer = Tokenizer.from_str(tokenizer.to_str())
-        query_tokenizer.enable_truncation(
-            max_length=spec.query_max_seq_len or spec.max_seq_len
-        )
-        # Counts a query whole, so one longer than its window is refused
-        # rather than silently cut.
-        query_counter = Tokenizer.from_str(tokenizer.to_str())
-        query_counter.no_truncation()
-        query_counter.no_padding()
+        query = query_tokenizer_for_bundle(Path(model_dir), tokenizer), tokenizer.padding
         # Prepare all fallible tokenizer state before allocating a replacement.
         # A failed reload must not leave an unowned native session behind.
         self.model_path = Path(model_dir) / model_file
@@ -68,25 +59,30 @@ class _RoleEncoder(CustomTextEmbedding):
             geometry=self._geometry.geometry if self._geometry is not None else None,
         ))
         self.model = session
-        self.tokenizer, self._query_tokenizer = tokenizer, query_tokenizer
-        self._query_counter = query_counter
+        self.tokenizer, self._query = tokenizer, query
         self.special_token_to_id = special_token_to_id
 
     def tokenize(self, documents, *, input_role="passage", **kwargs):
-        documents = list(documents)
         if input_role == "passage":
-            tokenizer, prefix = self.tokenizer, self.input_spec.document_prefix
-        elif input_role == "query":
-            tokenizer, prefix = self._query_tokenizer, self.input_spec.query_prefix
-            window = self.input_spec.query_max_seq_len or self.input_spec.max_seq_len
-            for text in documents:
-                tokens = len(self._query_counter.encode(prefix + text).ids)
-                if tokens > window:
-                    raise QueryWindowExceeded(model='embedder', tokens=tokens, limit=window)
-        else:
+            return self.tokenizer.encode_batch([self.input_spec.document_prefix + text for text in documents])
+        if input_role != "query":
             raise ValueError("embedding input_role must be passage or query")
-        # Prefix and special tokens are inside the role's total envelope.
-        return tokenizer.encode_batch([prefix + text for text in documents])
+        tokenizer, padding = self._query
+        window = self.input_spec.query_max_seq_len or self.input_spec.max_seq_len
+        encodings = []
+        for text in documents:
+            item = tokenizer.encode(self.input_spec.query_prefix + text)
+            if len(item) > window:
+                raise QueryWindowExceeded(model='embedder', tokens=len(item), limit=window)
+            encodings.append(item)
+        if padding and encodings:
+            length = padding['length'] or max(map(len, encodings))
+            multiple = padding['pad_to_multiple_of'] or 1
+            length = ((length + multiple - 1) // multiple) * multiple
+            for item in encodings:
+                item.pad(length, direction=padding['direction'], pad_id=padding['pad_id'],
+                         pad_type_id=padding['pad_type_id'], pad_token=padding['pad_token'])
+        return encodings
 
 
 class _EmbeddingSession:

@@ -11,6 +11,8 @@ from functools import cached_property, lru_cache
 from itertools import accumulate
 from pathlib import Path
 
+from daecore.tokenizer_assets import load_untruncated_tokenizer
+
 TOKEN_COUNT_CACHE_SIZE = 32_768
 
 
@@ -95,23 +97,14 @@ class CompositeTotalTokenCounter:
         cls,
         tokenizer_files: Mapping[str, str | Path],
     ) -> CompositeTotalTokenCounter:
-        from tokenizers import Tokenizer
-
         encoders: dict[str, object] = {}
         identities: dict[str, str] = {}
-        loaded: dict[Path, object] = {}
+        loaded = {}
         for name, raw_path in sorted(tokenizer_files.items()):
-            path = Path(raw_path)
-            raw = path.read_bytes()
-            resolved = path.resolve()
-            tokenizer = loaded.get(resolved)
-            if tokenizer is None:
-                tokenizer = Tokenizer.from_file(str(path))
-                tokenizer.no_padding()
-                tokenizer.no_truncation()
-                loaded[resolved] = tokenizer
-            encoders[str(name)] = tokenizer
-            identities[str(name)] = hashlib.sha256(raw).hexdigest()
+            path = Path(raw_path).resolve()
+            if path not in loaded:
+                loaded[path] = load_untruncated_tokenizer(path)
+            encoders[str(name)], identities[str(name)] = loaded[path]
         return cls(
             encoders=encoders,
             artifact_sha256=identities,
