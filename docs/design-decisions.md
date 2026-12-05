@@ -46,7 +46,7 @@ duplicate or a changed source while it can still act on them.
 
 An agent should look for what is already saved before it adds something new, and deep in a long task it can
 forget to. So every save runs a small search of its own. The reply lists up to three of the closest memories
-already saved, with their dates, so the agent sees a duplicate or a contradiction while it can still fix it, by
+already saved, with their dates and any citation flag, so the agent sees a duplicate or a contradiction while it can still fix it, by
 correcting the older memory instead of adding a second one beside it.
 
 The check is not `recall` run on the new text. Recall answers a question, so it ranks evidence by how well it
@@ -67,7 +67,7 @@ only share a topic, for the agent to set aside.
 
 ## Evidence is checked, not rewritten
 
-A memory can cite the documents it rests on, down to the words it quotes. When a cited document changes, moves or
+A memory cites the documents it rests on by quoting the words its claim depends on. When a cited document changes, moves or
 disappears, every agent that reads the memory sees a flag with the repair to make. Code gets the same care: if a
 memory mentions a function and later checks stop finding it in your projects, readers see a notice. Daecore never
 edits the memory or the citation to match.
