@@ -102,8 +102,8 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
         Registry,
         WorkspaceEntry,
         load_registry,
-        save_registry,
     )
+    from tests._helpers.workspace_registry import save_registry
     from daecore.workspace.filesystem import root_identity
 
     repo = Path(sys.argv[1])
