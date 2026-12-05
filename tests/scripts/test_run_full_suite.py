@@ -102,6 +102,8 @@ def test_hosted_phases_keep_separate_reports_and_do_not_restart_a_crashed_worker
 
     monkeypatch.setattr(runner.subprocess, 'run', run)
     monkeypatch.setenv('NO_COLOR', '1')
+    monkeypatch.setenv('FORCE_COLOR', '0')
+    monkeypatch.setenv('PY_COLORS', '1')
     assert runner.main(['--basetemp', str(tmp_path), '--report-dir', str(reports)]) == 0
     main, perf = commands
     assert main[1:3] == [str(ROOT / 'scripts/ci_pytest.py'), str(reports / 'main')]
@@ -109,7 +111,7 @@ def test_hosted_phases_keep_separate_reports_and_do_not_restart_a_crashed_worker
     assert '--max-worker-restart=0' in main and '--max-worker-restart=0' not in perf
     # The entry point reads pytest's record of failed tests to run each once more alone.
     assert 'no:cacheprovider' not in main + perf
-    # A test of plain output must not pass only because the developer's shell sets this.
-    assert all('NO_COLOR' not in environment for environment in environments)
+    # Shell color overrides must not change test output away from a hosted runner's defaults.
+    assert all(not ({'NO_COLOR', 'FORCE_COLOR', 'PY_COLORS'} & environment.keys()) for environment in environments)
     shown = capsys.readouterr().out
     assert ' main: passed, 2 flaky in' in shown and ' perf: passed in' in shown

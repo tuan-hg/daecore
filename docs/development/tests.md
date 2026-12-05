@@ -168,8 +168,9 @@ pytest-xdist, then runs the timing-sensitive `perf` tests last in one process.
 Each worker imports every test module it collects, so the defaults suit a
 machine with 16 GB of memory. Give `--basetemp` a short directory that no other
 run uses, and lower `--workers` when free memory runs short. The runner removes
-`NO_COLOR` for the tests, as a hosted runner has none, so a test of plain output
-cannot pass only because a shell sets it.
+`NO_COLOR`, `FORCE_COLOR` and `PY_COLORS` for the tests, as a hosted runner has
+none, so shell color overrides neither hide ANSI escapes nor force them into
+redirected logs.
 
 > [!IMPORTANT]
 > A test that fails only in parallel has found shared state or a timing
