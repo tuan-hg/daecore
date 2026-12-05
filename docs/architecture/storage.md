@@ -1,14 +1,16 @@
 # Storage and recovery
 
 Daecore separates saved state from the structures used to search it. Saved
-memory must survive an index rebuild. An index can be replaced, but only after
-its replacement has been checked. Recovery coordinates both so you do not read
-restored memory through an unrelated index. This page follows those boundaries,
-then traces a checkpoint restore through verification, replacement and failure.
-For commands and approval prompts, use [checkpoint troubleshooting](../troubleshooting.md#restoring-from-a-checkpoint)
+memory must survive an index rebuild, and an index can be replaced only after
+its replacement has been checked. Recovery coordinates both so you never read
+restored memory through an unrelated index.
+
+This page follows those boundaries, then traces checkpoints, restore, folder
+relocation, device transfer and crash recovery. For commands and approval
+prompts, see [checkpoint troubleshooting](../troubleshooting.md#restoring-from-a-checkpoint)
 and the [approval reference](../reference/approvals.md).
 
-**On this page:** [Data and keys](#which-files-own-the-data) · [Checkpoints](#what-a-checkpoint-includes) · [Restore](#a-restore-begins-with-a-proved-plan) · [Folder location](#where-daecores-folder-is-recorded) · [Moving memories](#moving-memories-between-devices)
+**On this page:** [Data and keys](#which-files-own-the-data) · [Index selection](#selecting-the-searchable-index) · [Runtime and models](#runtime-and-update-recovery-artifacts) · [Checkpoints](#what-a-checkpoint-includes) · [Restore](#a-restore-begins-with-a-proved-plan) · [Folder location](#where-daecores-folder-is-recorded) · [Moving memories](#moving-memories-between-devices) · [Crash recovery](#recovering-after-a-process-dies)
 
 ## Which files own the data
 
@@ -24,309 +26,255 @@ Three things are sources of truth, and the index is built from them:
 - **Agent memory files** belong to the agent app that wrote them. Daecore keeps
   a synced copy of their passages in saved memory, and the index reads each
   file's text when it publishes that file.
-- **Saved memory** is one installation-wide encrypted store, and each commit is
-  on disk before the write returns. A checkpoint copies it, with the encrypted
-  metadata, the key envelopes and the home identity, so a checkpoint also
-  carries the synced copy of agent memory.
-- **The index** is derived from all three, so it can be rebuilt and no
-  checkpoint includes it. A full build writes a new file beside the served one.
-  Searches read it only after it is verified and a pointer names it, as
-  [selecting the searchable index](#selecting-the-searchable-index) and
-  [the publication boundary](#the-index-publication-boundary) describe.
+- **Saved memory** lives in one installation-wide encrypted store owned by the
+  [memory location owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/memory/canonical/location.py).
+  Each commit is on disk before the write returns. It also keeps project names
+  and confirmed links, so a memory keeps its original project identity when its
+  folder is removed or linked again. A workspace root records where documents
+  come from; it does not select a separate memory database.
+- **Encrypted metadata** holds installation records used by integrity and
+  recovery checks. Neither saved memory nor metadata is interchangeable with
+  the retrieval index: rebuilding search cannot reconstruct lost memory from
+  your original documents.
+- **The retrieval index** holds passages, document structure, filtering data
+  and search representations derived from all three sources. Because it can be
+  rebuilt, no checkpoint includes it. A full build writes a new file beside the
+  served one and switches to it only after verification.
 
-The [memory location owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/memory/canonical/location.py)
-places saved memory in one installation-wide encrypted store. The same store keeps project names and confirmed links, so a memory retains its original project identity when its folder is removed or linked again. A workspace root
-records where documents come from; it does not select a separate memory database.
-The encrypted metadata store holds installation records used by integrity and
-recovery checks. Neither is interchangeable with the retrieval index. Rebuilding
-search does not reconstruct lost memory from your original documents.
-
-The retrieval index contains passages, document structure, filtering data and
-search representations derived from indexed sources and memory. Settings,
-workspace registration, model files and operation journals have their own
-owners. A recovery operation names the files it replaces instead of treating
-the home directory as an undifferentiated backup. The
-[privacy page](../privacy-and-security.md#stored-data-and-keys) explains which
-surfaces remain readable as ordinary files.
+Settings, workspace registration, model files and operation journals have their
+own owners. A recovery operation names the exact files it replaces rather than
+treating the home directory as an undifferentiated backup. See
+[privacy and security](../privacy-and-security.md#stored-data-and-keys) for
+which files remain readable as ordinary files.
 
 ## Keys have one owner
 
 The [key-material interface](https://github.com/tuan-hg/daecore/blob/main/src/daecore/security/key_material/__init__.py)
-owns selecting a provider, resolving an existing master key, proving it against
-encrypted data, and deriving keys for separate uses. Memory, indexes,
-checkpoints, transfer staging and query telemetry use distinct derivations.
-Callers request the key for their purpose; they do not independently choose a
-provider or invent replacement material when opening a database fails.
+selects a provider, resolves an existing master key, proves it against
+encrypted data and derives separate keys for memory, indexes, checkpoints,
+transfer staging and query telemetry. Callers ask for the key their purpose
+needs; they never choose a provider on their own or mint replacement material
+when opening a database fails.
 
-A new home selects an available supported provider and records the choice.
-Windows tries its OS-protected storage (DPAPI) before Credential Manager; macOS
-uses the login Keychain and Linux a desktop keyring, such as GNOME Keyring or
-KWallet. A host with none of these is refused: no key is ever kept in an
-ordinary file. Later starts use the recorded provider. An unavailable
-provider causes a refusal, not a silent switch to another key. A caller needs
-permission to initialize key storage before creating a key, and existing
-encrypted artifacts prevent minting over data. An inconclusive artifact check
-is treated conservatively.
+- **New home:** Daecore selects an available supported provider and records the
+  choice. Windows tries DPAPI before Credential Manager; macOS uses the login
+  Keychain and Linux uses a desktop keyring (such as GNOME Keyring or KWallet).
+  A host with none of these is refused, because keys are never stored in plain
+  files.
+- **Later starts:** Daecore uses only the recorded provider. If that provider
+  is unavailable, startup refuses rather than silently switching to another
+  key.
+- **Guarding existing data:** a caller needs permission to initialize key
+  storage before creating a key, and existing encrypted artifacts prevent
+  minting over data. An inconclusive check refuses conservatively.
 
 ## Opening an encrypted database
 
 The [database boundary](https://github.com/tuan-hg/daecore/blob/main/src/daecore/storage/database/encrypted.py)
-uses SQLCipher, sets the key before accessing encrypted pages, and verifies it
-with an actual page read. A successful connection object alone is not evidence
-that a key works. Missing storage support, a wrong key or unreadable encrypted
-pages surface as errors. There is no plaintext serving fallback. Saved-memory
-writers validate the existing database format before changing journal settings.
+uses SQLCipher, sets the key before touching encrypted pages and verifies it
+with an actual page read. A connection object alone does not prove a key works:
+missing storage support, a wrong key or unreadable pages fail visibly, with no
+plaintext fallback.
 
-Active access also checks the filesystem conditions required by the store.
-Recovery reads have a separate mode that does not create a missing database.
-A frozen snapshot reader additionally refuses an outstanding nonempty write-ahead
-log rather than ignoring it. Read deadlines bound database waiting and query
-work, but do not preempt every filesystem or key-provider call. These distinctions
-matter when a diagnostic is slow: contention is not proof of corruption.
+- **Active writers** check filesystem conditions and validate the existing
+  saved-memory format before changing journal settings.
+- **Recovery reads** use a separate mode that never creates a missing database.
+- **Frozen snapshot readers** refuse a nonempty write-ahead log rather than
+  ignoring uncommitted changes.
+- **Maintenance writers** request a connection deadline, zero lock waiting and
+  no automatic checkpoint, while a read-only handle outlives each maintenance
+  writer so closing it cannot trigger an unbounded final checkpoint.
 
-Maintenance writers explicitly request a connection deadline, zero lock waiting
-and no automatic checkpoint. Ordinary writers keep their normal settings. A
-read-only handle outlives each maintenance writer to avoid an implicit final-close
-checkpoint escaping its work budget.
+Read deadlines bound database waits and query work, not every filesystem or
+key-provider call, so slow diagnostics can reflect contention rather than
+corruption.
 
 ## Reusable database space
 
-Shared payload catalogs use incremental vacuum where their existing layout
-supports it. The same budgeting rule retains 16–64 MiB
-of reusable pages for ordinary churn; measured volume free space below 512 MiB
-reduces that allowance to 1 MiB. A vacuum statement covers at most 256 pages, and
-a quantum covers at most 4,096. Catalog deletion also limits payload bytes per
-transaction and returns the writer slot after one payload batch per catalog.
-Each root keeps a small progress file for reference and withdrawal queues;
-deferred entries cannot permanently hide later work, including after restart.
-These positions are inspection hints, and disappear with the retired root.
-The existing five-minute maintenance pass resumes unfinished work;
-daily and space-pressure cleanup use the same owners.
+Only shared payload catalogs shrink automatically, using incremental vacuum
+where their layout supports it:
 
-Cleanup waits for active readers, writers and recovery ownership. Checkpointing
-is a write operation: maintenance inspects outstanding work before attempting it,
-and defers an observed write-log backlog above 64 MiB to the normal writer. A
-short-lived cancellation guard interrupts native checkpoint work at its deadline,
-including when another writer grows the log after that observation; the guard
-joins before the connection is reused or closed.
+- Each catalog retains 16–64 MiB of reusable pages for ordinary churn, dropping
+  to 1 MiB when volume free space falls below 512 MiB.
+- Vacuum runs in bounded steps (at most 256 pages per statement, 4,096 pages
+  per quantum). Catalog deletion bounds payload bytes per transaction and yields
+  the writer slot after one batch per catalog.
+- Each root keeps a small progress file for reference and withdrawal queues so
+  deferred entries resume on the five-minute maintenance pass, including after
+  restarts. The progress file disappears when its root retires.
+- Cleanup waits for active readers, writers and recovery ownership. An observed
+  write-log backlog above 64 MiB is deferred to the normal writer; a
+  cancellation guard interrupts native checkpoint work at its deadline and
+  joins before the connection is reused or closed.
+- Because an interrupted checkpoint keeps no progress, page reclamation stops
+  halfway through the budget to leave time for the closing checkpoint. A single
+  deletable payload above 32 MiB stays retained with a reason; shared bodies do
+  not block reference release.
 
-An interrupted checkpoint keeps
-none of its progress, so its deadline is the owner's whole remaining budget, and
-page reclamation stops halfway through that budget to leave time for its closing
-checkpoint. A single deletable payload
-above 32 MiB also remains retained with a reason; shared bodies do not block
-reference release. These limits bound automatic work, not operating-system
-synchronization latency; they do not promise every
-database will shrink while idle. Neither condition grants deletion authority.
-
-Background observations record page size/count, reusable free pages, vacuum mode
-and separate main/WAL/SHM file sizes through the existing resource cache. Status
-only reads that saved evidence. Internal reusable bytes are not disk
-space returned to the volume. Observation opens no immutable checkpoints and
-performs no checkpoint, schema conversion or compaction. Saved-memory, assurance
-and erasure databases retain their free pages for reuse; automatic upkeep does
-not rewrite their populated files. Unsupported layouts remain explicit.
+Saved-memory, assurance and erasure databases keep their free pages for reuse
+and are never rewritten automatically. Background observations record page
+counts, vacuum mode and main/WAL/SHM sizes in the resource cache that
+`daecore status` reads without opening checkpoints or running compaction.
 
 ## Durability and concurrent readers
 
+Both saved memory and the retrieval index use write-ahead logging, so related
+row changes commit together while concurrent readers keep a consistent view.
 Saved-memory writers request full database synchronization; the rebuildable
-index uses the less expensive normal setting. Both use write-ahead logging.
-Transactions keep related row changes together, while readers can retain a
-consistent earlier view. This is a deliberate durability distinction between
-data you cannot recover by re-indexing and data you can derive again. It still
-depends on the filesystem and storage device honoring the required operations.
+index uses the lighter normal setting. This distinction is deliberate and still
+depends on the filesystem and storage device honoring sync requests.
 
-Copying a live database's main file is insufficient because recent commits may
-be in its write-ahead log. The [encrypted snapshot primitive](https://github.com/tuan-hg/daecore/blob/main/src/daecore/storage/encrypted_snapshot.py)
-pins a read transaction, copies through the database backup API, and checks the
-destination's integrity and logical contents before publication. The encrypted
-bytes can differ between copies; equality is checked through the database's
-contents as well as the integrity of the resulting encrypted file.
+Copying a live database's main file alone can miss recent commits sitting in
+its write-ahead log. The
+[encrypted snapshot primitive](https://github.com/tuan-hg/daecore/blob/main/src/daecore/storage/encrypted_snapshot.py)
+pins a read transaction, copies through the database backup API and checks both
+file integrity and logical contents before publication. Encrypted bytes can
+differ between copies, so equivalence is proved on contents and integrity.
 
 ## Selecting the searchable index
 
 A logical index path resolves through a small pointer to the file currently
-served. Full builds prepare another file while the existing one remains usable.
-Per-file updates can modify the selected index transactionally; the selected
-file is not universally immutable. The [pointer owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/storage/index/pointer.py)
+served. Full builds write another file while the served one stays usable;
+per-file updates modify the selected index transactionally. The
+[pointer owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/storage/index/pointer.py)
 and [publication owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/storage/index/generations.py)
-keep choosing a file separate from building its contents.
+keep file selection separate from building contents.
 
-Before pointer-based operation has first been activated, an absent pointer can
-resolve to the logical base file. Activation records that this fallback is no
-longer permitted. Afterward, a missing, malformed or dangling pointer refuses
-serving instead of silently opening a stale base file. Unsupported pointer
-formats also refuse. This makes an interrupted first publication visible rather
-than disguising it as a successful search against older data.
+Before pointer-based operation is first activated, an absent pointer can fall
+back to the logical base file. Activation records that this fallback is no
+longer allowed. Afterward, a missing, malformed, unsupported or dangling
+pointer refuses serving instead of silently opening an older file.
 
 ## The index publication boundary
 
 Publication verifies the candidate, rejects plaintext, writes the activation
-record, then durably replaces the pointer and reads it back. The replacement
-attempt is a consequential boundary: an error afterward does not establish
-that the old pointer is still installed. The exception records that the new
-file may already be referenced, so cleanup must preserve it. A failed pointer
-readback is reported even if the replacement actually reached disk.
+record, durably replaces the pointer and reads it back.
 
-Rejected candidates are moved as owned diagnostic file families, with progress
-recorded before the move. Quarantine protects registered payload roots without
-opening the failed database, because even a read-only database open can change
-journal coordination files. Interrupted moves resume by physical file identity;
-they never dispose of a newly reused source name as a fallback.
-
-Only current index and payload verification followed by successful pointer
-readback records a replacement for diagnostic expiry. Seven calendar days later,
-maintenance can remove the failed family under the same reader and ownership
-checks used for ordinary generations. Sidecars are removed before the database;
-a blocked member leaves the rest retryable. Compact failure records survive.
-Detected clock anomalies extend the deadline; calendar time across restarts is
-trusted. Status observes this evidence without modifying it or reopening an
-index. Missing proof and older filename-only artifacts stay protected.
-
-The previous index is retained for readers and rollback within the supported
-publication path. Cleanup keeps the selected file and a bounded retained set;
-files still held open can wait for a later cleanup pass. This is operational
-retention, not a user backup. You should not choose a numbered index file by
-inspection and edit the pointer to it. A verified rebuild or the owning recovery
-operation must establish which state is safe to serve.
+- **Pointer replacement is the cutover:** an error afterward does not prove the
+  old pointer stayed installed. Cleanup preserves the candidate until a later
+  verified publication supersedes it, and a failed readback is reported even if
+  the write reached disk.
+- **Quarantining rejected candidates:** failed candidates move as owned
+  diagnostic file families with progress recorded beforehand, without opening
+  the failed database (even a read-only open can touch journal files).
+  Interrupted moves resume by physical file identity.
+- **Diagnostic expiry:** only a later verified index and payload check followed
+  by pointer readback starts the seven-calendar-day expiry clock on a failed
+  family. Sidecars are removed before the database; compact failure records
+  survive, clock anomalies extend the deadline, and unproved or filename-only
+  artifacts stay protected.
+- **Operational retention:** the previous index stays available for active
+  readers and supported rollback, and files still held open wait for a later
+  cleanup pass. This is not a user backup; never edit the pointer by hand.
 
 ## Shared payloads and cleanup
 
-Index metadata can refer to encrypted text and other immutable payloads in a
+Index metadata can reference encrypted text and immutable payloads in a
 [shared catalog](https://github.com/tuan-hg/daecore/blob/main/src/daecore/storage/index/shared_objects.py).
-The catalog commits payload bytes with their protective references before an
-index may publish a reference to them. Failed index work can therefore leave
-extra retained objects, but must not leave a published reference to an object
-that was never durably stored. Live readers hold leases on the roots they use.
+The catalog commits payload bytes and their protective references before any
+index may publish a reference to them, so failed index work may leave extra
+retained objects but never a published dangling reference.
 
-Collection depends on retiring those roots and proving that references are no
-longer needed. Age alone is insufficient. Catalog operations use bounded
-batches, and cleanup can report deferred work rather than blocking successful
-publication. Removing old-looking files manually bypasses this relationship
-between reader lifetime, descriptor files and retained payloads. The
-[limitations page](../limitations.md#recovery-and-transfer) describes the recovery
-boundary rather than offering filesystem cleanup shortcuts.
+Live readers hold leases on the roots they use. Collection requires retiring
+those roots and proving references are no longer needed; age alone is never
+enough. Cleanup runs in bounded batches and defers remaining work rather than
+blocking publication. See [recovery boundaries](../limitations.md#recovery-and-transfer).
 
 ## Runtime and update recovery artifacts
 
 An update can restore its predecessor while service is still paused. Once
-verification reopens service, recovery preserves subsequent accepted writes;
-cleanup or restart failures cannot replay the earlier snapshot over them.
+verification reopens service, recovery preserves later accepted writes and
+cannot replay an older snapshot over them.
 
-Verified forward completion and verified restoration both release their large
-pre-update copies. Cleanup retries a blocked removal independently of the small
-diagnostic receipt, and retains the five newest terminal receipts. Unknown
-files in a receipt directory stay with their owner and do not prevent release
-of a separately owned, verified recovery copy.
-
-New managed environments enroll in a process-use protocol before their first
-installer or application child runs. A startup hook holds the environment
-through process exit, and Daecore passes protection across child creation.
-Enrollment binds the gate to a durable private control area outside the home;
-different launcher environments cannot split that ownership. Startup securely
-recreates missing gate storage. Its key combines enrollment with the directory's
-observed identity: moving a directory preserves the gate, while copying it
-creates an independent gate without changing the sealed payload.
-
-Retirement takes exclusive access through the same mechanism, rechecks runtime
-selection and unfinished recovery, and moves only the recorded directory
-identity into owned disposal work. An update tries to retire its predecessor
-at once, but the old daemon is usually still exiting then. The five-minute
-maintenance pass retries, so the old environment goes within minutes of its
-last process ending; another update is not required. While a retirement waits,
-its work record names what still holds each environment, and status shows it.
-If the selection changes before the retry, the next pass plans the retirement
-again. Existing environments without that protocol remain retained for local
-review rather than being retroactively declared unused.
-
-Structural completeness is separate from fallback eligibility. Ordinary
-fallback requires a recorded verified activation; a newer staged or failed
-candidate cannot win because of its directory timestamp. Status discloses
-retained environments whose process ownership cannot be established.
+- **Interrupted updates:** an update that stops before changing anything is
+  closed as undone. If an update stops after its rollback copy, the next
+  service start restores the previous version so agent apps do not time out
+  waiting, while `daecore update` run by hand finishes the interrupted update
+  instead. Until a later update succeeds, `daecore status` reports the newest
+  failure and its fix under **last update**.
+- **Pre-update copies and receipts:** verified forward completion and verified
+  restoration both release their large pre-update copies. Cleanup retries
+  blocked removals independently and keeps the five newest terminal receipts;
+  unknown files stay with their owner.
+- **Enrolled runtime retirement:** new managed environments enroll in a
+  process-use protocol bound to a private control area outside the home. A
+  startup hook holds the environment until exit and passes protection to child
+  processes; moving the folder keeps the gate while copying creates a separate
+  one.
+- **Automatic cleanup:** an update tries to retire its predecessor immediately,
+  and the five-minute maintenance pass retries while the old daemon exits.
+  `daecore status` shows what still holds each waiting environment. Fallback
+  requires a recorded verified activation, never directory timestamps, and
+  unenrolled environments stay retained for local review.
 
 ## Serving models and optional download copies
 
-Serving bundles own independent files whose bytes are verified against the
-registered model manifest. Pool copies are optional repair and preparation
-input. Maintenance can remove a redundant pool copy after verifying complete,
-independent serving bytes and a declared pinned download source. It does not
-check that source over the network during cleanup: later repair may require a
-download, and an unavailable source makes repair fail visibly.
+Serving bundles own independent files verified against the registered model
+manifest. Pool copies are optional repair and preparation input.
 
-Preparation holds a shared pool lease before creating its destination; eviction
-requires exclusive access. An interrupted preparation keeps its staging and
-repair input until it resumes or the existing staging owner releases it.
-Unknown ownership, absent repair-source metadata and unverified serving files
-retain the affected copies with a reason. Other installations continue to
-protect their bundles through their model leases. An environment outside the
-managed runtime folder, such as a development checkout, protects its bundles
-only while it keeps loading models: each load renews its lease at most once a
-day, and a lease without a renewal for the seven-day grace period lapses. The
-selected and rollback runtimes never lapse. A lapsed environment that loads
-again prepares, and if necessary downloads, its models anew.
+- **Redundant pool cleanup:** maintenance may remove a pool copy only after
+  verifying complete independent serving files and a declared pinned download
+  source. It does not probe the network during cleanup, so later repair can
+  require downloading again.
+- **Leases:** preparation holds a shared pool lease before creating its
+  destination, and eviction requires exclusive access. Interrupted preparation
+  keeps its staging until resumed or released. Selected and rollback runtimes
+  never lapse; external environments (such as a development checkout) renew
+  their lease on model load (at most once a day) and lapse after seven days
+  without renewal.
+- **Release on retirement:** verified retirement of an enrolled runtime
+  releases its model lease immediately rather than waiting for the grace
+  period.
 
-Verified retirement of an enrolled runtime releases its exact model lease
-without waiting for an absence timer. A failed release keeps the runtime's
-disposal job for retry. Unclaimed bundles, abandoned staging and unannounced
-external-runtime absence retain their existing grace period.
-
-Cleanup totals describe addressed logical bytes. Unlinking a pool name that
-still shares an inode with another file does not free that allocation; use
-the resource inventory for measured physical footprint.
+Cleanup totals report addressed logical bytes. Because hardlinked files share
+disk blocks, unlinking one name may free no space; check the resource inventory
+for measured physical footprint.
 
 ## What a checkpoint includes
 
-An explicit `daecore memory backup CHECKPOINT_DIR` creates an authenticated,
-installation-bound checkpoint. Its manifest inventories the included encrypted
-memory stores, encrypted metadata, key envelopes and home identity. Even an
-intentionally empty checkpoint requires initialized key custody: restoring it
-is a meaningful replacement of saved state, not a special unauthenticated case.
-The [command owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/cli/commands/memory/backup.py)
-renders the same typed result as human text or JSON.
+`daecore memory backup CHECKPOINT_DIR` creates an authenticated,
+installation-bound checkpoint through the
+[backup command owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/cli/commands/memory/backup.py).
 
-Derived indexes, model bundles, query telemetry archives, original source files
-and host configuration are excluded. A checkpoint consequently cannot recreate
-an arbitrary machine or make its source documents available elsewhere. Index
-reconstruction uses the installation's available model assets and any enabled
-workspaces. Preserve those external dependencies separately when
-planning recovery; a verified memory checkpoint proves only the inventory it
-actually contains.
+| Included | Excluded |
+|---|---|
+| Encrypted saved-memory stores (including synced agent memory) | Derived retrieval indexes |
+| Encrypted installation metadata | Model bundles |
+| Key envelopes and home identity | Query telemetry archives |
+| Authenticated manifest | Original workspace files and host configuration |
+
+Even an empty checkpoint requires initialized key custody, because restoring it
+replaces saved state. Rebuilding search after a restore uses this
+installation's model assets and enabled workspaces.
 
 ## Capturing and checking a checkpoint
 
 The [checkpoint engine](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/engine.py)
-pins the participating database snapshots under coordinated access, then copies
-them into private working storage. Ordinary database writers can continue after
-the required views have been pinned. Key-envelope and identity bytes are checked
-against the captured inventory. The completed copy receives its own verification
-before its directory becomes a published checkpoint; building the directory is
-not itself the success condition.
+pins participating database snapshots under coordinated access and copies them
+into private working storage so ordinary writers can continue. It checks key
+envelopes and identity bytes against the inventory, then verifies the completed
+copy before publishing the directory.
 
 The [verifier](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/verify.py)
-checks the manifest's authentication, declared file set, sizes, digests,
-installation identity, database formats and contents. Extra or missing files
-refuse verification; symbolic links are not accepted as checkpoint members.
-Manifest and envelope reads are bounded. An unavailable scratch area is reported
-as a verification failure, not evidence that the checkpoint's contents were
-successfully inspected or that the checkpoint must be corrupt.
+checks manifest authentication, declared file set, sizes, digests, installation
+identity, database formats and contents. Extra or missing files and symbolic
+links fail verification; an unavailable scratch area is reported as a
+verification failure rather than proof of corruption.
 
 ## Publication and retention are separate
 
 Checkpoint creation requires an unoccupied destination and rechecks it before
-renaming the verified directory into place. It does not intentionally merge into
-or overwrite another checkpoint. The engine then records creation and
-verification in its recovery evidence. Interruption between directory publication
-and that record can leave a visible artifact without a completed success record.
-A folder's presence is therefore weaker evidence than the command's verified
-receipt and subsequent integrity checks.
+renaming the verified directory into place, never merging into or overwriting
+an existing checkpoint. The engine records creation and verification afterward;
+an interruption between rename and record can leave a directory without a
+completed receipt.
 
-Explicit, scheduled and pre-change checkpoints use the same engine but have
-different retention decisions. Managed cleanup authenticates the artifacts it
-considers and applies the [checkpoint retention policy](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/contracts.py).
-Its inventory and cleanup effort are bounded. Busy state can defer cleanup;
-unreadable evidence is reported instead of authorizing deletion. A managed
-retention limit should not be read as a promise to delete every checkpoint you
-created at a separate destination.
+Explicit, scheduled and pre-change checkpoints use the same engine with
+different rules under the
+[checkpoint retention policy](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/contracts.py).
+Managed cleanup authenticates candidates, runs with bounded effort, defers when
+busy and reports unreadable evidence instead of deleting it. Managed retention
+does not delete checkpoints you wrote to separate destinations.
 
 ## A restore begins with a proved plan
 
@@ -335,170 +283,167 @@ created at a separate destination.
   <img src="../../assets/diagrams/restore-light.svg" alt="Restoring a checkpoint: a preview verifies it without changing anything; after approval, which is rechecked, the saved state is replaced under maintenance, the index is rebuilt and verified, and Daecore reopens with memory and index matching. If any step after approval fails, the restore rolls back." width="914">
 </picture>
 
-Consider a damaged memory database for an installation whose identity, key and
-erasure evidence remain usable. You select a trusted checkpoint and preview it
-with `daecore memory restore CHECKPOINT_DIR --dry-run`. The
+Preview a trusted checkpoint first with
+`daecore memory restore CHECKPOINT_DIR --dry-run`. The
 [restore planner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/restore.py)
 verifies the checkpoint and binds the proposed replacement to the destination's
-current state. Preview does not replace saved content or start a daemon, though
-verification uses scratch storage and database coordination files.
+current state without replacing saved content or starting a daemon (though
+verification uses scratch storage and database coordination files).
 
-Approval applies to that resolved replacement, not any later bytes found at the
-same path. Before changing state, restore rechecks the checkpoint digest, live
-installation, and erasure evidence. A changed checkpoint or destination invalidates
-the plan. Damage to a database's contents can be disclosed as the reason for
-replacement; inability to prove key custody, identity or required erasure evidence
-is a different failure and can prevent the operation from proceeding.
+Approval applies to that exact resolved plan. Before changing anything,
+restore rechecks the checkpoint digest, live installation and erasure evidence;
+any change invalidates the plan. Damaged database contents are disclosed as the
+reason for replacement, whereas missing key custody, identity or required
+erasure evidence can block the restore from running.
 
 ## Replacement stays closed until verification
 
 Applying the approved plan enters offline maintenance and saves rollback
-material before replacement. Restore prepares the incoming files separately,
-records the cutover, installs the checkpointed state, verifies it, and applies
-retained erasure evidence. It then rebuilds the required retrieval index without
-rewriting workspace configuration. Restored memory must not become available
-through an index that still describes the replaced state.
+material first. Restore prepares the incoming files separately, records the
+cutover, installs the checkpointed state, verifies it, applies retained erasure
+evidence and rebuilds the retrieval index without changing workspace
+configuration.
 
-The required rebuild can fail because its sources, models or registered
-workspaces are unavailable. Restore treats that as an incomplete operation, not
-a successful memory replacement with an optional search repair. When required,
-the index must finish publication before reopening. An empty checkpoint can
-legitimately restore no saved memory; the plan and receipt make that outcome
-explicit. The [recovery guide](../troubleshooting.md#restoring-from-a-checkpoint)
-is the place to follow the executable procedure.
+If sources, models or registered workspaces are unavailable for the required
+rebuild, restore fails as incomplete rather than reopening with a mismatched
+index. An empty checkpoint can legitimately restore no saved memory, which the
+plan and receipt state explicitly. See
+[checkpoint troubleshooting](../troubleshooting.md#restoring-from-a-checkpoint)
+for the step-by-step commands.
 
 ## Failure returns to the previous state or stays blocked
 
-A failure during replacement, its guarded verification or the required index
-rebuild triggers rollback of the saved state and index together. If rollback
-also fails, the recovery
-snapshot remains and the error names the required recovery action. The maintenance barrier stays closed
-when a safe result cannot be established.
+A failure during replacement, verification or the required index rebuild rolls
+back saved state and the index together. If rollback also fails, the recovery
+snapshot stays in place, the maintenance barrier stays closed and the error
+names the recovery action.
 
-A client disconnect, interrupted
-process or visible replacement file is not proof that restore finished; durable
-operation evidence determines what the next attempt may do. Reopening can also
-fail after the replacement was verified, so an error does not always mean the
-previous data is still installed.
-
-When damaged databases were replaced, restore can preserve their exact prior
-bytes under `recovery/damaged-<id>/`. Failure to preserve them correctly causes
-rollback rather than silent loss. These copies are separate from the temporary
-rollback material and remain for inspection or deletion. They may still contain
-old content. A later [forget operation](../erasure.md) does not erase these
-files, checkpoint directories or retained query logs.
+- A disconnected client, killed process or visible file never proves restore
+  completed: durable operation evidence decides what the next attempt may do.
+- Reopening can fail after verified replacement, so an error does not always
+  mean the previous data is still installed.
+- Replaced damaged databases can be preserved under `recovery/damaged-<id>/`.
+  Failure to preserve them triggers rollback rather than silent loss. These
+  copies remain for inspection or manual deletion; a later
+  [forget operation](../erasure.md) does not erase them, checkpoint directories
+  or retained query logs.
 
 ## Erasure survives supported recovery
 
 Restore consults the live erasure record before republishing saved memories and
 refuses missing or rolled-back evidence when a store's recorded floor requires
-it. If damaged state cannot disclose every earlier erasure, the approval path
-reports that limitation. This preserves the distinction between enforcing a
-known deletion and claiming every historical copy has vanished. See
+it. If damaged state cannot disclose every earlier erasure, approval discloses
+that limit. See
 [retained-copy boundaries](../privacy-and-security.md#erasure-and-retained-copies)
-before treating a backup, recovery copy or software purge as physical-media
-sanitization.
+for the difference between enforcing known erasures and physical sanitization.
 
 ## Where Daecore's folder is recorded
 
-Every Daecore program, including the relay an agent app starts, finds Daecore's
-folder through one
-[location owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/relay_support/home_location.py).
-It uses `DAECORE_HOME` when that is set, then the location recorded in
-`home.json` in a per-user control directory outside every Daecore folder
-(`%LOCALAPPDATA%\DaecoreControl\control` on Windows), then `~/.daecore`. That
-record is the only lasting copy of the location. Each lookup reads it again,
-so a program that started before a move follows the move.
+Every Daecore process, including the relay an agent app starts, resolves
+Daecore's folder through one
+[location owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/relay_support/home_location.py),
+in order:
 
-`DAECORE_HOME` is a temporary override for tests, development and a one-off
-`daecore setup` into a chosen folder. Setup records that folder, so nothing
-needs to stay set, and `daecore status` warns when the variable names a
-different folder than the record. A record that exists but cannot be trusted
-stops every command instead of falling back to `~/.daecore`, which would start
-a second, empty installation beside the real one. The refusal names the file
-and says to run `daecore setup` once with `DAECORE_HOME` set to Daecore's
-folder, which writes the record again.
+1. `DAECORE_HOME`, when set (intended for tests, development or a one-off
+   `daecore setup` into a chosen folder).
+2. `home.json` in a per-user control directory outside every Daecore folder
+   (`%LOCALAPPDATA%\DaecoreControl\control` on Windows).
+3. `~/.daecore`.
 
-Agent apps start the relay from beside Daecore's private Python, outside every
-Daecore folder, so moving the folder changes no agent app configuration.
-`daecore relocate` renames the folder when it can and otherwise copies and
-checks it, then records the new location. Recording it is the moment the move
-commits: an interruption before it leaves the original folder in use, and one
-after it is completed rather than undone. The old folder is removed once
-nothing uses it. Until the next move, Daecore keeps a record of that move, so
-`daecore status` can say what is left of the old folder and Doctor can name
-programs still set to start Daecore from it.
+Each lookup reads the record again, so running processes follow a move. Setup
+records the chosen folder in `home.json`, so `DAECORE_HOME` need not stay set,
+and `daecore status` warns if the variable disagrees with the record. A corrupt
+or untrusted `home.json` refuses every command rather than falling back to
+`~/.daecore` and creating a second empty installation; the refusal directs you
+to run `daecore setup` once with `DAECORE_HOME` pointing at your folder.
+
+Because agent apps start the relay from beside Daecore's private Python outside
+Daecore's folder, moving the folder changes no host configuration.
+`daecore relocate` renames when possible and otherwise copies and verifies,
+then records the new location as its commit point: an interruption before that
+record keeps the old folder, and one afterward finishes the move. The old
+folder is removed once nothing uses it, while `daecore status` and Doctor
+report anything still pointing at it.
 
 ## Moving memories between devices
 
 `daecore memory export [FOLDER]` reads the store in one transaction and stages
-the selected records, events and corrections under the exporting device’s key.
-You see exact counts before approving. The writer encrypts the file
-in the destination folder, checks for intervening forget decisions and publishes
-it without overwriting another file. Only then does the code appear.
+the selected records, events and corrections under the exporting device's key.
+After you review exact counts and approve, the writer encrypts the file in the
+destination folder, checks for intervening forget decisions and publishes
+without overwriting an existing file before displaying the six-word code.
 
-Saved memories keep their identities and history. The encrypted manifest describes
-each project named by the saved records, events and corrections. Its ID and label
-describe attribution. Document access depends on this device’s registered folders.
-Agent memory becomes saved memory with its references converted. It keeps a
-project when every contributing note belongs to that project. Repeat saves and
-adoption events retain authorship. Recall returns and agent connections stay local. Each
-device keeps its own forget ledger. An export taken before a forget can still
-contain the forgotten memory, and an intentional later save of the same words
-starts a new incarnation of that memory.
-
-Corrections carry their participants, effects and any recorded undo. If both
-devices independently undid the same correction and restored equivalent state,
-their decisions agree even when their audit details differ. An incompatible
-restored state refuses publication.
+- **What transfers:** saved memories keep their identities, history, repeat
+  saves and adoption authorship. The encrypted manifest describes each named
+  project's ID and label, while document access stays scoped to the receiving
+  device's registered folders. Agent memory converts to saved memory with its
+  references converted, keeping a project when every contributing note belonged
+  to that project.
+- **What stays local:** recall returns, agent connections and each device's
+  forget ledger stay local. An export made before a forget can still contain
+  the forgotten memory, and an intentional later save of the same words starts
+  a new incarnation.
+- **Corrections and undos:** corrections carry their participants, effects and
+  any recorded undo. Independent matching undos on both devices agree even when
+  audit details differ; an incompatible restored state refuses publication.
 
 ## Adding and verifying saved memories
 
-`daecore memory import FILE` works on a fresh device or one already in use.
-The [file reader](../../src/daecore/transfer/import_flow.py)
-authenticates the final chunk, validates counts and references, and stages the
-members in `work/import-<export_id>/payload/state.enc`. The approval screen shows
-the exporting device, export time, memories to add and the space needed and free.
-It counts exact matches already here, memories skipped because their correction
+`daecore memory import FILE` works on a fresh device or one already in use. The
+[file reader](https://github.com/tuan-hg/daecore/blob/main/src/daecore/transfer/import_flow.py)
+authenticates the final chunk, validates counts and references and stages
+members in `work/import-<export_id>/payload/state.enc`. The approval screen
+lists the exporting device, export time, memories to add, required and free
+space, exact matches already present, memories skipped because their correction
 history cannot be separated, memories withheld by local forget decisions and
-links left out. An exact match keeps its local state and history, with one
-arrival audit per export file. Repeating the same import adds no further entry.
-An interrupted attempt can start over from the original file.
+links left out. Exact matches keep their local state and history with one
+arrival audit per export file, repeating the same import adds no duplicate
+entry, and an interrupted attempt can restart from the original file.
 
-The [publication owner](../../src/daecore/transfer/publish.py) rechecks the
-approved memory decisions, project matches and competing folders under the offline maintenance fence. If they changed,
-you see a new preview. Before changing the store, Daecore pins a recovery
-checkpoint. Descriptors and accepted links are committed with the memories. Search updates cover arriving memories and existing citations affected by a link. A first import can build a memory-only generation. A later import of the same file can confirm outstanding links and queue their citation updates without publishing memories again. A fresh process verifies the published identities and
-their search state. Before the result is sealed, rollback restores the store
-from the checkpoint and uses a journal to undo the affected index changes. The job
-seals the verified result against the export id, manifest digest, maintenance
-operation and journal. Publication preserves the device’s forget ledger.
+The [publication owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/transfer/publish.py)
+rechecks approved decisions, project matches and competing folders under the
+offline maintenance fence, showing a new preview if anything changed.
 
-With enabled workspaces, restore rebuilds from the same source snapshot it uses
-for dependency checks. Import can check a recorded correction undo against
-workspace sources while leaving indexed documents in place. Without an enabled
-workspace, restore can rebuild saved memory if the index is absent or contains
-only memory. It refuses when it cannot rule out indexed documents.
-After maintenance reopens, the import saves
-a content-free result at `imports/<export_id>.json` and releases its staging
-and rollback files. Historical proof allows cleanup to finish even after later
-writes. An unresolved rollback or missing proof keeps the dependencies available
-for recovery.
+- Before changing the store, Daecore pins a recovery checkpoint, commits
+  descriptors, accepted links and memories, and updates search for arriving
+  memories and affected citations (or builds a memory-only index on a fresh
+  device). A later import of the same file can confirm outstanding links and
+  queue their citation updates without republishing memories.
+- A fresh process verifies published identities and search state. Before
+  sealing, rollback restores the store from the checkpoint and uses a journal
+  to undo affected index changes. Publication preserves the device's forget
+  ledger.
+- With enabled workspaces, restore rebuilds from the same source snapshot used
+  for dependency checks, and import can check a recorded correction undo
+  against workspace sources while leaving indexed documents in place. Without
+  an enabled workspace, restore rebuilds saved memory only when the index is
+  absent or memory-only, refusing when it cannot rule out indexed documents.
+- After maintenance reopens, import writes a content-free result at
+  `imports/<export_id>.json` and releases staging and rollback files. Historical
+  proof lets cleanup finish even after later writes; an unresolved rollback or
+  missing proof keeps dependencies for recovery.
 
 ## Recovering after a process dies
 
 The [maintenance coordinator](https://github.com/tuan-hg/daecore/blob/main/src/daecore/daemon/fence.py)
-keeps operation identity and progress separate from a process merely holding a
-lock. Automatic recovery first checks whether a live owner still exists and
-whether the durable evidence is valid. The owning operation supplies the safe
-continuation or rollback. Ambiguous, incompatible or invalid evidence leaves the
-installation blocked with an action, rather than allowing generic lock deletion
-to reopen partially replaced data.
+separates operation identity and progress from whether a process still holds a
+lock. Automatic recovery checks for a live owner and validates durable
+evidence, then lets the owning operation continue or roll back (including
+automatically carrying on if the service exits cleanly mid-pause). Ambiguous,
+incompatible or invalid evidence leaves the installation blocked with an action
+rather than letting generic lock deletion reopen partially replaced data.
 
-Temporary operation files use [leased work areas](https://github.com/tuan-hg/daecore/blob/main/src/daecore/operation_files/__init__.py).
-The operation decides when a retained dependency ends; the collector performs
-bounded, restartable removal only within the owned area. It does not infer that
-recovery evidence expired because its process disappeared. `daecore status -v`
-names retained files that need attention, and `daecore status --json -v` lists
-each one with what was checked. These reports guide the next supported action;
-they are not permission to remove files named in an error.
+Temporary operation files live in
+[leased work areas](https://github.com/tuan-hg/daecore/blob/main/src/daecore/operation_files/__init__.py).
+The owning operation decides when a dependency ends, and bounded restartable
+cleanup runs only inside that area without assuming a dead process's recovery
+evidence expired. `daecore status -v` names retained files needing attention,
+and `daecore status --json -v` lists what was checked; treat those reports as
+diagnostic guidance, not permission to delete files manually.
+
+## Related pages
+
+- [Architecture overview](README.md): the running processes and shared owners.
+- [How memory works](memory.md): saves, corrections, recall returns and review queues.
+- [Moving to another device](../moving.md): step-by-step export, import and relocation.
+- [Troubleshooting](../troubleshooting.md#restoring-from-a-checkpoint): checkpoint restore and maintenance recovery commands.
