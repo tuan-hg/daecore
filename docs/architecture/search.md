@@ -12,6 +12,8 @@ counts and groups, use `fetch_stats`. Relevance search answers a different need:
 which evidence is most likely to help with a question whose wording may differ
 from the source.
 
+**On this page:** [Scope](#start-with-an-evidence-question) · [Candidates](#build-one-candidate-ranking) · [Reranking](#rerank-when-the-selected-profile-supports-it) · [Selection](#choose-how-much-to-return) · [Reading results](#read-the-result-as-evidence) · [Failures](#follow-a-failure-through-the-same-flow) · [Exact reads](#use-exact-reads-for-exact-questions)
+
 The route a relevance search takes, which the sections below follow:
 
 <picture>
@@ -59,10 +61,12 @@ results have displaced eligible ones.
 The first search stage combines meaning and words. A query embedding supports
 semantic matching against indexed text, while lexical search finds matching
 terms. Conservative query splitting can add subquestions at clear question
-boundaries. It keeps the original question and does not split every phrase
-joined by “and.” For the deployment example, semantic matching can find wording
-about retaining a successful release, while lexical matching can help with the
-specific words used in a build procedure.
+boundaries, such as two questions joined by `?`. It keeps the original question,
+does not split every phrase joined by “and,” and keeps a shared question whole:
+“When and why did the build policy change?” is searched as one question, never
+with an extra search for a bare “When.” For the deployment example, semantic
+matching can find wording about retaining a successful release, while lexical
+matching can help with the specific words used in a build procedure.
 
 Each model reads a bounded query: the query embedding takes 128 tokens including
 its task prefix, and a configured reranker has its own 128-token query window.
@@ -149,26 +153,28 @@ degradation instead of discarding otherwise usable candidates.
 CPU and GPU profiles determine which inference tasks run on which devices. The
 CPU profile reranks on the CPU too, with a relevance mapping measured on the
 CPU's own scores; it is much slower, as [operating limits](../limitations.md)
-describe. A profile
-with GPU support can place corpus embedding, query embedding and reranking
-differently; selecting a GPU profile does not mean every task runs on the GPU. Configuration also permits reranking to be disabled. These are
-different conditions from an enabled reranker failing during a request, and the
-response should be read with that distinction in mind.
+describe. A profile with GPU support can place corpus embedding, query embedding
+and reranking differently; selecting a GPU profile does not mean every task runs
+on the GPU. Configuration also permits reranking to be turned off. That is a
+different condition from an enabled reranker failing during a request, and the
+reply says which one happened.
 
-Model loading also has a request boundary. While a required search component is
-still warming, the service can refuse the request with retry guidance while
-warm-up proceeds outside it. A failed reranker can instead permit search using
-the fusion fallback. Query embedding has its own degradation path. If the
-configured query embedder fails on the GPU and the served index approves a CPU
-copy of the same model for queries, that copy loads in the background and
-semantic search continues on it; health then names the CPU route. Until it is
-ready, or without an approved copy, lexical search proceeds with the original
-query and a notice. The configured route takes over again once it serves.
-Reranking on a GPU profile falls back the same way: if the GPU reranker fails
-and cannot recover, the CPU copy of the same model scores the same candidates
-with its own relevance mapping, once it has loaded and only when the request
-has time left for that slower pass. Otherwise the request keeps fusion order
-and reports the GPU failure. Neither fusion order nor lexical search alone establishes that the surviving
+Each model also has its own boundary during a request:
+
+- **Warm-up.** While a required search component is still loading, the service
+  can refuse the request with retry guidance while warm-up continues outside it.
+- **Query embedding.** If the configured query embedder fails on the GPU and the
+  served index approves a CPU copy of the same model for queries, that copy
+  loads in the background and semantic search continues on it; health then names
+  the CPU route. Until it is ready, or without an approved copy, lexical search
+  proceeds with the original query and a notice. The configured route takes over
+  again once it serves.
+- **Reranking.** If the GPU reranker fails and cannot recover, the CPU copy of
+  the same model scores the same candidates with its own relevance mapping, once
+  it has loaded and only when the request has time left for that slower pass.
+  Otherwise the request keeps fusion order and reports the failure.
+
+Neither fusion order nor lexical search alone establishes that the surviving
 ranking is as strong as the fully available path.
 
 ## Choose how much to return
@@ -253,13 +259,18 @@ replacement memory can point back to the decision it corrected, while a
 document passage locates the procedure that still needs checking. The excerpt
 alone need not contain that whole history.
 
+When several files hold exactly the same text, recall returns it once, from one
+file, and `also_in` counts the other eligible files that hold it and names up to
+three. A later page names only the files that still hold the text under the
+current workspace selection, for a saved memory as for a passage. Copies that
+differ in any character stay separate results.
+
 The returned text comes from indexed snapshots and saved records. Even
 `inspect` reads the stored passage, not the current file on disk. A source path,
 date or hash does not establish that a claim remains current or is true. If the
 deployment procedure has changed since indexing, check the file through your
 host's file tools before relying on the excerpt. Correct a document claim at
 its source; use memory correction tools for an owned memory.
-
 
 A just-saved memory may also appear separately as `pending` while its search
 entry is being published. At most one eligible pending record matching the query,
@@ -277,9 +288,11 @@ already collected candidates remain in fusion order. The selector uses its
 unconfirmed prefix rather than applying a confidence mapping to unsuitable scores.
 The composer still preserves those selected identities, and the reply marks the
 selection unconfirmed and reports its reason. You can inspect those passages and try
-the suggested exact listing. Recall's `next` preserves its date bounds, record
-kinds and workspaces, but reduces the question to an all-words search of up to
-four distinctive terms. Browse cannot filter by the question's meaning. A
+the suggested exact listing. Recall's `next` keeps its date bounds, record kinds
+and workspaces, but reduces the question to an all-words search of up to four
+terms: its identifiers and distinctive spellings, else its longest topic words.
+A file path in the question instead selects the memories that name that file.
+Browse cannot filter by the question's meaning. A
 plausible passage in either reply is evidence to check, not proof that better
 evidence was absent.
 
@@ -344,11 +357,17 @@ does not establish a complete total.
 optional related `bodies` page separately from its own whole body. See
 [inspection and continuation](../reference/mcp-tools.md#inspect). Exact inspection
 does not replace a stale identity with similar content. Each refused identity
-names what is known, with the same code in every tool: `invalid_id` for text that
-is not an id a read tool returns, `not_found` for an id or prefix that names
-nothing the reader can see, such as an erased memory, a passage a reindex
-replaced or a mistyped id, and `stale_id` for an id that still matched but whose
-passage was gone by the time it was read. These exact reads leave recall-return facts unchanged.
+names what is known, with the same code in every tool:
+
+- `invalid_id`: text that is not an id a read tool returns.
+- `not_found`: an id or prefix that names nothing the reader can see, such as an
+  erased memory, a passage a reindex replaced or a mistyped id.
+- `stale_id`: an id that still matched, but whose passage was gone by the time it
+  was read.
+
+A passage that cannot be read for the moment, such as during a database error,
+is refused as `inspection_unavailable` with a retry, never called stale. These
+exact reads leave recall-return facts unchanged.
 
 Finally, earlier states are read from retained history, not reconstructed.
 `inspect` shows what a memory replaced and why, with the earlier wording on
