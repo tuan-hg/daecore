@@ -1,11 +1,12 @@
 """A later scope compares with an earlier one, for one name, only when nothing that name could be in left view."""
 from dataclasses import replace
+from weakref import ref
 
 import pytest
 
 from daecore import name_presence
 from daecore.ignore_policy import PatternList
-from daecore.name_coverage import NameCoverage
+from daecore.name_coverage import NameCoverage, coverage_comparison_round
 from daecore.named_references import NamedReference
 
 CODE = NamedReference('old_name', frozenset({'identifier'}))
@@ -19,6 +20,28 @@ def scope(patterns, *, base='', case=False):
 
 def coverage(patterns='', *, nested=(), recipe='recipe'):
     return NameCoverage('root', recipe, True, (), (('', scope(patterns)), *nested), ())
+
+
+def test_comparisons_release_scopes_on_round_exit_and_interruption():
+    class ObservableCoverage(NameCoverage):
+        pass
+
+    def checked(root):
+        current = ObservableCoverage(root, 'recipe', True, (), (('', ()),), ())
+        assert current.hidden_by(coverage(), CODE) == 'root_changed'
+        assert not current.unstable_could_hold(None, CODE)
+        return ref(current)
+
+    with coverage_comparison_round():
+        outer = checked('outer')
+        with pytest.raises(InterruptedError), coverage_comparison_round():
+            inner = checked('inner')
+            assert inner() is not None
+            raise InterruptedError
+        assert inner() is None
+        assert outer() is not None
+    assert outer() is None
+    assert checked('standalone')() is None
 
 
 @pytest.mark.parametrize(('before', 'after', 'wider'), [

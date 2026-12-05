@@ -757,6 +757,7 @@ class MemoryStore:
         from daecore.memory.canonical import _name_history
         from daecore.memory.canonical.access_lock import StoreAccessBusyError
         from daecore.memory.name_state import RoundReport, decide_result, decide_rows, target_key
+        from daecore.name_coverage import coverage_comparison_round
 
         again = RoundReport(False)
         try:
@@ -769,17 +770,18 @@ class MemoryStore:
             enabled = {project.workspace_id for project in projects}
             checked = {project.workspace_id for project in projects if project.unchecked is None}
             decided = {}
-            for target in capture.targets:
-                key = target_key(target)
-                aside = key in set_aside
-                seen = observations.get(target, {})
-                release = capture.assertions[target.record_id, target.assertion_id]
-                checks = {workspace_id: None if aside or workspace_id not in checked else seen.get(workspace_id)
-                          for workspace_id in enabled}
-                rows = decide_rows(capture.rows.get(key, {}), checks, round_id=round_id,
-                                   asserted_at=target.asserted_at, reference=target.reference, release=release)
-                decided[key] = (target, rows, decide_result(rows, capture.results.get(key), enabled=enabled,
-                                                            target_key=key, release=release, set_aside=aside))
+            with coverage_comparison_round():
+                for target in capture.targets:
+                    key = target_key(target)
+                    aside = key in set_aside
+                    seen = observations.get(target, {})
+                    release = capture.assertions[target.record_id, target.assertion_id]
+                    checks = {workspace_id: None if aside or workspace_id not in checked else seen.get(workspace_id)
+                              for workspace_id in enabled}
+                    rows = decide_rows(capture.rows.get(key, {}), checks, round_id=round_id,
+                                       asserted_at=target.asserted_at, reference=target.reference, release=release)
+                    decided[key] = (target, rows, decide_result(rows, capture.results.get(key), enabled=enabled,
+                                                                target_key=key, release=release, set_aside=aside))
             fence = (round_id, before, capture.removals)
             stored, maps = [], []
             for project in projects:

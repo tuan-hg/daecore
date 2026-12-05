@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -21,6 +23,25 @@ _WORD_KINDS = frozenset({'identifier', 'flag'})
 # what its rules hid.
 HIDING_REASONS = ('root_changed', 'discovery_off', 'declarations_unproved', 'word_rules_changed', 'entry_excluded',
                   'entry_hidden', 'scope_unknown')
+
+
+def _compare(function, current, earlier):
+    return function(current, earlier)
+
+
+_compare_scopes = ContextVar('compare_name_scopes', default=_compare)
+
+
+@contextmanager
+def coverage_comparison_round():
+    """Reuse pairwise comparisons during this round, including independent overlapping rounds."""
+    compare = lru_cache(maxsize=1024)(_compare)
+    token = _compare_scopes.set(compare)
+    try:
+        yield
+    finally:
+        _compare_scopes.reset(token)
+        compare.cache_clear()
 
 
 def _tuple(value):
@@ -120,7 +141,7 @@ class NameCoverage:
         """
         if self == earlier:
             return None
-        change = _change(self, earlier)
+        change = _compare_scopes.get()(_change, self, earlier)
         if change.lost is not None:
             return change.lost
         if reference.kinds & _WORD_KINDS and not change.recipe:
@@ -141,7 +162,8 @@ class NameCoverage:
         A file already unreadable for that reason in ``earlier`` changes nothing; with no
         earlier scope, every such file counts.
         """
-        return any(_entry_may_hold(reference, path, reason) for path, reason in _newly_unstable(self, earlier))
+        unstable = _compare_scopes.get()(_newly_unstable, self, earlier)
+        return any(_entry_may_hold(reference, path, reason) for path, reason in unstable)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,7 +177,6 @@ class _Change:
     hidden: tuple | None  # newly hidden entries; None when the scan did not record them
 
 
-@lru_cache(maxsize=1024)
 def _newly_unstable(current: NameCoverage, earlier: NameCoverage | None) -> tuple:
     # Computed once for each pair of scopes in a round, however many names it checks.
     before = set() if earlier is None else {entry for entry in earlier.excluded if entry[1] in _BEING_WRITTEN}
@@ -173,7 +194,6 @@ def _declarations_kept(current, earlier):
     return True
 
 
-@lru_cache(maxsize=1024)
 def _change(current: NameCoverage, earlier: NameCoverage) -> _Change:
     # Computed once for each pair of scopes in a round, however many names it checks.
     if current.root_identity != earlier.root_identity:
@@ -234,7 +254,6 @@ def _entry_may_hold(reference, path, reason):
     return True
 
 
-@lru_cache(maxsize=1024)
 def _newly_hidden(current, previous):
     # Whether an entry was already excluded depends on the two scopes, not
     # on any memory's spelling. Compute it once for the whole observation
@@ -244,4 +263,4 @@ def _newly_hidden(current, previous):
                             for path in {logical, physical}))
 
 
-__all__ = ['NameCoverage']
+__all__ = ['NameCoverage', 'coverage_comparison_round']
