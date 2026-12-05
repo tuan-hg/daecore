@@ -59,8 +59,7 @@ accepts at only one version, with the file owner's strict reader:
 - the settings, workspace registry, agent memory permissions and automatic-sync
   choice;
 - the memory store, integrity state and erasure ledger;
-- the execution profile, the document pause, the setup records and the optional
-  classifier's installation record.
+- the execution profile, the document pause and the setup records.
 
 A file it cannot read stops the update with that file's path, and nothing
 changes. The update leaves out the index, which is rebuilt, and checkpoints,
