@@ -450,7 +450,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
                 bar.update(51)  # the same tenth of the work
         snapshots = [line for line in s.getvalue().splitlines() if 'Indexing files...' in line]
         self.assertEqual(len(snapshots), 1, s.getvalue())
-        self.assertRegex(s.getvalue(), r'Handbook \S workspace 1 of 2')  # the dot is ASCII on this stream
+        self.assertRegex(strip_ansi(s.getvalue()), r'Handbook \S workspace 1 of 2')  # the dot is ASCII on this stream
 
     def test_a_quiet_bar_leaves_no_row_on_success_but_reports_failure(self):
         s = Plain()
