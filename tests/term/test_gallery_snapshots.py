@@ -23,6 +23,9 @@ from tests.term.streams import ColorTTY, Utf8Pipe
 
 ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOTS = Path(__file__).with_name('snapshots')
+# Screens that name the running release read ``daecore.__version__``. Snapshots
+# keep this display version so a release bump does not rewrite the fixtures.
+_SNAPSHOT_VERSION = '0.3.0'
 _ELAPSED = re.compile(r'\b\d+m \d\ds\b|\b\d+(?:\.\d+)?s\b')
 # A stored date or timestamp, which only --json shows.
 _RAW_DATE = re.compile(r'\b\d{4}-\d{2}-\d{2}\b')
@@ -72,6 +75,9 @@ def _render(name: str, stream) -> str:
 @pytest.mark.parametrize('form', ['tty', 'captured'])
 @pytest.mark.parametrize('name', sorted(GALLERY.SCREENS))
 def test_gallery_screen_matches_its_snapshot(name, form, monkeypatch):
+    import daecore
+
+    monkeypatch.setattr(daecore, '__version__', _SNAPSHOT_VERSION)
     monkeypatch.setenv('COLUMNS', '80')
     if form == 'tty':
         monkeypatch.setenv('FORCE_COLOR', '1')
