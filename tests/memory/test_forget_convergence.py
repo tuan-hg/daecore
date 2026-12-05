@@ -113,7 +113,7 @@ def test_a_forget_between_name_batches_leaves_nothing_behind(tmp_path, monkeypat
     for name in ('first', 'second'):
         _remember(store, f'Use `{name}.py`.')
     capture = store.capture_name_targets()
-    (written, *_), (reached_later, *_) = name_state.round_batches(capture.targets, {})
+    (written, *_), (reached_later, *_) = name_state.round_batches((t.record_id, 1, t) for t in capture.targets)
     erased = written if staged else reached_later
     _schedule(config, store.get(erased.record_id))
     # Each step of a round first asks whether to stop: the fifth, before the second batch, runs the forget.

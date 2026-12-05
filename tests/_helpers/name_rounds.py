@@ -43,7 +43,7 @@ def publish_round(store, at, present=False, *, workspaces=('workspace',), boot='
 
     observations = {target: {workspace: observed(target, workspace) for workspace in checked}
                     for target in capture.targets if target_key(target) not in set_aside}
-    return store.publish_name_round(capture, tuple(projects), observations, started_at=at, authorities={},
+    return store.publish_name_round(capture, tuple(projects), observations.__getitem__, started_at=at, authorities={},
                                     set_aside=set_aside, still_valid=still_valid, cancelled=cancelled)
 
 

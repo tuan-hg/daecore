@@ -40,6 +40,8 @@ _HISTORY_COLUMNS = ('workspace_id', 'state', 'coverage_hash', 'first_seen', 'las
                     'checked_coverage_hash')
 _ROW_COLUMNS = (*_HISTORY_COLUMNS, 'out_of_view_reason', 'sighting_round', 'outcome', 'unstable_run',
                 'evidence_release', 'match_set')
+# A carried row preserves its evidence, including its immutable coverage and file-set identities.
+_EVIDENCE_COLUMNS = tuple(col for col in _ROW_COLUMNS if col not in ('outcome', 'unstable_run'))
 _PROJECT_COLUMNS = ('workspace_id', 'scan_id', 'boot_id', 'scan_started', 'scan_finished', 'coverage_hash', 'unchecked',
                     'carried_since', 'latest_finish', 'alias_map', 'root')
 _CHUNK = 400
@@ -271,11 +273,9 @@ def copy_retained(conn, round_id: int, before: int | None, after: int, limit: in
 class StagedRound(NamedTuple):
     """What one round staged, read back for its seal."""
 
-    # For the assertions it captured whole: each ``(record, assertion, name, project)`` its own checks decided,
-    # every other row it holds for them by the same identity, and each ``(record, assertion, name)`` it gave a result.
-    fresh: frozenset
-    kept: dict
-    results: frozenset
+    # Global totals for assertions with a header, including any identities the capture never requested.
+    rows: int
+    results: int
     # The ``(record, assertion)`` pairs it captured whole, and those it dropped.
     headers: frozenset
     dropped: frozenset
@@ -290,20 +290,14 @@ def staged_round(conn, round_id: int) -> StagedRound:
         'SELECT record_id,assertion_id FROM name_round_assertions WHERE round_id=?', (round_id,)))
     dropped = frozenset(tuple(row) for row in conn.execute(
         'SELECT record_id,assertion_id FROM name_round_dropped WHERE round_id=?', (round_id,)))
-    fresh, kept = set(), {}
-    for key, rows in round_rows(conn, round_id, {record_id for record_id, _assertion in headers}, files=True).items():
-        if key[:2] not in headers:
-            continue
-        for workspace_id, row in rows.items():
-            if row.outcome in FRESH_OUTCOMES:
-                fresh.add((*key, workspace_id))
-            else:
-                kept[(*key, workspace_id)] = row
-    results = frozenset(tuple(row) for row in conn.execute(
-        'SELECT t.record_id,t.assertion_id,t.name_key FROM name_results n JOIN name_targets t '
-        'ON t.target_id=n.target_id JOIN name_round_assertions a ON a.round_id=n.round_id '
-        'AND a.record_id=t.record_id AND a.assertion_id=t.assertion_id WHERE n.round_id=?', (round_id,)))
-    return StagedRound(frozenset(fresh), kept, results, headers, dropped, _inherited(conn, round_id))
+
+    def written(table):
+        return conn.execute(
+            f'SELECT count(*) FROM {table} n JOIN name_targets t ON t.target_id=n.target_id '
+            'JOIN name_round_assertions a ON a.round_id=n.round_id AND a.record_id=t.record_id '
+            'AND a.assertion_id=t.assertion_id WHERE n.round_id=?', (round_id,)).fetchone()[0]
+
+    return StagedRound(written('name_rows'), written('name_results'), headers, dropped, _inherited(conn, round_id))
 
 
 def _inherited(conn, round_id: int) -> tuple[int, int]:
@@ -314,8 +308,7 @@ def _inherited(conn, round_id: int) -> tuple[int, int]:
                '(SELECT 1 FROM name_round_assertions a WHERE a.round_id=? AND a.record_id=t.record_id '
                'AND a.assertion_id=t.assertion_id)')
     # A copy keeps all evidence; its outcome and its run of blocked checks are the copy's own.
-    row_columns = ','.join(f'r.{column}' for column in ('target_id', *_ROW_COLUMNS)
-                           if column not in ('outcome', 'unstable_run'))
+    row_columns = ','.join(f'r.{column}' for column in ('target_id', *_EVIDENCE_COLUMNS))
     rows = f'SELECT {row_columns} FROM name_rows r ' + outside.format('r')
     results = ('SELECT n.target_id,n.state,n.since,n.disappearance,n.evidence_release FROM name_results n '
                + outside.format('n'))
@@ -493,6 +486,101 @@ def _read_coverage(conn, digests, descriptions) -> None:
                 raise MemoryStoreIntegrityError('stored name coverage is malformed') from exc
 
 
+def _decode_rows(conn, rows, descriptions, files, result):
+    _read_coverage(conn, {row[5] for row in rows if row[5] is not None}, descriptions)
+    sets = match_set_paths(conn, {row[-1] for row in rows if row[-1] is not None}) if files else {}
+    width = len(_HISTORY_COLUMNS)
+    for row in rows:
+        history = NameHistory(*row[3:3 + width], coverage=descriptions.get(row[5]))
+        reason, sighting, outcome, run, release, match_set = row[3 + width:]
+        result[row[0], row[1], row[2]][history.workspace_id] = RoundRow(
+            history, outcome, reason=reason, sighting_round=sighting, unstable_run=run,
+            files=sets.get(match_set, ()), release=release)
+
+
+def _wanted_names(targets):
+    wanted = ','.join('(?,?,?)' for _ in targets)
+    values = tuple(part for t in targets for part in (t.record_id, t.assertion_id, t.key))
+    return (f'WITH wanted(record_id,assertion_id,name_key) AS (VALUES {wanted}) ',
+            ' FROM wanted w CROSS JOIN name_targets t USING(record_id,assertion_id,name_key) ', values)
+
+
+def round_evidence(conn, round_id, targets, descriptions):
+    """Read histories and results for exactly one batch of captured names, including a split assertion."""
+    if round_id is None or not targets:
+        return {}, {}
+    source, joined, values = _wanted_names(targets)
+    rows = conn.execute(
+        source + f"SELECT t.record_id,t.assertion_id,t.name_key,{','.join('r.' + col for col in _ROW_COLUMNS)}"
+        + joined + 'CROSS JOIN name_rows r ON r.target_id=t.target_id AND r.round_id=?', (*values, round_id)).fetchall()
+    histories = defaultdict(dict)
+    # Coverage descriptions can contain a workspace's entire ignore list. Reuse one across adjacent pages,
+    # releasing descriptions once the page no longer refers to them.
+    for digest in descriptions.keys() - {row[5] for row in rows}:
+        del descriptions[digest]
+    _decode_rows(conn, rows, descriptions, True, histories)
+    results = {}
+    for row in conn.execute(
+            source + f"SELECT {','.join('t.' + col for col in _TARGET_COLUMNS.split(','))},"
+            'n.state,n.since,n.disappearance,n.evidence_release' + joined
+            + 'CROSS JOIN name_results n ON n.target_id=t.target_id AND n.round_id=?', (*values, round_id)):
+        target = _target(row[:8])
+        results[target.record_id, target.assertion_id, target.key] = NameResult(*row[8:])
+    return histories, results
+
+
+def check_staged_names(conn, before, round_id, live, checked, set_aside, headers):
+    """Count missing evidence and matched identities for a page of independently captured, undropped names."""
+    if not live:
+        return 0, 0
+    source, joined, values = _wanted_names(live)
+    # Unstored names are still expected. Only a stored name with a written assertion header can satisfy a check.
+    ids, admitted, eligible = [], set(), set()
+    for tid, record, assertion, name in conn.execute(source + 'SELECT t.target_id,t.record_id,t.assertion_id,t.name_key'
+                                                     + joined, values):
+        ids.append(tid)
+        if (record, assertion) in headers:
+            admitted.add(tid)
+        if (record, assertion, name) not in set_aside:
+            eligible.add(tid)
+    missing = len(live) + len(checked) * sum((t.record_id, t.assertion_id, t.key) not in set_aside for t in live)
+    if not ids:
+        return missing, 0
+    within = f"IN ({','.join('?' for _ in ids)})"
+    matched = sum(tid in admitted for tid, in conn.execute(
+        f'SELECT target_id FROM name_results WHERE round_id=? AND target_id {within}', (round_id, *ids)))
+    fresh = conn.execute(f'SELECT target_id,workspace_id,outcome FROM name_rows WHERE round_id=? AND target_id {within}',
+                         (round_id, *ids))
+    matched += sum(tid in admitted and tid in eligible and workspace in checked and outcome in FRESH_OUTCOMES
+                   for tid, workspace, outcome in fresh)
+    missing -= matched
+    if before is not None:
+        # A LEFT JOIN visits every predecessor row even when the staged writer omitted its counterpart.
+        # SQLite's IS compares nullable columns for equality, including two absent values.
+        same = ' AND '.join(f'p.{col} IS r.{col}' for col in _EVIDENCE_COLUMNS)
+        kept = conn.execute(
+            f'SELECT p.target_id,p.workspace_id,r.outcome,({same}) FROM name_rows p LEFT JOIN name_rows r '
+            'ON r.round_id=? AND r.target_id=p.target_id AND r.workspace_id=p.workspace_id '
+            f'WHERE p.round_id=? AND p.target_id {within}', (round_id, before, *ids))
+        for tid, workspace, outcome, equal in kept:
+            if tid in eligible and workspace in checked:
+                continue
+            found = tid in admitted and outcome is not None and outcome not in FRESH_OUTCOMES
+            matched += found
+            missing += not (found and equal)
+    return missing, matched
+
+
+def git_witnesses(conn, round_id, record_ids):
+    if round_id is None:
+        return
+    for ids in _records(record_ids):
+        yield from conn.execute(
+            'SELECT t.record_id,t.assertion_id,t.name_key,r.workspace_id,r.git_witness FROM name_targets t '
+            'CROSS JOIN name_rows r ON r.target_id=t.target_id AND r.round_id=? '
+            f"WHERE t.record_id IN ({','.join('?' for _ in ids)}) AND r.git_witness IS NOT NULL", (round_id, *ids))
+
+
 def round_rows(conn, round_id: int | None, record_ids, *, files: bool = False):
     """Every row the round keeps for these memories' names, by ``(record, assertion, name)`` then project;
     ``files`` reads each row's matched files too."""
@@ -505,15 +593,7 @@ def round_rows(conn, round_id: int | None, record_ids, *, files: bool = False):
             f"SELECT t.record_id,t.assertion_id,t.name_key,{','.join('r.' + column for column in _ROW_COLUMNS)} "
             'FROM name_rows r JOIN name_targets t ON t.target_id=r.target_id WHERE r.round_id=? AND t.record_id IN '
             f"({','.join('?' for _ in batch)})", (round_id, *batch)).fetchall()
-        _read_coverage(conn, {row[5] for row in rows if row[5] is not None}, descriptions)
-        sets = match_set_paths(conn, {row[-1] for row in rows if row[-1] is not None}) if files else {}
-        width = len(_HISTORY_COLUMNS)
-        for row in rows:
-            history = NameHistory(*row[3:3 + width], coverage=descriptions.get(row[5]))
-            reason, sighting, outcome, run, release, match_set = row[3 + width:]
-            result[row[0], row[1], row[2]][history.workspace_id] = RoundRow(
-                history, outcome, reason=reason, sighting_round=sighting, unstable_run=run,
-                files=sets.get(match_set, ()) if files else (), release=release)
+        _decode_rows(conn, rows, descriptions, files, result)
     return dict(result)
 
 

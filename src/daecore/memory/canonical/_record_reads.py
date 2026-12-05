@@ -478,6 +478,15 @@ class RecordReads:
     def name_round_rows(self, round_id, record_ids, *, files: bool = False):
         return _name_history.round_rows(self._connection(), round_id, record_ids, files=files)
 
+    def name_round_evidence(self, round_id, targets, descriptions):
+        return _name_history.round_evidence(self._connection(), round_id, targets, descriptions)
+
+    def check_staged_names(self, before, round_id, live, checked, set_aside, headers):
+        return _name_history.check_staged_names(self._connection(), before, round_id, live, checked, set_aside, headers)
+
+    def name_git_witnesses(self, round_id, record_ids):
+        return _name_history.git_witnesses(self._connection(), round_id, record_ids)
+
     def name_alias_pairs(self, alias_map):
         return _name_history.alias_pairs(self._connection(), alias_map)
 

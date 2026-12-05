@@ -5,6 +5,7 @@ import json
 import os
 import time
 from contextlib import ExitStack, closing
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -61,7 +62,9 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
     tracked = tuple(target for target in capture.targets if target_key(target) not in set_aside)
     references = frozenset(target.reference for target in tracked)
     matcher = NameMatcher(references)
-    observations = {target: {} for target in tracked}
+    # The same reference can appear in many memories. Keep one observation per match, a shared
+    # absence per checked workspace, and only the move hints specific to a memory's earlier sighting.
+    findings, moved = {}, {}
     by_workspace = {scan.workspace_id: scan for scan in scans}
     same_registry = load_registry() == registry
     authority = load_authority('ordinary')
@@ -149,23 +152,26 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
             projects.append(RoundProject(workspace_id, scan.scan_id, scan.boot_id, scan.started_at, finished,
                                          scan.coverage_hash, alias_paths=tuple(sorted(aliases)),
                                          root=root.as_posix()))
+            absent = NameObservation(workspace_id, scan.scan_id, scan.boot_id, scan.started_at, finished,
+                                     scan.coverage_hash, False, coverage=scan.coverage)
+            present = {}
             for target in tracked:
                 reference = target.reference
-                witness, moved_to = None, None
-                path = matched.get(reference)
-                if path is not None:
-                    witness = moves.witness(resolved_root, path)
-                elif reference not in matched:
-                    previous = capture.rows.get(target_key(target), {}).get(workspace_id)
-                    if previous is not None:
-                        moved_to = moves.moved_to(resolved_root, previous.history.git_witness,
-                                                  eligible_paths=eligible_paths)
-                observations[target][workspace_id] = NameObservation(
-                    workspace_id, scan.scan_id, scan.boot_id, scan.started_at, finished,
-                    scan.coverage_hash, reference in matched, witness_path=matched.get(reference),
-                    git_witness=witness, moved_to=moved_to, coverage=scan.coverage,
-                    file_paths=tuple(sorted(file_matches.get(reference, ()))),
-                )
+                if reference in matched:
+                    if reference not in present:
+                        path = matched[reference]
+                        present[reference] = replace(
+                            absent, present=True, witness_path=path,
+                            git_witness=moves.witness(resolved_root, path) if path is not None else None,
+                            file_paths=tuple(sorted(file_matches.get(reference, ()))))
+                    continue
+                key = (*target_key(target), workspace_id)
+                witness = capture.witnesses.get(key)
+                if witness is not None:
+                    destination = moves.moved_to(resolved_root, witness, eligible_paths=eligible_paths)
+                    if destination is not None:
+                        moved[key] = replace(absent, moved_to=destination)
+            findings[workspace_id] = (present, absent)
         if enabled:
             connection.rollback()
     check_cancelled()
@@ -186,6 +192,12 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                                            if project.unchecked is None})
     authorities = {'index': str(opened_path),
                    'projects': {entry.workspace_id: [scan.policy_hash, scan.root_identity] for entry, scan in validated}}
+
+    def observations(target):
+        key = target_key(target)
+        return {workspace: moved.get((*key, workspace)) or present.get(target.reference, absent)
+                for workspace, (present, absent) in findings.items()}
+
     return store.publish_name_round(capture, tuple(projects), observations, started_at=started,
                                     authorities=authorities, set_aside=set_aside, still_valid=still_valid,
                                     cancelled=cancelled, clock=clock)

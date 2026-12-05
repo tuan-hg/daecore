@@ -256,7 +256,7 @@ def test_a_refused_publication_is_recorded_and_waits_for_the_next_hourly_check(
 
     def unexpected(reader, round_id):
         found = staged(reader, round_id)
-        return found._replace(results=found.results | {('mem_' + 'f' * 64, 'f' * 64, 'f' * 64)})
+        return found._replace(results=found.results + 1)
 
     monkeypatch.setattr(CanonicalDatabase, 'name_staged_round', unexpected)
     task = name_observation.name_observation_task(config)
@@ -501,5 +501,5 @@ def test_a_name_the_rules_no_longer_find_leaves_with_the_next_scan(
         assert histories(store, (record.id,)) == {}
         staged = store.database.name_staged_round(store.database.name_published_round())
         # The memory's text was captured whole, with no names left in it.
-        assert (staged.fresh, staged.results) == (set(), set())
+        assert (staged.rows, staged.results) == (0, 0)
         assert {record_id for record_id, _assertion in staged.headers} == {record.id}

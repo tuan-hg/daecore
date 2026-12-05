@@ -35,6 +35,8 @@ ASSERTION_BASIS_EVENT_TYPES = ASSERTION_EVENT_TYPES | {
 # waiting write never gives up, however many workspaces saw a name or names one
 # record holds.
 ROUND_BATCH_ROWS = 1024
+# Maximum names whose predecessor or staged evidence is decoded at once.
+ROUND_READ_NAMES = 256
 # Rereading a record to confirm it still says what the round saw costs about
 # this many rows, which is most of a batch of short memories.
 ROUND_RECORD_ROWS = 16
@@ -212,8 +214,10 @@ class NameCapture:
     ``predecessor`` is the published round, or the converted baseline before
     the first publication; ``assertions`` maps each current assertion of a
     tracked memory, one with no names included, to the release its results
-    must follow; ``targets`` holds their names; ``rows`` and ``results`` the
-    predecessor's rows and results for those names; ``floors`` each project's
+    must follow; ``targets`` holds their names; ``witnesses`` the predecessor's
+    Git witnesses used to recognize moves. Full histories are read in batches
+    from that same predecessor while its publication and removal revisions hold.
+    ``floors`` holds each project's
     latest check finish on the predecessor's rows; ``carried`` the date of the
     result each project had in the predecessor; ``listings`` each project's
     file listing in the predecessor, as its alias map and root.
@@ -224,8 +228,7 @@ class NameCapture:
     removals: int
     assertions: dict[tuple[str, str], str | None]
     targets: tuple[NameTarget, ...]
-    rows: dict[tuple[str, str, str], dict[str, RoundRow]] = field(default_factory=dict)
-    results: dict[tuple[str, str, str], NameResult] = field(default_factory=dict)
+    witnesses: dict[tuple[str, str, str, str], str] = field(default_factory=dict)
     floors: dict[str, float] = field(default_factory=dict)
     carried: dict[str, float] = field(default_factory=dict)
     listings: dict[str, tuple[str, str | None]] = field(default_factory=dict)
@@ -250,30 +253,37 @@ def target_key(target: NameTarget) -> tuple[str, str, str]:
     return target.record_id, target.assertion_id, target.key
 
 
-def round_batches(targets, costs) -> tuple[tuple[NameTarget, ...], ...]:
-    """Split a round's names into short transactions by the rows each writes (``costs`` by ``target_key``).
+def round_batches(entries):
+    """Pack (record id, row cost, entry) in capture order, keeping a record whole whenever it fits."""
+    from itertools import groupby
+    from operator import itemgetter
 
-    A record stays whole, so a reader never sees part of an assertion's names
-    from one round; one too long for any transaction splits by name instead.
-    """
-    records: dict[str, list[NameTarget]] = {}
-    for target in targets:
-        records.setdefault(target.record_id, []).append(target)
-    units = []
-    for names in records.values():
-        each = [max(1, costs.get(target_key(name), 1)) for name in names]
-        whole = sum(each) + ROUND_RECORD_ROWS
-        units.extend([(names, whole)] if whole <= ROUND_BATCH_ROWS else zip(([name] for name in names), each, strict=True))
-    batches, batch, rows = [], [], 0
-    for names, cost in units:
+    def units():
+        for _, record in groupby(entries, key=itemgetter(0)):
+            pending = []
+            total = ROUND_RECORD_ROWS
+            for _, cost, entry in record:
+                pending.append((cost, entry))
+                total += cost
+                if total > ROUND_BATCH_ROWS:
+                    # The record cannot fit even an empty transaction. Emit its remaining names as they arrive.
+                    for size, item in pending:
+                        yield (item,), size
+                    for _, size, item in record:
+                        yield (item,), size
+                    break
+            else:
+                yield [item for _, item in pending], total
+
+    batch, rows = [], 0
+    for names, cost in units():
         if batch and rows + cost > ROUND_BATCH_ROWS:
-            batches.append(tuple(batch))
+            yield batch
             batch, rows = [], 0
         batch.extend(names)
         rows += cost
     if batch:
-        batches.append(tuple(batch))
-    return tuple(batches)
+        yield batch
 
 
 # How a round's own check treated one name in one project (``decide_name``).
@@ -590,12 +600,6 @@ class NameResult:
     # The release in force when the round that decided this result captured the memory; a result carried from an
     # earlier round keeps that round's, and readers show it only while it is the memory's current one.
     release: str | None = None
-
-
-def kept_evidence(row: RoundRow) -> tuple:
-    """What a row a round keeps from an earlier check must still say: all of its evidence, whatever outcome and
-    run of blocked checks this round gives it."""
-    return row.history, row.reason, row.sighting_round, row.release, row.files
 
 
 def disappearance_id(target_key: tuple[str, str, str], row: RoundRow) -> str:

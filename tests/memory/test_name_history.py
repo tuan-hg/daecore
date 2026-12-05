@@ -324,14 +324,14 @@ def _targets(*values, record='a'):
                             NamedReference(value, frozenset({'path'}))) for value in values)
 
 
-def _costs(targets, cost):
-    return {name_state.target_key(target): cost for target in targets}
+def _batches(targets, cost=1):
+    return list(name_state.round_batches((target.record_id, cost, target) for target in targets))
 
 
 def test_batches_split_a_long_record_by_the_rows_it_writes(monkeypatch):
     monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 4)
     targets = _targets(*'pqrst')
-    batches = name_state.round_batches(targets, _costs(targets, 2))
+    batches = _batches(targets, cost=2)
     assert [len(batch) for batch in batches] == [2, 2, 1]
     assert [target for batch in batches for target in batch] == list(targets)
 
@@ -340,26 +340,41 @@ def test_a_record_that_fits_a_batch_stays_whole(monkeypatch):
     monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 4)
     monkeypatch.setattr(name_state, 'ROUND_RECORD_ROWS', 0)
     targets = (*_targets(*'pqr', record='a'), *_targets(*'stu', record='b'))
-    assert [len(batch) for batch in name_state.round_batches(targets, {})] == [3, 3]
+    assert [len(batch) for batch in _batches(targets)] == [3, 3]
 
 
 def test_each_record_costs_its_batch_the_reread_that_confirms_it():
     targets = [target for number in range(1000) for target in _targets('name.py', record=f'r{number}')]
     per_record = 1 + name_state.ROUND_RECORD_ROWS
-    batches = name_state.round_batches(targets, {})
+    batches = _batches(targets)
     assert {len(batch) for batch in batches[:-1]} == {name_state.ROUND_BATCH_ROWS // per_record}
 
 
 def test_every_name_counts_toward_its_batch(monkeypatch):
     monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 2)
-    assert [len(batch) for batch in name_state.round_batches(_targets(*'pqrst'), {})] == [2, 2, 1]
+    assert [len(batch) for batch in _batches(_targets(*'pqrst'))] == [2, 2, 1]
 
 
 def test_the_real_limits_split_a_large_round_and_let_a_waiting_writer_in():
     targets = _targets(*(f'name{number}.py' for number in range(2500)))
-    assert [len(batch) for batch in name_state.round_batches(targets, {})] == [1024, 1024, 452]
+    assert [len(batch) for batch in _batches(targets)] == [1024, 1024, 452]
     # A pause shorter than the writer's poll hands the store straight back to the job.
     assert name_state.ROUND_BATCH_PAUSE_SECONDS > access_lock._RETRY_INTERVAL_SECONDS
+
+
+def test_a_long_assertion_can_start_writing_before_all_its_names_are_decided(monkeypatch):
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 4)
+    requested = []
+
+    def decisions():
+        for i in range(50):
+            requested.append(i)
+            yield 'record', 1, i
+
+    batches = name_state.round_batches(decisions())
+    assert next(batches) == [0, 1, 2, 3]
+    assert len(requested) < 50
+    assert [i for batch in batches for i in batch] == list(range(4, 50))
 
 
 def test_a_record_split_across_batches_publishes_whole(store, monkeypatch):
@@ -370,6 +385,38 @@ def test_a_record_split_across_batches_publishes_whole(store, monkeypatch):
     found = rows(store, (record.id,))
     assert len(found) == 3
     assert {row.history.scan_id for named in found.values() for row in named.values()} == {f'scan-workspace-{START + 2}'}
+
+
+def test_predecessor_reads_and_staged_checks_page_even_one_assertion(store, monkeypatch):
+    from daecore.memory.canonical.database import CanonicalDatabase
+
+    record = store.remember('Check ' + ', '.join(f'`part_{i}.py`' for i in range(9)) + '.', now=NOW).record
+    coverage = NameCoverage('root', 'recipe', True, (), (), (), ())
+    assert publish_round(store, START + 1, True, coverage=coverage, coverage_hash=coverage.digest).published
+    expected = {target_key(t) for t in store.capture_name_targets().targets}
+    assert len(expected) == 9
+    monkeypatch.setattr(name_state, 'ROUND_READ_NAMES', 2)
+    reads, checks, scopes = [], [], []
+    read, check = CanonicalDatabase.name_round_evidence, CanonicalDatabase.check_staged_names
+
+    def read_page(reader, before, page, descriptions):
+        assert len(page) <= 2
+        reads.extend(map(target_key, page))
+        prior, results = read(reader, before, page, descriptions)
+        scopes.extend(row.history.coverage for named in prior.values() for row in named.values())
+        return prior, results
+
+    def check_page(reader, before, current, page, *args):
+        assert len(page) <= 2
+        checks.extend(map(target_key, page))
+        return check(reader, before, current, page, *args)
+
+    monkeypatch.setattr(CanonicalDatabase, 'name_round_evidence', read_page)
+    monkeypatch.setattr(CanonicalDatabase, 'check_staged_names', check_page)
+    assert publish_round(store, START + 2, False).published
+    assert len(reads) == len(checks) == len(expected)
+    assert set(reads) == set(checks) == set(rows(store, [record.id])) == expected
+    assert len(scopes) == 9 and scopes[0] == coverage and all(s is scopes[0] for s in scopes)
 
 
 def test_a_later_assertion_keeps_the_rows_of_the_earlier_one(store):
@@ -550,27 +597,37 @@ def test_the_seal_counts_from_the_capture_not_from_what_the_round_built(store, m
     assert calls and not report.published and report.missing and published(store) is None
 
 
-@pytest.mark.parametrize('plant', ['missing', 'unexpected'])
-def test_a_round_whose_staged_results_do_not_match_its_names_publishes_nothing(store, monkeypatch, plant):
+@pytest.mark.parametrize('plant, expected', [('missing', (1, 0)), ('unexpected', (0, 1)),
+                                             ('swapped', (1, 1)), ('wrong name', (2, 2))])
+def test_a_round_whose_staged_results_do_not_match_its_names_publishes_nothing(store, monkeypatch, plant, expected):
     """The seal reads back what the round staged and compares it with the names it set out to check, in both
     directions: a planted gap or extra identity refuses the publication, and readers keep the previous result."""
-    from daecore.memory.canonical.database import CanonicalDatabase
+    from dataclasses import replace
 
     record = store.remember('Use `old.py` and `other.py`.', now=NOW).record
     seed_flag(store, record.id)
     before = published(store)
-    staged = CanonicalDatabase.name_staged_round
+    monkeypatch.setattr(name_state, 'ROUND_READ_NAMES', 1)
+    write = store.database.write_name_batch
 
-    def planted(reader, round_id):
-        found = staged(reader, round_id)
-        if plant == 'missing':
-            return found._replace(fresh=frozenset(sorted(found.fresh)[1:]))
-        return found._replace(fresh=found.fresh | {(record.id, 'f' * 64, 'f' * 64, 'workspace')})
+    def planted(round_id, predecessor, removals, entries):
+        for _record, _assertion, _first, names in entries:
+            for index, (target, rows, result) in enumerate(names):
+                if target.reference.value == 'old.py':
+                    row = rows['workspace']
+                    if plant == 'wrong name':
+                        names[index] = (replace(target, reference=NamedReference('unlisted.py', target.reference.kinds)),
+                                        rows, result)
+                    if plant in ('missing', 'swapped'):
+                        del rows['workspace']
+                    if plant in ('unexpected', 'swapped'):
+                        rows['extra'] = replace(row, history=replace(row.history, workspace_id='extra'))
+        return write(round_id, predecessor, removals, entries)
 
-    monkeypatch.setattr(CanonicalDatabase, 'name_staged_round', planted)
+    monkeypatch.setattr(store.database, 'write_name_batch', planted)
     report = publish_round(store, START + 200 + ABSENCE_SECONDS, True)
     assert not report.published
-    assert (report.missing, report.unexpected) == ((1, 0) if plant == 'missing' else (0, 1))
+    assert (report.missing, report.unexpected) == expected
     assert published(store) == before and set(flags(store, record.id)) == {'old.py', 'other.py'}
 
 
@@ -751,22 +808,26 @@ def test_a_round_keeps_exactly_the_predecessors_evidence_for_text_it_did_not_cap
     assert (report.missing, report.unexpected) == ((1, 0) if plant == 'result left out' else (0, 1))
 
 
-def test_a_round_keeps_the_rows_of_a_project_it_could_not_check(store, monkeypatch):
+@pytest.mark.parametrize('defect', ['missing', 'altered'])
+def test_a_round_keeps_the_rows_of_a_project_it_could_not_check(store, monkeypatch, defect):
     """A project the round could not check keeps its rows exactly as the capture read them: a round that loses one
     publishes nothing."""
+    from dataclasses import replace
+
     store.remember('Use `old.py`.', now=NOW)
     both = ('workspace', 'other')
     publish_round(store, START + 1, True, workspaces=both)
     write = store.database.write_name_batch
 
-    def without_other(round_id, before, removals, assertions):
-        assertions = [(record_id, assertion_id, first,
-                       [(target, {key: row for key, row in rows.items() if key != 'other'}, result)
-                        for target, rows, result in names])
-                      for record_id, assertion_id, first, names in assertions]
+    def tampered(round_id, before, removals, assertions):
+        for _record, _assertion, _first, names in assertions:
+            for _target, rows, _result in names:
+                row = rows.pop('other')
+                if defect == 'altered':
+                    rows['other'] = replace(row, history=replace(row.history, scan_id='different'))
         return write(round_id, before, removals, assertions)
 
-    monkeypatch.setattr(store.database, 'write_name_batch', without_other)
+    monkeypatch.setattr(store.database, 'write_name_batch', tampered)
     report = publish_round(store, START + 100, True, workspaces=both, unchecked={'other': 'scan_incomplete'})
     assert not report.published and (report.missing, report.unexpected) == (1, 0)
 

@@ -7,6 +7,7 @@ import time
 from collections.abc import Iterable
 from contextlib import contextmanager, nullcontext
 from functools import wraps
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -59,42 +60,27 @@ def _canonical_store_mutation(method):
 
 
 
-def _round_entries(capture, decided):
-    """The round's writes in batches for short transactions: each captured assertion with its decided names, a
-    long one split across batches, which write its assertion once."""
-    from daecore.memory.name_state import (
-        ROUND_BATCH_ROWS,
-        ROUND_RECORD_ROWS,
-        round_batches,
-        target_key,
-    )
+def _round_entries(capture, decisions):
+    """Pack decisions across read pages into short writes, including a header for assertions without names."""
+    from daecore.memory.name_state import ROUND_BATCH_ROWS, ROUND_RECORD_ROWS, round_batches
 
-    names = {}
-    for target, _rows, _result in decided.values():
-        names.setdefault((target.record_id, target.assertion_id), []).append(target)
-    costs = {key: 1 + sum(1 + len(row.files) for row in rows.values())
-             for key, (_target, rows, _result) in decided.items()}
-    written, batches = set(), []
-    for batch in round_batches([target for targets in names.values() for target in targets], costs):
+    written = set()
+    for batch in round_batches(decisions):
         entries = {}
-        for target in batch:
-            entries.setdefault((target.record_id, target.assertion_id), []).append(decided[target_key(target)])
+        for target, rows, result in batch:
+            entries.setdefault((target.record_id, target.assertion_id), []).append((target, rows, result))
         entry_list = []
         for (record_id, assertion_id), entry in entries.items():
             first = (record_id, assertion_id) not in written
             written.add((record_id, assertion_id))
             entry_list.append((record_id, assertion_id, first, entry))
-        batches.append(entry_list)
-    # Assertions with no names still mark their memory as captured whole.
-    empty = [(record_id, assertion_id, True, []) for record_id, assertion_id in capture.assertions
-             if (record_id, assertion_id) not in names]
-    size = max(1, ROUND_BATCH_ROWS // ROUND_RECORD_ROWS)
-    for offset in range(0, len(empty), size):
-        batches.append(empty[offset:offset + size])
-    return batches
+        yield entry_list
+    empty = ((record, assertion, True, []) for record, assertion in capture.assertions
+             if (record, assertion) not in written)
+    yield from batched(empty, max(1, ROUND_BATCH_ROWS // ROUND_RECORD_ROWS))
 
 
-def _round_report(capture, set_aside, checked, staged, fresh, projects):
+def _round_report(reader, round_id, capture, set_aside, checked, fresh, projects, cancelled):
     """Compare the whole round as staged, read back from the store, with what its capture and predecessor require.
 
     Every captured assertion is wholly written or wholly dropped. One written has a result for each of its names,
@@ -104,32 +90,37 @@ def _round_report(capture, set_aside, checked, staged, fresh, projects):
     the project rows the round built, those read back, and how many listings are not whole. Expectations come from
     the capture, never from what the round built.
     """
-    from daecore.memory.name_state import CHANGED, RoundReport, kept_evidence, target_key
+    from daecore.memory.name_state import CHANGED, ROUND_READ_NAMES, RoundReport, target_key
 
     built, written, broken_listings = projects
-    captured = {target_key(target) for target in capture.targets}
-    live = {key for key in captured if key[:2] not in staged.dropped}
-    expected_fresh = {(*key, workspace_id) for key in live if key not in set_aside for workspace_id in checked}
-    # A row this round could not decide keeps the evidence its capture read: a project it could not check, one no
-    # longer enabled, or a name no project's root could hold.
-    expected_kept = {(*key, workspace_id): kept_evidence(row) for key, rows in capture.rows.items() if key in live
-                     for workspace_id, row in rows.items() if workspace_id not in checked or key in set_aside}
-    kept = {identity: kept_evidence(row) for identity, row in staged.kept.items()}
+    staged = reader.name_staged_round(round_id)
     assertions = set(capture.assertions)
     inherited_missing, inherited_unexpected = staged.inherited
-    missing = (len(expected_fresh - staged.fresh) + len(live - staged.results)
-               + sum(kept.get(identity) != evidence for identity, evidence in expected_kept.items())
-               + len(assertions - staged.headers - staged.dropped) + inherited_missing
+    missing = (len(assertions - staged.headers - staged.dropped) + inherited_missing
                + len(built - written) + broken_listings)
-    unexpected = (len(staged.fresh - expected_fresh) + len(staged.results - live) + len(kept.keys() - expected_kept.keys())
-                  + len((staged.headers | staged.dropped) - assertions) + len(staged.headers & staged.dropped)
+    # Start with everything actually written under these headers. Subtract only independently expected
+    # identities we find. This also catches extra names outside any requested page, even at equal totals.
+    unexpected = (staged.rows + staged.results + len((staged.headers | staged.dropped) - assertions)
+                  + len(staged.headers & staged.dropped)
                   + inherited_unexpected + len(written - built))
     counts = {workspace_id: {'eligible': 0, **fresh.get(workspace_id, {})} for workspace_id in checked}
-    for key in captured - set_aside:
-        for workspace_id in checked:
-            counts[workspace_id]['eligible'] += 1
-            if key[:2] in staged.dropped:
-                counts[workspace_id][CHANGED] = counts[workspace_id].get(CHANGED, 0) + 1
+    for page in batched(capture.targets, ROUND_READ_NAMES):
+        if cancelled is not None and cancelled():
+            raise InterruptedError('name history verification cancelled')
+        live = []
+        for target in page:
+            key = target_key(target)
+            expected = checked if key not in set_aside else ()
+            dropped = key[:2] in staged.dropped
+            for workspace in expected:
+                counts[workspace]['eligible'] += 1
+                if dropped:
+                    counts[workspace][CHANGED] = counts[workspace].get(CHANGED, 0) + 1
+            if not dropped:
+                live.append(target)
+        absent, matched = reader.check_staged_names(capture.predecessor, round_id, live, checked, set_aside, staged.headers)
+        missing += absent
+        unexpected -= matched
     return RoundReport(False, counts, missing=missing, unexpected=unexpected)
 
 
@@ -673,7 +664,7 @@ class MemoryStore:
         """What a code name round starts from, read in one snapshot (``NameCapture``).
 
         Every tracked memory takes part, a retired one too, so file filters can still find it: each one's current
-        assertion and the names it holds, with the rows and results the round it builds from keeps for them.
+        assertion and the names it holds, with the predecessor's Git witnesses for move detection.
         """
         from daecore.memory.name_state import (
             NameCapture,
@@ -690,7 +681,7 @@ class MemoryStore:
         with self._observation_snapshot() as reader:
             removals = reader.name_removal_revision()
             before = reader.name_predecessor_round()
-            assertions, targets = {}, []
+            assertions, targets, witnesses = {}, [], {}
             for batch in reader.iter_record_batches(batch_size=256):
                 check_cancelled()
                 batch = [record for record in batch if tracks_code_references(record)]
@@ -699,22 +690,21 @@ class MemoryStore:
                 ids = [record.id for record in batch]
                 events = reader.subject_events_for_records(ids)
                 undone = reader.undone_effects(ids)
+                batch_targets = []
                 for record in batch:
                     basis = assertion_basis(record, events[record.id], undone[record.id])
                     assertions[record.id, basis.identity] = basis.release
-                    targets.extend(current_targets(record, basis))
-            keys = {target_key(target) for target in targets}
-            records = {record_id for record_id, _assertion in assertions}
-            rows = {key: value for key, value in reader.name_round_rows(before, records, files=True).items()
-                    if key in keys}
-            results = {target_key(target): result for names in reader.name_round_names(before, records).values()
-                       for target, result in names if target_key(target) in keys}
+                    batch_targets.extend(current_targets(record, basis))
+                targets.extend(batch_targets)
+                keys = {target_key(target) for target in batch_targets}
+                witnesses.update((tuple(row[:4]), row[4]) for row in reader.name_git_witnesses(before, ids)
+                                 if tuple(row[:3]) in keys)
             projects = reader.name_round_projects(before)
             carried = {workspace_id: project.scan_finished if project.unchecked is None else project.carried_since
                        for workspace_id, project in projects.items()}
             listings = {workspace_id: (project.alias_map, project.root) for workspace_id, project in projects.items()
                         if project.alias_map is not None}
-            return NameCapture(before, removals, assertions, tuple(targets), rows, results,
+            return NameCapture(before, removals, assertions, tuple(targets), witnesses,
                                reader.name_floors(before), {key: value for key, value in carried.items()
                                                             if value is not None}, listings)
 
@@ -744,7 +734,7 @@ class MemoryStore:
                            set_aside=frozenset(), still_valid=lambda: True, cancelled=None, clock=time.time):
         """Decide, stage, seal and publish one round in short transactions, so other writers pass between them.
 
-        ``projects`` holds a ``RoundProject`` for each enabled project, ``observations`` each target's admitted
+        ``projects`` holds a ``RoundProject`` for each enabled project, ``observations(target)`` its admitted
         observation by checked project, and ``set_aside`` the targets no enabled project's root could hold.
         Readers keep the previous result until the last step moves the published pointer, which happens only
         when the round's staged results match the names it set out to check, in both directions, and
@@ -769,19 +759,6 @@ class MemoryStore:
                 return again  # another round published since this one captured its names
             enabled = {project.workspace_id for project in projects}
             checked = {project.workspace_id for project in projects if project.unchecked is None}
-            decided = {}
-            with coverage_comparison_round():
-                for target in capture.targets:
-                    key = target_key(target)
-                    aside = key in set_aside
-                    seen = observations.get(target, {})
-                    release = capture.assertions[target.record_id, target.assertion_id]
-                    checks = {workspace_id: None if aside or workspace_id not in checked else seen.get(workspace_id)
-                              for workspace_id in enabled}
-                    rows = decide_rows(capture.rows.get(key, {}), checks, round_id=round_id,
-                                       asserted_at=target.asserted_at, reference=target.reference, release=release)
-                    decided[key] = (target, rows, decide_result(rows, capture.results.get(key), enabled=enabled,
-                                                                target_key=key, release=release, set_aside=aside))
             fence = (round_id, before, capture.removals)
             stored, maps = [], []
             for project in projects:
@@ -811,10 +788,30 @@ class MemoryStore:
                         if not self._database.write_name_alias_pairs(
                                 *fence, alias_map, pairs[offset:offset + name_state.ROUND_BATCH_ROWS]):
                             return again
-            for position, batch in enumerate(_round_entries(capture, decided), start=1):
-                with self._name_turn(position, cancelled):
-                    if not self._database.write_name_batch(*fence, batch):
-                        return again
+            def decisions():
+                descriptions = {}
+                for page in batched(capture.targets, name_state.ROUND_READ_NAMES):
+                    with self._observation_snapshot() as reader:
+                        # Each ensuing write checks that this predecessor and the removal revision still hold.
+                        previous, results = reader.name_round_evidence(before, page, descriptions)
+                    for target in page:
+                        key = target_key(target)
+                        aside = key in set_aside
+                        seen = {} if aside else observations(target)
+                        release = capture.assertions[key[:2]]
+                        checks = {workspace: seen.get(workspace) if workspace in checked else None for workspace in enabled}
+                        rows = decide_rows(previous.get(key, {}), checks, round_id=round_id,
+                                           asserted_at=target.asserted_at, reference=target.reference, release=release)
+                        result = decide_result(rows, results.get(key), enabled=enabled, target_key=key,
+                                               release=release, set_aside=aside)
+                        cost = 1 + sum(1 + len(row.files) for row in rows.values())
+                        yield target.record_id, cost, (target, rows, result)
+
+            with coverage_comparison_round():
+                for batch in _round_entries(capture, decisions()):
+                    with self._name_turn(1, cancelled):
+                        if not self._database.write_name_batch(*fence, batch):
+                            return again
             after, position = 0, 1
             while True:
                 with self._name_turn(position, cancelled):
@@ -827,12 +824,12 @@ class MemoryStore:
             with self._observation_snapshot() as reader:
                 if not reader.name_round_staging(*fence):
                     return again  # an erasure, or a newer round, since the last batch: an ordinary retry
-                staged = reader.name_staged_round(round_id)
                 fresh = reader.name_outcome_counts(round_id)
                 stuck = reader.name_stuck_counts(round_id)
                 broken = sum(not reader.name_alias_map_whole(alias_map) for alias_map, _pairs in maps)
                 written = {tuple(project) for project in reader.name_round_projects(round_id).values()}
-            report = _round_report(capture, set_aside, checked, staged, fresh, (set(stored), written, broken))
+                report = _round_report(reader, round_id, capture, set_aside, checked, fresh,
+                                       (set(stored), written, broken), cancelled)
             if report.missing or report.unexpected:
                 return report
             with self._name_turn(1, cancelled):
