@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -35,7 +34,7 @@ from daecore.daemon.maintenance.records import (
     RecoveryAdoption,
 )
 from daecore.lifecycle_gate import LifecycleLease, lifecycle_state_dir
-from daecore.operation_files import sync_parent
+from daecore.operation_files import remove_file, replace_file, sync_parent
 from daecore.operations.contract import OperationPolicyBinding
 from daecore.private_files import control_directory
 from daecore.relay_support import protocol
@@ -339,8 +338,11 @@ def _retire_verified_records(completed_path: Path | None) -> bool:
         else:
             if file_probe.path_exists(completed_path, follow_symlinks=False):
                 raise MaintenanceManifestConflictError('completed maintenance record already exists')
-            _copy_path(manifest_path).unlink(missing_ok=True)
-            os.rename(manifest_path, completed_path)
+            try:
+                remove_file(_copy_path(manifest_path), timeout=0.5)
+            except FileNotFoundError:
+                pass
+            replace_file(manifest_path, completed_path)
             sync_parent(completed_path)
         sync_parent(manifest_path)
     except OSError as exc:

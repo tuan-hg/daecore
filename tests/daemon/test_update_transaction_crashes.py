@@ -11,6 +11,8 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -99,11 +101,52 @@ def run(item, action, *, boundary=None):
     return subprocess.run(**_driver(action, boundary), capture_output=True, timeout=90)
 
 
+class _ChildLog:
+    """Read-from-start view over an unbounded temporary stderr file."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def read(self) -> str:
+        self._stream.seek(0)
+        return self._stream.read()
+
+    def close(self) -> None:
+        self._stream.close()
+
+
 def start(action):
     """The driver in the background, once it says it holds the update lock."""
-    process = subprocess.Popen(**_driver(action), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    assert process.stdout.readline().strip() == "held", process.stderr.read()
+    stderr_log = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
+    process = subprocess.Popen(**_driver(action), stdout=subprocess.PIPE, stderr=stderr_log)
+    try:
+        assert process.stdout is not None
+        line = process.stdout.readline().strip()
+    except BaseException:
+        stderr_log.close()
+        raise
+    if line != "held":
+        stderr_log.seek(0)
+        detail = stderr_log.read()
+        stderr_log.close()
+        raise AssertionError(detail)
+    # Drain remaining stdout and keep stderr in an unbounded temp file so a child
+    # holding update.lock cannot block on Windows's 4 KiB anonymous pipe buffer.
+    drainer = threading.Thread(target=process.stdout.read, daemon=True)
+    drainer.start()
+    process.stderr = _ChildLog(stderr_log)
+    process._stdout_drainer = drainer
     return process
+
+
+def _close_started(process) -> None:
+    drainer = getattr(process, "_stdout_drainer", None)
+    if drainer is not None:
+        drainer.join(timeout=5)
+    if process.stdout is not None:
+        process.stdout.close()
+    if process.stderr is not None:
+        process.stderr.close()
 
 
 @pytest.mark.parametrize(
@@ -315,6 +358,7 @@ def test_update_waits_while_another_process_finishes_the_interrupted_update(inst
     finally:
         recovering.kill()
         recovering.wait()
+        _close_started(recovering)
 
     assert result.state is AutomaticRecoveryState.NOT_NEEDED
     assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
@@ -342,6 +386,7 @@ def test_update_does_not_wait_for_an_update_a_person_is_running(installation):
     finally:
         running.kill()
         running.wait()
+        _close_started(running)
 
     assert result.state is AutomaticRecoveryState.LIVE_OWNER
 
@@ -379,6 +424,7 @@ def test_update_waits_for_a_recovery_that_still_holds_the_update_lock_after_reop
     finally:
         recovering.kill()
         recovering.wait()
+        _close_started(recovering)
 
     assert result.state is AutomaticRecoveryState.NOT_NEEDED
     assert waited > 1

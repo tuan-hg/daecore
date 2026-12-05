@@ -18,7 +18,7 @@ from daecore.lifecycle_gate import (
     lifecycle_state_dir,
     process_start_identity,
 )
-from daecore.operation_files import sync_parent
+from daecore.operation_files import remove_file, sync_parent
 from daecore.private_files import control_directory
 from daecore.relay_support import protocol
 from daecore.relay_support.protocol import (
@@ -98,7 +98,10 @@ def _write_record(path: Path, data: bytes, write: Callable[[Path, bytes], bool])
 
 def _unlink_record(path: Path) -> None:
     """Remove the second copy first, so no copy outlives its record."""
-    _copy_path(path).unlink(missing_ok=True)
+    try:
+        remove_file(_copy_path(path), timeout=0.5)
+    except FileNotFoundError:
+        pass
     _unlink_path(path)
 
 
@@ -268,7 +271,7 @@ def begin_maintenance_intent(*, lease: LifecycleLease) -> MaintenanceIntent:
 
 
 def _unlink_path(path: Path) -> None:
-    path.unlink()
+    remove_file(path, timeout=0.5)
 
 
 def clear_maintenance_intent(*, lease: LifecycleLease) -> bool:

@@ -141,3 +141,42 @@ def test_write_private_creates_exclusively_with_its_content_in_place(tmp_path):
     with pytest.raises(FileExistsError):
         private_files.write_private(target, b'second')
     assert target.read_bytes() == b'first'
+
+
+def test_shared_delete_control_reader_does_not_block_unlink_or_rename(tmp_path):
+    """Snapshot readers must not cause Windows sharing violations when records retire."""
+    record = tmp_path / 'maintenance-operation.json'
+    record.write_bytes(b'{"phase":"reopening"}\n')
+    with control_descriptor(record, share_delete=True) as fd:
+        record.unlink()
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            assert stream.read() == b'{"phase":"reopening"}\n'
+    assert not record.exists()
+
+    moved = tmp_path / 'completed-operation.json'
+    record.write_bytes(b'{"phase":"reopening"}\n')
+    with control_descriptor(record, share_delete=True) as fd:
+        record.rename(moved)
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            assert stream.read() == b'{"phase":"reopening"}\n'
+    assert not record.exists()
+    assert moved.read_bytes() == b'{"phase":"reopening"}\n'
+
+
+def test_read_only_control_descriptor_treats_concurrent_unlink_as_missing(tmp_path, monkeypatch):
+    """A record unlinked between open and fstat reports absence, not a hardlink violation."""
+    record = tmp_path / 'maintenance-operation.json'
+    record.write_bytes(b'{"phase":"reopening"}\n')
+    real_fstat = os.fstat
+    unlinked = False
+
+    def unlink_before_fstat(fd):
+        nonlocal unlinked
+        if not unlinked:
+            unlinked = True
+            record.unlink()
+        return real_fstat(fd)
+
+    monkeypatch.setattr(os, 'fstat', unlink_before_fstat)
+    with pytest.raises(FileNotFoundError):
+        read_control_bytes(record, max_bytes=1024)

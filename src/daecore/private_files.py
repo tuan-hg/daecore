@@ -317,12 +317,14 @@ def control_refusal(path: Path) -> ControlCustodyError | None:
 
 @contextmanager
 def control_descriptor(path: Path, *, create: bool = False, writable: bool = False, private: bool = False,
-                       append: bool = False):
+                       append: bool = False, share_delete: bool = False):
     """Open a single-owner regular control file without a truncation or alias race.
 
     ``append`` opens write-only at the end of the file. Windows scans a
     just-written file synchronously whenever it is reopened with read access,
     which made every log append pay milliseconds for data it never reads.
+    ``share_delete`` permits concurrent unlinking or renaming on Windows for
+    read-only snapshot readers; held lock files leave it false.
     """
     path = Path(os.path.abspath(path))
     with control_directory(path.parent, trusted=True) as parent:
@@ -333,11 +335,16 @@ def control_descriptor(path: Path, *, create: bool = False, writable: bool = Fal
                 flags |= os.O_CREAT
             fd = os.open(path.name, flags, 0o600, dir_fd=parent)
         else:
-            fd = _open_windows_control(path, create=create, writable=writable, append=append)
+            fd = _open_windows_control(
+                path, create=create, writable=writable, append=append, share_delete=share_delete,
+            )
         try:
             info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                    or getattr(info, 'st_file_attributes', 0) & 0x400):
+            if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                raise OSError(f'control file is not a single regular file: {path}')
+            if info.st_nlink == 0 and not create and not writable and not append:
+                raise FileNotFoundError(str(path))
+            if info.st_nlink != 1:
                 raise OSError(f'control file is not a single regular file: {path}')
             if os.name != 'nt':
                 kind = posix_custody_kind(info, os.getuid(), private=private)
@@ -353,7 +360,8 @@ def control_descriptor(path: Path, *, create: bool = False, writable: bool = Fal
             os.close(fd)
 
 
-def _open_windows_control(path: Path, *, create: bool, writable: bool, append: bool) -> int:
+def _open_windows_control(path: Path, *, create: bool, writable: bool, append: bool,
+                          share_delete: bool = False) -> int:
     """Open an existing control file, or create it privately; never follow a final link."""
     import msvcrt
 
@@ -367,12 +375,15 @@ def _open_windows_control(path: Path, *, create: bool, writable: bool, append: b
     else:
         access = win32con.GENERIC_READ | win32con.READ_CONTROL | (win32con.GENERIC_WRITE if writable else 0)
         mode = os.O_RDWR if writable else os.O_RDONLY
+    share = win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE
+    if share_delete:
+        share |= win32con.FILE_SHARE_DELETE
     # Opening first keeps the common existing-file case to one CreateFile; a
     # creator that loses the race to another writer opens the winner instead.
     for _attempt in range(2):
         try:
             handle = win32file.CreateFile(
-                str(path), access, win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE, None,
+                str(path), access, share, None,
                 win32con.OPEN_EXISTING, win32file.FILE_FLAG_OPEN_REPARSE_POINT, None,
             )
         except Exception as exc:
@@ -457,7 +468,7 @@ def _require_windows_control_custody(handle, path: Path, *, directory: bool = Fa
 
 def read_control_bytes(path: Path, *, max_bytes: int) -> bytes:
     """Read bounded recovery authority only from an owned, non-writable namespace."""
-    with control_descriptor(path) as fd:
+    with control_descriptor(path, share_delete=True) as fd:
         before = os.fstat(fd)
         if before.st_size > max_bytes:
             raise OSError(f'control file exceeds {max_bytes} bytes: {path}')
