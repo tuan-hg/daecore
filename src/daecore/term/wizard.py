@@ -49,12 +49,20 @@ def progress_frame(*, title, elapsed, measured_work, activity, completed, height
     rows = [Text('Daecore', style='bold'), Text(''),
             Text.assemble((frame(elapsed, stream), 'bold'), f' {working(title)}  ', (fmt_secs(elapsed), 'dim'))]
     if measured_work is not None:
-        label, done, total, note, unit = measured_work
-        pct = done * 100 // total if total else 0
-        row = Text.assemble(f'{working(label)}  ', Text.from_ansi(_bar(done, total, width=16, stream=stream)),
-                            f'  {measured(done, total, unit=unit)} ', (f'{dot} {pct}%', 'dim'))
-        if note:
-            row.append(f'  {note}', style='dim')
+        work = measured_work
+        if work.heading is not None:
+            title, detail = work.heading
+            rows.append(Text.assemble((title, 'bold'), (f' {dot} {detail}' if detail else '', 'dim')))
+        if work.total is None:
+            row = Text.assemble(f'{working(work.label)}', (f' {dot} {work.done or 0:,} {work.tally}', 'dim'))
+        else:
+            pct = work.done * 100 // work.total if work.total else 0
+            row = Text.assemble(f'{working(work.label)}  ',
+                                Text.from_ansi(_bar(work.done, work.total, width=16, stream=stream)),
+                                f'  {measured(work.done, work.total, unit=work.unit)} ', (f'{dot} {pct}%', 'dim'))
+        for trail in (work.place, work.note):
+            if trail:
+                row.append(f'  {trail}', style='dim')
         rows.append(row)
     elif activity:
         rows.append(Text(f' {dot} '.join(str(item) for item in activity if item), style='dim'))

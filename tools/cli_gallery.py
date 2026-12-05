@@ -441,11 +441,24 @@ def prompts():
 
 
 def lifecycle():
+    """`daecore add`: the approval receipt, the build's result line for the new workspace, then the verdict."""
+    from daecore.retrieval.build.workspace_progress import WorkspaceProgress
+    from daecore.retrieval.sweep import SweepResult
+
     with term.lifecycle(r'Adding C:\Users\person\atlas', stream=sys.stdout) as flow:
         flow.stage('resolved', 'Workspace resolved', detail='Atlas')
         flow.stage('approval', 'Approve workspace intake')
         flow.approval_granted(detail='Fixture approval; no files are changed')
-        flow.stage('apply', 'Indexing files', settled='Workspace files indexed')
+        flow.stage('verify', 'Indexing workspace files', detail='Atlas')
+        with WorkspaceProgress('Atlas', 1, 1, r'C:\Users\person\atlas', stream=sys.stdout) as watch:
+            due = {f'notes/{index}.md': 'new' for index in range(124)}
+            for index, key in enumerate(due, 1):
+                watch.compare(index, len(due), key)
+            watch.looked(SweepResult(due, {}, {}, True))
+            watch.reads(len(due))
+            for key in due:
+                watch.turn(key)
+                watch.turned(key, 'indexed')
         flow.finish('complete', title='Workspace ready', detail='986 passages indexed')
 
 
@@ -741,8 +754,9 @@ def refresh():
 
     with term.lifecycle(refresh_targets.title(SimpleNamespace(rebuild_global=True, cold=False)),
                         stream=sys.stdout) as flow:
-        flow.stage('resolved', 'Resolving refresh request', detail='all registered workspaces')
-        flow.stage('apply', 'Building and publishing index generation', detail='all workspaces')
+        flow.stage('resolved', 'Planning the refresh', detail='all registered workspaces')
+        flow.stage('apply', 'Updating the index', detail='all workspaces')
+        _refreshed_workspaces()
         refresh_reporting.build_receipt({'chunk_count': 986, 'mode': 'full', 'cached': 940, 'embedded': 46,
                                          'metrics': {'vectors_reused_serving': 940}})
         flow.stage('apply', 'Restarting Daecore', detail='published generation serves immediately')
@@ -751,6 +765,58 @@ def refresh():
         _report_verified(child, was_running=True, lingering_pid=None, finish=False)
         refresh_reporting.verified_receipt(flow, chunk_count=986, restart_failed=False,
                                            status=PublicationStatus.from_result({}), finish=True)
+
+
+def _refreshed_workspaces(*, pause: float = 0.0) -> None:
+    """The build's own display fed a fixture's events: a workspace that changed, one that did not, then
+    memory search. ``pause`` slows each step so the live rows can be watched in a terminal."""
+    import time
+
+    from daecore.retrieval.build.workspace_progress import WorkspaceProgress, report_memory_search
+    from daecore.retrieval.sweep import SweepResult
+
+    def wait(scale=1.0):
+        if pause:
+            time.sleep(pause * scale)
+
+    workspaces = ((r'C:\work\handbook', 'Handbook', 312, 32), (r'C:\work\research', 'Research', 1024, 0))
+    folders = ('docs', 'docs/cli', 'docs/setup', 'notes')
+    for position, (root, name, files, _changed) in enumerate(workspaces, 1):
+        finding = WorkspaceProgress(name, position, len(workspaces), root, stream=sys.stdout)
+        for index in range(files):
+            finding.found(rf'{root}\{folders[index * len(folders) // files]}\{index}.md')
+            wait(0.004)
+        finding.close()
+    for position, (root, name, files, changed) in enumerate(workspaces, 1):
+        with WorkspaceProgress(name, position, len(workspaces), root, stream=sys.stdout) as watch:
+            for index in range(1, files + 1):
+                watch.compare(index, files, f'docs/{index}.md')
+                wait(0.004)
+            due = {f'docs/new-{index}.md': 'new' for index in range(3)}
+            due.update({f'docs/{index}.md': 'changed' for index in range(changed - 4)})
+            due['docs/retired.md'] = 'gone'
+            if changed:
+                watch.looked(SweepResult(due, {}, {}, True))
+                watch.reads(len(due))
+                for index, key in enumerate(due):
+                    watch.turn(key)
+                    wait(3 if index == 14 else 0.1)  # one slow file stays named while it runs
+                    watch.turned(key, 'withdrawn' if key == 'docs/retired.md' else 'indexed')
+    with term.Progress('Indexing memories', None, tally='indexed', heading=('Memory search', None),
+                       settle=False, stream=sys.stdout) as memories:
+        for count in range(0, 4216, 107):
+            memories.update(count)
+            wait(0.05)
+    report_memory_search(4215, 130.0, stream=sys.stdout)
+
+
+def refresh_live():
+    """`daecore refresh --all` with its live rows held long enough to watch: each workspace's heading and
+    row through finding files, looking for changes and indexing, then memory search."""
+    with term.lifecycle('Refreshing every workspace', stream=sys.stdout) as flow:
+        flow.stage('apply', 'Updating the index', detail='all workspaces')
+        _refreshed_workspaces(pause=1.0)
+        flow.finish('complete', title='Ready')
 
 
 def _restart_rows(flow, *, running: bool) -> None:
@@ -1017,7 +1083,7 @@ SCREENS = {'front': render_front_door,
            'relocate-restart-failed': relocate_restart_failed, 'relocate-refused': relocate_refused,
            'relocate-preview': relocate_preview, 'uninstall': uninstall, 'help-pages': help_pages}
 # Timed demonstrations: never part of 'all' or the snapshot set.
-DEMOS = {'live': live}
+DEMOS = {'live': live, 'refresh-live': refresh_live}
 
 
 def main():

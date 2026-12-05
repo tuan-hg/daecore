@@ -191,6 +191,7 @@ def test_pipeline_requests_every_record_from_the_store(monkeypatch, tmp_path):
 
     from daecore.memory import store as memory_store
     from daecore.retrieval.build import pipeline
+    from daecore.retrieval.build.memory import MemoryProjectionMetrics
     from daecore.workspace.project_links import ProjectView
 
     seen: dict = {}
@@ -224,7 +225,7 @@ def test_pipeline_requests_every_record_from_the_store(monkeypatch, tmp_path):
     monkeypatch.setattr(memory_store, 'MemoryStore', open_store)
     monkeypatch.setattr(
         pipeline, 'project_memory_records',
-        lambda *a, **kwargs: list(kwargs['record_batches']) and None,
+        lambda *a, **kwargs: (list(kwargs['record_batches']), MemoryProjectionMetrics(0, 0, 0))[1],
     )
     monkeypatch.setattr(
         pipeline, 'serving_vectors_compatible', lambda *a, **k: False,

@@ -1,4 +1,7 @@
 Refreshing every workspace
+  Handbook · <t> — 312 files · 3 new · 28 changed · 1 removed
+  Research · <t> — 1,024 files · no changes
+  Memory search · <t> — 4,215 memories
 
 ✓ Ready · <t>
   Indexed 986 passages

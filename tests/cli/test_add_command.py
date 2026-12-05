@@ -700,7 +700,8 @@ def test_add_emits_loading_states(tmp_path, capsys):
     )
     rc = _add(root)
     assert rc == 0
-    out = capsys.readouterr().out
+    captured = capsys.readouterr()
+    out = captured.out
 
     # Captured lifecycle output is compact: transient loader/progress and
     # routine success states stay off the log; the final verdict remains.
@@ -710,7 +711,9 @@ def test_add_emits_loading_states(tmp_path, capsys):
     assert "index updated" not in out
     from tests.term.shape import closing_verdicts
     assert any(row.startswith('Workspace ready —') for row in closing_verdicts(out))
-    assert out.index('Workspace registered') < out.index('Workspace files indexed') < out.index('Workspace ready')
+    assert out.index('Workspace registered') < out.index('Workspace ready')
+    # The build's own result line says what indexing did, beside its progress on stderr; no stage repeats it.
+    assert '1 file indexed' in captured.err and 'Workspace files indexed' not in out
     # capsys is not a TTY -> the plain/ASCII term tier; never raw ANSI.
     assert "\x1b[" not in out
 

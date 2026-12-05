@@ -18,6 +18,7 @@ from unittest import mock
 import numpy as np
 import pytest
 
+from daecore import term
 from daecore.config import load_config
 from daecore.inference.roles import classifier as classifier_role
 from daecore.retrieval import embedders, freshness, ingest_governor, rebuild
@@ -1004,7 +1005,9 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
     assert "building candidate" not in captured
     assert result['embedded'] == result['metrics']['vectors_embedded'] == 2
     assert result['chunk_count'] == 2
-    assert 'checking workspaces' in captured and '2 passage texts embedded' in captured
+    # Each workspace ends in one result line; its phases leave no rows of their own.
+    assert 'repo-a' in captured and '2 files indexed' in captured and '2 passage texts embedded' in captured
+    assert 'finding files' not in captured and 'looking for changes' not in captured
 
 
 def test_warm_build_does_not_construct_embedder_when_every_vector_is_reused(
@@ -1031,6 +1034,28 @@ def test_warm_build_does_not_construct_embedder_when_every_vector_is_reused(
 
     assert result["embedded"] == 0
     assert result["start"] == "copy"
+
+
+def test_a_warm_build_ends_with_what_changed_in_each_workspace(tmp_path, capsys):
+    # The result line counts a real build's outcomes: a new file, an edited one and a deleted one.
+    root = tmp_path / "repo-a"
+    for name in ("a.md", "b.md", "c.md"):
+        _make_workspace(root, doc_name=name, body=f"# {name}\n\nSteady text of {name} that the first build reads.\n")
+    register_workspace(_entry("ws-a", root, "repo-a"))
+    _sync_stanzas()
+    cfg = load_config(repo_root=root)
+    _build_global(cfg, load_registry())
+    capsys.readouterr()
+
+    (root / "docs" / "b.md").write_text("# b.md\n\nNew text the second build must read.\n", encoding="utf-8")
+    (root / "docs" / "c.md").unlink()
+    _make_workspace(root, doc_name="d.md", body="# d.md\n\nA file that appeared between builds.\n")
+    _build_global(cfg, load_registry())
+
+    err = capsys.readouterr().err
+    line = next((row for row in err.splitlines() if row.lstrip().startswith("repo-a ")), "")
+    dot = term.glyph("·", sys.stderr)
+    assert line.endswith(f"3 files {dot} 1 new {dot} 1 changed {dot} 1 removed"), err
 
 
 def test_build_global_zero_chunks_over_populated_raises_and_preserves(tmp_path):

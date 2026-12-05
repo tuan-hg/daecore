@@ -1,6 +1,6 @@
 Adding C:\Users\person\atlas
   · Approve workspace intake — Fixture approval; no files are changed
-  Workspace files indexed · <t>
+  Atlas · <t> — 124 files indexed
 
 ✓ Workspace ready · <t>
   986 passages indexed

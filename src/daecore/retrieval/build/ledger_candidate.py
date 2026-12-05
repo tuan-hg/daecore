@@ -38,6 +38,7 @@ from daecore.retrieval.build import (
 )
 from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.metrics import BuildMetrics
+from daecore.retrieval.build.workspace_progress import WorkspaceProgress
 from daecore.retrieval.survey_storage import runtime_survey_storage
 from daecore.schema_versions import INDEX_SCHEMA_VERSION
 from daecore.storage.index import chunk_projection, file_ledger, metadata, search_atoms
@@ -143,9 +144,9 @@ class CandidateWorkspace:
     def ignore_rules(self) -> WorkspaceIgnore:
         return WorkspaceIgnore(self.root, self.policy.ignore_patterns)
 
-    def survey(self):
+    def survey(self, found=None):
         return survey_workspace(self.root, declarations=self.policy.sources,
-                                discovers=self.policy.discovery.enabled, ignore_rules=self.ignore_rules())
+                                discovers=self.policy.discovery.enabled, ignore_rules=self.ignore_rules(), found=found)
 
 
 class ApprovalStale(ValueError):
@@ -470,14 +471,24 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         outcomes = {}
         first_surveys = {}
         partial_policies = {}
+        positions = {workspace.workspace_id: index for index, workspace in enumerate(workspaces, 1)}
+
+        def shown(workspace):
+            return WorkspaceProgress(workspace.entry.display_name, positions[workspace.workspace_id],
+                                     len(workspaces), workspace.root, stream=sys.stderr)
+
         for workspace in workspaces:
             checkpoint()
             key = workspace.workspace_id
             if key in looked:
                 outcomes[key] = 'ready'
             else:
-                outcome, first, applied = _policy_pass(conn, workspace, now=now, release_held=allow_loss,
-                                                       predecessor=partial(previous, key))
+                finding = shown(workspace)
+                try:
+                    outcome, first, applied = _policy_pass(conn, workspace, now=now, release_held=allow_loss,
+                                                           predecessor=partial(previous, key), found=finding.found)
+                finally:
+                    finding.close()
                 outcomes[key] = outcome
                 if applied and not first.complete:
                     partial_policies[key] = first
@@ -495,18 +506,17 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         # build's files do.
         ready = [workspace for workspace in workspaces if outcomes[workspace.workspace_id] == 'ready']
         looks = {}
-        with term.Progress('Checking workspaces', len(ready), stream=sys.stderr) as progress:
-            for completed, workspace in enumerate(ready, 1):
-                key = workspace.workspace_id
+        for workspace in ready:
+            key = workspace.workspace_id
+            with shown(workspace) as watch:
                 if key in looked:
                     looks[key] = _settle_approved(conn, workspace, approvals[key], looked[key], embed=embedded,
                                                   now=now, history=serving, checkpoint=checkpoint,
-                                                  predecessor=partial(previous, key))
+                                                  predecessor=partial(previous, key), watch=watch)
                 else:
                     looks[key] = _settle(conn, workspace, embed=embedded, now=now, history=serving,
                                          checkpoint=checkpoint, release_held=allow_loss, first=first_surveys.pop(key, None),
-                                         predecessor=partial(previous, key))
-                progress.update(completed)
+                                         predecessor=partial(previous, key), watch=watch)
         checkpoint()
         outcomes.update({workspace_id: 'approved' if workspace_id in looked else 'settled' for workspace_id in looks})
         lost = _unproven_losses(conn, serving, workspaces, looks, partial_policies, recorded, copied=start == 'copy')
@@ -680,15 +690,16 @@ class _Look:
     policy_owed: bool
 
 
-def _policy_pass(conn, workspace: CandidateWorkspace, *, now: datetime, release_held: bool, predecessor):
+def _policy_pass(conn, workspace: CandidateWorkspace, *, now: datetime, release_held: bool, predecessor,
+                 found=None):
     """Bring one workspace's rows under its policy, reading no file, and say whether its files can be brought up
     to date (``ready``) or why its rows are carried as the candidate holds them: ``unavailable`` or
-    ``root unlisted``."""
+    ``root unlisted``. ``found`` receives each eligible file the look finds."""
     if not _available(workspace):
         return 'unavailable', None, False
     policy_sha256 = workspace.policy.policy_hash
     # Compare this root's current listing. Checking only the old absolute ignore paths misses a moved root.
-    first = workspace.survey()
+    first = workspace.survey(found=found)
     if '.' in first.inaccessible or sweep.needs_policy_pass(conn, workspace.workspace_id, policy_sha256, survey=first):
         passed = sweep.apply_policy(conn, workspace.workspace_id, workspace.root, lambda: first,
                                     policy_sha256=policy_sha256, sources=sweep.workspace_sources(workspace.policy),
@@ -701,13 +712,13 @@ def _policy_pass(conn, workspace: CandidateWorkspace, *, now: datetime, release_
 
 
 def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, history, checkpoint, release_held, first,
-            predecessor) -> _Look:
+            predecessor, watch: sweep.SettleWatch) -> _Look:
     """Bring one workspace's rows in the candidate up to its files and return its last look; ``history`` is the
-    generation before the candidate, for a file the candidate holds no history of."""
+    generation before the candidate, for a file the candidate holds no history of. ``watch`` shows the work."""
     def survey():
         nonlocal first
         if first is None:
-            return workspace.survey()
+            return workspace.survey(found=watch.found)
         current, first = first, None
         return current
 
@@ -715,19 +726,22 @@ def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, histor
                                      survey_for=survey, sources=sweep.workspace_sources(workspace.policy),
                                      policy_sha256=workspace.policy.policy_hash,
                                      ignore_rules_for=workspace.ignore_rules, embed=embed, now=now, history=history,
-                                     checkpoint=checkpoint, release_held=release_held, predecessor=predecessor)
+                                     checkpoint=checkpoint, release_held=release_held, predecessor=predecessor,
+                                     watch=watch)
     return _Look(settled.survey, settled.last, settled.policy_owed)
 
 
 def _settle_approved(conn, workspace: CandidateWorkspace, approval: Approval, survey, *, embed, now: datetime,
-                     history, checkpoint, predecessor) -> _Look:
+                     history, checkpoint, predecessor, watch: sweep.SettleWatch) -> _Look:
     """Bring an approved workspace's rows in the candidate to exactly the files its approval listed, from
-    ``survey``, the look that checked the approval, and return the look its rows are checked against."""
+    ``survey``, the look that checked the approval, and return the look its rows are checked against.
+    ``watch`` shows the work."""
     workspace_id = workspace.workspace_id
     result = sweep.settle_approved(workspace.config, conn, workspace_id, workspace.root, survey, approval.files,
                                    sources=sweep.workspace_sources(workspace.policy),
                                    policy_sha256=approval.policy_sha256, ignore_rules=workspace.ignore_rules(),
-                                   embed=embed, now=now, history=history, checkpoint=checkpoint, predecessor=predecessor)
+                                   embed=embed, now=now, history=history, checkpoint=checkpoint, predecessor=predecessor,
+                                   watch=watch)
     if result is None:
         raise ApprovalStale(f'the approval of {workspace_id} cannot be applied: part of the workspace could not be '
                             f'listed, or a loss could not be proven')

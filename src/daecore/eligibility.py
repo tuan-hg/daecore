@@ -808,8 +808,9 @@ class SurveyWalk:
 
     def __init__(self, root: Path, *, declarations: Sequence = (), discovers: bool,
                  ignore_rules: WorkspaceIgnore | None, limits: TraversalLimits | None = None,
-                 retain_discovery_listing: bool = True):
+                 retain_discovery_listing: bool = True, found: Callable[[str], None] | None = None):
         self.root = resolved_logical_path(root)
+        self.found = found
         self.root_spelling = root
         self.ignore_rules = ignore_rules
         self.store = SurveyStore((d.name for d in declarations), Observed)
@@ -879,11 +880,14 @@ class SurveyWalk:
     def _capture(self, anchor, lane):
         base = anchor.as_posix()
         store = self.store
+        found = self.found
 
         def add(relative):
             path = f'{base.rstrip("/")}/{relative}' if relative else base
             folder, _, name = path.rpartition('/')
             store.list(folder, name, lane, relative)
+            if found is not None:
+                found(path)
 
         return add
 
@@ -1111,15 +1115,17 @@ def survey_workspace(
     ignore_rules: WorkspaceIgnore | None,
     limits: TraversalLimits | None = None,
     strict: bool = False,
+    found: Callable[[str], None] | None = None,
 ) -> Survey:
     """List a workspace's eligible files with their metadata, as a build would take them, without reading one.
 
     ``declarations`` are the stanza's declared sources in order, each with ``name``, ``path`` and ``files``; the
     first that selects a nonempty file owns it, and discovery takes what none selects. With ``strict`` an invalid
     declaration or a containment failure raises its own error. Incomplete listings remain survey evidence.
+    ``found`` receives each eligible file's path, in POSIX form, as the walk finds it.
     """
     survey = SurveyWalk(root, declarations=declarations, discovers=discovers, ignore_rules=ignore_rules,
-                        limits=limits, retain_discovery_listing=False)
+                        limits=limits, retain_discovery_listing=False, found=found)
     outcomes = walk_shared(survey.root, survey.rules, containment_root=survey.root) if survey.rules else ()
     return survey.finish(outcomes, strict=strict)
 

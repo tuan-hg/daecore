@@ -66,6 +66,32 @@ class SweepResult:
     examined: int = 0
 
 
+class SettleWatch:
+    """What a build shows while one workspace settles. Each hook does nothing here; a build's display
+    overrides them, and none may fail the work."""
+
+    def found(self, path: str) -> None:
+        """A look found an eligible file at ``path``."""
+
+    def compare(self, done: int, total: int, key: str) -> None:
+        """The comparison reached ``key``, the ``done``-th of the survey's ``total`` files."""
+
+    def looked(self, result: SweepResult) -> None:
+        """A comparison finished; ``result.due`` says why each file is due."""
+
+    def reads(self, total: int) -> None:
+        """A drain begins with ``total`` files due."""
+
+    def turn(self, key: str) -> None:
+        """A file's turn begins."""
+
+    def turned(self, key: str, outcome: str | None) -> None:
+        """A file's turn ended with ``outcome``: an ingest action, ``withdrawn``, or None for no turn."""
+
+
+_UNWATCHED = SettleWatch()
+
+
 def next_sweep_after(last_duration: timedelta) -> timedelta:
     """The start-to-start interval: fifteen minutes, or a hundred times the sweep, if longer."""
     return max(SWEEP_INTERVAL, last_duration * 100)
@@ -82,7 +108,8 @@ def workspace_sources(policy) -> dict[str | None, SourceConfig]:
 def sweep_workspace(conn, workspace_id: str, root: Path, survey_for: Callable[[], object], *, sources: Mapping,
                     policy_sha256: str, now: datetime, fingerprint_all: bool = False,
                     release_held: bool = False, predecessor: Predecessor | None = None,
-                    publish=None, checkpoint=None, requested_before=None) -> SweepResult:
+                    publish=None, checkpoint=None, requested_before=None,
+                    watch: SettleWatch = _UNWATCHED) -> SweepResult:
     """Survey one workspace, compare the survey with its ledger and mark what is due, in one transaction.
 
     ``survey_for`` takes the survey under the policy ``policy_sha256``; the requests for a sweep made before it is
@@ -103,7 +130,8 @@ def sweep_workspace(conn, workspace_id: str, root: Path, survey_for: Callable[[]
     with runtime_survey_storage():
         survey = survey_for()
     compared = _compare(conn, workspace_id, root, survey, sources=sources, now=now,
-                        fingerprint_all=fingerprint_all, release_held=release_held, predecessor=predecessor)
+                        fingerprint_all=fingerprint_all, release_held=release_held, predecessor=predecessor,
+                        watch=watch)
     found = compared.result
     # A full comparison can leave reads due. A new file has no stored fingerprint to compare.
     with (publish(compared) if publish else nullcontext(conn)) as writer:
@@ -186,7 +214,8 @@ def _paired(entries, rows):
 
 
 def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, now: datetime,
-             fingerprint_all: bool = False, release_held: bool = False, predecessor: Predecessor | None = None) -> _Comparison:
+             fingerprint_all: bool = False, release_held: bool = False, predecessor: Predecessor | None = None,
+             watch: SettleWatch = _UNWATCHED) -> _Comparison:
     """Compare a survey with the ledger.
 
     A later look decides what a file is owed: a loss an earlier sweep proved is held when a guard now holds it,
@@ -207,6 +236,7 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
     examined = 0
     leaving: dict[str, LedgerFile] = {}
     gone: dict[str, str] = {}
+    seen_files, survey_files = 0, len(survey.observations)
 
     @lru_cache(maxsize=128)
     def built_under(name, suffix, operator_included):
@@ -215,6 +245,9 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
     for key, facts, names, row in _paired(survey.entries(), file_ledger.iter_files(conn, workspace_id)):
         if not facts and row is None:
             continue
+        if facts:
+            seen_files += 1
+            watch.compare(seen_files, survey_files, key)
         if row is not None:
             held_files[''] += 1
             if row.lane == 'declared':
@@ -641,7 +674,8 @@ def _apply_compared(conn, workspace_id, survey, compared, start, policy_sha256, 
 def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, policy_sha256: str, ignore_rules,
           embed: file_ingest.Embed, now: datetime, history=None,
           on_turn: Callable[[str, str], None] | None = None,
-          checkpoint: Callable[[], None] = lambda: None, run: file_ingest.FileRun | None = None) -> dict[str, int]:
+          checkpoint: Callable[[], None] = lambda: None, run: file_ingest.FileRun | None = None,
+          watch: SettleWatch = _UNWATCHED) -> dict[str, int]:
     """Give due reads, then withdrawals, their turns in path order, returning a count per action.
 
     Read the pending keys one page at a time and recheck each key before its turn. A mark behind the
@@ -668,9 +702,13 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
         done: Counter[str] = Counter()
         pages = file_ledger.TurnPages()
         at = ledger_rows.ledger_time(now)
+        if watch is not _UNWATCHED:
+            watch.reads(sum(len(keys) for keys in file_ledger.due_files(conn, workspace_id, at)))
         while pages.after is not None:
             for key in pages.next_page(conn, workspace_id, at) or ():
+                watch.turn(key)
                 outcome = turns.take(key)
+                watch.turned(key, outcome)
                 if outcome == 'policy':
                     return dict(done)
                 if outcome is None:
@@ -934,7 +972,7 @@ def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for:
                      sources: Mapping, policy_sha256: str, ignore_rules_for: Callable[[], object],
                      embed: file_ingest.Embed, now: datetime, rounds: int = SETTLE_ROUNDS,
                      history=None, checkpoint: Callable[[], None] = lambda: None, release_held: bool = False,
-                     predecessor: Predecessor | None = None) -> SettleResult:
+                     predecessor: Predecessor | None = None, watch: SettleWatch = _UNWATCHED) -> SettleResult:
     """End an ordinary build: look at the workspace again and bring the candidate up to it, a bounded number of
     times.
 
@@ -962,7 +1000,8 @@ def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for:
             return taken[0]
 
         result = sweep_workspace(conn, workspace_id, root, surveyed, sources=sources, policy_sha256=policy_sha256,
-                                 now=now, release_held=release_held, predecessor=predecessor)
+                                 now=now, release_held=release_held, predecessor=predecessor, watch=watch)
+        watch.looked(result)
         # A look under rules the policy was not applied with writes nothing: the rows stay as the last one left them.
         if not owes_policy():
             written = (result, taken[0])
@@ -978,7 +1017,7 @@ def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for:
                 run.next_pass()
             completed = drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
                               ignore_rules=ignore_rules_for(), embed=embed, now=now, history=history,
-                              checkpoint=checkpoint, run=run)
+                              checkpoint=checkpoint, run=run, watch=watch)
             if not completed and reading_paused():
                 break  # Remaining native reads stay queued until the installation recovers.
             if owes_policy():
@@ -995,7 +1034,7 @@ def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for:
 def settle_approved(config, conn, workspace_id: str, root: Path, survey, roster: Collection[str], *,
                     sources: Mapping, policy_sha256: str, ignore_rules, embed: file_ingest.Embed, now: datetime,
                     history=None, checkpoint: Callable[[], None] = lambda: None,
-                    predecessor: Predecessor | None = None) -> SweepResult | None:
+                    predecessor: Predecessor | None = None, watch: SettleWatch = _UNWATCHED) -> SweepResult | None:
     """End a setup or ``add`` build: bring the candidate to exactly the approved files, under the approved rules.
 
     ``survey`` is a fresh look at the workspace under the rules the approval was made with, and ``roster`` the files
@@ -1017,9 +1056,10 @@ def settle_approved(config, conn, workspace_id: str, root: Path, survey, roster:
         return None
     checkpoint()
     result = sweep_workspace(conn, workspace_id, root, lambda: approved, sources=sources, policy_sha256=policy_sha256,
-                             now=now, fingerprint_all=True, predecessor=predecessor)
+                             now=now, fingerprint_all=True, predecessor=predecessor, watch=watch)
+    watch.looked(result)
     drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256, ignore_rules=ignore_rules,
-          embed=embed, now=now, history=history, checkpoint=checkpoint)
+          embed=embed, now=now, history=history, checkpoint=checkpoint, watch=watch)
     owe_sweep(conn, workspace_id, 'files the approval did not list', now)
     return result
 
@@ -1028,7 +1068,8 @@ def _time(text: str) -> datetime:
     return datetime.fromisoformat(text)
 
 
-__all__ = ['MASS_LOSS_FILES', 'SETTLE_ROUNDS', 'SWEEP_INTERVAL', 'PolicyResult', 'SettleResult', 'SweepResult',
+__all__ = ['MASS_LOSS_FILES', 'SETTLE_ROUNDS', 'SWEEP_INTERVAL', 'PolicyResult', 'SettleResult', 'SettleWatch',
+           'SweepResult',
            'apply_policy', 'drain', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep', 'record_sweep_owed',
            'settle_approved', 'settle_candidate', 'sweep_workspace', 'unproven_losses', 'within', 'workspace_sources',
            'workspace_turns']

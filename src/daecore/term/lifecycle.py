@@ -431,8 +431,8 @@ class LifecycleFlow:
                 self._set_live_state(reset_clock=True)
             raise
 
-    def _update_progress(self, label: str, done: int, total: int, note: str, *, unit: str | None = None) -> bool:
-        """Let a full-screen owner render measured work in its existing region."""
+    def _update_progress(self, event) -> bool:
+        """Let a full-screen owner render measured work, a ``ProgressEvent``, in its existing region."""
         return False
 
     def _end_activity(self) -> None:
@@ -681,8 +681,8 @@ class ChildFlow:
             return self._activities[-1]
         return self._current
 
-    def _update_progress(self, label: str, done: int, total: int, note: str, *, unit: str | None = None) -> bool:
-        return self._parent is not None and self._parent._update_progress(label, done, total, note, unit=unit)
+    def _update_progress(self, event) -> bool:
+        return self._parent is not None and self._parent._update_progress(event)
 
     def _set_live_state(self, *, reset_clock: bool = False) -> None:
         if self._finished:

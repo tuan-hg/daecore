@@ -111,8 +111,8 @@ class WizardFlow(LifecycleFlow):
         if reset_clock:
             self.measured = None
 
-    def _update_progress(self, label, done, total, note, *, unit=None):
-        self.measured = (label, done, total, note, unit)
+    def _update_progress(self, event):
+        self.measured = event
         return True
 
 

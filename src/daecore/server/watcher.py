@@ -222,8 +222,9 @@ class WatcherService:
         """
         from daecore import term
 
-        def observe(label, done, total, note):
-            self._index_rebuild = {**rebuild, 'stage': label, 'done': done, 'total': total, 'note': note or None}
+        def observe(event):
+            self._index_rebuild = {**rebuild, 'stage': event.label, 'done': event.done, 'total': event.total,
+                                   'note': event.note or None}
 
         rebuild = {'started_at': time.time(), 'stage': None, 'done': None, 'total': None, 'note': None}
         self._index_rebuild = rebuild

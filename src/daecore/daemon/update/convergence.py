@@ -90,13 +90,11 @@ def _project_memories(config, store, fence, update_id: str) -> dict:
             embedder = make_embedder(model_id=config.embedder_model)
         return embedder.embed(texts)
 
-    update_progress.progress_stage("Updating searchable memories")
-    with (term.task("Updating searchable memories", stream=sys.stdout) as progress,
+    update_progress.progress_stage("Indexing memories")
+    with (term.Progress("Indexing memories", None, tally="updated", heading=("Memory search", None),
+                        stream=sys.stdout) as progress,
           measure_update_step('projection', update_id=update_id)):
-        return converge_projection(
-            config, store, fence=fence, embed_fn=embed,
-            on_progress=lambda done: progress.set_note(f"{term.count(done, 'change')} applied"),
-        )
+        return converge_projection(config, store, fence=fence, embed_fn=embed, on_progress=progress.update)
 
 
 def _converge_data(config, fence) -> dict:

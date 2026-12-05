@@ -166,7 +166,7 @@ def test_summary_survives_an_unavailable_terminal_probe():
 
 def test_progress_without_a_terminal_reaches_an_observer():
     seen = []
-    with term.observe_progress(lambda *update: seen.append(update)):
+    with term.observe_progress(lambda event: seen.append((event.label, event.done, event.total, event.note))):
         with term.task('Planning sources', stream=io.StringIO()) as loader:
             loader.set_note('3 planned')
         with term.Progress('Embedding texts', 4, stream=io.StringIO()) as bar:

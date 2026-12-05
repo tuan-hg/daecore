@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,12 +29,12 @@ from daecore.retrieval.build.metrics import (
 from daecore.retrieval.build.state import (
     finalize_build_state,
 )
+from daecore.retrieval.build.workspace_progress import report_memory_search
 from daecore.storage.index import connections as _connections
 from daecore.storage.index import (
     errors,
     metadata,
 )
-from daecore.term import task
 
 
 def _open_serving_cache(path: Path, *, metadata_only: bool = False):
@@ -124,8 +125,10 @@ def _project_memories(
         # A fresh installation with no owned memory contributes an empty
         # projection and must not create store.enc as a side effect of refresh.
         store = MemoryStore(root_config, create=False)
-        with task("Updating memory search", stream=sys.stderr) as progress:
-            return project_memory_records(
+        started = time.monotonic()
+        with term.Progress("Indexing memories", None, tally="indexed", heading=("Memory search", None),
+                           settle=False, stream=sys.stderr) as progress:
+            projected = project_memory_records(
                 conn,
                 serving=cache_source, citation_roots=workspace_roots(store=store),
                 # `include_inactive=True` hands the projector EVERY record; `_projectable`,
@@ -145,11 +148,10 @@ def _project_memories(
                 embed_batch_size=embedders.EMBED_BATCH_SIZE,
                 now_epoch=now_epoch,
                 files=store.database,
-                on_progress=lambda counts: progress.set_note(
-                    f'{counts.projected:,} processed · {counts.embedded:,} embedded'
-                    f' · {counts.reused:,} reused'
-                ),
+                on_progress=lambda counts: progress.update(counts.projected),
             )
+        report_memory_search(projected.projected, time.monotonic() - started, stream=sys.stderr)
+        return projected
     except StoreNotProvisionedError:
         clear_projected_memory_rows(conn)
         return MemoryProjectionMetrics(projected=0, reused=0, embedded=0)

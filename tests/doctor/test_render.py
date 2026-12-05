@@ -41,7 +41,7 @@ def test_analyzing_fills_one_bar_with_an_equal_share_for_each_check() -> None:
     progress = CheckProgress(io.StringIO())
     stores = SimpleNamespace(health_id="storage.encryption.health")
     hosts = SimpleNamespace(health_id="host.integrations.health")
-    with term.observe_progress(lambda label, done, total, note: seen.append((label, done, total, note))):
+    with term.observe_progress(lambda event: seen.append((event.label, event.done, event.total, event.note))):
         progress.phase(ANALYZING)
         with progress(2) as live:
             timer = live.begin(stores, SimpleNamespace(work_unit="bytes", work_units=3 << 29))
@@ -72,7 +72,7 @@ def test_checks_running_at_once_fill_the_bar_together_and_overlap_in_time() -> N
 
     seen = []
     progress = CheckProgress(io.StringIO())
-    with term.observe_progress(lambda label, done, total, note: seen.append(done)):
+    with term.observe_progress(lambda event: seen.append(event.done)):
         with progress(2) as live:
             first = live.begin(SimpleNamespace(health_id="a.health"), SimpleNamespace(work_units=4))
             second = live.begin(SimpleNamespace(health_id="b.health"), SimpleNamespace(work_units=2))

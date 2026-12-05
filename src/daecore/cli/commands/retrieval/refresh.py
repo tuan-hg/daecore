@@ -75,7 +75,7 @@ def cmd_refresh(
         cold = bool(getattr(args, 'cold', False))
         flow.stage(
             'resolved',
-            'Resolving refresh request',
+            'Planning the refresh',
             detail=(
                 'all registered workspaces · cold'
                 if cold and bool(getattr(args, 'rebuild_global', False))
@@ -328,7 +328,7 @@ class _RefreshExecution:
         if self.flow is not None:
             self.flow.stage(
                 'apply',
-                'Building and publishing index generation',
+                'Updating the index',
                 detail=self.sub,
             )
 

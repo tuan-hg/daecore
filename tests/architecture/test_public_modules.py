@@ -301,6 +301,7 @@ PUBLIC_MODULES = {
         'daecore.retrieval.build.source_selection',
         'daecore.retrieval.build.state',
         'daecore.retrieval.build.vectors',
+        'daecore.retrieval.build.workspace_progress',
         'daecore.retrieval.candidate_cache',
         'daecore.retrieval.capacity',
         'daecore.retrieval.channel_fusion',

@@ -12,6 +12,7 @@ import threading
 import time
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
+from dataclasses import dataclass
 
 from daecore.term.capabilities import LiveDimensions, _resolve, glyph, style, use_color, use_unicode
 from daecore.term.lifecycle import _mark_interrupt_receipt, _start_state_line
@@ -25,7 +26,7 @@ from daecore.term.live_region import (
     _stop_renderer,
     _suspend_lifecycle_flow,
 )
-from daecore.term.loader import LABEL_COLUMN, Hold, appear_at, plain_line, working
+from daecore.term.loader import LABEL_COLUMN, Hold, appear_at, frame, plain_line, working
 from daecore.term.rendering import (
     _bar,
     _fmt_eta_coarse,
@@ -39,8 +40,28 @@ from daecore.term.rendering import (
 from daecore.term.safety import safe_text
 
 # Work with no terminal, such as a daemon rebuild, still reports its measured
-# progress: the observer receives each loader's and bar's label, counts and note.
+# progress: the observer receives each loader's and bar's ProgressEvent.
 _OBSERVER: ContextVar = ContextVar('daecore_progress_observer', default=None)
+
+
+@dataclass(frozen=True)
+class ProgressEvent:
+    """One moment of a loader or bar, as observers and full-screen owners receive it.
+
+    ``done`` and ``total`` are None for a loader; a counting bar has ``done``
+    and its ``tally`` word but no ``total``. ``place`` is where the work is,
+    such as the file being read, and ``heading`` the ``(title, detail)`` of
+    what it works on, such as a workspace.
+    """
+
+    label: str
+    done: int | None = None
+    total: int | None = None
+    note: str = ''
+    unit: str | None = None
+    tally: str | None = None
+    place: str = ''
+    heading: tuple[str, str | None] | None = None
 
 
 _OUTPUT: ContextVar = ContextVar('daecore_progress_output', default=None)
@@ -58,9 +79,9 @@ def progress_output(stream):
 
 @contextmanager
 def observe_progress(callback):
-    """Send this context's progress to ``callback(label, done, total, note)``.
+    """Send this context's progress to ``callback(event)``, a :class:`ProgressEvent`.
 
-    A loader reports ``None`` counts. An observer error never reaches the work.
+    An observer error never reaches the work.
     """
     token = _OBSERVER.set(callback)
     try:
@@ -69,10 +90,10 @@ def observe_progress(callback):
         _OBSERVER.reset(token)
 
 
-def _notify(observer, label, done, total, note) -> None:
+def _notify(observer, event: ProgressEvent) -> None:
     if observer is not None:
         with suppress(Exception):
-            observer(label, done, total, note)
+            observer(event)
 
 
 class _Task:
@@ -104,7 +125,7 @@ class _Task:
 
     def __enter__(self) -> _Task:
         self._t0 = time.monotonic()
-        _notify(self._observer, self.label, None, None, '')
+        _notify(self._observer, ProgressEvent(self.label))
         self._flow = _active_lifecycle_flow(self._s)
         if self._flow is not None:
             self._flow._begin_activity(self.label)
@@ -203,7 +224,7 @@ class _Task:
         if self._flow is not None:
             self._end_measure()
         self._note = text
-        _notify(self._observer, self.label, None, None, text)
+        _notify(self._observer, ProgressEvent(self.label, note=text))
         if self._flow is not None:
             self._flow._update_activity(text or None)
         elif self._rich is not None:
@@ -256,14 +277,17 @@ def _bar_row(
     elapsed: str = '',
     counts: bool = True,
     unit: str | None = None,
+    place: str = '',
+    heading: tuple[str, str | None] | None = None,
     stream=None,
 ) -> str:
-    """Operation and timing first; measured work and notes wrap without loss.
+    """Operation and timing first; measured work, place and notes wrap without loss.
 
     The text starts in the loader rows' text column, so a bar lines up with
     the loader it replaces. Without ``counts`` the bar shows only its
     percentage, for work whose units mean nothing to a reader; ``unit='bytes'``
-    writes the counts as sizes."""
+    writes the counts as sizes. ``place`` names where the work is, such as
+    the file being read, and ``heading`` what it works on, on a line above."""
     dot = glyph('·', stream)
     pct = f'{done * 100 // total if total > 0 else 0}%'
     header = _timed(working(label), elapsed, stream)
@@ -282,12 +306,43 @@ def _bar_row(
         return _wrap_row(text, width, prefix=lead, hang=lead)
 
     rows = [wrapped(header + '  ' + drawn)] if inline else [wrapped(header), wrapped(drawn)]
-    if note:
-        if _visible_len(rows[-1].split('\n')[-1]) + 2 + _visible_len(note) <= width:
-            rows[-1] += '  ' + style(note, 'dim', stream=stream)
+    _trail(rows, (place, note), width, wrapped, stream)
+    return _headed(heading, '\n'.join(rows), width, stream)
+
+
+def _count_row(label: str, done: int, tally: str, *, width: int, mark: str, elapsed: str = '', place: str = '',
+               note: str = '', heading: tuple[str, str | None] | None = None, stream=None) -> str:
+    """Work whose total is unknown, such as files being found: the loader ``mark``, the operation and
+    its time, then a running count such as ``184 found``, with place and notes as a bar row has them."""
+    body = _timed(working(label), elapsed, stream)
+    body += style(f' {glyph("·", stream)} {done:,} {tally}', 'dim', stream=stream)
+    lead = style(' ' * (LABEL_COLUMN - _visible_len(mark) - 1), 'dim', stream=stream) + mark + ' '
+    hang = ' ' * LABEL_COLUMN
+    rows = [_wrap_row(body, width, prefix=lead, hang=hang)]
+    _trail(rows, (place, note), width, lambda text: _wrap_row(text, width, prefix=hang, hang=hang), stream)
+    return _headed(heading, '\n'.join(rows), width, stream)
+
+
+def _trail(rows: list[str], texts, width: int, wrapped, stream) -> None:
+    """Continue the last row with each dim text while it fits, otherwise on a row of its own."""
+    for text in texts:
+        if not text:
+            continue
+        if _visible_len(rows[-1].split('\n')[-1]) + 2 + _visible_len(text) <= width:
+            rows[-1] += '  ' + style(text, 'dim', stream=stream)
         else:
-            rows.append(wrapped(style(note, 'dim', stream=stream)))
-    return '\n'.join(rows)
+            rows.append(wrapped(style(text, 'dim', stream=stream)))
+
+
+def _headed(heading: tuple[str, str | None] | None, row: str, width: int, stream) -> str:
+    """Put what the work is on, its title bold and detail dim, on the line above its row."""
+    if heading is None:
+        return row
+    title, detail = heading
+    line = '  ' + style(title, 'bold', stream=stream)
+    if detail:
+        line += style(f' {glyph("·", stream)} {detail}', 'dim', stream=stream)
+    return _wrap_row(line, width, hang='  ') + '\n' + row
 
 
 def _start_rich_bar(
@@ -300,14 +355,16 @@ def _start_rich_bar(
     appear_at: float,
     counts: bool = True,
     unit: str | None = None,
+    tally: str | None = None,
+    heading: tuple[str, str | None] | None = None,
 ):
-    """A transient Rich region drawing :func:`_bar_row`.
+    """A transient Rich region drawing :func:`_bar_row`, or :func:`_count_row` for a ``tally``.
 
     The row stays blank until ``appear_at``, so work that ends within its
     first second shows only its result. Elapsed time counts from ``started``,
     when the work began. A determinate row repaints only when durable
     progress or its note changes: steady repaints flickered on long GPU
-    batches. Indeterminate work uses :func:`task`. Returns ``(progress,
+    batches. A counting row animates its loader instead. Returns ``(progress,
     task_id)``; the caller feeds real progress via ``update``.
     """
     from rich.progress import ProgressColumn
@@ -320,16 +377,24 @@ def _start_rich_bar(
             now = time.monotonic()
             if now < appear_at:
                 return Text('')
-            row = _bar_row(
-                str(task.description), int(task.completed), int(task.total or 0),
-                width=rp.console.width, cells=width,
-                eta=str(task.fields.get('eta') or ''), note=str(task.fields.get('note') or ''),
-                elapsed=fmt_secs(max(0.0, now - started)), counts=counts, unit=unit, stream=stream,
-            )
+            elapsed = fmt_secs(max(0.0, now - started))
+            place, note = str(task.fields.get('place') or ''), str(task.fields.get('note') or '')
+            if tally is not None:
+                row = _count_row(str(task.description), int(task.fields.get('count') or 0), tally,
+                                 width=rp.console.width, mark=style(frame(now - appear_at, stream), 'bold', stream=stream),
+                                 elapsed=elapsed, place=place, note=note, heading=heading, stream=stream)
+            else:
+                row = _bar_row(
+                    str(task.description), int(task.completed), int(task.total or 0),
+                    width=rp.console.width, cells=width,
+                    eta=str(task.fields.get('eta') or ''), note=note, place=place, heading=heading,
+                    elapsed=elapsed, counts=counts, unit=unit, stream=stream,
+                )
             return Text.from_ansi(row, no_wrap=True)
 
-    rp = progress_for(stream, _Row(), auto_refresh=False)
-    return _start_renderer(stream, rp, label, total=total, note='', eta='')
+    rp = (progress_for(stream, _Row(), refresh_per_second=20) if tally is not None
+          else progress_for(stream, _Row(), auto_refresh=False))
+    return _start_renderer(stream, rp, label, total=total, note='', eta='', place='', count=0)
 
 
 class Progress:
@@ -348,6 +413,13 @@ class Progress:
     ``started``, an earlier ``time.monotonic()`` reading, times a bar that
     continues a wait its loader already showed under the same label.
 
+    Work whose total is unknown passes ``total=None`` and a ``tally`` word:
+    the row keeps the loader and shows a running count, ``184 found``. A
+    ``heading`` of ``(title, detail)`` names what the work is on, on a line
+    above the row, and ``set_place`` where it is, such as the file being
+    read. Neither starts a plain terminal's snapshot. ``settle=False`` leaves
+    no row after successful work, for a caller that writes its own result.
+
     A zero ``total`` renders nothing — callers may construct unconditionally
     and let empty work pass silently.
     """
@@ -355,7 +427,7 @@ class Progress:
     def __init__(
         self,
         label: str,
-        total: int,
+        total: int | None,
         *,
         stream=None,
         width: int = 24,
@@ -366,13 +438,25 @@ class Progress:
         work_total: int | None = None,
         counts: bool = True,
         unit: str | None = None,
+        tally: str | None = None,
+        heading: tuple[str, str | None] | None = None,
+        settle: bool = True,
         started: float | None = None,
     ) -> None:
         # Call sites disagree on whether to pre-indent the label; the register
         # owns the margin, so normalize once and every tier renders the same
         # label.
         self.label = safe_text(label).strip()
-        self.total = max(0, int(total))
+        if (total is None) != (tally is not None):
+            raise ValueError('a running count needs total=None and its tally word')
+        self.tally = safe_text(tally) if tally is not None else None
+        self.heading = ((safe_text(heading[0]), safe_text(heading[1]) if heading[1] else None)
+                        if heading is not None else None)
+        self._place = ''
+        self._repaint: threading.Timer | None = None
+        self._last_note_render = 0.0
+        self._settle = bool(settle)
+        self.total = 0 if total is None else max(0, int(total))
         # Display physical items; optionally estimate time from their unequal costs.
         self._work_total = self.total if work_total is None else max(0, int(work_total))
         self._work_done = 0
@@ -552,18 +636,32 @@ class Progress:
 
     def _render_line(self, eta: str) -> str:
         """Static (plain-TTY) frame of the shared bar row, without animation."""
+        elapsed = fmt_secs(time.monotonic() - self._start)
+        if self.tally is not None:
+            return _count_row(self.label, self._done, self.tally, width=self._width.read(), mark='',
+                              elapsed=elapsed, place=self._place, note=self._note, heading=self.heading,
+                              stream=self.stream)
         return _bar_row(
             self.label, self._done, self.total,
             width=self._width.read(), cells=self._requested_width,
-            eta=eta, note=self._note, elapsed=fmt_secs(time.monotonic() - self._start),
+            eta=eta, note=self._note, place=self._place, heading=self.heading, elapsed=elapsed,
             counts=self.counts, unit=self.unit, stream=self.stream,
         )
+
+    def _frame_key(self) -> tuple[int, str, int]:
+        """What a plain frame changes with: its tenth of the work, its note and the width."""
+        tenth = self._done * 100 // self.total // 10 if self.total else 0
+        return tenth, self._note, self._width.read()
 
     def _held_frame(self) -> str:
         """The plain frame written when the bar's first second ends."""
         self._last_render = time.monotonic()
-        self._last_frame_key = (self._done * 100 // self.total // 10, self._note, self._width.read())
+        self._last_frame_key = self._frame_key()
         return self._render_line('') + '\n'
+
+    def _event(self) -> ProgressEvent:
+        return ProgressEvent(self.label, self._done, None if self.tally is not None else self.total, self._note,
+                             self.unit, self.tally, self._place, self.heading)
 
     def _ensure_rich(self) -> None:
         """Start the transient Rich bar once; degrade on a contended stream.
@@ -593,7 +691,7 @@ class Progress:
             shown_at = self._appear_at()
             self._rich = _start_rich_bar(self.stream, self.label, self.total, self.width,
                                          started=self._start, appear_at=shown_at, counts=self.counts,
-                                         unit=self.unit)
+                                         unit=self.unit, tally=self.tally, heading=self.heading)
             self._schedule_reveal(shown_at)
         except BaseException as exc:
             if self._borrowed_live:
@@ -647,10 +745,10 @@ class Progress:
         if text == self._note:
             return
         self._note = text
-        _notify(self._observer, self.label, self._done, self.total, text)
+        _notify(self._observer, self._event())
         if self._rich is not None:
             now = time.monotonic()
-            if now - getattr(self, '_last_note_render', 0.0) < 0.1:
+            if now - self._last_note_render < 0.1:
                 return  # newest text is stored; the next repaint carries it
             self._last_note_render = now
             rp, task_id = self._rich
@@ -661,17 +759,60 @@ class Progress:
                 pass
             return
 
-    def update(self, done: int, *, work_done: int | None = None) -> None:
-        if self._closed or self.total <= 0:
+    def set_place(self, text: str) -> None:
+        """Name where the work is now, such as the file being read, after the
+        measured work. It repaints like a note, but a plain terminal shows it
+        only in its next snapshot, so a place per file never floods a log."""
+        text = safe_text(text or '').strip()
+        if text == self._place or self._closed:
             return
-        self._done = min(int(done), self.total)
-        self._work_done = min(self._work_total, self._done if work_done is None else int(work_done))
-        _notify(self._observer, self.label, self._done, self.total, self._note)
+        self._place = text
+        _notify(self._observer, self._event())
+        if self._flow is not None and self._flow._update_progress(self._event()):
+            return
+        if self._rich is not None:
+            rp, task_id = self._rich
+            try:
+                rp.update(task_id, place=text)
+            except Exception:  # noqa: BLE001 — a place must never break the work
+                return
+            if self.tally is None:  # a counting row repaints with its loader
+                self._repaint_soon()
+
+    def _repaint_soon(self) -> None:
+        """Repaint at once, or when a tenth of a second has passed since the last
+        repaint, so the newest place always shows: a slow file that starts right
+        after a fast one is named while it runs."""
+        wait = 0.1 - (time.monotonic() - self._last_note_render)
+        if wait > 0:
+            if self._repaint is None:
+                self._repaint = threading.Timer(wait, self._repaint_now)
+                self._repaint.daemon = True
+                self._repaint.start()
+            return
+        self._repaint_now()
+
+    def _repaint_now(self) -> None:
+        self._repaint = None
+        renderer = self._rich[0] if self._rich is not None else None
+        if self._closed or renderer is None or not renderer.live.is_started:
+            return
+        self._last_note_render = time.monotonic()
+        with suppress(Exception):  # rendering must never break the work
+            renderer.refresh()
+
+    def update(self, done: int, *, work_done: int | None = None) -> None:
+        if self._closed or (self.total <= 0 and self.tally is None):
+            return
+        if self.tally is not None:
+            self._done = max(0, int(done))
+        else:
+            self._done = min(int(done), self.total)
+            self._work_done = min(self._work_total, self._done if work_done is None else int(work_done))
+        _notify(self._observer, self._event())
         now = time.monotonic()
-        eta = self._eta(now - self._start)
-        if self._flow is not None and self._flow._update_progress(
-            self.label, self._done, self.total, self._note, unit=self.unit,
-        ):
+        eta = self._eta(now - self._start) if self.tally is None else ''
+        if self._flow is not None and self._flow._update_progress(self._event()):
             return
         if self._flow is not None and not self._flow._live and self._plain_flow is None:
             return
@@ -680,13 +821,12 @@ class Progress:
             if self._rich is not None:
                 rp, task_id = self._rich
                 try:
-                    rp.update(
-                        task_id,
-                        completed=self._done,
-                        note=self._note,
-                        eta=eta,
-                    )
-                    rp.refresh()
+                    if self.tally is not None:
+                        # The counting row animates its loader, which carries each new count.
+                        rp.update(task_id, count=self._done, place=self._place, note=self._note)
+                    else:
+                        rp.update(task_id, completed=self._done, place=self._place, note=self._note, eta=eta)
+                        rp.refresh()
                 except Exception:  # noqa: BLE001 — rendering must never break the work
                     pass
                 return
@@ -697,6 +837,13 @@ class Progress:
             # _ensure_rich degraded this instance; fall through to the
             # static tiers below on this and every later update.
         if self._tty:
+            if self.tally is not None:
+                # A running count has no coarse steps: like a loader, it shows
+                # once at its first second, then only its settled row.
+                if self._hold is None and not self._last_render:
+                    self._hold = Hold(self.stream, self._held_frame, at=self._appear_at())
+                    self._hold.start()
+                return
             if now < self._appear_at():
                 # Held for the bar's first second, like the loader. The hold
                 # then writes the latest frame, so a slow first batch shows.
@@ -707,8 +854,7 @@ class Progress:
             if self._hold is not None:
                 self._hold.cancel()
                 self._hold = None
-            columns = self._width.read()
-            frame_key = (self._done * 100 // self.total // 10, self._note, columns)
+            frame_key = self._frame_key()
             is_final = self._done == self.total
             if (
                 not is_final
@@ -732,6 +878,8 @@ class Progress:
         self._closed = True
         if self._reveal is not None:
             self._reveal.cancel()
+        if self._repaint is not None:
+            self._repaint.cancel()
         if self._hold is not None:
             self._hold.cancel()
             self._hold = None
@@ -758,7 +906,7 @@ class Progress:
                         if self._borrowed_live:
                             self._borrowed_live = False
                             flow._reclaim_live_region()
-        if self.total <= 0:
+        if self.total <= 0 and self.tally is None:
             return
         elapsed = fmt_secs(time.monotonic() - self._start)
         interrupted = status in {'cancel', 'cancelled', 'interrupted'}
@@ -772,11 +920,14 @@ class Progress:
                     stream=self.stream,
                 )
             return
+        if status == 'ok' and not self._settle:
+            return
         # One settled row, identical on a terminal and in captured output.
         step('skip' if interrupted else status, self.label.strip(),
              detail=(
                  'cancelled' if interrupted
                  else 'failed' if status == 'fail'
+                 else f'{self._done:,} {self.tally}' if self.tally is not None
                  else measured(self._done, self.total, unit=self.unit) if self.counts
                  else None
              ),

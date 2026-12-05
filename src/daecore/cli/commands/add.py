@@ -92,7 +92,7 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict]:
         )
     if not _builds_index(plan):
         return exit_codes.OK, 'workspace registered; nothing to index yet', {'registered': True}
-    flow.stage('verify', 'Indexing workspace files', detail=entry.display_name, settled='Workspace files indexed')
+    flow.stage('verify', 'Indexing workspace files', detail=entry.display_name)
     try:
         # The membership transaction changed the configuration signature. The
         # build runs even with nothing to index: it records the workspace and

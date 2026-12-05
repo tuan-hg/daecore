@@ -22,9 +22,10 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore import term  # noqa: E402
+from daecore.term import progress as term_progress  # noqa: E402
 
 from .shape import assert_clean, closing_verdicts, shape, strip_ansi, terminal_screen  # noqa: E402
-from .streams import ColorTTY, Plain  # noqa: E402
+from .streams import ColorTTY, Plain, PlainTTY  # noqa: E402
 
 
 class ErrorPrimitiveTests(unittest.TestCase):
@@ -389,6 +390,78 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         self.assertIn('380/500 MiB · 76%', measuring)
         self.assertNotIn('MiB', checking)
         self.assertIn('Checking files and running a model test', checking)
+
+    def test_a_running_count_shows_its_heading_count_and_place_on_the_flow_row(self):
+        # Work whose total is unknown keeps the loader and counts up, under a heading that names
+        # what it works on, with the folder it is in after the count.
+        with self._color_env():
+            s = ColorTTY()
+            with term.lifecycle('Refreshing every workspace', stream=s) as flow:
+                flow.stage('apply', 'Updating the index')
+                with term.Progress('Finding files', None, tally='found', heading=('Handbook', 'workspace 1 of 2'),
+                                   settle=False, stream=s) as bar:
+                    bar.update(184)
+                    bar.set_place('docs/cli/')
+                    bar._rich[0].refresh()
+                    live = '\n'.join(terminal_screen(s.getvalue()))
+                flow.finish('complete')
+            finished = '\n'.join(terminal_screen(s.getvalue()))
+        heading = next((line for line in live.splitlines() if 'Handbook' in line), '')
+        row = next((line for line in live.splitlines() if 'Finding files' in line), '')
+        self.assertEqual(heading, '  Handbook · workspace 1 of 2')
+        self.assertRegex(row, r'^ \S\S Finding files\.\.\. · \d+\.\ds · 184 found  docs/cli/$')
+        self.assertNotIn('Finding files', finished)
+
+    def test_a_file_that_starts_right_after_another_is_named_while_it_runs(self):
+        # A repaint that just ran must not swallow the next file's name: a slow file would otherwise
+        # stay unnamed until it finished.
+        class Immediate:
+            def __init__(self, _wait, function):
+                self.function = function
+                self.daemon = False
+
+            def start(self):
+                self.function()
+
+            def cancel(self):
+                pass
+
+        with self._color_env(), mock.patch.object(term_progress.threading, 'Timer', Immediate):
+            s = ColorTTY()
+            with term.lifecycle('Refreshing every workspace', stream=s) as flow:
+                flow.stage('apply', 'Updating the index')
+                with term.Progress('Indexing files', 4, settle=False, stream=s) as bar:
+                    bar.update(1)
+                    bar.set_place('docs/fast.md')
+                    bar.set_place('docs/slow.pdf')
+                    screen = '\n'.join(terminal_screen(s.getvalue()))
+                flow.finish('complete')
+        self.assertIn('docs/slow.pdf', screen)
+
+    def test_a_bar_names_its_place_without_a_plain_snapshot_per_file(self):
+        # A plain terminal keeps sparse snapshots: a new file name alone never prints one.
+        s = PlainTTY()
+        with mock.patch.object(term_progress, 'appear_at', lambda started: started):
+            with term.Progress('Indexing files', 100, heading=('Handbook', 'workspace 1 of 2'), stream=s,
+                               min_interval=0.0) as bar:
+                bar.update(50)
+                for index in range(20):
+                    bar.set_place(f'docs/{index}.md')
+                bar.update(51)  # the same tenth of the work
+        snapshots = [line for line in s.getvalue().splitlines() if 'Indexing files...' in line]
+        self.assertEqual(len(snapshots), 1, s.getvalue())
+        self.assertRegex(s.getvalue(), r'Handbook \S workspace 1 of 2')  # the dot is ASCII on this stream
+
+    def test_a_quiet_bar_leaves_no_row_on_success_but_reports_failure(self):
+        s = Plain()
+        with term.Progress('Looking for changes', 4, settle=False, stream=s) as bar:
+            bar.update(4)
+        self.assertEqual(s.getvalue(), '')
+        with self.assertRaises(RuntimeError):
+            with term.Progress('Looking for changes', 4, settle=False, stream=s) as bar:
+                raise RuntimeError('disk gone')
+        self.assertIn('Looking for changes', s.getvalue())
+        self.assertIn('failed', s.getvalue())
 
     def test_a_measured_loader_outside_a_flow_states_the_size_as_its_note(self):
         # Without a flow there is no row to lend, so the size reads beside the loader.
