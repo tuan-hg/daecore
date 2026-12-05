@@ -8,27 +8,15 @@ line the failing command printed, or with Doctor. To install, see the
 > Keep Daecore's files and logs as they are before trying a repair: recovery
 > often needs them.
 
-| Symptom | Section |
+| Area | What you see |
 |---|---|
-| `daecore` is not found after installing | [Command not found](#daecore-is-not-found-after-installation) |
-| Setup refuses to run from a source checkout or a per-user install | [Editable runtime](#setup-refuses-an-editable-runtime) |
-| Setup refuses the folder Daecore would use | [Cloud-synced or network folder](#setup-refuses-a-cloud-synced-or-network-home) |
-| Doctor reports access by another account | [Another account](#doctor-reports-access-by-another-account) |
-| An update or model download fails | [Update fails](#an-update-or-model-preparation-fails) |
-| A setting or stored format is refused | [Refused configuration](#configuration-or-a-stored-format-is-refused) |
-| A file is missing from search | [Missing file](#a-file-is-missing-or-refresh-finds-no-passages) |
-| Search results look wrong or incomplete | [Search results](#search-results) |
-| Search says `unconfirmed_no_reranker`, or times out on the CPU | [Unconfirmed results](#a-search-reports-unconfirmed_no_reranker-or-times-out-on-the-cpu) |
-| A question is refused as too long | [Too long](#a-question-is-refused-as-too-long) |
-| An exact-word search misses a memory | [Word index](#an-exact-word-search-misses-a-memory) |
-| Daecore's tools don't appear in your agent | [Tools do not appear](#tools-do-not-appear-or-the-connection-has-the-wrong-identity) |
-| The service cannot use its port | [Port in use](#the-daemon-cannot-bind-its-port) |
-| A tool call or search times out | [Hangs or times out](#tool-call-or-cli-search-hangs-or-times-out) |
-| A command refuses because maintenance is active | [Maintenance](#commands-refuse-because-maintenance-is-active) |
-| Daecore uses more disk than expected | [Disk use](#understanding-disk-use) |
-| An export file does not open, or its code was lost | [Export file](#an-export-file-does-not-open) |
-| A move left the old folder behind or the service stopped | [After a move](#the-old-folder-is-still-being-removed-after-a-move) |
-| You need to roll back saved memory | [Restoring from a checkpoint](#restoring-from-a-checkpoint) |
+| **Install and setup** | [`daecore` is not found after installing](#daecore-is-not-found-after-installation) · [Setup refuses a source checkout or per-user install](#setup-refuses-an-editable-runtime) · [Setup refuses a cloud-synced or network folder](#setup-refuses-a-cloud-synced-or-network-home) · [Doctor reports access by another Windows account](#doctor-reports-access-by-another-account) |
+| **Updates and settings** | [An update or model download fails, or stopped mid-run](#an-update-or-model-preparation-fails) · [A setting or stored format is refused](#configuration-or-a-stored-format-is-refused) · [An unattended `uninstall --purge` is refused](#purge-refuses-an-unattended-request) |
+| **Indexing** | [Unsure whether to run `sync`, `refresh` or `--cold`](#when-to-use-daecore-sync-refresh-and---cold) · [A file is missing from search or marked left out](#a-file-is-missing-or-refresh-finds-no-passages) |
+| **Search** | [Search results look wrong or incomplete](#results-look-wrong-or-incomplete) · [Search reports `unconfirmed_no_reranker`, or times out on the CPU](#a-search-reports-unconfirmed_no_reranker-or-times-out-on-the-cpu) · [A question is refused as too long](#a-question-is-refused-as-too-long) · [An exact-word search misses a saved memory](#an-exact-word-search-misses-a-memory) |
+| **Agent connection** | [Daecore's tools do not appear in your agent, or identity fails](#tools-do-not-appear-or-the-connection-has-the-wrong-identity) · [The service cannot bind its port](#the-daemon-cannot-bind-its-port) · [A tool call or CLI search hangs or times out](#tool-call-or-cli-search-hangs-or-times-out) |
+| **Maintenance and disk** | [Commands refuse because maintenance or recovery is active](#commands-refuse-because-maintenance-is-active) · [Daecore uses more disk space than expected](#understanding-disk-use) · [Status warns that retained files need attention](#status-warns-that-retained-files-need-attention) |
+| **Moving and recovery** | [An export file does not open, or its code was not shown](#an-export-file-does-not-open) · [An import was interrupted](#an-import-was-interrupted) · [The old folder stays behind or the service stopped after a move](#the-old-folder-is-still-being-removed-after-a-move) · [You need to restore saved memory from a checkpoint](#restoring-from-a-checkpoint) |
 
 ## Start here: `daecore doctor`
 
@@ -197,6 +185,13 @@ before selecting it, so a failed preparation does not mean the new runtime
 became active. Check `daecore status` and the reported recovery action before
 retrying.
 
+Until a later update succeeds, `daecore status` shows why the newest update did
+not finish under **last update**, with its fix. If an update stops before it
+changes anything, Daecore closes it as undone. If it stops after its rollback
+copy, the next service start undoes it and serves the version already installed
+so agent apps are not kept waiting; run `daecore update` again to retry. An
+update you run yourself finishes that earlier update instead.
+
 - Package preparation can need downloads, and a core build toolchain when no
   matching wheel exists; see
   [core builds](https://github.com/tuan-hg/daecore/blob/main/core/README.md).
@@ -210,11 +205,15 @@ retrying.
 
 ### Update progress and duration
 
-Update reports package building, installation, model work and verification as
-separate steps. Each time estimate applies to its current phase.
+Update reports package preparation, installation, model work, data updates and
+verification as separate steps. Each timer applies to its current phase.
 
-- **Embedding texts** counts distinct texts that need new vectors. Reused vectors
-  are reported separately, so this total can be smaller than the passage count.
+- When an update rebuilds the index in the foreground, each workspace shows its
+  current step (**Finding files**, **Looking for changes**, **Indexing files**)
+  with the current folder or file, followed by **Indexing memories**.
+- When new settings leave workspace indexing to automatic sync, update reports
+  that workspace files are queued and points to `daecore status --watch`, where
+  the **workspace files** row shows the background progress.
 
 An update from source compiles the core only when its build inputs change, and
 otherwise reuses a verified cached core. Missing or incompatible cache evidence
