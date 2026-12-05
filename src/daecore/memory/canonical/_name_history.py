@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
+from itertools import batched
 from typing import NamedTuple
 
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
@@ -81,7 +82,18 @@ def _set_number(conn, key, value: int) -> None:
 
 def digest(values) -> str:
     """The identity of an immutable set of paths or path pairs."""
-    return hashlib.sha256(json.dumps(sorted(values), separators=(',', ':')).encode('utf-8')).hexdigest()
+    return _ordered_digest(sorted(values))
+
+
+def _ordered_digest(values) -> str:
+    """Hash the original JSON array in pieces so verifying a listing can stream its cursor."""
+    checksum = hashlib.sha256(b'[')
+    for index, page in enumerate(batched(values, 256)):
+        if index:
+            checksum.update(b',')
+        checksum.update(json.dumps(page, separators=(',', ':')).encode('ascii')[1:-1])
+    checksum.update(b']')
+    return checksum.hexdigest()
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -149,8 +161,8 @@ def alias_map_whole(conn, alias_map: str) -> bool:
     """Whether ``alias_map`` holds exactly the files its digest names, so it is the same map whichever round
     wrote it; a partly written or altered map is not."""
     pairs = conn.execute('SELECT logical,physical FROM name_alias_maps WHERE alias_map=? ORDER BY logical',
-                         (alias_map,)).fetchall()
-    return digest([tuple(pair) for pair in pairs]) == alias_map
+                         (alias_map,))
+    return _ordered_digest(map(tuple, pairs)) == alias_map
 
 
 def write_alias_pairs(conn, alias_map: str, pairs) -> None:

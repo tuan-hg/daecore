@@ -1,6 +1,8 @@
 """Every possible physical file stays bound to the published check that matched it."""
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -29,6 +31,16 @@ def _files(store, record_id):
 
 def _stored_sets(store):
     return store.database._connection().execute('SELECT COUNT(*) FROM name_match_sets').fetchone()[0]
+
+
+@pytest.mark.parametrize('count', [0, 256, 257])
+def test_published_listing_keeps_its_existing_content_identity(store, count):
+    pairs = [(f'café/{n}.py', f'/workspace/"é"/{n}.py') for n in reversed(range(count))]
+    expected = hashlib.sha256(json.dumps(sorted(pairs), separators=(',', ':')).encode()).hexdigest()
+    assert publish_round(store, NOW.timestamp(), aliases={'workspace': pairs}).published
+    project = store.database.name_round_projects(store.database.name_published_round())['workspace']
+    assert project.alias_map == expected
+    assert store.database.name_alias_map_whole(expected)
 
 
 def test_files_change_together_with_the_published_check(store):

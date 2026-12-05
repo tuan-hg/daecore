@@ -136,7 +136,10 @@ class NameMatcher:
         self._identifiers: dict[int, set[str]] = {}
         self._flags = set()
         for reference in references:
-            self._references.setdefault(reference.value, set()).add(reference)
+            # Most spellings have just one interpretation across all memories.
+            variants = self._references.get(reference.value, ())
+            if reference not in variants:
+                self._references[reference.value] = (*variants, reference)
             for kind in reference.kinds:
                 if kind == 'filename':
                     self._filenames.add(reference.value)

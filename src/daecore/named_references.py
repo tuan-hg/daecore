@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import Literal
 
@@ -35,12 +36,21 @@ _FILE_NAMES = frozenset({'Makefile', 'makefile', 'Dockerfile', 'Containerfile', 
                         'Gemfile', 'Procfile', 'Vagrantfile', 'Jenkinsfile', 'LICENSE', 'README'})
 
 
+@lru_cache(maxsize=16)
+def _shared_kinds(kinds: frozenset[NameKind]) -> frozenset[NameKind]:
+    """Four kinds allow only sixteen sets, shared by extracted and stored references."""
+    return kinds
+
+
 @dataclass(frozen=True, slots=True)
 class NamedReference:
     """One distinct spelling and the interpretations under which it may exist."""
 
     value: str
     kinds: frozenset[NameKind]
+
+    def __post_init__(self):
+        object.__setattr__(self, 'kinds', _shared_kinds(self.kinds))
 
 
 _IDENTIFIER_PART = r'(?:[^\W\d]|_)\w*'

@@ -60,8 +60,7 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
     set_aside = frozenset(target_key(target) for target in capture.targets
                           if outside_every_root(target.reference, roots))
     tracked = tuple(target for target in capture.targets if target_key(target) not in set_aside)
-    references = frozenset(target.reference for target in tracked)
-    matcher = NameMatcher(references)
+    matcher = NameMatcher(frozenset(target.reference for target in tracked))
     # The same reference can appear in many memories. Keep one observation per match, a shared
     # absence per checked workspace, and only the move hints specific to a memory's earlier sighting.
     findings, moved = {}, {}
@@ -116,18 +115,20 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                     else:
                         root = lexical_path(entry.root_path)
                         resolved_root = lexical_path(root.resolve())
-                        for item in inventory_files(connection, scan) if references else ():
+                        for item in inventory_files(connection, scan) if tracked else ():
                             check_cancelled()
                             physical = lexical_path(json.loads(item.signature)[1])
-                            aliases.append((item.path, physical.as_posix()))
+                            physical_path = physical.as_posix()
+                            aliases.append((item.path, physical_path))
                             # Inventory producer already checked containment;
                             # malformed cached identity cannot supply a witness.
                             actual = physical.relative_to(resolved_root).as_posix()
-                            eligible_paths.add(actual)
+                            if capture.witnesses:
+                                eligible_paths.add(actual)
                             path = (root / item.path).as_posix()
                             path_matches = matcher.matching_references(path)
                             for reference in path_matches:
-                                file_matches.setdefault(reference, set()).add(physical.as_posix())
+                                file_matches.setdefault(reference, set()).add(physical_path)
                             all_matches = matcher.matching_references(path, decode_tokens(item.tokens))
                             for reference in all_matches:
                                 # None means present as code, or several distinct
