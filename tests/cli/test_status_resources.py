@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import io
 import re
+import sys
 from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
 
+from daecore import term
 from daecore.cli.commands.status import render_status
 from tests._helpers.status import status_snapshot
 
@@ -542,5 +544,25 @@ def test_a_rebuild_in_progress_shows_its_stage_and_paused_live_sync(capsys):
     render_status(snapshot)
     out = ' '.join(capsys.readouterr().out.split())
     assert 'paused until the index rebuild finishes' in out
-    assert 'index rebuild running' in out and 'embedding texts 1,200 of 4,000' in out
+    assert 'workspace files embedding texts 1,200 of 4,000' in out
     assert 'started 10 min ago' in out
+
+
+def test_background_indexing_shows_the_workspace_phase_and_file_the_live_row_shows(capsys):
+    import time
+
+    dot = term.glyph('·', sys.stdout)
+    rebuild = {'started_at': time.time() - 180, 'stage': 'Indexing files', 'done': 14, 'total': 32, 'note': None,
+               'tally': None, 'place': 'docs/install.md', 'heading': ['Handbook', 'workspace 1 of 2']}
+    render_status(replace(status_snapshot(), live_updates={'corpus': {'index_rebuild': rebuild}}))
+    out = ' '.join(capsys.readouterr().out.split())
+    assert (f'workspace files Handbook {dot} workspace 1 of 2 {dot} indexing files 14 of 32 {dot} '
+            f'docs/install.md {dot} started 3 min ago') in out
+
+    counting = {**rebuild, 'stage': 'Finding files', 'done': 184, 'total': None, 'tally': 'found', 'place': 'docs/'}
+    render_status(replace(status_snapshot(), live_updates={'corpus': {'index_rebuild': counting}}))
+    assert f'finding files {dot} 184 found {dot} docs/' in ' '.join(capsys.readouterr().out.split())
+
+    started = {'started_at': time.time() - 60, 'stage': None, 'done': None, 'total': None, 'note': None}
+    render_status(replace(status_snapshot(), live_updates={'corpus': {'index_rebuild': started}}))
+    assert f'workspace files running {dot} started' in ' '.join(capsys.readouterr().out.split())

@@ -235,8 +235,11 @@ class FileTurnDispatcher:
         return 'owed'
 
     @runtime_survey_storage()
-    def check_workspace(self, config, *, trigger, survey_with=None, scheduled=True):
-        """Apply policy and compare this workspace. Only an explicit sync releases a proven mass loss."""
+    def check_workspace(self, config, *, trigger, survey_with=None, scheduled=True,
+                        watch: sweep.SettleWatch | None = None):
+        """Apply policy and compare this workspace. Only an explicit sync releases a proven mass loss.
+        ``watch`` hears the files the look finds and the comparison's progress."""
+        watch = watch or sweep.SettleWatch()
         # Close the snapshot before the last writable descriptor so SQLite can checkpoint the WAL.
         # drain_index retains a descriptor, while _connection releases the lease and writer each turn.
         with self.drain_index(), ExitStack() as held:
@@ -261,8 +264,9 @@ class FileTurnDispatcher:
 
             options = dict(declarations=policy.sources, discovers=policy.discovery.enabled,
                            ignore_rules=WorkspaceIgnore(root, policy.ignore_patterns))
-            surveyed = (survey_with(eligibility.SurveyWalk(root, retain_discovery_listing=False, **options))
-                        if survey_with is not None else eligibility.survey_workspace(root, **options))
+            surveyed = (survey_with(eligibility.SurveyWalk(root, retain_discovery_listing=False, found=watch.found,
+                                                            **options))
+                        if survey_with is not None else eligibility.survey_workspace(root, found=watch.found, **options))
             full = trigger == 'sync'
             now = datetime.now(UTC)
             stopped = None
@@ -330,7 +334,7 @@ class FileTurnDispatcher:
                 for _ in range(_COMPARISONS):
                     stopped, result = None, None
                     if sweep.needs_policy_pass(reader, scope, policy.policy_hash, survey=surveyed):
-                        applied = sweep.apply_policy(reader, scope, root, lambda: surveyed, **args)
+                        applied = sweep.apply_policy(reader, scope, root, lambda: surveyed, watch=watch, **args)
                         if not applied.applied:
                             if stopped == 'overlap':
                                 snapshot()
@@ -344,7 +348,7 @@ class FileTurnDispatcher:
                     if full or result is None:
                         result = sweep.sweep_workspace(reader, scope, root, lambda: surveyed, fingerprint_all=full,
                                                        requested_before=current.sweep_requested if current else 0,
-                                                       **args)
+                                                       watch=watch, **args)
                         if stopped == 'overlap':
                             snapshot()
                             continue
@@ -358,6 +362,7 @@ class FileTurnDispatcher:
                 self._surveyed_request.pop(scope, None)
                 return PassResult(stopped, {})
             self._surveyed_request[scope] = request
+            watch.looked(result)
             end = 'held' if result.held else 'complete' if result.complete else 'incomplete'
             return PassResult(end, {'examined': result.examined})
 
@@ -380,7 +385,7 @@ class FileTurnDispatcher:
         with self.drain_index(), file_ingest.FileRun(config.workspace_id) as run:
             return self._drain_pass(config, embed=embed, now=now, on_turn=on_turn, run=run)
 
-    def _drain_pass(self, config, *, embed, now, on_turn, run):
+    def _drain_pass(self, config, *, embed, now, on_turn, run, watch=None):
         done = Counter()
         pages = file_ledger.TurnPages()
         unexamined = False
@@ -389,12 +394,19 @@ class FileTurnDispatcher:
             with self._connection(config, foreground=False) as index:
                 if isinstance(index, str):
                     return PassResult(index, dict(done))
-                keys = pages.next_page(index.conn, config.workspace_id, ledger_time(now or datetime.now(UTC)))
+                at = ledger_time(now or datetime.now(UTC))
+                if watch is not None and pages.after == '':
+                    watch.reads(sum(len(due) for due in file_ledger.due_files(index.conn, config.workspace_id, at)))
+                keys = pages.next_page(index.conn, config.workspace_id, at)
             if keys is None:
                 continue
             pending = True
             for key in keys:
+                if watch is not None:
+                    watch.turn(key)
                 action = self._turn(config, key, foreground=False, embed=embed, now=now, run=run)
+                if watch is not None:
+                    watch.turned(key, action)
                 if action in {'deferred', 'policy', 'index-fault', 'no-index', 'contract'}:
                     return PassResult(action, dict(done))
                 if action is not None:
@@ -406,12 +418,13 @@ class FileTurnDispatcher:
             return PassResult('unexamined', dict(done))
         return PassResult('visited' if done else 'waiting' if pending else 'empty', dict(done))
 
-    def drain_ready(self, config, *, embed, now=None, on_turn=None, run=None):
-        """Restart at the first key after a productive pass. A blocked or unreadable file waits for a later tick."""
+    def drain_ready(self, config, *, embed, now=None, on_turn=None, run=None, watch=None):
+        """Restart at the first key after a productive pass. A blocked or unreadable file waits for a later tick.
+        ``watch`` hears each pass's due files and turns."""
         total = Counter()
         with self.drain_index(), (nullcontext(run) if run is not None else file_ingest.FileRun(config.workspace_id)) as run:
             while True:
-                result = self._drain_pass(config, embed=embed, now=now, on_turn=on_turn, run=run)
+                result = self._drain_pass(config, embed=embed, now=now, on_turn=on_turn, run=run, watch=watch)
                 total.update(result.counts)
                 if result.end != 'visited':
                     return PassResult(result.end, dict(total))

@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from daecore import exception_text
@@ -212,25 +213,38 @@ class WatcherService:
 
 
     def apply_workspace_policy(self, scope: str) -> bool | None:
-        """Apply the policy of one workspace; True when finished, None when an expected fence deferred it."""
-        return self._corpus_mutation.apply_workspace_policy(scope)
+        """Apply the policy of one workspace; True when finished, None when an expected fence deferred it.
+
+        While it runs, health reports its progress as :meth:`_reporting_progress` records it.
+        """
+        with self._reporting_progress():
+            return self._corpus_mutation.apply_workspace_policy(scope)
 
     def apply_all_workspace_policies(self) -> bool | None:
         """Apply the policy of every enabled workspace; None when an expected fence deferred it.
 
-        While it runs, health reports when it started and its latest measured stage.
+        While it runs, health reports its progress as :meth:`_reporting_progress` records it.
         """
+        with self._reporting_progress():
+            return self._corpus_mutation.apply_all_workspace_policies()
+
+    @contextmanager
+    def _reporting_progress(self):
+        """Record when background indexing started and what a terminal's live row would show now: the
+        workspace it works on, the step with its count, and the folder or file it is on."""
         from daecore import term
 
         def observe(event):
             self._index_rebuild = {**rebuild, 'stage': event.label, 'done': event.done, 'total': event.total,
-                                   'note': event.note or None}
+                                   'note': event.note or None, 'tally': event.tally, 'place': event.place or None,
+                                   'heading': list(event.heading) if event.heading else None}
 
-        rebuild = {'started_at': time.time(), 'stage': None, 'done': None, 'total': None, 'note': None}
+        rebuild = {'started_at': time.time(), 'stage': None, 'done': None, 'total': None, 'note': None,
+                   'tally': None, 'place': None, 'heading': None}
         self._index_rebuild = rebuild
         try:
             with term.observe_progress(observe):
-                return self._corpus_mutation.apply_all_workspace_policies()
+                yield
         finally:
             self._index_rebuild = None
 

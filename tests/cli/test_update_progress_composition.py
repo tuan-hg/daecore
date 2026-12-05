@@ -215,9 +215,12 @@ def test_a_rebuild_the_new_version_needs_is_handed_to_the_background() -> None:
             index_rebuild=('background', None),
         ))
 
-    label, text = panel.call_args.args[1][-1]
-    assert label == 'Index'
-    assert text.startswith('rebuilding in the background') and text.endswith('live sync resumes when it finishes')
+    # Settings are queued, not observed work, so the receipt says queued and where to follow it.
+    (label, text), (hint_label, hint) = panel.call_args.args[1][-2:]
+    assert label == 'Workspace files'
+    assert text.startswith('update queued') and text.endswith('Daecore applies it in the background')
+    assert 'rebuilding' not in text
+    assert (hint_label, hint) == ('', 'follow it with `daecore status --watch`')
 
 
 def test_a_paused_rebuild_names_its_action_instead_of_promising_one() -> None:
@@ -234,7 +237,7 @@ def test_a_paused_rebuild_names_its_action_instead_of_promising_one() -> None:
             index_rebuild=('paused', pause),
         ))
 
-    assert all(row[0] != 'Index' for row in panel.call_args.args[1])
+    assert all(row[0] != 'Workspace files' for row in panel.call_args.args[1])
     step.assert_called_once_with('warn', 'Index rebuild paused', detail='did not publish after 3 attempts',
                                  fix='run `daecore sync` to retry', stream=sys.stdout)
 

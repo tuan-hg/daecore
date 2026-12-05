@@ -37,8 +37,9 @@ Updating from C:\Users\person\daecore
   ⠀⠀⠙⢿⣷⣤⣤⣾⡿⠋⠀⠀
   ⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀
 
-  Online  open agent sessions reconnect on their next request
-   Index  rebuilding in the background · live sync resumes when it finishes
+           Online  open agent sessions reconnect on their next request
+  Workspace files  update queued · Daecore applies it in the background
+                   follow it with daecore status --watch
 
 ✓ Updated · <t>
 Updating from C:\Users\person\daecore

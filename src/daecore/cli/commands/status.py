@@ -493,15 +493,27 @@ def _sync_label(snapshot, corpus, dot):
 
 
 def _rebuild_label(rebuild, dot):
-    """The running installation-wide rebuild: its latest stage and start."""
-    parts = ['running']
+    """The background indexing as the live row shows it: what it works on, the phase with its count,
+    the file it is on, and when it started; ``running`` until its first report."""
+    parts = []
+    heading = rebuild.get('heading')
+    if isinstance(heading, list | tuple) and heading and isinstance(heading[0], str) and heading[0]:
+        detail = heading[1] if len(heading) > 1 and isinstance(heading[1], str) else ''
+        parts.append(heading[0] + (f' {dot} {detail}' if detail else ''))
     stage = rebuild.get('stage')
     if isinstance(stage, str) and stage:
         stage = stage[:1].lower() + stage[1:]
-        done, total = rebuild.get('done'), rebuild.get('total')
+        done, total, tally = rebuild.get('done'), rebuild.get('total'), rebuild.get('tally')
         if type(done) is int and type(total) is int and total > 0:
             stage += f' {done:,} of {total:,}'
+        elif type(done) is int and isinstance(tally, str) and tally:
+            stage += f' {dot} {done:,} {tally}'
         parts.append(stage)
+    place = rebuild.get('place')
+    if isinstance(place, str) and place:
+        parts.append(place)
+    if not parts:
+        parts.append('running')
     started = rebuild.get('started_at')
     if isinstance(started, int | float):
         parts.append(f'started {term.format_ago(time.time() - started)}')
@@ -525,7 +537,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
         ('manual backup', _last_outcome(snapshot, _LAST_BACKUP, dot=dot,
                                         never=f'none yet {dot} daecore memory backup <path>')),
         ('automatic sync', _sync_label(snapshot, corpus, dot)),
-        *((('index rebuild', _rebuild_label(rebuild, dot)),) if isinstance(rebuild, dict) else ()),
+        *((('workspace files', _rebuild_label(rebuild, dot)),) if isinstance(rebuild, dict) else ()),
         ('compute', _compute_label(snapshot, dot)),
         *_old_folder_rows(snapshot.old_folder, dot, verbose=verbose),
     ], stream=stream)

@@ -100,8 +100,10 @@ def render_receipt(receipt: UpdateReceipt, *, flow=None) -> None:
     rows.append(_service_row(receipt))
     outlook, pause = receipt.index_rebuild or (None, None)
     if outlook == 'background':
-        rows.append(('Index', f'rebuilding in the background {term.glyph("·", sys.stdout)} '
-                              'live sync resumes when it finishes'))
+        # Pending settings, not observed work: automatic sync starts the work once Daecore runs.
+        rows.append(('Workspace files', f'update queued {term.glyph("·", sys.stdout)} '
+                                        'Daecore applies it in the background'))
+        rows.append(('', 'follow it with `daecore status --watch`'))
     if flow is not None:
         # The work row spans the whole update; the verdict carries its time.
         flow.complete_stage(timed=False)

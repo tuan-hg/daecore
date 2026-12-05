@@ -103,8 +103,9 @@ class CorpusMutation:
         })
         return action not in {'retry_read', 'unexamined'}
 
-    def reconcile(self, config, *, trigger, survey_with=None, after_survey=None):
-        """Settle a workspace in place. The dispatcher takes and releases the writer for each operation."""
+    def reconcile(self, config, *, trigger, survey_with=None, after_survey=None, watch=None):
+        """Settle a workspace in place. The dispatcher takes and releases the writer for each operation.
+        ``watch`` hears the look, the comparison and the reads, so health can report them."""
         from functools import cache
 
         from daecore.document_extraction.level import check_daemon_sweep
@@ -121,7 +122,8 @@ class CorpusMutation:
                 if first:
                     run.next_pass()
             started = time.monotonic()
-            checked = turns.check_workspace(config, trigger=trigger, survey_with=survey_with, scheduled=scheduled)
+            checked = turns.check_workspace(config, trigger=trigger, survey_with=survey_with, scheduled=scheduled,
+                                            watch=watch)
             if checked.end not in {'complete', 'current', 'held', 'incomplete'}:
                 return checked.end
             if checked.end != 'current':
@@ -130,7 +132,7 @@ class CorpusMutation:
                 # Limit the share from start to start. Adding the full interval after the
                 # finish would count this pass twice against the lost-event deadline.
                 self._next[config.workspace_id] = started + next_sweep_after(elapsed).total_seconds()
-            done = turns.drain_ready(config, embed=self._embed, run=run)
+            done = turns.drain_ready(config, embed=self._embed, run=run, watch=watch)
         if trigger == 'startup' or checked.end != 'current':
             watch_events.append_reindex_event({
                 'kind': 'watcher_sweep', 'pid': os.getpid(), 'workspace_count': 1, 'skipped': 0,
@@ -141,9 +143,13 @@ class CorpusMutation:
             return checked.end
         return 'complete' if done.end == 'empty' else done.end
 
-    def apply_workspace_policy(self, scope: str) -> bool | None:
-        """Apply workspace policy in place. A returning root stays hidden until its scoped publication succeeds."""
+    def apply_workspace_policy(self, scope: str, *, position: int | None = None,
+                               count: int | None = None) -> bool | None:
+        """Apply workspace policy in place. A returning root stays hidden until its scoped publication succeeds.
+        Its progress reaches health as the live row would show it; ``position`` of ``count`` places it among the
+        workspaces one catch-up applies."""
         from daecore.retrieval.build.vectors import BuildCancelled
+        from daecore.retrieval.build.workspace_progress import WorkspaceProgress
         from daecore.retrieval.rebuild import rebuild_index
         from daecore.storage.index.generations import GenerationLeaseHeldError
         try:
@@ -161,7 +167,8 @@ class CorpusMutation:
             if entry.availability == 'available':
                 self._watcher._invalidate_workspace_routing()
                 config = replace(global_config, repo_root=Path(entry.root_path), workspace_id=scope)
-                outcome = self.reconcile(config, trigger='policy')
+                with WorkspaceProgress(entry.display_name, position, count, entry.root_path, report=False) as watch:
+                    outcome = self.reconcile(config, trigger='policy', watch=watch)
                 if outcome in {'complete', 'held', 'waiting', 'index-fault', 'contract'}:
                     self._watcher._ensure_corpus_watch_coverage()
                     return True
@@ -247,5 +254,7 @@ class CorpusMutation:
     def apply_all_workspace_policies(self) -> bool | None:
         """Apply installation policy to each enabled workspace through its own ledger."""
         registry = self._watcher._cached_registry()
-        outcomes = [self.apply_workspace_policy(entry.workspace_id) for entry in registry.enabled_workspaces()]
+        enabled = registry.enabled_workspaces()
+        outcomes = [self.apply_workspace_policy(entry.workspace_id, position=position, count=len(enabled))
+                    for position, entry in enumerate(enabled, 1)]
         return False if False in outcomes else None if None in outcomes else True

@@ -438,6 +438,71 @@ def test_the_live_observers_loss_wakes_a_sweep_before_its_deadline(tmp_path, mon
         assert after.sweep_covered == after.sweep_requested
 
 
+def test_a_watched_catch_up_hears_the_look_the_comparison_and_every_read(tmp_path):
+    # The daemon's in-place catch-up reports what a terminal's live row would show, so status can name it.
+    from daecore.retrieval.sweep import SettleWatch
+
+    workspace, keys = _backlog(tmp_path, 5)
+    workspace.write('docs/later.md', _NOTE + b'later')
+    heard = {'found': [], 'compared': [], 'reads': [], 'turns': [], 'turned': []}
+
+    class Recorder(SettleWatch):
+        def found(self, path):
+            heard['found'].append(path)
+
+        def compare(self, done, total, key):
+            heard['compared'].append((done, total, key))
+
+        def reads(self, total):
+            heard['reads'].append(total)
+
+        def turn(self, key):
+            heard['turns'].append(key)
+
+        def turned(self, key, outcome):
+            heard['turned'].append((key, outcome))
+
+    with ServingContext(workspace.config) as serving:
+        watch = Recorder()
+        serving.file_turns.check_workspace(workspace.config, trigger='policy', watch=watch)
+        serving.file_turns.drain_ready(workspace.config, embed=_embed, watch=watch)
+
+    files = {'docs/seed.md', 'docs/later.md', *keys}
+    assert {path.rsplit('/docs/', 1)[-1] for path in heard['found']} == {key.removeprefix('docs/') for key in files}
+    done, total, _key = heard['compared'][-1]
+    assert done == total == len(files)
+    assert heard['reads'][0] == len(heard['turns']) == len(set(keys) | {'docs/later.md'})
+    assert [key for key, _outcome in heard['turned']] == heard['turns']
+    assert {outcome for _key, outcome in heard['turned']} == {'indexed'}
+
+
+def test_a_policy_catch_up_reports_its_workspace_without_writing_a_result_line(tmp_path, monkeypatch, capsys):
+    import sys
+
+    from daecore import term
+    from daecore.server.corpus_mutation import CorpusMutation
+    from tests.indexing.test_sweep import _Embedder
+
+    workspace, _keys = _backlog(tmp_path, 3)
+    watches = []
+    reconcile = CorpusMutation.reconcile
+
+    def watched(self, config, **kwargs):
+        watches.append(kwargs.get('watch'))
+        return reconcile(self, config, **kwargs)
+
+    monkeypatch.setattr(CorpusMutation, 'reconcile', watched)
+    with ServingContext(workspace.config) as serving:
+        monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
+        serving.watchers.apply_all_workspace_policies()
+
+    (watch,) = [watch for watch in watches if watch is not None]  # other reconciles are not catch-ups
+    name = load_registry().get(workspace.config.workspace_id).display_name
+    assert watch.heading == (name, None)  # one workspace needs no position
+    assert watch.result() == f'4 files {term.glyph("·", sys.stderr)} 3 new'  # the seed was indexed already
+    assert 'workspace 1 of 1' not in capsys.readouterr().err  # the service writes no result line
+
+
 def test_live_drain_revisits_a_mark_behind_its_cursor_without_a_sweep(tmp_path):
     workspace, keys = _backlog(tmp_path, 34)
     config = workspace.config

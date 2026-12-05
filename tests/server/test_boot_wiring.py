@@ -536,6 +536,31 @@ def test_a_rebuild_in_progress_reports_its_latest_stage_until_it_ends(monkeypatc
         assert service.snapshot()['corpus']['index_rebuild'] is None
 
 
+def test_a_single_workspace_catch_up_reports_its_workspace_phase_and_file(monkeypatch, tmp_path):
+    import io
+
+    from daecore import term
+
+    seen = []
+    with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
+        service = serving.watchers
+
+        def apply(scope):
+            with term.Progress('Indexing files', 8, heading=('Handbook', None), settle=False,
+                               stream=io.StringIO()) as bar:
+                bar.update(3)
+                bar.set_place('docs/install.md')
+                seen.append(service.snapshot()['corpus']['index_rebuild'])
+            return True
+
+        monkeypatch.setattr(service._corpus_mutation, 'apply_workspace_policy', apply)
+        assert service.apply_workspace_policy('ws-handbook') is True
+        (running,) = seen
+        assert (running['stage'], running['done'], running['total']) == ('Indexing files', 3, 8)
+        assert running['heading'] == ['Handbook', None] and running['place'] == 'docs/install.md'
+        assert service.snapshot()['corpus']['index_rebuild'] is None
+
+
 def test_empty_watch_set_still_reports_failure_without_pending_roots(monkeypatch, tmp_path):
     _workspaces(tmp_path, [])
     monkeypatch.setattr(observers, 'Observer', PollingObserver)

@@ -609,7 +609,7 @@ def needs_policy_pass(conn, workspace_id: str, policy_sha256: str, *, survey=Non
 
 def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], object], *, policy_sha256: str,
                  sources: Mapping, now: datetime, release_held: bool = False, predecessor: Predecessor | None = None,
-                 publish=None, checkpoint=None) -> PolicyResult:
+                 publish=None, checkpoint=None, watch: SettleWatch = _UNWATCHED) -> PolicyResult:
     """Apply a changed policy, ignore file, declaration or parser option: the first of two steps.
 
     ``survey_for`` takes the survey under the new policy. One transaction records that policy with its
@@ -625,7 +625,7 @@ def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], o
     with runtime_survey_storage():
         survey = survey_for()
     compared = _compare(conn, workspace_id, root, survey, sources=sources, now=now, release_held=release_held,
-                        predecessor=predecessor)
+                        predecessor=predecessor, watch=watch)
     withdrawn = {key for key, reason in compared.result.due.items() if reason in {'gone', 'ineligible'}}
     due = {key: reason for key, reason in compared.result.due.items() if key not in withdrawn}
     marks = {key: pending for key, pending in compared.marks.items() if key not in withdrawn}
