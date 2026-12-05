@@ -284,6 +284,31 @@ def diagrams() -> list[Diagram]:
     system.group('Encrypted stores', ['store', 'index'])
     system.group('Child processes of the service', ['decoder', 'models'], below=True)
 
+    ingest = Diagram(
+        'ingest', 'docs/architecture/documents.md',
+        'The path of one file into the index. An edit, a sweep, a build or daecore sync marks an eligible file due, '
+        'and its bytes are read once and fingerprinted; bytes already indexed under the same reader need no more '
+        'work. A reader in the service reads text and record files, and a sandboxed decoder reads PDF, Word, '
+        'PowerPoint and HTML. After a good read the packer cuts the document into passages within the token '
+        "limit, and one transaction writes the passages, the stored document and the file's record; a failed "
+        'read is recorded the same way, without packing. The file is then indexed, left out for a reason in the '
+        'file itself, or tried again later while its last good passages stay searchable.')
+    flow, lane, low = 0.3, 1.8, 3.5
+    ingest.node('due', 0, flow, ['Due file', 'an edit, a sweep,', 'a build or sync'], 'end')
+    ingest.node('read', 1, flow, ['Read once', 'bytes fingerprinted', 'as they are read'])
+    ingest.node('reader', 2, flow, ['Reader', 'text and record', 'files, in service'])
+    ingest.node('pack', 3, flow, ['Pack', 'after a good read:', 'passages within', 'the token limit'])
+    ingest.node('commit', 4, flow, ['One transaction', 'passages, document', "and the file's record"], 'accent')
+    ingest.node('indexed', 5, flow, ['Indexed', 'its passages', 'are searchable'], 'end')
+    ingest.node('decoder', 2, lane, ['Decoder', 'PDF, Word,', 'PowerPoint, HTML;', 'sandboxed'])
+    ingest.node('left', 5, lane, ['Left out', 'for a reason in', 'the file itself'], 'quiet')
+    ingest.node('reused', 1, low, ['Unchanged', 'same bytes, same', 'reader: no work'], 'quiet')
+    ingest.node('retry', 5, low, ['Tried again later', 'last good passages', 'stay searchable'], 'quiet')
+    for a, b in (('due', 'read'), ('read', 'reader'), ('read', 'decoder'), ('reader', 'pack'), ('decoder', 'pack'),
+                 ('pack', 'commit'), ('commit', 'indexed'), ('commit', 'left'), ('commit', 'retry')):
+        ingest.edge(a, b)
+    ingest.edge('read', 'reused', kind='down')
+
     stores = Diagram(
         'stores', 'docs/architecture/storage.md',
         'Your workspace files, agent memory files and saved memory are the sources of truth, and the index is '
@@ -426,7 +451,7 @@ def diagrams() -> list[Diagram]:
     keys.edge('store', 'master').edge('master', 'memory', 'a key each', 'down')
     for name in ('index', 'checkpoints', 'staging', 'queries'):
         keys.edge('master', name, kind='down')
-    return [system, search, candidates, corrections, stores, restore, moving, sync, saving, updating, keys]
+    return [system, search, candidates, ingest, corrections, stores, restore, moving, sync, saving, updating, keys]
 
 
 def rendered() -> dict[Path, bytes]:

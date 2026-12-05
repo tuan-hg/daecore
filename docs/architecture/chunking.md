@@ -45,7 +45,8 @@ reads tokenizer data; it does not run a model.
   prose at sentence ends, then between words; code by line, with its fence
   reopened in every part; a table by row, with its header repeated in every part.
 - **Overlap:** within a section, a passage may repeat the previous passage's last
-  whole unit when that unit is small, so nearby context carries across a cut.
+  whole unit when that unit is small, at most a tenth of the limit, so nearby
+  context carries across a cut.
 - **Room for the source:** the frame, repeated headers, reopened fences and
   continuation labels together take at most an eighth of a passage, so generated
   text never crowds out the document's own words.

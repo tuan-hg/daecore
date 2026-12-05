@@ -4,10 +4,13 @@ from pathlib import Path
 import pytest
 
 from daecore.daemon.attachments import FINAL_DETACH_GRACE_SEC
+from daecore.document_extraction.limits import DOCUMENTS_PER_WORKER, WORKER_BYTES, WORKER_SECONDS
+from daecore.filesystem_walk import MAX_TRAVERSAL_DIRECTORIES, MAX_TRAVERSAL_FILES
 from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS
 from daecore.model_ids import EMBEDDING_DIMENSION
 from daecore.retrieval.channel_fusion import RERANK_MAX
 from daecore.retrieval.dense import coarse_head
+from daecore.retrieval.file_ingest import CRASHES_TO_LEAVE_OUT, FIRST_RETRY, LONGEST_RETRY
 from daecore.retrieval.lexical import MAX_TERMS
 from daecore.retrieval.prefix_selection import (
     FALLBACK_RESULTS,
@@ -15,17 +18,34 @@ from daecore.retrieval.prefix_selection import (
     MIN_RESULT_USEFULNESS,
     UNCONFIRMED_RESULTS,
 )
+from daecore.retrieval.sweep import SWEEP_INTERVAL
+from daecore.storage.index.hygiene_review import UNIT_FILE_CAP
 
 GUIDES = Path(__file__).resolve().parents[2] / 'docs/architecture'
 THRESHOLD = f'{MIN_RESULT_USEFULNESS:.0%}'
+DECODER_MIB = WORKER_BYTES // 2**20
 
 
 def _spelled(number: int) -> str:
-    return {3: 'three', 10: 'ten'}.get(number, str(number))
+    return {2: 'two', 3: 'three', 10: 'ten'}.get(number, str(number))
+
+
+def _minutes(interval) -> str:
+    return f'{interval.total_seconds() / 60:.0f} minutes'
 
 
 @pytest.mark.parametrize(('guide', 'statement'), [
     ('README.md', f'stops {FINAL_DETACH_GRACE_SEC:.0f} seconds after its last connection ends'),
+    ('README.md', f'a {DECODER_MIB} MiB memory limit'),
+    ('documents.md', f'A walk accepts at most {MAX_TRAVERSAL_FILES:,} files and {MAX_TRAVERSAL_DIRECTORIES:,} folders'),
+    ('documents.md', f'one decoder reads up to {DOCUMENTS_PER_WORKER} PDF'),
+    ('documents.md', f'Each request has a {WORKER_SECONDS:.0f}-second deadline, and the decoder has a '
+                     f'{DECODER_MIB} MiB allocation limit'),
+    ('documents.md', f'waits that double from {_minutes(FIRST_RETRY)} up to '
+                     f"{'a day' if LONGEST_RETRY.total_seconds() == 86_400 else LONGEST_RETRY}"),
+    ('documents.md', f'{_spelled(CRASHES_TO_LEAVE_OUT)} crashes of fresh decoders'),
+    ('documents.md', f'and every {_minutes(SWEEP_INTERVAL)} or a hundred times as long as the last sweep took'),
+    ('discovery.md', f'A unit in more than {UNIT_FILE_CAP} files cannot nominate a pair'),
     ('chunking.md', f'the limit is {RETRIEVAL_PASSAGE_TOTAL_TOKENS:,} tokens'),
     ('search.md', f"one bit for each of its embedding's {EMBEDDING_DIMENSION} dimensions"),
     ('search.md', f'A code takes {EMBEDDING_DIMENSION // 8} bytes'),
