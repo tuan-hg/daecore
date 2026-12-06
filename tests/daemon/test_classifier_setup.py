@@ -1,5 +1,5 @@
 """Classifier changes cross real managed state and the canonical store in isolated homes."""
-from contextlib import closing
+from contextlib import ExitStack, closing
 from types import SimpleNamespace
 
 import pytest
@@ -9,8 +9,10 @@ from daecore.classifier import installation as choice
 from daecore.daemon import classifier_setup as setup
 from daecore.inference.model.cache import CacheCollectionReport
 from daecore.memory.store import MemoryStore
+from daecore.storage.index.generations import generation_lease, pointer_path
 from tests._helpers.labels import CONTRACT, label, put_label
 from tests._helpers.memory_store import store_config
+from tests._helpers.serving_index import publish_index
 
 _observe_labels = setup.wait_for_labels
 
@@ -173,6 +175,38 @@ def test_daecore_stopping_ends_the_observer_with_a_partial_result(transition, mo
     _observing(monkeypatch, config, [True, False])
     assert _observe_labels(config) == exit_codes.PARTIAL
     assert 'Labeling paused' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('readable_after_wait', [True, False])
+def test_install_observer_retries_a_busy_generation_before_judging_it(
+    transition, monkeypatch, capsys, readable_after_wait,
+):
+    config, _ = transition
+    with closing(MemoryStore(config)) as store:
+        saved = store.remember('The observer must count the current index before reporting completion.').record
+        choice.publish_installation(True)
+        put_label(store, saved, label())
+    publish_index(config.index_path)
+    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
+
+    waits = []
+    with ExitStack() as held:
+        held.enter_context(generation_lease(config.index_path))
+
+        def finish_writer(seconds):
+            assert not waits, 'an unreadable index must finish with a partial result'
+            waits.append(seconds)
+            held.close()
+            if not readable_after_wait:
+                pointer_path(config.index_path).unlink()
+
+        monkeypatch.setattr(setup.time, 'sleep', finish_writer)
+        assert _observe_labels(config) == (exit_codes.OK if readable_after_wait else exit_codes.PARTIAL)
+
+    assert len(waits) == 1
+    output = capsys.readouterr().out
+    assert ('Classifier installed; all current text is labeled' in output) is readable_after_wait
+    assert ('documents could not be counted' in output) is not readable_after_wait
 
 
 def test_observer_interrupt_does_not_stop_daemon(transition, monkeypatch):

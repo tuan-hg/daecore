@@ -295,8 +295,9 @@ class Labeler:
             if self._reader is not None:
                 self._reader.close()
 
-    def owed(self, *, now=None) -> Owed:
-        """Count what lacks a label under the current contract."""
+    def owed(self, *, now=None, defer_on_index_contention: bool = False) -> Owed:
+        """Count what lacks a label, optionally distinguishing a busy generation."""
+        from daecore.storage.index.generations import GenerationLeaseHeldError
         from daecore.time_utils import utc_now
 
         contract = self.contract()
@@ -308,7 +309,9 @@ class Labeler:
         memories = sum(memory.values())
         try:
             passages = self._corpus.passages()
-        except Exception:  # noqa: BLE001 - an unreadable index is unknown, not empty
+        except Exception as exc:  # noqa: BLE001 - an unreadable index is unknown, not empty
+            if defer_on_index_contention and isinstance(exc, GenerationLeaseHeldError):
+                raise LabelingDeferred('the index generation is busy') from exc
             return Owed(memories, None, None, None, None)
         labeled = {} if reader is None else reader.facet_labels(passages, contract=contract)
         corpus = {digest: count for digest, count in passages.items() if digest not in labeled}

@@ -69,7 +69,7 @@ def reconcile_absence(config):
 
 def wait_for_labels(config) -> int:
     """Observe the daemon's committed progress; interrupting this observer leaves labeling running."""
-    from daecore.daemon.labeler import Labeler, LabelingUnavailable
+    from daecore.daemon.labeler import Labeler, LabelingDeferred, LabelingUnavailable
     from daecore.daemon.status import build_snapshot
     from daecore.memory.store import MemoryStore
 
@@ -78,19 +78,23 @@ def wait_for_labels(config) -> int:
             counter = Labeler(config, None, store.database)
             previous = None
             while True:
-                owed = counter.owed()
-                if owed.inputs == 0:
-                    term.summary('Classifier installed; all current text is labeled', stream=sys.stdout)
-                    return exit_codes.OK
-                if owed.inputs is None or not owed.due:
-                    term.step('warn', 'Labeling remains incomplete',
-                              detail='documents could not be counted' if owed.inputs is None
-                              else f'{owed.inputs} texts are waiting to retry', stream=sys.stdout)
-                    return exit_codes.PARTIAL
-                if owed.inputs != previous:
-                    term.step('info', 'Labeling in the background',
-                              detail=f'{owed.inputs} texts remain', stream=sys.stdout)
-                    previous = owed.inputs
+                try:
+                    owed = counter.owed(defer_on_index_contention=True)
+                except LabelingDeferred:
+                    pass  # The generation lease is busy. Keep polling while the daemon is alive.
+                else:
+                    if owed.inputs == 0:
+                        term.summary('Classifier installed; all current text is labeled', stream=sys.stdout)
+                        return exit_codes.OK
+                    if owed.inputs is None or not owed.due:
+                        term.step('warn', 'Labeling remains incomplete',
+                                  detail='documents could not be counted' if owed.inputs is None
+                                  else f'{owed.inputs} texts are waiting to retry', stream=sys.stdout)
+                        return exit_codes.PARTIAL
+                    if owed.inputs != previous:
+                        term.step('info', 'Labeling in the background',
+                                  detail=f'{owed.inputs} texts remain', stream=sys.stdout)
+                        previous = owed.inputs
                 if not build_snapshot().get('alive'):
                     term.step('warn', 'Labeling paused', detail='Daecore is not running',
                               fix='daecore restart', stream=sys.stderr)
