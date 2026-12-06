@@ -19,8 +19,8 @@ name: tests
 #              the main phase split by test file across four machines, and
 #              the timing-sensitive phase on a fifth.
 #   package    the release custody bundle, built by the canonical builder.
-#   wheel      the exact attested wheel installed with the compiled core,
-#              its console entry points loaded, its version reported.
+#   wheel      the exact attested wheel installed with the compiled core on
+#              each platform, its entry points loaded, its decoders checked.
 #
 # In the lint, contracts and suite jobs a test that fails is run once more
 # alone, by scripts/ci_pytest.py. One that fails again fails the job. One that
@@ -48,7 +48,12 @@ on:
     # Weekly, so dependency, toolchain and runner-image drift surfaces on a
     # quiet week rather than under the next change.
     - cron: '0 6 * * 1'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      clean_setup:
+        description: Check clean setup at the default home on Windows and macOS
+        type: boolean
+        default: false
 
 # Least privilege: nothing here writes to the repository, and no job in this
 # workflow may enter a publishing environment.
@@ -338,14 +343,21 @@ jobs:
           retention-days: 1
 
   wheel:
-    name: wheel entry points
+    name: wheel entry points (${{ matrix.os }})
     # A genuine data dependency, not a serialization: this job exercises the
     # exact artifact the custody job attested to rather than rebuilding an
     # unbound substitute.
     needs: [lint, package, core]
     if: ${{ !cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full' && needs.package.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -354,7 +366,7 @@ jobs:
           cache: pip
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: core-ubuntu-latest
+          name: core-${{ matrix.os }}
           path: core-wheels
       - name: Download the custody bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -363,8 +375,19 @@ jobs:
           path: dist
       - name: Re-verify downloaded release bytes
         run: python scripts/build_release.py --verify-manifest dist/release-custody.json
-      - name: Install the exact wheel into the runtime its lock describes
+      - name: Download the locked core wheels
+        if: inputs.clean_setup && runner.os != 'Linux'
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python scripts/release_run.py core-wheels --repo "$GITHUB_REPOSITORY"
+          --lock src/daecore/_release/core.lock --dest locked-core --source-out core-source.json
+      - name: Install the exact wheel into the runtime its lock describes
+        id: installed_wheel
+        shell: bash
+        env:
+          USE_LOCKED_CORE: ${{ inputs.clean_setup && runner.os != 'Linux' }}
         # The wheel depends only on uv. A managed runtime takes everything else
         # from the release's lock, so this job does the same.
         run: |
@@ -372,7 +395,11 @@ jobs:
           wheel=$(ls dist/packages/*.whl)
           python -m pip install --upgrade pip
           python -m pip install --require-hashes -r src/daecore/_release/runtime.lock
-          python -m pip install --no-index --find-links core-wheels daecore-core
+          if [[ "$USE_LOCKED_CORE" == true ]]; then
+            python -m pip install --no-index --find-links locked-core --require-hashes -r src/daecore/_release/core.lock
+          else
+            python -m pip install --no-index --find-links core-wheels daecore-core
+          fi
           python -m pip install --no-deps "$wheel"
       - name: Dependency resolution is complete
         run: python -m pip check
@@ -404,6 +431,39 @@ jobs:
         run: daecore --version
       - name: Installed document decoders preserve text and locations
         run: python scripts/check_document_formats.py
+      - name: Clean setup at the default home
+        if: ${{ !cancelled() && inputs.clean_setup && runner.os != 'Linux' && steps.installed_wheel.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          unset DAECORE_HOME PYTHONPATH
+          # The launcher fetches the wheel again to provision the managed runtime.
+          # Serve it and the locked core from disk without publishing either wheel.
+          wheel_index=$(python - <<'PY'
+          import os
+          from pathlib import Path
+
+          from _daecore_entry import daecore_home, default_home
+          from scripts.installation_verifier.local_index import write_index
+
+          home = default_home()
+          if daecore_home() != home or os.path.lexists(home):
+              raise SystemExit(f'Expected an unused default home at {home}')
+          wheels = [*Path('dist/packages').glob('*.whl'), *Path('locked-core').glob('*.whl')]
+          print(write_index(Path('dist/setup-index').resolve(), wheels))
+          PY
+          )
+          printf 'version: 1\nhosts: {}\n' > dist/setup-plan.yml
+          UV_INDEX="$wheel_index" daecore setup --plan dist/setup-plan.yml --yes
+          python - <<'PY'
+          from _daecore_entry import daecore_home, default_home, select_runtime
+
+          home = daecore_home()
+          if home != default_home() or not home.is_dir() or select_runtime(home).target is None:
+              raise SystemExit(f'Setup did not activate a runtime at the default home {default_home()}')
+          print(f'Setup activated the runtime at {home}')
+          PY
 
   launcher:
     name: launcher (Python ${{ matrix.python }})

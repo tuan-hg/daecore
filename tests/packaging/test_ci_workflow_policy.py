@@ -279,6 +279,9 @@ def test_installed_document_checks_run_after_the_attested_wheel_install(test_wor
     for workflow, job_name in ((test_workflow, 'wheel'), (publish_workflow, 'wheel-smoke')):
         steps = workflow['jobs'][job_name]['steps']
         assert _index(steps, run='pip install') < _index(steps, run='scripts/check_document_formats.py')
+    steps = test_workflow['jobs']['wheel']['steps']
+    artifact = next(step for step in steps if step.get('with', {}).get('path') == 'core-wheels')
+    assert artifact['with']['name'] == 'core-${{ matrix.os }}'
 
 
 @pytest.mark.parametrize('installation', ['absent', 'other-root', 'editable'])
@@ -319,8 +322,7 @@ def test_every_push_tests_every_platform_and_the_whole_suite_on_windows(test_wor
 
     Windows and macOS joined Linux on every push by operator ruling on
     2026-10-28, though their minutes bill at a multiple of the Linux rate, and
-    the whole suite replaced its nightly run by ruling on 2026-11-04. Only the
-    contracts and suite jobs leave Linux.
+    the whole suite replaced its nightly run by ruling on 2026-11-04.
     """
     assert set(test_workflow['on']) == {'push', 'pull_request', 'schedule', 'workflow_dispatch'}
     assert test_workflow['on']['schedule'] == [{'cron': '0 6 * * 1'}]
@@ -339,12 +341,15 @@ def test_every_push_tests_every_platform_and_the_whole_suite_on_windows(test_wor
     assert contracts['strategy'] == {'fail-fast': False, 'matrix': {
         'os': TESTED_PLATFORMS, 'python': [DEFAULT_PYTHON],
     }}
+    wheel = jobs['wheel']
+    assert wheel['runs-on'] == '${{ matrix.os }}'
+    assert wheel['strategy'] == {'fail-fast': False, 'matrix': {'os': TESTED_PLATFORMS}}
     launcher = jobs['launcher']
     assert launcher['runs-on'] == 'ubuntu-latest'
     assert launcher['strategy'] == {'fail-fast': False, 'matrix': {'python': sorted(SUPPORTED_PYTHONS)}}
     assert 'scripts/check_launcher.py' in _runs(test_workflow, 'launcher')
     for name, job in jobs.items():
-        if 'uses' in job or name in {'contracts', 'suite', 'launcher'}:
+        if 'uses' in job or name in {'contracts', 'suite', 'wheel', 'launcher'}:
             continue
         assert job['runs-on'] == 'ubuntu-latest', name
         assert 'strategy' not in job, name

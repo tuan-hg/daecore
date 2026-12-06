@@ -17,6 +17,22 @@ import tempfile
 from pathlib import Path
 
 
+def _use_account_as_windows_owner() -> None:
+    import win32api
+    import win32con
+    import win32security
+
+    # An elevated token can default new directories to the Administrators group.
+    # This smoke process needs its directories owned by the account itself.
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(),
+                                           win32con.TOKEN_QUERY | win32con.TOKEN_ADJUST_DEFAULT)
+    try:
+        user, _ = win32security.GetTokenInformation(token, win32security.TokenUser)
+        win32security.SetTokenInformation(token, win32security.TokenOwner, user)
+    finally:
+        token.Close()
+
+
 def main() -> None:
     import daecore
 
@@ -32,12 +48,17 @@ def main() -> None:
         raise SystemExit('This check requires the installed Daecore wheel, not a source checkout; unset PYTHONPATH.')
     fixtures = runpy.run_path(str(root / 'tests' / '_helpers' / 'extracted_documents.py'))
     reader = runpy.run_path(str(root / 'tests' / '_helpers' / 'decoder_program.py'))
+    if os.name == 'nt':
+        _use_account_as_windows_owner()
+
     results = {}
-    with tempfile.TemporaryDirectory(prefix='daecore-formats-') as directory:
+    temp_root = Path(tempfile.gettempdir()).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix='daecore-formats-', dir=temp_root) as directory:
         workspace = Path(directory)
         os.environ['DAECORE_HOME'] = str(workspace / 'home')
-        # The test reader's enrollment record stays in this folder, not in the user's control folder.
-        os.environ['LOCALAPPDATA'] = str(workspace / 'local')
+        # Keep the reader's enrollment record in the disposable workspace on every platform.
+        state_variable = 'LOCALAPPDATA' if os.name == 'nt' else 'XDG_STATE_HOME'
+        os.environ[state_variable] = str(workspace / 'local')
         import hashlib
 
         from daecore.document_extraction import extract_document
