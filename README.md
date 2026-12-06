@@ -26,18 +26,17 @@
 
 Why was this decision made? What was already tried? What has changed since? A
 new agent can read every file in your project and still miss the answers,
-because they sit in earlier sessions, often with another agent.
+because they are buried in earlier sessions, often in a different tool.
 
-Agents give better answers when they reason from the right context. Daecore
-gives your agents one shared memory on your machine for what is worth keeping,
-such as facts, preferences, plans, decisions and lessons, searchable beside your
-project's documents. Any agent can find what another saved, check it against the
-current source and correct it with a reason.
+Daecore puts one shared, local memory on disk behind Claude Code, Codex, and
+other MCP-compatible agents. Agents save facts, preferences, plans, decisions,
+and lessons, then search them alongside your indexed docs. Any agent can pull
+up what another saved, check it against the current source, and correct
+outdated entries with a reason.
 
-Agents connect through **MCP**, the protocol they use to call external tools, so
-Claude Code, Codex and other compatible agents share the same memory.
-Your agents do the remembering; you get answers that build on what your project
-already knows.
+Indexing and retrieval run entirely on your machine with no LLM API keys, no
+background model calls, and no cloud dependencies. The agent you are already
+running does the reasoning, and Daecore keeps the record straight.
 
 ## Ask your agents
 
