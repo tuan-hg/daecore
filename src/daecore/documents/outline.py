@@ -31,10 +31,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from markdown_it.token import Token
-
 from daecore.documents._html import html_fragment
-from daecore.documents._markdown import declared_name, mask_front_matter
+from daecore.documents._markdown import Token, declared_name, mask_front_matter
 from daecore.documents._markdown import markdown as _parser
 from daecore.documents.links import WrittenLink, links_from_tokens, written_links
 from daecore.documents.model import AnchorKind, ReaderResult, Section

@@ -5,6 +5,9 @@ destinations are kept as written (only escapes and entities decoded), and the
 inline rules that consume a link, image, autolink, code span or inline HTML
 record where their construct lies in the inline source, so outlines and written
 links come from a single parse with exact positions.
+
+Document readers import the parser and its token type here so concurrent first
+use initializes the package in the same order.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ import yaml
 from markdown_it import MarkdownIt
 from markdown_it.rules_block import table
 from markdown_it.rules_inline import autolink, backtick, emphasis, html_inline, image, link
+from markdown_it.token import Token as Token
 from yaml.nodes import MappingNode, ScalarNode
 
 # The body, with its final line break, may be empty: the closing line can follow the opening one at once.

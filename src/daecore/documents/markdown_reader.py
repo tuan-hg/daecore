@@ -5,10 +5,8 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
-from markdown_it.token import Token
-
 from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
-from daecore.documents._markdown import front_matter, front_matter_scalars, table_cell_ranges
+from daecore.documents._markdown import Token, front_matter, front_matter_scalars, table_cell_ranges
 from daecore.documents._reader_metadata import reader_metadata
 from daecore.documents._text_input import inspect_text
 from daecore.documents.model import (
