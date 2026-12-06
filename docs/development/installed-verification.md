@@ -309,6 +309,15 @@ external migration into product code, or assume it happened.
 - `--accelerator` selects the runtime it expects. The Metal lane checks both
   automatic and explicit selection through public setup and status.
 
+The `isolated_update_preserves_runtime_and_memory` receipt step runs plain
+`daecore update` against a local index containing only the candidate wheel. The
+resolver must identify and exclude a prerelease, or report a stable candidate
+already current. The active runtime target and package bytes must match their
+pre-update values, and exact inspection must return the same saved record.
+The profile stops before intake and measurements if this check fails.
+The [`published-update` profile](#published-update) covers upgrading from an
+older stable release.
+
 Every `release` and `update` run requires an indexed search that uses the
 relevance mapping measured and packaged for the active runtime. A missing
 mapping, or a result that cannot be confirmed, fails.

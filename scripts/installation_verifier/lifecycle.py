@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
+
+from packaging.utils import parse_wheel_filename
 
 from installation_verifier import (
     checkpoint_restore,
@@ -10,7 +13,9 @@ from installation_verifier import (
     daemon_readiness,
     doctor_readback,
     host_wiring,
+    local_index,
     memory_readback,
+    payload_identity,
     profiles,
     runner,
 )
@@ -20,6 +25,8 @@ from installation_verifier.receipt import (
     STATUS_NOT_RUN,
     STATUS_PASSED,
 )
+
+_FIRST_MEMORY = 'The zarvintel handshake reconciles quorum drift between ledger replicas.'
 
 
 def exercise_quick(drive: runner.Runner) -> bool:
@@ -150,18 +157,18 @@ def first_run_setup(drive: runner.Runner, expected_mode: str) -> bool:
     return True
 
 
-def write_first_memory(drive: runner.Runner) -> None:
+def write_first_memory(drive: runner.Runner, *, require_reference: bool = False) -> str | None:
     remember = drive.run(
-        'remember',
-        'The zarvintel handshake reconciles quorum drift between ledger replicas.',
+        'remember', _FIRST_MEMORY, *(('--json',) if require_reference else ()),
     )
+    store_provisioned = drive.store_provisioned()
     drive.step(
         'memory_write',
         remember,
         proof='a durable memory was written',
-        data={'store_provisioned_after_write': drive.store_provisioned()},
+        data={'store_provisioned_after_write': store_provisioned},
     )
-    if remember.ok and not drive.store_provisioned():
+    if remember.ok and not store_provisioned:
         drive.retain_for_diagnosis(remember)
         drive.record(
             'memory_write_readback',
@@ -169,18 +176,24 @@ def write_first_memory(drive: runner.Runner) -> None:
             detail='remember exited zero but provisioned no store',
         )
 
-    memory_readback.record_memory_readback(drive, name='memory_read_back_content', token='zarvintel',
-                                    failure_detail='the committed memory was not delivered within the startup and projection deadline')
+    indexed = memory_readback.record_memory_readback(
+        drive, name='memory_read_back_content', token='zarvintel',
+        failure_detail='the committed memory was not delivered within the startup and projection deadline',
+    )
+    if require_reference and remember.ok and store_provisioned and indexed:
+        reference = (runner.json_object(remember) or {}).get('memory_id')
+        if isinstance(reference, str) and reference:
+            return reference
+    return None
 
 
-def _open_claims_on_untrusted_bytes(drive: runner.Runner) -> None:
+def _open_claims_after_failed_update(drive: runner.Runner) -> None:
     drive.receipt.open_claim(
         name='post_update_operations',
         status=STATUS_NOT_RUN,
         reason=(
-            'the installed runtime did not produce the exact pre-mutation '
-            'provenance refusal, so the bytes now serving are not trusted '
-            'for later artifact claims; nothing after this step was driven'
+            'the isolated update did not establish its expected selection outcome '
+            'and continuity of the runtime and memory'
         ),
     )
     drive.receipt.open_claim(
@@ -258,11 +271,11 @@ def _doctor_on_the_provisioned_installation(
         )
 
 
-def exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
+def exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace, *, candidate_wheel: Path) -> bool | None:
     """Drive the operator-facing lifecycle and read every result back.
 
-    Returns whether an index was built and proved readable, which is the one
-    fact the measurement phase must not re-derive for itself.
+    Returns None when setup or the update check stops the release profile.
+    Otherwise returns whether an index was built and proved readable.
     """
     box = drive.box
     runner.workspace_seed(box.workspace)
@@ -272,11 +285,11 @@ def exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
         'version', version, proof='the installed runtime reported its version'
     )
     if not first_run_setup(drive, getattr(args, 'accelerator', 'cpu')):
-        return False
+        return None
     status = drive.run('status')
     drive.step('status', status, proof='status read the sandbox home')
 
-    write_first_memory(drive)
+    memory_reference = write_first_memory(drive, require_reference=True)
     selected = getattr(args, 'profile', None)
     if selected is not None and 'platform_key_storage' in profiles.resolve(selected).scenarios:
         _exercise_platform_key_storage(drive)
@@ -292,9 +305,9 @@ def exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
         proof='full diagnostics completed against a home with no index',
     )
 
-    if not _exercise_update_provenance(drive):
-        _open_claims_on_untrusted_bytes(drive)
-        return False
+    if not _exercise_isolated_update(drive, candidate_wheel, memory_reference):
+        _open_claims_after_failed_update(drive)
+        return None
     index_published = publish_index(drive)
 
     # Restore requires registered projection targets. Qualify a successful
@@ -379,43 +392,72 @@ def _exercise_platform_key_storage(drive: runner.Runner) -> bool:
     return passed
 
 
-def _exercise_update_provenance(drive: runner.Runner) -> bool:
-    """A wheel installation must not resolve itself to a registry release.
-
-    This installation is the exact artifact under verification. An update that
-    silently resolved the published name would replace those bytes with
-    whatever a registry serves — and pre-publication it resolves to nothing at
-    all, which is how a GPU host's accelerator remediation used to end an
-    otherwise valid install. The required behavior is a refusal that names the
-    artifact and the flag that would let the operator proceed.
-    """
-    # A refusal is this drill's required answer, so it is not a child that
-    # failed and does not belong in the transcript of ones that did.
-    attempted = drive.run('update', timeout=600, accept=(2,))
-    output = (attempted.stdout + attempted.stderr).casefold()
-    # Current source has two planning-time refusals: a recorded artifact origin
-    # after profile activation, and direct installation metadata before it.
-    recorded_origin = ('this runtime came from an exact artifact; '
-                       'pass --source <local-tree> to choose an update source') in output
-    direct_origin = all(marker in output for marker in (
-        'this runtime was installed from ', 'not from a package index', 'pass --source <local-tree>',
-    ))
-    provenance_refusal = attempted.returncode == 2 and (recorded_origin or direct_origin)
-    if not provenance_refusal:
-        drive.retain_for_diagnosis(attempted)
-    runner.check(
-        drive, 'update_refuses_to_replace_the_verified_artifact', provenance_refusal,
-        passed='the installed runtime refused a registry replacement and named '
-            'the source flag',
-        failed='expected the direct-artifact provenance refusal naming '
-                 f'--source; {attempted.failure_summary()}',
-        data=attempted.receipt_evidence(),
+def _inspect_first_memory(drive: runner.Runner, reference: str) -> bool:
+    inspected = drive.run('search', '--inspect', reference, '--json')
+    matches = inspected.ok and memory_readback.exact_memory_matches(
+        runner.json_object(inspected) or {}, reference, _FIRST_MEMORY,
     )
-    # Only the exact planning-time refusal establishes that update stopped
-    # before its mutation path. A different non-zero exit may have happened
-    # after replacement began, so later claims cannot safely keep attributing
-    # the installed bytes to the custody-verified wheel.
-    return provenance_refusal
+    if not matches:
+        drive.retain_for_diagnosis(inspected)
+    return matches
+
+
+def _exercise_isolated_update(
+    drive: runner.Runner, candidate_wheel: Path, memory_reference: str | None,
+) -> bool:
+    """Drive plain update against only the verified candidate, then read back its state."""
+    scenario = profiles.ISOLATED_UPDATE_SCENARIO
+    before = drive.active_runtime_python()
+    payload_before = payload_identity.installed_payload_identity(before)
+    if payload_before is None or memory_reference is None or not _inspect_first_memory(drive, memory_reference):
+        drive.record(
+            scenario, status=STATUS_FAILED,
+            detail='could not establish the active runtime and exact saved memory before update',
+        )
+        return False
+
+    _, version, _, _ = parse_wheel_filename(candidate_wheel.name)
+    index = drive.box.root / 'update-candidate-index'
+    local_index.write_index(index, [candidate_wheel])
+    attempted = drive.run(
+        'update', timeout=600, accept=(1,) if version.is_prerelease else (0,),
+        # Replace the ordinary first-party index and its live default for this command only.
+        environment={'UV_INDEX': '', 'UV_DEFAULT_INDEX': index.as_uri(), 'UV_NO_CONFIG': '1'},
+    )
+    if version.is_prerelease:
+        # The resolver must have seen this exact wheel's version and excluded it.
+        excluded = (f"pre-releases are available for `daecore` in the requested range (e.g., {version}), "
+                    "but pre-releases weren't enabled")
+        stderr = attempted.stderr.casefold()
+        expected = (attempted.returncode == 1 and 'daecore: could not fetch daecore:' in stderr
+                    and 'no solution found when resolving dependencies' in stderr and excluded in stderr)
+        decision = 'plain update excluded the indexed prerelease'
+    else:
+        output = (attempted.stdout + attempted.stderr).casefold()
+        expected = attempted.ok and f'daecore is already up to date (v{version})' in output
+        decision = 'plain update found the indexed stable release already current'
+    if not expected:
+        drive.retain_for_diagnosis(attempted)
+
+    after = drive.active_runtime_python()
+    payload_after = payload_identity.installed_payload_identity(after)
+    runtime_unchanged = before == after and payload_before == payload_after
+    memory_unchanged = _inspect_first_memory(drive, memory_reference)
+    return runner.check(
+        drive, scenario, expected and runtime_unchanged and memory_unchanged,
+        passed=f'{decision} and preserved the active runtime and exact saved memory',
+        failed=f'could not prove the expected update decision and continuity. {attempted.failure_summary()}',
+        data={
+            **attempted.receipt_evidence(),
+            'only_indexed_wheel': candidate_wheel.name,
+            'expect_prerelease_exclusion': version.is_prerelease,
+            'expected_selection': expected,
+            'runtime_target_unchanged': before == after,
+            'payload_before': payload_before,
+            'payload_after': payload_after,
+            'exact_memory_unchanged': memory_unchanged,
+        },
+    )
 
 
 def _exercise_sync(drive: runner.Runner) -> None:

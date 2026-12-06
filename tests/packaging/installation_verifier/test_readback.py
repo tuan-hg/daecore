@@ -11,11 +11,14 @@ from installation_verifier import (
     lifecycle,
     measurements,
     memory_readback,
+    profiles,
     runner,
     sandbox,
 )
 
+import _daecore_entry as entry
 from tests._helpers.status import status_snapshot
+from tests._helpers.wheels import minimal_wheel
 
 
 @pytest.mark.parametrize('crash_at', [None, 'restore-meta-replaced'])
@@ -90,51 +93,99 @@ def test_only_a_positive_current_status_count_proves_publication(defect, predece
     assert memory_readback.published_index_chunks(outcome, predecessor=predecessor) == (2 if readable else None)
 
 
-def test_only_the_exact_update_provenance_refusal_allows_later_claims(
-    verify_installation,
+_RC_EXCLUSION = (
+    'daecore: could not fetch Daecore: Using CPython\n'
+    'error: No solution found when resolving dependencies\n'
+    'hint: Pre-releases are available for `daecore` in the requested range (e.g., 0.3.0rc1), '
+    "but pre-releases weren't enabled (try: `--prerelease=allow`)"
+)
+
+
+def _first_memory_inspection(reference, content):
+    return json.dumps({'ok': True, 'inspection': {
+        'id': reference, 'record': {'id': reference, 'content': content},
+    }})
+
+
+@pytest.mark.parametrize(('version', 'exit_code', 'stderr', 'changed', 'passes'), [
+    ('0.3.0rc1', 1, _RC_EXCLUSION, None, True),
+    ('0.3.0rc1', 1, 'daecore: could not fetch Daecore: error reading the index', None, False),
+    ('0.3.0rc1', 1, _RC_EXCLUSION.split('\nhint:')[0], None, False),
+    ('0.3.0rc1', 1, _RC_EXCLUSION.replace('0.3.0rc1', '0.3.0rc2'), None, False),
+    ('0.3.0rc1', 1, 'setup failed before resolution', None, False),
+    ('0.3.0rc1', 2, _RC_EXCLUSION, None, False),
+    ('0.3.0rc1', 1, _RC_EXCLUSION, 'target', False),
+    ('0.3.0rc1', 1, _RC_EXCLUSION, 'payload', False),
+    ('0.3.0rc1', 1, _RC_EXCLUSION, 'memory', False),
+    ('0.4.0rc2', 1, None, None, True),
+    ('0.4.0rc2', 1, _RC_EXCLUSION, None, False),
+    ('0.3.0', 0, 'Daecore is already up to date (v0.3.0)', None, True),
+    ('0.3.0', 1, _RC_EXCLUSION, None, False),
+], ids=['rc-excluded', 'broken-index', 'generic-no-solution', 'different-rc', 'setup-failed',
+        'wrong-exit', 'target-moved', 'payload-replaced', 'memory-changed', 'second-rc-through-uv',
+        'second-rc-rejects-first-rc-diagnostic', 'stable-current', 'stable-rejected'])
+def test_isolated_update_requires_expected_selection_and_unchanged_state(
+    tmp_path, monkeypatch, capsys, version, exit_code, stderr, changed, passes,
 ) -> None:
+    wheel = minimal_wheel(tmp_path, 'daecore', version, files={
+        'daecore/_handover.py': 'raise AssertionError("the prerelease was selected")',
+    })
+    runtime = tmp_path / 'active' / 'Scripts' / 'python.exe'
+    other = tmp_path / 'other' / 'Scripts' / 'python.exe'
+    for python in (runtime, other):
+        payload = python.parent.parent / 'Lib' / 'site-packages' / 'daecore' / '__init__.py'
+        payload.parent.mkdir(parents=True)
+        payload.write_bytes(b'verified')
+    reference = 'mem_test'
+
     class Drive:
-        def __init__(self, outcome):
-            self.outcome = outcome
-            self.retained = []
-            self.rows = []
+        box = SimpleNamespace(root=tmp_path)
+        rows = {}
+        updated = False
+        retained = []
 
         def run(self, *args, **kwargs):
-            assert args == ('update',)
-            assert kwargs == {'timeout': 600, 'accept': (2,)}
-            return self.outcome
+            if args == ('update',):
+                self.updated = True
+                index = tmp_path / 'update-candidate-index'
+                assert kwargs['environment'] == {
+                    'UV_INDEX': '', 'UV_DEFAULT_INDEX': index.as_uri(), 'UV_NO_CONFIG': '1',
+                }
+                assert list(index.iterdir()) == [index / 'daecore']
+                assert list((index / 'daecore').glob('*.whl')) == [index / 'daecore' / wheel.name]
+                if changed == 'payload':
+                    payload = runtime.parent.parent / 'Lib' / 'site-packages' / 'daecore' / '__init__.py'
+                    payload.write_bytes(b'replaced')
+                if stderr is None:
+                    for name, value in kwargs['environment'].items():
+                        monkeypatch.setenv(name, value)
+                    monkeypatch.setenv('UV_CACHE_DIR', str(tmp_path / 'uv-cache'))
+                    home = tmp_path / 'home'
+                    home.mkdir()
+                    code = entry.hand_over(home, list(args), 'update', {'kind': 'index', 'version': None})
+                    captured = capsys.readouterr()
+                    assert code == exit_code
+                    return runner.Outcome(args, code, captured.out, captured.err, 3.0, accept=kwargs['accept'])
+                return runner.Outcome(args, exit_code, '', stderr, 3.0, accept=kwargs['accept'])
+            assert args == ('search', '--inspect', reference, '--json')
+            content = 'Wrong body' if self.updated and changed == 'memory' else lifecycle._FIRST_MEMORY
+            return runner.Outcome(args, 0, _first_memory_inspection(reference, content), '', 1.0)
+
+        def active_runtime_python(self):
+            return other if self.updated and changed == 'target' else runtime
 
         def retain_for_diagnosis(self, outcome):
             self.retained.append(outcome)
 
         def record(self, name, **fields):
-            self.rows.append((name, fields))
+            self.rows[name] = fields
 
-    def outcome(returncode, output):
-        return runner.Outcome(
-            ('daecore', 'update'), returncode, output, '', 3.0, accept=(2,),
-        )
-
-    exact = Drive(outcome(
-        2,
-        'this runtime was installed from file:///candidate.whl, not from a '
-        'package index; pass --source <local-tree>',
-    ))
-    assert lifecycle._exercise_update_provenance(exact) is True
-    assert exact.retained == []
-
-    recorded = Drive(outcome(2, 'this runtime came from an exact artifact; '
-                              'pass --source <local-tree> to choose an update source'))
-    assert lifecycle._exercise_update_provenance(recorded) is True
-    assert recorded.retained == []
-
-    unrelated_usage = Drive(outcome(2, 'invalid option; see --source in help'))
-    assert lifecycle._exercise_update_provenance(unrelated_usage) is False
-    assert unrelated_usage.retained == [unrelated_usage.outcome]
-
-    malformed = Drive(outcome(1, 'update failed after starting'))
-    assert lifecycle._exercise_update_provenance(malformed) is False
-    assert malformed.retained == [malformed.outcome]
+    drive = Drive()
+    assert lifecycle._exercise_isolated_update(drive, wheel, reference) is passes
+    scenario = profiles.ISOLATED_UPDATE_SCENARIO
+    assert scenario in profiles.resolve(profiles.RELEASE).scenarios
+    assert drive.rows[scenario]['status'] == ('passed' if passes else 'failed')
+    assert bool(drive.retained) is (not passes and changed not in {'target', 'payload'})
 
 
 @pytest.mark.parametrize('defect', [None, 'wrong-mapping', 'unavailable', 'no-memory', 'missing-package-mapping'])
@@ -251,8 +302,9 @@ def test_release_key_storage_requires_a_readable_strong_backend(
     assert len(weak.retained) == 1
 
 
-def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readiness(
-    tmp_path, monkeypatch, verify_installation,
+@pytest.mark.parametrize('update_verified', [True, False])
+def test_lifecycle_runs_doctor_before_intake_and_after_daemon_readiness_when_update_passes(
+    tmp_path, monkeypatch, verify_installation, update_verified,
 ) -> None:
     events = []
     workspace = tmp_path / 'workspace'
@@ -278,16 +330,6 @@ def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readi
 
         def run(self, *args, **_kwargs):
             events.append(('run', args))
-            if args == ('update',):
-                return runner.Outcome(
-                    args,
-                    2,
-                    'this runtime was installed from file:///candidate.whl, '
-                    'not from a package index; pass --source <local-tree>',
-                    '',
-                    1.0,
-                    accept=(2,),
-                )
             if args == ('status', '--json'):
                 return runner.Outcome(args, 0, json.dumps(_published_status()), '', 1.0)
             if args == ('search', 'zarvintel', '--type', 'memory', '--json'):
@@ -314,6 +356,7 @@ def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readi
     monkeypatch.setattr(
         checkpoint_restore, 'exercise_checkpoint_restore', lambda _drive: events.append(('custody',)) or True,
     )
+    monkeypatch.setattr(lifecycle, '_exercise_isolated_update', lambda *_args: update_verified)
 
     def daemon_exercise(_drive, _args, *, index_published):
         events.append(('daemon_lifecycle', index_published))
@@ -338,8 +381,8 @@ def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readi
     )
 
     assert lifecycle.exercise_lifecycle(
-        Drive(), SimpleNamespace(repeats=1),
-    ) is True
+        Drive(), SimpleNamespace(repeats=1), candidate_wheel=tmp_path / 'candidate.whl',
+    ) is (True if update_verified else None)
 
     # Profile transitions seal a checkpoint and therefore require the key
     # custody that normal first-run setup establishes.
@@ -347,20 +390,48 @@ def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readi
     transition = events.index(('run', ('setup', '--accelerator', 'cpu')))
     assert bootstrap < transition
 
-    # The lifecycle lane learns whether an index was published so it can
-    # decide what the cold recall may bank.
-    daemon_index = events.index(('daemon_lifecycle', True))
     doctor_runs = [
         index for index, event in enumerate(events)
         if event[0] == 'run' and event[1][:1] == ('doctor',)
     ]
+    if not update_verified:
+        assert len(doctor_runs) == 1
+        assert ('run', ('add', '--yes')) not in events
+        assert ('daemon_lifecycle', True) not in events
+        assert {'post_update_operations', 'index_build_and_recall'} <= {
+            claim['name'] for claim in Drive.receipt.payload['open_claims']
+        }
+        return
     assert len(doctor_runs) == 2
+    # The lifecycle lane learns whether an index was published so it can
+    # decide what the cold recall may bank.
+    daemon_index = events.index(('daemon_lifecycle', True))
     intake_index = events.index(('run', ('add', '--yes')))
     assert doctor_runs[0] < intake_index < daemon_index < doctor_runs[1]
     assert intake_index < events.index(('custody',)) < daemon_index
     assert [event[1] for event in events if event[0] == 'step' and event[1].startswith('doctor')] == [
         'doctor_before_intake', 'doctor_provisioned',
     ]
+
+
+def test_release_stops_when_the_runtime_and_memory_cannot_be_verified(
+    verify_installation, monkeypatch, tmp_path,
+) -> None:
+    monkeypatch.setattr(lifecycle, 'exercise_lifecycle', lambda *_args, **_kwargs: None)
+    claims = []
+    receipt = SimpleNamespace(payload={}, open_claim=lambda **claim: claims.append(claim))
+    drive = SimpleNamespace(receipt=receipt)
+    args = SimpleNamespace(measurement_obligations=profiles.resolve(profiles.RELEASE).measurements)
+
+    verify_installation._EXERCISES[profiles.RELEASE](
+        drive, args, verify_installation._ExerciseResult(),
+        tooling_root=tmp_path / 'tooling', candidate_wheel=tmp_path / 'candidate.whl',
+    )
+
+    assert [claim['name'] for claim in claims] == [
+        *(f'measurement:{name}' for name in args.measurement_obligations), *profiles.FULL_REMOVAL_SCENARIOS,
+    ]
+    assert {claim['status'] for claim in claims} == {'not_run'}
 
 
 def test_an_unchanged_tree_is_measured_as_a_cache_aware_rebuild(

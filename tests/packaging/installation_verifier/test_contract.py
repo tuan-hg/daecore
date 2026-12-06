@@ -1414,16 +1414,6 @@ def test_low_free_memory_does_not_replace_the_product_residency_gate(
             calls.append(args)
             if args == ('setup', '--accelerator', 'cpu'):
                 return runner.Outcome(tuple(args), 0, 'CPU verified', '', 1.0)
-            if args == ('update',):
-                return runner.Outcome(
-                    tuple(args),
-                    2,
-                    'this runtime was installed from file:///candidate.whl, '
-                    'not from a package index; pass --source <local-tree>',
-                    '',
-                    1.0,
-                    accept=(2,),
-                )
             return runner.Outcome(tuple(args), 1, '', '', 1.0)
 
         def step(self, *_args, **_kwargs):
@@ -1447,13 +1437,13 @@ def test_low_free_memory_does_not_replace_the_product_residency_gate(
         def attach_diagnosis(self, _label, _source):
             return False
 
+    monkeypatch.setattr(lifecycle, '_exercise_isolated_update', lambda *_args: True)
     monkeypatch.setattr(verify_installation.runner, 'free_memory_mb', lambda: 1.0)
     monkeypatch.setattr(verify_installation.runner, 'directory_bytes', lambda _root: 0)
     monkeypatch.setattr(verify_installation.sandbox, 'port_in_use', lambda _p: False)
 
     lifecycle.exercise_lifecycle(
-        FakeDrive(),
-        SimpleNamespace(repeats=1),
+        FakeDrive(), SimpleNamespace(repeats=1), candidate_wheel=tmp_path / 'candidate.whl',
     )
 
     assert ('add', '--yes') in calls

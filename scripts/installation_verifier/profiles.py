@@ -28,6 +28,8 @@ MACOS_KEYCHAIN_SCENARIOS = ("macos_keychain_isolated", "macos_keychain_roundtrip
 #: Owed by a run whose profile maps a recall back to the memory it seeded:
 #: that search reads the relevance mapping measured for the installed runtime.
 RELEVANCE_MAPPING_SCENARIO = "qualified_relevance_mapping"
+#: Owed by release rehearsal after plain update sees only the candidate wheel.
+ISOLATED_UPDATE_SCENARIO = "isolated_update_preserves_runtime_and_memory"
 #: Owed by an update run whose models serve from a GPU worker: the
 #: promoted service recovers full results after losing its model workers.
 WORKER_RECOVERY_SCENARIO = "candidate_worker_recovery"
@@ -179,7 +181,7 @@ _PROFILES = {
         name=RELEASE,
         scenarios=(
             "install_exact_wheel:candidate",
-            "update_refuses_to_replace_the_verified_artifact",
+            ISOLATED_UPDATE_SCENARIO,
             "checkpoint_create",
             "checkpoint_restore",
             "index_published",

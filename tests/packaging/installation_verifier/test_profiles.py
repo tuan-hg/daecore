@@ -174,7 +174,7 @@ def test_a_failed_exercise_skips_the_removal_and_opens_its_claims(
                          (published_update, "exercise_published_update"),
                          (classifier_switch, "exercise_classifier_switch"), (removal, "exercise_removal")):
         monkeypatch.setattr(module, name, lambda *_args, **_kwargs: False)
-    monkeypatch.setattr(lifecycle, "exercise_lifecycle", lambda *_args: True)
+    monkeypatch.setattr(lifecycle, "exercise_lifecycle", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(measurements, "measure_envelope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(memory_readback, "record_relevance_mapping", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(removal, "exercise_full_removal",
@@ -197,7 +197,7 @@ def test_a_failed_exercise_skips_the_removal_and_opens_its_claims(
 
 
 def test_a_failed_classifier_switch_keeps_the_installation_for_diagnosis(verify_installation, monkeypatch) -> None:
-    monkeypatch.setattr(lifecycle, "exercise_lifecycle", lambda *_args: True)
+    monkeypatch.setattr(lifecycle, "exercise_lifecycle", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(measurements, "measure_envelope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(memory_readback, "record_relevance_mapping", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(classifier_switch, "exercise_classifier_switch", lambda *_args, **_kwargs: False)
@@ -207,7 +207,7 @@ def test_a_failed_classifier_switch_keeps_the_installation_for_diagnosis(verify_
     drive = SimpleNamespace(receipt=SimpleNamespace(open_claim=lambda **claim: claims.append(claim)))
     args = SimpleNamespace(accelerator="cpu")
     verify_installation._EXERCISES[profiles.RELEASE](
-        drive, args, verify_installation._ExerciseResult(), tooling_root=Path("tooling"),
+        drive, args, verify_installation._ExerciseResult(), tooling_root=Path("tooling"), candidate_wheel=Path("c.whl"),
     )
     assert [claim["name"] for claim in claims] == list(profiles.FULL_REMOVAL_SCENARIOS)
 
@@ -1940,7 +1940,7 @@ def test_release_bootstraps_before_selecting_the_wheel_owned_profile(
 
     with pytest.raises(StopAfterInstall):
         lifecycle.exercise_lifecycle(
-            Drive(), SimpleNamespace(repeats=1, accelerator=mode),
+            Drive(), SimpleNamespace(repeats=1, accelerator=mode), candidate_wheel=tmp_path / 'candidate.whl',
         )
 
     setup_calls = [call for call in calls if call[0] == 'setup']

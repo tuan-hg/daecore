@@ -621,7 +621,7 @@ def main(argv: list[str] | None = None) -> int:
             drive.open_package_index(_first_party_wheels(args, candidate, baseline))
             _EXERCISES[profile.name](
                 drive, args, exercised, manifest=manifest, payload=candidate[2], baseline=baseline,
-                tooling_root=tooling_root,
+                tooling_root=tooling_root, candidate_wheel=candidate[0],
             )
     except BaseException as exc:
         _record_abort(drive, box, args, exc)
@@ -765,10 +765,16 @@ def _exercise_published(
 
 
 def _exercise_release(
-    drive: runner.Runner, args: argparse.Namespace, result: _ExerciseResult, *, tooling_root: Path,
+    drive: runner.Runner, args: argparse.Namespace, result: _ExerciseResult, *,
+    tooling_root: Path, candidate_wheel: Path,
     **_artifacts,
 ) -> None:
-    index_published = lifecycle.exercise_lifecycle(drive, args)
+    index_published = lifecycle.exercise_lifecycle(drive, args, candidate_wheel=candidate_wheel)
+    if index_published is None:
+        reason = 'the release lifecycle stopped before it verified the runtime and saved memory'
+        measurements.close_measurements(drive, args.measurement_obligations, reason)
+        _remove_completely(drive, args, tooling_root=tooling_root, passed=False, reason=reason)
+        return
     measurements.measure_envelope(drive, args, index_published=index_published)
     if index_published:
         # The lifecycle wrote and indexed the zarvintel memory.
