@@ -306,12 +306,33 @@ def test_dirty_production_candidate_fails(build_release) -> None:
         )
 
 
-def test_production_candidate_needs_a_complete_core_lock(build_release) -> None:
-    """The committed list has no hashes until the core's release wheels exist."""
-    with pytest.raises(build_release.ReleaseError, match='core.lock names 0 wheels'):
+def test_production_candidate_needs_a_complete_core_lock(build_release, tmp_path: Path, monkeypatch) -> None:
+    lock_runtime = build_release.lock_runtime
+    core_lock = tmp_path / 'core.lock'
+    core_lock.write_text(f'{lock_runtime.core_requirement()}\n', encoding='utf-8')
+    monkeypatch.setattr(lock_runtime, 'CORE_LOCK', core_lock)
+
+    with pytest.raises(build_release.ReleaseError, match=r'core\.lock names 0 wheels'):
         build_release.require_production_candidate(
             version=VERSION, release_tag=f'v{VERSION}', dirty=False,
         )
+
+
+def test_production_candidate_accepts_a_complete_core_lock(build_release, tmp_path: Path, monkeypatch) -> None:
+    lock_runtime = build_release.lock_runtime
+    core_lock = tmp_path / 'core.lock'
+    core_lock.write_text(
+        f'{lock_runtime.core_requirement()} \\\n'
+        f'    --hash=sha256:{"a" * 64} \\\n'
+        f'    --hash=sha256:{"b" * 64} \\\n'
+        f'    --hash=sha256:{"c" * 64}\n',
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(lock_runtime, 'CORE_LOCK', core_lock)
+
+    assert build_release.require_production_candidate(
+        version=VERSION, release_tag=f'v{VERSION}', dirty=False,
+    ) is None
 
 
 def test_rehearsal_may_build_from_a_dirty_tree(build_release) -> None:
