@@ -106,6 +106,16 @@ jobs:
         run: |
           python -m pip install build twine
           python -m build --sdist core --outdir core-source
+          PYTHONPATH=core python - <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          from check_release import ROOT, check_source, python_version
+
+          cargo = tomllib.loads((ROOT / 'Cargo.toml').read_text(encoding='utf-8'))
+          source, = Path('core-source').glob('*.tar.gz')
+          check_source(source, python_version(cargo['package']['version']))
+          PY
           python -m twine check core-source/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:

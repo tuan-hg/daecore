@@ -37,7 +37,12 @@ include = [
     { path = "python/daecore_core/sqlcipher/**", format = "wheel" },
     { path = "python/daecore_core/licenses/**", format = "wheel" },
 ]
-exclude = ["**/__pycache__/**", "**/*.pyc"]
+# The leading slash keeps the source exclusion at this project root.
+exclude = [
+    { path = "/README.md", format = "sdist" },
+    "**/__pycache__/**",
+    "**/*.pyc",
+]
 
 [tool.cibuildwheel]
 build = ["cp314-*"]
