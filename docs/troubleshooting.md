@@ -10,7 +10,7 @@ line the failing command printed, or with Doctor. To install, see the
 
 | Area | What you see |
 |---|---|
-| **Install and setup** | [`daecore` is not found after installing](#daecore-is-not-found-after-installation) · [Setup refuses a source checkout or per-user install](#setup-refuses-an-editable-runtime) · [Setup refuses a cloud-synced or network folder](#setup-refuses-a-cloud-synced-or-network-home) · [Doctor reports access by another Windows account](#doctor-reports-access-by-another-account) |
+| **Install and setup** | [`daecore` is not found after installing](#daecore-is-not-found-after-installation) · [Setup waits for memory or stops at the model check](#setup-waits-for-memory-at-the-model-check) · [Setup refuses a source checkout or per-user install](#setup-refuses-an-editable-runtime) · [Setup refuses a cloud-synced or network folder](#setup-refuses-a-cloud-synced-or-network-home) · [Doctor reports access by another Windows account](#doctor-reports-access-by-another-account) |
 | **Updates and settings** | [An update or model download fails, or stopped mid-run](#an-update-or-model-preparation-fails) · [A setting or stored format is refused](#configuration-or-a-stored-format-is-refused) · [An unattended `uninstall --purge` is refused](#purge-refuses-an-unattended-request) |
 | **Indexing** | [Unsure whether to run `sync`, `refresh` or `--cold`](#when-to-use-daecore-sync-refresh-and---cold) · [A file is missing from search or marked left out](#a-file-is-missing-or-refresh-finds-no-passages) |
 | **Search** | [Search results look wrong or incomplete](#results-look-wrong-or-incomplete) · [Search reports `unconfirmed_no_reranker`, or times out on the CPU](#a-search-reports-unconfirmed_no_reranker-or-times-out-on-the-cpu) · [A question is refused as too long](#a-question-is-refused-as-too-long) · [An exact-word search misses a saved memory](#an-exact-word-search-misses-a-memory) |
@@ -98,7 +98,9 @@ current fault.
 
 1. Check that the application folder your installer reported is on the
    terminal's PATH. Run `uv tool update-shell` or `pipx ensurepath`, then close
-   and reopen the terminal.
+   and reopen the terminal. A terminal inside VS Code or another editor gets the
+   PATH the editor started with, so close every window of the editor and start
+   it again; reopening only its terminal is not enough.
 2. In PowerShell, `Get-Command daecore -All` shows competing commands. If more
    than one installation remains, follow
    [switching installers](quickstart.md#switching-installers).
@@ -185,6 +187,34 @@ directory permissions. The setting has no effect on POSIX permission checks.
 When Daecore manages Codex, its local `CodexSandboxUsers` read grant is already
 recognized and reported as the Codex sandbox. You do not need to add that group
 manually. Do not treat an unfamiliar account as trusted just to clear a finding.
+
+### Setup waits for memory at the model check
+
+Setup checks each model by loading it once, so the check needs free memory while
+it runs. When other programs hold that memory, the progress screen shows
+`Waiting for free memory` with the free and needed figures, such as
+`325/432 MiB`, and the check tries again as memory frees. A first setup run at a
+terminal keeps waiting until memory frees or you press Ctrl-C. A setup run with
+`--yes` or without a terminal, or one on an installation whose models already
+passed, stops waiting after three minutes for each model. When setup turns on
+GPU acceleration before this check, the GPU check also stops waiting after three
+minutes; setup then checks the models on the CPU, which waits as above, and ends
+**Set up in part**. Daecore then runs on the CPU, and running `daecore setup`
+again tries the GPU once more.
+
+If setup stops with **Models — not enough free memory**, close programs that use
+a lot of memory, such as browsers, virtual machines or other model servers, then
+run `daecore setup` again. Finished steps are kept, and a first setup connects
+your agents only after the models pass.
+
+Before it downloads anything, setup compares what the models need with the
+device:
+
+- **This device does not have enough memory for Daecore's models** means the
+  installed memory is below what the models need, so nothing was downloaded.
+  [What to expect](../README.md#what-to-expect) lists the measured figures.
+- **Free memory is low for the model check** is a warning: setup continues and
+  waits at the check.
 
 ### An update or model preparation fails
 

@@ -79,7 +79,8 @@ daecore setup
 
 > [!TIP]
 > If `daecore` is not found afterwards, run `uv tool update-shell` or
-> `pipx ensurepath`, then reopen the terminal; see
+> `pipx ensurepath`, then reopen the terminal. In VS Code or another editor's
+> terminal, restart the editor itself; see
 > [PATH troubleshooting](troubleshooting.md#daecore-is-not-found-after-installation).
 
 If your default Python is older than 3.12, add `--python 3.14` to the install

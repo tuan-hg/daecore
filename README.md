@@ -76,7 +76,7 @@ Every tool, by the job it does:
 | **Platforms** | Tested on Windows 11 x64. macOS and Linux may work, but they have not been fully tested; see [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#supported-operating-conditions). |
 | **Hardware** | A GPU is optional. Without one, search reranks its results on the CPU, much more slowly, and can time out on a busy machine, so a supported GPU is recommended. |
 | **Memory** | Measured on Windows 11 x64. Without a GPU, the two models hold about 1.8 GiB of memory and the service adds its own. With CUDA, the service and its model processes hold about 0.7 GiB of memory at rest; at their measured peaks the service reached about 1.2 GiB and the model processes about 1.3 GiB, and they hold 1.8 GiB of GPU memory. Setup checks memory before it downloads the models, and waits at the model check while other programs hold the memory it needs. |
-| **Downloads and disk** | Daecore and its packages come from PyPI, uv fetches the Python it runs on, and its models come from [Hugging Face](https://huggingface.co/Daecore). Measured on Windows 11 x64 for an empty installation (excluding the managed Python download): about 1.6 GiB downloaded and 1.8 GiB on disk for CPU or Vulkan (about 1.5 GiB is the two models), or about 3.3 GiB downloaded and 4.4 GiB on disk for CUDA. |
+| **Downloads and disk** | Daecore and its packages come from PyPI, uv fetches the Python it runs on, and its models come from [Hugging Face](https://huggingface.co/Daecore). Measured on Windows 11 x64 for an empty installation (excluding the managed Python download): about 1.6 GiB downloaded and 1.8 GiB on disk for CPU or Vulkan (about 1.5 GiB is the two models), or about 3.3 GiB downloaded and 4.4 GiB on disk for CUDA, which brings its own CUDA libraries and does not use an installed CUDA toolkit. |
 | **Network** | Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies. Daecore itself goes online to install, update and prepare models, and for a release check against PyPI that you can [turn off](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#local-processing-and-network-access). |
 | **Your data** | Saved memory and indexes are stored encrypted in Daecore's folder, normally `~/.daecore`. Your original files stay where they are, unencrypted by Daecore. |
 | **Capture** | Agents decide what to save and what to look up. Daecore does not record every conversation. |
@@ -136,7 +136,8 @@ you should see **Ready on this device**.
 
 > [!TIP]
 > If `daecore` is not found after installing, run `uv tool update-shell` and
-> reopen the terminal. If your default Python is older than 3.12, add
+> reopen the terminal, or restart VS Code or another editor whose terminal you
+> use. If your default Python is older than 3.12, add
 > `--python 3.14` to the install command.
 
 **Check the connection:** open a new session in a connected agent and ask it to
