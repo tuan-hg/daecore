@@ -311,6 +311,49 @@ def test_early_activation_rechecks_the_frozen_registry_after_provisioning(
     assert 'models' not in [call[0] for call in install_commands['calls']]
 
 
+@pytest.mark.parametrize('source', ['auto', 'explicit'])
+def test_a_plain_setup_after_an_unfinished_acceleration_tries_it_again(install_project, install_commands,
+                                                                        monkeypatch, source):
+    """Nothing returns a device to the GPU by itself; running setup again, with no flag, does."""
+    select(monkeypatch, 'vulkan.r1')
+    monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
+                        lambda *_a, **_kw: (False, 'missing provider'))
+    profile.write_activation(
+        requested_mode='vulkan' if source == 'explicit' else 'auto', requested_source=source,
+        profile=profile.FLOOR_PROFILE, runtime_target=None, onnx_runtime_version='test-runtime',
+        selection_reason='release rule matched',
+        verification_detail='accelerated setup did not complete; safe profile retained',
+        acceleration_unfinished={'profile': 'vulkan.r1', 'reason': 'not enough free memory',
+                                 'repair': 'daecore setup --accelerator auto', 'recorded_at': '2026-12-08T00:00:00+00:00'},
+    )
+    with prepared(install_project) as (plan, _flow):
+        assert (plan.accelerator.action, plan.accelerator.profile_id) == ('activate', 'vulkan.r1')
+
+
+@pytest.mark.parametrize('models_rc', [0, 1], ids=['models-pass', 'models-fail'])
+def test_a_failed_activation_is_recorded_only_once_the_models_pass(
+    apply_install_plan, install_commands, monkeypatch, models_rc,
+):
+    """A first setup that activates acceleration before its models proves them here after a failed
+    activation. Its record says the models passed, so it waits for them: written earlier, a failed or
+    stopped check would leave the next setup treating them as proven."""
+    select(monkeypatch, 'vulkan.r1')
+    monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
+                        lambda *_a, **_kw: (False, 'missing provider'))
+    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', lambda *_a, **_kw: 1)
+    install_commands['models'] = models_rc
+    plan, result = apply_install_plan()
+    assert plan.accelerator.action == 'activate'
+    assert [call[0] for call in install_commands['calls']].count('models') == 1
+    active = profile.active_profile()
+    if models_rc:
+        assert result.exit_code == 1
+        assert active.provenance == 'unconfigured'
+    else:
+        assert active.provenance == 'record'
+        assert active.record.acceleration_unfinished['profile'] == 'vulkan.r1'
+
+
 @pytest.mark.parametrize('mode', ['failed-change', 'unrecorded-success', 'dead-daemon'])
 def test_unfinished_acceleration_keeps_cpu_and_still_runs_independent_doctor(
     apply_install_plan, install_commands, monkeypatch, mode,

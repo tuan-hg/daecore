@@ -556,6 +556,56 @@ def test_required_command_failure_is_never_reported_as_ready(corpus, install_com
         assert "doctor" not in calls
 
 
+def test_no_agent_is_connected_and_no_agent_memory_synced_until_the_models_pass(
+    corpus, install_commands, monkeypatch
+):
+    # The models are part of Daecore: a failed model check leaves the agents'
+    # files and the agent memory untouched, and the next setup applies them.
+    from daecore.memory.native_import import NativeMemorySource
+
+    source = NativeMemorySource(
+        kind="codex", path=corpus / "memory.md", files=(), consent_key="imported:codex"
+    )
+    monkeypatch.setattr(
+        "daecore.memory.native_import.discover_native_memory_sources", lambda **_kw: [source]
+    )
+    imports = []
+    monkeypatch.setattr("daecore.memory.native_import.import_native_memory_sources",
+                        lambda *args, **_kwargs: imports.append(args) or pytest.fail("recorded; not expected to finish"))
+    install_commands["models"] = 1
+    _, failed = apply(corpus, install_commands["commands"], confirm_detected=True)
+    steps = {step.name: step for step in failed.steps}
+    assert (steps["models"].status, steps["setup"].status, steps["native-memory"].status) == (
+        "failed", "blocked", "blocked")
+    assert imports == []
+
+    monkeypatch.setattr(
+        "daecore.memory.native_import.discover_native_memory_sources", lambda **_kw: []
+    )
+    install_commands["models"] = 0
+    _, passed = apply(corpus, install_commands["commands"])
+    assert passed.exit_code == 0, passed.readiness
+    assert [(receipt.activation, receipt.evidence_class) for receipt in passed.host_activations] == [
+        ("restart_required", "configuration_changed"),
+    ], "the failed run must not have written the agent's files"
+
+
+def test_an_installation_whose_models_passed_before_keeps_its_agents_when_a_later_check_fails(
+    corpus, install_commands
+):
+    # The gate protects a first setup. Afterwards the running service can
+    # hold the memory a repeat check needs, and that must not stop setup
+    # from working on the agents' files.
+    _, first = apply(corpus, install_commands["commands"])
+    assert first.exit_code == 0, first.readiness
+    install_commands["models"] = 1
+    plan, later = apply(corpus, install_commands["commands"])
+    steps = {step.name: step for step in later.steps}
+    assert plan.models_proven
+    assert (steps["models"].status, steps["setup"].status) == ("failed", "ok")
+    assert later.exit_code == 1
+
+
 def test_degraded_models_unblock_consumers_with_a_visible_advisory(corpus, install_commands):
     install_commands["models"] = 4
     _, result = apply(corpus, install_commands["commands"])

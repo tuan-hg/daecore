@@ -16,7 +16,7 @@ from daecore.term import format_bytes
 
 
 def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
-                       rerun: str = 'daecore setup') -> int:
+                       rerun: str = 'daecore setup', memory_wait=None, on_failure=None) -> int:
     """Download, verify, and probe the configured models; report honestly.
 
     A rendering shell over the ONE shared orchestration
@@ -32,7 +32,11 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
     EVERY invocation, even when the bytes already
     verify: byte identity cannot prove a session still constructs after a
     runtime change, and update prepares through the new runtime for exactly
-    that proof. The daemon owns in-memory loading in
+    that proof. A check refused for memory waits and tries again for as long
+    as ``memory_wait`` allows; left out, the shared bounded wait applies.
+    ``on_failure`` receives each failed role's outcome, so setup's receipt
+    can name the cause and its fix after this step's rows are gone.
+    The daemon owns in-memory loading in
     the background — a successful run means verified, servable bytes on
     disk, never a warm daemon.
     """
@@ -152,8 +156,11 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
             config, observe=model_preparation_observer(config, rerun=rerun),
             collect=lambda: collect_model_cache(runtime_targets=lease_runtime_targets),
             require_mapping=lambda reranker: require_relevance_mapping(reranker, config.embedder_model),
+            memory_wait=memory_wait,
         )
         failed = [o for o in result.roles if o.state == PREPARE_FAILED]
+        for outcome in failed if on_failure is not None else ():
+            on_failure(outcome)
         degraded = [o.role for o in result.roles if o.state == PREPARE_DEGRADED]
         # A refused folder already closed its row with the fix that names the rerun.
         if (failed or degraded) and not any(o.remedy for o in result.roles):

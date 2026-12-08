@@ -4,7 +4,95 @@ from __future__ import annotations
 import sys
 
 
-def apply_plan(plan) -> str | None:
+def _repair(plan) -> str:
+    # Repeating the request this plan resolved is the exact repair.
+    return f'daecore setup --accelerator {plan.requested_mode}'
+
+
+def _record(plan, profile, *, reason: str, unfinished: dict | None = None) -> str | None:
+    from daecore.inference import profile as execution_profile
+    from daecore.inference.hardware import inspect_runtime_identity
+
+    repair = _repair(plan)
+    try:
+        from daecore.daemon.runtime import current_target
+
+        target = current_target()
+        try:
+            realized_mode, runtime_version = inspect_runtime_identity(sys.executable)
+        except Exception as exc:  # noqa: BLE001 - unfinished state stays honest
+            if unfinished is None:
+                return (
+                    f'active ONNX runtime could not be verified ({exc}); '
+                    f'run `{repair}`'
+                )
+            runtime_version = 'unverified'
+        else:
+            if realized_mode != profile.mode:
+                return (
+                    f'active runtime realizes {realized_mode!r}, not the '
+                    f'resolved {profile.mode!r} profile; run '
+                    f'`{repair}`'
+                )
+        execution_profile.write_activation(
+            requested_mode=plan.requested_mode,
+            requested_source=plan.requested_source,
+            profile=profile,
+            runtime_target=str(target) if target is not None else None,
+            onnx_runtime_version=runtime_version,
+            selection_reason=reason,
+            verification_detail=(
+                'install recorded the resolved profile'
+                if unfinished is None
+                else 'accelerated setup did not complete; safe profile retained'
+            ),
+            acceleration_unfinished=unfinished,
+        )
+    except Exception as exc:  # noqa: BLE001 - the note carries the repair
+        return (
+            f'execution-profile record was not written ({exc}); run '
+            f'`{repair}`'
+        )
+    return None
+
+
+def _unfinished_note(plan, reason: str) -> str:
+    return (
+        f'acceleration unfinished: {reason}; the installation kept its '
+        f'safe active profile. Repair: `{_repair(plan)}`'
+    )
+
+
+def record_unfinished(plan, reason: str) -> str | None:
+    """Record that ``plan``'s acceleration did not finish and the installation
+    kept its safe profile. Returns the unfinished note, with any error from
+    writing the record."""
+    import datetime as _dt
+
+    from daecore.inference import profile as execution_profile
+
+    current = execution_profile.active_profile()
+    safe_profile = (
+        current.profile
+        if current.provenance == 'record'
+        else execution_profile.FLOOR_PROFILE
+    )
+    record_error = _record(
+        plan,
+        safe_profile,
+        reason=plan.selection_reason,
+        unfinished={
+            'profile': plan.profile_id,
+            'reason': reason[:500],
+            'repair': _repair(plan),
+            'recorded_at': _dt.datetime.now(_dt.UTC).isoformat(),
+        },
+    )
+    note = _unfinished_note(plan, reason)
+    return note if record_error is None else f'{note}; {record_error}'
+
+
+def apply_plan(plan, *, defer_unfinished: list[str] | None = None) -> str | None:
     """Establish the resolved execution profile; ``None`` on success.
 
     A non-``None`` return is the acceleration-unfinished note: the core
@@ -12,56 +100,17 @@ def apply_plan(plan) -> str | None:
     resolved-but-unfinished target with its one exact repair command, and the
     install verdict reports partial rather than ready. Never raises and never
     fails the install.
+
+    A setup reads any profile record as models that passed their check. A
+    caller that still has to check the models on the safe profile therefore
+    passes ``defer_unfinished``: it collects an unfinished outcome's reason
+    instead of writing its record, and the caller writes it with
+    :func:`record_unfinished` once the models pass.
     """
     from daecore.inference import profile as execution_profile
-    from daecore.inference.hardware import inspect_runtime_identity
     from daecore.operations.runtime import yield_operation_admission
 
     if plan.action not in ('record', 'activate', 'unfinished'):
-        return None
-    # Repeating the request this plan resolved is the exact repair.
-    repair = f'daecore setup --accelerator {plan.requested_mode}'
-
-    def _record(profile, *, reason: str, unfinished: dict | None = None) -> str | None:
-        try:
-            from daecore.daemon.runtime import current_target
-
-            target = current_target()
-            try:
-                realized_mode, runtime_version = inspect_runtime_identity(sys.executable)
-            except Exception as exc:  # noqa: BLE001 - unfinished state stays honest
-                if unfinished is None:
-                    return (
-                        f'active ONNX runtime could not be verified ({exc}); '
-                        f'run `{repair}`'
-                    )
-                runtime_version = 'unverified'
-            else:
-                if realized_mode != profile.mode:
-                    return (
-                        f'active runtime realizes {realized_mode!r}, not the '
-                        f'resolved {profile.mode!r} profile; run '
-                        f'`{repair}`'
-                    )
-            execution_profile.write_activation(
-                requested_mode=plan.requested_mode,
-                requested_source=plan.requested_source,
-                profile=profile,
-                runtime_target=str(target) if target is not None else None,
-                onnx_runtime_version=runtime_version,
-                selection_reason=reason,
-                verification_detail=(
-                    'install recorded the resolved profile'
-                    if unfinished is None
-                    else 'accelerated setup did not complete; safe profile retained'
-                ),
-                acceleration_unfinished=unfinished,
-            )
-        except Exception as exc:  # noqa: BLE001 - the note carries the repair
-            return (
-                f'execution-profile record was not written ({exc}); run '
-                f'`{repair}`'
-            )
         return None
 
     if plan.action == 'record':
@@ -69,34 +118,15 @@ def apply_plan(plan) -> str | None:
         if profile is None:
             return (
                 f'resolved profile {plan.profile_id!r} is not registered; run '
-                f'`{repair}`'
+                f'`{_repair(plan)}`'
             )
-        return _record(profile, reason=plan.selection_reason)
+        return _record(plan, profile, reason=plan.selection_reason)
 
     def _unfinished(reason: str) -> str | None:
-        import datetime as _dt
-
-        note = (
-            f'acceleration unfinished: {reason}; the installation kept its '
-            f'safe active profile. Repair: `{repair}`'
-        )
-        current = execution_profile.active_profile()
-        safe_profile = (
-            current.profile
-            if current.provenance == 'record'
-            else execution_profile.FLOOR_PROFILE
-        )
-        record_error = _record(
-            safe_profile,
-            reason=plan.selection_reason,
-            unfinished={
-                'profile': plan.profile_id,
-                'reason': reason[:500],
-                'repair': repair,
-                'recorded_at': _dt.datetime.now(_dt.UTC).isoformat(),
-            },
-        )
-        return note if record_error is None else f'{note}; {record_error}'
+        if defer_unfinished is None:
+            return record_unfinished(plan, reason)
+        defer_unfinished.append(reason)
+        return _unfinished_note(plan, reason)
 
     if plan.action == 'unfinished':
         return _unfinished(plan.notice or 'execution-profile resolution failed')

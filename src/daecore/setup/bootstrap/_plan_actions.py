@@ -15,8 +15,10 @@ from daecore.setup.bootstrap.types import (
 )
 
 
-def apply_models(plan: RuntimeConfigPlan, commands: InstallCommands) -> int:
-    """Prepare the exact approved model ids without reloading configuration."""
+def apply_models(plan: RuntimeConfigPlan, commands: InstallCommands, *, memory_wait, on_failure) -> int:
+    """Prepare the exact approved model ids without reloading configuration.
+    ``memory_wait`` is how long a check refused for memory may wait, and
+    ``on_failure`` receives each model's failure with its cause and fix."""
     stale = planning._validate_runtime_config_plan(plan)
     if stale:
         term.step('fail', 'Runtime config is stale', detail=stale, stream=sys.stderr)
@@ -26,6 +28,8 @@ def apply_models(plan: RuntimeConfigPlan, commands: InstallCommands) -> int:
             args,
             config_override=plan.config,
             connected=True,
+            memory_wait=memory_wait,
+            on_failure=on_failure,
         ),
         argparse.Namespace(config=None),
     )

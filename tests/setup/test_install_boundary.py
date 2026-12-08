@@ -230,10 +230,11 @@ def test_model_command_result_is_reported_through_the_applied_plan(
     )
     calls = []
 
-    def prepare_models(args, *, config_override, connected):
+    def prepare_models(args, *, config_override, connected, memory_wait, on_failure):
         calls.append(config_override)
         assert args.config is None
         assert connected is True
+        assert memory_wait.seconds is not None, 'an unattended setup must end its wait for memory by itself'
         if isinstance(command_result, Exception):
             raise command_result
         return command_result
@@ -258,3 +259,88 @@ def test_model_command_result_is_reported_through_the_applied_plan(
         assert "missing command argument" in capsys.readouterr().err
     elif command_result is not None and type(command_result) is not int:
         assert "returned unexpected type" in capsys.readouterr().err
+
+
+def test_a_failed_model_check_puts_its_cause_and_fix_on_the_receipt(project, monkeypatch):
+    # The closing fix addresses the cause, not only the command to run again.
+    import sys
+
+    from daecore.inference.model_preparation import PREPARE_FAILED, RolePrepareOutcome
+    from daecore.setup.bootstrap.receipt import render_completion
+    monkeypatch.setattr('daecore.daemon.runtime.current_target', lambda: Path(sys.prefix))
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.verify_runtime_provider", lambda *_a, **_kw: (True, "CPU")
+    )
+    monkeypatch.setattr(
+        "daecore.inference.hardware.inspect_runtime_identity",
+        lambda *_a: ("cpu", "test-runtime"),
+    )
+
+    def prepare_models(args, *, config_override, connected, memory_wait, on_failure):
+        on_failure(RolePrepareOutcome('reranker', PREPARE_FAILED, 'not enough free memory: needs 432 MiB, 325 MiB free',
+                                      remedy='close other programs that use memory'))
+        return 1
+
+    intent = replace(
+        options(project),
+        commands=replace(unreachable_install_commands(), prepare_models=prepare_models),
+        skip=frozenset({"refresh", "doctor"}),
+    )
+    with term.lifecycle("install test", stream=io.StringIO()) as flow:
+        plan = install.prepare_install(intent, flow=flow)
+        try:
+            result = install.apply_install(plan, flow=flow)
+        finally:
+            plan.close()
+    models = next(step for step in result.steps if step.name == "models")
+    assert (models.status, models.note) == ("failed", "not enough free memory: needs 432 MiB, 325 MiB free")
+    assert result.readiness.retry_command == (
+        "close other programs that use memory, then run daecore setup --skip doctor --skip refresh --host codex --yes")
+    screen = io.StringIO()
+    render_completion(plan, result, stream=screen, home=project)
+    lines = [line.strip() for line in screen.getvalue().splitlines()]
+    assert any("Models" in line and line.endswith("not enough free memory: needs 432 MiB, 325 MiB free")
+               for line in lines), lines
+    assert "fix: " + result.readiness.retry_command in lines
+
+
+@pytest.mark.parametrize(("yes", "terminal", "proven", "bounded"), [
+    (False, True, False, False),
+    (False, False, False, True),
+    (True, True, False, True),
+    (False, True, True, True),
+])
+def test_only_a_person_at_the_terminal_gets_a_model_wait_without_a_limit(
+    project, monkeypatch, yes, terminal, proven, bounded,
+):
+    # Someone watching can stop a wait for memory; an unattended run must end by itself. So must a later
+    # setup, whose models passed before: its running service can hold the memory, which waiting never frees.
+    import sys
+    monkeypatch.setattr('daecore.daemon.runtime.current_target', lambda: Path(sys.prefix))
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.verify_runtime_provider", lambda *_a, **_kw: (True, "CPU")
+    )
+    monkeypatch.setattr(
+        "daecore.inference.hardware.inspect_runtime_identity",
+        lambda *_a: ("cpu", "test-runtime"),
+    )
+    waits = []
+
+    def prepare_models(args, *, config_override, connected, memory_wait, on_failure):
+        waits.append(memory_wait)
+        return 0
+
+    intent = replace(
+        options(project),
+        commands=replace(unreachable_install_commands(), prepare_models=prepare_models),
+        skip=frozenset({"setup", "refresh", "doctor"}),
+    )
+    with term.lifecycle("install test", stream=io.StringIO()) as flow:
+        plan = install.prepare_install(intent, flow=flow)
+        try:
+            monkeypatch.setattr(sys.stdin, 'isatty', lambda: terminal, raising=False)
+            install.apply_install(replace(plan, options=replace(plan.options, yes=yes), models_proven=proven),
+                                  flow=flow)
+        finally:
+            plan.close()
+    assert [wait.seconds is not None for wait in waits] == [bounded]

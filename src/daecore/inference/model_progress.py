@@ -71,11 +71,46 @@ def prepare_or_refuse(config, *, rerun: str, stream, collect, capacity, require_
     )
 
 
+class _RoleReport:
+    """What a role's row hears from preparation: each wait, then the outcome."""
+
+    def __init__(self, show_wait):
+        self.outcomes: list = []
+        self._show_wait = show_wait
+
+    def __call__(self, outcome) -> None:
+        self.outcomes.append(outcome)
+
+    def waiting(self, refusal) -> None:
+        self._show_wait(_waiting_note(refusal))
+
+
+def _is_terminal(stream) -> bool:
+    try:
+        return bool(stream.isatty())
+    except (AttributeError, ValueError):
+        return False
+
+
+def _waiting_note(refusal) -> str:
+    """The row's words while a check waits out a temporary refusal: for
+    memory, what is free against what the check needs."""
+    from daecore.inference.model_preparation import memory_kind
+    from daecore.term.rendering import measured
+
+    if not refusal.capacity_refused:
+        return 'Waiting for other model work'
+    need, free = refusal.evidence.required_bytes, refusal.evidence.available_bytes
+    figures = f' · {measured(free, need, unit="bytes")}' if need and free is not None else ''
+    return f'Waiting for free {memory_kind(refusal)}{figures}'
+
+
 def _staging_note(
-    task, bundle, stop: threading.Event, note_lock: threading.Lock,
+    task, bundle, stop: threading.Event, note_lock: threading.Lock, waiting: list,
 ) -> None:
     """Show the bytes staged so far as the row's bar while a bundle stages: a
-    lower bound, so the bar never runs ahead of the download.
+    lower bound, so the bar never runs ahead of the download. Once the bytes
+    are there the row says what the check is doing, or what it waits for.
 
     ``note_lock`` serializes each note against the observer's final
     ``task.stop`` — the walk below can outlast a bounded join, and a note
@@ -115,7 +150,7 @@ def _staging_note(
                 if done < total:
                     task.measure(done, total, unit='bytes')
                 else:
-                    task.set_note('Checking files and running a model test')
+                    task.set_note(waiting[0] or 'Checking files and running a model test')
         except Exception:  # noqa: BLE001 — progress is cosmetic; a note fault
             continue       # must never spray a traceback into live output
 
@@ -152,8 +187,9 @@ def model_preparation_observer(config, *, rerun: str):
     bar while the bundle stages, ending in the glyph the outcome earned —
     ``✓`` ready, ``▲`` documented degradation, ``✗`` failure. A degraded role
     must never render as a failed one: the ▲ row IS the honest record. A
-    refused folder follows its row with the path and a fix ending in
-    ``rerun``, the command that prepares the models again."""
+    check that waits for memory says so on its row while it waits. A refused
+    folder, or a check that never got its memory, follows its row with a fix
+    ending in ``rerun``, the command that prepares the models again."""
     from daecore import term
     from daecore.inference.model_preparation import PREPARE_DEGRADED, PREPARE_READY
 
@@ -167,19 +203,35 @@ def model_preparation_observer(config, *, rerun: str):
                 bundle = None
             stop = threading.Event()
             note_lock = threading.Lock()
+            waiting: list = [None]
+
+            def show_wait(note: str) -> None:
+                with note_lock:
+                    first = waiting[0] is None
+                    waiting[0] = note
+                    if not stop.is_set():
+                        task.set_note(note)
+                # Output that is not a live terminal shows no row until the
+                # check ends, so it gets one line when the wait begins. The
+                # line is lasting: inside a command's flow, captured output
+                # keeps no passing row.
+                if first and not _is_terminal(sys.stdout):
+                    term.step('info', note, persistent=True, stream=sys.stdout)
+
             ticker = None
             if bundle is not None:
                 ticker = threading.Thread(
                     target=_staging_note,
-                    args=(task, bundle, stop, note_lock),
+                    args=(task, bundle, stop, note_lock, waiting),
                     name=f'daecore-models-progress-{role}',
                     daemon=True,
                 )
                 ticker.start()
-            reported: list = []
+            report = _RoleReport(show_wait)
+            reported = report.outcomes
             failure = None
             try:
-                yield reported.append
+                yield report
             except BaseException as exc:
                 failure = exc
                 raise

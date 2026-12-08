@@ -25,8 +25,12 @@ from daecore.setup.bootstrap.types import (
 
 def _freeze_install_dependencies(
     nodes: tuple[str, ...],
+    *,
+    models_proven: bool,
 ) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    """Freeze only edges whose endpoints exist in this selected plan."""
+    """Freeze only edges whose endpoints exist in this selected plan. On an
+    installation whose models already passed, the agents' files and agent
+    memory do not wait for this run's model check."""
     selected = set(nodes)
     return tuple(
         (
@@ -35,6 +39,7 @@ def _freeze_install_dependencies(
                 dependency
                 for dependency in _INSTALL_NODE_DEPENDENCIES.get(node, ())
                 if dependency in selected
+                and not (models_proven and dependency == 'models' and node in _FIRST_MODELS_GATE)
             ),
         )
         for node in nodes
@@ -463,11 +468,17 @@ def _refresh_install_plan_currentness(
         return False, f'index currentness could not be proven: {term.reason(exc)}', None
 
 
+# The models are part of Daecore: no agent is connected and no agent memory
+# is synced until they pass their check, so an agent never reaches a Daecore
+# that cannot search. An installation with an execution-profile record has
+# passed that check before, so there a later setup keeps working on the
+# agents' files whatever this run's check finds.
+_FIRST_MODELS_GATE = ('setup', 'native-memory')
 _INSTALL_NODE_DEPENDENCIES: dict[str, tuple[str, ...]] = {
     'filesystem': (),
-    'native-memory': ('filesystem',),
+    'native-memory': ('filesystem', 'models'),
     'models': ('filesystem',),
-    'setup': ('filesystem',),
+    'setup': ('filesystem', 'models'),
     'refresh': ('models',),
     'daemon+mcp': ('models', 'setup', 'refresh', 'native-memory'),
     'doctor': ('daemon+mcp',),
@@ -622,7 +633,11 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
     nodes += ('daemon+mcp',)
     if 'doctor' in selected_steps:
         nodes += ('doctor',)
-    dependencies = _freeze_install_dependencies(nodes)
+    from daecore.inference.profile import active_profile
+
+    # The record is written only once the models pass their check.
+    models_proven = active_profile().provenance == 'record'
+    dependencies = _freeze_install_dependencies(nodes, models_proven=models_proven)
     from daecore.setup.record import record_path
 
     plan = InstallPlan(
@@ -638,6 +653,7 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
         nodes=nodes,
         dependencies=dependencies,
         existing_setup=file_probe.path_is_file(record_path()) and orphan_manifest is None,
+        models_proven=models_proven,
     )
     return plan
 

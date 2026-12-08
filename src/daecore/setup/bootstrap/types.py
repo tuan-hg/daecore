@@ -261,6 +261,8 @@ class InstallPlan:
     dependencies: tuple[tuple[str, tuple[str, ...]], ...] = ()
     # Pre-apply host ownership evidence guides onboarding copy, not readiness.
     existing_setup: bool = False
+    # An execution-profile record exists: the models passed their check on an earlier run.
+    models_proven: bool = False
 
     def close(self) -> None:
         """Release source copies after cancellation, failure, or consumption."""

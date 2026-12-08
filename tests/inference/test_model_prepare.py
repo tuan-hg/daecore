@@ -13,6 +13,7 @@ from daecore.inference.model_preparation import (
     PREPARE_DEGRADED,
     PREPARE_FAILED,
     PREPARE_READY,
+    MemoryWait,
     prepare_models,
 )
 
@@ -444,3 +445,194 @@ def test_removed_classifier_is_not_prepared_or_reenabled_by_model_repair(model_h
     assert result.state == PREPARE_READY and result.servable
     assert [row.role for row in result.roles] == ['embedder', 'reranker']
     assert read_installation() == state
+
+
+class _Clock:
+    """A clock the wait reads and advances, so no test waits for real."""
+
+    def __init__(self):
+        self.now, self.slept = 0.0, []
+
+    def read(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+    def wait(self, seconds, interval=5.0):
+        return MemoryWait(seconds=seconds, interval=interval, clock=self.read, sleep=self.sleep)
+
+
+def _memory_refusal(available=340_787_200, required=452_984_832):
+    from daecore.inference.failures import AcceleratorError, FailureEvidence
+
+    return AcceleratorError(
+        'gpu_memory_insufficient', provider='CPUExecutionProvider', operation='batch admission',
+        detail=f'Available budget: {available} bytes; required: {required} bytes.',
+        evidence=FailureEvidence(stage='admission', scope='request', available_bytes=available, required_bytes=required))
+
+
+def test_a_check_refused_for_memory_waits_and_passes_on_a_later_try(
+    model_home, config, monkeypatch, prepared_model_ownership,
+):
+    # Other programs' memory use is temporary: a refused check is tried again
+    # instead of failing the installation on its first refusal.
+    attempts = []
+
+    def refused_twice(model_id):
+        attempts.append(model_id)
+        if len(attempts) < 3:
+            raise _memory_refusal()
+
+    clock = _Clock()
+    monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
+    monkeypatch.setattr(prepare_mod, 'prepare_reranker', refused_twice)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None,
+                            memory_wait=clock.wait(180.0))
+    assert result.state == PREPARE_READY
+    assert len(attempts) == 3
+    assert clock.slept == [5.0, 5.0]
+
+
+def test_a_memory_refusal_that_outlasts_the_wait_fails_in_plain_words(model_home, config, monkeypatch):
+    attempts = []
+
+    def always_refused(model_id):
+        attempts.append(model_id)
+        raise _memory_refusal()
+
+    clock = _Clock()
+    monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
+    monkeypatch.setattr(prepare_mod, 'prepare_reranker', always_refused)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None,
+                            memory_wait=clock.wait(20.0))
+    reranker = result.roles[1]
+    assert reranker.state == PREPARE_FAILED
+    assert reranker.detail == 'not enough free memory: needs 432 MiB, 325 MiB free'
+    assert reranker.remedy == 'close other programs that use memory'
+    # Four waits of five seconds reach the bound; the try after them is the last.
+    assert clock.slept == [5.0] * 4 and len(attempts) == 5
+
+
+def test_an_unbounded_wait_keeps_trying_until_the_check_passes(
+    model_home, config, monkeypatch, prepared_model_ownership,
+):
+    attempts = []
+
+    def refused_for_a_long_time(model_id):
+        attempts.append(model_id)
+        if len(attempts) <= 200:
+            raise _memory_refusal()
+
+    clock = _Clock()
+    monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
+    monkeypatch.setattr(prepare_mod, 'prepare_reranker', refused_for_a_long_time)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None,
+                            memory_wait=clock.wait(None))
+    assert result.state == PREPARE_READY
+    assert len(clock.slept) == 200
+
+
+def test_a_failure_that_is_not_temporary_never_waits(model_home, config, monkeypatch):
+    def boom(model_id):
+        raise RuntimeError('digest mismatch')
+
+    clock = _Clock()
+    monkeypatch.setattr(prepare_mod, 'prepare_embedder', boom)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None,
+                            memory_wait=clock.wait(180.0))
+    assert result.state == PREPARE_FAILED
+    assert clock.slept == []
+
+
+def test_the_observer_is_told_about_each_wait(model_home, config, monkeypatch, prepared_model_ownership):
+    attempts = []
+
+    def refused_once(model_id):
+        attempts.append(model_id)
+        if len(attempts) == 1:
+            raise _memory_refusal()
+
+    class _Report:
+        def __init__(self):
+            self.waits, self.outcomes = [], []
+
+        def __call__(self, outcome):
+            self.outcomes.append(outcome)
+
+        def waiting(self, refusal):
+            self.waits.append((refusal.code, refusal.evidence.available_bytes, refusal.evidence.required_bytes))
+
+    reports = {}
+
+    @contextlib.contextmanager
+    def observe(role, detail):
+        reports[role] = _Report()
+        yield reports[role]
+
+    clock = _Clock()
+    monkeypatch.setattr(prepare_mod, 'prepare_embedder', refused_once)
+    monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
+    prepare_models(config, observe=observe, collect=CacheCollectionReport,
+                   require_mapping=lambda _reranker: None, memory_wait=clock.wait(180.0))
+    assert reports['embedder'].waits == [('gpu_memory_insufficient', 340_787_200, 452_984_832)]
+    assert reports['embedder'].outcomes[0].state == PREPARE_READY
+    assert reports['reranker'].waits == []
+
+
+@pytest.mark.usefixtures('classifier_installed')
+def test_the_optional_classifier_never_waits_without_a_limit(
+    model_home, config, monkeypatch, prepared_model_ownership,
+):
+    # Someone at the terminal gets an unlimited wait for the two required
+    # models; the classifier degrades instead of holding setup open for ever.
+    def always_refused():
+        raise _memory_refusal()
+
+    clock = _Clock()
+    monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
+    monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
+    monkeypatch.setattr(prepare_mod, 'prepare_classifier', always_refused)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None,
+                            memory_wait=clock.wait(None))
+    assert result.roles[2].state == PREPARE_DEGRADED
+    assert sum(clock.slept) == MemoryWait().seconds
+
+
+def test_the_wait_is_counted_from_the_first_refusal_not_from_the_download(
+    model_home, config, monkeypatch, prepared_model_ownership,
+):
+    # A first install downloads for minutes before its check can be refused;
+    # that time must not use up the wait.
+    clock = _Clock()
+    attempts = []
+
+    def downloads_then_is_refused_once(model_id):
+        attempts.append(model_id)
+        if len(attempts) == 1:
+            clock.now += 600.0
+            raise _memory_refusal()
+
+    monkeypatch.setattr(prepare_mod, 'prepare_embedder', downloads_then_is_refused_once)
+    monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None,
+                            memory_wait=clock.wait(180.0))
+    assert result.state == PREPARE_READY
+    assert clock.slept == [5.0]
+
+
+def test_a_refusal_that_is_not_about_memory_never_waits_without_a_limit(model_home, config, monkeypatch):
+    # Waiting for memory has an end a person controls; a queue that never
+    # clears does not, so it keeps the bounded wait even for someone watching.
+    from daecore.inference.failures import AcceleratorError
+
+    def queue_never_clears(model_id):
+        raise AcceleratorError('gpu_queue_timeout', provider='CPUExecutionProvider', operation='session construction')
+
+    clock = _Clock()
+    monkeypatch.setattr(prepare_mod, 'prepare_embedder', queue_never_clears)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None,
+                            memory_wait=clock.wait(None))
+    assert result.state == PREPARE_FAILED
+    assert sum(clock.slept) == MemoryWait().seconds

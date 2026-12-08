@@ -158,6 +158,18 @@ def test_embedder_failure_fails_the_run_with_the_detail_and_retry(capsys):
     assert captured.err == ''
 
 
+def test_a_failed_role_is_handed_to_the_caller_with_its_cause(capsys):
+    from daecore.cli.commands.models import cmd_models_prepare
+    failures = []
+    with ExitStack() as stack:
+        embedder, _reranker, _classifier = _prepare_patches(stack)
+        embedder.side_effect = RuntimeError('network down')
+        rc = cmd_models_prepare(argparse.Namespace(), on_failure=failures.append)
+    assert rc == exit_codes.FAILED
+    assert [(outcome.role, outcome.state) for outcome in failures] == [('embedder', 'failed')]
+    assert 'network down' in failures[0].detail
+
+
 @pytest.mark.usefixtures('classifier_installed')
 def test_provider_unavailable_reranker_exits_degraded_not_ok(capsys):
     from daecore.cli.commands.models import cmd_models_prepare

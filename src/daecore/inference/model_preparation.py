@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import contextlib
 import math
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +33,26 @@ PREPARE_FAILED = "failed"
 MODEL_PREPARATION_HEADROOM_BYTES = 1024 * 1024
 
 _STATE_SEVERITY = {PREPARE_READY: 0, PREPARE_DEGRADED: 1, PREPARE_FAILED: 2}
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryWait:
+    """How long one model's check waits for memory or model work to free up.
+
+    A refusal for memory is temporary: the budget counts other programs'
+    highest use of the last minute, so a refused check often passes once that
+    minute is over. ``seconds`` bounds the wait for one model, counted from
+    its first refusal, and defaults to three of those minutes. ``None`` lets a
+    required model wait for memory until its check passes or the person stops
+    the command, which only a run with someone at the terminal asks for; the
+    optional classifier and a refusal that is not about memory keep the
+    default bound. The check is tried again every ``interval`` seconds.
+    """
+
+    seconds: float | None = 180.0
+    interval: float = 5.0
+    clock: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], None] = time.sleep
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +101,30 @@ class PrepareResult:
                 and all(outcome.state == PREPARE_READY
                         or (outcome.role == 'reranker' and outcome.state == PREPARE_DEGRADED)
                         for outcome in self.roles))
+
+
+def memory_kind(exc) -> str:
+    """Whose memory a model failure is about, in the screen's words."""
+    from daecore.inference.hardware import CPU_PROVIDER
+
+    return 'memory' if exc.provider == CPU_PROVIDER else 'GPU memory'
+
+
+def _memory_refusal(exc: Exception) -> tuple[str, str] | None:
+    """A refusal for memory in the screen's words: what the check needs
+    against what is free, and the change that clears it. The error's own text
+    names providers and operations, which serve logs and agents. Sizes are
+    worded here, in whole MiB, because this module may not import the
+    terminal: an update reuses a model check only while the code the check
+    imports is unchanged, and screen code must not count as that code."""
+    from daecore.inference.failures import AcceleratorError
+
+    if not (isinstance(exc, AcceleratorError) and exc.capacity_refused):
+        return None
+    kind = memory_kind(exc)
+    need, free = exc.evidence.required_bytes, exc.evidence.available_bytes
+    figures = f': needs {need >> 20:,} MiB, {free >> 20:,} MiB free' if need and free is not None else ''
+    return f'not enough free {kind}{figures}', f'close other programs that use {kind}'
 
 
 def _probe_embedder(instance, *, expected_dim: int | None = None) -> None:
@@ -387,7 +433,8 @@ def _null_observe(role: str, detail: str):
     yield lambda outcome: None
 
 
-def prepare_models(config, *, observe=None, collect, require_mapping) -> PrepareResult:
+def prepare_models(config, *, observe=None, collect, require_mapping,
+                   memory_wait: MemoryWait | None = None) -> PrepareResult:
     """Prepare every configured role; report what actually happened.
 
     THE preparation orchestration: setup and update both run their roles
@@ -404,7 +451,14 @@ def prepare_models(config, *, observe=None, collect, require_mapping) -> Prepare
     detail)`` must return a context manager entered around that role's work,
     whose value is called with the final :class:`RolePrepareOutcome` before
     exit. No exception escapes into the observer — classification into
-    outcomes happens here, once.
+    outcomes happens here, once. When that value has a ``waiting`` method it
+    also receives the refusal behind each wait below.
+
+    A check refused for memory, or because other model work holds the queue,
+    is temporary by the error's own account, so the role waits and tries
+    again for as long as ``memory_wait`` allows before the refusal counts as
+    its failure. A refusal for memory then reads as what the check needs
+    against what is free, with the change that clears it.
 
     ``collect`` runs cache collection once this runtime's ownership is
     recorded. Collection must know the runtimes that runtime custody selects,
@@ -413,11 +467,14 @@ def prepare_models(config, *, observe=None, collect, require_mapping) -> Prepare
     raises when no packaged relevance mapping reads its scores; retrieval owns
     that catalog, so it arrives bound the same way."""
     from daecore.classifier.installation import installed
+    from daecore.inference.failures import AcceleratorError
     from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
     from daecore.private_files import ControlCustodyError, custody_refusal
     from daecore.storage.index import model_policy
 
     observe = observe or _null_observe
+    wait = memory_wait or MemoryWait()
+    bounded = wait.seconds if wait.seconds is not None else MemoryWait().seconds
     classifier_requested = installed()
 
     def result_for(outcomes, *, cache=None):
@@ -432,22 +489,45 @@ def prepare_models(config, *, observe=None, collect, require_mapping) -> Prepare
     )
     outcomes: list[RolePrepareOutcome] = []
 
-    def _run(role: str, detail: str, work, classify_failure) -> RolePrepareOutcome:
+    def _run(role: str, detail: str, work, classify_failure, *, optional=False) -> RolePrepareOutcome:
         with observe(role, detail) as report:
-            try:
-                work()
-                outcome = RolePrepareOutcome(role, PREPARE_READY, detail)
-            except Exception as exc:  # noqa: BLE001 — the outcome record carries the evidence
+            # The wait is measured from the first refusal: the download before
+            # it can take minutes and must not use the wait up.
+            refused_at = None
+            while True:
+                waiting = False
                 try:
-                    outcome = classify_failure(exc)
-                except Exception:  # noqa: BLE001 — a broken classifier must not
-                    # mask the original failure or leave `outcome` unbound
-                    outcome = RolePrepareOutcome(
-                        role, PREPARE_FAILED, f'{detail}: {exc}'
-                    )
-                if isinstance(exc, ControlCustodyError):
-                    problem, remedy = custody_refusal(exc)
-                    outcome = RolePrepareOutcome(role, outcome.state, problem, exc.path, remedy)
+                    work()
+                    outcome = RolePrepareOutcome(role, PREPARE_READY, detail)
+                except Exception as exc:  # noqa: BLE001 — the outcome record carries the evidence
+                    if isinstance(exc, AcceleratorError) and exc.temporary:
+                        refused_at = wait.clock() if refused_at is None else refused_at
+                        # Only memory a person can free, for a model Daecore
+                        # cannot run without, is worth a wait without a limit.
+                        limit = wait.seconds if exc.capacity_refused and not optional else bounded
+                        waiting = limit is None or wait.clock() - refused_at < limit
+                    if waiting:
+                        announce = getattr(report, 'waiting', None)
+                        if announce is not None:
+                            announce(exc)
+                    else:
+                        try:
+                            outcome = classify_failure(exc)
+                        except Exception:  # noqa: BLE001 — a broken classifier must not
+                            # mask the original failure or leave `outcome` unbound
+                            outcome = RolePrepareOutcome(
+                                role, PREPARE_FAILED, f'{detail}: {exc}'
+                            )
+                        if isinstance(exc, ControlCustodyError):
+                            problem, remedy = custody_refusal(exc)
+                            outcome = RolePrepareOutcome(role, outcome.state, problem, exc.path, remedy)
+                        elif (refusal := _memory_refusal(exc)) is not None:
+                            outcome = RolePrepareOutcome(role, outcome.state, refusal[0], remedy=refusal[1])
+                if not waiting:
+                    break
+                # Outside the handler: the refused attempt's error, and what
+                # it still references, is released before the wait.
+                wait.sleep(wait.interval)
             report(outcome)
         outcomes.append(outcome)
         return outcome
@@ -478,10 +558,13 @@ def prepare_models(config, *, observe=None, collect, require_mapping) -> Prepare
 
     _run('reranker', reranker, lambda: require_mapping(prepare_reranker(reranker)), _classify_reranker)
     if classifier_requested:
+        # Daecore runs without its optional classifier, so this check never
+        # waits without a limit: it degrades once the bounded wait is over.
         _run(
             'classifier', 'classifier', prepare_classifier,
             lambda exc: RolePrepareOutcome('classifier', PREPARE_DEGRADED,
                                            f'check failed ({exc}); labeling is degraded'),
+            optional=True,
         )
     prepared = result_for(outcomes)
     if prepared.state == PREPARE_FAILED:
@@ -579,11 +662,13 @@ __all__ = [
     "PREPARE_DEGRADED",
     "PREPARE_FAILED",
     "PREPARE_READY",
+    "MemoryWait",
     "PlannedTransfer",
     "PreparePlan",
     "PrepareResult",
     "RolePrepareOutcome",
     "lease_prepared_models",
+    "memory_kind",
     "preparation_plan",
     "prepare_classifier",
     "prepare_embedder",

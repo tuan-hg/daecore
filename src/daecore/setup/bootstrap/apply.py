@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import daecore.setup.bootstrap.fs_safety as fs_safety
 import daecore.setup.bootstrap.native_memory as native_memory
@@ -37,6 +37,8 @@ class _StepOutcome:
     # Keep an acceleration note even if a later command exits via SystemExit.
     rc: int = 1
     acceleration_note: str | None = None
+    # Each failed model's outcome, with its cause and the change that clears it.
+    failures: list = field(default_factory=list)
 
 
 class _InstallApplication:
@@ -141,6 +143,10 @@ class _InstallApplication:
             and (self.plan.refresh is None or self.plan.refresh.action == 'no-work')
         )
         self.activated_during_models = False
+        # An activation that did not finish before the models, recorded once they pass.
+        self.deferred_unfinished: list[str] = []
+        # What clears a failed model check, when its cause names one.
+        self.failure_remedy: str | None = None
 
     def _execute_step(self, name: str):
         if self.on_step is not None:
@@ -223,10 +229,14 @@ class _InstallApplication:
                 )
             if unmet:
                 return StepResult(name=name, status='skipped', rc=4, note='. '.join(unmet))
+        cause = outcome.failures[0] if outcome.failures and outcome.rc != 0 else None
+        if cause is not None:
+            self.failure_remedy = cause.remedy
         return StepResult(
             name=name,
             status='ok' if outcome.rc == 0 else 'failed',
             rc=outcome.rc,
+            note=cause.detail if cause is not None else '',
         )
 
     def _run_models(self, outcome: _StepOutcome):
@@ -243,7 +253,13 @@ class _InstallApplication:
         else:
             # A failed activation retains the existing safe profile.
             # Its models must actually prepare before readiness proceeds.
-            outcome.rc = plan_actions.apply_models(self.plan.runtime_config, self.opts.commands)
+            outcome.rc = plan_actions.apply_models(self.plan.runtime_config, self.opts.commands,
+                                                   memory_wait=self._memory_wait(),
+                                                   on_failure=outcome.failures.append)
+        if self.deferred_unfinished and outcome.rc in (0, exit_codes.PARTIAL):
+            # Only now may a record say the models passed on the safe profile.
+            outcome.acceleration_note = acceleration.record_unfinished(self.plan.accelerator,
+                                                                       self.deferred_unfinished[-1])
         if (
             self.plan.accelerator.action not in ('activate', 'unfinished')
             and outcome.rc in (0, exit_codes.PARTIAL)
@@ -251,6 +267,18 @@ class _InstallApplication:
             outcome.acceleration_note = acceleration.apply_plan(
                 self.plan.accelerator,
             )
+
+    def _memory_wait(self):
+        """How long a model check refused for memory may wait. On a first
+        setup a person at the terminal sees the wait and can stop it, so it
+        has no limit. An unattended run keeps the bounded default and ends by
+        itself, and so does a setup of an installation whose models already
+        passed: its running service can hold the memory the check needs, and
+        that never frees by waiting."""
+        from daecore.inference.model_preparation import MemoryWait
+
+        attended_first_setup = not self.opts.yes and sys.stdin.isatty() and not self.plan.models_proven
+        return MemoryWait(seconds=None) if attended_first_setup else MemoryWait()
 
     def _activate_before_models(self, outcome: _StepOutcome):
         stale = planning._validate_runtime_config_plan(self.plan.runtime_config)
@@ -271,7 +299,8 @@ class _InstallApplication:
         from daecore.security.key_material import bootstrap_master
         bootstrap_master(config=self.plan.runtime_config.config)
         self.activated_during_models = True
-        outcome.acceleration_note = acceleration.apply_plan(self.plan.accelerator)
+        outcome.acceleration_note = acceleration.apply_plan(self.plan.accelerator,
+                                                            defer_unfinished=self.deferred_unfinished)
 
     def _run_host_setup(self):
         setup_plan = self.plan.setup
@@ -321,6 +350,12 @@ class _InstallApplication:
                 self.on_step(STEP_LABELS[name], result)
 
     def _apply_native_memory(self):
+        blockers = planning._blocked_install_dependencies(self.plan, 'native-memory', self.results)
+        if blockers:
+            self.results.append(StepResult(name='native-memory', status='blocked', rc=1,
+                                           note=f'blocked by prerequisite: {", ".join(blockers)}'))
+            _print_step_blocked('native-memory', blockers)
+            return
         if self.on_step is not None:
             self.on_step('Connecting agent memory')
         native_outcome = native_memory._apply_native_memory_plan(self.plan.native_memory, config=self.plan.runtime_config.config)
@@ -418,6 +453,9 @@ class _InstallApplication:
                 install_transaction_id=install_transaction_id,
             )
         )
+        if self.failure_remedy and readiness.retry_command and readiness.status == 'failed':
+            # The fix addresses the cause before it names the command to run again.
+            readiness = replace(readiness, retry_command=f'{self.failure_remedy}, then run {readiness.retry_command}')
         if not any(result.name == 'daemon+mcp' for result in self.results):
             daemon_ok = (
                 readiness.status in {'ready', 'memory-ready'}
