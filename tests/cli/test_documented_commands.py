@@ -1,5 +1,5 @@
-"""The documentation names only commands and options the CLI has, lists every host guide, gives agents one setup prompt
-and marks collapsed sections."""
+"""The documentation names only commands and options the CLI has, lists every host guide and every agent tool, gives
+agents one setup prompt and marks collapsed sections."""
 from __future__ import annotations
 
 import re
@@ -113,6 +113,16 @@ def test_every_host_guide_is_listed_where_readers_choose_a_host():
     assert len(guides) >= 8
     assert [name for name in guides if f'(integrations/{name})' not in index] == []
     assert [name for name in guides if f'/docs/integrations/{name})' not in readme] == []
+
+
+def test_the_readme_names_every_agent_tool():
+    """The README lists the tools by the job each does; one it leaves out is one readers never learn of."""
+    from daecore.operations.registry import MCP_ENTRYPOINT_OPERATION_TYPES
+
+    readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+    assert [name for name in sorted(MCP_ENTRYPOINT_OPERATION_TYPES)
+            if f'[`{name}`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#{name})'
+            not in readme] == []
 
 
 def test_every_host_guide_follows_the_shared_layout():
