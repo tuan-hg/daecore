@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 import daecore
+from daecore import term
 from daecore.setup import uninstall  # noqa: E402
 from tests._helpers.install_commands import unreachable_install_commands
 from tests.term.shape import closing_verdicts
@@ -584,7 +585,7 @@ def test_recovery_receipt_survives_uninstall_lifecycle(
     assert rc == 1
     assert 'Prior uninstall recovery applied' in rendered
     assert 'interrupted uninstall staging was rolled back' in rendered
-    assert sum(v.startswith('Failed —') for v in closing_verdicts(rendered)) == 1
+    assert sum(v.startswith('Uninstall did not finish —') for v in closing_verdicts(rendered)) == 1
 
 
 def test_cmd_uninstall_purge_refused_home_is_not_wiped(tmp_path, monkeypatch):
@@ -942,7 +943,7 @@ def test_cmd_uninstall_default_reduces_and_writes_manifest(tmp_path, monkeypatch
         'final-state-verified',
     }.issubset(transaction.completed_steps)
     out = capsys.readouterr().out
-    assert 'recoverable memory bundle retained' in out
+    assert closing_verdicts(out) == ['Removed from this device — Only your encrypted memory remains in this folder']
     # Only a completed purge removes the lock files.
     from daecore.lifecycle_gate import lifecycle_lock_path
 
@@ -1174,7 +1175,7 @@ def test_purge_finishes_what_home_moves_left_while_the_home_is_still_whole(tmp_p
     assert rc == 0, 'a folder a file in use kept is named, and the purge still completes'
     assert seen == [(True, True)]
     said = _said(capsys)
-    assert f"Old folder in purge plan — Daecore's files left where the home was before a move {old}" in said
+    assert f"Old folder {old} {term.glyph('·', sys.stdout)} Daecore's files left where the home was before a move" in said
     assert f"{busy} still holds Daecore's files (a file is open in another program); delete it once" in said
     assert 'moves-finished' not in read_uninstall_transaction().completed_steps
 
@@ -1192,12 +1193,14 @@ def test_purge_preview_names_what_home_moves_left_and_removes_nothing(tmp_path, 
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path, dry_run=True))
 
     assert rc == 0 and removals == []
-    said = _said(capsys)
-    assert f"Old folder in purge plan — Daecore's files left where the home was before a move {old}" in said
-    assert f'Old folder in purge plan — a copy an undone home move set aside; removed only if unchanged {kept}' in said
+    said, dot = _said(capsys), term.glyph('·', sys.stdout)
+    assert f"Old folder {old} {dot} Daecore's files left where the home was before a move" in said
+    assert f'Old folder {kept} {dot} a copy an undone home move set aside; removed only if unchanged' in said
 
 
 def test_the_purge_prompt_names_the_folder_the_home_moved_from(tmp_path, monkeypatch):
+    """The question names every folder it deletes: it is asked on stderr, and the review above it on
+    stdout may be redirected."""
     from daecore import approval
     from daecore.cli.commands import setup as setup_commands
     from daecore.daemon.relocation.retirement import LeftFolder
@@ -1209,6 +1212,7 @@ def test_the_purge_prompt_names_the_folder_the_home_moved_from(tmp_path, monkeyp
                         approval.ApprovalDecision(approval.ApprovalStatus.DECLINED, 'declined'))
 
     assert setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=False, tmp=tmp_path)) != 0
+    assert f'Delete Daecore and all memory in {home}?' in prompts[0]
     assert f"It also deletes Daecore's files from {old}, where the home was before a move." in prompts[0]
     assert (home / '.keystore').is_dir()
 
@@ -1397,7 +1401,7 @@ def test_cmd_uninstall_purge_corrupt_home_identity_refuses_before_mutation(
     out = capsys.readouterr().out
     assert rc == 1
     assert 'Key custody' in out
-    assert 'nothing was removed' in out
+    assert closing_verdicts(out) == ['Uninstall did not finish — Nothing was removed']
     assert home.exists()
     assert (home / 'projects' / 'default' / 'store.enc').exists()
 
@@ -1431,25 +1435,48 @@ def test_cmd_uninstall_purge_keychain_failure_fails_run(tmp_path, monkeypatch, c
     assert lifecycle_lock_path().is_file()
 
 
-def test_cmd_uninstall_default_confirm_abort_removes_nothing(
-    tmp_path, monkeypatch, capsys,
-):
+@pytest.mark.parametrize(('terminal', 'closing'), [
+    (True, 'Cancelled — Nothing was removed'),
+    (False, 'Uninstall did not finish — Nothing was removed'),
+], ids=['answered-no', 'no-terminal'])
+def test_cmd_uninstall_default_confirm_abort_removes_nothing(tmp_path, monkeypatch, capsys, terminal, closing):
+    """Answering no cancels; with no terminal to ask on and no --yes, the row says how to approve."""
     from daecore.cli.commands import setup as setup_commands
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     _stub_bundle_proof(monkeypatch)
+    monkeypatch.setattr(sys, 'stdin', types.SimpleNamespace(isatty=lambda: terminal))
     monkeypatch.setattr('builtins.input', lambda prompt='': 'n')
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=False, tmp=tmp_path))
     assert rc != 0
     assert (home / 'index.db.gen-0001').exists()  # aborted before any removal
     assert (home / 'projects' / 'default' / 'store.enc').exists()
-    out = capsys.readouterr().out
-    closing = closing_verdicts(out)
-    assert len(closing) == 1
-    assert closing[0].startswith(
-        'Failed — Destructive intent was not confirmed; nothing was removed',
-    )
-    assert 'aborted' not in out
+    captured = capsys.readouterr()
+    assert closing_verdicts(captured.out) == [closing]
+    assert ('pass --yes to proceed' in captured.err) is not terminal
+    assert 'aborted' not in captured.out
+
+
+@pytest.mark.parametrize('dry_run', [False, True], ids=['question', 'preview'])
+def test_uninstall_says_what_goes_and_what_stays_before_it_asks(tmp_path, monkeypatch, capsys, dry_run):
+    """The person decides from a short review above the question, and a preview shows the same review."""
+    from daecore import approval
+    from daecore.cli.commands import setup as setup_commands
+
+    home = _make_home(tmp_path)
+    _stub_stopped_daemon(monkeypatch, home)
+    _stub_bundle_proof(monkeypatch, record_count=1204)
+    shown = []
+    monkeypatch.setattr(approval, 'approve_binary', lambda **_kwargs: shown.append(_said(capsys)) or
+                        approval.ApprovalDecision(approval.ApprovalStatus.DECLINED))
+
+    setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=False, tmp=tmp_path, dry_run=dry_run))
+
+    review = shown[0] if not dry_run else _said(capsys)
+    assert "Removes Daecore's runtime, search index, models, settings and backups" in review
+    assert 'Keeps your memory: 1,204 records, encrypted, for a later `daecore setup`' in review
+    assert len(shown) == (0 if dry_run else 1)
+    assert (home / 'index.db.gen-0001').exists()
 
 
 def test_uninstall_refuses_before_mutation_when_daemon_stop_is_not_proven(
@@ -1809,7 +1836,7 @@ def _stub_stopped_daemon(monkeypatch, home: Path) -> None:
 
 
 @pytest.mark.parametrize('purge', [False, True], ids=['uninstall', 'purge'])
-def test_cmd_uninstall_leaves_only_its_running_runtime_to_the_waiting_launcher(tmp_path, monkeypatch, purge):
+def test_cmd_uninstall_leaves_only_its_running_runtime_to_the_waiting_launcher(tmp_path, monkeypatch, capsys, purge):
     from daecore.cli.commands import setup as setup_commands
     from daecore.daemon.uninstall_transaction import read_uninstall_transaction
     from daecore.relay_support.environment import REMOVE_HOME_EXIT, REMOVE_RUNTIME_EXIT
@@ -1833,6 +1860,8 @@ def test_cmd_uninstall_leaves_only_its_running_runtime_to_the_waiting_launcher(t
     assert transaction.phase == 'complete'
     # Neither step may read as done while the runtime is still there, or a recovery would skip it.
     assert not {'home-reduced', 'home-removed'} & set(transaction.completed_steps)
+    # Nor may the verdict: the folder still holds the runtime when it prints.
+    assert closing_verdicts(capsys.readouterr().out)[0].endswith('once this command exits')
     if purge:
         assert transaction.disposition == 'purged'
         assert [entry.name for entry in home.iterdir()] == ['runtime']

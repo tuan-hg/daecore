@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from daecore import exit_codes
+from daecore import exit_codes, term
 from daecore.cli.commands.setup import cmd_uninstall
 from daecore.setup.hosts import host_integration
 from daecore.setup.uninstall import (
@@ -427,10 +428,10 @@ def test_cmd_uninstall_default_preserves_memory_and_shows_receipt(
     store = fake_home / '.daecore' / 'projects' / 'default' / 'store.enc'
     assert store.exists(), 'default uninstall must preserve the memory store'
     out = capsys.readouterr().out
-    assert 'recoverable memory bundle retained' in out
+    assert 'Only your encrypted memory remains in this folder' in out
     assert 'pipx uninstall daecore' in out
     assert out.count('Removing Daecore') == 1
-    assert sum(v.startswith('Complete —') for v in closing_verdicts(out)) == 1
+    assert sum(v.startswith('Removed from this device —') for v in closing_verdicts(out)) == 1
 
 
 def test_cmd_uninstall_stops_running_daemon_first(fake_home, monkeypatch):
@@ -608,6 +609,21 @@ def test_cmd_uninstall_dry_run_never_stops_daemon(fake_home, monkeypatch):
     assert rc == exit_codes.OK
 
 
+def test_uninstall_review_counts_the_agent_files_it_changes_and_names_one_it_leaves(fake_home, monkeypatch, capsys):
+    """The review's rows come from the real plan: every seeded agent file with Daecore's entry counts,
+    and a whole file without Daecore's ownership line is named, because uninstall leaves it."""
+    paths = _seed_install(fake_home)
+    paths['cursor_hook'].write_text("'use strict';\n", encoding='utf-8')
+    _never_stop_daemon(monkeypatch)
+
+    assert cmd_uninstall(_uninstall_args(dry_run=True)) == exit_codes.OK
+
+    said = ' '.join(capsys.readouterr().out.split())
+    assert f"Agents Daecore's connection, from {len(paths) - 1} files" in said
+    assert (f"Left in place {paths['cursor_hook']} {term.glyph('·', sys.stdout)} "
+            'no Daecore ownership line, so it stays') in said
+
+
 def test_cmd_uninstall_purge_declined_keeps_home(fake_home, monkeypatch):
     _seed_install(fake_home)
     _never_stop_daemon(monkeypatch)
@@ -734,7 +750,7 @@ def test_cmd_uninstall_purge_dry_run_needs_no_confirmation(
     assert (fake_home / '.daecore').exists()
     rendered = capsys.readouterr().out
     assert 'approval:' not in rendered
-    assert 'dry-run remained write-free' in rendered
+    assert 'Preview complete' in rendered and 'Nothing was removed' in rendered
     assert 'artifact(s) unwired' not in rendered
     assert 'system removed' not in rendered
     assert 'purged — store, keys, and manifest removed' not in rendered

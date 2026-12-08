@@ -981,34 +981,39 @@ def relocate_preview():
 
 
 def uninstall():
-    """`daecore uninstall`, which keeps memory. Its notices are typed here from the removal step's wording."""
-    from daecore.cli.commands.setup import _render_uninstall_notice
+    """`daecore uninstall`, which keeps memory: what goes and what stays, its one question answered, then the
+    receipt. Its notices are typed here from the removal step's wording."""
+    from daecore.cli.commands import setup as command
     from daecore.setup.uninstall_types import UninstallNotice
 
     home = r'C:\Users\person\.daecore'
+    files = [SimpleNamespace(target_path=Path(name), planned_status='removed', planned_detail='')
+             for name in ('.claude.json', 'CLAUDE.md', 'config.toml', 'AGENTS.md')]
     notices = [('ok', 'Stop Daecore', 'Daecore stopped'),
                ('ok', 'Host wiring', '4 artifacts unwired'),
                ('ok', 'System removed', '9 paths — runtime, index, model caches, config/registry, backups'),
                ('ok', 'Memory bundle', rf'preserved — 1,204 records at {home}\projects'),
                ('ok', 'Keychain', 'preserved — bundle stays decryptable'),
                ('ok', 'Uninstall result', 'uninstalled')]
-    with term.lifecycle(f'Removing Daecore · memory stays in {home}', stream=sys.stdout) as flow:
-        flow.stage('resolved', 'Resolved uninstall plan', detail='4 host items; standard uninstall')
-        flow.stage('preflight', 'Reviewing safety and blast radius', detail='passed; no mutation performed')
-        flow.stage('approval', 'Confirming destructive intent', detail='interactive confirmation')
-        flow.approval_granted(detail='interactive approval granted')
-        flow.stage('apply', 'Entering uninstall exclusion',
-                   detail='Daecore and host hooks stay stopped while files are removed')
+    with command._uninstall_flow(home, dry_run=False, purge=False) as flow:
+        flow.stage('resolved', 'Planning the removal')
+        flow.stage('preflight', 'Checking what is safe to remove')
+        command._review_uninstall(files, purge=False, record_count=1204, key_plan=None, moves_left=())
+        flow.stage('approval', 'Approve removal')
+        command._confirm_uninstall(purge=False, home_path=home, assume_yes=False, confirm_purge=None,
+                                   dry_run=False, input_fn=_answer_yes)
+        flow.approval_granted(detail='you answered yes')
+        flow.stage('apply', 'Removing Daecore', detail='Daecore stays stopped until this finishes')
         for level, label, detail in notices:
-            _render_uninstall_notice(UninstallNotice(level, label, detail))
-        _render_uninstall_notice(UninstallNotice(
+            command._render_uninstall_notice(UninstallNotice(level, label, detail))
+        command._render_uninstall_notice(UninstallNotice(
             'info', 'Memory kept', 'a later `daecore setup` adopts it; other workspaces were de-registered',
             persistent=True))
-        _render_uninstall_notice(UninstallNotice(
+        command._render_uninstall_notice(UninstallNotice(
             'info', 'Daecore command', 'removed once this command exits; if it stays, run `pipx uninstall daecore`',
             persistent=True))
-        flow.stage('verify', 'Verifying destructive final state', detail='exit=0')
-        flow.finish('complete', detail='uninstalled')
+        flow.stage('verify', 'Checking nothing was left behind')
+        flow.finish('complete', detail='only your encrypted memory remains in this folder once this command exits')
 
 
 def help_all():

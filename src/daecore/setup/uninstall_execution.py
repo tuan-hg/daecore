@@ -393,15 +393,16 @@ def _run_under_exclusion(
                     transaction.transaction_id,
                     reason='uninstall apply or final verification failed',
                 )
+            runtime_left = apply_rc == exit_codes.OK and applied.runtime_left
+            # The launcher removes the runtime this process runs on once it exits.
             result_detail = (
-                'Daecore home and memory removed' if purge and apply_rc == 0
-                else 'installation removed; recoverable memory bundle retained'
-                if apply_rc == 0 else 'post-uninstall checks found remaining state'
+                ("Daecore home and memory removed; the folder itself goes once this command exits"
+                 if runtime_left else 'Daecore home and memory removed') if purge and apply_rc == 0
+                else 'only your encrypted memory remains in this folder'
+                + (' once this command exits' if runtime_left else '')
+                if apply_rc == 0 else 'the final check found something left behind'
             )
-            return types.UninstallResult(
-                apply_rc == exit_codes.OK, result_detail,
-                runtime_left=apply_rc == exit_codes.OK and applied.runtime_left,
-            )
+            return types.UninstallResult(apply_rc == exit_codes.OK, result_detail, runtime_left=runtime_left)
         except Exception as exc:  # noqa: BLE001 - journal keeps post-commit state recoverable
             _retain_failed_transaction(transaction, exc)
             if lock_fault(exc) is not None:

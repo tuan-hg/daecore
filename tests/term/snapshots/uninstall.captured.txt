@@ -1,7 +1,13 @@
 Removing Daecore · memory stays in C:\Users\person\.daecore
-  · Confirming destructive intent — interactive approval granted
+
+  Removes  Daecore's runtime, search index, models, settings and backups
+   Agents  Daecore's connection, from 4 files
+    Keeps  your memory: 1,204 records, encrypted, for a later `daecore setup`
+
+Remove Daecore from this device? Your memory stays. [y/N] y
+  · Approve removal — you answered yes
   · Memory kept — a later `daecore setup` adopts it; other workspaces were de-registered
   · Daecore command — removed once this command exits; if it stays, run `pipx uninstall daecore`
 
-✓ Complete · <t>
-  Uninstalled
+✓ Removed from this device · <t>
+  Only your encrypted memory remains in this folder once this command exits

@@ -82,8 +82,8 @@ class RemovalExecution:
 
     def _stop_daemon(self):
         if self.dry_run:
-            self.notify('skip', 'Stop Daecore', detail='dry-run', error_stream=False)
-        elif 'daemon-stopped' in self.completed:
+            return None  # A preview stops nothing; its review says what uninstall would do.
+        if 'daemon-stopped' in self.completed:
             self.notify('skip', 'Stop Daecore', detail='already completed', error_stream=False)
         else:
             stop_status, stop_detail = stop_daemon(self.system_home)

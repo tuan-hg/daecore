@@ -197,10 +197,12 @@ class LifecycleFlow:
     that runs past a second.
     """
 
-    def __init__(self, title: str | None, *, stream=None, started: float | None = None) -> None:
+    def __init__(self, title: str | None, *, stream=None, started: float | None = None,
+                 verdicts: dict[str, str] | None = None) -> None:
         self.title = safe_text(title) if title else None
         self._s = _resolve(stream)
         self._started = started
+        self._verdicts = dict(verdicts or {})
         try:
             self._tty = bool(self._s.isatty())
         except Exception:  # noqa: BLE001 - unknown streams use captured form
@@ -489,7 +491,8 @@ class LifecycleFlow:
         beneath it as a sentence. A flow without one (restart, enable, disable)
         closes with a single result line, the verdict with ``detail`` beside
         it, while the row holds it; a terminal too narrow moves the detail
-        beneath, as for a titled flow.
+        beneath, as for a titled flow. Without ``title`` the verdict is the
+        flow's own word for ``status``, when it was given one.
         """
         if self._finished:
             return
@@ -497,6 +500,7 @@ class LifecycleFlow:
         try:
             status = safe_text(status)
             detail = safe_text(detail) if detail is not None else None
+            title = title if title is not None else self._verdicts.get(status)
             title = safe_text(title) if title is not None else None
             if status in {'complete', 'ready', 'memory-ready'}:
                 self.complete_stage()
@@ -586,13 +590,15 @@ def cancelled(note: str = '', *, stream=None) -> None:
     _emit_text(s, '\n' + '\n'.join(lines) + '\n')
 
 
-def lifecycle(title: str, *, stream=None, started: float | None = None) -> LifecycleFlow:
+def lifecycle(title: str, *, stream=None, started: float | None = None,
+              verdicts: dict[str, str] | None = None) -> LifecycleFlow:
     """Create the connected staged-flow register for one foreground verb.
 
     ``started`` is an earlier ``time.monotonic()`` reading, for a receipt
-    rendered after the work it times.
+    rendered after the work it times. ``verdicts`` maps a closing status, such
+    as ``complete`` or ``failed``, to the command's own verdict words.
     """
-    return LifecycleFlow(title, stream=stream, started=started)
+    return LifecycleFlow(title, stream=stream, started=started, verdicts=verdicts)
 
 
 class ChildFlow:

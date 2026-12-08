@@ -9,7 +9,6 @@ and its autodetect-scaffold helpers were removed accordingly.
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 
 from daecore import term
 from daecore.cli import data
@@ -56,70 +55,66 @@ def cmd_setup(args):
     return run_from_args(args, commands=commands)
 
 
-def _confirm_uninstall(
-    *,
-    purge: bool,
-    home_path: Path,
-    moved_from: tuple[Path, ...],
-    assume_yes: bool,
-    confirm_purge: str | None,
-    dry_run: bool,
-):
-    """Interactive gate for `daecore uninstall`; return an exit code to abort
-    or None to proceed. Both paths are destructive now — the default removes
-    the whole system and keeps only the decryptable memory bundle; `--purge`
-    additionally destroys that bundle plus the OS-keychain entries, and
-    Daecore's files in any folder the home moved from."""
-    from daecore import exit_codes
+def _confirm_uninstall(*, purge: bool, home_path, moved_from=(), assume_yes: bool, confirm_purge: str | None,
+                       dry_run: bool, input_fn=None):
+    """Ask uninstall's one question, beneath the review of what goes and what
+    stays. `--purge` asks for the typed word PURGE, and unattended it needs
+    `--confirm-purge PURGE` as well as `--yes`. The purge question names every
+    folder it deletes itself, because it is asked on stderr and the review
+    above it is on stdout, which may be redirected. ``input_fn`` stands in for
+    the person's answer, for previews and tests."""
     from daecore.approval import approve_binary, approve_typed_intent
 
+    if not assume_yes:
+        term.emit_line('', stream=sys.stderr)  # The question stands apart from the review above it.
     if purge:
-        old = ''.join(f' It also deletes Daecore\'s files from {path}, where the home was before a move.'
+        old = ''.join(f" It also deletes Daecore's files from {path}, where the home was before a move."
                       for path in moved_from)
-        decision = approve_typed_intent(
-            prompt=(
-                f'daecore uninstall --purge will PERMANENTLY delete the entire '
-                f'Daecore home {home_path} INCLUDING the encrypted memory store '
-                'and its keys, and remove this home\'s OS-keychain entries.'
-                f'{old} Nothing of this home survives. This cannot be undone.'
-            ),
+        return approve_typed_intent(
+            prompt=f'Delete Daecore and all memory in {home_path}? This cannot be undone.{old}',
             expected_token='PURGE',
             assume_yes=assume_yes,
             supplied_token=confirm_purge,
             dry_run=dry_run,
-            required_invocation=(
-                'daecore uninstall --purge --yes --confirm-purge PURGE'
-            ),
+            required_invocation='daecore uninstall --purge --yes --confirm-purge PURGE',
             stream=sys.stderr,
+            input_fn=input_fn,
         )
-        if decision.approved:
-            return None
-        term.step(
-            'fail', 'Purge approval refused', detail=decision.detail,
-            stream=sys.stderr,
-        )
-        return decision.exit_code
-
-    prompt = (
-        'daecore uninstall will remove this entire Daecore installation — host '
-        'wiring, the side-by-side runtime, the index, model caches, config/registry, and '
-        'backups — keeping ONLY the encrypted memory bundle for a later `daecore setup` '
-        'to adopt. Proceed? [y/N] '
-    )
-    decision = approve_binary(
-        prompt=prompt.removesuffix(' [y/N] '),
+    return approve_binary(
+        prompt='Remove Daecore from this device? Your memory stays.',
         assume_yes=assume_yes,
         dry_run=dry_run,
         stream=sys.stderr,
+        input_fn=input_fn,
     )
-    if decision.approved:
-        return None
-    if decision.detail:
-        term.step(
-            'fail', 'Uninstall approval refused', detail=decision.detail,
-            stream=sys.stderr,
-        )
-    return exit_codes.FAILED
+
+
+def _review_uninstall(items, *, purge: bool, record_count: int | None, key_plan, moves_left) -> None:
+    """What uninstall removes and keeps, in short, before its question and as
+    a preview's answer. Anything unusual shows in full: an agent file Daecore
+    will not touch, the system keychain's entries and old folders a purge
+    deletes."""
+    rows = [('Removes', 'everything in this folder: your memory, its keys and Daecore' if purge
+             else "Daecore's runtime, search index, models, settings and backups")]
+    changing = sum(item.planned_status == 'removed' for item in items)
+    if changing:
+        rows.append(('Agents', f"Daecore's connection, from {term.count(changing, 'file')}"))
+    dot = term.glyph('·', sys.stdout)
+    # Planning skips only a whole file whose ownership line does not name Daecore's owner.
+    rows.extend(('Left in place', f'{item.target_path} {dot} no Daecore ownership line, so it stays')
+                for item in items if item.planned_status == 'skip')
+    keychain = sum(1 for target in key_plan.targets if target.external) if key_plan is not None else 0
+    if keychain:
+        rows.append(('Keychain', f"{term.count(keychain, 'entry', 'entries')} for this folder"))
+    rows.extend(('Old folder', f'{folder.path} {dot} ' + (
+        "Daecore's files left where the home was before a move" if folder.moved_from
+        else 'a copy an undone home move set aside; removed only if unchanged')) for folder in moves_left)
+    if purge:
+        rows.append(('Keeps', 'nothing: this cannot be undone'))
+    else:
+        records = f"{term.count(record_count, 'record')}, " if record_count is not None else ''
+        rows.append(('Keeps', f'your memory: {records}encrypted, for a later `daecore setup`'))
+    term.panel('', rows, stream=sys.stdout)
 
 
 def cmd_uninstall(args):
@@ -145,18 +140,24 @@ def cmd_uninstall(args):
     return _render_uninstall_lifecycle(args)
 
 
+def _uninstall_flow(system_home, *, dry_run: bool, purge: bool):
+    """Uninstall's screen: its title and its verdicts in plain words."""
+    if dry_run:
+        return term.lifecycle(f'Checking what uninstalling would remove from {system_home}', stream=sys.stdout,
+                              verdicts={'complete': 'Preview complete', 'failed': 'Preview did not finish'})
+    title = (f'Removing Daecore and all memory in {system_home}' if purge
+             else f'Removing Daecore · memory stays in {system_home}')
+    return term.lifecycle(title, stream=sys.stdout,
+                          verdicts={'complete': 'Removed from this device', 'failed': 'Uninstall did not finish'})
+
+
 def _render_uninstall_lifecycle(args):
     """Run the already-admitted uninstall handler with one visible lifecycle."""
 
     from daecore.paths import home
 
-    if getattr(args, 'dry_run', False):
-        title = f'Checking what uninstalling would remove from {home()}'
-    elif getattr(args, 'purge', False):
-        title = f'Removing Daecore and all memory in {home()}'
-    else:
-        title = f'Removing Daecore · memory stays in {home()}'
-    with term.lifecycle(title, stream=sys.stdout) as flow:
+    with _uninstall_flow(home(), dry_run=bool(getattr(args, 'dry_run', False)),
+                         purge=bool(getattr(args, 'purge', False))) as flow:
         rc = _cmd_uninstall(args, flow=flow)
         if not flow.finished:
             flow.finish(
@@ -252,104 +253,36 @@ def _cmd_uninstall(args, *, flow):
     try:
         items = resolve_uninstall_plan(build_uninstall_plan())
     except (SetupError, ValueError) as exc:
-        term.step('fail', 'Uninstall refused', detail=str(exc), stream=sys.stderr)
-        flow.finish('failed', detail='uninstall plan refused; nothing changed')
-        return exit_codes.FAILED
-    flow.stage(
-        'resolved',
-        'Resolved uninstall plan',
-        detail=f'{term.count(len(items), "host item")}; '
-               f'{"purge" if purge else "standard uninstall"}',
-    )
+        return _refused(flow, [('Uninstall refused', str(exc))], stream=sys.stderr)
+    flow.stage('resolved', 'Planning the removal')
     planning_failures = validate_uninstall_plan(items)
     if planning_failures:
-        flow.stage('preflight', 'Validating host unwiring plan', detail='refused')
-        for failure in planning_failures:
-            term.step(
-                'fail',
-                str(failure.item.target_path),
-                detail=failure.detail,
-                stream=sys.stderr,
-            )
-        flow.finish(
-            'failed',
-            detail='host unwiring intent is ambiguous or unsafe; nothing was removed',
-        )
-        return exit_codes.FAILED
+        return _refused(flow, [(str(failure.item.target_path), failure.detail) for failure in planning_failures],
+                        stream=sys.stderr)
 
     frozen_key_plan = plan_key_deletion(home=system_home) if purge else None
     if frozen_key_plan is not None and frozen_key_plan.refused:
-        flow.stage('preflight', 'Checking keychain and blast radius', detail='refused')
-        term.step(
-            'fail', 'Key custody',
-            detail=f'{frozen_key_plan.refusal} Nothing was removed.',
-            stream=sys.stdout,
-        )
-        flow.finish(
-            'failed',
-            detail='key-custody preflight refused purge; nothing was removed',
-        )
-        return exit_codes.FAILED
+        return _refused(flow, [('Key custody', frozen_key_plan.refusal)])
     if (
         frozen_key_plan is not None
         and frozen_key_plan.requires_credential_backend
         and not credential_backend_available()
     ):
-        flow.stage('preflight', 'Checking keychain and blast radius', detail='refused')
-        term.step(
-            'fail', 'Credential store',
-            detail=(
-                'This purge includes an operating-system credential entry, '
-                'but the credential store is not responding. Nothing was '
-                'removed. Repair the credential store and retry.'
-            ),
-            stream=sys.stdout,
-        )
-        flow.finish(
-            'failed',
-            detail='credential-store preflight refused purge; nothing was removed',
-        )
-        return exit_codes.FAILED
+        return _refused(flow, [('Credential store', 'This purge includes an operating-system credential entry, '
+                                                    'but the credential store is not responding. Repair the '
+                                                    'credential store and retry.')])
 
     frozen_system_home_safety = None
-    home_refusals: list[tuple[str, str]] = []
     reduction_refusal = preflight_home_reduction(system_home)
     if reduction_refusal is not None:
-        home_refusals.append(('system home', reduction_refusal))
-    if home_refusals:
-        flow.stage('preflight', 'Planning home cleanup', detail='refused')
-        for label, refusal in home_refusals:
-            term.step(
-                'fail',
-                f'{label} preflight',
-                detail=f'{refusal}. Nothing was removed.',
-                stream=sys.stdout,
-            )
-        flow.finish(
-            'failed',
-            detail='home preflight refused uninstall; nothing was removed',
-        )
-        return exit_codes.FAILED
+        return _refused(flow, [('Home check', reduction_refusal)])
     try:
         frozen_system_home_safety = freeze_home_safety(
             system_home,
             include_stores=purge,
         )
     except OSError as exc:
-        flow.stage('preflight', 'Checking home identity', detail='refused')
-        term.step(
-            'fail', 'Home preflight',
-            detail=(
-                f'Could not freeze destructive filesystem identity: '
-                f'{term.reason(exc)}. Nothing was removed.'
-            ),
-            stream=sys.stdout,
-        )
-        flow.finish(
-            'failed',
-            detail='home identity could not be frozen; nothing was removed',
-        )
-        return exit_codes.FAILED
+        return _refused(flow, [('Home check', f'could not record which files are there: {term.reason(exc)}')])
 
     # Freeze every recovery-relevant value before approval. This is an
     # in-memory intent only: the external journal is not written until after
@@ -363,17 +296,7 @@ def _cmd_uninstall(args, *, flow):
         try:
             frozen_bundle_proof = prove_bundle_adoptable(system_home)
         except (OSError, RuntimeError, ValueError) as exc:
-            flow.stage('preflight', 'Proving the preserved memory bundle', detail='refused')
-            term.step(
-                'fail', 'Memory bundle',
-                detail=f'{exc}. Nothing was removed.',
-                stream=sys.stdout,
-            )
-            flow.finish(
-                'failed',
-                detail='the memory bundle could not be proved adoptable',
-            )
-            return exit_codes.FAILED
+            return _refused(flow, [('Memory bundle', f'a later setup could not adopt it: {exc}')])
     try:
         frozen_home_id = (
             frozen_bundle_proof.home_id
@@ -383,13 +306,7 @@ def _cmd_uninstall(args, *, flow):
             else home_identity(create=False, home=system_home)
         )
     except Exception as exc:  # noqa: BLE001 - unknown custody cannot authorize destruction
-        flow.stage('preflight', 'Checking home identity', detail='refused')
-        term.step(
-            'fail', 'Home identity', detail=f'{exc}. Nothing was removed.',
-            stream=sys.stdout,
-        )
-        flow.finish('failed', detail='home identity is not trustworthy')
-        return exit_codes.FAILED
+        return _refused(flow, [('Home identity', str(exc))])
     frozen_record_count = (
         frozen_bundle_proof.record_count
         if frozen_bundle_proof is not None
@@ -430,89 +347,40 @@ def _cmd_uninstall(args, *, flow):
             )
         ),
     )
-    flow.stage(
-        'preflight',
-        'Reviewing safety and blast radius',
-        detail='passed; no mutation performed',
-    )
-    if purge and frozen_key_plan is not None:
-        external_count = sum(
-            1 for target in frozen_key_plan.targets if target.external
-        )
-        local_count = len(frozen_key_plan.targets) - external_count
-        term.step(
-            'info',
-            'Key material in purge plan',
-            detail=(
-                f'{term.count(local_count, "home-local item")}, '
-                f'{term.count(external_count, "credential-store item")}'
-            ),
-            stream=sys.stdout,
-        )
+    # Every read-only check has passed: show what goes and what stays, then ask.
+    flow.stage('preflight', 'Checking what is safe to remove')
     moves_left = _left_by_moves() if purge else ()
-    for folder in moves_left:
-        term.step(
-            'info', 'Old folder in purge plan',
-            detail=("Daecore's files left where the home was before a move" if folder.moved_from
-                    else 'a copy an undone home move set aside; removed only if unchanged'),
-            path=str(folder.path), stream=sys.stdout,
-        )
+    _review_uninstall(items, purge=purge, record_count=frozen_record_count, key_plan=frozen_key_plan,
+                      moves_left=moves_left)
 
-    # Confirmation follows complete read-only preflight. `--yes` only answers
-    # the ordinary binary question; purge's unattended path additionally
-    # requires the exact typed-intent flag. Dry-run records no approval because
-    # it cannot apply the plan.
-    flow.stage(
-        'preflight' if dry_run else 'approval',
-        'Confirming destructive intent',
-        detail=(
-            'dry-run; confirmation not required'
-            if dry_run
-            else '--yes + typed PURGE token' if purge and skip_confirm
-            else 'typed PURGE' if purge
-            else '--yes' if skip_confirm
-            else 'interactive confirmation'
-        ),
-    )
-    rc = _confirm_uninstall(
-        purge=purge,
-        home_path=system_home,
-        moved_from=tuple(folder.path for folder in moves_left if folder.moved_from),
-        assume_yes=skip_confirm,
-        confirm_purge=confirm_purge,
-        dry_run=dry_run,
-    )
-    if rc is not None:
-        flow.finish(
-            'failed',
-            detail='destructive intent was not confirmed; nothing was removed',
-        )
-        return rc
+    # `--yes` only answers the ordinary question; purge's unattended path also
+    # needs the exact typed word. A preview cannot apply the plan, so it asks
+    # nothing and records no approval.
     if not dry_run:
-        flow.approval_granted(
-            detail=(
-                '--yes + typed PURGE token recorded'
-                if purge and skip_confirm
-                else 'typed PURGE matched' if purge
-                else '--yes approval recorded' if skip_confirm
-                else 'interactive approval granted'
-            ),
-        )
+        from daecore.approval import ApprovalStatus
+
+        flow.stage('approval', 'Approve removal')
+        decision = _confirm_uninstall(
+            purge=purge, home_path=system_home,
+            moved_from=tuple(folder.path for folder in moves_left if folder.moved_from),
+            assume_yes=skip_confirm, confirm_purge=confirm_purge, dry_run=dry_run)
+        if decision.status is ApprovalStatus.DECLINED:
+            flow.finish('interrupted', detail='nothing was removed')
+            return decision.exit_code
+        if not decision.approved:
+            _refused(flow, [('Not approved', decision.detail)], stream=sys.stderr)
+            return decision.exit_code
+        flow.approval_granted(detail=(
+            'approved by --yes and --confirm-purge PURGE' if purge and skip_confirm
+            else 'you typed PURGE' if purge
+            else 'approved by --yes' if skip_confirm
+            else 'you answered yes'
+        ))
 
     stale_targets = validate_uninstall_plan(items)
     if stale_targets:
-        for failure in stale_targets:
-            term.step(
-                'fail',
-                'Approved uninstall plan is stale',
-                detail=f'{failure.item.target_path}: {failure.detail}',
-                stream=sys.stderr,
-            )
-        flow.finish(
-            'failed',
-            detail='approved host plan changed; nothing was removed',
-        )
-        return exit_codes.FAILED
+        return _refused(flow, [('Approved uninstall plan is stale', f'{failure.item.target_path}: {failure.detail}')
+                               for failure in stale_targets], stream=sys.stderr)
 
     apply_plan = uninstall_types.ApprovedUninstallPlan(
         items=tuple(items), dry_run=dry_run, purge=purge, system_home=system_home,
@@ -524,26 +392,15 @@ def _cmd_uninstall(args, *, flow):
     )
     # Dry-runs never acquire a lease or write a transaction journal.
     if dry_run:
-        flow.stage(
-            'apply',
-            'Applying uninstall plan',
-            detail='dry-run',
-        )
+        flow.stage('apply', 'Checking what would be removed')
         applied = uninstall_execution.execute_uninstall(
             apply_plan, on_notice=_render_uninstall_notice,
         )
         apply_rc = exit_codes.OK if applied.success else exit_codes.FAILED
-        flow.stage('verify', 'Verifying final state', detail=f'exit={apply_rc}')
-        flow.finish(
-            'complete' if apply_rc == 0 else 'failed',
-            detail='dry-run remained write-free',
-        )
+        flow.finish('complete' if apply_rc == 0 else 'failed', detail='nothing was removed')
         return apply_rc
 
-    flow.stage(
-        'apply', 'Entering uninstall exclusion',
-        detail='Daecore and host hooks stay stopped while files are removed',
-    )
+    flow.stage('apply', 'Removing Daecore', detail='Daecore stays stopped until this finishes')
     from daecore.daemon import runtime
 
     # Read while the runtime that names the command's tool environment is still here.
@@ -559,12 +416,23 @@ def _cmd_uninstall(args, *, flow):
             data.emit(json.dumps(result.refusal, sort_keys=True), stream=sys.stderr)
     apply_rc = exit_codes.OK if result.success else exit_codes.FAILED
     if result.success:
-        flow.stage('verify', 'Verifying destructive final state', detail=f'exit={apply_rc}')
+        flow.stage('verify', 'Checking nothing was left behind')
         _remove_command_last(result, seed, removal_command)
     flow.finish('complete' if result.success else 'failed', detail=result.detail)
     if result.runtime_left:
         return REMOVE_HOME_EXIT if purge else REMOVE_RUNTIME_EXIT
     return apply_rc
+
+
+def _refused(flow, problems, *, stream=None) -> int:
+    """Stop uninstall before anything is removed: each problem's row names its
+    cause, and the verdict says that nothing was removed."""
+    from daecore import exit_codes
+
+    for label, detail in problems:
+        term.step('fail', label, detail=detail, stream=stream or sys.stdout)
+    flow.finish('failed', detail='nothing was removed')
+    return exit_codes.FAILED
 
 
 def _remove_command_last(result, seed, removal_command) -> None:
