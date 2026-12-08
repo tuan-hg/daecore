@@ -197,6 +197,43 @@ def launcher_removal_command() -> str | None:
     return {'uv': 'uv tool uninstall daecore', 'pipx': 'pipx uninstall daecore'}.get(manager)
 
 
+def can_remove_command_in_process() -> bool:
+    """Whether a finished uninstall can remove the `daecore` command itself.
+
+    Any system but Windows deletes the files of a running program, so the
+    uninstall runs the installer's removal and reports its result. Windows
+    refuses, so its launcher does it after the uninstall has exited.
+    """
+    return os.name != 'nt'
+
+
+def remove_launcher_package(seed: Path) -> str | None:
+    """Have the installer remove the `daecore` command now: ``None`` once its
+    tool environment is gone, otherwise why it remains.
+
+    The installer is looked up only in absolute PATH folders outside the
+    environment it removes.
+    """
+    from _daecore_entry import seed_manager
+    from daecore import exception_text
+    from daecore.relay_support.spawn_broker import find_executable
+    from daecore.subprocesses import run_captured
+
+    manager = seed_manager(seed)
+    found = find_executable(manager) if manager is not None else None
+    if found is None or Path(found).resolve().is_relative_to(seed.resolve()):
+        return 'its installer was not found on PATH'
+    command = [found, 'tool', 'uninstall', 'daecore'] if manager == 'uv' else [found, 'uninstall', 'daecore']
+    try:
+        done = run_captured(command, timeout=600)
+    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        return f'{manager} could not run ({exception_text.reason(exc)})'
+    if done.returncode != 0 or file_probe.path_exists(seed, follow_symlinks=False):
+        said = (done.stderr or done.stdout).strip().splitlines()
+        return f'{manager} did not remove it' + (f' ({said[-1]})' if said else '')
+    return None
+
+
 def seed_launcher_executable(launcher_executable: str | Path | None) -> Path | None:
     """The console wrapper to inspect: an explicit one, else the recorded seed's."""
     if launcher_executable is not None:

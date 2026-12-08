@@ -1842,27 +1842,61 @@ def test_cmd_uninstall_leaves_only_its_running_runtime_to_the_waiting_launcher(t
         assert uninstall.read_orphaned_manifest(home) is not None
 
 
-@pytest.mark.parametrize('launcher_removes', [True, False], ids=['launcher-removes', 'person-removes'])
-def test_the_receipt_ends_with_who_removes_the_daecore_command(tmp_path, monkeypatch, capsys, launcher_removes):
-    """The command is the one thing an uninstall leaves; its own row says what happens to it."""
+def _command_removal(monkeypatch, tmp_path, *, in_process: bool, outcome: str | None = None) -> list:
+    """Pin who may remove the `daecore` command, and record each removal asked of the installer."""
+    from daecore.daemon import runtime
+
+    asked = []
+    monkeypatch.setattr(runtime, 'launcher_removal_command', lambda: 'pipx uninstall daecore')
+    monkeypatch.setattr(runtime, 'recorded_seed_venv', lambda *_a: tmp_path / 'seed')
+    monkeypatch.setattr(runtime, 'can_remove_command_in_process', lambda: in_process)
+    monkeypatch.setattr(runtime, 'remove_launcher_package', lambda seed: asked.append(seed) or outcome)
+    return asked
+
+
+@pytest.mark.parametrize(('ending', 'expected'), [
+    ('launcher', 'Daecore command — removed once this command exits; if it stays, run `pipx uninstall daecore`'),
+    ('removed', 'Daecore command removed'),
+    ('failed', 'Daecore command remains — pipx did not remove it'),
+    ('person', 'Daecore command remains'),
+])
+def test_the_receipt_ends_with_what_happened_to_the_daecore_command(tmp_path, monkeypatch, capsys, ending, expected):
+    """The command is the one thing an uninstall leaves; its own row says what happens to it.
+
+    ``launcher`` is the Windows launcher's job after exit; ``removed`` and ``failed`` are systems
+    that delete a running program's files, where the uninstall asks the installer itself.
+    """
     from daecore.cli.commands import setup as setup_commands
 
     home = _make_home(tmp_path)
     _stub_stopped_daemon(monkeypatch, home)
-    if launcher_removes:
+    if ending == 'launcher':
         monkeypatch.setenv('DAECORE_LAUNCHER_REMOVES_COMMAND', '1')
     _run_from_runtime(monkeypatch, home)
-    monkeypatch.setattr('daecore.daemon.runtime.launcher_removal_command', lambda: 'pipx uninstall daecore')
+    asked = _command_removal(monkeypatch, tmp_path, in_process=ending in {'removed', 'failed'},
+                             outcome='pipx did not remove it' if ending == 'failed' else None)
 
     setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
 
     out = capsys.readouterr().out
     assert 'Memory kept — a later `daecore setup` adopts it' in out
-    if launcher_removes:
-        assert 'Daecore command — removed once this command exits; if it stays, run `pipx uninstall daecore`' in out
-        assert 'Daecore command remains' not in out
-    else:
-        assert 'Daecore command remains' in out and 'fix: pipx uninstall daecore' in out
+    assert expected in out
+    assert ('fix: pipx uninstall daecore' in out) is (ending in {'failed', 'person'})
+    assert asked == ([tmp_path / 'seed'] if ending in {'removed', 'failed'} else [])
+
+
+def test_a_failed_uninstall_keeps_the_daecore_command_for_its_retry(tmp_path, monkeypatch, capsys):
+    from daecore.cli.commands import setup as setup_commands
+
+    home = _make_home(tmp_path)
+    _stub_stopped_daemon(monkeypatch, home)
+    _run_from_runtime(monkeypatch, home)
+    asked = _command_removal(monkeypatch, tmp_path, in_process=True)
+    monkeypatch.setattr(uninstall, 'write_orphaned_manifest', lambda *_a, **_kw: (False, 'the disk is full'))
+
+    assert setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path)) == 1
+    assert asked == []
+    assert 'Daecore command' not in capsys.readouterr().out
 
 
 def test_retrying_a_failed_uninstall_leaves_the_runtime_to_the_launcher_again(tmp_path, monkeypatch):

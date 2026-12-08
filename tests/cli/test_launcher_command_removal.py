@@ -25,7 +25,8 @@ from daecore import home_pointer
 from daecore.relay_support import environment
 from tests._helpers.runtime_targets import make_runtime_target
 
-pytestmark = pytest.mark.skipif(sys.platform != 'win32', reason='only the Windows launcher outlives the uninstall')
+windows_only = pytest.mark.skipif(sys.platform != 'win32', reason='only the Windows launcher outlives the uninstall')
+_EXE = '.exe' if os.name == 'nt' else ''
 
 _UNINSTALL = ['C:/tools/uv.exe', 'tool', 'uninstall', 'daecore']
 
@@ -37,6 +38,7 @@ def _installed_runtime(tmp_path):
     home_pointer.record_home(home)
 
 
+@windows_only
 @pytest.mark.parametrize(('verb', 'removal', 'offered'), [
     ('uninstall', _UNINSTALL, True),
     ('uninstall', None, False),  # no installer to ask: the receipt names the command instead
@@ -57,6 +59,7 @@ def test_the_launcher_offers_to_remove_the_command_only_for_an_uninstall_it_can_
     assert (environments[0].get(environment.LAUNCHER_REMOVES_COMMAND) == '1') is offered
 
 
+@windows_only
 @pytest.mark.parametrize(('runtime_left', 'handed'), [(0, True), (1, False)])
 def test_the_command_goes_only_after_the_runtime_is_gone(tmp_path, monkeypatch, runtime_left, handed):
     """A runtime that would not go keeps the command, which the retry it names needs."""
@@ -77,6 +80,7 @@ def test_the_command_goes_only_after_the_runtime_is_gone(tmp_path, monkeypatch, 
     assert (handed_over == [_UNINSTALL]) is handed
 
 
+@windows_only
 def test_a_removal_that_cannot_start_names_the_command_to_run(capsys, monkeypatch):
     monkeypatch.setattr(entry, 'remove_command_after_exit', lambda seed, command: False)
 
@@ -95,6 +99,7 @@ def _seed(root: Path) -> Path:
     return root
 
 
+@windows_only
 @pytest.mark.parametrize('found', ['outside', 'inside', 'missing', 'current-folder', 'relative-entry'])
 def test_only_an_installer_in_an_absolute_path_folder_outside_the_tool_is_asked(tmp_path, monkeypatch, found):
     """A copy inside the environment would hold the files it deletes, and a file in the current
@@ -169,22 +174,24 @@ def _install(installer: str, tmp_path: Path) -> SimpleNamespace:
         from uv import find_uv_bin
 
         uv = find_uv_bin()
-        env = {**os.environ, 'UV_TOOL_DIR': str(tmp_path / 'tools'), 'UV_TOOL_BIN_DIR': str(bin_dir),
-               'UV_CACHE_DIR': str(tmp_path / 'cache'), 'UV_NO_CONFIG': '1',
-               'PATH': os.pathsep.join([str(Path(uv).parent), os.environ['PATH']])}
+        extra = {'UV_TOOL_DIR': str(tmp_path / 'tools'), 'UV_TOOL_BIN_DIR': str(bin_dir),
+                 'UV_CACHE_DIR': str(tmp_path / 'cache'), 'UV_NO_CONFIG': '1',
+                 'PATH': os.pathsep.join([str(Path(uv).parent), os.environ['PATH']])}
         command, venv = [uv, 'tool', 'install', '--offline', '--python', sys.executable], tmp_path / 'tools' / 'daecore'
     else:
         pipx = shutil.which('pipx')
-        env = {**os.environ, 'PIPX_HOME': str(tmp_path / 'pipx'), 'PIPX_BIN_DIR': str(bin_dir),
-               'PIPX_MAN_DIR': str(tmp_path / 'man')}
+        extra = {'PIPX_HOME': str(tmp_path / 'pipx'), 'PIPX_BIN_DIR': str(bin_dir), 'PIPX_MAN_DIR': str(tmp_path / 'man')}
         # A pipx in the user's site-packages cannot import under the test's redirected profile.
-        if pipx is None or subprocess.run([pipx, '--version'], env=env, capture_output=True).returncode != 0:
+        if pipx is None or subprocess.run([pipx, '--version'], env={**os.environ, **extra},
+                                          capture_output=True).returncode != 0:
             pytest.skip('no pipx runs under the isolated user profile')
         command, venv = [pipx, 'install', '--python', sys.executable], tmp_path / 'pipx' / 'venvs' / 'daecore'
+    env = {**os.environ, **extra}
     done = subprocess.run([*command, str(_toy_wheel(tmp_path))], env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stdout + done.stderr
-    assert (bin_dir / 'daecore.exe').is_file()
-    return SimpleNamespace(env=env, venv=venv, launcher=bin_dir / 'daecore.exe', mcp=bin_dir / 'daecore-mcp.exe')
+    assert (bin_dir / f'daecore{_EXE}').is_file()
+    return SimpleNamespace(env=env, extra=extra, venv=venv, launcher=bin_dir / f'daecore{_EXE}',
+                           mcp=bin_dir / f'daecore-mcp{_EXE}')
 
 
 def _waiters(tool: SimpleNamespace) -> list[psutil.Process]:
@@ -202,6 +209,7 @@ def _remains(tool: SimpleNamespace) -> list[str]:
     return [str(path) for path in (tool.venv, tool.launcher, tool.mcp) if path.exists()]
 
 
+@windows_only
 @pytest.mark.parametrize('installer', ['uv', 'pipx'])
 def test_the_installer_removes_the_command_once_the_launcher_has_exited(tmp_path, installer):
     tool = _install(installer, tmp_path)
@@ -213,6 +221,7 @@ def test_the_installer_removes_the_command_once_the_launcher_has_exited(tmp_path
     assert _remains(tool) == []
 
 
+@windows_only
 def test_a_daecore_command_still_running_keeps_the_whole_tool(tmp_path):
     """A removal that started anyway would stop part-way and leave a broken command."""
     tool = _install('uv', tmp_path)
@@ -233,3 +242,29 @@ def test_a_daecore_command_still_running_keeps_the_whole_tool(tmp_path):
         holder.wait(timeout=120)
     again = subprocess.run([str(tool.launcher)], env=tool.env, capture_output=True, text=True)
     assert again.stdout.strip() == 'toy'
+
+
+# --- systems that delete a running program's files ------------------------------------------
+
+
+@pytest.mark.parametrize('installer', ['uv', 'pipx'])
+def test_an_uninstall_can_have_the_installer_remove_the_command_at_once(tmp_path, monkeypatch, installer):
+    """Off Windows the uninstall asks the installer itself and reports what happened."""
+    from daecore.daemon import runtime
+
+    tool = _install(installer, tmp_path)
+    for name, value in tool.extra.items():
+        monkeypatch.setenv(name, value)
+
+    assert runtime.remove_launcher_package(tool.venv) is None
+    assert _remains(tool) == []
+
+
+def test_a_command_whose_installer_is_not_on_path_stays_with_the_reason(tmp_path, monkeypatch):
+    from daecore.daemon import runtime
+
+    seed = _seed(tmp_path / 'seed')
+    (tmp_path / 'empty').mkdir()
+    monkeypatch.setenv('PATH', str(tmp_path / 'empty'))
+
+    assert runtime.remove_launcher_package(seed) == 'its installer was not found on PATH'

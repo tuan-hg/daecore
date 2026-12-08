@@ -544,6 +544,10 @@ def _cmd_uninstall(args, *, flow):
         'apply', 'Entering uninstall exclusion',
         detail='Daecore and host hooks stay stopped while files are removed',
     )
+    from daecore.daemon import runtime
+
+    # Read while the runtime that names the command's tool environment is still here.
+    seed, removal_command = runtime.recorded_seed_venv(), runtime.launcher_removal_command()
     result = uninstall_execution.run_approved_uninstall(
         apply_plan, transaction_intent,
         home_safety=frozen_system_home_safety,
@@ -556,10 +560,36 @@ def _cmd_uninstall(args, *, flow):
     apply_rc = exit_codes.OK if result.success else exit_codes.FAILED
     if result.success:
         flow.stage('verify', 'Verifying destructive final state', detail=f'exit={apply_rc}')
+        _remove_command_last(result, seed, removal_command)
     flow.finish('complete' if result.success else 'failed', detail=result.detail)
     if result.runtime_left:
         return REMOVE_HOME_EXIT if purge else REMOVE_RUNTIME_EXIT
     return apply_rc
+
+
+def _remove_command_last(result, seed, removal_command) -> None:
+    """The `daecore` command goes last, once the uninstall has succeeded, so a
+    failed one keeps the command its retry needs.
+
+    The launcher waiting for this uninstall on Windows removes it after this
+    process exits. Elsewhere this process asks the installer and reports what
+    happened. Otherwise the row names the installer's command.
+    """
+    from daecore.daemon import runtime
+    from daecore.relay_support.environment import LAUNCHER_REMOVES_COMMAND, handoff_value
+
+    shown = removal_command or 'uv tool uninstall daecore or pipx uninstall daecore, whichever installed it'
+    if result.runtime_left and handoff_value(LAUNCHER_REMOVES_COMMAND) == '1':
+        notice = uninstall_types.UninstallNotice(
+            'info', 'Daecore command', f'removed once this command exits; if it stays, run `{shown}`', persistent=True)
+    elif runtime.can_remove_command_in_process() and seed is not None and removal_command is not None:
+        problem = runtime.remove_launcher_package(seed)
+        notice = (uninstall_types.UninstallNotice('ok', 'Daecore command removed', '', persistent=True)
+                  if problem is None else
+                  uninstall_types.UninstallNotice('warn', 'Daecore command remains', problem, persistent=True, fix=shown))
+    else:
+        notice = uninstall_types.UninstallNotice('warn', 'Daecore command remains', '', persistent=True, fix=shown)
+    _render_uninstall_notice(notice)
 
 
 def _left_by_moves():

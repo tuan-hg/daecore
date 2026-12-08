@@ -49,6 +49,7 @@ from daecore.daemon.runtime._seed_launcher import (
     SEED_ENV_VAR,
     SeedDrift,
     SeedLauncherStatus,
+    can_remove_command_in_process,
     detect_seed_drift,
     inspect_seed_launcher,
     launcher_conflict_hint,
@@ -56,6 +57,7 @@ from daecore.daemon.runtime._seed_launcher import (
     publish_seed_launcher,
     recorded_seed_venv,
     refresh_seed_launcher,
+    remove_launcher_package,
     seed_launcher_from_path,
 )
 from daecore.filesystem_walk import logical_path
@@ -541,6 +543,7 @@ __all__ = [
     "SeedDrift",
     "SeedLauncherStatus",
     "artifact_currency",
+    "can_remove_command_in_process",
     "detect_seed_drift",
     "inspect_seed_launcher",
     "launcher_conflict_hint",
@@ -551,6 +554,7 @@ __all__ = [
     "refresh_seed_launcher",
     "recorded_seed_venv",
     "relay_source",
+    "remove_launcher_package",
     "running_relay_source",
     "seed_launcher_from_path",
     "selected_relay_source",
