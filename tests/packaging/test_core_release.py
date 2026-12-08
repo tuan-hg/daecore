@@ -30,7 +30,7 @@ def test_every_supported_python_is_declared_in_every_place_that_names_one():
 
     main = tomllib.loads((ROOT.parent / 'pyproject.toml').read_text(encoding='utf-8'))['project']
     native = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
-    launcher = ('3.12', '3.13', '3.14')
+    launcher = ('3.12', '3.13', '3.14', '3.15')
     assert main['requires-python'] == '>=3.12'
     assert native['project']['requires-python'] == '>=3.14,<3.15'
     classifiers = [c.rsplit(' ', 1)[1] for c in main['classifiers'] if c.startswith('Programming Language :: Python :: 3.')]

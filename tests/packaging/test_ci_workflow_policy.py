@@ -39,7 +39,12 @@ PYTEST_CLASS_PATTERNS = tomllib.loads((REPO / 'pyproject.toml').read_text(encodi
     'tool'
 ]['pytest']['ini_options']['python_classes']
 
+# The Pythons the source dependency set must resolve on. The runtime always runs
+# on the release's locked Python, and onnxruntime publishes no wheel past 3.14.
 SUPPORTED_PYTHONS = {'3.12', '3.13', '3.14'}
+# Every Python a launcher may run on: its wheel is pure Python and declares no
+# upper limit, so the newest release is tested as well.
+LAUNCHER_PYTHONS = SUPPORTED_PYTHONS | {'3.15'}
 # The newest Python every dependency publishes wheels for (operator ruling, 2026-11-03).
 DEFAULT_PYTHON = '3.14'
 ALL_PLATFORMS = ['ubuntu-latest', 'windows-latest', 'macos-latest']
@@ -346,7 +351,7 @@ def test_every_push_tests_every_platform_and_the_whole_suite_on_windows(test_wor
     assert wheel['strategy'] == {'fail-fast': False, 'matrix': {'os': TESTED_PLATFORMS}}
     launcher = jobs['launcher']
     assert launcher['runs-on'] == 'ubuntu-latest'
-    assert launcher['strategy'] == {'fail-fast': False, 'matrix': {'python': sorted(SUPPORTED_PYTHONS)}}
+    assert launcher['strategy'] == {'fail-fast': False, 'matrix': {'python': sorted(LAUNCHER_PYTHONS)}}
     assert 'scripts/check_launcher.py' in _runs(test_workflow, 'launcher')
     for name, job in jobs.items():
         if 'uses' in job or name in {'contracts', 'suite', 'wheel', 'launcher'}:
@@ -783,7 +788,7 @@ def test_a_release_publishes_only_the_build_its_rehearsal_proved(workflow_path, 
 def test_the_release_candidate_is_exercised_on_every_supported_platform_and_python(publish_workflow) -> None:
     job = publish_workflow['jobs']['wheel-smoke']
     assert set(job['strategy']['matrix']['os']) == {'ubuntu-latest', 'windows-latest', 'macos-latest'}
-    assert set(job['strategy']['matrix']['python-version']) == SUPPORTED_PYTHONS
+    assert set(job['strategy']['matrix']['python-version']) == LAUNCHER_PYTHONS
     assert set(job['needs']) == {'build', 'core'}
     assert set(publish_workflow['jobs']['rehearse']['needs']) == {'build', 'wheel-smoke', 'core'}
     body = _runs(publish_workflow, 'wheel-smoke')
