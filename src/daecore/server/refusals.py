@@ -57,8 +57,8 @@ _STEPS: dict[str, NextStep] = {
     'invalid_provenance': NextStep('The operator reconnects the agent: its host sent no producer identity.', _OPERATOR),
     'identical_content': NextStep('Change the new text so it differs from the target, or retire the memory '
                                   'instead.', _AGENT),
-    'replacement_revision_required': NextStep('Inspect the memory that already has this exact wording and pass its '
-                                              'memory_revision as replacement_revision.', _AGENT),
+    'replacement_exists': NextStep('Inspect the memory that already has this exact wording and name it as '
+                                   'replacement with its memory_revision, or change the wording.', _AGENT),
     'current_replacement_required': NextStep('Make the current replacement the error names a target of this '
                                              'correction.', _AGENT),
     'pending_correction_collision': NextStep('Another correction holds this wording until it finishes: call again '

@@ -18,7 +18,11 @@ from daecore.memory.canonical.errors import MemoryStoreWriteError, MemoryWriteTi
 from daecore.memory.correction_dependencies import CorrectionIsolationError
 from daecore.memory.correction_errors import CorrectionTargetChangedError
 from daecore.memory.records.authorship import UNATTRIBUTED, MemoryAuthor
-from daecore.memory.records.revisions import MemoryRevisionError, require_revision_token
+from daecore.memory.records.revisions import (
+    MemoryRevisionError,
+    replacement_exists,
+    require_revision_token,
+)
 from daecore.time_utils import utc_now
 
 Operation = Literal['replace', 'retire', 'merge']
@@ -69,6 +73,14 @@ class Replacement:
     activate: bool = False
 
 
+@dataclass(frozen=True)
+class NamedReplacement:
+    """A memory already saved that a caller names to take over, with the revision the caller reviewed."""
+
+    id: str
+    memory_revision: str
+
+
 class CorrectionRefused(Exception):
     """A request refused before any change, or with ``refused=False`` Daecore's own failure.
 
@@ -104,22 +116,22 @@ def require_reason(reason, *, merge: bool) -> None:
                                 + ('merge.' if merge else 'correction.'), field='correction_reason')
 
 
-def require_citable(citations, new_content, *, merge: bool) -> None:
+def require_citable(operation, citations) -> None:
     """Citations need a replacement body; a caller may check this before opening the store."""
-    if not merge and citations and not (isinstance(new_content, str) and new_content.strip()):
+    if operation == 'retire' and citations:
         raise CorrectionRefused('invalid_request',
-                                'citations need new_content; a retire has no replacement body to cite from.',
+                                'citations need a replacement; a retire has no replacement body to cite from.',
                                 field='citations')
 
 
-def require_shape(operation, target_count: int, new_content) -> None:
+def require_shape(operation, target_count: int, new_content, replacement: NamedReplacement | None = None) -> None:
     """Each operation's own rules, so no caller can turn one into another: the operation, then the number
-    of targets, then the new text."""
+    of targets, then what takes over."""
     if operation not in ('replace', 'retire', 'merge'):
         raise CorrectionRefused('invalid_request', f'operation must be replace, retire or merge, not {operation!r}.',
                                 field='operation')
     require_target_count(operation, target_count)
-    require_new_content(operation, new_content)
+    require_takeover(operation, new_content, replacement)
 
 
 def require_target_count(operation, target_count: int) -> None:
@@ -131,16 +143,25 @@ def require_target_count(operation, target_count: int) -> None:
                             f'{operation} takes exactly one target; merge two or more duplicates.', field='targets')
 
 
-def require_new_content(operation, new_content) -> None:
-    """New text for ``replace`` and ``merge``, and none for ``retire``."""
+def require_takeover(operation, new_content, replacement: NamedReplacement | None = None) -> None:
+    """What takes over from the targets: new text or a named existing memory for ``replace`` and ``merge``,
+    never both, and neither for ``retire``."""
     if operation == 'retire':
         if new_content is not None:
             raise CorrectionRefused('invalid_request',
                                     'retire takes no new_content; replace the memory to give it new text.',
                                     field='new_content')
+        if replacement is not None:
+            raise CorrectionRefused('invalid_request',
+                                    'retire takes no replacement; replace the memory to name the one that takes over.',
+                                    field='replacement')
+    elif replacement is not None:
+        if new_content is not None:
+            raise CorrectionRefused('invalid_request', 'Give new_content or replacement, not both: new text, or '
+                                    'the existing memory that takes over.', field='replacement')
     elif not (isinstance(new_content, str) and new_content.strip()):
-        raise CorrectionRefused('invalid_request', f'{operation} needs new_content, the body that takes over.',
-                                field='new_content')
+        raise CorrectionRefused('invalid_request', f'{operation} needs new_content, the body that takes over, or '
+                                'replacement, an existing memory that does.', field='new_content')
 
 
 def replacement_content(new_content: str, *, config, held=None) -> str:
@@ -159,18 +180,20 @@ class CheckedCorrection:
     targets: tuple[Any, ...]
     content: str | None
     reason: str
+    # The existing memory the caller named to take over, in place of ``content``.
+    replacement_id: str | None = None
 
 
 def check_correction(
     store, operation: Operation, references: Sequence[str], *, new_content: str | None, reason: str,
-    citations: tuple = (),
+    citations: tuple = (), replacement: NamedReplacement | None = None,
 ) -> CheckedCorrection:
     """Every check a correction passes before it reads past its targets; refusals raise
     :class:`CorrectionRefused`.
 
     The operation's own rules, its reason and citability, each target's
-    identity, authority and state, and replacement text that differs from
-    every target. A caller that asks for confirmation runs these before
+    identity, authority and state, and a replacement, new text or a named
+    memory, that is none of the targets. A caller that asks for confirmation runs these before
     asking, and :func:`apply_correction` runs them before anything else.
     """
     from daecore.memory.action_preflight import (
@@ -181,9 +204,9 @@ def check_correction(
     from daecore.memory.records.contracts import memory_id
 
     merge = operation == 'merge'
-    require_shape(operation, len(references), new_content)
+    require_shape(operation, len(references), new_content, replacement)
     require_reason(reason, merge=merge)
-    require_citable(citations, new_content, merge=merge)
+    require_citable(operation, citations)
 
     prepared = prepare_memory_action(
         MemoryActionIntent.MERGE if merge else MemoryActionIntent.SUPERSEDE,
@@ -196,6 +219,9 @@ def check_correction(
     target_ids = tuple(prepared.target_memory_ids)
     assert prepared.correction_reason is not None
 
+    if replacement is not None:
+        return CheckedCorrection(target_ids, prepared.targets, None, prepared.correction_reason,
+                                 _named_replacement_id(store, replacement, set(target_ids), merge=merge))
     content = None
     if new_content is not None:
         # Mirror remember's content-addressed id to detect a replacement identical
@@ -211,6 +237,26 @@ def check_correction(
                 'distinct from every target.' if merge else
                 'new_content is identical to the target memory. Change it, or retire the memory instead.'))
     return CheckedCorrection(target_ids, prepared.targets, content, prepared.correction_reason)
+
+
+def _named_replacement_id(store, replacement: NamedReplacement, target_ids: set[str], *, merge: bool) -> str:
+    """The id of the owned memory a caller named to take over, which is none of the targets. Its record is
+    read later, once the targets' reviewed state is checked."""
+    from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind
+    from daecore.memory.reference import resolve_record_reference
+
+    try:
+        record_id = resolve_record_reference(store, replacement.id, expected=EvidenceKind.MEMORY,
+                                             operation='correction replacement')
+    except EvidenceIdentityError as exc:
+        raise CorrectionRefused(exc.code, f'replacement.id: {exc}', field='replacement.id') from exc
+    if record_id in target_ids:
+        raise CorrectionRefused('invalid_request', (
+            'replacement names one of the merge targets. The memory that takes over is not a target: leave it out '
+            'of targets, and with one target left use replace.' if merge else
+            'replacement names the target itself. Name the memory that takes over, or retire the target instead.'),
+            field='replacement.id')
+    return record_id
 
 
 def _bind(store, expected: dict[str, str], *, absent=()) -> None:
@@ -255,35 +301,35 @@ def _reviewed_targets(store, target_ids, values) -> dict[str, str]:
     return expected
 
 
-def _reviewed_replacement(store, checked: CheckedCorrection, replacement_revision):
-    """Read the replacement's wording once and bind it as read: absent, or reused at its reviewed token.
-    Returns the memory that holds the wording, or None, and the token bound for it.
+def _reviewed_replacement(store, checked: CheckedCorrection, named: NamedReplacement | None):
+    """Read the replacement once and bind it as read: new text absent from the store, or the named
+    memory reused at its reviewed token. Returns the memory reused, or None, and the token bound for it.
 
     The read comes before the binding, so a concurrent save cannot become an
-    unreviewed reused winner. Wording this correction cannot take over is
-    refused before its token is asked for, and a reused memory's token is
-    checked now, as the targets' are.
+    unreviewed reused winner. A memory this correction cannot take over is
+    refused before its token is checked, and a reused memory's token is
+    checked now, as the targets' are. New text an existing memory already
+    holds is refused: reuse is always a named, reviewed choice.
     """
     from daecore.memory.correction import require_reusable_winner
     from daecore.memory.records.contracts import memory_id
 
-    if replacement_revision is not None:
-        # A malformed token is refused as such before the replacement is looked up.
-        replacement_revision = require_revision_token(replacement_revision, field='replacement_revision')
-    replacement_id = memory_id(checked.content)
-    existing = store.get(replacement_id)
+    if named is None:
+        replacement_id = memory_id(checked.content)
+        existing = store.get(replacement_id)
+        if existing is None:
+            _bind(store, {}, absent=(replacement_id,))
+            return None, {}
+        require_reusable_winner(existing, target_ids=set(checked.target_ids), activate=True, get_record=store.get)
+        raise replacement_exists(replacement_id)
+    # A malformed token is refused as such before the replacement is read again.
+    token = require_revision_token(named.memory_revision, field='replacement.memory_revision')
+    existing = store.get(checked.replacement_id)
     if existing is None:
-        if replacement_revision is not None:
-            raise MemoryRevisionError('memory_changed', 'The reviewed replacement is unavailable; inspect it again.')
-        _bind(store, {}, absent=(replacement_id,))
-        return None, {}
+        raise CorrectionRefused('not_found', f'replacement memory {checked.replacement_id!r} was not found.',
+                                field='replacement.id')
     require_reusable_winner(existing, target_ids=set(checked.target_ids), activate=True, get_record=store.get)
-    if replacement_revision is None:
-        raise MemoryRevisionError(
-            'replacement_revision_required', f'Replacement {replacement_id} already exists. Inspect it and '
-            'copy its memory_revision into replacement_revision before choosing to reuse it.',
-        )
-    reused = {replacement_id: replacement_revision}
+    reused = {existing.id: token}
     store.require_reviewed(reused)
     _bind(store, reused)
     return existing, reused
@@ -339,23 +385,24 @@ def _prepare_replacement(store, content, prospective_winner, targets, *, author:
 
 
 def _resolve_replacement(store, checked: CheckedCorrection, request: CorrectionRequest, reviewed: dict[str, str],
-                         replacement_revision, *, now):
+                         named: NamedReplacement | None, *, now):
     """The replacement a checked correction names, and the reviewed revisions that bind it.
 
     The order is the contract: the targets' reviewed state is checked first,
-    then the replacement's wording is read and bound as read, and only then
+    then the replacement is read and bound as read, and only then
     are the clock and requested citations judged, the slower lookups.
     """
     from daecore.memory.records.contracts import memory_id
 
-    existing, reused = _reviewed_replacement(store, checked, replacement_revision)
-    prospective_id = memory_id(checked.content)
-    source = SimpleNamespace(id=prospective_id, content=checked.content, incarnation_id='0' * 64)
+    existing, reused = _reviewed_replacement(store, checked, named)
+    content = existing.content if existing is not None else checked.content
+    prospective_id = existing.id if existing is not None else memory_id(content)
+    source = SimpleNamespace(id=prospective_id, content=content, incarnation_id='0' * 64)
     _check_replacement(store, request, source=source, retired=frozenset(checked.target_ids))
     try:
         # ``created`` binds ownership, so it is true ONLY for a genuinely new
         # record: a revert removing a collapse would remove a bystander.
-        winner, created = _prepare_replacement(store, checked.content, existing, checked.targets,
+        winner, created = _prepare_replacement(store, content, existing, checked.targets,
                                               author=request.author, now=now)
     except (MemoryWriteTimeError, CorrectionTargetChangedError):
         raise
@@ -368,13 +415,15 @@ def _resolve_replacement(store, checked: CheckedCorrection, request: CorrectionR
 
 def apply_correction(
     store, operation: Operation, references: Sequence[str], request: CorrectionRequest, *,
-    new_content: str | None, replacement_revision: str | None = None,
+    new_content: str | None, replacement: NamedReplacement | None = None,
 ) -> AppliedCorrection:
     """Replace or retire one target, or merge two or more, under one correction.
 
     ``references`` are the targets as the caller named them, and
     ``request.expected_revisions`` holds the reviewed ``memory_revision`` of
-    each, keyed the same way. Refusals raise :class:`CorrectionRefused`;
+    each, keyed the same way. What takes over is ``new_content``, minted as a
+    new memory, or ``replacement``, a memory already saved, which is then
+    linked as the targets' replacement like a new one. Refusals raise :class:`CorrectionRefused`;
     citation, clock, changed-target and isolation failures raise their own
     errors for the caller to describe, and revision and store-acquisition
     failures propagate to the invocation that owns the transaction, which rolls
@@ -385,7 +434,7 @@ def apply_correction(
     from daecore.memory.records.citations import CitationError
 
     checked = check_correction(store, operation, references, new_content=new_content, reason=request.reason,
-                               citations=request.citations)
+                               citations=request.citations, replacement=replacement)
     merge = operation == 'merge'
     target_ids = list(checked.target_ids)
 
@@ -394,20 +443,17 @@ def apply_correction(
     reviewed = _reviewed_targets(store, target_ids, request.expected_revisions if merge else
                                  {target_ids[0]: request.expected_revisions[references[0]]})
     now = utc_now()
-    if checked.content is not None:
-        replacement, expected = _resolve_replacement(store, checked, request, reviewed, replacement_revision, now=now)
-    elif replacement_revision is not None:
-        raise MemoryRevisionError('invalid_request', 'A retirement has no replacement to review.',
-                                  field='replacement_revision')
+    if operation != 'retire':
+        winner, expected = _resolve_replacement(store, checked, request, reviewed, replacement, now=now)
     else:
-        replacement, expected = None, reviewed
+        winner, expected = None, reviewed
 
     settled = replace(request, reason=checked.reason, expected_revisions=expected)
     try:
         if merge:
-            result = merge_records(store, target_ids, settled, replacement=replacement)
+            result = merge_records(store, target_ids, settled, replacement=winner)
         else:
-            result = supersede_record(store, target_ids[0], settled, replacement=replacement)
+            result = supersede_record(store, target_ids[0], settled, replacement=winner)
     except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError, CorrectionIsolationError):
         raise
     except MEMORY_STORE_ACQUISITION_ERRORS:
@@ -422,7 +468,7 @@ def apply_correction(
 
 
 __all__ = [
-    'AppliedCorrection', 'CheckedCorrection', 'CorrectionRefused', 'CorrectionRequest', 'Operation', 'Replacement',
-    'apply_correction', 'check_correction', 'replacement_content', 'require_citable', 'require_new_content',
-    'require_reason', 'require_shape', 'require_target_count',
+    'AppliedCorrection', 'CheckedCorrection', 'CorrectionRefused', 'CorrectionRequest', 'NamedReplacement',
+    'Operation', 'Replacement', 'apply_correction', 'check_correction', 'replacement_content', 'require_citable',
+    'require_reason', 'require_shape', 'require_takeover', 'require_target_count',
 ]

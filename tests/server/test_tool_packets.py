@@ -357,6 +357,20 @@ def test_responses_name_references_by_short_forms_that_stay_unambiguous():
     assert shortened_references(displayed) == displayed and packet == before
 
 
+def test_a_retirement_reply_that_says_how_to_link_a_named_memory_fits_the_contract(harness):
+    store = serving_context().memory_store()
+    stale = store.remember('the pool size is eight').record
+    successor = store.remember('the pool size is ten').record
+
+    hinted = _checked(harness['correct_memory'], harness['correct_memory'](
+        model='claude-test', operation='retire', correction_reason=f'Superseded by {shown(successor.id)}.',
+        **correction_arguments(stale.id),
+    ), tool='correct_memory')
+
+    assert hinted['outcome'] == 'retired'
+    assert [call['tool'] for call in hinted['next']] == ['revert_correction']
+
+
 def test_correction_citation_packets(harness):
 
     store = serving_context().memory_store()
@@ -391,7 +405,7 @@ def test_correction_citation_packets(harness):
     winner = store.get(stored(store, replaced['id']))
     assert winner.is_current and [c['target_id'] for c in winner.citations] == [stored(store, evidence['id'])]
 
-    # A replacement that collapses onto an existing memory is cited only inside the
+    # An existing memory named as the replacement is cited only inside the
     # correction; reverting takes back exactly that and leaves the memory current.
     other = _checked(harness['remember'], harness['remember'](
         model='claude-test', content='the retry budget is three', ctx=None), tool='remember')
@@ -399,7 +413,7 @@ def test_correction_citation_packets(harness):
         model='claude-test', content='the retry budget is two', ctx=None), tool='remember')
     collapsed = _checked(harness['correct_memory'], harness['correct_memory'](
         model='claude-test', operation='replace', correction_reason='three now',
-        new_content='the retry budget is three', citations=[{'target_id': evidence['id']}],
+        citations=[{'target_id': evidence['id']}],
         **correction_arguments(stale['id'], 'the retry budget is three'),
     ), tool='correct_memory')
     assert collapsed['outcome'] == 'replaced' and collapsed['id'] == other['id']

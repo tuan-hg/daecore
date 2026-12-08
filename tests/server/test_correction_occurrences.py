@@ -21,10 +21,11 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 def _replace(tools, store, target, content, reason):
     target_state = store.observe(target)
     winner = store.observe(memory_id(content))
+    takes_over = ({'replacement': {'id': winner.record.id, 'memory_revision': winner.memory_revision}}
+                  if winner else {'new_content': content})
     return shown_packet(tools['correct_memory'](
         operation='replace', targets=[{'id': target, 'memory_revision': target_state.memory_revision}],
-        replacement_revision=winner.memory_revision if winner else None,
-        new_content=content, correction_reason=reason, model=None,
+        correction_reason=reason, model=None, **takes_over,
     ))
 
 
@@ -117,7 +118,7 @@ def test_merging_into_retained_wording_restores_every_target_on_safe_undo(served
     retired = store.observe(original.id)
     result = shown_packet(tools['correct_memory'](
         operation='merge', targets=reviewed_targets(store, [replacement.record.id, peer.id]),
-        new_content=original.content, replacement_revision=retired.memory_revision,
+        replacement={'id': original.id, 'memory_revision': retired.memory_revision},
         correction_reason='Return both claims to the documented policy.', model=None,
     ))
     assert result['ok'], result

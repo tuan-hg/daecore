@@ -121,7 +121,7 @@ def test_an_undo_finished_by_recovery_replays_the_citations_it_removed(harness, 
     kept = store.remember('the retry budget is three').record
     stale = store.remember('the retry budget is two').record
     reused = call(manager, 'correct_memory', operation='replace', correction_reason='three now',
-                  new_content=kept.content, citations=[{'target_id': shown(evidence.id)}], model=None,
+                  citations=[{'target_id': shown(evidence.id)}], model=None,
                   **correction_arguments(stale.id, kept.content))
     assert reused['ok'] and reused['id'] == shown(kept.id), reused
     (edge,) = [entry['edge_id'] for entry in store.get(kept.id).citations]

@@ -56,6 +56,18 @@ def test_replace_applies_once_and_the_identical_command_reports_its_first_result
     assert len(store.list_events()) == events
 
 
+def test_text_a_stored_memory_already_holds_makes_that_memory_the_replacement(store, capsys):
+    target = store.remember('The cache holds 256 entries.').record
+    existing = store.remember('The cache holds 512 entries.').record
+
+    code, out = _run(capsys, _args(target.id, replace=existing.content))
+
+    payload = json.loads(out)
+    assert code == exit_codes.OK and (payload['outcome'], payload['id']) == ('replaced', existing.id), payload
+    assert store.get(target.id).superseded_by == existing.id and store.get(existing.id).is_current
+    assert len(store.list_records(include_inactive=True)) == 2
+
+
 def test_the_notes_a_replaced_memory_keeps_are_read_again_on_every_run(store, capsys):
     from daecore.memory.annotation_writes import annotate_record, withdraw_annotation
     from tests._helpers.memory_revisions import reviewed_revisions
@@ -152,7 +164,7 @@ def test_a_retired_target_is_refused_by_the_shared_checks(store, capsys):
 
 @pytest.mark.parametrize(('module', 'name', 'code'), [
     ('daecore.memory.records.revisions', 'MemoryRevisionError', 'memory_changed'),
-    ('daecore.memory.records.revisions', 'MemoryRevisionError', 'replacement_revision_required'),
+    ('daecore.memory.records.revisions', 'MemoryRevisionError', 'replacement_exists'),
     ('daecore.memory.records.citations', 'CitationError', 'citation_lookup_failed'),
     ('daecore.memory.canonical.retry_outcomes', 'MutationRetryError', 'mutation_in_progress'),
 ], ids=['changed-target', 'replacement-saved-since', 'citation-lookup', 'retry-slot'])

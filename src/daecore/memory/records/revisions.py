@@ -43,6 +43,14 @@ class MemoryRevisionError(ValueError):
         self.field = field
 
 
+def replacement_exists(record_id: str) -> MemoryRevisionError:
+    """The refusal of new replacement text that a stored memory already holds: taking over an existing
+    memory is a named, reviewed choice, never a side effect of matching wording."""
+    return MemoryRevisionError('replacement_exists', (
+        f'This exact wording is already saved as {record_id}. To make that memory the replacement, pass it as '
+        'replacement with its memory_revision in place of new_content; otherwise change the wording.'))
+
+
 class RepairedMemoryReview(MemoryRevisionError):
     """The repair committed independently and the proposed edit was discarded."""
 

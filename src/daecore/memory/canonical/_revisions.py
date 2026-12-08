@@ -14,6 +14,7 @@ from daecore.memory.records.revisions import (
     MemoryRevisionError,
     ObservedMemory,
     memory_revision,
+    replacement_exists,
     require_revision_token,
 )
 from daecore.memory.records.schema import parse_time
@@ -110,11 +111,7 @@ def require_absent(conn, record_ids) -> None:
         (json.dumps(list(record_ids)),),
     ).fetchone()
     if present is not None:
-        raise MemoryRevisionError(
-            'replacement_revision_required',
-            f'Replacement {present[0]} already exists. Inspect it and supply its replacement_revision '
-            'before choosing to reuse it.',
-        )
+        raise replacement_exists(present[0])
 
 
 def advance_record(conn, record_id: str) -> None:

@@ -25,9 +25,11 @@ MODEL = 'test-model'
 
 
 def _correct(tools, operation, targets, reason, **arguments):
+    reviewed = correction_arguments(targets, arguments.get('new_content'))
+    if 'replacement' in reviewed:
+        del arguments['new_content']  # A memory already holds this wording: it is named to take over.
     result = rendered(tools['correct_memory'](
-        operation=operation, correction_reason=reason, model=MODEL,
-        **correction_arguments(targets, arguments.get('new_content')), **arguments))
+        operation=operation, correction_reason=reason, model=MODEL, **reviewed, **arguments))
     assert result['outcome'] in ('replaced', 'retired', 'merged'), result
     return result
 

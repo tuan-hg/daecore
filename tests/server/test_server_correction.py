@@ -197,7 +197,7 @@ class SupersedeValidationTests(_CorrectionToolCase):
             citations=[{'target_id': mem_ref('y')}],
         )))
         assert result['error']['code'] == 'invalid_request'
-        assert 'citations need new_content' in result['error']['message']
+        assert 'citations need a replacement' in result['error']['message']
 
 
 class CitationCarryOverTests(_CorrectionToolCase):
@@ -1056,10 +1056,10 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         assert not recs[target.id].is_current  # target hidden now
 
     def test_collapse_failure_does_not_retire_bystander(self):
-        # HIGH regression: when new_content collapses onto a PRE-EXISTING record, a
+        # HIGH regression: when the replacement is a PRE-EXISTING record, a
         # failed supersession must NOT retire that record — it is a good independent
         # memory we did not author. The flip gates on the pending marker (which a
-        # collapsed-onto record lacks) and there is no compensation, so the bystander
+        # reused record lacks) and there is no compensation, so the bystander
         # is never touched beyond a benign back-link.
         from unittest import mock
 
@@ -1077,7 +1077,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         with mock.patch('daecore.memory.correction.supersede_record', _fail_on_target):
             result = _text(server_tools_correction.correct_memory(model='claude-test',
                 operation='replace', correction_reason='replace it',
-                new_content='Port is 3000.', **correction_arguments(target.id, 'Port is 3000.'),  # collapses onto `bystander`
+                **correction_arguments(target.id, 'Port is 3000.'),  # names `bystander`, which holds the wording
             ))
 
         assert json.loads(result)['outcome'] == 'error'
@@ -1110,7 +1110,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
                 targets=targets,
             )))
 
-        assert (result['outcome'], result['error']['code']) == ('refused', 'replacement_revision_required')
+        assert (result['outcome'], result['error']['code']) == ('refused', 'replacement_exists')
         after = self._fresh_store()
         assert after.get(target.id).is_current and after.get(concurrent.id).is_current
 
@@ -1259,7 +1259,7 @@ class MergeToolTests(_CorrectionToolCase):
                 targets=targets,
             )))
 
-        assert (result['outcome'], result['error']['code']) == ('refused', 'replacement_revision_required')
+        assert (result['outcome'], result['error']['code']) == ('refused', 'replacement_exists')
         after = self._fresh_store()
         assert all(after.get(record.id).is_current for record in (first, second, concurrent))
 
@@ -1437,7 +1437,7 @@ class ReviewedStateOrderTests(_CorrectionToolCase):
 
         reply = json.loads(_text(server_tools_correction.correct_memory(
             model='claude-test', operation='replace', correction_reason='two weeks',
-            new_content=reused.content, citations=[{'target_id': evidence.id}], **arguments,
+            citations=[{'target_id': evidence.id}], **arguments,
         )))
 
         assert reply['error']['code'] == 'memory_changed', reply
@@ -1458,7 +1458,7 @@ class ReviewedStateOrderTests(_CorrectionToolCase):
 
         reply = json.loads(_text(server_tools_correction.correct_memory(
             model='claude-test', operation='replace', correction_reason='back to memcached',
-            new_content=inactive.content, **arguments,
+            **arguments,
         )))
 
         assert reply['error']['code'] == 'memory_changed', reply
@@ -1500,7 +1500,6 @@ class ReopenedWinnerTests(_CorrectionToolCase):
 
         result = _text(server_tools_correction.correct_memory(model='claude-test',
             operation='replace', correction_reason='fix it',
-            new_content='The cache database is memcached.',
             **correction_arguments(target.id, 'The cache database is memcached.'),
         ))
 
@@ -1521,7 +1520,6 @@ class ReopenedWinnerTests(_CorrectionToolCase):
 
         result = _text(server_tools_correction.correct_memory(model='claude-test',
             operation='merge',
-            new_content='Consolidated fact about rails.',
             correction_reason='merge',
             **correction_arguments([a.id, b.id], 'Consolidated fact about rails.'),
         ))

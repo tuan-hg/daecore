@@ -35,7 +35,8 @@ on the save.
 
 Agents replace an outdated memory with `correct_memory` and record why it
 changed; the same tool retires a memory or merges duplicates, and
-`revert_correction` undoes a mistaken correction. A memory that is right but
+`revert_correction` undoes a mistaken correction. When the newer memory is
+already saved, the agent names it as the replacement, which links the two. A memory that is right but
 incomplete gets a dated note through `annotate_memory` instead, and a citation
 whose source changed, moved or disappeared is repaired with `update_citations`.
 Correcting never rewrites an agent app's own memory files.

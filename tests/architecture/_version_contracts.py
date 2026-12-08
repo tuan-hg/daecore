@@ -556,7 +556,6 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
         'discovery address; the generated schemas describe the current public results',
     'src/daecore/memory/canonical/_revisions.py:_MAX_REVISION': 'per-record counter ceiling, not a format version',
     'src/daecore/server/tools/_arguments.py:MemoryRevision': 'input type for an opaque reviewed-state token',
-    'src/daecore/server/tools/_arguments.py:ReplacementRevision': 'input type for an existing replacement token',
     'src/daecore/_version.py:__version__': 'package release identity',
     'src/daecore/assurance/events.py:_VERSION_FIELDS': 'field-name set',
     'src/daecore/assurance/events.py:_VERSION': 'validation regex',

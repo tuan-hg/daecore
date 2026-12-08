@@ -255,8 +255,8 @@ def test_changed_replay_names_a_correction_that_reused_its_still_current_winner(
     body = 'An existing winner reused by a later correction.'
     original = write(body)
     first = write('A first earlier version of the winner.')
-    arguments = dict(new_content=body, correction_reason='Use the already saved winner.', model='claude-test')
-    arguments['replacement_revision'] = original['memory_revision']
+    arguments = dict(correction_reason='Use the already saved winner.', model='claude-test',
+                     replacement={'id': original['id'], 'memory_revision': original['memory_revision']})
     if merge:
         second = write('A second earlier version of the winner.')
         changed = shown_packet(correction.correct_memory(operation='merge', **arguments,

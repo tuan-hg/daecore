@@ -3,8 +3,9 @@
 A new memory is shown the memories closest to it, each with how its
 citations read, and the files it names without citing them; a memory that
 already held the text shows its notes and support flags. A correction shows
-the notes its retired memories keep. Every write shows the links its commit
-touched. None of it can fail the write: a step that cannot finish leaves the
+the notes its retired memories keep, and a retirement whose reason names a
+current memory shows how to link the two. Every write shows the links its
+commit touched. None of it can fail the write: a step that cannot finish leaves the
 reply without it and says so, and only the call's own expiry reaches the tool
 boundary, whose reply says an identical retry is safe. A replayed call builds
 it all again from the store as it reads now, so the replay ledger keeps none
@@ -50,6 +51,10 @@ def complete_write_reply(packet: dict, *, store, context, cwd, calendar) -> None
     elif packet['tool'] == 'correct_memory' and packet.get('retired'):
         with _step(packet, 'notes_left_unavailable'):
             _notes_left(packet, store=store, calendar=calendar)
+        if packet['outcome'] == 'retired':
+            # Advice only: a check that cannot run leaves it out.
+            with _step(packet, None):
+                _named_successor(packet, store=store)
     with _step(packet, 'link_upkeep_unavailable'):
         add_mutation_link_summary(packet, store=store, context=context, cwd=cwd)
 
@@ -169,6 +174,43 @@ def _notes_left(packet: dict, *, store, calendar) -> None:
         packet['notes_left'] = {identity: {**block, **({'items': [
             {**item, 'at': calendar.show(parse_time(item['at']))} for item in block['items']]}
             if 'items' in block else {})} for identity, block in left.items()}
+
+
+def _named_successor(packet: dict, *, store) -> None:
+    """A retirement has no replacement, so nothing links the retired memory to one that took its place.
+    When its reason names a current owned memory, that memory may be such a replacement: the reply says
+    how to link the two. The reason stays prose: reading it here creates no link, and a memory it names
+    only as evidence needs nothing."""
+    from daecore.documents.links import written_links
+    from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind, abbreviate
+    from daecore.memory.correction_state import review_retirement
+    from daecore.memory.reference import resolve_record_reference
+
+    target = packet['retired'][0]
+    facts = review_retirement(store.database, target).facts
+    if facts.get('correction_id') != packet['correction_id']:
+        return  # A replayed call: the memory was restored, or retired again for another reason.
+    for link in written_links(facts.get('reason') or '', markdown_text=False, id_mentions=True):
+        if link.target_kind != 'id':
+            continue
+        try:
+            named = resolve_record_reference(store, link.target, expected=EvidenceKind.MEMORY,
+                                             operation='correction reason')
+        except EvidenceIdentityError:
+            continue
+        record = store.get(named)
+        if named == target or record is None or not (record.is_current and record.is_owned):
+            continue
+        shown = abbreviate(named)
+        packet['next'] = [{
+            'tool': 'revert_correction',
+            'arguments': {'correction_id': packet['correction_id']},
+            'reason': (f'The reason names the current memory {shown}. If it states what is now true in place of '
+                       f'the retired memory, undo this retirement (add model), then replace that memory with '
+                       f'{shown} as `replacement`, so the two are linked. If the reason names it only as '
+                       'evidence, do nothing.'),
+        }]
+        return
 
 
 def _held(packet: dict, record, *, cwd) -> None:

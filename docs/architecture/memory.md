@@ -156,6 +156,14 @@ claims looking current. `correct_memory` states the change explicitly:
 | `retire` | Retires the record without a replacement |
 | `merge` | Records one combined statement and retires the named inputs together |
 
+The replacement is new text or, as `replacement`, a memory that is already
+saved. An agent often saves a new decision before it finds the memory that
+decision overturns. Naming the saved memory links the two, so the older memory's
+history leads to the current one. A retirement records no such link: when its
+reason names a current memory, the reply says how to make that memory the
+replacement instead. New text that an existing memory already holds is refused,
+so an existing memory takes over only when the agent names it.
+
 Retirement keeps the earlier text and its correction history for inspection,
 while excluding the record from current recall. It is distinct from permanent
 [erasure](../erasure.md). Correction and adoption reasons are trimmed, then
@@ -179,8 +187,8 @@ Memory reads return a `memory_revision` token with the text or state they
 observed. Copy it into `correct_memory`, `annotate_memory` or
 `update_citations`:
 
-- Each `correct_memory` target carries its own token, and reusing an existing
-  memory as the replacement also needs its token as `replacement_revision`. The
+- Each `correct_memory` target carries its own token, and an existing memory
+  named as the `replacement` carries its token the same way. The
   writer checks them all before applying any part of the change; a missing or
   stale token needs another read and a new decision.
 - Notes and citations carry their own revision tokens, which identify the part

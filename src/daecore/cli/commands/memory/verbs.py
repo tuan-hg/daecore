@@ -222,6 +222,7 @@ def cmd_memory_correct(args):
     from daecore.memory.correction_request import (
         CorrectionRefused,
         CorrectionRequest,
+        NamedReplacement,
         apply_correction,
         check_correction,
         replacement_content,
@@ -356,8 +357,11 @@ def cmd_memory_correct(args):
                                 corpus_resolver_for=lambda _inputs: (lambda _reference: None),
                                 judge_documents=judge,
                             ),
-                            new_content=text,
-                            replacement_revision=reused.memory_revision if reused is not None else None,
+                            # Text a stored memory already holds was shown above as that memory: it is the
+                            # replacement the operator approved, named with the revision this command read.
+                            new_content=text if reused is None else None,
+                            replacement=(NamedReplacement(reused.record.id, reused.memory_revision)
+                                         if reused is not None else None),
                         )
                         receipt, records = _correction_receipt(applied)
                         started.complete(receipt, records)

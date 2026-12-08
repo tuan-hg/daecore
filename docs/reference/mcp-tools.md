@@ -623,11 +623,11 @@ Correct owned memory whose claim is wrong, stale or duplicated: `replace` one me
 
 Use when checked evidence shows a stored claim is wrong or stale, not because of its age, low use or a hint alone, and not to revise a draft still being discussed. Not for a claim that still holds but needs context (`annotate_memory`), changed evidence behind a correct claim (`update_citations`), or imported `imp_` memory and `corp_` passages, which change at their source. Nothing is erased: targets stay retained for inspection and history, linked to their replacement. A correction clears the targets' code reference warnings; its replacement starts a new observation history. A note alone does not clear a warning.
 
-Effective use: read each target whole and keep its revision. Merge only one fact; similar headings or nearby passages are not duplicates. Keep independent decisions separate; workspace origins may differ. Target notes stay on the target: carry valid context into the replacement or a new note. Exact retained wording reuses that memory as a new decision with its dated context; any later replacement must also be a target.
+Effective use: read each target whole and keep its revision. Merge only one fact; similar headings or nearby passages are not duplicates. Keep independent decisions separate; workspace origins may differ. Target notes stay on the target: carry valid context into the replacement or a new note. When the memory that states what is now true is already saved, name it as `replacement` instead of retiring the old one: only then are the two linked. It is asserted again as a new decision with its dated context; a retired one reopens only when its current replacement is a target.
 
-Reading the reply: `outcome` is `replaced`, `retired` or `merged`, with `correction_id` (what `revert_correction` takes), the `retired` targets and, with a replacement, its short `id` and `memory_revision`. `citations_dropped` groups dropped citations by `target_id` and `reason`: `cites_retired_memory`, `cites_replacement`, `quote_not_in_new_text` (its quoted words are not once in the new text), `stale` or `over_limit`. `notes_left` shows the notes each target keeps. `referrers` shows up to five current citations or mentions of retired targets. An identical retry within an hour replays the committed result (`retry.replayed`).
+Reading the reply: `outcome` is `replaced`, `retired` or `merged`, with `correction_id` (what `revert_correction` takes), the `retired` targets and, with a replacement, its short `id` and `memory_revision`. `citations_dropped` groups dropped citations by `target_id` and `reason`: `cites_retired_memory`, `cites_replacement`, `quote_not_in_new_text` (its quoted words are not once in the new text), `stale` or `over_limit`. `notes_left` shows the notes each target keeps. `referrers` shows up to five current citations or mentions of retired targets. After a `retire` whose reason names a current memory, `next` says how to make that memory the replacement instead. An identical retry within an hour replays the committed result (`retry.replayed`).
 
-Refusals: a retired memory (`target_retired`): if the message names a citation, such as `citations[0]`, revise or drop that citation, citing the `current_id` in `retirement` or other current evidence; otherwise a target retired: `retirement` says how and names its current replacement when one exists; correct that one. An unknown id (`not_found`), one that is not an owned `mem_` memory (`invalid_id`) or a prefix several share (`ambiguous_id`): use an id a read tool returned. One that re-syncs from a source document (`authority_denied`): change it at its source. An empty or over-long reason, a wrong target count, two ids naming one memory, or text missing or given against the operation (`invalid_request`): fix the call. A named citation of a document, a passage or an imported memory without a `target_quote` (`quote_required`): quote the words the claim rests on. A target changed since you read it (`memory_changed`): read it again and decide. Retired wording whose current replacement is not a target (`current_replacement_required` names it): make that replacement a target. Other exact wording of an existing memory without its `replacement_revision` (`replacement_revision_required`): pass that memory's revision. Text identical to a target (`identical_content`): change the text, or retire instead.
+Refusals: a retired memory (`target_retired`): if the message names a citation, such as `citations[0]`, revise or drop that citation, citing the `current_id` in `retirement` or other current evidence; otherwise a target retired: `retirement` says how and names its current replacement when one exists; correct that one. An unknown id (`not_found`), one that is not an owned `mem_` memory (`invalid_id`) or a prefix several share (`ambiguous_id`): use an id a read tool returned. One that re-syncs from a source document (`authority_denied`): change it at its source. An empty or over-long reason, a wrong target count, two ids naming one memory, or text missing or given against the operation (`invalid_request`): fix the call. A named citation of a document, a passage or an imported memory without a `target_quote` (`quote_required`): quote the words the claim rests on. A target changed since you read it (`memory_changed`): read it again and decide. Retired wording whose current replacement is not a target (`current_replacement_required` names it): make that replacement a target. New text an existing memory already holds (`replacement_exists` names it): name that memory as `replacement`, or change the text. Text identical to a target (`identical_content`): change the text, or retire instead.
 
 <details>
 <summary>Input schema (Click to expand)</summary>
@@ -659,7 +659,7 @@ Refusals: a retired memory (`target_retired`): if the message names a citation, 
       "type": "array"
     },
     "correction_reason": {
-      "description": "Why, in at most 256 characters after trimming outer whitespace: what is wrong or duplicated and, ideally, what is true. Longer reasons are refused, never shortened.",
+      "description": "Why, in at most 256 characters after trimming outer whitespace: what is wrong or duplicated and, ideally, what is true. Longer reasons are refused, never shortened. Write it in words: an id written here links nothing. Name the memory that takes over as `replacement`; put evidence in `citations`.",
       "type": "string"
     },
     "model": {
@@ -674,11 +674,11 @@ Refusals: a retired memory (`target_retired`): if the message names a citation, 
       "description": "The model making this change, as your request, session or instructions name it; a display name such as \"Claude Opus 5.5\" counts, and case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent."
     },
     "new_content": {
-      "description": "The corrected body, which as new text must fit one search passage (about 4,000 characters of prose): required for `replace` and `merge`, refused for `retire`. Name work by its date and what changed, not by a commit hash, which tells a later reader nothing and does not survive rewritten history.",
+      "description": "The corrected body, which as new text must fit one search passage (about 4,000 characters of prose): required for `replace` and `merge` unless `replacement` names an existing memory, refused for `retire`. Name work by its date and what changed, not by a commit hash, which tells a later reader nothing and does not survive rewritten history.",
       "type": "string"
     },
     "operation": {
-      "description": "`replace`: new text takes over one wrong or stale memory. `retire`: one wrong memory leaves recall with no replacement. `merge`: two or more owned memories that state one fact become one memory.",
+      "description": "`replace`: new text, or a memory already saved (`replacement`), takes over one wrong or stale memory. `retire`: one wrong memory leaves recall, and no memory states what is true in its place. `merge`: two or more owned memories that state one fact become one memory.",
       "enum": [
         "replace",
         "retire",
@@ -686,9 +686,22 @@ Refusals: a retired memory (`target_retired`): if the message names a citation, 
       ],
       "type": "string"
     },
-    "replacement_revision": {
-      "description": "When new_content matches an existing memory, its reviewed memory_revision is required too; that memory is reused and keeps its own citations, so remove unwanted ones with update_citations. Omit it for a new replacement or a retirement.",
-      "type": "string"
+    "replacement": {
+      "additionalProperties": false,
+      "description": "In place of new_content: an owned memory already saved that takes over, by `id` with the `memory_revision` you reviewed. Use it when what is now true is already saved: the correction links the two. Never a target. It keeps its own citations; remove unwanted ones with update_citations.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "memory_revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "memory_revision"
+      ],
+      "type": "object"
     },
     "targets": {
       "description": "The owned memories to correct, each with the memory_revision you reviewed: exactly one for `replace` and `retire`, two or more distinct ones for `merge`.",
@@ -1698,7 +1711,7 @@ Use in the same turn when a point settles, the user asks you to keep something, 
 
 What to save: what only this conversation knows, such as a decision and its reason, a preference, a lesson or a dated observation. Memory is not a task log: the progress, status and next steps of work in hand stay in its own record (files, version control, a plan document). When a source a later session can read keeps a value current, such as a version number in code, name where it lives instead of copying the value; a copy goes stale unnoticed. For work that continues later, save the decisions, constraints and open questions it will need, each on its own.
 
-Effective use: save one settled insight per call, citing the files, headings, passages or memories it rests on, so later changes to them surface as support flags. Then compare the reply's `related_memories`: if one states the same fact, merge them with `correct_memory`; closeness, even one marked `near_duplicate`, does not establish duplication by itself. Saved memory needs no calls to keep it.
+Effective use: save one settled insight per call, citing the files, headings, passages or memories it rests on, so later changes to them surface as support flags. Then compare the reply's `related_memories`: if one states the same fact, merge them with `correct_memory`; if this memory overturns one, `replace` that one with this memory as its `replacement`. Closeness, even one marked `near_duplicate`, does not establish duplication by itself. Saved memory needs no calls to keep it.
 
 Reading the reply: `outcome` is `created`, `reaffirmed` (an exact current repeat) or `readopted`, with the short `id` and the `memory_revision` that later edits take. Readoption adds `adoption_event_id`: an audit handle, not an undo target. `outgoing_links` lists up to five citations and written links; mentions are not evidence. A new memory lists up to three owned `related_memories`, looked up once it is saved, never imported memory or documents: each with its similarity, dates, first 300 bytes (`shortened` with `original_chars` when cut), any `annotations` count and, when its citations need a look, their `citation_status` as recall flags it, read whole with `inspect`; a notice says when they could not be looked up in time. An exact repeat or a readoption shows the memory's `annotations` and `support` flags, as recall does. A notice lists indexed `files` the text names without citing them. Recall preserves selected passages and marks any cut. An identical retry within an hour replays the committed result (`retry.replayed`).
 

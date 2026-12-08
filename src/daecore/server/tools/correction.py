@@ -1,6 +1,7 @@
 """The correct_memory and revert_correction MCP tools."""
 from __future__ import annotations
 
+import dataclasses
 import functools
 from typing import Annotated
 
@@ -28,8 +29,8 @@ from daecore.server.tools._arguments import (
     CarriedCitations,
     CorrectionOperation,
     CorrectionTarget,
+    ExistingReplacement,
     Model,
-    ReplacementRevision,
     revision_problem,
 )
 from daecore.server.tools._evidence import (
@@ -65,8 +66,9 @@ def _admit_citations(factory, raw, *, name: str):
 @mcp_tool_guard('correct_memory')
 def correct_memory(
     operation: Annotated[CorrectionOperation, Field(description=(
-        '`replace`: new text takes over one wrong or stale memory. `retire`: one wrong memory leaves recall '
-        'with no replacement. `merge`: two or more owned memories that state one fact become one memory.'
+        '`replace`: new text, or a memory already saved (`replacement`), takes over one wrong or stale memory. '
+        '`retire`: one wrong memory leaves recall, and no memory states what is true in its place. `merge`: two '
+        'or more owned memories that state one fact become one memory.'
     ))],
     targets: Annotated[list[CorrectionTarget], Field(description=(
         'The owned memories to correct, each with the memory_revision you reviewed: exactly one for `replace` '
@@ -74,16 +76,18 @@ def correct_memory(
     ))],
     correction_reason: Annotated[str, Field(description=(
         f'Why, in at most {CORRECTION_REASON_MAX} characters after trimming outer whitespace: what is wrong or '
-        'duplicated and, ideally, what is true. Longer reasons are refused, never shortened.'
+        'duplicated and, ideally, what is true. Longer reasons are refused, never shortened. Write it in '
+        'words: an id written here links nothing. Name the memory that takes over as `replacement`; put '
+        'evidence in `citations`.'
     ))],
     model: Model,
     new_content: Annotated[str | None, Field(description=(
         'The corrected body, which as new text must fit one search passage (about 4,000 characters of '
-        'prose): required for `replace` and `merge`, '
+        'prose): required for `replace` and `merge` unless `replacement` names an existing memory, '
         'refused for `retire`. '
         + WORK_NAMING
     ))] = None,
-    replacement_revision: ReplacementRevision = None,
+    replacement: ExistingReplacement = None,
     citations: CarriedCitations = None,
     ctx: Context | None = None,
 ) -> CorrectionPacket:
@@ -106,8 +110,11 @@ def correct_memory(
     one fact; similar headings or nearby passages are not duplicates. Keep
     independent decisions separate; workspace origins may differ. Target
     notes stay on the target: carry valid context into the replacement or
-    a new note. Exact retained wording reuses that memory as a new decision
-    with its dated context; any later replacement must also be a target.
+    a new note. When the memory that states what is now true is already
+    saved, name it as `replacement` instead of retiring the old one: only
+    then are the two linked. It is asserted again as a new decision with its
+    dated context; a retired one reopens only when its current replacement
+    is a target.
 
     Reading the reply: `outcome` is `replaced`, `retired` or `merged`, with
     `correction_id` (what `revert_correction` takes), the `retired` targets
@@ -117,8 +124,9 @@ def correct_memory(
     (its quoted words are not once in the new text), `stale` or
     `over_limit`. `notes_left` shows the notes each target keeps.
     `referrers` shows up to five current citations or mentions of retired
-    targets. An identical retry within an hour replays the committed result
-    (`retry.replayed`).
+    targets. After a `retire` whose reason names a current memory, `next`
+    says how to make that memory the replacement instead. An identical retry
+    within an hour replays the committed result (`retry.replayed`).
 
     Refusals: a retired memory (`target_retired`): if the message names a
     citation, such as `citations[0]`, revise or drop that citation, citing
@@ -135,14 +143,13 @@ def correct_memory(
     (`quote_required`): quote the words the claim rests on. A target changed since you read it
     (`memory_changed`): read it again and decide. Retired wording whose
     current replacement is not a target (`current_replacement_required`
-    names it): make that replacement a target. Other exact wording of an
-    existing memory without its `replacement_revision`
-    (`replacement_revision_required`): pass that memory's revision. Text
-    identical to a target (`identical_content`): change the text, or retire
-    instead.
+    names it): make that replacement a target. New text an existing memory
+    already holds (`replacement_exists` names it): name that memory as
+    `replacement`, or change the text. Text identical to a target
+    (`identical_content`): change the text, or retire instead.
     """
     packet = functools.partial(correction_packet, 'correct_memory')
-    problem = _correction_shape_problem(operation, targets, new_content, replacement_revision)
+    problem = _correction_shape_problem(operation, targets, new_content, replacement)
     if problem is not None:
         return failed(packet, problem.code, str(problem), field=problem.field)
     watched: dict[str, str] = {}
@@ -150,16 +157,16 @@ def correct_memory(
                                          citations=citations, watched=watched, ctx=ctx)
     if refusal is not None:
         return refusal
-    return _apply(packet, operation, targets, request, new_content=new_content, replacement_revision=replacement_revision,
+    return _apply(packet, operation, targets, request, new_content=new_content, replacement=replacement,
                   watched=watched)
 
 
-def _correction_shape_problem(operation, targets, new_content, replacement_revision):
+def _correction_shape_problem(operation, targets, new_content, replacement):
     """What this request's shape gets wrong, before anything is read: the number of targets, then their
-    ids, then the reviewed tokens, then the new text."""
+    ids, then the reviewed tokens, then what takes over."""
     from daecore.memory.correction_request import (
         CorrectionRefused,
-        require_new_content,
+        require_takeover,
         require_target_count,
     )
 
@@ -167,10 +174,10 @@ def _correction_shape_problem(operation, targets, new_content, replacement_revis
         require_target_count(operation, len(targets) if isinstance(targets, list) else 0)
     except CorrectionRefused as refused:
         return refused
-    if problem := _target_ids_problem(targets) or _revision_tokens_problem(targets, replacement_revision):
+    if problem := _target_ids_problem(targets) or _revision_tokens_problem(targets, replacement):
         return problem
     try:
-        require_new_content(operation, new_content)
+        require_takeover(operation, new_content, _named(replacement))
     except CorrectionRefused as refused:
         return refused
     return None
@@ -190,11 +197,36 @@ def _target_ids_problem(targets) -> InvalidField | None:
     return None
 
 
-def _revision_tokens_problem(targets, replacement_revision) -> InvalidField | None:
+def _revision_tokens_problem(targets, replacement) -> InvalidField | None:
     for index, target in enumerate(targets):
         if problem := revision_problem(target.get('memory_revision'), f'targets[{index}].memory_revision'):
             return problem
-    return revision_problem(replacement_revision, 'replacement_revision') if replacement_revision is not None else None
+    if replacement is None:
+        return None
+    if not replacement.get('id') or not isinstance(replacement['id'], str):
+        return InvalidField('replacement.id', 'replacement.id must be a non-empty string.')
+    return revision_problem(replacement.get('memory_revision'), 'replacement.memory_revision')
+
+
+def _named(replacement):
+    """The existing memory a request names to take over, as the memory layer takes it."""
+    from daecore.memory.correction_request import NamedReplacement
+
+    return None if replacement is None else NamedReplacement(replacement['id'], replacement['memory_revision'])
+
+
+def _named_text(store, replacement) -> str | None:
+    """The body of the memory a request names to take over, when it can be read; the correction itself
+    decides whether that memory can take over."""
+    from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind
+    from daecore.memory.reference import resolve_record_reference
+
+    try:
+        record = store.get(resolve_record_reference(store, replacement['id'], expected=EvidenceKind.MEMORY,
+                                                    operation='correction replacement'))
+    except EvidenceIdentityError:
+        return None
+    return record.content if record is not None else None
 
 
 def _admit_correction(packet, operation, targets, new_content, *, reason, model, citations, watched, ctx):
@@ -220,7 +252,7 @@ def _admit_correction(packet, operation, targets, new_content, *, reason, model,
     if refusal is not None:
         return None, refusal
     try:
-        require_citable(citations, new_content, merge=merge)
+        require_citable(operation, citations)
     except CorrectionRefused as refused:
         return None, failed(packet, refused.code, str(refused), refused=refused.refused, field=refused.field)
     author = mutation_author(ctx, model)
@@ -233,15 +265,19 @@ def _admit_correction(packet, operation, targets, new_content, *, reason, model,
     ), None
 
 
-def _apply(packet, operation, targets, request, *, new_content, replacement_revision, watched) -> PendingToolResult:
+def _apply(packet, operation, targets, request, *, new_content, replacement, watched) -> PendingToolResult:
     """Apply one correction through the memory layer and describe it in the tool's reply."""
     from daecore.memory.correction_request import CorrectionRefused, apply_correction
     from daecore.memory.records.citations import CitationError
 
     store = get_context().memory_store()
+    if replacement is not None and request.citations:
+        # A cited file no index holds is watched when the replacement's body names it: here the named memory's.
+        request = dataclasses.replace(request, corpus_resolver_for=functools.partial(
+            request.corpus_resolver_for, names=text_names(_named_text(store, replacement), request.citations)))
     try:
         applied = apply_correction(store, operation, [target['id'] for target in targets], request,
-                                   new_content=new_content, replacement_revision=replacement_revision)
+                                   new_content=new_content, replacement=_named(replacement))
     except CorrectionRefused as refusal:
         return failed(packet, refusal.code, str(refusal), refused=refusal.refused, retirement=refusal.retirement,
                       field=refusal.field)

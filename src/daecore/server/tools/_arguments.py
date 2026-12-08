@@ -239,10 +239,16 @@ class ReviewedReference(TypedDict):
     ))]
 
 
-ReplacementRevision = Annotated[str | None, Field(description=(
-    'When new_content matches an existing memory, its reviewed memory_revision is required too; that '
-    'memory is reused and keeps its own citations, so remove unwanted ones with update_citations. Omit it '
-    'for a new replacement or a retirement.'
+@with_config(ConfigDict(extra='forbid'))
+class ExistingMemory(TypedDict):
+    id: str
+    memory_revision: str
+
+
+ExistingReplacement = Annotated[ExistingMemory | None, Field(description=(
+    'In place of new_content: an owned memory already saved that takes over, by `id` with the '
+    '`memory_revision` you reviewed. Use it when what is now true is already saved: the correction links '
+    'the two. Never a target. It keeps its own citations; remove unwanted ones with update_citations.'
 ))]
 
 _CITATIONS = (
@@ -297,8 +303,9 @@ CitationEdits = Annotated[list[CitationEdit] | None, Field(description=(
 __all__ = [
     'AnnotationOperation', 'AttributionFilter', 'BrowseQuery', 'CarriedCitations', 'Citation', 'CitationEdit',
     'CitationEdits', 'CitationList', 'CitationStatus', 'Citations', 'CorrectionOperation', 'CorrectionTarget',
+    'ExistingReplacement',
     'ContributionFilter', 'IdPrefix',
     'InspectSection', 'LinkDirection', 'LinksFilter', 'Model',
-    'MemoryRevision', 'ReadWorkspaces', 'Readopt', 'ReplacementRevision', 'StatsQuery', 'Workspaces',
+    'MemoryRevision', 'ReadWorkspaces', 'Readopt', 'StatsQuery', 'Workspaces',
     'conditions_type', 'query_type', 'revision_problem',
 ]

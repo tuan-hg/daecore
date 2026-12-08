@@ -224,6 +224,20 @@ def test_a_correction_watches_a_file_its_new_text_names(workspace):
     assert store.get(stored(store, corrected['id'])).citations == []
 
 
+def test_a_correction_naming_an_existing_memory_watches_a_file_that_memory_names(workspace):
+    store, _inventory = workspace('src/app.py')
+    target = store.remember('The pool size is four.').record
+    successor = store.remember('The pool size is four; it lives in src/app.py.').record
+
+    corrected = shown_packet(correction.correct_memory(
+        operation='replace', correction_reason='Where it lives.', model='claude-test',
+        citations=[{'target_path': 'src/app.py'}], **correction_arguments(target.id, successor.content)))
+
+    assert corrected['ok'] is True, corrected
+    assert corrected['watched_files'] == [{'entry': 'citations[0]', 'state': 'present'}]
+    assert store.get(target.id).superseded_by == successor.id
+
+
 def test_inspect_lists_the_files_the_name_watch_stored_for_a_memorys_text(workspace, monkeypatch):
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES

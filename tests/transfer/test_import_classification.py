@@ -6,7 +6,7 @@ import pytest
 from daecore.config import load_config
 from daecore.memory.canonical.retry_outcomes import MutationInvocation
 from daecore.memory.correction import CorrectionDependencyError, revert_correction
-from daecore.memory.correction_request import CorrectionRequest, apply_correction
+from daecore.memory.correction_request import CorrectionRequest, NamedReplacement, apply_correction
 from daecore.memory.correction_state import review_retirement
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import memory_id
@@ -253,7 +253,8 @@ def correct(store, kind, targets, wording=None, *, carry=False):
         change = apply_correction(store, kind, targets, CorrectionRequest(
             reason='The policy changed.', expected_revisions=revisions, carry_citations=carry,
             judge_documents=lambda docs: []),
-            new_content=wording, replacement_revision=store.observe(existing.id).memory_revision if existing else None)
+            new_content=None if existing else wording,
+            replacement=NamedReplacement(existing.id, store.observe(existing.id).memory_revision) if existing else None)
         invocation.complete({'tool': 'correct_memory', 'ok': True, 'outcome': change.outcome}, targets)
         return change.result['correction_id']
 

@@ -52,6 +52,10 @@ def tool_revision_arguments(targets, replacement_content=None) -> dict:
     Retry and race tests must retain this dictionary across their calls instead
     of reading it again. Invalid-target tests supply an impossible token so
     they still reach the actual target validation, without inventing a record.
+    When a readable memory other than a target already holds ``replacement_content``,
+    the result names it as correct_memory's `replacement`, and the caller gives no
+    `new_content`; a target or a hidden pending replacement is never named, so the
+    tool's own refusal of that wording is what the test sees.
     """
     from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind
     from daecore.memory.records.contracts import memory_id
@@ -61,12 +65,15 @@ def tool_revision_arguments(targets, replacement_content=None) -> dict:
 
     store = get_context().memory_store(prepare=False)
 
+    identities = set()
+
     def token(reference):
         try:
             identity = resolve_record_reference(store, reference, expected={EvidenceKind.MEMORY, EvidenceKind.IMPORTED},
                                                  operation='test fixture read')
         except EvidenceIdentityError:
             return ABSENT_REVISION
+        identities.add(identity)
         observed = store.observe(identity)
         return observed.memory_revision if observed is not None else ABSENT_REVISION
 
@@ -78,8 +85,8 @@ def tool_revision_arguments(targets, replacement_content=None) -> dict:
         except (ValueError, TypeError):
             return result  # The production content validator must reject it.
         observed = store.observe(replacement_id)
-        if observed is not None:
-            result['replacement_revision'] = observed.memory_revision
+        if observed is not None and replacement_id not in identities and observed.record.pending_winner_for is None:
+            result['replacement'] = {'id': replacement_id, 'memory_revision': observed.memory_revision}
     return result
 
 

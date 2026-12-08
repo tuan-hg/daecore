@@ -104,9 +104,10 @@ def remember(
     Effective use: save one settled insight per call, citing the files,
     headings, passages or memories it rests on, so later changes to them
     surface as support flags. Then compare the reply's `related_memories`:
-    if one states the same fact, merge them with `correct_memory`; closeness,
-    even one marked `near_duplicate`, does not establish duplication by
-    itself.
+    if one states the same fact, merge them with `correct_memory`; if this
+    memory overturns one, `replace` that one with this memory as its
+    `replacement`. Closeness, even one marked `near_duplicate`, does not
+    establish duplication by itself.
     Saved memory needs no calls to keep it.
 
     Reading the reply: `outcome` is `created`, `reaffirmed` (an exact current
