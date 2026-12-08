@@ -97,7 +97,7 @@ To read around a passage:
 | You want | Use | You get |
 |---|---|---|
 | A passage and its surroundings | `inspect` on its `corp_` id, with `context` | The full passage, and excerpts of the passages nearest it in its file, in the file's order |
-| The whole section | `explore_link` from that id with `structure`, then `inspect` on the `doc_` id it reaches | The indexed text of the heading that holds the passage |
+| The whole section | `explore_link` from that id with `kinds` set to `["contains"]`, then `inspect` on the `doc_` id it reaches | The indexed text of the heading that holds the passage |
 | A whole file | `inspect` on the file's `doc_` id | The indexed text, as [documents and indexing](documents.md#a-document-is-more-than-its-passages) describes |
 
 Records files such as CSV, JSON and logs have no headings, so their `doc_` ID
