@@ -144,13 +144,13 @@ def _mcp_python_executable(executable: str) -> str:
 def _base_python_executable() -> str | None:
     """Return an interpreter OUTSIDE the active venv, if one is resolvable.
 
-    The MCP relay must launch from a STABLE NON-VENV interpreter: the detached
-    updater's ``stop_venv_processes`` force-kills every process whose
-    ExecutablePath lives under the venv root, so a venv-launched relay is swept
-    mid-update and the host does not auto-reconnect. The venv's base interpreter
-    (``sys._base_executable`` / ``base_prefix``) lives outside the venv, so it
-    survives the sweep -- the detached updater already runs under that
-    interpreter successfully.
+    The MCP relay must launch from a STABLE NON-VENV interpreter: an update
+    retires an old runtime once nothing uses it, so a relay launched from a
+    runtime's interpreter keeps that runtime in use for the whole host session,
+    and the interpreter path baked into the host's configuration dangles once
+    the runtime is retired. The venv's base interpreter
+    (``sys._base_executable`` / ``base_prefix``) lives outside the venv and
+    every runtime, so neither happens.
 
     Returns None when the runtime is not a venv (base == prefix) or the base
     interpreter cannot be located. Windows rendering still requires a base
@@ -176,10 +176,9 @@ def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
 
     Preferred path: a STABLE NON-VENV interpreter running the native-free relay
     script by absolute path. The relay imports zero ``daecore`` and zero
-    third-party packages, so (a) ``stop_venv_processes`` cannot sweep it (it runs
-    outside the venv) and (b) it never file-locks a venv ``.pyd``, so
-    ``pipx install --force`` can replace the venv during ``daecore update``
-    without the host needing a manual ``/mcp`` reconnect.
+    third-party packages, so (a) it runs from no runtime and keeps none in use,
+    and (b) it never file-locks a runtime's ``.pyd``, so ``daecore update`` can
+    retire the old runtime while the host stays connected.
 
     The relay is invoked by SCRIPT PATH (not ``-m daecore...``) precisely because
     the non-venv interpreter cannot import ``daecore`` -- the standalone script

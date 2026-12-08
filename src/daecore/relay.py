@@ -8071,24 +8071,25 @@ def _recover_unreachable_daemon(frame, state, *, never_sent=False, draining=Fals
 # --------------------------------------------------------------------------- #
 # daecore/relay_support/transport.py
 #
-# Transport of the native-free, stdlib-only MCP relay that survives a Windows update sweep.
+# Transport of the native-free, stdlib-only MCP relay that outlives every runtime update.
 #
-# On Windows, ``daecore update`` cannot replace the venv cleanly while a
-# venv-launched MCP relay is alive, for two independent reasons:
+# A host keeps its relay for the whole session, across any number of
+# ``daecore update`` runs. An update installs the new runtime beside the old one
+# and retires the old one only once nothing uses it, so a relay must hold no
+# runtime, for two independent reasons:
 #
-#   1. ``stop_venv_processes`` (the detached updater) force-kills every process
-#      whose ExecutablePath lives under the venv root. A relay launched from the
-#      venv ``python.exe`` / ``daecore-mcp.exe`` is therefore swept mid-update,
-#      and the host (Claude Code) does not auto-reconnect -- the operator must
-#      manually re-run ``/mcp``.
+#   1. A relay launched from a runtime's ``python.exe`` / ``daecore-mcp.exe``
+#      keeps that runtime in use, so it cannot be retired while the session
+#      lasts, and the interpreter path in the host's configuration dangles once
+#      it is.
 #   2. Even a non-venv launch is insufficient if the relay imports managed
 #      runtime modules: their transitive dependencies can load native
 #      ``daecore_core`` / pydantic extensions from the venv. The
-#      OS then file-locks those files, so replacing the runtime can fail.
+#      OS then file-locks those files, so removing the runtime can fail.
 #
-# The relay defeats BOTH locks. Hosts launch its generated file from a STABLE
-# NON-VENV interpreter (rendered by ``setup/render.py``), so the ExecutablePath
-# sweep misses it; and that file imports ZERO ``daecore.*`` and ZERO third-party
+# The relay avoids BOTH. Hosts launch its generated file from a STABLE
+# NON-VENV interpreter (rendered by ``setup/render.py``), outside every runtime;
+# and that file imports ZERO ``daecore.*`` and ZERO third-party
 # packages, so no venv-resident native extension (``daecore_core``,
 # ``pydantic_core`` via ``mcp``, ``rpds``, ``watchfiles``, ...) is ever loaded
 # into this process. The ``daecore-mcp`` launcher imports ``mcp`` (whose pydantic
