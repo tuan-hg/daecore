@@ -57,6 +57,14 @@ lists the memories whose sources need a second look.
 - Temporary GPU pressure can leave model checks unavailable without meaning the
   models need downloading again.
 
+A connected agent can run these checks for you. Setup installs the
+`daecore-management` skill for
+[agent apps that load skills](integrations/README.md#setup-skill-and-other-mcp-hosts),
+so you can ask in your own words, for example
+**"Why can't Daecore find docs/previews.md?"** or
+**"Review this workspace's flagged files."** The agent reads the same reports
+as this page and applies a repair only when your request covers it.
+
 ### When an agent diagnoses a call
 
 An agent can call Daecore's `health` tool for a compact report of readiness, the

@@ -1,6 +1,6 @@
 ---
 name: daecore-management
-description: Audit or troubleshoot a Daecore installation when an agent cannot see Daecore, an expected file or memory is missing, or Doctor reports a problem. Also use for installing, connecting, updating or repairing Daecore.
+description: Audit or troubleshoot a Daecore installation when an agent cannot see Daecore, an expected file or memory is missing, or Doctor reports a problem. Also use to review a workspace's flagged files for cleanup, and for installing, connecting, updating or repairing Daecore.
 metadata:
   _daecore_owned: shared.skill.daecore-management@1
 ---
@@ -34,5 +34,8 @@ what succeeded, what still fails, and anything you could only check locally.
   host selection, unattended setup and the settings for a custom client.
 - [Maintain Daecore](references/maintain.md) covers updates, personal
   customizations, workspace files and connecting one agent-memory source.
+- [Review a workspace for cleanup](references/maintain.md#review-a-workspace-for-cleanup)
+  covers the flagged-file review that `health` offers: propose ignore lines,
+  test them, and write them only with approval.
 - [Diagnose a problem](references/diagnose.md) explains how to follow a
   failed connection, lookup or write when its next step is unclear.
