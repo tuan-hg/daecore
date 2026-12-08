@@ -468,10 +468,11 @@ def _installed(title: str) -> None:
 
     from daecore import _handover
 
+    working, done = _handover.install_rows({'mode': 'provision' if title.startswith('Setting up') else 'update'})
     screen = _handover.Screen()
     screen.title(title)
-    screen.work('Installing')
-    screen.done('Installed')
+    screen.work(working)
+    screen.done(done)
     term.continue_screen(json.dumps({'started': screen.started}))
 
 

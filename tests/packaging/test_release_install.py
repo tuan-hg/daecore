@@ -806,7 +806,7 @@ def test_first_run_opens_with_its_title_while_the_install_is_prepared(tmp_path, 
     assert capsys.readouterr().out == f'Setting up {tmp_path / "home"}\n'
     continued = json.loads((tmp_path / 'staging' / 'install-request.json').read_text(encoding='utf-8'))
     assert continued['screen']['titled'] is True, 'the install stage knows the title is showing'
-    assert continued['screen']['label'] == 'Installing', 'and continues the row already showing'
+    assert continued['screen']['label'] == 'Installing the runtime', 'and continues the row already showing'
 
 
 def test_an_update_opens_with_no_title_until_there_is_something_to_install(tmp_path, monkeypatch, capsys, handover):

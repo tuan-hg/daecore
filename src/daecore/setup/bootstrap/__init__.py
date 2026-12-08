@@ -157,10 +157,14 @@ def run_install(opts: InstallOptions) -> int:
         except BaseException:
             wizard.failure_details()
             raise
-        if rc != 0:
-            wizard.failure_details()
+        from daecore.setup.bootstrap.receipt import names_its_cause, render_completion
+
+        # The receipt names a failed step's cause itself. Anything else that
+        # stopped setup, such as a refusal before the plan, is shown as the
+        # problems setup reported, never as its whole captured output.
+        if rc != 0 and (wizard.result is None or not names_its_cause(wizard.result)):
+            wizard.failure_problems(verdict=wizard.result is None)
         if wizard.result is not None:
-            from daecore.setup.bootstrap.receipt import render_completion
             render_completion(wizard.plan, wizard.result, started=wizard.began)
         return rc
     from daecore.paths import home

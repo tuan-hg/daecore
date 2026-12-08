@@ -486,6 +486,17 @@ def _surviving_candidate() -> str | None:
     return str(interpreter) if interpreter.is_file() else None
 
 
+def install_rows(request: dict) -> tuple[str, str]:
+    """The install row's words while it works and once it is done.
+
+    First run builds only the runtime at this point: setup still has to prepare the models and
+    connect the agents, so its row says "runtime" and cannot read as a finished installation.
+    """
+    if request.get('mode') == 'provision':
+        return 'Installing the runtime', 'Runtime installed'
+    return 'Installing', 'Installed'
+
+
 def _opening(screen: Screen, request: dict) -> None:
     """What the screen shows while the install is prepared.
 
@@ -495,7 +506,7 @@ def _opening(screen: Screen, request: dict) -> None:
     mode = request['mode']
     if mode == 'provision':
         screen.title(install_title(request))
-        screen.work('Installing')
+        screen.work(install_rows(request)[0])
     elif mode == 'recover':
         screen.work('Finishing the interrupted update')
     else:

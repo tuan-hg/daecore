@@ -49,7 +49,7 @@ def test_a_guided_install_lets_the_wizard_choose_new_native_memory(install_proje
         offered.append(list(sources))
         return [sources[1]]
 
-    wizard = SimpleNamespace(system=lambda *_args: None, hosts=lambda signals: signals, memory=memory)
+    wizard = SimpleNamespace(system=lambda *_args, **_kwargs: None, hosts=lambda signals: signals, memory=memory)
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
         plan = install.prepare_install(
             intent(install_project, install_commands["commands"], yes=False), flow=flow, wizard=wizard,
@@ -124,7 +124,8 @@ def test_install_wizard_displays_the_frozen_workspaces_review(corpus, install_co
         try:
             wizard = InstallWizard(stream=io.StringIO())
             pages = []
-            monkeypatch.setattr(wizard, 'page', lambda _n, _title, lines, **kw: pages.extend(lines))
+            # The part of the review page that always shows, without pressing `d`.
+            monkeypatch.setattr(wizard, 'page', lambda _n, _title, page, **kw: pages.extend(page.paragraphs))
             assert wizard.approve(plan) == (True, 0)
             text = '\n'.join(pages)
             assert 'Document review' in text and '1 nearly empty' in text
@@ -773,6 +774,30 @@ def test_cli_completion_gives_one_agent_agnostic_next_action(
     # Nothing changed on the repeat, so no next step remains.
     assert 'Open a new agent session' not in repeated
     assert 'Add your first workspace' not in repeated
+
+
+def test_steps_waiting_on_a_failure_share_a_row_and_a_step_held_back_otherwise_keeps_its_reason(tmp_path):
+    from types import SimpleNamespace
+
+    from daecore.setup.bootstrap.receipt import render_completion
+    from daecore.setup.bootstrap.types import (
+        BLOCKED_BY_PREREQUISITE,
+        BLOCKED_BY_READINESS,
+        InstallResult,
+        StepResult,
+    )
+
+    result = InstallResult(1, steps=(
+        StepResult('models', 'failed', 1, 'not enough free memory'),
+        StepResult('setup', 'blocked', 1, f'{BLOCKED_BY_PREREQUISITE}: models'),
+        StepResult('daemon+mcp', 'blocked', 1, 'blocked by uninstall recovery'),
+        StepResult('doctor', 'blocked', 1, f'{BLOCKED_BY_READINESS}: failed'),
+    ))
+    stream = io.StringIO()
+    render_completion(SimpleNamespace(), result, stream=stream, home=tmp_path)
+    rows = [' '.join(line.split()) for line in stream.getvalue().splitlines()]
+    assert '- Not started -- Agent configuration, Full diagnostics' in rows
+    assert '- Daecore and MCP -- blocked by uninstall recovery' in rows
 
 
 def test_completion_receipt_works_on_an_ascii_stream(corpus, install_commands):

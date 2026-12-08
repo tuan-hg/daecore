@@ -98,9 +98,10 @@ The first run includes the downloads and model checks; later starts reuse the
 prepared files.
 
 **You should see** **Ready on this device**, followed by the profile setup
-verified, such as `CUDA verified`. If it says **Installation
-incomplete**, follow the step it names, usually on a line that starts with
-`fix:`. Cancelling keeps the completed work for the next attempt.
+verified, such as `CUDA verified`. If it says **Set up in part** or **Setup
+did not finish**, follow the step it names, usually on a line that starts
+with `fix:`. Finished steps are kept, and the next setup continues from them;
+cancelling keeps them too.
 
 | Setup changes | Scope |
 |---|---|

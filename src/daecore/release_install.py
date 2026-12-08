@@ -59,10 +59,11 @@ _screen = _handover.Screen()
 @contextlib.contextmanager
 def _installing(request: dict):
     """One row for the whole install, under the title the new version's screen continues."""
+    working, done = _handover.install_rows(request)
     _screen.title(_handover.install_title(request, __version__))
-    _screen.work('Installing')
+    _screen.work(working)
     yield
-    _screen.done('Installed')
+    _screen.done(done)
 
 
 def reusable(target: Path, root: Path, version: str) -> bool:

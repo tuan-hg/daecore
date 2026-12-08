@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 
 from daecore import term
-from daecore.setup.bootstrap.types import STEP_LABELS
+from daecore.setup.bootstrap.types import BLOCKED_BY_PREREQUISITE, BLOCKED_BY_READINESS, STEP_LABELS
 
 _PROBLEMS = {'advisory', 'unfinished', 'failed', 'blocked', 'skipped'}
 
@@ -13,12 +13,26 @@ def _ready(result) -> bool:
     return result.exit_code == 0 and result.readiness is not None and result.readiness.verified
 
 
+def names_its_cause(result) -> bool:
+    """Whether the receipt's own rows say why setup did not finish: a failed
+    step that carries its cause. Otherwise the reported problems are shown
+    with it."""
+    return any(step.status == 'failed' and step.note for step in result.steps)
+
+
 def completion_verdict(plan, result, *, stream=None) -> tuple[str, str, str | None]:
-    """The closing state, title and detail of a setup."""
+    """The closing state, title and detail of a setup: ready, set up in part
+    (a requested skip or unfinished acceleration), or not finished."""
     readiness = result.readiness
     status = readiness.status if readiness is not None and result.exit_code == readiness.exit_code else 'failed'
     if not _ready(result):
-        return status, 'Installation incomplete', readiness.detail if readiness else 'readiness was not established'
+        detail = readiness.detail if readiness else 'readiness was not established'
+        if status == 'partial':
+            return status, 'Set up in part', detail
+        if names_its_cause(result):
+            # The failed row already says why; the verdict says what happens to the rest.
+            detail = 'Finished steps are kept, and the next setup continues from them.'
+        return status, 'Setup did not finish', detail
     doctor = next(step for step in result.steps if step.name == 'doctor')
     diagnosis = 'full diagnostics passed' if doctor.status == 'ok' else 'diagnostics completed with findings'
     profile = plan.accelerator.label or 'Execution profile'
@@ -57,7 +71,9 @@ def render_completion(plan, result, *, outcome_shown=False, started=None, stream
 
     The captured path already closed its flow with the same verdict. The
     wizard's progress screen leaves no flow behind, so its receipt replays the
-    step results in one, timed from ``started``. ``home`` names the installed
+    step results in one, timed from ``started``. Steps that never started
+    because an earlier one failed share one row; a step held back for another
+    reason, such as uninstall recovery, keeps its own. ``home`` names the installed
     home in the flow's header; it defaults to the active Daecore home.
     """
     stream = stream or sys.stdout
@@ -67,14 +83,21 @@ def render_completion(plan, result, *, outcome_shown=False, started=None, stream
 
             home = active_home()
         with term.lifecycle(f'Setting up {home}', stream=stream, started=started) as flow:
+            waiting = []
             for step in result.steps:
                 problem = step.status in _PROBLEMS
                 if step.name == 'doctor' and not problem:
                     continue  # a clean diagnosis needs no row of its own
-                term.step('fail' if step.status == 'failed' else 'warn' if problem else 'ok',
-                          STEP_LABELS.get(step.name, step.name),
+                label = STEP_LABELS.get(step.name, step.name)
+                if step.status == 'blocked' and step.note.startswith((BLOCKED_BY_PREREQUISITE, BLOCKED_BY_READINESS)):
+                    waiting.append(label)
+                    continue
+                mark = 'skip' if step.status == 'blocked' else 'warn' if problem else 'ok'
+                term.step('fail' if step.status == 'failed' else mark, label,
                           detail=(step.note or 'did not complete') if problem else None,
                           persistent=True, stream=stream)
+            if waiting:
+                term.step('skip', 'Not started', detail=', '.join(waiting), persistent=True, stream=stream)
             close_flow(plan, result, flow, stream=stream)
     if not _ready(result):
         if result.readiness and result.readiness.retry_command:

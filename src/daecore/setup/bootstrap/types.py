@@ -15,6 +15,11 @@ STEP_LABELS = {
     'acceleration': 'Acceleration', 'daemon+mcp': 'Daecore and MCP', 'doctor': 'Full diagnostics',
 }
 
+# How a blocked step's note begins when an earlier step did not finish. The
+# receipt shows such steps on one row; any other blocked step keeps its reason.
+BLOCKED_BY_PREREQUISITE = 'blocked by prerequisite'
+BLOCKED_BY_READINESS = 'blocked by live readiness'
+
 
 class InstallPreparationError(RuntimeError):
     """A reported preflight refusal; no new install plan was approved."""

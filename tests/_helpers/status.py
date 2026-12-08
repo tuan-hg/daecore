@@ -21,7 +21,7 @@ def status_snapshot() -> SystemStatusSnapshot:
             accelerator="CPU",
             recall_ready=True,
             attachments={"keep_running": False},
-            readiness={"phase": "ready", "posture": "model-free"},
+            readiness={"phase": "ready", "posture": "full"},
             locked=False,
             execution_profile={"active_profile": "cpu.r4"},
         ),

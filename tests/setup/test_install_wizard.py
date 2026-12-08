@@ -57,12 +57,43 @@ def test_real_keyboard_selection_survives_resize_and_restores_terminal(monkeypat
                               ('two', 'Another agent', 'Not detected · configuration will be prepared', False)])
     assert answer == {'two'}
     assert len(frames) >= 2
-    assert all('Cancel' in frame for frame in frames)
+    assert all('cancel' in frame for frame in frames)
     assert '\x1b[?1049h' in raw.getvalue()
     assert '\x1b[?1049l' in raw.getvalue()
     assert '\x1b[?25h' in raw.getvalue()
     # The page keeps its weight on a real terminal: the header is bold.
-    assert re.search(r'\x1b\[[0-9;]*1m  Daecore  ', raw.getvalue())
+    assert re.search(r'\x1b\[[0-9;]*1m  Daecore setup', raw.getvalue())
+
+
+def test_the_page_never_shows_the_terminals_caret(monkeypatch):
+    """The `›` mark is the one sign of focus. A caret would jump to the top whenever
+    the page scrolls to reveal its text, as Up on the first choice does."""
+    import prompt_toolkit.application
+
+    raw = TerminalBuffer()
+    caret = []
+    real_application = prompt_toolkit.application.Application
+    with create_pipe_input() as pipe:
+        def application(**kwargs):
+            app = real_application(**kwargs)
+
+            def rendered(sender):
+                screen = sender.renderer._last_screen
+                if screen is not None:
+                    caret.append(screen.show_cursor)
+                    if len(caret) == 1:
+                        pipe.send_text('\x1b[A')
+                    elif len(caret) == 2:
+                        pipe.send_text('\x1b[B\x1b[B\r')
+            app.after_render += rendered
+            return app
+        monkeypatch.setattr(prompt_toolkit.application, 'Application', application)
+        wizard = InstallWizard(stream=raw, input=pipe,
+                               output=Vt100_Output(raw, lambda: Size(rows=14, columns=60), term='xterm-256color'))
+        wizard.page(1, 'Connect your agents', ['No agent is installed by this selection.'],
+                    [('one', 'First agent', 'Detected', True), ('two', 'Another agent', 'Not detected', False)])
+    assert len(caret) >= 2
+    assert not any(caret)
 
 
 @pytest.mark.parametrize(('keys', 'exception'), [('\x1b', InstallBack), ('\x03', KeyboardInterrupt)])
@@ -112,10 +143,10 @@ def test_progress_screen_keeps_footer_at_small_height():
     wizard = InstallWizard(stream=io.StringIO())
     console = console_for(wizard.stream, width=28, height=12)
     wizard.live = SimpleNamespace(console=console)
-    wizard.completed = [(f'Step {i}', StepResult(str(i), 'ok')) for i in range(12)]
+    wizard.completed = [(f'Step {i}', StepResult(str(i), 'ok'), 1.5) for i in range(12)]
     console.print(wizard._progress())
     rendered = wizard.stream.getvalue()
-    assert 'Ctrl-C stops installation' in rendered
+    assert 'stops setup' in rendered
     assert 'earlier steps completed' in rendered
 
 
@@ -138,7 +169,7 @@ def test_transcript_is_bounded_and_handles_partial_lines():
     ('LEFT\x00RIGHT', r'LEFT\x00RIGHT'),
     ('LEFT\x1b[', r'LEFT\x1b['),
 ])
-def test_live_and_failure_output_keep_literal_text_without_child_controls(content, expected):
+def test_captured_and_failure_output_keep_literal_text_without_child_controls(content, expected):
     from daecore.term._console import console_for
 
     wizard = InstallWizard(stream=io.StringIO())
@@ -146,12 +177,23 @@ def test_live_and_failure_output_keep_literal_text_without_child_controls(conten
     assert wizard.transcript.snapshot() == (expected,)
     wizard.transcript.write('\n')
     assert wizard.transcript.snapshot() == (expected,)
+    # Raw captured lines stay off the progress screen.
     console_for(wizard.stream, width=100).print(wizard._progress())
-    assert expected in wizard.stream.getvalue()
+    assert expected not in wizard.stream.getvalue()
     wizard.stream.seek(0)
     wizard.stream.truncate()
     wizard.failure_details()
     assert wizard.stream.getvalue() == expected + '\n'
+
+
+def test_a_failure_shows_each_reported_problem_once_and_nothing_else():
+    wizard = InstallWizard(stream=io.StringIO())
+    refusal = ("  ✗ This device does not have enough memory for Daecore's models\n"
+               '    the models need about 1.9 GiB and this device has 1.0 GiB; nothing was downloaded\n')
+    wizard.transcript.write('Context\n  scope  this user account\n' + refusal + '  plan summary line\n'
+                            + refusal + '✗ Failed · 0.4s\n')
+    assert wizard.failure_problems() is True
+    assert wizard.stream.getvalue() == refusal + '✗ Failed · 0.4s\n'
 
 
 def test_shutdown_drains_child_output_written_after_an_empty_read(monkeypatch):
@@ -312,9 +354,9 @@ def test_every_detail_remains_reachable_in_a_short_narrow_screen(monkeypatch, ch
 def test_approval_discloses_retired_removal_and_relay_publication(monkeypatch, tmp_path):
     from daecore.setup.merge.types import MergeAction, MergePlan
 
-    paragraphs = []
+    pages = []
     wizard = InstallWizard(stream=io.StringIO())
-    monkeypatch.setattr(wizard, 'page', lambda _number, _title, text, **kw: paragraphs.extend(text))
+    monkeypatch.setattr(wizard, 'page', lambda _number, _title, page, **kw: pages.append(page))
     items = [SimpleNamespace(target_path=tmp_path / name, retires=object(), merge_plan=MergePlan(
         action=MergeAction.STALE_REFRESH, target_path=tmp_path / name, payload=payload,
         rationale='No longer installed: obsolete Daecore guidance.'))
@@ -330,12 +372,17 @@ def test_approval_discloses_retired_removal_and_relay_publication(monkeypatch, t
         fs=SimpleNamespace(finding=None), orphan_manifest=None,
     )
     assert wizard.approve(plan) == (True, 0)
-    text = '\n'.join(paragraphs)
-    assert f'Remove owned file: {tmp_path / "owned.md"}' in text
-    assert f'Remove retired Daecore configuration: {tmp_path / "shared.md"}' in text
-    assert text.count('No longer installed: obsolete Daecore guidance.') == 2
-    assert f'Create or update: {tmp_path / "relay.py"}' in text
-    assert 'Update:' not in text
+    # A removal is not what "connect my agents" suggests, so it shows without a key press.
+    always = '\n'.join(pages[0].paragraphs)
+    assert f'Remove owned file: {tmp_path / "owned.md"}' in always
+    assert f'Remove retired Daecore configuration: {tmp_path / "shared.md"}' in always
+    assert always.count('No longer installed: obsolete Daecore guidance.') == 2
+    # Every file, the ordinary ones included, is one key away before approval.
+    every = '\n'.join(pages[0].details)
+    assert f'Create or update: {tmp_path / "relay.py"}' in every
+    assert f'Remove owned file: {tmp_path / "owned.md"}' in every
+    assert 'Update:' not in always + every
+    assert pages[0].lead == 'Nothing changes until you press enter.'
 
 
 def test_back_rebuilds_the_actual_plan_before_the_only_apply(install_project, monkeypatch):
@@ -360,7 +407,9 @@ def test_back_rebuilds_the_actual_plan_before_the_only_apply(install_project, mo
             app = real_application(**kwargs)
             page = wizard.visited[-1]
             visits.append(page)
-            keys = '\x1b' if visits == [0, 1, 3] else ' \r' if visits == [0, 1, 3, 1] else '\r'
+            # Back on the agents page, the agent with settings found is the first row;
+            # the row below it is the first one without, which this run adds.
+            keys = '\x1b' if visits == [0, 1, 3] else '\x1b[B \r' if visits == [0, 1, 3, 1] else '\r'
             def rendered(sender):
                 app.after_render -= rendered
                 pipe.send_text(keys)
@@ -420,6 +469,37 @@ def test_a_preflight_refusal_replays_a_failed_verdict(install_project, monkeypat
     replay = wizard.stream.getvalue()
     assert 'Failed' in replay
     assert 'Cancelled' not in replay
+
+
+def test_a_failure_with_a_receipt_shows_its_verdict_once(install_project, monkeypatch, capsys):
+    """The receipt closes with the verdict, so the problems shown above it leave the flow's own out."""
+    import sys
+
+    from daecore.setup import bootstrap
+    from daecore.setup.bootstrap.types import InstallOptions, InstallResult
+    from tests._helpers.install_commands import unreachable_install_commands
+
+    wizard = InstallWizard(stream=TerminalBuffer())
+    options = InstallOptions(skip=frozenset(), yes=False, refresh_templates=False, host=('codex',),
+                             commands=unreachable_install_commands())
+    plan = SimpleNamespace(options=options, setup_hosts=(), native_memory=SimpleNamespace(selected=()),
+                           close=lambda: None)
+
+    def fail_without_a_cause_on_the_receipt(_plan, *, flow, on_step):
+        term.step('fail', 'Agent connections', detail='the configuration file is locked', stream=sys.stdout)
+        flow.finish('failed', title='Setup did not finish', detail='readiness was not established')
+        return InstallResult(1, steps=(StepResult('setup', 'failed'),))
+
+    monkeypatch.setattr(bootstrap, 'prepare_install', lambda _opts, **_kwargs: plan)
+    monkeypatch.setattr(wizard, 'approve', lambda _plan: (True, 0))
+    monkeypatch.setattr(bootstrap, 'apply_install', fail_without_a_cause_on_the_receipt)
+    monkeypatch.setattr('daecore.setup.bootstrap.wizard.available', lambda _: True)
+    monkeypatch.setattr('daecore.setup.bootstrap.wizard.InstallWizard', lambda: wizard)
+
+    assert bootstrap.run_install(options) == 1
+    shown = wizard.stream.getvalue() + capsys.readouterr().out
+    assert shown.count('the configuration file is locked') == 1
+    assert shown.count('Setup did not finish') == 1
 
 
 def test_display_restores_streams_when_work_raises():

@@ -514,13 +514,8 @@ def refuse_user_site_install(flow=None) -> bool:
     return True
 
 
-def _check_model_memory(config, accelerator_plan, flow):
-    """Compare what the models need in memory with this device, before any
-    download. A device whose installed memory is below the models' own need
-    is refused: no wait can help it. Free memory that is low right now is a
-    warning only, because the model check waits for memory. Returns the
-    reading for the screens, or None when the planned profile keeps both
-    models off the processor or the device could not be read."""
+def _measure_model_memory(config, accelerator_plan):
+    """What the planned profile's models need in memory beside this device, or None when unknown."""
     from daecore.inference import profile as execution_profile
     from daecore.inference.model_preparation import processor_memory_need
 
@@ -528,9 +523,19 @@ def _check_model_memory(config, accelerator_plan, flow):
     if accelerator_plan.action != 'unfinished' and accelerator_plan.profile_id:
         planned = execution_profile.get_profile(accelerator_plan.profile_id)
     try:
-        need = processor_memory_need(config, planned or execution_profile.FLOOR_PROFILE)
+        return processor_memory_need(config, planned or execution_profile.FLOOR_PROFILE)
     except Exception:  # noqa: BLE001 - a reading that fails is no reason to refuse a device
         return None
+
+
+def _check_model_memory(config, accelerator_plan, flow):
+    """Compare what the models need in memory with this device, before any
+    download. A device whose installed memory is below the models' own need
+    is refused: no wait can help it. Free memory that is low right now is a
+    warning only, because the model check waits for memory. Returns the
+    reading for the screens, or None when the planned profile keeps both
+    models off the processor or the device could not be read."""
+    need = _measure_model_memory(config, accelerator_plan)
     if need is None:
         return None
     needed = term.format_bytes(need.needed_bytes)
@@ -636,7 +641,15 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
     )
     model_memory = _check_model_memory(runtime_config.config, accelerator_plan, flow)
     if wizard is not None:
-        wizard.system(accelerator_plan, memory_notice, model_memory)
+        measured = [model_memory]
+
+        def measure_again():
+            # The page's own key: read the device again, keeping the newest reading for the plan.
+            measured[0] = _measure_model_memory(runtime_config.config, accelerator_plan)
+            return measured[0]
+
+        wizard.system(accelerator_plan, memory_notice, model_memory, remeasure=measure_again)
+        model_memory = measured[0]
 
     if opts.interactive_host_selection:
         flow.stage(

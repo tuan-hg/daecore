@@ -449,6 +449,7 @@ def test_verbose_tool_use_opens_with_a_bold_total_and_disk_use_lists_its_parts(m
     ({}, {}, {'locked': True}, 'locked'),
     ({}, {}, {'state': 'stopped'}, 'stopped'),
     ({}, {}, {'recall_ready': False}, 'recall warming'),
+    ({}, {}, {'readiness': {'phase': 'ready', 'posture': 'model-free'}}, 'setup not finished'),
     ({}, {'state': 'draining'}, {}, 'draining'),
     ({}, {'state': 'starting'}, {'state': 'stopped'}, 'starting'),
     ({}, {'state': 'orphan'}, {'state': 'stopped'}, 'runtime ownership unresolved'),

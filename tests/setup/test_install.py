@@ -184,7 +184,7 @@ class OrchestratorTests:
         assert rc == 4
         assert out.count("Setting up ") == 1
         terminal_verdicts = [verdict.split(" — ")[0] for verdict in closing_verdicts(out)]
-        assert terminal_verdicts == ["Installation incomplete"], out
+        assert terminal_verdicts == ["Set up in part"], out
         assert "APPLY summary:" not in out
         # Requested skips remain durable exceptions even though routine success
         # receipts are folded into the live row.

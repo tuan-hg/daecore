@@ -91,6 +91,10 @@ def _installation_state(snapshot):
     if daemon.state == 'running':
         if snapshot.runtime.state == 'down':
             return 'service running · runtime down'
+        if (daemon.readiness or {}).get('posture') == 'model-free':
+            # The service answers, but this installation's models never passed
+            # their check, so search by meaning is not there to be "ready".
+            return 'needs attention · setup not finished'
         return f'online · recall {_recall_state(daemon)}'
     return daemon.state.replace('_', ' ')
 

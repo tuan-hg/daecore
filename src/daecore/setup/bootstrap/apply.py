@@ -12,6 +12,8 @@ import daecore.setup.bootstrap.readiness as readiness_steps
 from daecore import exit_codes, term
 from daecore.setup import STEP_NAMES
 from daecore.setup.bootstrap.types import (
+    BLOCKED_BY_PREREQUISITE,
+    BLOCKED_BY_READINESS,
     STEP_LABELS,
     InstallPlan,
     InstallReadiness,
@@ -335,7 +337,7 @@ class _InstallApplication:
                 continue
             blockers = planning._blocked_install_dependencies(self.plan, name, self.results)
             if blockers:
-                detail = f'blocked by prerequisite: {", ".join(blockers)}'
+                detail = f'{BLOCKED_BY_PREREQUISITE}: {", ".join(blockers)}'
                 self.results.append(StepResult(
                     name=name,
                     status='blocked',
@@ -353,7 +355,7 @@ class _InstallApplication:
         blockers = planning._blocked_install_dependencies(self.plan, 'native-memory', self.results)
         if blockers:
             self.results.append(StepResult(name='native-memory', status='blocked', rc=1,
-                                           note=f'blocked by prerequisite: {", ".join(blockers)}'))
+                                           note=f'{BLOCKED_BY_PREREQUISITE}: {", ".join(blockers)}'))
             _print_step_blocked('native-memory', blockers)
             return
         if self.on_step is not None:
@@ -411,7 +413,7 @@ class _InstallApplication:
             reasons: list[str] = []
             if dependency_blockers:
                 reasons.append(
-                    'blocked by prerequisite: '
+                    f'{BLOCKED_BY_PREREQUISITE}: '
                     f'{", ".join(dependency_blockers)}'
                 )
             if requested_skips:
@@ -502,7 +504,7 @@ class _InstallApplication:
                         status='blocked',
                         rc=1,
                         note=(
-                            'blocked by prerequisite: '
+                            f'{BLOCKED_BY_PREREQUISITE}: '
                             f'{", ".join(doctor_blockers)}'
                         ),
                     )
@@ -514,7 +516,7 @@ class _InstallApplication:
                     name='doctor',
                     status='blocked',
                     rc=1,
-                    note=f'blocked by live readiness: {readiness.status}',
+                    note=f'{BLOCKED_BY_READINESS}: {readiness.status}',
                 )
                 _print_step_blocked('doctor', ('daemon+mcp',))
             self.results.append(doctor_result)
@@ -588,6 +590,6 @@ def _print_step_blocked(name: str, blockers: tuple[str, ...]) -> None:
     term.step(
         'skip',
         name,
-        detail=f'blocked by prerequisite: {", ".join(blockers)}',
+        detail=f'{BLOCKED_BY_PREREQUISITE}: {", ".join(blockers)}',
         stream=sys.stdout,
     )

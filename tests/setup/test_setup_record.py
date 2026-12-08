@@ -157,7 +157,8 @@ def test_a_host_the_inventory_dropped_is_cleaned_only_when_every_host_is_selecte
                        render_params=build_render_params(daecore_version='0.2.0'))
     wizard = InstallWizard(stream=io.StringIO())
     pages = []
-    monkeypatch.setattr(wizard, 'page', lambda _number, _title, details, **_kw: pages.extend(details))
+    # The part of the review page that always shows, without pressing `d`.
+    monkeypatch.setattr(wizard, 'page', lambda _number, _title, page, **_kw: pages.extend(page.paragraphs))
     plan = SimpleNamespace(
         options=SimpleNamespace(refresh_templates=True, skip=()),
         runtime_config=SimpleNamespace(config=SimpleNamespace(embedder_model='fixture', reranker_model='fixture')),

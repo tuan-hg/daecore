@@ -172,7 +172,7 @@ def test_step_modules_do_not_route_private_collaborators_through_the_cli():
     for path in directory.glob("*.py"):
         if path.name == "__init__.py":
             continue
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 assert all(alias.name != "daecore.setup.bootstrap" for alias in node.names), path
