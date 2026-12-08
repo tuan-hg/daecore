@@ -8,6 +8,7 @@ HANDOFF_ENV_VARS = frozenset({
     'DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_UPDATE_CONVERGENCE',
     'DAECORE_SEED_VENV', 'DAECORE_WMI_SPAWN_COMMAND', 'DAECORE_LAUNCHER_WAITING',
     'DAECORE_SCREEN', 'DAECORE_LAUNCHER_RENAMES', 'DAECORE_RENAME_OUTCOME',
+    'DAECORE_LAUNCHER_REMOVES_COMMAND',
 })
 #: Set by a release's install code for the runtime it starts: the install screen's title is
 #: showing, and since when. The runtime's own screen continues under it.
@@ -26,6 +27,9 @@ RENAME_HOME_EXIT = 0x44414545
 LAUNCHER_RENAMES = 'DAECORE_LAUNCHER_RENAMES'
 #: Set by that launcher on the runtime it starts again: what became of the rename it was asked for.
 RENAME_OUTCOME = 'DAECORE_RENAME_OUTCOME'
+#: Set by a launcher that waits outside the runtime for an uninstall: once it has removed the
+#: runtime the uninstall left, it has its installer remove the `daecore` command too.
+LAUNCHER_REMOVES_COMMAND = 'DAECORE_LAUNCHER_REMOVES_COMMAND'
 
 _CAPTURED_HANDOFFS = None
 

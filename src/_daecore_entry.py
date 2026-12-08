@@ -57,7 +57,7 @@ suppress_windows_error_dialogs()
 # is a stable handoff point, not a second Daecore runtime; this integer lets a
 # managed runtime tell an older launcher from a current one without importing
 # anything from the seed.
-LAUNCHER_PROTOCOL_VERSION = 11
+LAUNCHER_PROTOCOL_VERSION = 12
 
 # BEGIN GENERATED RUNTIME USE
 def _runtime_control_windows_known_folder(folder_id: str) -> Path:
@@ -631,6 +631,7 @@ HANDOFF_ENV_VARS = frozenset({
     'DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_UPDATE_CONVERGENCE',
     'DAECORE_SEED_VENV', 'DAECORE_WMI_SPAWN_COMMAND', 'DAECORE_LAUNCHER_WAITING',
     'DAECORE_SCREEN', 'DAECORE_LAUNCHER_RENAMES', 'DAECORE_RENAME_OUTCOME',
+    'DAECORE_LAUNCHER_REMOVES_COMMAND',
 })
 
 SCREEN_HANDOFF = 'DAECORE_SCREEN'
@@ -644,6 +645,8 @@ RENAME_HOME_EXIT = 0x44414545
 LAUNCHER_RENAMES = 'DAECORE_LAUNCHER_RENAMES'
 
 RENAME_OUTCOME = 'DAECORE_RENAME_OUTCOME'
+
+LAUNCHER_REMOVES_COMMAND = 'DAECORE_LAUNCHER_REMOVES_COMMAND'
 
 _CAPTURED_HANDOFFS = None
 
@@ -1588,6 +1591,111 @@ def remove_uninstalled_runtime(home: Path, target: Path, *, purge: bool) -> int:
         time.sleep(0.1)
 
 
+# How long the removal of the `daecore` command waits for other Daecore commands to finish.
+COMMAND_REMOVAL_WAIT_SECONDS = 30.0
+
+# Runs on the tool environment's base Python, outside every file it waits for. It holds the
+# launcher that started it before saying so, so it waits for that launcher and no later process
+# with the same number. Then it waits until no process runs the tool's programs: the installer's
+# removal would otherwise stop part-way and leave a broken command, so a program still running
+# after the wait keeps the whole command.
+_COMMAND_REMOVAL = r'''
+import ctypes, json, subprocess, sys, time
+from ctypes import wintypes
+kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+launcher = kernel32.OpenProcess(0x00100000, False, int(sys.argv[1]))
+if not launcher:
+    sys.exit(1)
+print('waiting', flush=True)
+sys.stdout.close()
+kernel32.WaitForSingleObject(launcher, 0xFFFFFFFF)
+plan = json.loads(sys.argv[2])
+def free(path):
+    try:
+        with open(path, 'r+b'):
+            return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+deadline = time.monotonic() + plan['wait']
+while not all(free(path) for path in plan['programs']):
+    if time.monotonic() >= deadline:
+        sys.exit(1)
+    time.sleep(0.1)
+subprocess.run(plan['command'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+               stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW, timeout=600)
+'''
+
+
+def command_removal(seed: Path | None) -> list[str] | None:
+    """The installer's removal of this command, or ``None`` when this launcher cannot start it.
+
+    Only a Windows launcher outlives the uninstall it waits for, and only a uv or pipx tool
+    environment names an installer to ask. That installer must come from outside the
+    environment it removes, which a running copy would hold, and the waiter needs a base
+    Python outside it too.
+    """
+    if os.name != 'nt' or seed is None or venv_base_python(seed) is None:
+        return None
+    manager = seed_manager(seed)
+    found = _installer_on_path(manager) if manager is not None else None
+    if found is None or Path(found).resolve().is_relative_to(seed.resolve()):
+        return None
+    return [found, 'tool', 'uninstall', 'daecore'] if manager == 'uv' else [found, 'uninstall', 'daecore']
+
+
+def _installer_on_path(name: str) -> str | None:
+    """The installer's program in an absolute PATH folder. Windows would search the current
+    folder first, where any file could stand in for the installer, so it and relative
+    entries are skipped, as ``daecore.relay_support.spawn_broker.find_executable`` does."""
+    for directory in os.environ.get('PATH', '').split(os.pathsep):
+        if directory and os.path.isabs(directory):
+            candidate = Path(directory) / f'{name}.exe'
+            if file_probe.path_is_file(candidate):
+                return str(candidate)
+    return None
+
+
+def remove_command_after_exit(seed: Path, command: list[str]) -> bool:
+    """Have the installer remove this command once this launcher has exited.
+
+    Windows refuses to delete a running program, and this launcher runs from the tool
+    environment the removal deletes, so a waiter on that environment's base Python runs the
+    removal afterwards. True once the waiter holds this process; what it does after that,
+    nothing reports.
+    """
+    entry = Path(sys.argv[0]).absolute().parent
+    try:
+        # A folder that cannot be listed could hide a running program, so it keeps the command.
+        scripts = [str(seed / 'Scripts' / name) for name in os.listdir(seed / 'Scripts') if name.lower().endswith('.exe')]
+    except OSError:
+        return False
+    programs = [*scripts, *(str(entry / name) for name in ('daecore.exe', 'daecore-mcp.exe'))]
+    plan = json.dumps({'programs': programs, 'command': command, 'wait': COMMAND_REMOVAL_WAIT_SECONDS})
+    try:
+        waiter = subprocess.Popen(
+            [str(venv_base_python(seed)), '-I', '-c', _COMMAND_REMOVAL, str(os.getpid()), plan],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+    except OSError:
+        return False
+    with waiter.stdout:
+        return waiter.stdout.readline().strip() == b'waiting'
+
+
+def finish_uninstall(code: int, seed: Path | None, removal: list[str] | None) -> int:
+    """After the runtime is gone, the `daecore` command goes last; a failed removal keeps it for the retry."""
+    if code == 0 and removal is not None and not remove_command_after_exit(seed, removal):
+        shown = ' '.join([Path(removal[0]).stem, *removal[1:]])
+        print(f'daecore: uninstall finished, but the daecore command remains; run `{shown}`', file=sys.stderr)
+    return code
+
+
 _HELP = frozenset({'-h', '--help'})
 _UPDATE_IN_RUNTIME = frozenset({'--models', '--classifier'})
 _SETUP_IN_RUNTIME = frozenset({'--check', '--guide', '--refresh-templates', '--accelerator'})
@@ -1955,8 +2063,11 @@ def _hand_over(home: Path, args: list[str], mode: str, artifact: dict, loader: L
     # A release that finishes an uninstall runs it from a runtime Windows cannot delete while it
     # runs, nor the managed Python under it, so this launcher removes both once they exit.
     waiting = os.name == 'nt' and _verb(args) == 'uninstall'
+    removal = command_removal(seed) if waiting else None
     if waiting:
         environment['DAECORE_LAUNCHER_WAITING'] = '1'
+    if removal is not None:
+        environment[LAUNCHER_REMOVES_COMMAND] = '1'
     with tempfile.TemporaryDirectory(prefix='daecore-stage-', ignore_cleanup_errors=True) as directory:
         staging = Path(directory)
         request = {
@@ -1980,7 +2091,8 @@ def _hand_over(home: Path, args: list[str], mode: str, artifact: dict, loader: L
             return 1 if recovered is None else recovered
         code = _run_handover(staging / 'release' / 'daecore' / '_handover.py', request, staging, environment)
         if waiting and code in (REMOVE_RUNTIME_EXIT, REMOVE_HOME_EXIT):
-            return _remove_handed_over_runtime(home, staging, purge=code == REMOVE_HOME_EXIT)
+            return finish_uninstall(_remove_handed_over_runtime(home, staging, purge=code == REMOVE_HOME_EXIT),
+                                    seed, removal)
         return code
 
 
@@ -2105,6 +2217,7 @@ def main() -> None:
     # attempts, install journals and update ownership before using them.
     forwarded = {}
     waiting = False
+    own_seed, removal = _managed_seed_venv(own_venv), None
     if command == 'daecore':
         forwarded = {name: value for name in (
             'DAECORE_SERVE_HANDOFF', 'DAECORE_SPAWN_OUTCOME', 'DAECORE_INSTALL_TRANSACTION_ID',
@@ -2118,8 +2231,11 @@ def main() -> None:
             if _verb(args) == 'relocate':
                 # A runtime cannot rename the home it runs from; this launcher, waiting outside it, can.
                 forwarded['DAECORE_LAUNCHER_RENAMES'] = '1'
+            if _verb(args) == 'uninstall' and (removal := command_removal(own_seed)) is not None:
+                # Once this launcher has removed the runtime, the `daecore` command goes too.
+                forwarded[LAUNCHER_REMOVES_COMMAND] = '1'
     env = child_environment(handoff=forwarded)
-    if (seed := _managed_seed_venv(own_venv)) is not None:
+    if (seed := own_seed) is not None:
         env[_SEED_ENV_VAR] = str(seed)
     elif runtime_target_problem(own_venv, home / 'runtime') is None:
         # An update candidate's wrapper may redirect once more. Preserve its
@@ -2134,7 +2250,9 @@ def main() -> None:
         try:
             proc = runtime_run(argv, env=env, **console_handoff_kwargs())
             if waiting and proc.returncode in (REMOVE_RUNTIME_EXIT, REMOVE_HOME_EXIT):
-                sys.exit(remove_uninstalled_runtime(home, target, purge=proc.returncode == REMOVE_HOME_EXIT))
+                sys.exit(finish_uninstall(
+                    remove_uninstalled_runtime(home, target, purge=proc.returncode == REMOVE_HOME_EXIT),
+                    own_seed, removal))
             if waiting and proc.returncode == RENAME_HOME_EXIT:
                 sys.exit(rename_handed_over_home(command, env, started=started))
         except KeyboardInterrupt:

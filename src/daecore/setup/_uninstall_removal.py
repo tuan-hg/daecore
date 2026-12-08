@@ -25,14 +25,14 @@ class RemovalExecution:
         self.frozen_manifest_created_at = plan.frozen_manifest_created_at
         self.frozen_key_plan = plan.frozen_key_plan
         self.frozen_store_targets = plan.frozen_store_targets
-        from daecore.daemon.runtime import uninstall_hint
+        from daecore.daemon.runtime import launcher_removal_command
 
-        self.package_hint = uninstall_hint()
+        self.removal_command = launcher_removal_command()
         self.completed = set(completed_steps)
 
-    def notify(self, level, label, *, detail='', error_stream=False, persistent=False):
+    def notify(self, level, label, *, detail='', error_stream=False, persistent=False, fix=None):
         if self.on_notice is not None:
-            self.on_notice(types.UninstallNotice(level, label, detail, error_stream, persistent))
+            self.on_notice(types.UninstallNotice(level, label, detail, error_stream, persistent, fix))
 
     def complete_step(self, step: str) -> None:
         if self.checkpoint is not None:
@@ -474,20 +474,21 @@ class RemovalExecution:
         )
         if not self.dry_run and ok:
             if self.purge:
-                note = (
-                    f'This Daecore home was fully removed. {self.package_hint} '
-                    'Reinstall before running `daecore setup` for a fresh start.'
-                )
+                self.notify('info', 'Home removed', detail='a later `daecore setup` starts fresh', persistent=True)
             else:
-                note = (
-                    'Memory bundle preserved — `daecore setup` will adopt it. Other workspaces '
-                    f'were de-registered from the global registry. {self.package_hint}'
-                )
-            self.notify(
-                'info',
-                'Next step',
-                detail=note,
-                persistent=True,
-                error_stream=False,
-            )
+                self.notify('info', 'Memory kept', persistent=True,
+                            detail='a later `daecore setup` adopts it; other workspaces were de-registered')
+            self._command_notice()
         return types.UninstallResult(ok, verdict, runtime_left=self.leave_runtime)
+
+    def _command_notice(self):
+        """The `daecore` command is the one thing left. The launcher waiting for this uninstall
+        removes it once the runtime is gone; otherwise the person runs its installer's command."""
+        from daecore.relay_support.environment import LAUNCHER_REMOVES_COMMAND, handoff_value
+
+        command = self.removal_command or 'uv tool uninstall daecore or pipx uninstall daecore, whichever installed it'
+        if self.leave_runtime and handoff_value(LAUNCHER_REMOVES_COMMAND) == '1':
+            self.notify('info', 'Daecore command', persistent=True,
+                        detail=f'removed once this command exits; if it stays, run `{command}`')
+        else:
+            self.notify('warn', 'Daecore command remains', fix=command, persistent=True)

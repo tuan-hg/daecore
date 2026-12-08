@@ -363,9 +363,13 @@ Daecore's folder, and keeps an encrypted memory bundle with its key material for
 a later `daecore setup`, along with the keychain entries that read it. Your agent
 apps and their memory files stay.
 
-Then follow the final notice: `uv tool uninstall daecore` or
-`pipx uninstall daecore`, matching your installer, removes the package and its
-command. If the notice says runtime files remain, follow the step it names first.
+On Windows, uninstall then removes the `daecore` command itself once it exits,
+through the installer that installed it: uv or pipx, found on your `PATH`. The
+last row of the receipt says so. If that row says the command remains, or
+`daecore` still runs afterwards, run the command it names:
+`uv tool uninstall daecore` or `pipx uninstall daecore`, matching your
+installer. If the receipt says runtime files remain, follow the step it names
+first; the command stays so you can run that step.
 To change installers while keeping memory and settings, follow
 [switching installers](quickstart.md#switching-installers) instead.
 

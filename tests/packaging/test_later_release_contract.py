@@ -131,6 +131,8 @@ def test_a_later_release_keeps_the_values_a_shipped_launcher_compares():
 
     assert environment.RENAME_HOME_EXIT == 0x44414545
     assert {'DAECORE_LAUNCHER_RENAMES', 'DAECORE_RENAME_OUTCOME'} <= environment.HANDOFF_ENV_VARS
+    # A launcher that will have its installer remove the `daecore` command after an uninstall says so by this name.
+    assert 'DAECORE_LAUNCHER_REMOVES_COMMAND' in environment.HANDOFF_ENV_VARS
     assert (home_rename.RENAME_NOTE_NAME, home_rename.RENAME_NOTE_VERSION) == ('home-rename.json', 1)
     assert home_rename.staged_pointer_path('a' * 32).name == f'home-rename-{"a" * 32}.json'
     assert (protocol.LIFECYCLE_LOCK_NAME, protocol.LIFECYCLE_LOCK_BYTE) == ('lifecycle.lock', 1 << 29)

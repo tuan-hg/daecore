@@ -71,4 +71,4 @@ def test_explicit_new_launcher_warns_about_the_old_path_entry(tmp_path, monkeypa
     monkeypatch.setattr(spawn_broker, 'find_executable', lambda _name: str(tmp_path / 'old-pipx.exe'))
     hint = runtime.launcher_conflict_hint()
     assert 'old-pipx.exe' in hint and 'Keep the Daecore home' in hint
-    assert runtime.uninstall_hint().startswith('Run `uv tool uninstall daecore`')
+    assert runtime.launcher_removal_command() == 'uv tool uninstall daecore'

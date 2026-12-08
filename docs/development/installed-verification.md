@@ -373,7 +373,10 @@ Every profile ends a passed run the way a user leaves:
    survive, and the uninstall record must read `purged`.
 2. The installer that installed the package runs its own removal,
    `pipx uninstall daecore` or `uv tool uninstall daecore`. It must remove both
-   launchers and the tool environment.
+   launchers and the tool environment. The sandbox's `PATH` holds no installer,
+   so the Windows launcher leaves this step to the verifier, as it does on any
+   machine whose installer is not on `PATH`. The launcher's own removal is
+   tested with a real installer in `tests/cli/test_launcher_command_removal.py`.
 3. No file under the sandbox's host folders may still carry setup's ownership
    markers.
 

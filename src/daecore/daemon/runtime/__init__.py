@@ -52,11 +52,11 @@ from daecore.daemon.runtime._seed_launcher import (
     detect_seed_drift,
     inspect_seed_launcher,
     launcher_conflict_hint,
+    launcher_removal_command,
     publish_seed_launcher,
     recorded_seed_venv,
     refresh_seed_launcher,
     seed_launcher_from_path,
-    uninstall_hint,
 )
 from daecore.filesystem_walk import logical_path
 from daecore.operation_files import replace_file, sync_parent
@@ -544,6 +544,7 @@ __all__ = [
     "detect_seed_drift",
     "inspect_seed_launcher",
     "launcher_conflict_hint",
+    "launcher_removal_command",
     "publish_relay",
     "publish_seed_launcher",
     "publish_selected_relay",
@@ -553,5 +554,4 @@ __all__ = [
     "running_relay_source",
     "seed_launcher_from_path",
     "selected_relay_source",
-    "uninstall_hint",
 ]

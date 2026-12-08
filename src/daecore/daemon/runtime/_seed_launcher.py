@@ -187,18 +187,14 @@ def launcher_conflict_hint() -> str | None:
             'Keep the Daecore home; do not run `daecore uninstall` when switching installers.')
 
 
-def uninstall_hint() -> str:
-    """Name the owning installer before uninstall removes runtime evidence."""
+def launcher_removal_command() -> str | None:
+    """The installer's command that removes the `daecore` command, or ``None`` when no tool
+    environment names its installer. Read before uninstall removes the runtime evidence."""
     from _daecore_entry import seed_manager
 
     seed = recorded_seed_venv()
     manager = seed_manager(seed) if seed is not None else None
-    if manager == 'uv':
-        return 'Run `uv tool uninstall daecore` to remove the launcher environment.'
-    if manager == 'pipx':
-        return 'Run `pipx uninstall daecore` to remove the launcher environment.'
-    return ('Remove the launcher with its original installer: '
-            '`uv tool uninstall daecore` or `pipx uninstall daecore`.')
+    return {'uv': 'uv tool uninstall daecore', 'pipx': 'pipx uninstall daecore'}.get(manager)
 
 
 def seed_launcher_executable(launcher_executable: str | Path | None) -> Path | None:

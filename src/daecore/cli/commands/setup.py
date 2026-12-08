@@ -575,7 +575,7 @@ def _left_by_moves():
 
 def _render_uninstall_notice(notice: uninstall_types.UninstallNotice) -> None:
     term.step(
-        notice.level, notice.label, detail=notice.detail,
+        notice.level, notice.label, detail=notice.detail, fix=notice.fix,
         stream=sys.stderr if notice.error_stream else sys.stdout,
         persistent=notice.persistent,
     )

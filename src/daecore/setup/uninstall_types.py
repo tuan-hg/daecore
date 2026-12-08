@@ -30,6 +30,7 @@ class UninstallNotice:
     detail: str
     error_stream: bool = False
     persistent: bool = False
+    fix: str | None = None
 
 
 @dataclass(frozen=True)

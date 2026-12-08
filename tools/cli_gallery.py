@@ -1002,9 +1002,11 @@ def uninstall():
         for level, label, detail in notices:
             _render_uninstall_notice(UninstallNotice(level, label, detail))
         _render_uninstall_notice(UninstallNotice(
-            'info', 'Next step', 'Memory bundle preserved — `daecore setup` will adopt it. Other workspaces were '
-            'de-registered from the global registry. Run `pipx uninstall daecore` to remove the launcher '
-            'environment.', persistent=True))
+            'info', 'Memory kept', 'a later `daecore setup` adopts it; other workspaces were de-registered',
+            persistent=True))
+        _render_uninstall_notice(UninstallNotice(
+            'info', 'Daecore command', 'removed once this command exits; if it stays, run `pipx uninstall daecore`',
+            persistent=True))
         flow.stage('verify', 'Verifying destructive final state', detail='exit=0')
         flow.finish('complete', detail='uninstalled')
 
