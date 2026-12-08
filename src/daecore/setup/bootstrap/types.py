@@ -263,6 +263,8 @@ class InstallPlan:
     existing_setup: bool = False
     # An execution-profile record exists: the models passed their check on an earlier run.
     models_proven: bool = False
+    # What the models need in memory beside what this device has; None when unknown or not applicable.
+    model_memory: Any | None = None
 
     def close(self) -> None:
         """Release source copies after cancellation, failure, or consumption."""

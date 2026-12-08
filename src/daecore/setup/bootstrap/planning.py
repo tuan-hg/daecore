@@ -514,6 +514,51 @@ def refuse_user_site_install(flow=None) -> bool:
     return True
 
 
+def _check_model_memory(config, accelerator_plan, flow):
+    """Compare what the models need in memory with this device, before any
+    download. A device whose installed memory is below the models' own need
+    is refused: no wait can help it. Free memory that is low right now is a
+    warning only, because the model check waits for memory. Returns the
+    reading for the screens, or None when the planned profile keeps both
+    models off the processor or the device could not be read."""
+    from daecore.inference import profile as execution_profile
+    from daecore.inference.model_preparation import processor_memory_need
+
+    planned = None
+    if accelerator_plan.action != 'unfinished' and accelerator_plan.profile_id:
+        planned = execution_profile.get_profile(accelerator_plan.profile_id)
+    try:
+        need = processor_memory_need(config, planned or execution_profile.FLOOR_PROFILE)
+    except Exception:  # noqa: BLE001 - a reading that fails is no reason to refuse a device
+        return None
+    if need is None:
+        return None
+    needed = term.format_bytes(need.needed_bytes)
+    if need.device_too_small:
+        flow.stage('preflight', 'Checking memory for the models', detail='refused')
+        term.step(
+            'fail',
+            "This device does not have enough memory for Daecore's models",
+            detail=(f'the models need about {needed} and this device has '
+                    f'{term.format_bytes(need.installed_bytes)}; nothing was downloaded'),
+            stream=sys.stderr,
+        )
+        raise InstallPreparationError(1)
+    if need.low_now:
+        flow.stage('preflight', 'Checking memory for the models', detail='free memory is low')
+        term.step(
+            'warn',
+            'Free memory is low for the model check',
+            detail=(f'the models need about {needed} and {term.format_bytes(need.free_bytes)} is free now; '
+                    'setup waits for memory at the check'),
+            fix='close other programs that use memory',
+            stream=sys.stdout,
+        )
+    else:
+        flow.stage('preflight', 'Checking memory for the models', detail='passed')
+    return need
+
+
 def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
     """Inspect and freeze one complete plan before any new approved mutation.
 
@@ -589,8 +634,9 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
         'Resolving execution profile',
         detail=accelerator_plan.notice or 'cpu profile',
     )
+    model_memory = _check_model_memory(runtime_config.config, accelerator_plan, flow)
     if wizard is not None:
-        wizard.system(accelerator_plan, memory_notice)
+        wizard.system(accelerator_plan, memory_notice, model_memory)
 
     if opts.interactive_host_selection:
         flow.stage(
@@ -654,6 +700,7 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
         dependencies=dependencies,
         existing_setup=file_probe.path_is_file(record_path()) and orphan_manifest is None,
         models_proven=models_proven,
+        model_memory=model_memory,
     )
     return plan
 

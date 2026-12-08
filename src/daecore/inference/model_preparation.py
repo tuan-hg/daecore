@@ -428,6 +428,71 @@ def preparation_plan(config) -> PreparePlan:
     return PreparePlan(transfers=tuple(transfers), free_disk_bytes=free_disk)
 
 
+# Files that describe a model without being loaded as its weights.
+_NOT_WEIGHTS = ('.json', '.txt', '.md', '.lock')
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryNeed:
+    """What the models a profile runs on the processor need in memory, beside
+    what this device has. ``needed_bytes`` is each such model's weights plus
+    the largest single row of work among them, from the release's registered
+    sizes; nothing here is a fixed figure. A device reading that could not be
+    taken is ``None``, and then neither answer below is claimed."""
+
+    needed_bytes: int
+    installed_bytes: int | None
+    free_bytes: int | None
+
+    @property
+    def device_too_small(self) -> bool:
+        """The installed memory is below the models' own need, so no amount of waiting can help."""
+        return self.installed_bytes is not None and self.installed_bytes < self.needed_bytes
+
+    @property
+    def low_now(self) -> bool:
+        return self.free_bytes is not None and self.free_bytes < self.needed_bytes
+
+
+def processor_memory_need(config, profile) -> MemoryNeed | None:
+    """The memory ``profile`` needs for the models it runs on the processor,
+    read before anything is downloaded; ``None`` when it runs none there, as
+    a profile that keeps both models on a GPU does. Read-only."""
+    from daecore.inference.hardware import CPU_PROVIDER
+    from daecore.inference.memory_budget import MEMORY_BUDGET
+    from daecore.inference.model.registry import get_embed_spec
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+
+    def weights(artifacts) -> int:
+        return sum(item.local_bytes for item in artifacts if not item.local_path.endswith(_NOT_WEIGHTS))
+
+    def on_processor(*roles) -> bool:
+        return any(profile.placement(role).provider == CPU_PROVIDER for role in roles)
+
+    held, rows = 0, []
+    embed = get_embed_spec(str(config.embedder_model))
+    if embed is not None and on_processor(ModelRole.CORPUS_EMBEDDING, ModelRole.QUERY_EMBEDDING):
+        held += weights(embed.artifacts)
+        rows += [geometry.batch_bytes(geometry.floor_rows, geometry.max_tokens)
+                 for provider, geometry in embed.batch_geometry if provider == CPU_PROVIDER]
+    rerank = RERANK_BUNDLE_SPECS.get(str(config.reranker_model))
+    if rerank is not None and on_processor(ModelRole.RERANKING):
+        held += weights(rerank.artifacts)
+        rows += [item.geometry.batch_bytes(item.geometry.floor_rows, item.geometry.max_tokens)
+                 for item in rerank.realizations if item.required_provider == CPU_PROVIDER]
+    if not held:
+        return None
+    # The budget's own reading, so the screens and the model check see one device.
+    reading = MEMORY_BUDGET.reading(CPU_PROVIDER)
+    used = reading.device_used_bytes if reading is not None else None
+    return MemoryNeed(
+        needed_bytes=held + max(rows, default=0),
+        installed_bytes=reading.total_bytes if reading is not None else None,
+        free_bytes=reading.total_bytes - used if used is not None else None,
+    )
+
+
 @contextlib.contextmanager
 def _null_observe(role: str, detail: str):
     yield lambda outcome: None
@@ -662,6 +727,7 @@ __all__ = [
     "PREPARE_DEGRADED",
     "PREPARE_FAILED",
     "PREPARE_READY",
+    "MemoryNeed",
     "MemoryWait",
     "PlannedTransfer",
     "PreparePlan",
@@ -674,4 +740,5 @@ __all__ = [
     "prepare_embedder",
     "prepare_models",
     "prepare_reranker",
+    "processor_memory_need",
 ]

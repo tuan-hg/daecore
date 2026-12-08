@@ -261,6 +261,54 @@ def test_model_command_result_is_reported_through_the_applied_plan(
         assert "returned unexpected type" in capsys.readouterr().err
 
 
+def _device(monkeypatch, *, installed_gib, free_gib):
+    """A device with this much memory, beside models that need 1.9 GiB of it."""
+    from daecore.inference.model_preparation import MemoryNeed
+
+    need = MemoryNeed(needed_bytes=1900 << 20, installed_bytes=int(installed_gib * 2**30),
+                      free_bytes=int(free_gib * 2**30))
+    monkeypatch.setattr('daecore.inference.model_preparation.processor_memory_need', lambda *_a: need)
+
+
+def _plan(project, install_commands):
+    with term.lifecycle("install test", stream=io.StringIO()) as flow:
+        plan = install.prepare_install(replace(options(project), commands=install_commands['commands']), flow=flow)
+        plan.close()
+        return plan
+
+
+def test_a_device_with_less_memory_than_the_models_need_is_refused_before_any_download(
+    project, install_commands, monkeypatch, capsys
+):
+    from daecore.setup.bootstrap.types import InstallPreparationError
+
+    _device(monkeypatch, installed_gib=1.0, free_gib=0.5)
+    with pytest.raises(InstallPreparationError):
+        _plan(project, install_commands)
+    refusal = capsys.readouterr().err
+    assert "does not have enough memory for Daecore's models" in refusal
+    assert 'this device has 1.0 GiB; nothing was downloaded' in refusal
+    assert install_commands['calls'] == []
+    assert not (home() / "daecore.toml").exists()
+
+
+def test_low_free_memory_warns_before_the_download_and_still_plans(project, install_commands, monkeypatch, capsys):
+    _device(monkeypatch, installed_gib=8.0, free_gib=1.0)
+    plan = _plan(project, install_commands)
+    assert plan.model_memory.low_now and not plan.model_memory.device_too_small
+    shown = capsys.readouterr().out
+    assert 'Free memory is low for the model check' in shown
+    assert '1.0 GiB is free now; setup waits for memory at the check' in shown
+    assert 'fix: close other programs that use memory' in shown
+
+
+def test_enough_free_memory_plans_without_a_warning(project, install_commands, monkeypatch, capsys):
+    _device(monkeypatch, installed_gib=16.0, free_gib=8.0)
+    plan = _plan(project, install_commands)
+    assert not plan.model_memory.low_now
+    assert 'Free memory is low' not in capsys.readouterr().out
+
+
 def test_a_failed_model_check_puts_its_cause_and_fix_on_the_receipt(project, monkeypatch):
     # The closing fix addresses the cause, not only the command to run again.
     import sys

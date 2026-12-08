@@ -636,3 +636,43 @@ def test_a_refusal_that_is_not_about_memory_never_waits_without_a_limit(model_ho
                             memory_wait=clock.wait(None))
     assert result.state == PREPARE_FAILED
     assert sum(clock.slept) == MemoryWait().seconds
+
+
+def _reading(monkeypatch, *, installed, used):
+    from daecore.inference.memory_budget import MEMORY_BUDGET, DeviceMemory
+
+    reading = None if installed is None else DeviceMemory(
+        'CPUExecutionProvider', 'system RAM', installed, used, None, None, ('test',))
+    monkeypatch.setattr(MEMORY_BUDGET, 'probe', lambda _provider: reading)
+
+
+def test_the_processor_profile_needs_both_models_weights_and_one_row_of_work(config, monkeypatch):
+    # The figure comes from the release's registered sizes, so it follows the
+    # models: both weight sets plus the larger single row (the reranker's).
+    from daecore.inference import profile
+    from daecore.inference.model.registry import get_embed_spec
+    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+
+    _reading(monkeypatch, installed=8 << 30, used=7 << 30)
+    need = prepare_mod.processor_memory_need(config, profile.FLOOR_PROFILE)
+    weight_files = [item.local_bytes
+                    for spec in (get_embed_spec(config.embedder_model), RERANK_BUNDLE_SPECS[config.reranker_model])
+                    for item in spec.artifacts if item.local_path.endswith(('.onnx', '.data'))]
+    assert need.needed_bytes == sum(weight_files) + (432 << 20) + (384 << 10)
+    assert (need.installed_bytes, need.free_bytes) == (8 << 30, 1 << 30)
+    assert need.low_now and not need.device_too_small
+
+
+def test_a_profile_with_both_models_on_the_gpu_needs_no_processor_memory(config, monkeypatch):
+    from daecore.inference import profile
+
+    _reading(monkeypatch, installed=8 << 30, used=7 << 30)
+    assert prepare_mod.processor_memory_need(config, profile.PROFILES['cuda-hybrid.r3']) is None
+
+
+def test_a_device_that_cannot_be_read_is_never_called_too_small(config, monkeypatch):
+    from daecore.inference import profile
+
+    _reading(monkeypatch, installed=None, used=None)
+    need = prepare_mod.processor_memory_need(config, profile.FLOOR_PROFILE)
+    assert not need.device_too_small and not need.low_now

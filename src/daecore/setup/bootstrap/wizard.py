@@ -292,13 +292,18 @@ class InstallWizard:
             if self.live is not None:
                 self.live.start()
 
-    def system(self, acceleration, memory_notice):
+    def system(self, acceleration, memory_notice, model_memory=None):
         from daecore.inference.system import system_details
         from daecore.paths import home
 
         if self.resume > 0:
             return
         rows = system_details(acceleration.hardware)
+        if model_memory is not None and model_memory.low_now:
+            rows = (*rows, 'Free memory is low for the model check: the models need about '
+                    f'{term.format_bytes(model_memory.needed_bytes)} and '
+                    f'{term.format_bytes(model_memory.free_bytes)} is free now. Close other programs, '
+                    'or continue: setup waits for memory at the check.')
         self.page(0, 'Your system', [*rows,
             f'Execution profile: {acceleration.label or "Not selected"}\n{acceleration.selection_reason}',
             f'Local data: {home()}\nEnglish-focused retrieval.',
