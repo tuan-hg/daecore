@@ -79,14 +79,12 @@ Every tool, by the job it does:
 | **Network** | Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies. Daecore itself goes online to install, update and prepare models, and for a release check against PyPI that you can [turn off](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#local-processing-and-network-access). |
 | **Your data** | Saved memory and indexes are stored encrypted in Daecore's folder, normally `~/.daecore`. Your original files stay where they are, unencrypted by Daecore. |
 | **Capture** | Agents decide what to save and what to look up. Daecore does not record every conversation. |
-| **Query history** | Agents' recall queries are kept in an encrypted log until you delete it, and a setting turns the log off. Erasing memory does not remove them. |
-| **Search limits** | Relevant evidence can be missed, and indexed passages can lag behind their source. The models are English-focused. |
-| **Erasure and removal** | Erasing memory can be previewed, and cancelled during its 24-hour waiting period. `daecore uninstall` keeps an encrypted memory bundle for a later setup; `daecore uninstall --purge` removes it and its keys permanently. |
 
 [Privacy and security](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md)
-covers retention, keys and erasure, and the
+covers the query log, keys, retention and erasure, and the
 [limitations guide](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md)
-covers formats and operating conditions.
+covers what search can miss, formats and operating conditions. The models are
+English-focused.
 
 ## Get started
 

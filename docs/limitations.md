@@ -14,6 +14,10 @@ selection, document structure and query context affect what a reranker can see.
 Read result notices and inspect source passages before relying on an answer;
 relevance scores do not establish that the content is true.
 
+Search reads indexed passages, not your files. A passage can lag behind its
+file until sync reads the edit, so check the file itself when it matters that
+the text is current.
+
 Each release pins its models: you cannot swap in another embedding model or
 reranker. The published models are English-focused, and their development
 measurements do not establish quality on other languages or unrelated documents.
