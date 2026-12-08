@@ -637,6 +637,33 @@ def managed_bundle_status(
 
 # === Cross-process staging lock ===
 
+# A connection that cannot be opened is tried again this many times, this
+# far apart, before the download counts as failed.
+_FETCH_ATTEMPTS = 3
+_FETCH_RETRY_SECONDS = 5.0
+
+
+def _fetch_artifact(download, repo: str, source_path: str, **options) -> Path:
+    """Download one file, trying again when the network drops for a moment.
+
+    The hub library resumes a transfer that breaks part-way by itself. What
+    it does not cover is a connection that cannot be opened at all, which it
+    reports as a file it could find neither online nor on disk; that report
+    is the only fault tried again here. Files already downloaded are kept, so
+    each try continues from them.
+    """
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    for attempt in range(1, _FETCH_ATTEMPTS + 1):
+        try:
+            return Path(download(repo, source_path, **options))
+        except LocalEntryNotFoundError:
+            if attempt == _FETCH_ATTEMPTS:
+                raise
+            time.sleep(_FETCH_RETRY_SECONDS)
+    raise AssertionError('unreachable')
+
+
 class ModelStageBusy(RuntimeError):
     """Another process or thread is already staging the same bundle."""
 
@@ -1027,14 +1054,15 @@ def stage_managed_bundle(
                             "huggingface_hub is required to stage managed model bundles"
                         ) from exc
                     hf_hub_download = _download
-                fetched = Path(hf_hub_download(
+                fetched = _fetch_artifact(
+                    hf_hub_download,
                     bundle.hf_repo,
                     item.source_path,
                     revision=bundle.revision,
                     # The hub adds names after its own length checks. Pass a
                     # Windows-safe root before any temporary child is derived.
                     local_dir=str(physical_path(staging)),
-                ))
+                )
                 prepared = fetched
                 published = False
                 try:

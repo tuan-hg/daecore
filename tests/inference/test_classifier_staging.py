@@ -147,6 +147,38 @@ class ClassifierStagingTests:
         assert not (self.dest / ma.BUNDLE_SENTINEL).is_file()
         assert not classifier_artifacts.classifier_bundle_ready()
 
+    def test_a_connection_that_drops_for_a_moment_is_tried_again(self, monkeypatch):
+        from huggingface_hub.errors import LocalEntryNotFoundError
+
+        monkeypatch.setattr(ma, '_FETCH_RETRY_SECONDS', 0.0)
+        faults = iter([LocalEntryNotFoundError('no connection'), None])
+
+        def drops_once(repo, filename, **kw):
+            fault = next(faults, None)
+            if fault is not None:
+                raise fault
+            return self._ok_dl(repo, filename, **kw)
+
+        with mock.patch('huggingface_hub.hf_hub_download', side_effect=drops_once):
+            classifier_artifacts.stage_classifier_bundle()
+        assert classifier_artifacts.classifier_bundle_ready()
+
+    def test_a_network_that_stays_down_fails_after_three_tries(self, monkeypatch):
+        from huggingface_hub.errors import LocalEntryNotFoundError
+
+        monkeypatch.setattr(ma, '_FETCH_RETRY_SECONDS', 0.0)
+        tries = []
+
+        def down(repo, filename, **kw):
+            tries.append(filename)
+            raise LocalEntryNotFoundError('no connection')
+
+        with mock.patch('huggingface_hub.hf_hub_download', side_effect=down):
+            with pytest.raises(LocalEntryNotFoundError):
+                classifier_artifacts.stage_classifier_bundle()
+        assert len(tries) == 3
+        assert not classifier_artifacts.classifier_bundle_ready()
+
     def test_read_only_model_home_refuses_before_any_network(self):
         # The retired classifier path had NO read-only guard: it attempted
         # the mkdir + download and degraded silently. The shared layer
