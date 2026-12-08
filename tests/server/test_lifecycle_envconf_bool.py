@@ -79,6 +79,64 @@ def test_failed_embedder_execution_cannot_become_ready(warm_context, monkeypatch
     assert not warm_context.is_warm()
 
 
+_WAITING = ('not enough free memory: needs 1,186 MiB, 325 MiB free; '
+            'waiting for it to free, or close other programs that use memory')
+
+
+def _memory_refusal():
+    from daecore.inference.failures import AcceleratorError, FailureEvidence
+
+    return AcceleratorError(
+        'gpu_memory_insufficient', provider='CPUExecutionProvider', operation='session construction',
+        detail='Available budget: 340787200 bytes; required: 1243611136 bytes.',
+        evidence=FailureEvidence(stage='admission', scope='request', available_bytes=325 << 20,
+                                 required_bytes=1186 << 20))
+
+
+def test_a_model_refused_for_memory_waits_and_warms_once_memory_frees(warm_context, monkeypatch):
+    """Other programs' memory use is temporary; a service that gave up would stay failed until restarted."""
+    monkeypatch.setattr(warmup, '_MEMORY_RETRY_FIRST_SECONDS', 0.0)
+    seen = []
+
+    def construct(**_kw):
+        seen.append(warm_context.readiness.snapshot().detail)
+        if len(seen) <= 2:
+            raise _memory_refusal()
+        return SimpleNamespace(embed=lambda texts, **_kw: [[0.0] * 768 for _ in texts])
+
+    monkeypatch.setattr(model_residency, 'make_embedder', construct)
+    warm_context.warm()
+
+    assert seen == [None, _WAITING, _WAITING]
+    assert warm_context.cold_component() is None
+    assert warm_context.readiness.snapshot().detail is None
+
+
+def test_a_service_stopping_ends_the_wait_for_memory(warm_context, monkeypatch):
+    monkeypatch.setattr(warmup, '_MEMORY_RETRY_FIRST_SECONDS', 600.0)
+    refused, outcome = threading.Event(), []
+
+    def construct(**_kw):
+        refused.set()
+        raise _memory_refusal()
+
+    def warm():
+        try:
+            warm_context.warm()
+        except RuntimeError as exc:
+            outcome.append(str(exc))
+
+    monkeypatch.setattr(model_residency, 'make_embedder', construct)
+    waiting = threading.Thread(target=warm)
+    waiting.start()
+    assert refused.wait(30)
+    warm_context.close()
+    waiting.join(30)
+
+    assert not waiting.is_alive(), 'the wait for memory outlived the service'
+    assert outcome == ['critical embedder warm-up failed: serving resources have closed']
+
+
 def test_warmup_waits_for_cache_ownership_before_running_inference(warm_context, monkeypatch, tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     from concurrent.futures import TimeoutError as FutureTimeout

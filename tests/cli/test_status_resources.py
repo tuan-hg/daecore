@@ -464,6 +464,20 @@ def test_compact_state_preserves_exceptional_states(scope, runtime, daemon, expe
     assert 'runtime  up' not in rendered and 'scope  enabled' not in rendered
 
 
+@pytest.mark.parametrize('waiting', [True, False])
+def test_status_says_what_a_warming_service_waits_for(waiting, capsys):
+    snapshot = status_snapshot()
+    readiness = ({'phase': 'warming', 'posture': None, 'detail': 'not enough free memory: needs 1,186 MiB, 325 MiB free'}
+                 if waiting else {'phase': 'ready', 'posture': 'full', 'detail': None})
+    render_status(replace(snapshot, daemon=replace(snapshot.daemon, readiness=readiness, recall_ready=not waiting)))
+    rendered = capsys.readouterr().out
+    if waiting:
+        assert 'recall warming' in rendered
+        assert re.search(r'warming\s+not enough free memory: needs 1,186 MiB, 325 MiB free', rendered)
+    else:
+        assert 'not enough free memory' not in rendered
+
+
 @pytest.mark.parametrize(('calls', 'tools', 'expected'), [
     (0, 0, '0 recorded MCP calls'), (1, 1, '1 recorded MCP call'), (2, 2, '2 recorded MCP calls'),
 ])

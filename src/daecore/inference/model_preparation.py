@@ -103,30 +103,6 @@ class PrepareResult:
                         for outcome in self.roles))
 
 
-def memory_kind(exc) -> str:
-    """Whose memory a model failure is about, in the screen's words."""
-    from daecore.inference.hardware import CPU_PROVIDER
-
-    return 'memory' if exc.provider == CPU_PROVIDER else 'GPU memory'
-
-
-def _memory_refusal(exc: Exception) -> tuple[str, str] | None:
-    """A refusal for memory in the screen's words: what the check needs
-    against what is free, and the change that clears it. The error's own text
-    names providers and operations, which serve logs and agents. Sizes are
-    worded here, in whole MiB, because this module may not import the
-    terminal: an update reuses a model check only while the code the check
-    imports is unchanged, and screen code must not count as that code."""
-    from daecore.inference.failures import AcceleratorError
-
-    if not (isinstance(exc, AcceleratorError) and exc.capacity_refused):
-        return None
-    kind = memory_kind(exc)
-    need, free = exc.evidence.required_bytes, exc.evidence.available_bytes
-    figures = f': needs {need >> 20:,} MiB, {free >> 20:,} MiB free' if need and free is not None else ''
-    return f'not enough free {kind}{figures}', f'close other programs that use {kind}'
-
-
 def _probe_embedder(instance, *, expected_dim: int | None = None) -> None:
     """Execute one real embedding and reject incomplete or non-finite output."""
     vectors = list(instance.embed(['Daecore model readiness probe.']))
@@ -532,7 +508,7 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
     raises when no packaged relevance mapping reads its scores; retrieval owns
     that catalog, so it arrives bound the same way."""
     from daecore.classifier.installation import installed
-    from daecore.inference.failures import AcceleratorError
+    from daecore.inference.failures import AcceleratorError, memory_refusal
     from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
     from daecore.private_files import ControlCustodyError, custody_refusal
     from daecore.storage.index import model_policy
@@ -586,7 +562,7 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
                         if isinstance(exc, ControlCustodyError):
                             problem, remedy = custody_refusal(exc)
                             outcome = RolePrepareOutcome(role, outcome.state, problem, exc.path, remedy)
-                        elif (refusal := _memory_refusal(exc)) is not None:
+                        elif (refusal := memory_refusal(exc)) is not None:
                             outcome = RolePrepareOutcome(role, outcome.state, refusal[0], remedy=refusal[1])
                 if not waiting:
                     break
@@ -734,7 +710,6 @@ __all__ = [
     "PrepareResult",
     "RolePrepareOutcome",
     "lease_prepared_models",
-    "memory_kind",
     "preparation_plan",
     "prepare_classifier",
     "prepare_embedder",

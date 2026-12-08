@@ -216,6 +216,11 @@ device:
 - **Free memory is low for the model check** is a warning: setup continues and
   waits at the check.
 
+The background service waits the same way when it starts while memory is
+short. `daecore status` then shows a `warming` row with the same figures, agents
+are told to retry shortly, and the service finishes starting by itself once
+memory frees.
+
 ### An update or model preparation fails
 
 Read the failed step and the saved log path. Update prepares the new runtime

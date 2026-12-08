@@ -339,6 +339,30 @@ def is_capacity_refusal(exc: BaseException) -> bool:
     return classify_fault(exc) == CAPACITY
 
 
+def memory_kind(exc: AcceleratorError) -> str:
+    """Whose memory a model failure is about, in plain words."""
+    from daecore.inference.hardware import CPU_PROVIDER
+
+    return 'memory' if exc.provider == CPU_PROVIDER else 'GPU memory'
+
+
+def memory_refusal(exc: BaseException) -> tuple[str, str] | None:
+    """A refusal for memory in plain words, or ``None`` for any other failure.
+
+    Returns what the model needs against what is free, and the change that
+    clears it. The error's own text names providers and operations, which
+    serve logs and agents. Sizes are worded here in whole MiB because setup's
+    model check may not import the terminal: an update reuses a model check
+    only while the code the check imports is unchanged.
+    """
+    if not (isinstance(exc, AcceleratorError) and exc.capacity_refused):
+        return None
+    kind = memory_kind(exc)
+    need, free = exc.evidence.required_bytes, exc.evidence.available_bytes
+    figures = f': needs {need >> 20:,} MiB, {free >> 20:,} MiB free' if need and free is not None else ''
+    return f'not enough free {kind}{figures}', f'close other programs that use {kind}'
+
+
 def accelerator_failure(exc: BaseException) -> AcceleratorError | None:
     """Preserve a typed native cause through existing role-level wrappers."""
     seen = set()

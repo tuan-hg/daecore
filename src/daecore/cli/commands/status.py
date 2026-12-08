@@ -74,6 +74,15 @@ def _recall_state(daemon):
     return 'unknown'
 
 
+def _warming_rows(snapshot):
+    """Why recall is still warming, such as a model waiting for free memory."""
+    readiness = snapshot.daemon.readiness or {}
+    if (snapshot.daemon.state == 'running' and readiness.get('phase') in {'pending', 'warming'}
+            and readiness.get('detail')):
+        return (('warming', readiness['detail']),)
+    return ()
+
+
 def _installation_state(snapshot):
     daemon, scope = snapshot.daemon, snapshot.workspace
     if scope.user_disabled:
@@ -535,6 +544,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
     rebuild = corpus.get('index_rebuild')
     term.panel('Installation', [
         ('state', _installation_state(snapshot).replace('·', dot)),
+        *_warming_rows(snapshot),
         ('last update', _last_outcome(snapshot, _LAST_UPDATE, never='none recorded', dot=dot)),
         *_update_problem_rows(snapshot.last_update),
         ('automatic backup', _automatic_backup(snapshot)),

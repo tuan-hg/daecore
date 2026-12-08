@@ -19,6 +19,20 @@ if TYPE_CHECKING:
     from daecore.server.lifecycle import ServingContext
 
 
+# A required model refused for memory tries again after this many seconds,
+# doubling up to the second figure, until it runs or the service stops.
+_MEMORY_RETRY_FIRST_SECONDS = 5.0
+_MEMORY_RETRY_MOST_SECONDS = 60.0
+
+
+def _refused_for_memory(exc: BaseException) -> tuple[str, str] | None:
+    """The plain cause and fix when ``exc`` is a refusal for memory, else None."""
+    from daecore.inference.failures import accelerator_failure, memory_refusal
+
+    fault = accelerator_failure(exc)
+    return memory_refusal(fault) if fault is not None else None
+
+
 def _resolve_rerank_eager() -> tuple[str, bool]:
     """Resolve ``DAECORE_RERANK_MODE`` and decide whether warmup eagerly loads
     the reranker.
@@ -133,8 +147,7 @@ class Warmup:
         def _track_embed() -> None:
             t0 = time.perf_counter()
             try:
-                # Parallel startup can briefly own the model-cache guard.
-                self._serving.embed("warmup", wait=True)
+                self._embed_when_memory_allows()
             except BaseException as e:  # noqa: BLE001 — surface, don't crash
                 embed_err.append(e)
             finally:
@@ -227,6 +240,37 @@ class Warmup:
         self._schedule_search_preload(searcher)
 
         boot_profile.stage('total', (time.perf_counter() - t_total) * 1000)
+
+    def _embed_when_memory_allows(self) -> None:
+        """Run warm-up's embedding, waiting while memory refuses it.
+
+        Other programs' memory use is temporary, and a service that gave up
+        here would stay failed until it restarted. Warm-up stays in progress,
+        says what it waits for, and tries again as memory frees, until the
+        embedding runs or the service stops. Any other failure is raised.
+        """
+        delay, waiting = _MEMORY_RETRY_FIRST_SECONDS, False
+        while True:
+            try:
+                # Parallel startup can briefly own the model-cache guard.
+                self._serving.embed("warmup", wait=True)
+                break
+            except Exception as exc:
+                refusal = _refused_for_memory(exc)
+                if refusal is None:
+                    raise
+            # Outside the handler: the refused attempt's error, and what it
+            # still references, is released before the wait.
+            cause, fix = refusal
+            self._serving.readiness.note_waiting(f'{cause}; waiting for it to free, or {fix}')
+            if not waiting:
+                stderr_note(f'daecore: the embedding model waits for free memory ({cause})')
+                waiting = True
+            if self._stopping.wait(delay):
+                raise ServingClosed('serving resources have closed')
+            delay = min(delay * 2, _MEMORY_RETRY_MOST_SECONDS)
+        if waiting:
+            self._serving.readiness.note_waiting(None)
 
     def preload_reopened(self, searcher) -> None:
         """Warm a generation opened after warm-up; warm-up preloads the first one itself."""

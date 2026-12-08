@@ -319,6 +319,21 @@ class WarmOutcomeTests:
         coordinator.begin()
         return coordinator
 
+    def test_warm_up_names_what_it_waits_for_until_it_settles(self, monkeypatch, warm):
+        warm.blocking = True
+        coordinator = self._begin_required(monkeypatch)
+        assert warm.started.wait(timeout=5)
+        coordinator.note_waiting('not enough free memory: needs 1,186 MiB, 325 MiB free')
+        waiting = coordinator.snapshot()
+        warm.release.set()
+        settled = coordinator.wait(5)
+        coordinator.note_waiting('a note after the outcome')
+
+        assert (waiting.phase, waiting.detail) == (
+            readiness.PHASE_WARMING, 'not enough free memory: needs 1,186 MiB, 325 MiB free')
+        assert (settled.phase, settled.detail) == (readiness.PHASE_READY, None)
+        assert coordinator.snapshot().detail is None
+
     def test_readiness_stays_warming_until_the_warm_thread_finishes(
         self, monkeypatch, warm,
     ):
@@ -778,6 +793,24 @@ class ReadinessGateTests:
         assert error.code == MCP_TOOL_WARMING_ERROR_CODE
         assert (error.data['models_warming'], error.data['retryable']) == (True, True)
         assert elapsed < 2.0
+
+    def test_a_recall_while_a_model_waits_for_memory_is_told_why(self, monkeypatch, warm):
+        """The agent learns what the model waits for, and that retrying later will work."""
+        warm.blocking = True
+        monkeypatch.setattr(serving_context(), 'cold_component', lambda: 'recall-path')
+        _require_models(monkeypatch)
+        coordinator = serving_context().readiness
+        coordinator.begin()
+        assert warm.started.wait(timeout=5)
+        coordinator.note_waiting('not enough free memory: needs 1,186 MiB, 325 MiB free')
+
+        with pytest.raises(MCPError) as excinfo:
+            content_access.check_content_access('recall', content_readiness=True)
+
+        error = excinfo.value
+        assert (error.data['retryable'], error.data['detail']) == (True, 'not enough free memory: needs 1,186 MiB, 325 MiB free')
+        assert 'needs 1,186 MiB, 325 MiB free' in error.message
+        assert coordinator.snapshot().phase == readiness.PHASE_WARMING
 
 
 def test_readiness_wait_and_tool_body_share_one_deadline(monkeypatch, tmp_path):

@@ -285,10 +285,11 @@ def _assert_content_path_warm(tool_name: str) -> None:
             serving.start_warm()
         except Exception:  # noqa: BLE001 — refusal still owns availability
             pass
-    raise _warming_error(tool_name, cold_component)
+    # Warm-up names why it has not finished, such as a model waiting for free memory.
+    raise _warming_error(tool_name, cold_component, detail=None if snap.phase == PHASE_READY else snap.detail)
 
 
-def _warming_error(tool_name: str, cold_component: str) -> MCPError:
+def _warming_error(tool_name: str, cold_component: str, *, detail: str | None = None) -> MCPError:
     if cold_component == 'index':
         return MCPError(
             code=MCP_TOOL_WARMING_ERROR_CODE,
@@ -300,14 +301,16 @@ def _warming_error(tool_name: str, cold_component: str) -> MCPError:
     return MCPError(
         code=MCP_TOOL_WARMING_ERROR_CODE,
         message=(
-            f'{tool_name}: models are warming ({cold_component} cold); '
-            'retry shortly — warm-up continues in the background'
+            f'{tool_name}: models are warming ({cold_component} cold'
+            + (f': {detail}' if detail else '')
+            + '); retry shortly — warm-up continues in the background'
         ),
         data={
             'models_warming': True,
             'cold_component': cold_component,
             'retryable': True,
             'retry_after_sec': 5,
+            **({'detail': detail} if detail else {}),
         },
     )
 

@@ -95,7 +95,7 @@ def _is_terminal(stream) -> bool:
 def _waiting_note(refusal) -> str:
     """The row's words while a check waits out a temporary refusal: for
     memory, what is free against what the check needs."""
-    from daecore.inference.model_preparation import memory_kind
+    from daecore.inference.failures import memory_kind
     from daecore.term.rendering import measured
 
     if not refusal.capacity_refused:

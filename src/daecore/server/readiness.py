@@ -20,6 +20,11 @@ The required model posture comes from the installed execution-profile record:
   serves the model-free posture (memory and lexical evidence) and reaches
   readiness without touching model assets.
 
+A required model refused for memory at start is temporary, not a failure:
+warm-up stays in the warming phase, says so in its detail with what the model
+needs against what is free, and tries again as memory frees, so a recall gets
+the retryable warming refusal instead of a terminal one.
+
 Clients observe this one state: conversation attachment is deliberately
 independent so a connected host keeps even a warming or diagnostic daemon
 alive, while a recall-class request waits on the completion event for a
@@ -173,6 +178,13 @@ class ReadinessCoordinator:
                 repair=self._repair,
                 warm_ms=self._warm_ms,
             )
+
+    def note_waiting(self, detail: str | None) -> None:
+        """Say why warm-up has not finished, such as a model waiting for free
+        memory, or clear it with ``None``. A settled outcome keeps its own detail."""
+        with self._lock:
+            if not self._complete.is_set():
+                self._detail = detail
 
     def wait(self, timeout_sec: float | None) -> ReadinessSnapshot:
         """Block until readiness is terminal or the budget expires."""
