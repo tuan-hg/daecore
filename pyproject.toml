@@ -124,8 +124,9 @@ runtime = [
     "ruamel.yaml>=0.19.1",
     "questionary>=2.0",
     # Shared interactive styling imports prompt_toolkit directly rather than
-    # only through questionary.
-    "prompt-toolkit>=2.0,<4",
+    # only through questionary. 3.0.52 is the first release that accepts the
+    # `dim` style the setup wizard uses; 3.0.51 refuses it at startup.
+    "prompt-toolkit>=3.0.52,<4",
     # OS keychain backend for at-rest encryption keys: dispatches to
     # Windows Credential Manager / macOS Keychain Services / freedesktop
     # Secret Service. Required so the `os-keychain` provider in
