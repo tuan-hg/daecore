@@ -62,7 +62,7 @@ def _isolated_registry(monkeypatch, _daecore_env_isolation):
 def _registry(**kwargs) -> tuple[AttachmentRegistry, _Clock]:
     clock = _Clock()
     kwargs.setdefault('grace_sec', 30.0)
-    kwargs.setdefault('lease_ttl_sec', 90.0)
+    kwargs.setdefault('lease_ttl_sec', 30.0)
     registry = AttachmentRegistry(monotonic=clock, **kwargs)
     return registry, clock
 
@@ -73,15 +73,27 @@ def test_grace_constant_is_the_product_owned_thirty_seconds():
     assert FINAL_DETACH_GRACE_SEC == 30.0
 
 
+def test_a_session_that_dies_without_releasing_leaves_the_count_within_thirty_seconds():
+    # A host may terminate its relay outright, so no release ever arrives and
+    # only the lease's own expiry ends that session. With the product lease
+    # lifetime, status stops counting it within 30 seconds.
+    clock = _Clock()
+    registry = AttachmentRegistry(monotonic=clock)
+    registry.acquire('conversation')
+    assert registry.snapshot()['attachments']['conversation'] == 1
+    clock.now += 30.0
+    assert registry.snapshot()['attachments']['conversation'] == 0
+
+
 class LeaseLifecycleTests:
     def test_acquire_renew_release_round_trip(self):
         registry, clock = _registry()
         lease = registry.acquire('conversation')
-        assert lease is not None and lease['expires_in_sec'] == 90.0
-        clock.now += 60
+        assert lease is not None and lease['expires_in_sec'] == 30.0
+        clock.now += 20
         renewed = registry.renew(lease['attachment_id'])
         assert renewed is not None
-        clock.now += 60
+        clock.now += 20
         # Renewal extended past the original deadline.
         snap = registry.snapshot()
         assert snap['attachments']['conversation'] == 1
@@ -100,7 +112,7 @@ class LeaseLifecycleTests:
         # A crashed client stops renewing; its lease expires on its own.
         registry, clock = _registry()
         lease = registry.acquire('conversation')
-        clock.now += 90.1
+        clock.now += 30.1
         assert registry.snapshot()['attachments']['conversation'] == 0
         assert lease['attachment_id'] in registry._leases
         assert registry.renew(lease['attachment_id']) is None
@@ -266,9 +278,9 @@ class FinalDetachTests:
     def test_lease_expiry_starts_the_grace(self):
         registry, clock, fired = self._started()
         registry.acquire('conversation')
-        clock.now += 50
-        assert self._evaluate(registry) == pytest.approx(40.0)  # lease still live
-        clock.now += 40.1  # lease expired
+        clock.now += 20
+        assert self._evaluate(registry) == pytest.approx(10.0)  # lease still live
+        clock.now += 10.1  # lease expired
         assert self._evaluate(registry) == pytest.approx(30.0)
         clock.now += 30.1
         assert self._evaluate(registry) <= 0

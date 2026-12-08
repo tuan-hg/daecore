@@ -34,8 +34,13 @@ from daecore.relay_support.diagnostics import stderr_note
 FINAL_DETACH_GRACE_SEC = 30.0
 """Fixed final-detach grace. Product-owned; deliberately not configurable."""
 
-LEASE_TTL_SEC = 90.0
-"""Lifetime granted per acquire/renew. A client that stops renewing expires."""
+LEASE_TTL_SEC = 30.0
+"""Lifetime granted per acquire/renew. A client that stops renewing expires.
+
+A host may kill its relay without closing the pipe, so no release arrives;
+this bound is then how long the dead session still counts as connected. The
+relay renews at a third of the lifetime the daemon answers.
+"""
 
 ATTACHMENT_KINDS = frozenset({'conversation', 'operation'})
 

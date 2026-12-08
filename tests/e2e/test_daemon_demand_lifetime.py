@@ -4,7 +4,7 @@ Every scenario runs a driver in a DAECORE-free child environment. The driver
 spawns a real ``daecore serve`` as its own subprocess, talks to it over real
 HTTPS (the relay-shaped legacy MCP flow plus the authenticated ``/attach*``
 boundary), and reports one RESULT object. The daemon's fixed 30-second
-final-detach grace and the 90-second lease TTL are product constants, so the
+final-detach grace and the 30-second lease TTL are product constants, so the
 holding scenarios legitimately take minutes of wall clock.
 """
 from __future__ import annotations
@@ -231,13 +231,16 @@ try:
         out["lease_expires_in"] = lease["expires_in_sec"]
         status, health, _ = http("/health", method="GET", headers=auth())
         out["held_counts"] = health["attachments"]["attachments"]
-        # Survive well past the 30s grace while renewing.
-        time.sleep(25)
-        status, renewed, _ = http(
-            "/attach/renew", {"attachment_id": attachment_id}, headers=auth(),
-        )
-        out["renew_status"] = status
-        time.sleep(20)
+        # Survive well past the 30s grace, renewing at half the lease's 30s
+        # lifetime so a slow renewal still lands before it expires.
+        out["renew_statuses"] = []
+        for _ in range(2):
+            time.sleep(15)
+            status, _renewed, _ = http(
+                "/attach/renew", {"attachment_id": attachment_id}, headers=auth(),
+            )
+            out["renew_statuses"].append(status)
+        time.sleep(15)
         out["alive_past_grace"] = proc.poll() is None and tcp_alive()
         # Release; reconnect mid-grace must cancel the pending shutdown.
         status, released, _ = http(
@@ -250,7 +253,15 @@ try:
             headers=auth(),
         )
         out["reacquire_status"] = status
-        time.sleep(30)
+        # Check 10 s past the grace the reconnect cancelled, renewing the new
+        # lease halfway so its own expiry cannot arm a fresh grace.
+        time.sleep(15)
+        status, _renewed2, _ = http(
+            "/attach/renew", {"attachment_id": lease2["attachment_id"]},
+            headers=auth(),
+        )
+        out["renew2_status"] = status
+        time.sleep(15)
         out["alive_after_reconnect_cancels_grace"] = (
             proc.poll() is None and tcp_alive()
         )
@@ -328,9 +339,9 @@ try:
         )
         assert status == 200, (status, lease)
         out["lease_expires_in"] = lease["expires_in_sec"]
-        # Never renew: the client "crashed". TTL (90s) + grace (30s) + margin.
+        # Never renew: the client "crashed". TTL (30s) + grace (30s) + margin.
         t_crash = time.monotonic()
-        exited = wait_until(lambda: proc.poll() is not None, 170, interval=0.5)
+        exited = wait_until(lambda: proc.poll() is not None, 110, interval=0.5)
         out["daemon_exited"] = exited
         out["exit_code"] = proc.poll()
         out["t_expiry_shutdown"] = round(time.monotonic() - t_crash, 3)
@@ -410,10 +421,11 @@ def test_renewable_lease_holds_past_grace_and_reconnect_cancels_shutdown(tmp_pat
     result = _run(tmp_path, 'lease_holds', timeout=300.0)
     _assert_boundary(result)
     assert result['held_counts']['conversation'] == 1, result
-    assert result['renew_status'] == 200, result
+    assert result['renew_statuses'] == [200, 200], result
     assert result['alive_past_grace'] is True, result
     assert result['released'] is True, result
     assert result['reacquire_status'] == 200, result
+    assert result['renew2_status'] == 200, result
     assert result['alive_after_reconnect_cancels_grace'] is True, result
     assert result['daemon_exited_after_final_release'] is True, result
     assert result['exit_code'] == 0, result
@@ -460,11 +472,11 @@ def test_a_stop_request_ends_a_drained_daemon_without_a_signal(tmp_path):
 def test_crashed_client_lease_expires_and_daemon_shuts_down(tmp_path):
     result = _run(tmp_path, 'crash_expiry', timeout=300.0)
     _assert_boundary(result)
-    # TTL (90s) then grace (30s): shutdown lands in that band, with unwind
+    # TTL (30s) then grace (30s): shutdown lands in that band, with unwind
     # margin — and never before the lease could have expired.
     assert result['daemon_exited'] is True, result
     assert result['exit_code'] == 0, result
-    assert 110.0 <= result['t_expiry_shutdown'] <= 170.0, result
+    assert 50.0 <= result['t_expiry_shutdown'] <= 110.0, result
     assert result['orphan_free'] is True, result
 
 
