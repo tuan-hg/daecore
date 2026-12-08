@@ -144,7 +144,7 @@ def _uninstall_flow(system_home, *, dry_run: bool, purge: bool):
     """Uninstall's screen: its title and its verdicts in plain words."""
     if dry_run:
         return term.lifecycle(f'Checking what uninstalling would remove from {system_home}', stream=sys.stdout,
-                              verdicts={'complete': 'Preview complete', 'failed': 'Preview did not finish'})
+                              verdicts={'complete': 'Preview only', 'failed': 'Preview did not finish'})
     title = (f'Removing Daecore and all memory in {system_home}' if purge
              else f'Removing Daecore · memory stays in {system_home}')
     return term.lifecycle(title, stream=sys.stdout,

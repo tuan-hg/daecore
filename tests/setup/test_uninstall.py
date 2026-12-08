@@ -750,7 +750,7 @@ def test_cmd_uninstall_purge_dry_run_needs_no_confirmation(
     assert (fake_home / '.daecore').exists()
     rendered = capsys.readouterr().out
     assert 'approval:' not in rendered
-    assert 'Preview complete' in rendered and 'Nothing was removed' in rendered
+    assert 'Preview only' in rendered and 'Nothing was removed' in rendered
     assert 'artifact(s) unwired' not in rendered
     assert 'system removed' not in rendered
     assert 'purged — store, keys, and manifest removed' not in rendered
