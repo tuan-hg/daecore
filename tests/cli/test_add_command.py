@@ -328,7 +328,7 @@ def test_add_review_previews_native_copies_without_decoding_and_yes_skips_review
     assert cmd_add(SimpleNamespace(path=str(root), yes=False)) == exit_codes.FAILED
     output = capsys.readouterr().out
     assert 'second.pdf' in output and '1 copy' in output and 'nearly empty' not in output
-    assert 'exact copies' in output and 'daecore sources --review' in output
+    assert 'only for exact copies' in output and 'daecore sources --review' in output
     assert not load_registry().workspaces
     # A noninteractive registration never measures even an obviously flagged text.
     monkeypatch.setattr(intake, 'review_intake', lambda *_: pytest.fail('unexpected preview'))
@@ -603,9 +603,9 @@ def test_add_build_failure_keeps_registry_and_returns_partial(tmp_path, capsys, 
         assert packet['reason'] == 'boom' and packet['fix'] == 'daecore refresh'
         assert 'its files are not searchable yet' in packet['error']
     else:
-        assert "Workspace registration retained" in out
-        assert "Indexing failed" in out
-        assert "workspace registered; its files are not searchable yet" in out
+        assert "Indexing failed" in out and out.count('fix: daecore refresh') == 1
+        # The verdict says the registration stays; the failure is not repeated beneath it.
+        assert closing_verdicts(out) == ['Added in part — The workspace is added; its files are not searchable yet']
 
 
 def test_repeat_absorb_repairs_a_registered_workspace_without_a_publication(
@@ -628,8 +628,7 @@ def test_repeat_absorb_repairs_a_registered_workspace_without_a_publication(
     assert _add(root) == exit_codes.OK
 
     rendered = capsys.readouterr()
-    assert 'registered but has no published corpus' in rendered.out
-    assert 'resuming its first index build' in rendered.out
+    assert 'Added before  its files are not indexed yet' in rendered.out
     assert index_exists(tmp_path / 'home' / 'index.db')
 
 
@@ -656,7 +655,7 @@ def test_add_withholds_ready_when_global_fallback_publication_is_incomplete(
 
     assert rc == exit_codes.PARTIAL
     rendered = capsys.readouterr().out
-    assert "Publication did not complete" in rendered
+    assert "The search index did not finish updating" in rendered
     assert "Ready" not in rendered
 
 
@@ -711,7 +710,7 @@ def test_add_emits_loading_states(tmp_path, capsys):
     assert "index updated" not in out
     from tests.term.shape import closing_verdicts
     assert any(row.startswith('Workspace ready —') for row in closing_verdicts(out))
-    assert out.index('Workspace registered') < out.index('Workspace ready')
+    assert out.index('Workspace added') < out.index('Workspace ready')
     # The build's own result line says what indexing did, beside its progress on stderr; no stage repeats it.
     assert '1 file indexed' in captured.err and 'Workspace files indexed' not in out
     # capsys is not a TTY -> the plain/ASCII term tier; never raw ANSI.
@@ -739,9 +738,72 @@ def test_add_not_a_directory(tmp_path, capsys):
     rc = cmd_add(SimpleNamespace(path=str(missing), yes=True))
     assert rc == 1
     out = capsys.readouterr().out
-    assert "not a directory" in out
-    # reject + actionable next-step hint (spec's "reject + hint" phrasing).
-    assert "daecore add" in out
+    # The cause is told once, its fix beneath it, and the verdict does not repeat it.
+    assert out.count("not a directory") == 1
+    assert out.index("not a directory") < out.index("fix: daecore add --help")
+    assert closing_verdicts(out) == ['Add did not finish']
+
+
+@pytest.mark.parametrize('stdin_is_terminal', [True, False], ids=['answered-no', 'no-terminal'])
+def test_add_that_is_not_approved_adds_nothing(tmp_path, monkeypatch, capsys, stdin_is_terminal):
+    """Answering no cancels; with no terminal and no `--yes`, the refusal names the flag. Either way the
+    screen says nothing was added once, and the registry stays empty."""
+    root = tmp_path / 'repo-unapproved'
+    _make_workspace(root, doc_name='guide.md', body='# Guide\n\nThe team reviews these steps before every release.\n')
+    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(isatty=lambda: stdin_is_terminal))
+    monkeypatch.setattr('builtins.input', lambda *_: 'n')
+    with model_free_release_stack():
+        assert cmd_add(SimpleNamespace(path=str(root), yes=False)) == exit_codes.FAILED
+    out = capsys.readouterr().out
+    assert not load_registry().workspaces
+    if stdin_is_terminal:
+        assert closing_verdicts(out) == ['Cancelled — Nothing was added']
+    else:
+        assert 'Not approved' in out and '--yes' in out
+        assert closing_verdicts(out) == ['Add did not finish — Nothing was added']
+
+
+@pytest.mark.parametrize('found', ['nothing', 'unreadable'])
+def test_the_review_shows_a_row_only_for_what_the_look_found(tmp_path, monkeypatch, capsys, found):
+    """A look that finds nothing adds no row before the question; files it could not check show under their own
+    label, never as suggestions."""
+    from daecore.workspace import intake
+
+    root = tmp_path / 'repo-review'
+    _make_workspace(root, doc_name='guide.md', body='# Guide\n\n' + 'The team reviews these steps before every release. ' * 8)
+    looked = []
+    real = intake.review_intake
+
+    def look(*args):
+        report = real(*args)
+        looked.append(report)
+        if found == 'unreadable':
+            report['unexamined'] = 2
+        return report
+
+    monkeypatch.setattr(intake, 'review_intake', look)
+    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr('builtins.input', lambda *_: 'n')
+    assert cmd_add(SimpleNamespace(path=str(root), yes=False)) == exit_codes.FAILED
+    out = capsys.readouterr().out
+    assert looked and not looked[0]['groups']
+    assert 'Suggestions' not in out and 'daecore sources --review' not in out
+    assert ('Not checked  Could not preview 2 files.' in out) == (found == 'unreadable')
+
+
+def test_an_interactive_preview_shows_the_plan_without_reading_the_files(tmp_path, monkeypatch, capsys):
+    """`--dry-run` answers with the review's short summary and never measures the files, even at a terminal."""
+    from daecore.workspace import intake
+
+    root = tmp_path / 'repo-preview'
+    _make_workspace(root, doc_name='guide.md', body='# Guide\n\nThe team reviews these steps before every release.\n')
+    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(intake, 'review_intake', lambda *_: pytest.fail('a preview measured the files'))
+    assert cmd_add(SimpleNamespace(path=str(root), yes=False, dry_run=True)) == exit_codes.OK
+    out = capsys.readouterr().out
+    assert 'Files  1 to index' in out and 'Suggestions' not in out
+    assert closing_verdicts(out) == ['Preview only — Nothing was added']
+    assert not load_registry().workspaces
 
 
 def test_add_empty_workspace_registers_without_indexing(tmp_path, capsys):
@@ -901,7 +963,7 @@ def test_add_path_derived_identity_warns_but_proceeds(tmp_path, capsys):
     rc = _add(root)
     assert rc == 0
     out = capsys.readouterr().out
-    assert "no git provenance" in out
+    assert 'Git remote' not in out and '▲' not in out
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
 
@@ -957,7 +1019,7 @@ def test_add_yes_and_interactive_yes_apply_the_same_resolved_plan(
     assert (declined_rc, captured, built) == (1, [], [])
     # A declined approval says what stayed unchanged instead of failing.
     declined = capsys.readouterr().out
-    assert closing_verdicts(declined) == ['Workspace not added — Operator declined the plan']
+    assert closing_verdicts(declined) == ['Cancelled — Nothing was added']
     assert '✗' not in declined
     monkeypatch.setattr('builtins.input', lambda: 'y')
     interactive_rc = cmd_add(SimpleNamespace(path=str(root), yes=False))
@@ -1003,8 +1065,9 @@ def test_add_refuses_when_the_approved_configuration_changes(tmp_path, monkeypat
     assert load_registry().workspaces == ()
     assert built == []
     rendered = capsys.readouterr().out
-    assert 'interactive approval granted' in rendered
-    assert 'approved workspace intake no longer matches disk' in rendered
+    assert 'Approve adding — you answered yes' in rendered
+    assert 'Files or settings changed after you approved' in rendered
+    assert closing_verdicts(rendered) == ['Add did not finish — Nothing was added']
 
 
 @pytest.mark.parametrize('mutation', ['source-membership', 'source-content'])
@@ -1142,6 +1205,49 @@ def test_add_residency_escalation_keeps_registration_and_refuses_neutrally(
     # NOT the generic build-failure branch, and never a raw traceback.
     assert "indexing failed" not in out
     assert "Traceback" not in out
+
+
+def test_a_failed_rebuild_after_a_root_move_is_told_once_and_both_screens_point_to_sync(
+    tmp_path, monkeypatch, capsys,
+) -> None:
+    """The move's screen says the move landed and its files are not searchable yet; a repeated add says the
+    files still wait. Each names `daecore sync` once, the repair for a workspace waiting to catch up."""
+    old_root = tmp_path / 'original'
+    _make_workspace(old_root, doc_name='guide.md', body='# Guide\n\nUse this guide to configure the workspace.\n')
+    assert _add(old_root) == exit_codes.OK
+    entry = workspace_at_root(load_registry(), str(old_root))
+    new_root = tmp_path / 'moved'
+    old_root.rename(new_root)
+
+    def unavailable(_workspace_id):
+        raise OSError('corpus build unavailable')
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr('daecore.workspace.intake.rebuild_registered_workspace', unavailable)
+        capsys.readouterr()
+        assert cmd_add(SimpleNamespace(path=str(new_root), reattach=entry.workspace_id, yes=True)) == exit_codes.PARTIAL
+    moved = capsys.readouterr().out
+    assert moved.count('corpus build unavailable') == 1 and moved.count('fix: daecore sync') == 1
+    assert closing_verdicts(moved) == [f'Moved in part — It now lives at {new_root}; its files are not searchable yet']
+    assert cmd_add(SimpleNamespace(path=str(new_root), yes=True)) == exit_codes.PARTIAL
+    retry = capsys.readouterr().out
+    assert 'Not searchable yet' in retry and retry.count('fix: daecore sync') == 1
+    assert closing_verdicts(retry) == ['Added in part']
+
+
+@pytest.mark.parametrize('content', ['documents', 'nothing'])
+def test_adding_an_added_folder_again_says_so_in_plain_words(tmp_path, capsys, content):
+    root = tmp_path / 'atlas'
+    if content == 'documents':
+        _make_workspace(root, doc_name='guide.md', body='# Guide\n\nUse this guide to configure the workspace.\n')
+    else:
+        root.mkdir()
+    assert _add(root) == exit_codes.OK
+    capsys.readouterr()
+    assert _add(root) == exit_codes.OK
+    # The name keeps its own spelling: the verdict's note does not start with it.
+    assert closing_verdicts(capsys.readouterr().out) == ['Workspace ready — This folder is already added' + (
+        '; there is still nothing to index' if content == 'nothing' else '')]
 
 
 def test_a_failed_rebuild_after_a_root_move_reports_the_move_and_a_retry_stays_incomplete(

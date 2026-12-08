@@ -440,17 +440,27 @@ def prompts():
     term.block(help_text(CHECKLIST_INSTRUCTION, stream=sys.stdout, indent=2))
 
 
-def lifecycle():
-    """`daecore add`: the approval receipt, the build's result line for the new workspace, then the verdict."""
+def add():
+    """`daecore add` at a terminal: the short review, its one question answered, the build's result line for the
+    new workspace, then the verdict. The plan is typed here; the screen is the command's own."""
+    from daecore.cli.commands import add as command
     from daecore.retrieval.build.workspace_progress import WorkspaceProgress
     from daecore.retrieval.sweep import SweepResult
 
-    with term.lifecycle(r'Adding C:\Users\person\atlas', stream=sys.stdout) as flow:
-        flow.stage('resolved', 'Workspace resolved', detail='Atlas')
-        flow.stage('approval', 'Approve workspace intake')
-        flow.approval_granted(detail='Fixture approval; no files are changed')
-        flow.stage('verify', 'Indexing workspace files', detail='Atlas')
-        with WorkspaceProgress('Atlas', 1, 1, r'C:\Users\person\atlas', stream=sys.stdout) as watch:
+    root = r'C:\Users\person\atlas'
+    plan = SimpleNamespace(entry=SimpleNamespace(display_name='atlas', workspace_id='ws-0a1b2c3d', git_remote=None),
+                           registry=SimpleNamespace(workspaces=()), is_update=False, document_count=124)
+    report = {'groups': [], 'copies_only': 0, 'unexamined': 0, 'not_fully_compared': []}
+    with command._flow(SimpleNamespace(), root, False, sys.stdout) as flow:
+        flow.stage('resolved', 'Checking its files', detail=root)
+        command._render_plan(plan, {'agent_memory': command._agent_memory_note()}, sys.stdout, report)
+        step, prompt = command._question(plan)
+        flow.stage('approval', step)
+        command._approve_intake(plan, report, prompt, False, sys.stdout, input_fn=_answer_yes)
+        flow.approval_granted(detail='you answered yes')
+        flow.stage('apply', 'Adding the workspace', detail='atlas', settled='Workspace added')
+        flow.stage('verify', 'Indexing its files', detail='atlas')
+        with WorkspaceProgress('atlas', 1, 1, root, stream=sys.stdout) as watch:
             due = {f'notes/{index}.md': 'new' for index in range(124)}
             for index, key in enumerate(due, 1):
                 watch.compare(index, len(due), key)
@@ -459,7 +469,7 @@ def lifecycle():
             for key in due:
                 watch.turn(key)
                 watch.turned(key, 'indexed')
-        flow.finish('complete', title='Workspace ready', detail='986 passages indexed')
+        flow.finish('ready', detail="986 passages in workspace 'atlas'")
 
 
 def _installed(title: str) -> None:
@@ -1078,7 +1088,7 @@ SCREENS = {'front': render_front_door,
            'import-file-deleted': lambda: memory_import(finish='deleted'),
            'import-file-changed': lambda: memory_import(finish='changed'),
            'preview': preview, 'forget': forget, 'sync': sync, 'errors': errors, 'prompts': prompts,
-           'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'failure': failure,
+           'add': add, 'update': update, 'recovery': recovery, 'failure': failure,
            'refused': refused, 'capacity': capacity, 'progress': progress, 'setup': setup,
            'first-run': first_run, 'install-ends': install_ends, 'not-set-up': not_set_up,
            'version-notice': version_notice,

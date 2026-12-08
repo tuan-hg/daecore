@@ -59,10 +59,10 @@ def review_intake(approval, entry, config):
     survey = survey_workspace(root, declarations=config.sources, discovers=config.discovery.enabled,
                               ignore_rules=WorkspaceIgnore(root, config.ignore_patterns))
     sources = {source.name: source for source in config.sources}
-    skipped = 0
+    skipped = copies_only = 0
 
     def files():
-        nonlocal skipped
+        nonlocal skipped, copies_only
         if not survey.complete:
             skipped = len(roster)
             return
@@ -79,16 +79,19 @@ def review_intake(approval, entry, config):
             if item is None:
                 skipped += 1
             else:
+                # A decoded format is compared by its bytes only, so only its exact copies are flagged.
+                copies_only += item[4] is None
                 yield item
 
     report = preview_review(files())
     report['groups'] = group_selections(report['groups'], survey, root, config.ignore_patterns)
     report['unexamined'] = skipped
+    report['copies_only'] = copies_only
     return report
 
 
-def intake_review_lines(report):
-    """Describe the signal counts and the scope of each action before indexing."""
+def review_findings(report) -> list[str]:
+    """Each flagged group of a review, with its signal counts and the scope of its action."""
     lines = []
     for group in report['groups']:
         reasons = ', '.join(f"{n} {label.replace('_', ' ')}" for label, n in group['signal_counts'].items())
@@ -99,14 +102,25 @@ def intake_review_lines(report):
         elif not group['ignore_line']:
             summary += '. No safe ignore line is available for this selection.'
         lines.append(summary)
-    if not lines:
-        lines.append('No suggestions for the files previewed.')
-    lines.append('For PDF, Word, PowerPoint and HTML, this preview checks exact copies. Other signals appear after indexing.')
+    return lines
+
+
+def review_gaps(report) -> list[str]:
+    """The files a review could not check."""
+    lines = []
     if n := report['unexamined']:
         lines.append(f"Could not preview {n} {'file' if n == 1 else 'files'}.")
     if paths := report['not_fully_compared']:
         n = len(paths)
         lines.append(f"{n} {'file' if n == 1 else 'files'} not fully compared because of common passages.")
+    return lines
+
+
+def intake_review_lines(report):
+    """Describe the signal counts and the scope of each action before indexing."""
+    lines = review_findings(report) or ['No suggestions for the files previewed.']
+    lines.append('For PDF, Word, PowerPoint and HTML, this preview checks exact copies. Other signals appear after indexing.')
+    lines.extend(review_gaps(report))
     lines.append('Later, ask your agent to review the suggestions from daecore sources --review.')
     return lines
 
@@ -491,6 +505,7 @@ class UnchangedIntake:
     entry: Any
     detail: str
     complete: bool = True
+    nothing_to_index: bool = False
 
 
 class WorkspaceIntakeDisabled(ValueError):
@@ -582,7 +597,8 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
     approval = WorkspaceApproval.listed(workspace)
     files = tuple(sorted(root / key for key in approval.selection.files))
     if registered and not files:
-        yield UnchangedIntake(entry, f'{entry.display_name} is already registered; there is still nothing to index')
+        yield UnchangedIntake(entry, f'{entry.display_name} is already registered; there is still nothing to index',
+                              nothing_to_index=True)
         return
     yield WorkspaceIntakePlan(
         entry=entry, target_index=Path(root_config.index_path), is_update=registered is not None,

@@ -1,4 +1,9 @@
-"""Workspace intake: review one resolved plan, approve it, and report its actual outcome."""
+"""Workspace intake: review one resolved plan, approve it, and report its actual outcome.
+
+The screen and the JSON answer report the same outcome. JSON keeps its recorded
+detail; the screen says each outcome once, in plain words: a problem is one row
+with its cause and one fix, and the verdict says what is left.
+"""
 from __future__ import annotations
 
 import os
@@ -48,29 +53,76 @@ def _agent_memory_note() -> str:
     )
 
 
-def _render_plan(plan, payload, out) -> None:
+def _flow(args, root, preview, out):
+    """add's screen: its title and its verdicts in plain words."""
+    if preview:
+        return term.lifecycle(f'Previewing {root}', stream=out, verdicts={
+            'complete': 'Preview only', 'partial': 'Added in part', 'failed': 'Preview did not finish'})
+    if getattr(args, 'reattach', None):
+        return term.lifecycle(f'Moving a workspace to {root}', stream=out, verdicts={
+            'ready': 'Workspace ready', 'partial': 'Moved in part', 'failed': 'Move did not finish'})
+    return term.lifecycle(f'Adding {root}', stream=out, verdicts={
+        'ready': 'Workspace ready', 'partial': 'Added in part', 'failed': 'Add did not finish'})
+
+
+def _review_rows(report) -> list[tuple[str, str]]:
+    """What the look at the files found before the question, and nothing when it found nothing: each flagged
+    group with the limits of the look and where later suggestions appear, then any file it could not check."""
+    rows = []
+    if findings := intake.review_findings(report):
+        if report['copies_only']:
+            findings.append('PDF, Word, PowerPoint and HTML files are checked only for exact copies before indexing')
+        findings.append('`daecore sources --review` lists any more after indexing')
+        rows.extend(('Suggestions' if index == 0 else '', line) for index, line in enumerate(findings))
+    rows.extend(('Not checked' if index == 0 else '', line) for index, line in enumerate(intake.review_gaps(report)))
+    return rows
+
+
+def _render_plan(plan, payload, out, report=None) -> None:
+    """What add does, in short, before its question and as a preview's answer. A move names both folders, what
+    it keeps, the indexing it runs and anything that changes."""
     from daecore.workspace.reattach import ReattachPlan
 
-    rows = [('workspace', payload['workspace']), ('root', str(Path(payload['root'])))]
     if isinstance(plan, ReattachPlan):
-        rows.extend([('old root', str(Path(plan.old_root))), ('identity', 'preserved'),
-                     ('source references', 'preserved; indexed files rebuilt at the new root')])
-        rows.extend(('changes', note) for note in plan.unpreserved)
-    else:
-        rows.extend([('provenance', plan.entry.git_remote or 'no git provenance'),
-                     ('sources', str(plan.source_count)), ('documents', str(plan.document_count))])
-        if payload['agent_memory']:
-            rows.append(('agent memory', payload['agent_memory']))
-        collisions = [w for w in plan.registry.workspaces if w.display_name == plan.entry.display_name
-                      and w.workspace_id != plan.entry.workspace_id]
-        if collisions:
-            from daecore.workspace.identity import qualified_name
+        rows = [('Workspace', plan.display_name), ('From', str(Path(plan.old_root))), ('To', str(Path(plan.new_root))),
+                ('Keeps', 'the same workspace, and the same paths for its files inside it'),
+                ('Indexes', 'its files again in the new folder')]
+        rows.extend(('Changes', note) for note in plan.unpreserved)
+        term.panel('', rows, stream=out)
+        return
+    entry = plan.entry
+    name = entry.display_name
+    if any(other.display_name == name and other.workspace_id != entry.workspace_id
+           for other in plan.registry.workspaces):
+        from daecore.workspace.identity import qualified_name
 
-            rows.append(('name shared', qualified_name(plan.entry.display_name, plan.entry.workspace_id)))
-    term.panel('Workspace', rows, stream=out)
+        name = f"{qualified_name(name, entry.workspace_id)} {term.glyph('·', out)} another workspace is also called {name}"
+    rows = [('Workspace', name)]
+    if plan.is_update:
+        rows.append(('Added before', 'its files are not indexed yet'))
+    if entry.git_remote:
+        rows.append(('Git remote', entry.git_remote))
+    rows.append(('Files', f'{plan.document_count:,} to index' if plan.document_count else 'nothing to index yet'))
+    if payload['agent_memory']:
+        rows.append(('Agent memory', payload['agent_memory']))
+    if report is not None:
+        rows.extend(_review_rows(report))
+    term.panel('', rows, stream=out)
 
 
-def _apply_intake(plan, flow, out) -> tuple[int, str, dict]:
+def _question(plan) -> tuple[str, str]:
+    """The approval step's label and the one question add asks."""
+    from daecore.workspace.reattach import ReattachPlan
+
+    if isinstance(plan, ReattachPlan):
+        return 'Approve the move', f'Move {plan.display_name} to {plan.new_root} and index its files there?'
+    name, files = plan.entry.display_name, term.count(plan.document_count, 'file')
+    if plan.is_update:
+        return 'Approve indexing', f'Index the {files} in {name}?'
+    return 'Approve adding', f'Add {name} and index its {files}?' if plan.document_count else f'Add {name}?'
+
+
+def _apply_intake(plan, flow, out) -> tuple[int, str, dict, str | None]:
     from daecore.config import load_config
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
     from daecore.inference.residency import ResidencyEscalationRequired
@@ -78,12 +130,15 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict]:
 
     stale = intake.validate_intake_plan(plan)
     if stale:
-        return exit_codes.FAILED, 'approved workspace intake no longer matches disk; nothing changed: '+stale, {}
+        term.step('fail', 'Files or settings changed after you approved', detail=stale, stream=out)
+        return (exit_codes.FAILED, 'approved workspace intake no longer matches disk; nothing changed: '+stale, {},
+                'nothing was added')
     entry = plan.entry
+    unsearchable = 'the workspace is added; its files are not searchable yet'
     if plan.is_update:
         registry = plan.registry
     else:
-        flow.stage('apply', 'Adding workspace', detail=entry.display_name, settled='Workspace registered')
+        flow.stage('apply', 'Adding the workspace', detail=entry.display_name, settled='Workspace added')
         registry = intake.perform_workspace_intake(
             entry, declared_config=plan.workspace_config, expected_registry=plan.registry,
             expected_authority_existed=plan.authority_exists, expected_authority_sha256=plan.authority_hash,
@@ -91,8 +146,9 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict]:
             review=plan.review,
         )
     if not _builds_index(plan):
-        return exit_codes.OK, 'workspace registered; nothing to index yet', {'registered': True}
-    flow.stage('verify', 'Indexing workspace files', detail=entry.display_name)
+        return (exit_codes.OK, 'workspace registered; nothing to index yet', {'registered': True},
+                'the workspace is added; it has nothing to index yet')
+    flow.stage('verify', 'Indexing its files', detail=entry.display_name)
     try:
         # The membership transaction changed the configuration signature. The
         # build runs even with nothing to index: it records the workspace and
@@ -107,23 +163,20 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict]:
         term.fix_hint('daecore refresh', stream=out)
         return (exit_codes.FAILED if plan.is_update else exit_codes.PARTIAL,
                 'workspace registered; index build deferred to offline maintenance',
-                {'registered': True, 'reason': str(exc), 'fix': 'daecore refresh'})
+                {'registered': True, 'reason': str(exc), 'fix': 'daecore refresh'}, unsearchable)
     except Exception as exc:  # noqa: BLE001 - registration is durable; corpus build is retryable
         term.step('fail', 'Indexing failed', detail=term.reason(exc), stream=out)
-        term.step('warn', 'Workspace registration retained', detail=entry.display_name, stream=out)
         term.fix_hint('daecore refresh', stream=out)
         return (exit_codes.FAILED if plan.is_update else exit_codes.PARTIAL,
                 'workspace registered; its files are not searchable yet',
-                {'registered': True, 'reason': term.reason(exc), 'fix': 'daecore refresh'})
+                {'registered': True, 'reason': term.reason(exc), 'fix': 'daecore refresh'}, unsearchable)
     pending = PublicationStatus.from_result(stats).pending_corpus_reason
     if pending:
-        term.step('warn', 'Publication did not complete', detail=str(pending), stream=out)
+        term.step('warn', 'The search index did not finish updating', detail=str(pending), stream=out)
         term.fix_hint('daecore refresh', stream=out)
         return (exit_codes.PARTIAL, 'workspace registered; index publication remains incomplete',
-                {'registered': True, 'publication_complete': False, 'reason': str(pending), 'fix': 'daecore refresh'})
-    from daecore.workspace.scope import selector_argument
-
-    term.step('info', 'Ingestion evidence', detail=f'daecore sources --workspace {selector_argument(entry, registry)}', stream=out)
+                {'registered': True, 'publication_complete': False, 'reason': str(pending), 'fix': 'daecore refresh'},
+                'the workspace is added; some of its files may not be searchable yet')
     # The shared total also holds other workspaces and saved or imported memory.
     workspace_chunks = stats['workspace_chunks'].get(entry.workspace_id, 0)
     detail = (f"{term.count(workspace_chunks, 'passage')} in workspace '{entry.display_name}'" if workspace_chunks
@@ -131,38 +184,49 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict]:
     return exit_codes.OK, detail, {
         'registered': True, 'publication_complete': True, 'chunk_count': stats['chunk_count'],
         'workspace_chunk_count': workspace_chunks,
-    }
+    }, detail if workspace_chunks else 'the workspace is added; it has nothing to index yet'
 
 
-def _apply_reattach(plan, flow, out) -> tuple[int, str, dict]:
+def _apply_reattach(plan, flow, out) -> tuple[int, str, dict, str | None]:
     from daecore.config import load_config
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
     from daecore.workspace.reattach import ReattachRefused, run_reattach
     from daecore.workspace.registry import load_registry
 
-    flow.stage('apply', 'Moving workspace', detail=plan.new_root)
+    moved_to = f'it now lives at {plan.new_root}'
+    flow.stage('apply', 'Moving the workspace', detail=plan.new_root)
     try:
         pin_gpu_reserve_mb(load_config().resources.gpu_reserve_mb)
         with term.suspend_live_output(stream=out):
             stats = run_reattach(plan, build_corpus=intake.rebuild_registered_workspace)
     except ReattachRefused as exc:
-        return exit_codes.FAILED, str(exc), {}
+        term.step('fail', 'The move was refused', detail=str(exc), stream=out)
+        return exit_codes.FAILED, str(exc), {}, 'nothing was moved'
     except Exception as exc:  # noqa: BLE001 - report whether the root move actually landed
         from daecore.workspace.identity import root_key
 
         current = load_registry().get(plan.workspace_id)
         # The registry stores forward slashes; the plan holds the native spelling.
         moved = current is not None and root_key(current.root_path) == root_key(plan.new_root)
-        term.step('fail', 'Reattachment did not complete', detail=str(exc), stream=out)
-        return (exit_codes.PARTIAL if moved else exit_codes.FAILED,
-                'workspace root moved; corpus rebuild pending' if moved else 'workspace root was not moved',
-                {'root_moved': moved, 'reason': str(exc)})
+        if not moved:
+            term.step('fail', 'Moving the workspace failed', detail=str(exc), stream=out)
+            return exit_codes.FAILED, 'workspace root was not moved', {'root_moved': False, 'reason': str(exc)}, \
+                'nothing was moved'
+        term.step('fail', 'Indexing failed', detail=str(exc), stream=out)
+        term.fix_hint('daecore sync', stream=out)
+        return (exit_codes.PARTIAL, 'workspace root moved; corpus rebuild pending', {'root_moved': True, 'reason': str(exc)},
+                f'{moved_to}; its files are not searchable yet')
     pending = PublicationStatus.from_result(stats).pending_corpus_reason
     if pending:
-        return exit_codes.PARTIAL, 'workspace root moved; corpus catch-up is pending', {'root_moved': True, 'publication_complete': False}
-    return exit_codes.OK, f"{plan.display_name} now lives at {plan.new_root} ({term.count(stats.get('chunk_count', 0), 'passage')})", {
+        term.step('warn', 'The search index did not finish updating', detail=str(pending), stream=out)
+        term.fix_hint('daecore sync', stream=out)
+        return (exit_codes.PARTIAL, 'workspace root moved; corpus catch-up is pending',
+                {'root_moved': True, 'publication_complete': False},
+                f'{moved_to}; some of its files may not be searchable yet')
+    passages = term.count(stats.get('chunk_count', 0), 'passage')
+    return exit_codes.OK, f'{plan.display_name} now lives at {plan.new_root} ({passages})', {
         'root_moved': True, 'publication_complete': True, 'chunk_count': stats.get('chunk_count', 0),
-    }
+    }, f'{moved_to} ({passages})'
 
 
 def _project_offers(entry, *, preview, assume_yes, as_json, flow, out, newly_registered=False):
@@ -182,7 +246,7 @@ def _project_offers(entry, *, preview, assume_yes, as_json, flow, out, newly_reg
     for original, label, reason in offers:
         approved = False
         if preview and not as_json:
-            term.step('info', f'{label} can link to {entry.display_name}', detail=reason, stream=out)
+            term.step('info', f'{label} can link to {entry.display_name}', detail=reason, persistent=True, stream=out)
         if not preview and not assume_yes and not as_json:
             approved = approve_binary(prompt=project_link_prompt(label, entry.display_name, reason),
                                       assume_yes=False, dry_run=False, stream=out).approved
@@ -195,99 +259,129 @@ def _project_offers(entry, *, preview, assume_yes, as_json, flow, out, newly_reg
     return results
 
 
-def _approve_intake(plan, prompt, assume_yes, out):
+def _interactive(assume_yes: bool) -> bool:
+    try:
+        return not assume_yes and sys.stdin.isatty()
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _reviews(plan, *, preview: bool, assume_yes: bool) -> bool:
+    """A new folder's files are looked at before an interactive question; `--yes` and a preview skip the look."""
+    return (not preview and _interactive(assume_yes) and isinstance(plan, intake.WorkspaceIntakePlan) and not plan.is_update
+            and bool(plan.document_count))
+
+
+def _approve_intake(plan, report, prompt, assume_yes, out, input_fn=None):
+    """Ask add's one question beneath the review. Flagged files that ignore lines can leave out add a choice:
+    index everything, save the lines and index the rest, or cancel. ``input_fn`` stands in for the person's
+    answer, for previews."""
     from daecore.approval import ApprovalDecision, ApprovalStatus, approve_binary
 
-    try:
-        interactive = not assume_yes and sys.stdin.isatty()
-    except (AttributeError, OSError, ValueError):
-        interactive = False
-    if (interactive and isinstance(plan, intake.WorkspaceIntakePlan) and not plan.is_update
-            and plan.document_count):
-        if stale := intake.validate_intake_plan(plan):
-            return plan, ApprovalDecision(ApprovalStatus.REFUSED, stale)
-        report = intake.review_intake(plan.approval, plan.entry, plan.workspace_config)
-        term.section('Document review', stream=out)
-        for line in intake.intake_review_lines(report):
-            term.paragraph(line, stream=out)
-        patterns = tuple(g['ignore_line'] for g in report['groups'] if g['ignore_line'])
-        if patterns:
-            flagged = {file['path'] for group in report['groups'] if group['ignore_line'] for file in group['files']}
-            changed = 'The listing changed during review. Run add again for updated ignore lines.'
-            smaller = plan.excluding(patterns, flagged)
-            if smaller is None:
-                term.paragraph(changed, stream=out)
-            else:
-                term.paragraph('Lines to save in daecore.toml:', stream=out)
-                term.block(smaller.review.block(plan.entry.workspace_id), stream=out)
-                choice = term.choose(prompt, [('y', 'Index everything listed'), ('s', 'Save rules and exclude matches'),
-                                              ('n', 'Cancel')], default='n', stream=out)
-                if choice == 'n':
-                    return plan, ApprovalDecision(ApprovalStatus.DECLINED, 'operator declined the plan')
-                if choice == 's':
-                    smaller = plan.excluding(patterns, flagged)
-                    if smaller is None:
-                        term.paragraph(changed, stream=out)
-                        return plan, ApprovalDecision(ApprovalStatus.DECLINED, changed)
-                    plan = smaller
-                return plan, ApprovalDecision(ApprovalStatus.APPROVED, 'approved interactively')
-    return plan, approve_binary(prompt=prompt, assume_yes=assume_yes, dry_run=False, stream=out)
+    if not assume_yes:
+        term.emit_line('', stream=out)  # The question stands apart from the review above it.
+    patterns = tuple(g['ignore_line'] for g in report['groups'] if g['ignore_line']) if report else ()
+    if patterns:
+        flagged = {file['path'] for group in report['groups'] if group['ignore_line'] for file in group['files']}
+        changed = 'The listing changed during review. Run add again for updated ignore lines.'
+        smaller = plan.excluding(patterns, flagged)
+        if smaller is None:
+            term.paragraph(changed, stream=out)
+        else:
+            term.paragraph('Lines to save in daecore.toml:', stream=out)
+            term.block(smaller.review.block(plan.entry.workspace_id), stream=out)
+            choice = term.choose(prompt, [
+                ('y', f"Index all {term.count(plan.document_count, 'file')}"),
+                ('s', f"Save these lines and index {term.count(smaller.document_count, 'file')}"),
+                ('n', 'Cancel')], default='n', stream=out, input_fn=input_fn)
+            if choice == 'n':
+                return plan, ApprovalDecision(ApprovalStatus.DECLINED, 'operator declined the plan')
+            if choice == 's':
+                smaller = plan.excluding(patterns, flagged)
+                if smaller is None:
+                    term.paragraph(changed, stream=out)
+                    return plan, ApprovalDecision(ApprovalStatus.DECLINED, changed)
+                plan = smaller
+            return plan, ApprovalDecision(ApprovalStatus.APPROVED, 'approved interactively')
+    return plan, approve_binary(prompt=prompt, assume_yes=assume_yes, dry_run=False, stream=out, input_fn=input_fn)
 
 
-def _run(args, flow, out) -> tuple[int, str, dict]:
+def _run(args, flow, out) -> tuple[int, str, dict, str | None]:
+    """Resolve, review, approve and apply one add. Returns the exit code, the JSON detail, the JSON payload and
+    the screen's verdict detail, or closes the screen itself when nothing follows."""
     from daecore.workspace.reattach import ReattachPlan
     from daecore.workspace.recovery import recover_workspace_configuration
 
     preview, as_json = bool(getattr(args, 'dry_run', False)), bool(getattr(args, 'json', False))
     assume_yes = bool(getattr(args, 'yes', False))
     if preview and assume_yes:
-        return exit_codes.USAGE, '--dry-run cannot approve intake; omit --yes', {}
+        return exit_codes.USAGE, '--dry-run cannot approve intake; omit --yes', {}, 'use --dry-run or --yes, not both'
     if as_json and not assume_yes and not preview:
-        return exit_codes.USAGE, 'intake with --json requires --yes to approve the resolved plan', {}
+        return (exit_codes.USAGE, 'intake with --json requires --yes to approve the resolved plan', {},
+                '--json needs --yes, because it cannot ask a question')
     if getattr(args, 'reattach', None) and not getattr(args, 'path', None):
-        return exit_codes.USAGE, 'reattachment needs the new workspace path', {}
+        return exit_codes.USAGE, 'reattachment needs the new workspace path', {}, 'name the folder the workspace moved to'
     if not preview:
         recovery = recover_workspace_configuration()
         if recovery.status == 'pending':
-            term.step('warn', 'Prior reattachment is still pending', detail=recovery.detail,
+            term.step('warn', 'An earlier workspace move did not finish', detail=recovery.detail,
                       stream=sys.stderr if as_json else out)
-    flow.stage('preflight', 'Resolving workspace intake', detail=str(getattr(args, 'path', '') or 'current directory'))
+    flow.stage('preflight', 'Reading the folder', detail=str(getattr(args, 'path', '') or 'current directory'))
     with intake.resolve_intake(getattr(args, 'path', None), reattach=getattr(args, 'reattach', None), preview=preview) as plan:
         payload = _plan_payload(plan)
         if isinstance(plan, intake.UnchangedIntake):
             payload['project_links'] = _project_offers(plan.entry, preview=preview, assume_yes=assume_yes,
                                                       as_json=as_json, flow=flow, out=out)
-            return exit_codes.OK if plan.complete else exit_codes.PARTIAL, plan.detail, payload
-        flow.stage('resolved', 'Resolved workspace intake', detail=str(Path(payload['root'])))
+            if plan.complete:
+                shown = ('the workspace is already in this folder' if getattr(args, 'reattach', None)
+                         else 'this folder is already added; there is still nothing to index' if plan.nothing_to_index
+                         else 'this folder is already added')
+                return exit_codes.OK, plan.detail, payload, shown
+            term.step('warn', 'Not searchable yet', detail='its files are waiting to be indexed again', stream=out)
+            term.fix_hint('daecore sync', stream=out)
+            return exit_codes.PARTIAL, plan.detail, payload, None
+        flow.stage('resolved', 'Checking its files', detail=str(Path(payload['root'])))
+        report = None
+        if _reviews(plan, preview=preview, assume_yes=assume_yes):
+            if stale := intake.validate_intake_plan(plan):
+                term.step('fail', 'Files or settings changed during the review', detail=stale, stream=out)
+                flow.finish('failed', detail='nothing was added')
+                return exit_codes.FAILED, stale, payload, None
+            report = intake.review_intake(plan.approval, plan.entry, plan.workspace_config)
         if not as_json:
-            _render_plan(plan, payload, out)
+            _render_plan(plan, payload, out, report)
         if preview:
             if isinstance(plan, intake.WorkspaceIntakePlan):
                 payload['project_links'] = _project_offers(plan.entry, preview=True, assume_yes=assume_yes,
                                                           as_json=as_json, flow=flow, out=out)
-            return exit_codes.OK, 'Preview only; nothing registered or indexed.', payload
-        if isinstance(plan, intake.WorkspaceIntakePlan) and plan.is_update:
-            term.step('info', 'Workspace is registered but has no published corpus',
-                      detail='resuming its first index build', persistent=True, stream=out)
-        prompt = (f"Move '{plan.display_name}' to {plan.new_root} and rebuild its corpus?" if isinstance(plan, ReattachPlan)
-                  else f"{'Rebuild' if plan.is_update else 'Register'} '{plan.entry.display_name}'"
-                  + (' and build its corpus?' if plan.document_count else '?'))
-        flow.stage('approval', 'Approval', detail='--yes' if assume_yes else 'interactive confirmation')
-        plan, decision = _approve_intake(plan, prompt, assume_yes, out)
-        if isinstance(plan, intake.WorkspaceIntakePlan) and plan.review:
-            payload = _plan_payload(plan)
+            return (exit_codes.OK, 'Preview only; nothing registered or indexed.', payload,
+                    'nothing was moved' if isinstance(plan, ReattachPlan) else 'nothing was added')
+        unchanged = 'nothing was moved' if isinstance(plan, ReattachPlan) else 'nothing was added'
+        step, prompt = _question(plan)
+        flow.stage('approval', step)
+        reviewed, decision = _approve_intake(plan, report, prompt, assume_yes, out)
+        if isinstance(reviewed, intake.WorkspaceIntakePlan) and reviewed.review:
+            payload = _plan_payload(reviewed)
         if not decision.approved:
+            from daecore.approval import ApprovalStatus
+
             detail = decision.detail or 'workspace intake was not approved'
-            flow.finish('skip', detail=detail, title='Workspace not moved' if isinstance(plan, ReattachPlan)
-                        else 'Workspace not rebuilt' if plan.is_update else 'Workspace not added')
-            return exit_codes.FAILED, detail, payload
-        flow.approval_granted(detail='--yes approval recorded' if assume_yes else 'interactive approval granted')
-        code, detail, result = (_apply_reattach(plan, flow, out) if isinstance(plan, ReattachPlan)
-                                else _apply_intake(plan, flow, out))
+            if decision.status is ApprovalStatus.DECLINED:
+                flow.finish('interrupted', detail=unchanged)
+            else:
+                term.step('fail', 'Not approved', detail=detail, stream=out)
+                flow.finish('failed', detail=unchanged)
+            return exit_codes.FAILED, detail, payload, None
+        flow.approval_granted(detail='approved by --yes' if assume_yes
+                              else 'you chose to leave the flagged files out' if reviewed is not plan
+                              else 'you answered yes')
+        plan = reviewed
+        code, detail, result, shown = (_apply_reattach(plan, flow, out) if isinstance(plan, ReattachPlan)
+                                       else _apply_intake(plan, flow, out))
         if isinstance(plan, intake.WorkspaceIntakePlan) and (result.get('registered') or plan.is_update):
             payload['project_links'] = _project_offers(plan.entry, preview=False, assume_yes=assume_yes,
                                                       as_json=as_json, flow=flow, out=out, newly_registered=not plan.is_update)
-        return code, detail, {**payload, **result, 'complete': code == exit_codes.OK}
+        return code, detail, {**payload, **result, 'complete': code == exit_codes.OK}, shown
 
 
 def cmd_add(args) -> int:
@@ -301,20 +395,18 @@ def cmd_add(args) -> int:
 
 
 def _execute(args, out, root, as_json, preview):
-    with term.lifecycle(f"{'Previewing' if preview else 'Adding'} {root}", stream=out) as flow:
+    with _flow(args, root, preview, out) as flow:
         try:
-            code, detail, payload = _run(args, flow, out)
+            code, detail, payload, shown = _run(args, flow, out)
         except intake.WorkspaceIntakeDisabled as exc:
-            code, detail, payload = exit_codes.DISABLED, str(exc), {}
+            code, detail, payload, shown = exit_codes.DISABLED, str(exc), {}, None
+            term.step('fail', str(exc), stream=out)
         except Exception as exc:  # noqa: BLE001 - preserve the command's one result boundary
-            code, detail, payload = exit_codes.FAILED, str(exc), {'fix': 'daecore add --help'}
+            code, detail, payload, shown = exit_codes.FAILED, str(exc), {'fix': 'daecore add --help'}, None
+            term.step('fail', detail, stream=out)
             term.fix_hint(payload['fix'], stream=out)
-        if code != exit_codes.OK and not flow.finished:
-            term.step('warn' if code == exit_codes.PARTIAL else 'fail', detail, stream=out)
         flow.finish('complete' if preview and code == exit_codes.OK else 'ready' if code == exit_codes.OK
-                    else 'partial' if code == exit_codes.PARTIAL else 'failed', detail=detail,
-                    title='Preview only' if preview and code == exit_codes.OK else
-                          'Workspace ready' if code == exit_codes.OK else 'Workspace needs attention')
+                    else 'partial' if code == exit_codes.PARTIAL else 'failed', detail=shown)
     if as_json:
         payload = {'action': 'preview' if preview else 'apply', **payload}
         if code == exit_codes.OK:

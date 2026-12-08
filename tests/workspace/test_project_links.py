@@ -371,6 +371,10 @@ def test_add_refreshes_the_portable_remote_and_only_offers_a_matching_project(tm
     assert add(renamed, as_json=True) == 0
     packet = json.loads(capsys.readouterr().out)
     assert packet['project_links'] == [{'project': 'Atlas (removed)', 'reason': 'same Git remote', 'linked': False}]
+    # A preview's only word about the link is its row, so captured output keeps it.
+    with operation_scope('daecore.cli.absorb', initiator=Initiator.CLI):
+        assert cmd_add(SimpleNamespace(path=str(renamed), yes=False, dry_run=True)) == 0
+    assert 'Atlas (removed) can link to Different — same Git remote' in capsys.readouterr().out
 
 
 def test_names_match_across_case_only_for_one_registered_folder():
