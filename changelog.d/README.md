@@ -17,10 +17,13 @@ note for each change a user would notice, in the same commit as the change:
 - a breaking change that needs action;
 - a speed or size change a user would notice.
 
-A command's screens are output, but each detail of their layout or wording is
-not a change of its own: a redesign of one command's screens gets one note for
-that command. Words a script or agent reads, such as a `daecore status` value,
-an exit code or JSON, always get their own note.
+A command's screens are output, but their layout and wording are not a change
+of their own: every screen redesign in a release shares one note,
+`+command-screens.changed.md`. Edit that note instead of adding another, and
+keep it to what all the screens now have in common. A change in how a command
+behaves, such as a question it now asks differently, still gets its own note.
+Words a script or agent reads, such as a `daecore status` value, an exit code
+or JSON, always get their own note.
 
 Never write one for refactors, tests, CI, developer documentation, typos,
 dependency updates with no visible effect, or a follow-up commit: a follow-up

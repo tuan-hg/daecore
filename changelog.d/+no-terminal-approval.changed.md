@@ -1,1 +1,1 @@
-With no terminal to ask on, commands now say `no terminal to ask on; pass --yes to approve without asking`, also in JSON errors.
+Approvals with no terminal to answer now fail with `no terminal to ask on; pass --yes to approve without asking`, in JSON too.
