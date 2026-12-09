@@ -131,32 +131,67 @@ def _emit_result(result: SyncResult, *, json_mode: bool, flow=None) -> int:
             term.step('warn', label(lane), detail=warning, stream=sys.stdout)
         if lane.ok:
             if lane.next_action:
-                term.step('info', label(lane), detail=lane.detail, persistent=True, stream=sys.stdout)
-                fix(lane.next_action)
+                # A source found but not connected is a choice, not a fault: one row says how to connect it.
+                term.step('info', label(lane), detail=f'found, not connected; `{lane.next_action}` connects it',
+                          persistent=True, stream=sys.stdout)
             continue
         term.step(
             'fail' if result.exit_code == exit_codes.FAILED else 'warn',
             label(lane),
-            detail=lane.detail,
+            detail=_shown_detail(lane),
             stream=sys.stdout,
         )
         if lane.repair:
             fix(lane.repair)
+    summary = result.summary[:1].upper() + result.summary[1:]
+    if result.title is not None and not result.ok and not result.declined and result.error:
+        # The problem shows once on its own row; the verdict then says what it means for the command.
+        term.step('fail' if result.exit_code == exit_codes.FAILED else 'warn', result.problem or summary,
+                  detail=result.error, stream=sys.stdout)
     if result.repair and result.exit_code != exit_codes.OK:
         fix(result.repair)
-    title = result.summary[:1].upper() + result.summary[1:]
-    detail = result.error if result.error != result.summary else None
+    title = result.title or summary
+    detail = result.note if result.note is not None else (
+        None if result.title is not None or result.error == result.summary else result.error)
     if result.declined:
-        flow.finish('skip', title=result.declined, detail=result.error)
+        flow.finish('skip', title=result.declined, detail=result.note or result.error)
     elif result.dry_run:
-        flow.finish('complete', title='Preview only', detail=result.summary)
+        flow.finish('complete', title='Preview only', detail=result.note or result.summary)
     elif result.exit_code == exit_codes.OK:
-        flow.finish('complete', title=title)
+        flow.finish('complete', title=title, detail=detail)
     elif result.exit_code in (exit_codes.PARTIAL, exit_codes.DRIFT):
         flow.finish('partial', title=title, detail=detail)
     else:
         flow.finish('failed', title=title, detail=detail)
     return result.exit_code
+
+
+# A workspace lane's machine state, as a person reads it on a screen; --json keeps the state itself.
+_SHOWN = {
+    'missing': 'its folder is missing',
+    'inaccessible': 'its folder cannot be read',
+    'removing': 'it is being removed',
+    'index-fault': 'its index needs a rebuild',
+    'contract': 'its index needs a rebuild',
+}
+
+
+def _shown_detail(lane: LaneResult) -> str:
+    if lane.family != 'corpus':
+        return lane.detail
+    if lane.detail.startswith('catch-up publication exited'):
+        return 'indexing did not finish'
+    return _SHOWN.get(lane.detail, lane.detail)
+
+
+def _checked(lanes: list[LaneResult]) -> str:
+    """What a catch-up looked at, as `daecore sources` counts it."""
+    sources = [lane for lane in lanes if lane.applicable and lane.source_ref is not None]
+    workspaces = sum(lane.family == 'corpus' for lane in sources)
+    memory = len(sources) - workspaces
+    parts = [term.count(workspaces, 'workspace')] if workspaces else []
+    parts += [term.count(memory, 'agent memory source')] if memory else []
+    return f' {term.glyph("·", sys.stdout)} '.join(parts) or 'No sources are connected'
 
 
 # Lanes that stand for one step of the catch-up rather than one source.
@@ -237,6 +272,7 @@ def _auto_result(args, flow=None) -> SyncResult:
         result.summary = (
             f'{result.summary}; the saved automatic-sync policy was not changed'
         )
+        result.note = f'{result.note}; automatic sync was not turned on'
         return result
     try:
         transition = replace_sync_policy(automatic=True)
@@ -249,6 +285,8 @@ def _auto_result(args, flow=None) -> SyncResult:
             error=str(exc),
             lanes=lanes,
             repair='daecore sync --auto',
+            title='Automatic sync was not turned on',
+            problem='The sync setting could not be saved',
         )
     policy = transition.policy
     preimage = transition.preimage
@@ -285,6 +323,7 @@ def _auto_result(args, flow=None) -> SyncResult:
             ),
             lanes=lanes,
             repair='daecore restart',
+            title='Automatic sync was not turned on',
         )
     return SyncResult(
         mode='auto',
@@ -294,6 +333,8 @@ def _auto_result(args, flow=None) -> SyncResult:
         policy_automatic=True,
         policy_source='operator',
         lanes=lanes,
+        title='Automatic sync is on',
+        note=_checked(lanes),
     )
 
 
@@ -311,6 +352,8 @@ def _off_result(args) -> SyncResult:
             summary='could not disable automatic sync',
             error=str(exc),
             repair='daecore sync --off',
+            title='Automatic sync was not turned off',
+            problem='The sync setting could not be saved',
         )
     snapshot = load_source_snapshot()
     if _daemon_running() and _restart(args) != exit_codes.OK:
@@ -331,6 +374,7 @@ def _off_result(args) -> SyncResult:
         ok=True,
         exit_code=exit_codes.OK,
         summary='automatic source synchronization is off',
+        title='Automatic sync is off',
         policy_automatic=False,
         policy_source=policy.source,
         sources=[record.as_dict() for record in snapshot.sources],
@@ -354,8 +398,13 @@ def _connect_result(args, flow=None) -> SyncResult:
             summary='cannot connect that source',
             error=str(exc),
             repair='daecore sources',
+            title='Connect did not finish',
+            note='Nothing was connected',
         )
+    name = _source_name(plan)
     if bool(getattr(args, 'dry_run', False)):
+        if flow is not None:
+            _review(_connect_rows(plan), out=sys.stdout)
         return SyncResult(
             mode='connect',
             ok=True,
@@ -363,6 +412,7 @@ def _connect_result(args, flow=None) -> SyncResult:
             summary=f'would connect {plan.source_ref}',
             dry_run=True,
             sources=[_connect_payload(plan)],
+            note='Nothing was connected',
         )
     if plan.already_current:
         try:
@@ -376,41 +426,18 @@ def _connect_result(args, flow=None) -> SyncResult:
                 summary='connect state changed before it could be confirmed',
                 error=str(exc),
                 repair=_source_command('connect', source_ref),
+                title='Connect did not finish',
             )
         return SyncResult(
             mode='connect', ok=True, exit_code=exit_codes.OK,
             summary=outcome.detail,
             sources=[_connect_payload(outcome.plan, outcome.lifecycle)],
+            title=f'{name} already connected',
+            note='Nothing changed',
         )
-    if not _approve_plan(
-        args,
-        flow,
-        title=f'Connect {plan.source_ref}',
-        detail=(
-            f'{plan.display_attribution} · {plan.mirror_path} · '
-            f'{term.count(plan.file_count, "file") if plan.file_count is not None else "unknown file count"}'
-            + ('; scan incomplete' if plan.scan_complete is False else '')
-        ),
-        prompt='Allow Daecore to read and maintain a local mirror of this source?',
-    ):
-        json_refusal = bool(getattr(args, 'json', False))
-        return SyncResult(
-            mode='connect',
-            ok=False,
-            exit_code=(exit_codes.USAGE if json_refusal else exit_codes.FAILED),
-            summary='connect was not approved',
-            error=(
-                'JSON never grants consent; rerun with --yes after reviewing the plan'
-                if json_refusal
-                else 'the source was left unchanged'
-            ),
-            repair=(
-                _source_command('connect', plan.source_ref, '--yes')
-                if json_refusal
-                else None
-            ),
-            declined='Source not connected',
-        )
+    decision = _approve_plan(args, flow, rows=_connect_rows(plan), question=f'Connect {name}?')
+    if not decision.approved:
+        return _not_approved('connect', plan, decision, args, unchanged='Nothing was connected')
     try:
         with term.loading('Mirroring the source', flow=flow):
             outcome = apply_connect(plan)
@@ -422,14 +449,20 @@ def _connect_result(args, flow=None) -> SyncResult:
             summary='connect did not complete',
             error=str(exc),
             repair=_source_command('connect', source_ref),
+            title='Connect did not finish',
+            problem='The source could not be mirrored',
         )
     if outcome.reconciled:
+        mirrored = term.count(plan.file_count, 'file') + ' mirrored' if plan.file_count is not None else 'Mirrored'
         return SyncResult(
             mode='connect',
             ok=True,
             exit_code=exit_codes.OK,
             summary=outcome.detail,
             sources=[_connect_payload(outcome.plan, outcome.lifecycle)],
+            title=f'{name} connected',
+            # A file too large to mirror is named after the count, as the outcome names it.
+            note=mirrored + outcome.detail.removeprefix('consented and mirrored'),
         )
     return SyncResult(
         mode='connect',
@@ -439,6 +472,8 @@ def _connect_result(args, flow=None) -> SyncResult:
         error='; '.join(outcome.errors) or outcome.detail,
         sources=[_connect_payload(outcome.plan, outcome.lifecycle)],
         repair=_source_command('connect', outcome.plan.source_ref),
+        title=f'{name} connected in part',
+        problem='Its files were not mirrored',
     )
 
 
@@ -458,8 +493,13 @@ def _disconnect_result(args, flow=None) -> SyncResult:
             summary='cannot disconnect that source',
             error=str(exc),
             repair='daecore sources',
+            title='Disconnect did not finish',
+            note='Nothing was disconnected',
         )
+    name = _source_name(plan)
     if bool(getattr(args, 'dry_run', False)):
+        if flow is not None:
+            _review(_disconnect_rows(plan), out=sys.stdout)
         return SyncResult(
             mode='disconnect',
             ok=True,
@@ -467,6 +507,7 @@ def _disconnect_result(args, flow=None) -> SyncResult:
             summary=f'would disconnect {plan.source_ref}',
             dry_run=True,
             sources=[_disconnect_payload(plan)],
+            note='Nothing was disconnected',
         )
     if plan.already_disconnected:
         try:
@@ -480,43 +521,18 @@ def _disconnect_result(args, flow=None) -> SyncResult:
                 summary='disconnect state changed before it could be confirmed',
                 error=str(exc),
                 repair=_source_command('disconnect', source_ref),
+                title='Disconnect did not finish',
             )
         return SyncResult(
             mode='disconnect', ok=True, exit_code=exit_codes.OK,
             summary=outcome.detail,
             sources=[_disconnect_payload(outcome.plan, outcome.lifecycle)],
+            title=f'{name} already disconnected',
+            note='Nothing changed',
         )
-    if not _approve_plan(
-        args,
-        flow,
-        title=f'Disconnect {plan.source_ref}',
-        detail=(
-            f'removes {term.count(plan.record_count, "mirrored record")} from '
-            f'{plan.mirror_path}; original source files stay'
-        ),
-        prompt=(
-            'Disconnect this source and delete Daecore\'s local mirror? '
-            'Original source files stay unchanged.'
-        ),
-    ):
-        json_refusal = bool(getattr(args, 'json', False))
-        return SyncResult(
-            mode='disconnect',
-            ok=False,
-            exit_code=(exit_codes.USAGE if json_refusal else exit_codes.FAILED),
-            summary='disconnect was not approved',
-            error=(
-                'JSON never grants approval; rerun with --yes after reviewing the plan'
-                if json_refusal
-                else 'the source and its mirror were left unchanged'
-            ),
-            repair=(
-                _source_command('disconnect', plan.source_ref, '--yes')
-                if json_refusal
-                else None
-            ),
-            declined='Source not disconnected',
-        )
+    decision = _approve_plan(args, flow, rows=_disconnect_rows(plan), question=f'Disconnect {name}?')
+    if not decision.approved:
+        return _not_approved('disconnect', plan, decision, args, unchanged='Nothing was disconnected')
     try:
         with term.loading('Removing the mirror', flow=flow):
             outcome = apply_disconnect(plan)
@@ -528,6 +544,8 @@ def _disconnect_result(args, flow=None) -> SyncResult:
             summary='disconnect did not complete',
             error=str(exc),
             repair=_source_command('disconnect', source_ref),
+            title='Disconnect did not finish',
+            problem='The mirror could not be removed',
         )
     if outcome.reconciled:
         return SyncResult(
@@ -536,6 +554,8 @@ def _disconnect_result(args, flow=None) -> SyncResult:
             exit_code=exit_codes.OK,
             summary=outcome.detail,
             sources=[_disconnect_payload(outcome.plan, outcome.lifecycle)],
+            title=f'{name} disconnected',
+            note=f'{_memories(plan.record_count)} removed from Daecore; the original files are unchanged',
         )
     return SyncResult(
         mode='disconnect',
@@ -545,29 +565,88 @@ def _disconnect_result(args, flow=None) -> SyncResult:
         error='; '.join(outcome.errors) or outcome.detail,
         sources=[_disconnect_payload(outcome.plan, outcome.lifecycle)],
         repair=_source_command('disconnect', outcome.plan.source_ref),
+        title=f'{name} disconnected in part',
+        problem='Its mirror was not fully removed',
     )
 
 
-def _approve_plan(args, flow, *, title: str, detail: str, prompt: str) -> bool:
-    from daecore.approval import approve_binary
+def _source_name(plan) -> str:
+    """The source as `daecore sources` names it: the agent app, then the workspace its memory belongs to."""
+    from daecore.memory.native_providers import provider_for_kind
+
+    app = provider_for_kind(plan.kind).display_name
+    return app if plan.display_attribution in {app, plan.source_ref} else f'{app} · {plan.display_attribution}'
+
+
+def _memories(count: int) -> str:
+    return term.count(count, 'memory', 'memories')
+
+
+def _folders(plan) -> tuple[str, str]:
+    paths = list(plan.paths)
+    if len(paths) == 1:
+        return 'Folder', paths[0]
+    return 'Folders', term.count(len(paths), 'folder')
+
+
+def _connect_rows(plan) -> list[tuple[str, str]]:
+    files = term.count(plan.file_count, 'file') if plan.file_count is not None else 'file count unknown'
+    incomplete = f' {term.glyph("·", sys.stdout)} scan incomplete' if plan.scan_complete is False else ''
+    return [('Source', f'{_source_name(plan)} {term.glyph("·", sys.stdout)} {files}{incomplete}'), _folders(plan)]
+
+
+def _disconnect_rows(plan) -> list[tuple[str, str]]:
+    return [('Source', _source_name(plan)), _folders(plan),
+            ('Removes', f'{_memories(plan.record_count)} from Daecore; the original files stay')]
+
+
+def _review(rows, *, out) -> None:
+    """The plan as aligned label and value rows, as setup's review shows its plan."""
+    term.panel('', rows, stream=out)
+
+
+def _approve_plan(args, flow, *, rows, question: str):
+    from daecore.approval import ApprovalDecision, ApprovalStatus, approve_binary, granted
 
     assume_yes = bool(getattr(args, 'yes', False))
     if bool(getattr(args, 'json', False)) and not assume_yes:
-        return False
+        return ApprovalDecision(ApprovalStatus.REFUSED, 'JSON never grants approval')
     # Human approval happens inside the command's flow; --json keeps stdout for its envelope.
     out = sys.stderr if flow is None else sys.stdout
-    term.step('warn', title, detail=detail, stream=out)
+    _review(rows, out=out)
+    term.emit_line('', stream=out)  # One blank line sets the review apart from its approval.
     if flow is not None:
-        flow.stage('approval', 'Approval', detail='--yes' if assume_yes else 'interactive confirmation')
-    decision = approve_binary(
-        prompt=prompt,
-        assume_yes=assume_yes,
-        dry_run=False,
-        stream=out,
-    )
+        flow.stage('approval', 'Approve')
+    decision = approve_binary(prompt=question, assume_yes=assume_yes, dry_run=False, stream=out)
     if decision.approved and flow is not None:
-        flow.approval_granted(detail='--yes approval recorded' if assume_yes else 'interactive approval granted')
-    return decision.approved
+        flow.approval_granted(detail=granted(assume_yes=assume_yes))
+    elif decision.status is ApprovalStatus.REFUSED:
+        term.step('fail', 'Not approved', detail=decision.detail, stream=out)
+    return decision
+
+
+def _not_approved(action: str, plan, decision, args, *, unchanged: str) -> SyncResult:
+    """A connect or disconnect without approval: JSON names the flag, a no cancels, and no terminal to ask on
+    does not finish."""
+    from daecore.approval import ApprovalStatus
+
+    if bool(getattr(args, 'json', False)):
+        return SyncResult(
+            mode=action, ok=False, exit_code=exit_codes.USAGE,
+            summary=f'{action} was not approved',
+            error=f'JSON never grants {"consent" if action == "connect" else "approval"}; rerun with --yes after '
+                  'reviewing the plan',
+            repair=_source_command(action, plan.source_ref, '--yes'),
+        )
+    declined = decision.status is ApprovalStatus.DECLINED
+    # A refusal has already shown its reason on the approval's own row.
+    return SyncResult(
+        mode=action, ok=False, exit_code=exit_codes.FAILED,
+        summary=f'{action} was not approved',
+        declined='Cancelled' if declined else None,
+        title=None if declined else f'{action.capitalize()} did not finish',
+        note=unchanged,
+    )
 
 
 def _source_command(action: str, source_ref: str, *flags: str) -> str:
@@ -586,12 +665,15 @@ def _lanes_to_result(mode: str, lanes: list[LaneResult], *, success: str) -> Syn
         summary = success or 'sources are current'
         if any(lane.next_action for lane in lanes):
             summary += '; additional sources are available'
+        # A found source has its own row, so the verdict names only what is current.
         return SyncResult(
             mode=mode,
             ok=True,
             exit_code=exit_codes.OK,
             summary=summary,
             lanes=lanes,
+            title='Sources are current',
+            note=_checked(lanes),
         )
     if len(failed) == len(applicable):
         return SyncResult(
@@ -601,6 +683,8 @@ def _lanes_to_result(mode: str, lanes: list[LaneResult], *, success: str) -> Syn
             summary='no applicable source synchronized',
             lanes=lanes,
             repair=failed[0].repair,
+            title='Sync did not finish',
+            note='No source synced',
         )
     return SyncResult(
         mode=mode,
@@ -609,6 +693,8 @@ def _lanes_to_result(mode: str, lanes: list[LaneResult], *, success: str) -> Syn
         summary='only some applicable sources synchronized',
         lanes=lanes,
         repair=failed[0].repair,
+        title='Synced in part',
+        note=f'{len(applicable) - len(failed)} of {term.count(len(applicable), "source")} synced',
     )
 
 

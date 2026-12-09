@@ -32,7 +32,8 @@ def test_a_partial_sync_does_not_deny_the_work_it_already_did(
 
     captured = capsys.readouterr()
     rendered = captured.out + captured.err
-    assert 'Only some applicable sources synchronized' in rendered
+    # The verdict says what did sync, not only what did not.
+    assert 'Synced in part' in rendered and '1 of 2 sources synced' in rendered
     assert 'no state changed' not in rendered
     assert 'daecore sync connect' not in rendered
     assert 'daecore sync' in rendered

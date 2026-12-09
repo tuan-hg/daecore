@@ -1,7 +1,7 @@
 Syncing sources
   ▲ Claude Code · Atlas — some memory folders could not be fully read
     fix: daecore sync
-  · Codex — available; not connected
-    fix: daecore sync connect codex
+  · Codex — found, not connected; `daecore sync connect codex` connects it
 
-▲ 1 source could not be fully synced · <t>
+▲ Synced in part · <t>
+  1 of 2 sources synced

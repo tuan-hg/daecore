@@ -195,10 +195,9 @@ def test_bare_sync_reports_new_sources_without_granting_consent(
 
     rendered = capsys.readouterr()
     assert rc == exit_codes.OK
-    assert 'additional sources are available' in rendered.out
-    assert 'Codex — available; not connected' in rendered.out
-    assert 'native' not in rendered.out
-    assert 'daecore sync connect codex' in rendered.out
+    # A found source is a choice, not a fault: one row says how to connect it, with no fix line.
+    assert 'Codex — found, not connected; `daecore sync connect codex` connects it' in rendered.out
+    assert 'native' not in rendered.out and 'fix:' not in rendered.out
 
 
 def test_empty_registry_catch_up_is_success(tmp_path, monkeypatch):
@@ -365,7 +364,7 @@ def test_sync_auto_enables_only_after_every_lane_succeeds(
     write_policy.assert_not_called()
     restart.assert_not_called()
     rendered = capsys.readouterr()
-    assert 'Only some applicable sources synchronized' in (rendered.out + rendered.err)
+    assert 'Synced in part' in rendered.out and 'automatic sync was not turned on' in rendered.out
 
 
 @pytest.mark.parametrize('json_mode', [False, True], ids=['human', 'json'])
@@ -631,9 +630,12 @@ def test_interactive_connect_decline_does_not_print_a_json_remedy(
         consent_revision='missing',
         fingerprint='fp',
     )
+    from daecore.approval import ApprovalDecision, ApprovalStatus
+
+    declined = ApprovalDecision(ApprovalStatus.DECLINED, 'operator declined the plan')
     with (
         patch('daecore.sync.consent.plan_connect', return_value=plan),
-        patch('daecore.cli.commands.sync._approve_plan', return_value=False),
+        patch('daecore.cli.commands.sync._approve_plan', return_value=declined),
         patch('daecore.sync.consent.apply_connect') as apply_connect,
     ):
         rc = cmd_sync(_args(action='connect', source_ref='codex'))
@@ -641,7 +643,7 @@ def test_interactive_connect_decline_does_not_print_a_json_remedy(
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
     assert 'JSON' not in captured.out
-    assert 'left unchanged' in captured.out
+    assert 'Cancelled' in captured.out and 'Nothing was connected' in captured.out
     apply_connect.assert_not_called()
 
 
@@ -722,8 +724,9 @@ def test_json_connect_with_yes_keeps_stdout_machine_only(
     assert rc == exit_codes.OK
     assert json.loads(captured.out)['ok'] is True
     assert json.loads(captured.out)['sources'][0]['file_count'] == 3
-    assert 'Connect codex' not in captured.out
-    assert 'Connect codex' in captured.err
+    # The review a person reads goes to stderr; stdout holds only the JSON.
+    assert 'Codex · 3 files' not in captured.out
+    assert 'Codex · 3 files' in captured.err
 
 
 def test_disconnect_dry_run_never_revokes_or_cleans_the_source(
@@ -959,3 +962,78 @@ def test_a_sync_that_prints_no_source_row_never_reads_the_source_list(tmp_path, 
     assert rc == exit_codes.OK
     assert not read_sources.called
     assert 'Sources are current' in capsys.readouterr().out
+
+
+def _codex_plan(tmp_path):
+    from daecore.sync.consent import ConnectPlan
+
+    return ConnectPlan(
+        source_ref='codex', source_id='src_test', consent_key='imported:codex', kind='codex',
+        paths=(str(tmp_path / 'codex'),), segments=((str(tmp_path / 'codex'), ''),), workspace_id=None,
+        display_attribution='Codex', already_current=False, mirror_path='Codex mirror', consent_revision='missing',
+        fingerprint='fp', file_count=3,
+    )
+
+
+def _rows(text):
+    return [' '.join(line.split()) for line in text.splitlines()]
+
+
+@pytest.mark.parametrize('how', ['--yes', 'no terminal', '--dry-run', 'unknown source'])
+def test_connect_shows_its_plan_as_review_rows_then_one_verdict(tmp_path, monkeypatch, capsys, how):
+    from daecore.memory.consent import SourceConsentError
+    from daecore.sync.consent import ConsentOutcome
+
+    monkeypatch.setenv('NO_COLOR', '1')
+    monkeypatch.setattr('sys.stdin', SimpleNamespace(isatty=lambda: False))
+    plan = _codex_plan(tmp_path)
+    outcome = ConsentOutcome(plan=plan, reconciled=True, lifecycle='current', detail='consented and mirrored')
+    planned = ({'side_effect': SourceConsentError("unknown source_ref 'codex'")} if how == 'unknown source'
+               else {'return_value': plan})
+    with (
+        patch('daecore.sync.consent.plan_connect', **planned),
+        patch('daecore.sync.consent.apply_connect', return_value=outcome) as apply_connect,
+    ):
+        rc = cmd_sync(_args(action='connect', source_ref='codex', yes=how == '--yes', dry_run=how == '--dry-run'))
+
+    rows = _rows(capsys.readouterr().out)
+    marked = [row for row in rows if row.startswith(('✓', '✗', '▲', '‒'))]
+    if how == 'unknown source':
+        # The problem shows once on its own row, its fix beneath it, before the verdict.
+        assert marked == [marked[0], marked[1]] and marked[0].startswith('✗ Cannot connect that source — unknown')
+        assert rows[rows.index(marked[0]) + 1] == 'fix: daecore sources', rows
+        assert marked[1].startswith('✗ Connect did not finish') and 'Nothing was connected' in rows
+        assert rc == exit_codes.FAILED
+        return
+    # The plan reads as aligned rows, as setup's review does, never as a warning.
+    assert 'Source Codex · 3 files' in rows and f'Folder {tmp_path / "codex"}' in rows, rows
+    if how == '--yes':
+        assert '· Approve — approved by --yes' in rows
+        assert marked == [next(row for row in marked if row.startswith('✓ Codex connected'))], rows
+        assert '3 files mirrored' in rows and rc == exit_codes.OK
+    elif how == 'no terminal':
+        # The reason is told once, on the approval's own row.
+        assert marked[0].startswith('✗ Not approved — ') and marked[1].startswith('✗ Connect did not finish')
+        assert len(marked) == 2 and 'Nothing was connected' in rows and rc == exit_codes.FAILED
+        apply_connect.assert_not_called()
+    else:
+        assert marked == [next(row for row in marked if row.startswith('✓ Preview only'))], rows
+        assert 'Nothing was connected' in rows and rc == exit_codes.OK
+        apply_connect.assert_not_called()
+
+
+def test_connect_keeps_its_machine_words_under_json(tmp_path, capsys):
+    from daecore.sync.consent import ConsentOutcome
+
+    plan = _codex_plan(tmp_path)
+    outcome = ConsentOutcome(plan=plan, reconciled=True, lifecycle='current', detail='consented and mirrored')
+    with (
+        patch('daecore.sync.consent.plan_connect', return_value=plan),
+        patch('daecore.sync.consent.apply_connect', return_value=outcome),
+    ):
+        assert cmd_sync(_args(action='connect', source_ref='codex', json_mode=True, yes=True)) == exit_codes.OK
+
+    payload = json.loads(capsys.readouterr().out)
+    # The screen's words are its own; scripts read the same summary as before.
+    assert payload['summary'] == 'consented and mirrored'
+    assert not {'title', 'note', 'problem'} & set(payload)

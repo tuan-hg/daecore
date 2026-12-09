@@ -45,6 +45,12 @@ class SyncResult:
     dry_run: bool = False
     # What stayed unchanged when approval was declined; human output only.
     declined: str | None = None
+    # The screen's verdict and the sentence beneath it, when they differ from the machine summary; human output
+    # only. With a title, a failure's error shows once on its own row above it, named by ``problem`` or else by
+    # the summary.
+    title: str | None = None
+    note: str | None = None
+    problem: str | None = None
 
     def __post_init__(self) -> None:
         if self.ok != (self.exit_code == 0):

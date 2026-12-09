@@ -369,8 +369,8 @@ def sync():
     from unittest import mock
 
     from daecore.cli.commands import sync as sync_command
-    from daecore.cli.commands.sync import _emit_result
-    from daecore.sync.result import LaneResult, SyncResult
+    from daecore.cli.commands.sync import _emit_result, _lanes_to_result
+    from daecore.sync.result import LaneResult
 
     lanes = [LaneResult(lane_id='ws-0a1b2c3d', family='corpus', source_ref='atlas@0a1b2c3d', ok=True,
                         detail='current'),
@@ -389,9 +389,8 @@ def sync():
              'source_ref': 'codex'}]
     with mock.patch.object(sync_command, '_source_rows', lambda: rows), \
             term.lifecycle('Syncing sources', stream=sys.stdout) as flow:
-        _emit_result(SyncResult(mode='manual', ok=False, exit_code=4, lanes=lanes,
-                                summary='1 source could not be fully synced'),
-                     json_mode=False, flow=flow)
+        # The result as the catch-up builds it from its lanes.
+        _emit_result(_lanes_to_result('manual', lanes, success=''), json_mode=False, flow=flow)
 
 
 def remember():
