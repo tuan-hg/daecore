@@ -179,8 +179,11 @@ def test_private_publication_storage_checks_posix_user_and_permissions(tmp_path,
 def test_shared_temp_squatting_cannot_refuse_external_publication(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'absent-home'))
-    monkeypatch.setattr(os, 'getuid', lambda: 42, raising=False)
-    squatted = tmp_path / 'daecore-atomic-42'
+    # The real user where the system has one: the write below makes real files, and POSIX
+    # checks who owns them. Windows has no user number, so the test gives it one.
+    user = os.getuid() if hasattr(os, 'getuid') else 42
+    monkeypatch.setattr(os, 'getuid', lambda: user, raising=False)
+    squatted = tmp_path / f'daecore-atomic-{user}'
     squatted.mkdir()
     marker = squatted / 'unrelated'
     marker.write_bytes(b'belongs to another user')
@@ -191,9 +194,9 @@ def test_shared_temp_squatting_cannot_refuse_external_publication(tmp_path, monk
 
     def metadata(path):
         if path == squatted:
-            return SimpleNamespace(st_uid=43, st_mode=stat.S_IFDIR | 0o700)
+            return SimpleNamespace(st_uid=user + 1, st_mode=stat.S_IFDIR | 0o700)
         if path in {state, state / 'daecore-atomic'}:
-            return SimpleNamespace(st_uid=42, st_mode=stat.S_IFDIR | 0o700)
+            return SimpleNamespace(st_uid=user, st_mode=stat.S_IFDIR | 0o700)
         return lstat(path)
 
     monkeypatch.setattr(Path, 'lstat', metadata)

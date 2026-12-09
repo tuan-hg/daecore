@@ -1,4 +1,5 @@
 """Real root observation and durable actions without refresh or auto sync."""
+import os
 import time
 from contextlib import nullcontext
 from dataclasses import replace
@@ -21,6 +22,14 @@ from tests.workspace.test_removal import installation as encrypted_installation
 installation = encrypted_installation
 
 pytestmark = pytest.mark.usefixtures('absorb_authority')
+
+# A move is proven by the folder's creation time among other things. Daecore reads that time
+# only where Python gives it in nanoseconds, which today is Windows: elsewhere a moved
+# workspace reads as missing until `daecore add NEW_PATH --reattach WORKSPACE`.
+follows_a_moved_folder = pytest.mark.skipif(
+    not hasattr(os.stat(os.curdir), 'st_birthtime_ns'),
+    reason='this system gives Daecore no creation time, so it does not follow a moved workspace',
+)
 
 
 def _identified(entry):
@@ -88,6 +97,7 @@ def test_disabled_missing_workspace_never_starts_expiry(installation):
         monitor.close()
 
 
+@follows_a_moved_folder
 def test_two_proven_moves_handoff_independently_without_manual_refresh(installation):
     first, second, _base, _memory = installation
     first, second = _identified(first), _identified(second)
@@ -122,6 +132,7 @@ def test_two_proven_moves_handoff_independently_without_manual_refresh(installat
         assert descriptors[key].display_name == Path(path).name
 
 
+@follows_a_moved_folder
 def test_maintenance_defers_a_move_without_losing_its_queue_entry(installation):
     from daecore.storage.index.generations import manual_build_priority
 
@@ -251,6 +262,7 @@ def test_a_failed_action_stays_reported_while_recovery_cannot_finish(installatio
         monitor.close()
 
 
+@follows_a_moved_folder
 def test_a_failed_move_and_a_failed_removal_are_each_reported_by_name(installation):
     from daecore.workspace.availability import request_removal
     from daecore.workspace.reattach import reattach_journal_path
