@@ -66,7 +66,7 @@ def test_enable_clears_registry_flag_and_mirror(tmp_path, capsys):
     out = capsys.readouterr().out
     assert f"{entry.display_name} enabled" in out
     # The catch-up contract is stated on the receipt.
-    assert "automatic sync catches up its file changes" in out
+    assert "Automatic sync catches up its file changes" in out
     assert "daecore sync" in out
     assert "daecore refresh" in out
 

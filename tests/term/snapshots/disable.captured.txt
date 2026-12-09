@@ -2,4 +2,4 @@
 
 ✓ atlas disabled · <t>
   C:\Users\person\atlas
-  recall, indexing, watching and hooks skip it until `daecore enable atlas`
+  Recall, indexing, watching and hooks skip it until `daecore enable atlas`

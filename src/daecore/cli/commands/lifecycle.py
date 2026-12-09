@@ -343,10 +343,10 @@ def _show_workspace_availability(*, disable: bool, already: bool, label: str, ro
     if warning:
         term.step('warn', warning, stream=sys.stderr)
     if disable:
-        notes = (f'recall, indexing, watching and hooks skip it until `daecore enable {token}`',)
+        notes = (f'Recall, indexing, watching and hooks skip it until `daecore enable {token}`',)
     else:
-        notes = ('automatic sync catches up its file changes; without it, run `daecore sync`',
-                 'if a full refresh ran while it was disabled, run `daecore refresh` in it')
+        notes = ('Automatic sync catches up its file changes; without it, run `daecore sync`',
+                 'If a full refresh ran while it was disabled, run `daecore refresh` in it')
     state = 'disabled' if disable else 'enabled'
     term.summary(f'{label} {"already " if already else ""}{state}', notes=(str(Path(root)), *notes),
                  stream=sys.stdout)

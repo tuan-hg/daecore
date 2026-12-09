@@ -2,5 +2,5 @@
 
 ✓ atlas enabled · <t>
   C:\Users\person\atlas
-  automatic sync catches up its file changes; without it, run `daecore sync`
-  if a full refresh ran while it was disabled, run `daecore refresh` in it
+  Automatic sync catches up its file changes; without it, run `daecore sync`
+  If a full refresh ran while it was disabled, run `daecore refresh` in it
