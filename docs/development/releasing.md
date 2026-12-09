@@ -150,24 +150,12 @@ gh release create v<version> --target <commit> --prerelease --title "Daecore <ve
 
 The `publish` run checks the gate again, then runs the install checks that
 every push runs, on the tagged build and with the core `core.lock` names, on
-every supported system and Python version. Then it rehearses on TestPyPI.
-Continue when it succeeds.
-
-### 4. Prove the exact files on your machine
-
-Download the rehearsed build and the core wheels it was rehearsed with, then run
+every supported system and Python version. On a Windows machine it also runs
 the release profile of [installed verification](installed-verification.md#full-release-lifecycle)
-on them:
+on those exact files: setup, use, update, backup and restore, recovery and
+uninstall. Then it rehearses on TestPyPI. Continue when it succeeds.
 
-```text
-gh run download <run-id> --name release-custody --dir <new-folder>/custody
-gh run download <run-id> --name locked-core-wheels --dir <new-folder>/core
-python scripts/verify_installation.py --profile release --manifest <new-folder>/custody/release-custody.json --dependency-wheel <new-folder>/core/<the win_amd64 wheel>
-```
-
-The verifier exits successfully only when its receipt passes.
-
-### 5. Publish, core first
+### 4. Publish, core first
 
 1. If the core changed, convert its pre-release, and wait until its
    `core publish` run succeeds. GitHub shows the release as final as soon as you
@@ -197,6 +185,10 @@ The verifier exits successfully only when its receipt passes.
 - **A rehearsal failed after its build.** Re-run the failed jobs with
   `gh run rerun <run-id> --failed`; they reuse the same build. If the build
   itself is wrong, fix it and release the next version number.
+- **The release profile failed.** Nothing was uploaded. Its receipt is kept as
+  the run's `release-profile-receipt-<release id>` artifact. A failure outside
+  Daecore, such as a model download that did not finish, needs only a re-run of
+  the failed jobs; a fault in Daecore needs a fix and the next version number.
 - **A publication stopped partway.** Re-run it. Files PyPI already holds are
   checked against the rehearsed build and skipped, and the rest are uploaded.
 - **The rehearsed build expired.** A release must follow its rehearsal within 90

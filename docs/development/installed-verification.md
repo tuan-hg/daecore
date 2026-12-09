@@ -310,6 +310,10 @@ external migration into product code, or assume it happened.
 - `--accelerator` selects the runtime it expects. The Metal lane checks both
   automatic and explicit selection through public setup and status.
 
+Every Daecore release candidate runs this profile on a hosted Windows machine,
+on the exact files it will publish, before anything is uploaded;
+[Releasing](releasing.md) has the steps.
+
 The `isolated_update_preserves_runtime_and_memory` receipt step runs plain
 `daecore update` against a local index containing only the candidate wheel. uv
 asks that index first, so the candidate is the only Daecore the resolver sees,

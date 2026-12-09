@@ -240,7 +240,9 @@ verification before merge:
 **A release candidate**, when a `v<version>` or `core-v<version>` GitHub release
 is published as a pre-release: once its commit has passed `ci-gate`, the build
 is made once and kept for 90 days, and the install checks that every push runs
-exercise that build. Every file is uploaded to TestPyPI and read back by
+exercise that build. A Windows machine then runs the release profile of
+[installed verification](installed-verification.md#full-release-lifecycle) on
+those exact files. Every file is uploaded to TestPyPI and read back by
 digest. Converting the pre-release into a release publishes exactly those files
 to PyPI and reads them back; that conversion is the human step before anything
 is public. Each upload runs in an environment that accepts only its own release
