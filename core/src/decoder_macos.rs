@@ -53,6 +53,13 @@ fn seal_macos_decoder(roots: Vec<PathBuf>) -> io::Result<()> {
         parameters.push(CString::new(key)?);
         parameters.push(CString::new(root.as_os_str().as_encoded_bytes())?);
     }
+    // Decoding reads two things outside these folders that it does not need: OpenSSL's configuration
+    // file, when OpenSSL first starts, and a listing of the interpreter's own folder. Both fail quietly.
+    let interpreter = std::env::current_exe()?.canonicalize()?;
+    let folder = interpreter.parent().ok_or_else(|| io::Error::other("decoder interpreter has no folder"))?;
+    parameters.push(CString::new("BIN")?);
+    parameters.push(CString::new(folder.as_os_str().as_encoded_bytes())?);
+    let quiet = "(literal \"/private/etc/ssl/openssl.cnf\") (literal (param \"BIN\"))";
     // What a hostile document could exploit is killed, so its denial survives a library catching or
     // clearing EACCES: reading outside these folders, writing, network and new processes. A SIGKILL
     // leaves no authoritative file result; the parent cannot distinguish it from an external kill.
@@ -69,7 +76,7 @@ fn seal_macos_decoder(roots: Vec<PathBuf>) -> io::Result<()> {
 (allow sysctl-read)
 (allow file-read* file-test-existence file-map-executable {readable})
 (allow file-read-data file-write-data file-ioctl {helper})
-(deny file-read-data (require-not (require-any {readable} {helper})) (with send-signal SIGKILL))
+(deny file-read-data (require-not (require-any {readable} {helper} {quiet})) (with send-signal SIGKILL))
 (deny file-write* (require-not {helper}) (with send-signal SIGKILL))
 (deny network* process-exec* process-fork (with send-signal SIGKILL))
 "
