@@ -239,7 +239,13 @@ def stop_process_tree(child, failure: BaseException) -> None:
             if alive:
                 raise RuntimeError(f'helper descendants still running: {[p.pid for p in alive]}') from None
         else:
-            os.killpg(child.pid, signal.SIGKILL)
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except PermissionError:
+                # macOS refuses to signal a group that holds an exited process not yet reaped, as the
+                # leader is once it exits. Any other refusal is a failed cleanup.
+                if sys.platform != 'darwin' or child.poll() is None:
+                    raise
     except ProcessLookupError:
         pass
     except Exception as exc:  # noqa: BLE001 - preserve the primary failure through cleanup

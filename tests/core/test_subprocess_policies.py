@@ -41,11 +41,35 @@ def test_capture_preserves_cancellation_and_cleanup_error_after_leader_exit(monk
     child = SimpleNamespace(pid=12345, poll=lambda: 0, wait=wait)
     monkeypatch.setattr(subprocesses.subprocess, 'Popen', lambda *_args, **_kwargs: child)
     monkeypatch.setattr(subprocesses, 'os', SimpleNamespace(name='posix', killpg=denied_group_kill))
+    # Linux signals an exited process that is not yet reaped, so a refusal there is a failed cleanup.
+    monkeypatch.setattr(subprocesses, 'sys', SimpleNamespace(platform='linux'))
     monkeypatch.setattr(signal, 'SIGKILL', 9, raising=False)
     with pytest.raises(RuntimeError) as caught:
         subprocesses.run_captured(['helper'])
     assert caught.value is failure
     assert any('owned group termination denied' in note for note in getattr(failure, '__notes__', []))
+
+
+@pytest.mark.parametrize('leader, reported', [('exited', False), ('running', True)])
+def test_a_refused_group_stop_on_macos_is_a_failure_only_while_the_leader_runs(monkeypatch, leader, reported):
+    import signal
+
+    failure = RuntimeError('interrupted')
+    killed = []
+
+    def refused_group_kill(*_args):
+        raise PermissionError('group holds an exited process')
+
+    child = SimpleNamespace(pid=12345, poll=lambda: 0 if leader == 'exited' else None,
+                            kill=lambda: killed.append(child.pid), wait=lambda **_kwargs: 0)
+    monkeypatch.setattr(subprocesses, 'os', SimpleNamespace(name='posix', killpg=refused_group_kill))
+    monkeypatch.setattr(subprocesses, 'sys', SimpleNamespace(platform='darwin'))
+    monkeypatch.setattr(signal, 'SIGKILL', 9, raising=False)
+    subprocesses.stop_process_tree(child, failure)
+    notes = getattr(failure, '__notes__', [])
+    assert any('group holds an exited process' in note for note in notes) is reported
+    # A leader that still runs is stopped directly whatever the group refused.
+    assert killed == ([child.pid] if leader == 'running' else [])
 
 
 @pytest.mark.ci
