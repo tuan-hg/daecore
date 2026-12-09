@@ -10,6 +10,7 @@ from pathlib import Path
 
 from daecore import file_probe
 from daecore.assurance.contracts import ApplicabilityPolicy, CapabilityContract
+from daecore.time_utils import utc_now
 
 INTENT_SCHEMA_VERSION = 1
 MAX_INTENT_REGISTRY_BYTES = 1_048_576
@@ -253,7 +254,7 @@ def write_capability_intent(
                 f"intent revision changed: expected {expected_revision}, found {current.revision}"
             )
         revision = current.revision + 1
-        timestamp = (now or datetime.now(UTC)).astimezone(UTC).isoformat().replace("+00:00", "Z")
+        timestamp = (now or utc_now()).astimezone(UTC).isoformat().replace("+00:00", "Z")
         record = CapabilityIntentRecord(
             feature_id=capability.capability_id,
             intent=intent,

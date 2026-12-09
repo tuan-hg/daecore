@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import sys
 
+from daecore.time_utils import utc_now
+
 
 def _repair(plan) -> str:
     # Repeating the request this plan resolved is the exact repair.
@@ -67,7 +69,6 @@ def record_unfinished(plan, reason: str) -> str | None:
     """Record that ``plan``'s acceleration did not finish and the installation
     kept its safe profile. Returns the unfinished note, with any error from
     writing the record."""
-    import datetime as _dt
 
     from daecore.inference import profile as execution_profile
 
@@ -85,7 +86,7 @@ def record_unfinished(plan, reason: str) -> str | None:
             'profile': plan.profile_id,
             'reason': reason[:500],
             'repair': _repair(plan),
-            'recorded_at': _dt.datetime.now(_dt.UTC).isoformat(),
+            'recorded_at': utc_now().isoformat(),
         },
     )
     note = _unfinished_note(plan, reason)

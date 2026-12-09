@@ -8,12 +8,12 @@ from __future__ import annotations
 import hashlib
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from daecore import file_probe
 from daecore.exception_text import SINCE_REVIEW
+from daecore.time_utils import utc_now
 
 
 @dataclass(frozen=True)
@@ -579,7 +579,7 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
     entry = registered or WorkspaceEntry(
         workspace_id=mint_workspace_id(taken),
         display_name=default_display_name(root), root_path=str(root), git_remote=describe_root(root).git_remote,
-        added_at=datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'), root_identity=root_identity(root),
+        added_at=utc_now().strftime('%Y-%m-%dT%H:%M:%SZ'), root_identity=root_identity(root),
     )
     authority_path = authority_config_path()
     try:

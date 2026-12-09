@@ -79,7 +79,6 @@ identify itself.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +91,7 @@ from daecore.observability.telemetry_seal import (
     telemetry_key,
 )
 from daecore.relay_support.diagnostics import stderr_note
+from daecore.time_utils import utc_now
 
 DEFAULT_LOG_FILENAME: str = 'queries.jsonl'
 
@@ -196,7 +196,7 @@ def _build_entry(
     strict_role_inventory: dict[str, Any] | None = None,
     inspection_hint_reasons: list[str] | None = None,
 ) -> dict[str, Any]:
-    now = datetime.now(UTC)
+    now = utc_now()
     iso_ts = now.strftime('%Y-%m-%dT%H:%M:%S.') + f'{now.microsecond // 1000:03d}Z'
     # Sortable id: ``q-{ISO_compact}-{microsecond_remainder}``.
     # Microsecond suffix prevents collisions when two recalls land in

@@ -50,7 +50,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -60,6 +59,7 @@ from daecore.relay_support.identity import (
     project_sentinel_path,
     user_sentinel_path,
 )
+from daecore.time_utils import utc_now
 
 Scope = Literal['user', 'project']
 ScopeOrAll = Literal['user', 'project', 'all']
@@ -181,7 +181,7 @@ def _require_project_root(scopes: list[Scope], project_root: Path | None) -> Non
 
 def _sentinel_body(workspace: Path | None) -> str:
     payload = {
-        'disabled_at': datetime.now(UTC).isoformat(timespec='seconds'),
+        'disabled_at': utc_now().isoformat(timespec='seconds'),
         '_daecore_owned': 'lifecycle.disable-sentinel@1',
     }
     if workspace is not None:

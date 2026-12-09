@@ -52,6 +52,7 @@ from daecore.memory.records.schema import (
     validate_memory_content,
 )
 from daecore.memory.store import MemoryStore
+from daecore.time_utils import utc_now
 
 
 def _read_whole(item: NativeMemoryFile, source: NativeMemorySource) -> tuple[bytes | None, float]:
@@ -301,7 +302,7 @@ def _plan_passage(
         metadata[PARSER_SECTION_PATH_KEY] = chunk.section_path
     if chunk.header_length:
         metadata[HEADER_LENGTH_KEY] = chunk.header_length
-    now = datetime.now(tz=UTC)
+    now = utc_now()
     # Imported records are mirrored projections: the external source owns
     # their content and liveness.
     identity = {'incarnation_id': prior.incarnation_id} if same_bytes else {}
@@ -532,7 +533,7 @@ def _write_file(
     with store._locked():
         # Use the commit clock after all unlocked preparation. Notes
         # added in between must precede this correction chronologically.
-        now = datetime.now(tz=UTC)
+        now = utc_now()
         records, events, refreshed = [], [], []
         for planned in changed:
             record = planned.record

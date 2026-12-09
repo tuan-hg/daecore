@@ -11,6 +11,7 @@ from daecore import file_probe
 from daecore.config import Config
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import watch_events, watch_routing
+from daecore.time_utils import utc_now
 
 NATIVE_DISCOVERY_RETRY_SECONDS = 5 * 60
 
@@ -66,7 +67,7 @@ class NativeSync:
         t0 = time.perf_counter()
         order = next(self._import_order)
         try:
-            from datetime import UTC, datetime, timedelta
+            from datetime import timedelta
             from uuid import uuid4
 
             from daecore.memory.native_import import (
@@ -86,7 +87,7 @@ class NativeSync:
             one_file = native_file_event(source_group, abs_path, gone=gone)
             reconciliation = NativeReconciliation(
                 epoch_id=f'native-watcher:{uuid4().hex}',
-                observed_at=datetime.now(tz=UTC),
+                observed_at=utc_now(),
                 minimum_epoch_separation=timedelta(
                     milliseconds=max(0, config.live_reindex.quiet_window_ms)
                 ),

@@ -1698,9 +1698,9 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     install('optional-probe')
     monkeypatch.syspath_prepend(str(site))
     # Nor does Daecore code the check never runs: the terminal, the daemon,
-    # operation control and the health checks.
-    edit('term/', 'daemon/', 'daemon_process/', 'operations/', 'assurance/', 'doctor/', 'inference/assurance',
-         'time_utils.py')
+    # operation control and the health checks. The clock in time_utils.py is
+    # code it runs: the lock it takes and the profile it records read the time.
+    edit('term/', 'daemon/', 'daemon_process/', 'operations/', 'assurance/', 'doctor/', 'inference/assurance')
     assert update()['model_fingerprint'] == changed_gpu['model_fingerprint']
     monkeypatch.setattr(Path, 'read_bytes', read_bytes)
     install('fastembed-probe', '1.0', 'dependency-probe>=1', 'optional-probe; extra == "x"')

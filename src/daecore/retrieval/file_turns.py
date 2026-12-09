@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from threading import Condition, local
 
@@ -16,6 +16,7 @@ from daecore.retrieval.build.ledger_rows import ledger_time
 from daecore.retrieval.survey_storage import runtime_survey_storage
 from daecore.stage_timings import stage
 from daecore.storage.index import connections, errors, file_ledger, generations
+from daecore.time_utils import utc_now
 
 
 @dataclass(frozen=True)
@@ -189,7 +190,7 @@ class FileTurnDispatcher:
             policy = workspace_resolution.available_workspace_policy(config)
             if policy is None:
                 return 'deferred'
-            action = sweep.mark_observed(index.conn, config, key, policy, datetime.now(UTC))
+            action = sweep.mark_observed(index.conn, config, key, policy, utc_now())
             return MarkedEdit(config, key, generations.generation_token(config.index_path), action)
 
     def _turn(self, config, key, *, foreground, embed, now, observe=False, marked=None, run=None):
@@ -200,7 +201,7 @@ class FileTurnDispatcher:
             policy = workspace_resolution.available_workspace_policy(config)
             if policy is None:
                 return 'deferred'
-            now = now or datetime.now(UTC)
+            now = now or utc_now()
             if observe:
                 if marked is not None and marked.key == key and marked.generation == generations.generation_token(config.index_path):
                     signal = marked.action
@@ -211,7 +212,7 @@ class FileTurnDispatcher:
             turns = sweep.workspace_turns(config, conn, config.workspace_id, config.repo_root,
                                           sources=sweep.workspace_sources(policy), policy_sha256=policy.policy_hash,
                                           ignore_rules=WorkspaceIgnore(config.repo_root, policy.ignore_patterns),
-                                          embed=embed, now=now or datetime.now(UTC), run=run,
+                                          embed=embed, now=now or utc_now(), run=run,
                                           checked_geometry=index.geometry, watched_edit=observe)
             return turns.take(key) if turns is not None else 'policy'
 
@@ -231,7 +232,7 @@ class FileTurnDispatcher:
                 return index
             if workspace_resolution.available_workspace_policy(config) is None:
                 return 'deferred'
-            sweep.owe_sweep(index.conn, config.workspace_id, reason, datetime.now(UTC))
+            sweep.owe_sweep(index.conn, config.workspace_id, reason, utc_now())
         return 'owed'
 
     @runtime_survey_storage()
@@ -268,7 +269,7 @@ class FileTurnDispatcher:
                                                             **options))
                         if survey_with is not None else eligibility.survey_workspace(root, found=watch.found, **options))
             full = trigger == 'sync'
-            now = datetime.now(UTC)
+            now = utc_now()
             stopped = None
 
             @contextmanager
@@ -368,7 +369,7 @@ class FileTurnDispatcher:
 
     def read_before_survey(self, config, *, embed, run, before_read):
         """Give durable read work one turn before a possibly cold walk on the same thread."""
-        now = datetime.now(UTC)
+        now = utc_now()
         with self._connection(config, foreground=False) as index:
             if isinstance(index, str):
                 return None
@@ -394,7 +395,7 @@ class FileTurnDispatcher:
             with self._connection(config, foreground=False) as index:
                 if isinstance(index, str):
                     return PassResult(index, dict(done))
-                at = ledger_time(now or datetime.now(UTC))
+                at = ledger_time(now or utc_now())
                 if watch is not None and pages.after == '':
                     watch.reads(sum(len(due) for due in file_ledger.due_files(index.conn, config.workspace_id, at)))
                 keys = pages.next_page(index.conn, config.workspace_id, at)

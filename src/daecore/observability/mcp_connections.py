@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -17,6 +16,7 @@ from daecore.observability.event_log import append_mcp_event
 from daecore.path_lock import serialized_path
 from daecore.paths import home
 from daecore.relay_support import processes
+from daecore.time_utils import utc_now
 
 _STATE_FILE = 'mcp_connections.json'
 _RECENT_LIMIT = 100
@@ -261,7 +261,7 @@ def _launcher_running(pid: int) -> bool:
 
 
 def _utc_now() -> str:
-    return datetime.now(tz=UTC).isoformat(timespec='seconds')
+    return utc_now().isoformat(timespec='seconds')
 
 
 __all__ = [

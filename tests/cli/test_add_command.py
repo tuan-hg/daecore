@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -1013,10 +1013,7 @@ def test_add_yes_and_interactive_yes_apply_the_same_resolved_plan(
         'daecore.approval.sys.stdin',
         SimpleNamespace(isatty=lambda: True),
     )
-    monkeypatch.setattr(
-        'daecore.workspace.intake.datetime',
-        SimpleNamespace(now=lambda _tz: datetime(2026, 7, 12, 12, 0, 0)),
-    )
+    monkeypatch.setattr('daecore.workspace.intake.utc_now', lambda: datetime(2026, 7, 12, 12, 0, 0, tzinfo=UTC))
 
     monkeypatch.setattr('builtins.input', lambda: 'n')
     declined_rc = cmd_add(SimpleNamespace(path=str(root), yes=False))

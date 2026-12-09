@@ -20,12 +20,12 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from daecore import exception_text
 from daecore.security.key_material._errors import KeyMaterialUnavailableError
+from daecore.time_utils import utc_now
 
 HOME_ID_FILENAME = 'home-id.json'
 PROVIDER_RECORD_FILENAME = 'provider.json'
@@ -138,7 +138,7 @@ def load_home_id(*, create: bool = False, home: Path | None = None) -> str | Non
         {
             'version': 1,
             'home_id': home_id,
-            'created_at': datetime.now(UTC).isoformat().replace('+00:00', 'Z'),
+            'created_at': utc_now().isoformat().replace('+00:00', 'Z'),
         },
         label='home identity',
     )
@@ -211,7 +211,7 @@ def write_provider_record(
             'version': 1,
             'provider': provider,
             'home_id': home_id,
-            'selected_at': datetime.now(UTC).isoformat().replace('+00:00', 'Z'),
+            'selected_at': utc_now().isoformat().replace('+00:00', 'Z'),
         },
         label='key-provider record',
     )

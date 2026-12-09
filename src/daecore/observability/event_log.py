@@ -24,13 +24,13 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore import exception_text, path_lock, read_posture
 from daecore.observability.rotate import append_with_rotation, decode_line, read_rotated_lines
 from daecore.observability.semconv import runtime_issues_for_path
 from daecore.relay_support.diagnostics import stderr_note
+from daecore.time_utils import utc_now
 
 # Log file names rooted under DAECORE_HOME.
 _MCP_EVENTS = "mcp_events.jsonl"
@@ -46,7 +46,7 @@ _REJECTION_LOCK = threading.Lock()
 
 
 def _utc_now() -> str:
-    return datetime.now(tz=UTC).isoformat(timespec="seconds")
+    return utc_now().isoformat(timespec="seconds")
 
 
 def _count_fault(kind: str) -> None:

@@ -43,6 +43,7 @@ from daecore.retrieval.survey_storage import runtime_survey_storage
 from daecore.schema_versions import INDEX_SCHEMA_VERSION
 from daecore.storage.index import chunk_projection, file_ledger, metadata, search_atoms
 from daecore.storage.index.document_reads import retained_document_texts
+from daecore.time_utils import utc_now
 
 
 class EmptyRebuildError(RuntimeError):
@@ -1028,7 +1029,7 @@ def _workspace_ids(conn) -> set[str]:
 
 
 def _utc_text() -> str:
-    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+    return utc_now().strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 __all__ = ['Approval', 'ApprovalStale', 'CandidateWorkspace', 'CannotContinue', 'LedgerStart', 'LossNotProven',

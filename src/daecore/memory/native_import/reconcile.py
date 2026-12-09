@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +16,7 @@ from daecore.memory.native_import.contracts import (
 from daecore.memory.records.origin_rights import SOURCE_RELATIVE_PATH_KEY
 from daecore.memory.records.schema import MemoryRecord
 from daecore.memory.store import MemoryStore
+from daecore.time_utils import utc_now
 
 
 def _new_reconciliation(config: Any) -> NativeReconciliation:
@@ -23,7 +24,7 @@ def _new_reconciliation(config: Any) -> NativeReconciliation:
     quiet_ms = int(getattr(live_reindex, 'quiet_window_ms', 10_000))
     return NativeReconciliation(
         epoch_id=f'native-sync:{uuid.uuid4().hex}',
-        observed_at=datetime.now(tz=UTC),
+        observed_at=utc_now(),
         minimum_epoch_separation=timedelta(milliseconds=max(0, quiet_ms)),
     )
 

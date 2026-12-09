@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -44,6 +44,7 @@ from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.paths import home as default_home
 from daecore.sqlite_identity import read_snapshot
+from daecore.time_utils import utc_now
 
 from . import _erasure_proofs as proofs
 from . import _erasure_schema as schema
@@ -171,7 +172,7 @@ class ExecutionOffer:
 
     def confirm(self, ask: Callable[[ErasureRequest], bool]) -> _ExecutionApproval | None:
         if ask(self.request) is True:
-            return _ExecutionApproval(self, datetime.now(UTC))
+            return _ExecutionApproval(self, utc_now())
         return None
 
 

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from itertools import chain
 from pathlib import Path
 from typing import Any
@@ -13,6 +12,7 @@ from daecore.observability.rotate import (
     rotated_log_paths,
 )
 from daecore.path_lock import serialized_path
+from daecore.time_utils import utc_now
 
 _LEVELS = {'debug', 'info', 'warn', 'error'}
 # Version 2 means ``chunk_count`` is delivery-only, all delivered channels are
@@ -993,7 +993,7 @@ def verify_event_logs(
         files_checked=files_checked,
         records_checked=records_checked,
         issues=issues,
-        verified_at=datetime.now(tz=UTC).isoformat(timespec='seconds'),
+        verified_at=utc_now().isoformat(timespec='seconds'),
     )
 
 

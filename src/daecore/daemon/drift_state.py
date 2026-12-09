@@ -24,6 +24,7 @@ from pathlib import Path
 
 from daecore import file_probe
 from daecore.paths import home
+from daecore.time_utils import utc_now
 
 DRIFT_STATE_FILENAME = "drift-state.json"
 
@@ -142,7 +143,7 @@ def write_snapshot(snapshot: DriftSnapshot, path: Path | None = None) -> bool:
 
 
 def _utcnow_iso() -> str:
-    return datetime.now(UTC).isoformat()
+    return utc_now().isoformat()
 
 
 def _emit_drift_event(kind: str, level: str, source: str, drifted_rules, seed) -> None:
@@ -236,7 +237,7 @@ def _is_fresh(captured_at: str, interval_sec: float) -> bool:
         return False
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=UTC)
-    age = (datetime.now(UTC) - ts).total_seconds()
+    age = (utc_now() - ts).total_seconds()
     return 0 <= age < interval_sec
 
 

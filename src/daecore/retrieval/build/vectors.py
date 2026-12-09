@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
 
 from daecore.retrieval.build.state import (
     BuildStateIntegrityError,
@@ -13,6 +12,7 @@ from daecore.retrieval.build.state import (
     verify_stage_membership,
 )
 from daecore.storage.index import chunk_projection, vector_encoding
+from daecore.time_utils import utc_now
 
 
 @dataclass(frozen=True)
@@ -27,7 +27,7 @@ class BuildCancelled(KeyboardInterrupt):
 
 
 def _now() -> str:
-    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    return utc_now().isoformat().replace("+00:00", "Z")
 
 
 _MISSING_VECTOR_ORDER_TABLE = "build_missing_vector_order"

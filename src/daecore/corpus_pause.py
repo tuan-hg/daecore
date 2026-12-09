@@ -6,12 +6,12 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.paths import home
+from daecore.time_utils import utc_now
 
 SCHEMA_VERSION = 2
 _LOCK = threading.Lock()
@@ -228,7 +228,7 @@ def latch_corpus_pause(
             reason=str(reason),
             detail=str(detail),
             required_action=str(required_action),
-            latched_at=datetime.now(UTC).isoformat(),
+            latched_at=utc_now().isoformat(),
         )
         pauses[normalized_scope] = pause
         _write_state(pauses)

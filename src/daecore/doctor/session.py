@@ -5,7 +5,7 @@ import tempfile
 import time
 from contextlib import ExitStack
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -166,7 +166,7 @@ def run_doctor(
     how far through its own work it is.
     """
     started_monotonic = time.monotonic()
-    started_at = datetime.now(UTC)
+    started_at = utc_now()
     home = resolve_assurance_home(home_dir, config_override)
     catalog = build_builtin_catalog()
     # Decided once, so every path below covers the same checks.

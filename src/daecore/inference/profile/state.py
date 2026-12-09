@@ -10,7 +10,6 @@ and its repair command visible, while repair paths read strictly and rewrite.
 from __future__ import annotations
 
 import contextlib
-import datetime as _dt
 import json
 import threading
 import time
@@ -40,6 +39,7 @@ from daecore.runtime_contracts import (
     runtime_install_plan,
     runtime_modes,
 )
+from daecore.time_utils import utc_now
 
 STATE_FILENAME = "execution-profile.json"
 _STATE_SCHEMA = 2
@@ -92,7 +92,7 @@ def distribution_for_mode(mode: str) -> str:
 
 
 def _utc_now() -> str:
-    return _dt.datetime.now(_dt.UTC).isoformat()
+    return utc_now().isoformat()
 
 
 @dataclass(frozen=True)

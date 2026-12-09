@@ -204,12 +204,7 @@ def test_forget_shows_local_times_without_changing_the_request(cli, monkeypatch,
     monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
     at = datetime(2026, 10, 22, 2, 52, 0, 123456, tzinfo=UTC)
 
-    class Clock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return at.astimezone(tz)
-
-    monkeypatch.setattr(forget, 'datetime', Clock)
+    monkeypatch.setattr(forget, 'utc_now', lambda: at)
     record = _remember(cli.store, 'locally dated erasure')
     assert cmd_forget(_args(target=record.id, yes=True, json=json_mode)) == exit_codes.OK
     request = list_requests(cli.config)[0]
@@ -398,13 +393,7 @@ def test_status_reports_without_executing_a_due_request(
 ):
     import daecore.memory.forget as forget_mod
 
-    class FrozenDateTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            frozen = (_NOW - timedelta(days=2)).astimezone(tz)
-            return frozen if tz is not None else frozen.replace(tzinfo=None)
-
-    monkeypatch.setattr(forget_mod, 'datetime', FrozenDateTime)
+    monkeypatch.setattr(forget_mod, 'utc_now', lambda: _NOW - timedelta(days=2))
     record = _remember(cli.store, 'due but unexecuted by status')
     assert cmd_forget(_args(target=record.id, yes=True)) == exit_codes.OK
     request = list_requests(cli.config)[0]

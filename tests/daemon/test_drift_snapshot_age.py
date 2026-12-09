@@ -13,12 +13,7 @@ from daecore.daemon import drift_state
 def test_cli_capture_uses_only_recent_past_snapshots(tmp_path, monkeypatch, age, refresh, naive):
     now = datetime(2026, 10, 17, tzinfo=UTC)
 
-    class Clock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return now
-
-    monkeypatch.setattr(drift_state, 'datetime', Clock)
+    monkeypatch.setattr(drift_state, 'utc_now', lambda: now)
     captured = now - timedelta(seconds=age)
     if naive:
         captured = captured.replace(tzinfo=None)

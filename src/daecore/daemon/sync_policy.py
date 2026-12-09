@@ -11,12 +11,12 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.paths import home
+from daecore.time_utils import utc_now
 
 SYNC_POLICY_SCHEMA_VERSION = 1
 _SYNC_POLICY_LOCK_TIMEOUT_SECONDS = 5.0
@@ -68,7 +68,7 @@ def replace_sync_policy(*, automatic: bool) -> SyncPolicyWrite:
 
     if type(automatic) is not bool:
         raise TypeError('automatic must be true or false')
-    updated_at = datetime.now(UTC).isoformat()
+    updated_at = utc_now().isoformat()
     policy = SyncPolicy(
         automatic=automatic,
         source='operator',

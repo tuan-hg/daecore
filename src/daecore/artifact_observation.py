@@ -10,7 +10,7 @@ import os
 import stat
 import time
 from dataclasses import asdict, dataclass, field, fields
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 from daecore.file_read import read_bounded_regular
@@ -85,8 +85,11 @@ class ArtifactVerification:
 
     @classmethod
     def metadata(cls, scope: str) -> ArtifactVerification:
-        """Stamp metadata evidence without importing presentation-time policy."""
-        return cls('metadata', scope, datetime.now(UTC).isoformat())
+        """Stamp metadata evidence with Daecore's clock, imported when stamping, so this leaf loads no
+        presentation-time policy."""
+        from daecore.time_utils import utc_now
+
+        return cls('metadata', scope, utc_now().isoformat())
 
 
 def _from_fields(kind, value, name):

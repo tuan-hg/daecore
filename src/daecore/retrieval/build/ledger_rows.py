@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 
 from daecore.chunk_identity import canonical_json
 from daecore.storage.index.file_ledger import LedgerFile
+from daecore.time_utils import utc_now
 
 # A file clock as coarse as two seconds can hide a same-size edit made just after a read this close to the
 # file's modified time, so such a read is fingerprinted once more by the next sweep.
@@ -26,7 +27,7 @@ def ledger_time(at: datetime) -> str:
 
 
 def _now() -> str:
-    return ledger_time(datetime.now(UTC))
+    return ledger_time(utc_now())
 
 
 def _iso(ns: int) -> str:

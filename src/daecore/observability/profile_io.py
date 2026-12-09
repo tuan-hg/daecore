@@ -14,6 +14,7 @@ from pathlib import Path
 from daecore import envconf, read_posture
 from daecore.observability.rotate import append_with_rotation
 from daecore.paths import home
+from daecore.time_utils import utc_now
 
 _retry: tuple[Path, float] | None = None
 
@@ -31,7 +32,7 @@ def profile_write(line: str) -> None:
     retry = _retry
     if retry is not None and retry[0] == desired and time.monotonic() < retry[1]:
         return
-    stamp = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+    stamp = utc_now().strftime('%Y-%m-%dT%H:%M:%SZ')
     try:
         append_with_rotation(desired, f'{stamp} {line}\n', max_rolls=1,
                              lock_timeout_seconds=0)

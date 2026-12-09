@@ -55,7 +55,9 @@ def record_holder(handle: IO, operation: str | None = None, *, durable: bool = F
     waiter can only call it the last recorded holder. ``durable`` also syncs
     it to disk, for records that outlast a crash.
     """
-    holder = LockHolder(os.getpid(), datetime.datetime.now(datetime.UTC), operation)
+    from daecore.time_utils import utc_now
+
+    holder = LockHolder(os.getpid(), utc_now(), operation)
     lines = [str(holder.pid), holder.since.isoformat(), *([operation] if operation is not None else [])]
     text = ''.join(f'{line}\n' for line in lines)
     handle.seek(0)

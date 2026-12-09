@@ -20,7 +20,6 @@ seam's tests can fake them without touching hardware.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +35,7 @@ from daecore.operations.registry import (
     REFRESH_OPERATION_TYPE,
 )
 from daecore.paths import home
+from daecore.time_utils import utc_now
 
 # Durable per-condition record written when the daemon defers an automatic
 # build to an operator refresh. Lives in the same ``<home>/state`` family the
@@ -166,7 +166,7 @@ def record_daemon_residency_skip(config: Any, decision: ResidencyDecision) -> bo
     path = _residency_skip_path()
     payload = {
         **decision.to_payload(),
-        "recorded_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "recorded_at": utc_now().isoformat(timespec="seconds"),
         "note": (
             "automatic index build deferred: this rebuild requires the "
             "exclusive offline maintenance path; run `daecore refresh --all` "

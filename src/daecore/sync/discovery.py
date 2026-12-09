@@ -10,7 +10,7 @@ import json
 import threading
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -189,7 +189,7 @@ def _persist_native_discovery_locked(
     existing_consent: dict[str, dict[str, Any]] | None,
     touch_unchanged: bool = True,
 ) -> tuple[DiscoveredNativeSource, ...]:
-    now = datetime.now(UTC).isoformat()
+    now = utc_now().isoformat()
     existing_state = read_native_discovery_state()
     existing_rows = existing_state.sources
     rows = _project_discovery_rows(
@@ -247,7 +247,7 @@ def _project_discovery_rows(
     discovered_at: str | None = None,
 ) -> tuple[DiscoveredNativeSource, ...]:
     """The scan record these sources give: one row per source, beside the rows a partial scan did not visit."""
-    now = discovered_at or datetime.now(UTC).isoformat()
+    now = discovered_at or utc_now().isoformat()
     names = workspace_display or {}
     consent = existing_consent or {}
     existing_by_key = {row.consent_key: row for row in existing_rows}

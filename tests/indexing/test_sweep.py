@@ -1882,13 +1882,8 @@ def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, mo
         **dict.fromkeys(changed, 'changed'), 'docs/new.md': 'new', 'docs/gone.md': 'gone'}
     later = datetime.fromisoformat(rows[locked].next_attempt_at) + timedelta(seconds=1)
 
-    class AfterRetry(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return later.astimezone(tz)
-
     looks.clear()
-    monkeypatch.setattr(file_turns, 'datetime', AfterRetry)
+    monkeypatch.setattr(file_turns, 'utc_now', lambda: later)
     settled = {}
     with ServingContext(workspace.config) as serving:
         assert serving.file_turns.check_workspace(workspace.config, trigger='startup').end == 'complete'

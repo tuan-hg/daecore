@@ -7,7 +7,6 @@ mutates discovery.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, datetime
 from typing import Any
 
 from daecore import exception_text
@@ -30,6 +29,7 @@ from daecore.sync.recorded_sources import (
     found_but_unconnected,
     pair_recorded_sources,
 )
+from daecore.time_utils import utc_now
 from daecore.workspace.identity import (
     reject_workspace_suffix_collisions,
     short_suffix,
@@ -192,7 +192,7 @@ def _watcher_needs_action(
 
 def load_source_snapshot() -> SourceSnapshot:
     """Build the installation-wide source snapshot without mutation."""
-    generated_at = datetime.now(UTC).isoformat()
+    generated_at = utc_now().isoformat()
     try:
         policy = read_sync_policy()
         policy_readable = True

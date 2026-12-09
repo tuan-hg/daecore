@@ -893,12 +893,7 @@ def test_full_check_and_the_unread_new_file_report_separate_results_until_recove
         assert (entry['state'], entry['attempt_cause'], entry['since']) == ('not_indexed_yet', 'input_unreadable', first)
         assert failed == exit_codes.FAILED
 
-        class AtRetry(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return datetime.fromisoformat(row.next_attempt_at).astimezone(tz)
-
-        monkeypatch.setattr(file_turns, 'datetime', AtRetry)
+        monkeypatch.setattr(file_turns, 'utc_now', lambda: datetime.fromisoformat(row.next_attempt_at))
         assert cmd_sync(_args()) == exit_codes.OK
     assert datetime.fromisoformat(work.workspace().last_full_check_at) > datetime.fromisoformat(first)
     entry, = build_sources_snapshot(workspace='ws-a', source_path=key)['sources'][0]['decisions']['entries']

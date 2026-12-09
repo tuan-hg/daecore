@@ -7,14 +7,13 @@ import threading
 import time
 from collections.abc import Sequence
 from contextlib import contextmanager
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from daecore import exception_text, read_posture
 from daecore.memory.native_providers import validate_provider_identity
 from daecore.paths import home
-from daecore.time_utils import parse_time
+from daecore.time_utils import parse_time, utc_now
 
 if TYPE_CHECKING:
     from daecore.memory.native_import import (
@@ -79,7 +78,7 @@ _CONSENT_LOCK_TIMEOUT_SECONDS = 5.0
 
 
 def utc_timestamp() -> str:
-    return datetime.now(tz=UTC).isoformat(timespec='seconds').replace('+00:00', 'Z')
+    return utc_now().isoformat(timespec='seconds').replace('+00:00', 'Z')
 
 
 def consent_state() -> dict[str, dict[str, Any]]:

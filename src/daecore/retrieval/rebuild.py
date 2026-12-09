@@ -16,6 +16,7 @@ from daecore.retrieval.index_state import (
     derived_index_artifacts_exist as derived_index_artifacts_exist,
 )
 from daecore.retrieval.index_state import memory_only_index_exists as memory_only_index_exists
+from daecore.time_utils import utc_now
 
 
 @dataclass(frozen=True)
@@ -285,7 +286,6 @@ def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, wor
     import sys
     from contextlib import closing, nullcontext
     from dataclasses import replace
-    from datetime import UTC, datetime
 
     from daecore import term
     from daecore.config import load_authority_document, resolve_workspace_policy
@@ -431,7 +431,7 @@ def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, wor
     if hard_refresh and not acquired.adopted:
         cold = True
         inputs['reuse_inference_artifacts'] = False
-    now = datetime.now(UTC)
+    now = utc_now()
     target = acquired.target
     if acquired.adopted and assessment.finalized:
         with closing(connections.open_db_readonly(target, encryption_key=target_encryption_key, allow_wal=True,

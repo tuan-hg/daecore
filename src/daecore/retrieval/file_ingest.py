@@ -18,7 +18,7 @@ import stat
 from collections.abc import Callable
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from daecore import file_probe
@@ -54,6 +54,7 @@ from daecore.storage.index.generations import (
     PointerDurabilityError,
 )
 from daecore.storage.index.key import IndexKeyUnavailable
+from daecore.time_utils import utc_now
 
 # Causes that say nothing about the file itself: its last good passages stay and it is read again later, at once
 # after a watched edit's first failure. A failure nobody typed is one too, recorded as ``unknown:`` and its type, and
@@ -192,7 +193,7 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
         geometry = passage_geometry_for_config(config)
         file_passages.check_index_contracts(conn, geometry)
     step = _Step(conn, config, source, build_source.normalize_source_path(path, config.repo_root),
-                 now or datetime.now(UTC), history=history, git_state=run.git_state if run is not None else None,
+                 now or utc_now(), history=history, git_state=run.git_state if run is not None else None,
                  watched_edit=watched_edit, ignore_rules=ignore_rules)
     if source is None:
         return step.withdraw()

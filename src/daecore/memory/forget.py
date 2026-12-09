@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -34,6 +34,7 @@ from daecore.memory.canonical.erasure_ledger import (
 )
 from daecore.memory.erasure_selection import ForgetError, ForgetPlan
 from daecore.storage.database import DB_ERRORS
+from daecore.time_utils import utc_now
 
 if TYPE_CHECKING:
     from daecore.memory.store import MemoryStore
@@ -71,7 +72,7 @@ class ForgetExecutionResult:
 
 
 def _utc_now() -> datetime:
-    return datetime.now(tz=UTC)
+    return utc_now()
 
 
 def _open_store(config):

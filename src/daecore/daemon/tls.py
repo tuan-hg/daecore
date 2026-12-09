@@ -17,6 +17,8 @@ def generate_identity() -> tuple[str, bytes]:
 
     key = ed25519.Ed25519PrivateKey.generate()
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Daecore daemon')])
+    # The system clock, not time_utils.utc_now: TLS checks the validity window against the operating system's
+    # clock, so a clock set for a replay or a test would make the certificate invalid.
     now = datetime.now(UTC)
     certificate = (
         x509.CertificateBuilder().subject_name(name).issuer_name(name)
