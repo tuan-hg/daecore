@@ -259,7 +259,7 @@ def test_an_empty_checkpoint_declares_that_it_would_leave_nothing(tmp_path) -> N
     surface renders.
     """
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-    from daecore.cli.commands.memory.backup import _restore_plan_lines
+    from daecore.cli.commands.memory.backup import _restore_review
 
     source_home = tmp_path / "empty-source"
     destination_home = tmp_path / "destination"
@@ -271,12 +271,10 @@ def test_an_empty_checkpoint_declares_that_it_would_leave_nothing(tmp_path) -> N
 
     engine = CanonicalCheckpointEngine(destination_home, MASTER_KEY)
     restore_plan = engine.plan_explicit_restore(checkpoint)
-    plan = _restore_plan_lines(restore_plan)
+    rows, attention = _restore_review(restore_plan)
 
-    contents = [line for line in plan if line.startswith("contains:")]
-    assert len(contents) == 1
-    assert "records=0" in contents[0]
-    assert "leaves this installation empty" in contents[0]
+    assert dict(rows)["Holds"] == "no memory records or settings"
+    assert attention == ["This checkpoint holds no memory: restoring it leaves this installation empty."]
 
 
 def test_restore_refuses_if_the_approved_checkpoint_is_replaced(

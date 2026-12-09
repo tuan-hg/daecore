@@ -1,0 +1,13 @@
+Previewing restore from C:\Users\person\.daecore\recovery\checkpoints\cp-20261020T150000000000Z-1a2b3c4d5e6f-m
+
+          Taken  20 Oct 15:00
+          Holds  1,204 memory records and the settings
+   Installation  C:\Users\person\.daecore
+       Replaces  all its memory and settings, as one unit
+  Erased memory  stays erased
+           Then  rebuilds the search index and checks it; the checkpoint is not changed
+
+  C:\Users\person\.daecore\projects\default\store.enc could not be verified (its integrity check failed). What it holds is kept aside, not deleted.
+
+✓ Preview only · <t>
+  Nothing was replaced

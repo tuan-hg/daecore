@@ -9,7 +9,7 @@
  "daecore.cli.commands.memory.backup": [
   "_checkpoint_engine",
   "_plan_restore",
-  "_restore_plan_lines",
+  "_restore_review",
   "_run_backup",
   "_run_restore"
  ],

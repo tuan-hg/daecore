@@ -749,14 +749,30 @@ def backup():
     from daecore.cli.commands.memory.backup import BackupOutcome, _finish_backup
 
     destination = Path(r'D:\backups\daecore')
-    with term.lifecycle(f'Backing up to {destination}', stream=sys.stdout) as flow:
-        flow.stage('resolved', 'Resolving backup destination', detail=str(destination))
-        flow.stage('apply', 'Checkpointing canonical state',
-                   detail='encrypted canonical stores + key envelopes; derived index excluded')
-        with term.task('Creating canonical snapshot', stream=sys.stdout) as task:
-            task.stop('ok', detail='captured and scratch-verified')
+    with term.lifecycle(f'Backing up to {destination}', stream=sys.stdout,
+                        verdicts={'failed': 'Backup did not finish'}) as flow:
+        flow.stage('resolved', 'Checking the backup folder', detail=str(destination))
+        flow.stage('apply', 'Saving memory and settings', detail='encrypted; search indexes are left out')
+        with term.task('Copying memory and settings', stream=sys.stdout) as task:
+            task.stop('ok', detail='copied and checked')
         _finish_backup(BackupOutcome(ok=True, destination=destination, detail='', project_count=1,
                                      record_count=1204, meta_included=True), flow=flow)
+
+
+def restore_plan():
+    """`daecore memory restore <checkpoint>`: the plan approved before the question, here as its preview, for a
+    checkpoint whose live store is damaged."""
+    from daecore.cli.commands.memory.backup import _restore_review
+
+    checkpoint = Path(r'C:\Users\person\.daecore\recovery\checkpoints\cp-20261020T150000000000Z-1a2b3c4d5e6f-m')
+    plan = SimpleNamespace(path=checkpoint, created_at='2026-10-20T15:00:00Z', record_count=1204,
+                           meta_included=True, destination_home=Path(r'C:\Users\person\.daecore'),
+                           damaged_live_stores=[SimpleNamespace(
+                               path=r'C:\Users\person\.daecore\projects\default\store.enc',
+                               reason='its integrity check failed', erasure_floor_unknown=False)])
+    with term.lifecycle(f'Previewing restore from {checkpoint}', stream=sys.stdout) as flow:
+        term.review(*_restore_review(plan), stream=sys.stdout)
+        flow.finish('complete', title='Preview only', detail='nothing was replaced')
 
 
 def reclassify():
@@ -1104,7 +1120,7 @@ SCREENS = {'front': render_front_door,
            'cancelled': cancelled,
            'sources': sources, 'status': status, 'status-verbose': lambda: status(verbose=True),
            'doctor': doctor, 'doctor-verbose': lambda: doctor(verbose=True), 'memory-health': memory_health,
-           'restore': restore, 'export': memory_export, 'export-saved': lambda: memory_export(converted=0),
+           'restore': restore, 'restore-plan': restore_plan, 'export': memory_export, 'export-saved': lambda: memory_export(converted=0),
            'export-duplicates': lambda: memory_export(combined=6),
            'export-forget': lambda: memory_export(scheduled=True),
            'import': memory_import, 'import-mixed': lambda: memory_import(mixed=True),

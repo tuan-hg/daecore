@@ -203,53 +203,43 @@ def cmd_backup(args) -> int:
         data.emit_json(outcome.to_dict())
         return exit_codes.OK if outcome.ok else exit_codes.FAILED
 
-    with term.lifecycle(f'Backing up to {destination.absolute()}', stream=sys.stdout) as flow:
-        flow.stage('resolved', 'Resolving backup destination', detail=str(destination))
-        flow.stage(
-            'apply',
-            'Checkpointing canonical state',
-            detail='encrypted canonical stores + key envelopes; derived index excluded',
-        )
-        with term.task('Creating canonical snapshot', stream=sys.stdout) as task:
+    with term.lifecycle(f'Backing up to {destination.absolute()}', stream=sys.stdout,
+                        verdicts={'failed': 'Backup did not finish'}) as flow:
+        flow.stage('resolved', 'Checking the backup folder', detail=str(destination))
+        flow.stage('apply', 'Saving memory and settings', detail='encrypted; search indexes are left out')
+        with term.task('Copying memory and settings', stream=sys.stdout) as task:
             outcome = _run_backup(config, destination, machine=False)
-            task.stop(
-                'ok' if outcome.ok else 'fail',
-                detail='captured and scratch-verified' if outcome.ok else outcome.detail,
-            )
+            # A failure is told once, on this row, with its fix.
+            task.stop('ok' if outcome.ok else 'fail', detail='copied and checked' if outcome.ok else outcome.detail,
+                      fix=None if outcome.ok else outcome.recovery_command or 'daecore doctor')
         return _finish_backup(outcome, flow=flow)
 
 
-def _finish_backup(outcome: BackupOutcome, *, flow) -> int:
-    """Close the backup's flow with what was saved, or why nothing was, and return the exit code."""
-    if not outcome.ok:
-        term.step('fail', 'Backup failed', detail=outcome.detail, stream=sys.stderr)
-        term.fix_hint(outcome.recovery_command or 'daecore doctor', stream=sys.stderr)
-        flow.finish('failed', detail='no checkpoint was written')
-        return exit_codes.FAILED
+def _held(records: int, settings: bool) -> str:
+    """What a checkpoint holds, as its plan and verdicts say it."""
+    if not records and not settings:
+        return 'no memory records or settings'
+    return term.count(records, 'memory record') + (' and the settings' if settings else '')
 
-    flow.stage('verify', 'Verifying checkpoint', detail=str(outcome.destination))
-    has_state = outcome.meta_included or outcome.project_count > 0
-    term.step('ok' if has_state else 'skip', 'Memory and settings',
-              detail='included' if has_state else 'none to include', persistent=True, stream=sys.stdout)
-    term.step(
-        'info',
-        'Backup contents',
-        detail=(
-            f'{outcome.record_count:,} memory record{"" if outcome.record_count == 1 else "s"}; '
-            'rebuildable indexes excluded'
-        ),
-        persistent=True,
-        stream=sys.stdout,
-    )
-    flow.finish('complete', title='Backup saved', detail=str(outcome.destination))
+
+def _finish_backup(outcome: BackupOutcome, *, flow) -> int:
+    """Close the backup's flow with what was saved, or that nothing was, and return the exit code."""
+    if not outcome.ok:
+        flow.finish('failed', detail='no backup was written')
+        return exit_codes.FAILED
+    held = _held(outcome.record_count, outcome.meta_included)
+    flow.finish('complete', title='Backup saved',
+                detail=f'{held}; search indexes are left out, since a restore rebuilds them'
+                if outcome.record_count or outcome.meta_included else f'it holds {held}')
     return exit_codes.OK
 
 
 # --- restore -----------------------------------------------------------------
 
 
-def _restore_plan_lines(plan) -> list[str]:
-    """The exact replacement a person is being asked to approve.
+def _restore_review(plan) -> tuple[list[tuple[str, str]], list[str]]:
+    """The exact replacement a person is being asked to approve: aligned rows, then each paragraph that
+    needs attention.
 
     The checkpoint's own signed manifest is read here, before the prompt, so
     the approval is informed by what the checkpoint actually holds. An empty
@@ -257,26 +247,24 @@ def _restore_plan_lines(plan) -> list[str]:
     indistinguishable from "erase everything", and the person approving it
     must be able to see that from the plan rather than from the result.
     """
-    contents = f'stores={plan.project_count}, records={plan.record_count}'
-    if not plan.record_count:
-        contents += ' — this checkpoint holds no memory; restoring it leaves '
-        contents += 'this installation empty'
-    erasure = ('memory erased after the checkpoint stays erased only if the erasure ledger still records it'
-               if _erasure_floor_unknown(plan) else 'permanently erased memory stays erased')
-    return [
-        f'checkpoint: {plan.path}',
-        f'captured: {term.format_when(plan.created_at)} ({plan.checkpoint_id})',
-        f'contains: {contents}',
-        f'installation: {plan.destination_home}',
-        *(f'damaged: {store.path} could not be verified ({store.reason}); what it holds '
-          'when it is replaced is kept aside, not deleted'
-          + ('; its erasure record cannot be read either' if store.erasure_floor_unknown else '')
-          for store in plan.damaged_live_stores),
-        'replaces: the complete checkpointed canonical state of this '
-        'installation, as one unit',
-        'rebuilds: the derived search index, verified before success',
-        f'preserves: {erasure}; the checkpoint itself is left byte-identical',
+    # The flow's title names the checkpoint's folder, on one line for copying.
+    rows = [
+        ('Taken', term.format_when(plan.created_at)),
+        ('Holds', _held(plan.record_count, plan.meta_included)),
+        ('Installation', str(plan.destination_home)),
+        ('Replaces', 'all its memory and settings, as one unit'),
+        # Without a store's own erasure record, only the record of erasures keeps erased memory erased.
+        ('Erased memory', 'stays erased only if the record of erasures still lists it'
+         if _erasure_floor_unknown(plan) else 'stays erased'),
+        ('Then', 'rebuilds the search index and checks it; the checkpoint is not changed'),
     ]
+    attention = ['This checkpoint holds no memory: restoring it leaves this installation empty.'
+                 ] if not plan.record_count else []
+    attention.extend(f'{store.path} could not be verified ({store.reason}). What it holds is kept aside, '
+                     'not deleted.' + (' Its own erasure record cannot be read either.'
+                                       if store.erasure_floor_unknown else '')
+                     for store in plan.damaged_live_stores)
+    return rows, attention
 
 
 def _erasure_floor_unknown(plan) -> bool:
@@ -383,7 +371,8 @@ def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
         ))
         return exit_codes.FAILED if failed else exit_codes.USAGE
     if excluded:
-        term.panel('Retained recovery artifacts', [
+        # Each row says why: another version's format, or a folder whose ownership is not established.
+        term.panel('Not offered for restore', [
             (Path(item.path).name, _EXCLUDED.get(item.compatibility, f'{compatibility_label(item)}: ')
              + item.compatibility_reason)
             for item in excluded], stream=sys.stderr)
@@ -397,10 +386,11 @@ def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
         term.step('warn', 'No checkpoints yet', path=str(engine.managed_root),
                   fix='daecore memory restore <backup folder>', stream=sys.stderr)
         return exit_codes.USAGE
+    # Each offered checkpoint is in a format this version restores, so its row says when and why it was taken.
     rows = [(Path(item.path).name,
              f'{term.format_when(parse_time(item.created_at))} {term.glyph("·", sys.stdout)} '
-             f'{_CHECKPOINT_REASONS.get(Path(item.path).name.rsplit("-", 1)[-1], "checkpoint")} '
-             f'{term.glyph("·", sys.stdout)} {compatibility_label(item)}') for item in selectable]
+             f'{_CHECKPOINT_REASONS.get(Path(item.path).name.rsplit("-", 1)[-1], "checkpoint")}')
+            for item in selectable]
     try:
         name = term.choose("Which checkpoint should replace this installation's memory?", rows)
     except RuntimeError:
@@ -428,7 +418,9 @@ def cmd_restore(args) -> int:
             data.emit_json(restore_listing(detail) if checkpoint is None
                            else RestoreOutcome(False, checkpoint, detail).to_dict())
         else:
-            term.step('fail', detail, stream=sys.stderr)
+            from daecore.term.verb_help import render_usage_error
+
+            render_usage_error('daecore memory restore', detail)
         return exit_codes.USAGE
     if name is None:
         picked = _pick_checkpoint(config, as_json=as_json)
@@ -472,10 +464,9 @@ def cmd_restore(args) -> int:
                         'index_rebuild_required': True,
                     }, (('captured_at',),), calendar()))
                 else:
-                    term.header('Restore preview', stream=sys.stdout)
-                    for line in _restore_plan_lines(plan):
-                        term.step('info', line, stream=sys.stdout)
-                    term.summary('Preview only; nothing replaced', stream=sys.stdout)
+                    with term.lifecycle(f'Previewing restore from {checkpoint}', stream=sys.stdout) as flow:
+                        term.review(*_restore_review(plan), stream=sys.stdout)
+                        flow.finish('complete', title='Preview only', detail=_UNCHANGED)
                 return exit_codes.OK
             return _restore_approved_checkpoint(config, checkpoint, as_json=as_json, assume_yes=assume_yes)
     except (BackupRestoreError, CheckpointError, OSError) as exc:
@@ -508,77 +499,53 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
         data.emit_json(outcome.to_dict())
         return exit_codes.OK if outcome.ok else exit_codes.FAILED
 
-    with term.lifecycle(f'Restoring from {checkpoint}', stream=sys.stdout) as flow:
-        flow.stage('resolved', 'Resolving checkpoint', detail=str(checkpoint))
+    with term.lifecycle(f'Restoring from {checkpoint}', stream=sys.stdout,
+                        verdicts={'failed': _UNFINISHED}) as flow:
+        flow.stage('resolved', 'Reading the checkpoint', detail=str(checkpoint))
         try:
             engine, plan = _plan_restore(config, checkpoint)
-            plan_lines = _restore_plan_lines(plan)
+            review = _restore_review(plan)
         except (BackupRestoreError, CheckpointError, OSError) as exc:
-            term.step('fail', 'Checkpoint unreadable', detail=shown_error(exc), stream=sys.stderr)
-            flow.finish('failed', detail='nothing was replaced')
+            # Inside the flow, its failure is one of its rows.
+            term.step('fail', 'Checkpoint unreadable', detail=shown_error(exc), stream=sys.stdout)
+            flow.finish('failed', detail=_UNCHANGED)
             return exit_codes.FAILED
-        for line in plan_lines:
-            term.step('info', 'Plan', detail=line, persistent=True, stream=sys.stdout)
+        term.review(*review, stream=sys.stdout)
 
         decision = ask(flow, lambda: approve_binary(
-            prompt=f"Replace this installation's complete canonical state from {checkpoint}?",
+            prompt=("Replace this installation's memory and settings with the checkpoint from "
+                    f'{term.format_when(plan.created_at)}?'),
             assume_yes=assume_yes,
             dry_run=False,
             stream=sys.stdout,
         ), step='Approve restore', stream=sys.stdout)
         if not decision.approved:
-            close_unapproved(flow, decision, title='Restore did not finish', unchanged='nothing was replaced')
+            close_unapproved(flow, decision, title=_UNFINISHED, unchanged=_UNCHANGED)
             return exit_codes.FAILED
 
-        flow.stage(
-            'apply',
-            'Validating and restoring the checkpoint',
-            detail='rollback-protected replacement of canonical state',
-        )
-        with term.task('Restoring canonical state', stream=sys.stdout) as task:
+        flow.stage('apply', 'Restoring memory and settings', detail='if a step fails, the current memory is put back')
+        with term.task('Replacing memory and settings', stream=sys.stdout) as task:
             outcome = _run_restore(config, engine, plan, machine=False)
-            task.stop(
-                'ok' if outcome.ok else 'fail',
-                detail='verified and applied' if outcome.ok else outcome.detail,
-            )
+            # A failure is told once, on this row, with its fix.
+            task.stop('ok' if outcome.ok else 'fail', detail='checked and applied' if outcome.ok else outcome.detail,
+                      fix=None if outcome.ok else outcome.recovery_command or 'daecore doctor')
         if not outcome.ok:
-            term.step('fail', 'Restore failed', detail=outcome.detail, stream=sys.stderr)
-            term.fix_hint(outcome.recovery_command or 'daecore doctor', stream=sys.stderr)
-            flow.finish('failed', detail='restore rolled back or was refused')
+            flow.finish('failed', detail='the restore was rolled back or refused')
             return exit_codes.FAILED
 
-        flow.stage('verify', 'Verifying restored state', detail=str(outcome.checkpoint))
-        has_state = outcome.meta_restored or outcome.project_count > 0
-        term.step('ok' if has_state else 'skip', 'Memory and settings',
-                  detail='restored' if has_state else 'none to restore', persistent=True, stream=sys.stdout)
-        term.step('ok' if outcome.index_rebuilt else 'skip', 'Search index',
-                  detail='rebuilt' if outcome.index_rebuilt else 'not rebuilt', persistent=True, stream=sys.stdout)
-        term.step(
-            'info',
-            'Index contents',
-            detail=term.count(outcome.index_chunk_count, 'passage'),
-            persistent=True,
-            stream=sys.stdout,
-        )
         if outcome.erasure_refused_count:
-            term.step(
-                'info',
-                'Permanently erased memory withheld',
-                detail=(
-                    f'{term.count(outcome.erasure_refused_count, "checkpoint record")} '
-                    'matched completed erasures and were not restored'
-                ),
-                persistent=True,
-                stream=sys.stdout,
-            )
+            term.step('info', f'{term.count(outcome.erasure_refused_count, "memory record")} left out',
+                      detail='they were permanently erased, so they stay erased', persistent=True,
+                      stream=sys.stdout)
         if outcome.kept_aside:
-            term.step(
-                'info',
-                'Damaged store kept aside',
-                detail='delete it once you no longer need it',
-                path=str(outcome.kept_aside),
-                persistent=True,
-                stream=sys.stdout,
-            )
-        flow.finish('complete', title='Memory restored', detail=outcome.detail)
+            term.step('info', 'Damaged store kept aside', detail='delete it once you no longer need it',
+                      path=str(outcome.kept_aside), persistent=True, stream=sys.stdout)
+        index = (f"search index rebuilt with {term.count(outcome.index_chunk_count, 'passage')}"
+                 if outcome.index_rebuilt else 'search index not rebuilt')
+        flow.finish('complete', title='Memory restored',
+                    detail=f'{_held(outcome.record_count, outcome.meta_restored)}; {index}')
         return exit_codes.OK
+
+
+_UNCHANGED = 'nothing was replaced'
+_UNFINISHED = 'Restore did not finish'

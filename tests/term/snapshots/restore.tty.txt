@@ -1,10 +1,9 @@
-Retained recovery artifacts
+Not offered for restore
   cp-incompatible  made by another Daecore version: its integrity records use
                    format 4, this version reads 5
    cp-unsupported  this version cannot read the backup's format; keep it for
                    offline recovery or conversion
 
 Checkpoints
-  cp-recent-periodic  20 Oct 10:00 · checkpoint · supported format; full restore
-                      verification required
+  cp-recent-periodic  20 Oct 10:00 · checkpoint
     fix: daecore memory restore <name>

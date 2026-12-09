@@ -15,7 +15,7 @@ from daecore.config import ResourcesConfig
 from daecore.storage.encrypted_snapshot import BackupRestoreError
 from tests.term.shape import closing_verdicts, shape
 
-PLAN_LINES = ["checkpoint: <path>", "contains: stores=1, records=2"]
+PLAN_REVIEW = ([("Taken", "14 Oct"), ("Holds", "2 memory records and the settings")], [])
 
 
 def _backup_args(tmp_path, **overrides):
@@ -50,7 +50,7 @@ def _engine_stub(monkeypatch, config=None, *, render_plan=False, **members):
     )
     if not render_plan:
         monkeypatch.setattr(
-            backup_commands, "_restore_plan_lines", lambda *_a, **_k: list(PLAN_LINES)
+            backup_commands, "_restore_review", lambda *_a, **_k: PLAN_REVIEW
         )
     return resolved
 
@@ -104,7 +104,7 @@ def test_cmd_backup_creates_canonical_checkpoint(monkeypatch, tmp_path, capsys):
     assert config is not None
     out = capsys.readouterr().out
     assert str(backup_dir) in out
-    assert "2 memory records; rebuildable indexes excluded" in out
+    assert "2 memory records and the settings; search indexes are left out" in out
     assert sum(line.startswith("Backing up to ") for line in out.splitlines()) == 1
     assert sum(v.startswith("Backup saved —") for v in closing_verdicts(out)) == 1
 
@@ -165,10 +165,12 @@ def test_backup_failure_has_designed_error_and_next_action(monkeypatch, tmp_path
 
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
-    assert "Backup failed" in captured.err
-    assert "snapshot could not be verified" in captured.err
-    assert "fix:" in captured.err
-    assert "ERROR:" not in captured.err
+    # The flow tells the failure once, on its row, with the fix beneath it.
+    rows = [line for line in captured.out.splitlines() if "snapshot could not be verified" in line]
+    assert len(rows) == 1 and rows[0].startswith("  ✗ Copying memory and settings")
+    assert "fix:" in captured.out
+    assert closing_verdicts(captured.out) == ["Backup did not finish — No backup was written"]
+    assert "ERROR:" not in captured.out + captured.err
 
 
 @pytest.mark.parametrize("member", ["create_explicit", "plan_explicit_restore", "restore_explicit", "artifact_census"])
@@ -200,10 +202,12 @@ def test_a_failure_quoting_a_busy_store_shows_its_holder_in_local_time(monkeypat
         rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None if member == "artifact_census" else
                                                        str(tmp_path / "checkpoint")))
 
-    err = capsys.readouterr().err
+    # A failure inside a flow is told on its row; one before any flow, on stderr.
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
     assert rc == exit_codes.FAILED
-    assert "memory import in process 4242 since 21 Oct 21:52" in " ".join(err.split())
-    assert "02:52:00Z" not in err
+    assert "memory import in process 4242 since 21 Oct 21:52" in " ".join(text.split())
+    assert "02:52:00Z" not in text
 
 
 def test_backup_filesystem_refusal_points_to_relocation(monkeypatch, tmp_path, capsys):
@@ -216,10 +220,10 @@ def test_backup_filesystem_refusal_points_to_relocation(monkeypatch, tmp_path, c
 
     rc = backup_commands.cmd_backup(_backup_args(tmp_path))
 
-    captured = capsys.readouterr()
+    out = capsys.readouterr().out
     assert rc == exit_codes.FAILED
-    assert "relocate first" in captured.err
-    assert "fix: daecore relocate" in captured.err
+    assert "relocate first" in out
+    assert "fix: daecore relocate" in out
 
 
 # --- restore -----------------------------------------------------------------
@@ -246,10 +250,10 @@ def test_cmd_restore_replaces_canonical_state_then_reports_the_index(
 
     assert calls == [(config, checkpoint)]
     output = capsys.readouterr().out
-    assert "Memory and settings — restored" in output
-    assert f"Search index — {'rebuilt' if index_rebuilt else 'not rebuilt'}" in output
-    for line in PLAN_LINES:
-        assert line in output
+    index = 'search index rebuilt with 14 passages' if index_rebuilt else 'search index not rebuilt'
+    assert closing_verdicts(output) == [f"Memory restored — 2 memory records and the settings; {index}"]
+    for label, value in PLAN_REVIEW[0]:
+        assert any(label in line and value in line for line in output.splitlines())
 
 
 @pytest.mark.parametrize('as_json', [False, True])
@@ -288,8 +292,10 @@ def test_restore_declined_at_the_prompt_replaces_nothing(monkeypatch, tmp_path, 
         monkeypatch, restore_explicit=lambda *a, **k: restored.append(a) or None
     )
     args = _restore_args(tmp_path, yes=False)
+    prompts: list[str] = []
 
-    def decline(**_kwargs):
+    def decline(**kwargs):
+        prompts.append(kwargs['prompt'])
         with pytest.raises(CheckpointInUse):
             with checkpoint_access(Path(args.path), removing=True):
                 pytest.fail('checkpoint was removable while approval was pending')
@@ -307,6 +313,11 @@ def test_restore_declined_at_the_prompt_replaces_nothing(monkeypatch, tmp_path, 
     # A no cancels the restore, as it cancels every reviewed plan; it is not a failure.
     assert closing_verdicts(captured.out) == ["Cancelled — Nothing was replaced"]
     assert '✗' not in captured.out + captured.err
+    # The question names what it replaces, and with which checkpoint.
+    from daecore import term
+
+    assert prompts == ["Replace this installation's memory and settings with the checkpoint from "
+                       f"{term.format_when('2026-10-14T14:00:00+00:00')}?"]
 
 
 def test_restore_json_refuses_without_an_explicit_approval(monkeypatch, tmp_path, capsys):
@@ -571,15 +582,16 @@ def test_restore_unreadable_checkpoint_refuses_before_the_prompt(
     def _unreadable(*_args, **_kwargs):
         raise CheckpointError("manifest digest does not match")
 
-    monkeypatch.setattr(backup_commands, "_restore_plan_lines", _unreadable)
+    monkeypatch.setattr(backup_commands, "_restore_review", _unreadable)
 
     rc = backup_commands.cmd_restore(_restore_args(tmp_path))
 
-    captured = capsys.readouterr()
+    out = capsys.readouterr().out
     assert rc == exit_codes.FAILED
     assert restored == []
-    assert "Checkpoint unreadable" in captured.err
-    assert "manifest digest does not match" in captured.err
+    assert "Checkpoint unreadable" in out
+    assert "manifest digest does not match" in out
+    assert closing_verdicts(out) == ["Restore did not finish — Nothing was replaced"]
 
 
 def test_restore_filesystem_refusal_points_to_relocation(monkeypatch, tmp_path, capsys):
@@ -592,10 +604,10 @@ def test_restore_filesystem_refusal_points_to_relocation(monkeypatch, tmp_path, 
 
     rc = backup_commands.cmd_restore(_restore_args(tmp_path))
 
-    captured = capsys.readouterr()
+    out = capsys.readouterr().out
     assert rc == exit_codes.FAILED
-    assert "relocate first" in captured.err
-    assert "fix: daecore relocate" in captured.err
+    assert "relocate first" in out
+    assert "fix: daecore relocate" in out
 
 
 def test_restore_checkpoint_error_is_a_designed_failure(monkeypatch, tmp_path, capsys):
@@ -606,10 +618,12 @@ def test_restore_checkpoint_error_is_a_designed_failure(monkeypatch, tmp_path, c
 
     rc = backup_commands.cmd_restore(_restore_args(tmp_path))
 
-    captured = capsys.readouterr()
+    out = capsys.readouterr().out
     assert rc == exit_codes.FAILED
-    assert "checkpoint manifest is not signed" in captured.err
-    assert "fix: daecore status" in captured.err
+    # Told once, on the row that failed, with its fix; the verdict says what stayed.
+    assert out.count("checkpoint manifest is not signed") == 1
+    assert "fix: daecore status" in out
+    assert closing_verdicts(out) == ["Restore did not finish — The restore was rolled back or refused"]
 
 
 def test_receipt_rendering_cannot_reopen_a_successful_checkpoint(monkeypatch, tmp_path, capsys):
@@ -646,4 +660,4 @@ def test_a_meta_only_checkpoint_reports_canonical_state_captured(
 
     assert backup_commands.cmd_backup(_backup_args(tmp_path)) == exit_codes.OK
 
-    assert "Memory and settings — included" in capsys.readouterr().out
+    assert "0 memory records and the settings" in capsys.readouterr().out
