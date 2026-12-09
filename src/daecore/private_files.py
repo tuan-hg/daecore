@@ -5,6 +5,7 @@ import errno
 import functools
 import os
 import stat
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -315,6 +316,20 @@ def control_refusal(path: Path) -> ControlCustodyError | None:
         return ControlCustodyError('control directory cannot be opened', path, 'unopenable')
 
 
+# macOS can answer an open that may create a file "no such file" while another process creates the same
+# name. The folder is held open, so the open is repeated; a folder removed meanwhile still fails.
+_CREATE_RACE_ATTEMPTS = 3
+
+
+def _open_in(parent: int, name: str, flags: int, *, create: bool) -> int:
+    for attempt in range(1, _CREATE_RACE_ATTEMPTS if create else 1):
+        try:
+            return os.open(name, flags, 0o600, dir_fd=parent)
+        except FileNotFoundError:
+            time.sleep(0.01 * attempt)
+    return os.open(name, flags, 0o600, dir_fd=parent)
+
+
 @contextmanager
 def control_descriptor(path: Path, *, create: bool = False, writable: bool = False, private: bool = False,
                        append: bool = False, share_delete: bool = False):
@@ -333,7 +348,7 @@ def control_descriptor(path: Path, *, create: bool = False, writable: bool = Fal
             flags = access | os.O_NOFOLLOW | os.O_NONBLOCK
             if create:
                 flags |= os.O_CREAT
-            fd = os.open(path.name, flags, 0o600, dir_fd=parent)
+            fd = _open_in(parent, path.name, flags, create=create)
         else:
             fd = _open_windows_control(
                 path, create=create, writable=writable, append=append, share_delete=share_delete,

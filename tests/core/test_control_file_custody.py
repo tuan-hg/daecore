@@ -1,4 +1,5 @@
 """Shared lock writers cannot follow attacker-supplied files or directories."""
+import errno
 import os
 
 import pytest
@@ -161,6 +162,33 @@ def test_shared_delete_control_reader_does_not_block_unlink_or_rename(tmp_path):
             assert stream.read() == b'{"phase":"reopening"}\n'
     assert not record.exists()
     assert moved.read_bytes() == b'{"phase":"reopening"}\n'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX opens the file by name inside the held folder')
+@pytest.mark.parametrize(('create', 'misses', 'opened'), [(True, 2, True), (True, 3, False), (False, 1, False)])
+def test_only_an_open_that_may_create_repeats_a_missing_file(tmp_path, monkeypatch, create, misses, opened):
+    """macOS can report a file missing to a create while another process creates the same name."""
+    path = tmp_path / 'control.lock'
+    path.write_bytes(b'')
+    real_open = os.open
+    attempts = []
+
+    def missing_at_first(name, flags, *args, **kwargs):
+        if name == path.name:
+            attempts.append(name)
+            if len(attempts) <= misses:
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
+        return real_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'open', missing_at_first)
+    if opened:
+        with control_descriptor(path, create=create, writable=True) as fd:
+            assert os.fstat(fd).st_size == 0
+    else:
+        with pytest.raises(FileNotFoundError):
+            with control_descriptor(path, create=create, writable=True):
+                pytest.fail('a missing file was opened')
+    assert len(attempts) == (3 if create else 1)
 
 
 def test_read_only_control_descriptor_treats_concurrent_unlink_as_missing(tmp_path, monkeypatch):
