@@ -105,7 +105,9 @@ def test_snapshot_is_a_wheel_not_an_installed_environment_archive(installed):
     (site / 'daecore/__pycache__').mkdir()
     (site / 'daecore/__pycache__/cached.pyc').write_bytes(b'not source')
     snapshot = capture_packages(runtime, output)
-    with zipfile.ZipFile(snapshot.wheels[0]) as archive:
+    # The snapshot lists its wheels in the order the system lists the installed distributions.
+    daecore_wheel, = (wheel for wheel in snapshot.wheels if os.path.basename(wheel).startswith('daecore-'))
+    with zipfile.ZipFile(daecore_wheel) as archive:
         assert archive.read('daecore/resource.txt') == b'exact installed resource'
         assert all('direct_url.json' not in name and '__pycache__' not in name for name in archive.namelist())
 
