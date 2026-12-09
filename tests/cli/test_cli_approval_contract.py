@@ -176,6 +176,9 @@ def test_binary_yes_is_only_the_interactive_affirmative(
 
     assert decision.status is expected
     assert called is (not assume_yes)
+    if expected is ApprovalStatus.APPROVED:
+        # The approval row ends with what was accepted: the flag or the person's own answer.
+        assert decision.detail == ('approved by --yes' if assume_yes else 'you answered yes')
     assert decision.exit_code == (
         exit_codes.OK if expected is ApprovalStatus.APPROVED else exit_codes.FAILED
     )
@@ -233,9 +236,12 @@ def test_unattended_typed_intent_requires_the_composite_contract(
         dry_run=False,
         interactive=False,
         required_invocation='daecore uninstall --purge --yes --confirm-purge PURGE',
+        token_option='--confirm-purge',
     )
 
     assert decision.status is expected
+    if expected is ApprovalStatus.APPROVED:
+        assert decision.detail == 'approved by --yes and --confirm-purge PURGE'
     if expected is ApprovalStatus.REFUSED:
         assert '--yes --confirm-purge PURGE' in decision.detail
         assert decision.exit_code == exit_codes.FAILED
@@ -260,9 +266,12 @@ def test_interactive_purge_requires_the_exact_typed_token(
         input_fn=lambda: answer,
         stream=io.StringIO(),
         required_invocation='daecore uninstall --purge --yes --confirm-purge PURGE',
+        token_option='--confirm-purge',
     )
 
     assert decision.status is expected
+    if expected is ApprovalStatus.APPROVED:
+        assert decision.detail == 'you typed PURGE'
 
 
 def test_confirm_purge_flag_alone_does_not_bypass_interactive_typing() -> None:
@@ -283,6 +292,7 @@ def test_confirm_purge_flag_alone_does_not_bypass_interactive_typing() -> None:
         input_fn=read,
         stream=io.StringIO(),
         required_invocation='daecore uninstall --purge --yes --confirm-purge PURGE',
+        token_option='--confirm-purge',
     )
 
     assert prompted
@@ -303,6 +313,7 @@ def test_typed_confirmation_closed_input_refuses_without_escaping() -> None:
         input_fn=closed,
         stream=io.StringIO(),
         required_invocation='daecore uninstall --purge --yes --confirm-purge PURGE',
+        token_option='--confirm-purge',
     )
 
     assert decision.status is ApprovalStatus.REFUSED
@@ -321,6 +332,7 @@ def test_purge_dry_run_needs_no_confirmation() -> None:
         interactive=False,
         input_fn=lambda: pytest.fail('dry-run must not prompt'),
         required_invocation='daecore uninstall --purge --yes --confirm-purge PURGE',
+        token_option='--confirm-purge',
     )
 
     assert decision.status is ApprovalStatus.NOT_REQUIRED

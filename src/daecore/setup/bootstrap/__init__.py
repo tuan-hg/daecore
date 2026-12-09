@@ -4,7 +4,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import daecore.setup.bootstrap.planning as planning
 from daecore import file_probe, term
 from daecore.setup._contracts import UNFINISHED_UNINSTALL
 from daecore.setup.bootstrap.apply import apply_install
@@ -239,24 +238,35 @@ def _approve_and_apply(plan, *, flow, wizard):
         detail=f"{term.count(len(plan.setup_hosts), 'agent configuration')}; "
                f"{term.count(len(plan.native_memory.selected), 'memory source')}",
     )
+    from daecore.approval import (
+        APPROVED_BY_YES,
+        ApprovalDecision,
+        ApprovalStatus,
+        approve_binary,
+        ask,
+        close_unapproved,
+    )
+
     if wizard is None:
         from daecore.setup.bootstrap.review import print_review
 
         print_review(plan)
-    flow.stage('approval', 'Approve setup')
-    approved, approval_rc = (wizard.approve(plan) if wizard is not None
-                             else planning._approve_install_plan(plan))
-    if not approved:
-        # Nothing is written before approval: a no cancels, and no terminal to ask on does not finish.
-        if approval_rc == 2:
-            close_unchanged(flow)
-        else:
-            flow.finish('interrupted', detail='nothing changed')
-        return approval_rc
-    from daecore.approval import granted
 
-    flow.approval_granted(detail='you approved the review' if wizard is not None and not opts.yes
-                          else granted(assume_yes=opts.yes))
+        def decide():
+            return approve_binary(prompt='Set up Daecore on this device?', assume_yes=opts.yes, dry_run=False,
+                                  stream=sys.stderr)
+    else:
+        def decide():
+            # The wizard's last page is the review; pressing enter there approves it.
+            wizard.approve(plan)
+            return ApprovalDecision(ApprovalStatus.APPROVED,
+                                    APPROVED_BY_YES if opts.yes else 'you approved the review')
+    # The plain review ends with its own blank line.
+    decision = ask(flow, decide, step='Approve setup', stream=sys.stderr, apart=False)
+    if not decision.approved:
+        # Nothing is written before approval: a no cancels, and no terminal to ask on does not finish.
+        close_unapproved(flow, decision, title=UNFINISHED, unchanged='nothing changed')
+        return 2 if decision.status is ApprovalStatus.REFUSED else 1
     result = apply_install(plan, flow=flow, **({'on_step': wizard.step} if wizard is not None else {}))
     if wizard is not None:
         wizard.result = result

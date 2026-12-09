@@ -131,25 +131,6 @@ def _resolve_setup_plan(opts: InstallOptions, *, select_hosts=None) -> tuple[Any
         return None, term.reason(exc)
 
 
-def _approve_install_plan(plan: InstallPlan) -> tuple[bool, int]:
-    """Ask setup's one question beneath its review. With no terminal and no `--yes`, the refusal names the flag;
-    it exits 2, and answering no exits 1."""
-    from daecore.approval import ApprovalStatus, approve_binary
-
-    decision = approve_binary(
-        prompt='Set up Daecore on this device?',
-        assume_yes=plan.options.yes,
-        dry_run=False,
-        stream=sys.stderr,
-    )
-    if decision.approved:
-        return True, 0
-    if decision.status == ApprovalStatus.REFUSED:
-        term.step('fail', 'Not approved', detail=decision.detail, stream=sys.stderr)
-        return False, 2
-    return False, 1
-
-
 def _resolve_acceleration_plan() -> AcceleratorInstallPlan:
     """Resolve the execution profile this installation will establish.
 

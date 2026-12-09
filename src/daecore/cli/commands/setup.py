@@ -55,38 +55,40 @@ def cmd_setup(args):
     return run_from_args(args, commands=commands)
 
 
-def _confirm_uninstall(*, purge: bool, home_path, moved_from=(), assume_yes: bool, confirm_purge: str | None,
-                       dry_run: bool, input_fn=None):
+def _confirm_uninstall(flow, *, purge: bool, home_path, moved_from=(), assume_yes: bool,
+                       confirm_purge: str | None, input_fn=None):
     """Ask uninstall's one question, beneath the review of what goes and what
     stays. `--purge` asks for the typed word PURGE, and unattended it needs
     `--confirm-purge PURGE` as well as `--yes`. The purge question names every
     folder it deletes itself, because it is asked on stderr and the review
     above it is on stdout, which may be redirected. ``input_fn`` stands in for
     the person's answer, for previews and tests."""
-    from daecore.approval import approve_binary, approve_typed_intent
+    from daecore.approval import approve_binary, approve_typed_intent, ask
 
-    if not assume_yes:
-        term.emit_line('', stream=sys.stderr)  # The question stands apart from the review above it.
-    if purge:
-        old = ''.join(f" It also deletes Daecore's files from {path}, where the home was before a move."
-                      for path in moved_from)
-        return approve_typed_intent(
-            prompt=f'Delete Daecore and all memory in {home_path}? This cannot be undone.{old}',
-            expected_token='PURGE',
+    def decide():
+        if purge:
+            old = ''.join(f" It also deletes Daecore's files from {path}, where the home was before a move."
+                          for path in moved_from)
+            return approve_typed_intent(
+                prompt=f'Delete Daecore and all memory in {home_path}? This cannot be undone.{old}',
+                expected_token='PURGE',
+                assume_yes=assume_yes,
+                supplied_token=confirm_purge,
+                dry_run=False,
+                required_invocation='daecore uninstall --purge --yes --confirm-purge PURGE',
+                token_option='--confirm-purge',
+                stream=sys.stderr,
+                input_fn=input_fn,
+            )
+        return approve_binary(
+            prompt='Remove Daecore from this device? Your memory stays.',
             assume_yes=assume_yes,
-            supplied_token=confirm_purge,
-            dry_run=dry_run,
-            required_invocation='daecore uninstall --purge --yes --confirm-purge PURGE',
+            dry_run=False,
             stream=sys.stderr,
             input_fn=input_fn,
         )
-    return approve_binary(
-        prompt='Remove Daecore from this device? Your memory stays.',
-        assume_yes=assume_yes,
-        dry_run=dry_run,
-        stream=sys.stderr,
-        input_fn=input_fn,
-    )
+
+    return ask(flow, decide, step='Approve removal', stream=sys.stderr, apart=not assume_yes)
 
 
 def _review_uninstall(items, *, purge: bool, record_count: int | None, key_plan, moves_left) -> None:
@@ -357,26 +359,15 @@ def _cmd_uninstall(args, *, flow):
     # needs the exact typed word. A preview cannot apply the plan, so it asks
     # nothing and records no approval.
     if not dry_run:
-        from daecore.approval import ApprovalStatus
+        from daecore.approval import close_unapproved
 
-        flow.stage('approval', 'Approve removal')
         decision = _confirm_uninstall(
-            purge=purge, home_path=system_home,
+            flow, purge=purge, home_path=system_home,
             moved_from=tuple(folder.path for folder in moves_left if folder.moved_from),
-            assume_yes=skip_confirm, confirm_purge=confirm_purge, dry_run=dry_run)
-        if decision.status is ApprovalStatus.DECLINED:
-            flow.finish('interrupted', detail='nothing was removed')
-            return decision.exit_code
+            assume_yes=skip_confirm, confirm_purge=confirm_purge)
         if not decision.approved:
-            _refused(flow, [('Not approved', decision.detail)], stream=sys.stderr)
+            close_unapproved(flow, decision, unchanged='nothing was removed')
             return decision.exit_code
-        from daecore.approval import granted, typed
-
-        flow.approval_granted(detail=(
-            'approved by --yes and --confirm-purge PURGE' if purge and skip_confirm
-            else typed('PURGE') if purge
-            else granted(assume_yes=skip_confirm)
-        ))
 
     stale_targets = validate_uninstall_plan(items)
     if stale_targets:

@@ -371,7 +371,7 @@ def test_approval_discloses_retired_removal_and_relay_publication(monkeypatch, t
         native_memory=SimpleNamespace(selected=(), undecided=(), error=None), refresh=None,
         fs=SimpleNamespace(finding=None), orphan_manifest=None,
     )
-    assert wizard.approve(plan) == (True, 0)
+    wizard.approve(plan)
     # A removal is not what "connect my agents" suggests, so it shows without a key press.
     always = '\n'.join(pages[0].paragraphs)
     assert f'Remove owned file: {tmp_path / "owned.md"}' in always

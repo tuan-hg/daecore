@@ -1,8 +1,13 @@
-"""Narrow approval primitives for command-specific resolved plans.
+"""Approval for command-specific resolved plans: the question and the screen around it.
 
-These helpers answer only the approval question. They do not resolve actions,
-select sources/hosts, run preflight, or apply mutations; callers must keep that
-ordering explicit in their command-specific plan code.
+``ask`` owns the steps every reviewed plan shares on screen: the blank line
+that sets the question apart from the review, the approval row, the question,
+and that row settled with what was accepted or a ``Not approved`` row with the
+reason. ``close_unapproved`` ends a plan that was not approved. The question
+helpers answer only the approval question. None of these resolve actions,
+select sources or hosts, run preflight, or apply mutations; callers keep that
+ordering explicit in their command-specific plan code, along with their own
+review, output stream, exit codes and machine output.
 """
 from __future__ import annotations
 
@@ -17,11 +22,6 @@ from daecore import exit_codes, term
 # The words a settled approval row ends with: what was accepted, the flag or the person's own answer.
 APPROVED_BY_YES = 'approved by --yes'
 ANSWERED_YES = 'you answered yes'
-
-
-def granted(*, assume_yes: bool) -> str:
-    """What a yes-or-no approval row says was accepted."""
-    return APPROVED_BY_YES if assume_yes else ANSWERED_YES
 
 
 def typed(token: str) -> str:
@@ -40,7 +40,11 @@ class ApprovalStatus(str, Enum):
 
 @dataclass(frozen=True)
 class ApprovalDecision:
-    """Structured result shared by interactive and unattended callers."""
+    """Structured result shared by interactive and unattended callers.
+
+    ``detail`` says what was accepted for an approval, the words its settled
+    row ends with, and why for a refusal or a no.
+    """
 
     status: ApprovalStatus
     detail: str = ''
@@ -55,6 +59,39 @@ class ApprovalDecision:
     @property
     def exit_code(self) -> int:
         return exit_codes.OK if self.approved else exit_codes.FAILED
+
+
+def ask(flow, decide: Callable[[], ApprovalDecision], *, step: str, stream: TextIO,
+        apart: bool = True) -> ApprovalDecision:
+    """Ask a reviewed plan's one question, beneath its review.
+
+    ``apart`` writes the blank line that sets the question apart from the
+    review above it. The approval row starts as ``step``, ``decide`` asks, and
+    the row settles with the decision's own words for what was accepted. A
+    refusal, such as no terminal to ask on, shows its reason on a ``Not
+    approved`` row; a no shows nothing here, because the verdict says the plan
+    was cancelled. Without a flow, machine output reports a refusal itself.
+    """
+    if apart:
+        term.emit_line('', stream=stream)
+    if flow is not None:
+        flow.stage('approval', step)
+    decision = decide()
+    if flow is not None:
+        if decision.approved:
+            flow.approval_granted(detail=decision.detail)
+        elif decision.status is ApprovalStatus.REFUSED:
+            term.step('fail', 'Not approved', detail=decision.detail, stream=stream)
+    return decision
+
+
+def close_unapproved(flow, decision: ApprovalDecision, *, unchanged: str, title: str | None = None) -> None:
+    """End a plan that was not approved: a no cancels it, and a refusal, already named on its row, did not
+    finish. Either way the verdict says what stayed unchanged."""
+    if decision.status is ApprovalStatus.DECLINED:
+        flow.finish('interrupted', detail=unchanged)
+    else:
+        flow.finish('failed', title=title, detail=unchanged)
 
 
 def approve_binary(
@@ -90,7 +127,7 @@ def approve_binary(
     except RuntimeError as exc:
         return ApprovalDecision(ApprovalStatus.REFUSED, str(exc))
     if confirmed:
-        return ApprovalDecision(ApprovalStatus.APPROVED, 'approved interactively')
+        return ApprovalDecision(ApprovalStatus.APPROVED, ANSWERED_YES)
     return ApprovalDecision(ApprovalStatus.DECLINED, 'operator declined the plan')
 
 
@@ -102,6 +139,7 @@ def approve_typed_intent(
     supplied_token: str | None,
     dry_run: bool,
     required_invocation: str,
+    token_option: str,
     interactive: bool | None = None,
     stream: TextIO | None = None,
     input_fn: Callable[[], str] | None = None,
@@ -124,7 +162,7 @@ def approve_typed_intent(
         if supplied_token == expected_token:
             return ApprovalDecision(
                 ApprovalStatus.APPROVED,
-                'approved by --yes plus the typed-intent token',
+                f'approved by --yes and {token_option} {expected_token}',
             )
         return ApprovalDecision(ApprovalStatus.REFUSED, invocation_hint)
 
@@ -149,7 +187,7 @@ def approve_typed_intent(
             f'{exc}; {invocation_hint}',
         )
     if confirmed:
-        return ApprovalDecision(ApprovalStatus.APPROVED, 'typed intent confirmed')
+        return ApprovalDecision(ApprovalStatus.APPROVED, typed(expected_token))
     return ApprovalDecision(
         ApprovalStatus.DECLINED,
         f'expected the exact token {expected_token!r}',
@@ -157,8 +195,13 @@ def approve_typed_intent(
 
 
 __all__ = [
+    'ANSWERED_YES',
+    'APPROVED_BY_YES',
     'ApprovalDecision',
     'ApprovalStatus',
     'approve_binary',
     'approve_typed_intent',
+    'ask',
+    'close_unapproved',
+    'typed',
 ]

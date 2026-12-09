@@ -454,10 +454,7 @@ def add():
     with command._flow(SimpleNamespace(), root, False, sys.stdout) as flow:
         flow.stage('resolved', 'Checking its files', detail=root)
         command._render_plan(plan, {'agent_memory': command._agent_memory_note()}, sys.stdout, report)
-        step, prompt = command._question(plan)
-        flow.stage('approval', step)
-        command._approve_intake(plan, report, prompt, False, sys.stdout, input_fn=_answer_yes)
-        flow.approval_granted(detail='you answered yes')
+        command._ask(plan, report, flow, sys.stdout, assume_yes=False, input_fn=_answer_yes)
         flow.stage('apply', 'Adding the workspace', detail='atlas', settled='Workspace added')
         flow.stage('verify', 'Indexing its files', detail='atlas')
         with WorkspaceProgress('atlas', 1, 1, root, stream=sys.stdout) as watch:
@@ -1009,10 +1006,8 @@ def uninstall():
         flow.stage('resolved', 'Planning the removal')
         flow.stage('preflight', 'Checking what is safe to remove')
         command._review_uninstall(files, purge=False, record_count=1204, key_plan=None, moves_left=())
-        flow.stage('approval', 'Approve removal')
-        command._confirm_uninstall(purge=False, home_path=home, assume_yes=False, confirm_purge=None,
-                                   dry_run=False, input_fn=_answer_yes)
-        flow.approval_granted(detail='you answered yes')
+        command._confirm_uninstall(flow, purge=False, home_path=home, assume_yes=False, confirm_purge=None,
+                                   input_fn=_answer_yes)
         flow.stage('apply', 'Removing Daecore', detail='Daecore stays stopped until this finishes')
         for level, label, detail in notices:
             command._render_uninstall_notice(UninstallNotice(level, label, detail))

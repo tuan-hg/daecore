@@ -490,7 +490,6 @@ class InstallWizard:
         review = setup_review(plan)
         self.page(3, 'Review', Page(lead='Nothing changes until you press enter.', sections=((None, review.summary),),
                                     paragraphs=review.attention, details=review.details), install=True)
-        return True, 0
 
     def failure_details(self):
         """Everything setup captured, for a crash: nothing else explains one."""

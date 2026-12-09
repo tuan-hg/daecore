@@ -272,14 +272,28 @@ def _reviews(plan, *, preview: bool, assume_yes: bool) -> bool:
             and bool(plan.document_count))
 
 
-def _approve_intake(plan, report, prompt, assume_yes, out, input_fn=None):
-    """Ask add's one question beneath the review. Flagged files that ignore lines can leave out add a choice:
-    index everything, save the lines and index the rest, or cancel. ``input_fn`` stands in for the person's
-    answer, for previews."""
-    from daecore.approval import ApprovalDecision, ApprovalStatus, approve_binary
+def _ask(plan, report, flow, out, *, assume_yes, input_fn=None):
+    """Ask add's one question beneath the review. Returns the plan to apply, smaller when the person chose to
+    leave flagged files out, and the decision. ``input_fn`` stands in for the person's answer, for previews."""
+    from daecore.approval import ask
 
-    if not assume_yes:
-        term.emit_line('', stream=out)  # The question stands apart from the review above it.
+    step, prompt = _question(plan)
+    chosen = plan
+
+    def decide():
+        nonlocal chosen
+        chosen, decision = _approve_intake(plan, report, prompt, assume_yes, out, input_fn)
+        return decision
+
+    decision = ask(flow, decide, step=step, stream=out, apart=not assume_yes)
+    return chosen, decision
+
+
+def _approve_intake(plan, report, prompt, assume_yes, out, input_fn=None):
+    """The question itself. Flagged files that ignore lines can leave out add a choice: index everything,
+    save the lines and index the rest, or cancel."""
+    from daecore.approval import ANSWERED_YES, ApprovalDecision, ApprovalStatus, approve_binary
+
     patterns = tuple(g['ignore_line'] for g in report['groups'] if g['ignore_line']) if report else ()
     if patterns:
         flagged = {file['path'] for group in report['groups'] if group['ignore_line'] for file in group['files']}
@@ -301,8 +315,8 @@ def _approve_intake(plan, report, prompt, assume_yes, out, input_fn=None):
                 if smaller is None:
                     term.paragraph(changed, stream=out)
                     return plan, ApprovalDecision(ApprovalStatus.DECLINED, changed)
-                plan = smaller
-            return plan, ApprovalDecision(ApprovalStatus.APPROVED, 'approved interactively')
+                return smaller, ApprovalDecision(ApprovalStatus.APPROVED, 'you chose to leave the flagged files out')
+            return plan, ApprovalDecision(ApprovalStatus.APPROVED, ANSWERED_YES)
     return plan, approve_binary(prompt=prompt, assume_yes=assume_yes, dry_run=False, stream=out, input_fn=input_fn)
 
 
@@ -357,26 +371,14 @@ def _run(args, flow, out) -> tuple[int, str, dict, str | None]:
             return (exit_codes.OK, 'Preview only; nothing registered or indexed.', payload,
                     'nothing was moved' if isinstance(plan, ReattachPlan) else 'nothing was added')
         unchanged = 'nothing was moved' if isinstance(plan, ReattachPlan) else 'nothing was added'
-        step, prompt = _question(plan)
-        flow.stage('approval', step)
-        reviewed, decision = _approve_intake(plan, report, prompt, assume_yes, out)
+        reviewed, decision = _ask(plan, report, flow, out, assume_yes=assume_yes)
         if isinstance(reviewed, intake.WorkspaceIntakePlan) and reviewed.review:
             payload = _plan_payload(reviewed)
         if not decision.approved:
-            from daecore.approval import ApprovalStatus
+            from daecore.approval import close_unapproved
 
-            detail = decision.detail or 'workspace intake was not approved'
-            if decision.status is ApprovalStatus.DECLINED:
-                flow.finish('interrupted', detail=unchanged)
-            else:
-                term.step('fail', 'Not approved', detail=detail, stream=out)
-                flow.finish('failed', detail=unchanged)
-            return exit_codes.FAILED, detail, payload, None
-        from daecore.approval import ANSWERED_YES, APPROVED_BY_YES
-
-        flow.approval_granted(detail=APPROVED_BY_YES if assume_yes
-                              else 'you chose to leave the flagged files out' if reviewed is not plan
-                              else ANSWERED_YES)
+            close_unapproved(flow, decision, unchanged=unchanged)
+            return exit_codes.FAILED, decision.detail or 'workspace intake was not approved', payload, None
         plan = reviewed
         code, detail, result, shown = (_apply_reattach(plan, flow, out) if isinstance(plan, ReattachPlan)
                                        else _apply_intake(plan, flow, out))

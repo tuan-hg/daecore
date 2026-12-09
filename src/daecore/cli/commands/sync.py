@@ -606,7 +606,7 @@ def _review(rows, *, out) -> None:
 
 
 def _approve_plan(args, flow, *, rows, question: str):
-    from daecore.approval import ApprovalDecision, ApprovalStatus, approve_binary, granted
+    from daecore.approval import ApprovalDecision, ApprovalStatus, approve_binary, ask
 
     assume_yes = bool(getattr(args, 'yes', False))
     if bool(getattr(args, 'json', False)) and not assume_yes:
@@ -614,15 +614,8 @@ def _approve_plan(args, flow, *, rows, question: str):
     # Human approval happens inside the command's flow; --json keeps stdout for its envelope.
     out = sys.stderr if flow is None else sys.stdout
     _review(rows, out=out)
-    term.emit_line('', stream=out)  # One blank line sets the review apart from its approval.
-    if flow is not None:
-        flow.stage('approval', 'Approve')
-    decision = approve_binary(prompt=question, assume_yes=assume_yes, dry_run=False, stream=out)
-    if decision.approved and flow is not None:
-        flow.approval_granted(detail=granted(assume_yes=assume_yes))
-    elif decision.status is ApprovalStatus.REFUSED:
-        term.step('fail', 'Not approved', detail=decision.detail, stream=out)
-    return decision
+    return ask(flow, lambda: approve_binary(prompt=question, assume_yes=assume_yes, dry_run=False, stream=out),
+               step='Approve', stream=out)
 
 
 def _not_approved(action: str, plan, decision, args, *, unchanged: str) -> SyncResult:

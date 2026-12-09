@@ -59,31 +59,31 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
     dependency_approval_required = bool(
         plan.relay is not None and plan.relay.needs_write
     )
-    if not approved_by_refresh_prompt or dependency_approval_required:
-        from daecore.approval import ApprovalStatus, approve_binary, granted
+    from daecore.approval import (
+        ApprovalDecision,
+        ApprovalStatus,
+        approve_binary,
+        ask,
+        close_unapproved,
+    )
 
-        if flow is not None:
-            flow.stage('approval', 'Approve')
-        decision = approve_binary(prompt=_question(plan), assume_yes=opts.yes, dry_run=False, stream=sys.stderr)
-        if not decision.approved:
-            refused = decision.status is ApprovalStatus.REFUSED
-            if refused:
-                term.step('fail', 'Not approved', detail=decision.detail, stream=sys.stderr)
-            # Nothing is written before approval: a no cancels, and no terminal to ask on does not finish.
-            if flow is not None:
-                if refused:
-                    flow.finish('failed', title='Setup did not finish', detail='nothing changed')
-                else:
-                    flow.finish('interrupted', detail='nothing changed')
-            else:
-                term.cancelled('nothing changed', stream=sys.stderr)
-            return 2 if refused else 1
-        if flow is not None:
-            flow.approval_granted(detail=granted(assume_yes=opts.yes))
-    elif flow is not None:
-        flow.stage('approval', 'Approve')
-        flow.approval_granted(detail='you chose each file')
-    return None
+    if not approved_by_refresh_prompt or dependency_approval_required:
+        def decide():
+            return approve_binary(prompt=_question(plan), assume_yes=opts.yes, dry_run=False, stream=sys.stderr)
+    else:
+        def decide():
+            # The refresh picker asked about each file already.
+            return ApprovalDecision(ApprovalStatus.APPROVED, 'you chose each file')
+    # The review ends with its own blank line.
+    decision = ask(flow, decide, step='Approve', stream=sys.stderr, apart=False)
+    if decision.approved:
+        return None
+    # Nothing is written before approval: a no cancels, and no terminal to ask on does not finish.
+    if flow is not None:
+        close_unapproved(flow, decision, title='Setup did not finish', unchanged='nothing changed')
+    else:
+        term.cancelled('nothing changed', stream=sys.stderr)
+    return 2 if decision.status is ApprovalStatus.REFUSED else 1
 
 
 def _question(plan: ResolvedSetupPlan) -> str:

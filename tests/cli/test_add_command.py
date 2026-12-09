@@ -1056,7 +1056,7 @@ def test_add_refuses_when_the_approved_configuration_changes(tmp_path, monkeypat
         before = authority.read_bytes() if authority.exists() else b''
         authority.parent.mkdir(parents=True, exist_ok=True)
         authority.write_bytes(before + b'\n# changed after approval\n')
-        return ApprovalDecision(ApprovalStatus.APPROVED, 'test approval')
+        return ApprovalDecision(ApprovalStatus.APPROVED, 'you answered yes')
 
     built = []
     monkeypatch.setattr('daecore.approval.approve_binary', approve)

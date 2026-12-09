@@ -76,36 +76,28 @@ def cmd_remove(args) -> int:
                     def approve(count):
                         nonlocal decision
                         if decision is None:
-                            from daecore.approval import ApprovalStatus, granted
+                            from daecore.approval import ask
 
                             _render_plan(plan, label, stream=out)
-                            term.emit_line('', stream=out)  # One blank line sets the review apart from its approval.
-                            if flow is not None:
-                                flow.stage('approval', 'Approve removal')
-                            decision = approve_binary(prompt=f'Remove {label} from Daecore?',
-                                                      assume_yes=assume_yes, dry_run=False, stream=out)
+                            decision = ask(flow, lambda: approve_binary(prompt=f'Remove {label} from Daecore?',
+                                                                        assume_yes=assume_yes, dry_run=False,
+                                                                        stream=out),
+                                           step='Approve removal', stream=out)
                             if decision.approved:
                                 if flow is not None:
-                                    flow.approval_granted(detail=granted(assume_yes=assume_yes))
                                     flow.stage('apply', 'Removing indexed content')
                                 priority.enter_context(manual_build_priority('workspace removal'))
-                            elif decision.status is ApprovalStatus.REFUSED and flow is not None:
-                                term.step('fail', 'Not approved', detail=decision.detail, stream=out)
                         return decision.approved
 
                     result = wait_for_manual_build(lambda: finish_removal(entry, approve=approve, plan=plan))
                 if result.get('cancelled'):
-                    from daecore.approval import ApprovalStatus
+                    from daecore.approval import close_unapproved
 
-                    detail = decision.detail or 'workspace removal was not approved'
                     if as_json:
-                        machine.emit_error(detail,
+                        machine.emit_error(decision.detail or 'workspace removal was not approved',
                                            command='remove', cancelled=True, pending=False)
-                    elif decision.status is ApprovalStatus.DECLINED:
-                        flow.finish('interrupted', detail=_UNCHANGED)
                     else:
-                        # The refusal has already shown its reason on the approval's own row.
-                        flow.finish('failed', title=_UNFINISHED, detail=_UNCHANGED)
+                        close_unapproved(flow, decision, title=_UNFINISHED, unchanged=_UNCHANGED)
                     return exit_codes.FAILED
         except Exception as exc:  # noqa: BLE001 - report failure without losing durable retry intent
             try:

@@ -167,7 +167,7 @@ def test_a_host_the_inventory_dropped_is_cleaned_only_when_every_host_is_selecte
         native_memory=SimpleNamespace(selected=(), undecided=(), error=None), refresh=None,
         fs=SimpleNamespace(finding=None), orphan_manifest=None,
     )
-    assert wizard.approve(plan) == (True, 0)
+    wizard.approve(plan)
     retired_page = next(page for page in pages if page.startswith('retired-host\n'))
     assert 'Remove retired Daecore configuration: ' + str(path) in retired_page
     assert 'retired-relay' in path.read_text(encoding='utf-8')  # review did not apply

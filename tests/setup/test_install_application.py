@@ -126,7 +126,7 @@ def test_install_wizard_displays_the_frozen_workspaces_review(corpus, install_co
             pages = []
             # The part of the review page that always shows, without pressing `d`.
             monkeypatch.setattr(wizard, 'page', lambda _n, _title, page, **kw: pages.extend(page.paragraphs))
-            assert wizard.approve(plan) == (True, 0)
+            wizard.approve(plan)
             text = '\n'.join(pages)
             assert 'Document review' in text and '1 nearly empty' in text
             assert "Narrow the 'docs' declaration" in text and 'daecore sources --review' in text
