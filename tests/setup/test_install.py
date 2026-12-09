@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ import pytest
 from daecore.setup.bootstrap import types as install_types
 from daecore.storage import database
 from tests._helpers.install_commands import unreachable_install_commands
+from tests._helpers.renames import lands_in
 from tests.term.shape import closing_verdicts
 
 
@@ -395,16 +397,29 @@ class OrchestratorTests:
     ):
         """A step that fails during apply — not at preflight — exits 1.
 
-        The host's own rules directory is occupied by a file, so planning
-        resolves a clean CREATE and only the write fails. That keeps the
-        failure inside the step flow, where the verdict must name the step
-        rather than report a preflight refusal.
+        Nothing can be put into the host's rules folder, so planning resolves
+        a clean CREATE and only the write fails. That keeps the failure inside
+        the step flow, where the verdict must name the step rather than report
+        a preflight refusal. The write is refused directly: a file in the
+        folder's place fails the write on Windows but the plan on POSIX, where
+        a path through a file cannot even be looked up.
         """
         from daecore.setup import bootstrap as install
 
         fake_home = tmp_path / "_home"
         (fake_home / ".claude").mkdir(parents=True)
-        (fake_home / ".claude" / "rules").write_text("not a dir\n", encoding="utf-8")
+        rules = fake_home / ".claude" / "rules"
+
+        def refusing(publish):
+            def refuse(source, destination, **directories):
+                if lands_in(destination, rules, **directories):
+                    raise OSError(13, "permission denied")
+                return publish(source, destination, **directories)
+            return refuse
+
+        # A new file is created without overwriting: a rename on Windows, a hard link elsewhere.
+        for name in ("rename", "link"):
+            monkeypatch.setattr(os, name, refusing(getattr(os, name)))
         monkeypatch.setenv("HOME", str(fake_home))
         monkeypatch.setenv("USERPROFILE", str(fake_home))
         monkeypatch.setenv("CODEX_HOME", str(fake_home / ".codex"))
