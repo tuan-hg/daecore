@@ -14,6 +14,20 @@ from typing import TextIO
 
 from daecore import exit_codes, term
 
+# The words a settled approval row ends with: what was accepted, the flag or the person's own answer.
+APPROVED_BY_YES = 'approved by --yes'
+ANSWERED_YES = 'you answered yes'
+
+
+def granted(*, assume_yes: bool) -> str:
+    """What a yes-or-no approval row says was accepted."""
+    return APPROVED_BY_YES if assume_yes else ANSWERED_YES
+
+
+def typed(token: str) -> str:
+    """What a typed approval row says was accepted."""
+    return f'you typed {token}'
+
 
 class ApprovalStatus(str, Enum):
     """Outcome of an approval boundary."""
@@ -64,7 +78,7 @@ def approve_binary(
             'dry-run cannot apply the plan',
         )
     if assume_yes:
-        return ApprovalDecision(ApprovalStatus.APPROVED, 'approved by --yes')
+        return ApprovalDecision(ApprovalStatus.APPROVED, APPROVED_BY_YES)
     try:
         confirmed = term.confirm(
             prompt,

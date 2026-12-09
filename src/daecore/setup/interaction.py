@@ -60,7 +60,7 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
         plan.relay is not None and plan.relay.needs_write
     )
     if not approved_by_refresh_prompt or dependency_approval_required:
-        from daecore.approval import ApprovalStatus, approve_binary
+        from daecore.approval import ApprovalStatus, approve_binary, granted
 
         if flow is not None:
             flow.stage('approval', 'Approve')
@@ -79,7 +79,7 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
                 term.cancelled('nothing changed', stream=sys.stderr)
             return 2 if refused else 1
         if flow is not None:
-            flow.approval_granted(detail='approved by --yes' if opts.yes else 'you answered yes')
+            flow.approval_granted(detail=granted(assume_yes=opts.yes))
     elif flow is not None:
         flow.stage('approval', 'Approve')
         flow.approval_granted(detail='you chose each file')

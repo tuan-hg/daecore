@@ -370,11 +370,12 @@ def _cmd_uninstall(args, *, flow):
         if not decision.approved:
             _refused(flow, [('Not approved', decision.detail)], stream=sys.stderr)
             return decision.exit_code
+        from daecore.approval import granted, typed
+
         flow.approval_granted(detail=(
             'approved by --yes and --confirm-purge PURGE' if purge and skip_confirm
-            else 'you typed PURGE' if purge
-            else 'approved by --yes' if skip_confirm
-            else 'you answered yes'
+            else typed('PURGE') if purge
+            else granted(assume_yes=skip_confirm)
         ))
 
     stale_targets = validate_uninstall_plan(items)

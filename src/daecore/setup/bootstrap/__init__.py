@@ -253,8 +253,10 @@ def _approve_and_apply(plan, *, flow, wizard):
         else:
             flow.finish('interrupted', detail='nothing changed')
         return approval_rc
-    flow.approval_granted(detail='approved by --yes' if opts.yes else 'you approved the review' if wizard is not None
-                          else 'you answered yes')
+    from daecore.approval import granted
+
+    flow.approval_granted(detail='you approved the review' if wizard is not None and not opts.yes
+                          else granted(assume_yes=opts.yes))
     result = apply_install(plan, flow=flow, **({'on_step': wizard.step} if wizard is not None else {}))
     if wizard is not None:
         wizard.result = result

@@ -372,9 +372,11 @@ def _run(args, flow, out) -> tuple[int, str, dict, str | None]:
                 term.step('fail', 'Not approved', detail=detail, stream=out)
                 flow.finish('failed', detail=unchanged)
             return exit_codes.FAILED, detail, payload, None
-        flow.approval_granted(detail='approved by --yes' if assume_yes
+        from daecore.approval import ANSWERED_YES, APPROVED_BY_YES
+
+        flow.approval_granted(detail=APPROVED_BY_YES if assume_yes
                               else 'you chose to leave the flagged files out' if reviewed is not plan
-                              else 'you answered yes')
+                              else ANSWERED_YES)
         plan = reviewed
         code, detail, result, shown = (_apply_reattach(plan, flow, out) if isinstance(plan, ReattachPlan)
                                        else _apply_intake(plan, flow, out))
