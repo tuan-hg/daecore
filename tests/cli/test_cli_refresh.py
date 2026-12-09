@@ -1427,15 +1427,23 @@ def test_workspaces_not_refreshed_are_named_with_why_they_kept_their_files(monke
     # A loaded GPU runtime the model is not qualified on: a warning, with no fix Doctor could make.
     ('CPUExecutionProvider', 'CUDAExecutionProvider', 'GPU 0', '▲ Indexing on the CPU — m is not qualified to run on CUDA'),
 ])
-def test_indexing_on_the_cpu_with_a_gpu_present_stays_a_warning(capsys, selected, raw, device, shown):
+def test_indexing_on_the_cpu_with_a_gpu_present_stays_a_warning(monkeypatch, capsys, selected, raw, device, shown):
     """Inside a flow an information row passes across the live row and leaves nothing; these stay on screen."""
     import sys
 
     from daecore import term
-    from daecore.cli.commands.retrieval.refresh_reporting import _ComputeObservation
+    from daecore.retrieval import embedders
+
+    monkeypatch.setattr(embedders, 'embedder_providers', lambda: [raw])
+    monkeypatch.setattr(embedders, 'embed_providers_for_model', lambda model, providers: [selected])
+    monkeypatch.setattr('daecore.inference.accelerator.accelerator_notice', lambda: None)
+    monkeypatch.setattr('daecore.inference.accelerator.detect_accelerator_status',
+                        lambda: SimpleNamespace(gpu_hardware_detail=device))
+    config = SimpleNamespace(embedder_model='m', index_path='index.db')
 
     with term.lifecycle('Refreshing every workspace', stream=sys.stdout) as flow:
-        _ComputeObservation('m', selected, raw, device).show(lambda: None)
+        preflight(config, cold=False, refresh_all=True, registry=_registry_stub(1),
+                  state=RebuildPreflightState(served_chunks=1000))
         flow.finish('complete', title='Ready')
     out = capsys.readouterr().out
     assert shown in out
