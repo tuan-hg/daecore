@@ -33,12 +33,18 @@ class _FakeEmbedder:
 
 
 def _sync_asks() -> list:
-    """The workspaces `daecore sync` would rebuild now."""
+    """The workspaces `daecore sync` would rebuild once the daemon's own turns let go of the index."""
     from daecore.sync.catchup import catch_up_all
 
-    asked = []
-    lanes = catch_up_all(refresh=lambda entry: asked.append(None if entry is None else entry.workspace_id) or 0)
-    assert [lane for lane in lanes if lane.family == 'corpus' and not lane.ok] == []  # A failure names its lane.
+    def answer():
+        asked = []
+        lanes = catch_up_all(refresh=lambda entry: asked.append(None if entry is None else entry.workspace_id) or 0)
+        failed = [lane for lane in lanes if lane.family == 'corpus' and not lane.ok]
+        # A daemon turn can hold the index after its queue empties; sync then defers and names itself as the repair.
+        return None if any(lane.detail == 'deferred' for lane in failed) else (failed, asked)
+
+    failed, asked = wait_for(answer)
+    assert failed == []  # A failure names its lane.
     return asked
 
 
@@ -397,6 +403,4 @@ def test_routine_changes_settle_in_place_without_an_automatic_build(monkeypatch)
 
         wait_for(maintenance_tick)
         assert _subset(_state(root, 'notes/missed.md'), _TAKEN) == _TAKEN
-        # A turn still in flight holds the index, and sync would answer that it deferred.
-        wait_for(settled)
         assert not harness.receipts('error') and _sync_asks() == []
