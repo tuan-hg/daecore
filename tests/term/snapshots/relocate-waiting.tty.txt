@@ -1,10 +1,10 @@
 Moving Daecore to D:\Daecore
-  · From — C:\Users\person\.daecore (6.4 GiB)
-  · Space — needs 6.5 GiB on D:\ (812.1 GiB free)
-  · Pause
-    Daecore stops while it copies and checks the home; agent apps reconnect by
-    themselves
-  · Afterwards — the old copy is removed automatically once nothing uses it
+
+        From  C:\Users\person\.daecore (6.4 GiB)
+       Space  needs 6.5 GiB on D:\ (812.1 GiB free)
+       Pause  Daecore stops while it copies and checks the home; agent apps
+              reconnect by themselves
+  Afterwards  the old copy is removed automatically once nothing uses it
 
   · Approve move — approved by --yes
   Storage — moved to D:\Daecore
@@ -12,11 +12,10 @@ Moving Daecore to D:\Daecore
   ▲ Connections
     1 file edited by hand still points inside a Daecore folder; point it at
     the relay script daecore setup installs
-  · Edited by hand
     C:\Users\person\.codex\config.toml
   · Old copy
     C:\Users\person\.daecore · being removed · 6.4 GiB · waiting: a file is
     open in another program
 
-✓ Complete · <t>
+✓ Daecore moved · <t>
   Daecore now runs from D:\Daecore

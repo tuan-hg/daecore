@@ -1,7 +1,8 @@
 Moving Daecore to C:\Daecore
-  · From — C:\Users\person\.daecore (6.4 GiB)
-  · How — the folder is renamed on its drive; nothing is copied
-  · Pause — Daecore stops for a moment; agent apps reconnect by themselves
+
+   From  C:\Users\person\.daecore (6.4 GiB)
+    How  the folder is renamed on its drive; nothing is copied
+  Pause  Daecore stops for a moment; agent apps reconnect by themselves
 
   · Approve move — approved by --yes
   Storage — moved to C:\Daecore by renaming the folder
@@ -9,5 +10,5 @@ Moving Daecore to C:\Daecore
   Connections — agent apps need no change
   Old copy — none: the folder itself moved
 
-✓ Complete · <t>
+✓ Daecore moved · <t>
   Daecore now runs from C:\Daecore

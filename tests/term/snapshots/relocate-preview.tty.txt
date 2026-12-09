@@ -1,10 +1,10 @@
 Moving Daecore to D:\Daecore
-  · From — C:\Users\person\.daecore (6.4 GiB)
-  · Space — needs 6.5 GiB on D:\ (812.1 GiB free)
-  · Pause
-    Daecore stops while it copies and checks the home; agent apps reconnect by
-    themselves
-  · Afterwards — the old copy is removed automatically once nothing uses it
+
+        From  C:\Users\person\.daecore (6.4 GiB)
+       Space  needs 6.5 GiB on D:\ (812.1 GiB free)
+       Pause  Daecore stops while it copies and checks the home; agent apps
+              reconnect by themselves
+  Afterwards  the old copy is removed automatically once nothing uses it
 
 ✓ Preview only · <t>
   Nothing was moved

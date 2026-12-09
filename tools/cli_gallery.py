@@ -979,7 +979,8 @@ def _relocated(service, *, old, connections=(), plan=None, rename_refused=None):
     plan = plan or _relocate_plan()
     # A refused rename is copied under a plan of its own.
     moved = plan if rename_refused is None else replace(plan, method='copy')
-    with term.lifecycle(f'Moving Daecore to {plan.target}', stream=sys.stdout) as flow:
+    with term.lifecycle(f'Moving Daecore to {plan.target}', stream=sys.stdout,
+                        verdicts={'failed': 'Move did not finish'}) as flow:
         _render_plan(plan, stream=sys.stdout)
         _approve(plan, flow, assume_yes=True)
         with term.task("Moving Daecore's home", stream=sys.stdout) as task:
@@ -1027,7 +1028,8 @@ def relocate_refused():
                    reason='the target is not on a fixed local drive: E:\\ is a drive attached over USB',
                    action_hint='Choose a folder on a fixed local drive: Daecore stops working whenever its drive '
                                'is unplugged.')
-    with term.lifecycle(f'Moving Daecore to {plan.target}', stream=sys.stdout) as flow:
+    with term.lifecycle(f'Moving Daecore to {plan.target}', stream=sys.stdout,
+                        verdicts={'failed': 'Move did not finish'}) as flow:
         _refused(plan, flow)
 
 
@@ -1035,7 +1037,8 @@ def relocate_preview():
     """`daecore relocate D:\\Daecore --dry-run`: the plan, and nothing moved."""
     from daecore.cli.commands.relocate import _preview
 
-    with term.lifecycle(f'Moving Daecore to {_RELOCATE_TO}', stream=sys.stdout) as flow:
+    with term.lifecycle(f'Moving Daecore to {_RELOCATE_TO}', stream=sys.stdout,
+                        verdicts={'failed': 'Move did not finish'}) as flow:
         _preview(_relocate_plan(), flow)
 
 

@@ -1,14 +1,16 @@
 Moving Daecore to D:\Daecore
-  · From — C:\Users\person\.daecore (6.4 GiB)
-  · Space — needs 6.5 GiB on D:\ (812.1 GiB free)
-  · Pause — Daecore stops while it copies and checks the home; agent apps reconnect by themselves
-  · Afterwards — the old copy is removed automatically once nothing uses it
+
+        From  C:\Users\person\.daecore (6.4 GiB)
+       Space  needs 6.5 GiB on D:\ (812.1 GiB free)
+       Pause  Daecore stops while it copies and checks the home; agent apps reconnect by themselves
+  Afterwards  the old copy is removed automatically once nothing uses it
 
   · Approve move — approved by --yes
   Storage — moved to D:\Daecore
-  ✗ Service — did not start at the new folder; run `daecore restart`
+  ✗ Service — did not start at the new folder
+    fix: daecore restart
   Connections — agent apps need no change
   Old copy — C:\Users\person\.daecore · removed
 
-✗ Failed · <t>
-  Storage moved; the service needs attention: daecore restart
+✗ Moved, but Daecore is not running · <t>
+  Its files are now in D:\Daecore

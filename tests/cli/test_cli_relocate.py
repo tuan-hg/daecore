@@ -184,7 +184,7 @@ def test_disallowed_relocation_never_enters_apply_stage(monkeypatch, tmp_path, c
     captured = capsys.readouterr()
     assert rc == 1
     assert 'Move refused — target filesystem refused (drive-remote)' in captured.err
-    assert any(row.startswith('Failed — Nothing was moved') for row in closing_verdicts(captured.out))
+    assert any(row.startswith('Move did not finish — Nothing was moved') for row in closing_verdicts(captured.out))
 
 
 def test_relocate_dry_run_has_one_connected_lifecycle_verdict(monkeypatch, tmp_path, capsys):
@@ -201,7 +201,8 @@ def test_relocate_dry_run_has_one_connected_lifecycle_verdict(monkeypatch, tmp_p
     rendered = capsys.readouterr().out
     assert code == 0
     assert sum(line.startswith('Moving Daecore to ') for line in rendered.splitlines()) == 1
-    assert f'From — {source} (2 KiB)' in rendered
+    # The plan reads as aligned rows.
+    assert any(line.split() == ['From', str(source), '(2', 'KiB)'] for line in rendered.splitlines())
     assert [verdict for verdict in closing_verdicts(rendered)] == ['Preview only — Nothing was moved']
 
 
@@ -221,7 +222,7 @@ def test_relocate_live_move_renders_one_success_with_its_four_parts(monkeypatch,
     for row in (f'Storage — moved to {target}', 'Service — running at the new folder',
                 'Connections — agent apps need no change'):
         assert row in rendered
-    assert closing_verdicts(rendered) == [f'Complete — Daecore now runs from {target}']
+    assert closing_verdicts(rendered) == [f'Daecore moved — Daecore now runs from {target}']
 
 
 def test_the_result_names_hand_edited_entries_and_the_old_copy_in_both_outputs(monkeypatch, tmp_path, capsys):
@@ -259,8 +260,8 @@ def test_a_service_that_does_not_start_after_the_move_fails_the_command(monkeypa
         payload = json.loads(rendered)
         assert (payload['ok'], payload['storage'], payload['service']) == (False, 'moved', 'failed')
     else:
-        assert 'Service — did not start at the new folder; run `daecore restart`' in rendered
-        assert closing_verdicts(rendered) == ['Failed — Storage moved; the service needs attention: daecore restart']
+        assert '✗ Service — did not start at the new folder' in rendered and 'fix: daecore restart' in rendered
+        assert closing_verdicts(rendered) == [f'Moved, but Daecore is not running — Its files are now in {target}']
 
 
 def test_a_failure_after_the_move_is_recorded_reports_the_storage_as_moved(monkeypatch, tmp_path, capsys):
@@ -273,7 +274,7 @@ def test_a_failure_after_the_move_is_recorded_reports_the_storage_as_moved(monke
 
     captured = capsys.readouterr()
     assert f'Storage — moved to {target}' in captured.out and 'Move failed' not in captured.err
-    assert closing_verdicts(captured.out) == ['Failed — Storage moved; the service needs attention: daecore restart']
+    assert closing_verdicts(captured.out) == [f'Moved, but Daecore is not running — Its files are now in {target}']
 
 
 def test_a_move_on_one_drive_renames_through_the_whole_command(monkeypatch, tmp_path, capsys):
@@ -299,7 +300,7 @@ def test_a_move_on_one_drive_renames_through_the_whole_command(monkeypatch, tmp_
     assert finished.value.code == 0, rendered
     assert f'Storage — moved to {target} by renaming the folder' in rendered
     assert 'Old copy — none: the folder itself moved' in rendered
-    assert closing_verdicts(rendered) == [f'Complete — Daecore now runs from {target}']
+    assert closing_verdicts(rendered) == [f'Daecore moved — Daecore now runs from {target}']
     assert home_location.daecore_home() == target
     assert (target / 'operator-note').read_bytes() == b'preserve'
     assert not source.exists()
@@ -316,8 +317,9 @@ def test_a_rename_preview_shows_no_copy_and_no_old_copy(monkeypatch, tmp_path, c
     assert relocate_command.cmd_relocate_home(_args(target, dry_run=True)) == 0
 
     rendered = capsys.readouterr().out
-    assert 'How — the folder is renamed on its drive; nothing is copied' in rendered
-    assert 'Space —' not in rendered and 'Afterwards —' not in rendered
+    rows = [line.strip() for line in rendered.splitlines()]
+    assert 'How  the folder is renamed on its drive; nothing is copied' in rows
+    assert not any(row.startswith(('Space', 'Afterwards')) for row in rows)
 
 
 def test_a_refused_rename_says_the_home_was_copied_and_why_in_both_outputs(monkeypatch, tmp_path, capsys):

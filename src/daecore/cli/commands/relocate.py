@@ -34,29 +34,26 @@ from daecore.relay_support.environment import RENAME_HOME_EXIT
 
 _SERVICE_TEXT = {
     SERVICE_ON_DEMAND: ('ok', 'starts when an agent app needs it'),
-    SERVICE_FAILED: ('fail', "did not start at the new folder; run `daecore restart`"),
+    SERVICE_FAILED: ('fail', 'did not start at the new folder'),
 }
 
 
 def _render_plan(plan: RelocatePlan, *, stream) -> None:
-    """What a person approves: where from, how it moves, the space a copy needs, the pause, and what is left."""
+    """What a person approves, as aligned rows: where from, how it moves, the space a copy needs, the pause,
+    and what is left."""
     size = f' ({term.format_bytes(plan.payload_bytes)})' if plan.payload_bytes is not None else ''
-    term.step('info', 'From', detail=f'{plan.source}{size}', persistent=True, stream=stream)
+    rows = [('From', f'{plan.source}{size}')]
     if plan.method == 'rename':
-        term.step('info', 'How', detail='the folder is renamed on its drive; nothing is copied', persistent=True,
-                  stream=stream)
-        term.step('info', 'Pause', detail='Daecore stops for a moment; agent apps reconnect by themselves',
-                  persistent=True, stream=stream)
-        return
-    if plan.capacity is not None and plan.capacity.volumes:
-        volume = max(plan.capacity.volumes, key=lambda item: item.required_bytes)
-        term.step('info', 'Space', detail=(f'needs {term.format_bytes(volume.required_bytes)} on {volume.path} '
-                                           f'({term.format_bytes(volume.free_bytes)} free)'),
-                  persistent=True, stream=stream)
-    term.step('info', 'Pause', detail='Daecore stops while it copies and checks the home; agent apps '
-                                      'reconnect by themselves', persistent=True, stream=stream)
-    term.step('info', 'Afterwards', detail='the old copy is removed automatically once nothing uses it',
-              persistent=True, stream=stream)
+        rows += [('How', 'the folder is renamed on its drive; nothing is copied'),
+                 ('Pause', 'Daecore stops for a moment; agent apps reconnect by themselves')]
+    else:
+        if plan.capacity is not None and plan.capacity.volumes:
+            volume = max(plan.capacity.volumes, key=lambda item: item.required_bytes)
+            rows.append(('Space', f'needs {term.format_bytes(volume.required_bytes)} on {volume.path} '
+                                  f'({term.format_bytes(volume.free_bytes)} free)'))
+        rows += [('Pause', 'Daecore stops while it copies and checks the home; agent apps reconnect by themselves'),
+                 ('Afterwards', 'the old copy is removed automatically once nothing uses it')]
+    term.review(rows, stream=stream)
 
 
 def _connections() -> tuple[tuple[Path, ...], str | None]:
@@ -94,9 +91,10 @@ def _render_result(result: RelocateResult, *, connections, connections_error, ol
            else '')
     term.step('ok', 'Storage', detail=f'moved to {result.target}{how}', persistent=True, stream=stream)
     level, text = _SERVICE_TEXT.get(result.service, ('ok', 'running at the new folder'))
-    term.step(level, 'Service', detail=text, persistent=True, stream=stream)
+    term.step(level, 'Service', detail=text, fix='daecore restart' if level == 'fail' else None, persistent=True,
+              stream=stream)
     if connections_error is not None:
-        term.step('warn', 'Connections', detail=f'could not be checked ({connections_error}); run `daecore doctor`',
+        term.step('warn', 'Connections', detail=f'could not be checked ({connections_error})', fix='daecore doctor',
                   persistent=True, stream=stream)
     elif connections:
         one = len(connections) == 1
@@ -105,8 +103,9 @@ def _render_result(result: RelocateResult, *, connections, connections_error, ol
                           f'{"points" if one else "point"} inside a Daecore folder; point '
                           f'{"it" if one else "them"} at the relay script `daecore setup` installs'),
                   persistent=True, stream=stream)
+        # Each file beneath the warning, on its own line for copying.
         for path in connections:
-            term.step('info', 'Edited by hand', path=str(path), stream=stream)
+            term.paragraph(str(path), indent=4, copy=True, stream=stream)
     else:
         term.step('ok', 'Connections', detail='agent apps need no change', persistent=True, stream=stream)
     if renamed:
@@ -147,7 +146,7 @@ def cmd_relocate_home(args) -> int:
             return _json_after_launcher(outcome, source, target)
         return _run_json(source, target, dry_run=dry_run)
 
-    with term.lifecycle(f'Moving Daecore to {target}', stream=sys.stdout) as flow:
+    with term.lifecycle(f'Moving Daecore to {target}', stream=sys.stdout, verdicts={'failed': _UNFINISHED}) as flow:
         if outcome is not None:
             return _after_launcher(outcome, source, target, flow)
         plan = coordinator.plan_relocate_home(source, target)
@@ -158,7 +157,7 @@ def cmd_relocate_home(args) -> int:
         _render_plan(plan, stream=sys.stdout)
         decision = _approve(plan, flow, assume_yes=assume_yes)
         if not decision.approved:
-            close_unapproved(flow, decision, title='Move did not finish', unchanged='nothing was moved')
+            close_unapproved(flow, decision, title=_UNFINISHED, unchanged='nothing was moved')
             return exit_codes.FAILED
         return _apply(plan, flow)
 
@@ -192,8 +191,10 @@ def _apply(plan: RelocatePlan, flow, *, rename_refused: str | None = None) -> in
                 return RENAME_HOME_EXIT
             if rename_refused is not None:
                 result = replace(result, rename_refused=rename_refused)
+            # A failure is told once, on this row.
             task.stop('ok' if result.storage_moved else 'fail',
-                      detail=None if result.storage_moved else result.detail)
+                      detail=None if result.storage_moved else f'nothing was moved: {result.detail}',
+                      fix='daecore status' if not result.storage_moved and result.recovery_required else None)
     except MoveCommittedError as exc:
         result = RelocateResult(source, target, moved=True, dry_run=False, detail=str(exc), activated=True,
                                 service=SERVICE_FAILED, plan=plan, rename_refused=rename_refused)
@@ -203,9 +204,6 @@ def _apply(plan: RelocatePlan, flow, *, rename_refused: str | None = None) -> in
         return _failed(exc, flow)
 
     if not result.storage_moved:
-        term.step('fail', 'Storage', detail=f'not moved: {result.detail}', persistent=True, stream=sys.stderr)
-        if result.recovery_required:
-            term.fix_hint('daecore status', stream=sys.stderr)
         flow.finish('failed', detail='Daecore still runs from its old folder')
         return exit_codes.FAILED
     connections, connections_error = _connections()
@@ -302,10 +300,14 @@ def _finish(result: RelocateResult, *, connections, connections_error, old, flow
     _render_result(result, connections=connections, connections_error=connections_error, old=old,
                    stream=sys.stdout)
     if not result.successful:
-        flow.finish('failed', detail='Storage moved; the service needs attention: daecore restart')
+        # The files moved, so the verdict says so; the Service row names the fix.
+        flow.finish('failed', title='Moved, but Daecore is not running', detail=f'its files are now in {result.target}')
         return exit_codes.FAILED
-    flow.finish('complete', detail=f'Daecore now runs from {result.target}')
+    flow.finish('complete', title='Daecore moved', detail=f'Daecore now runs from {result.target}')
     return exit_codes.OK
+
+
+_UNFINISHED = 'Move did not finish'
 
 
 def _run_json(source: Path, target: Path, *, dry_run: bool, plan: RelocatePlan | None = None,
@@ -367,7 +369,7 @@ def _failed(exc: BaseException, flow) -> int:
     term.fix_hint('daecore status', stream=sys.stderr)
     if coordinator.maintenance_recovery_pending():
         # The next admitted operation first tries the journal-bound recovery adapter.
-        term.step('info', 'Daecore tries the sealed recovery plan on the next command; if it refuses, keep the '
-                          'reported files', stream=sys.stderr)
+        term.step('info', 'The next Daecore command tries to recover from this move; if it cannot, keep the '
+                          'files named above', stream=sys.stderr)
     flow.finish('failed', detail='Daecore still runs from its old folder')
     return exit_codes.FAILED
