@@ -121,10 +121,10 @@ file decision. If discovery left out a file made almost entirely of unreadable
 tokens, both reports show the `!` pattern to add to the workspace's ignore
 lines in `daecore.toml`. Run `daecore sync` to read it again.
 
-Each workspace shows its searchable files and passages. The first ten file or
-folder rows put problems first. A count below them tells you how many more
-there are. An out-of-date file still has searchable passages from its last
-good read. A file marked “not indexed yet” has none. A left-out file shows
+Each workspace shows its searchable files and passages. Its files follow under
+`Files in` and the workspace name: up to ten file or folder rows, problems
+first. A count below them tells you how many more there are. An out-of-date
+file still has searchable passages from its last good read. A file marked “not indexed yet” has none. A left-out file shows
 its reason and any available fix. Empty files share one counted line. Partial
 and recovered reads are informational. For an ignored path, `--path` shows
 the matching rule and where it came from.
@@ -133,8 +133,8 @@ A fixable refusal or a file or folder still awaiting attention after 24 hours
 can make `sources` and Doctor exit with code 3. Suggestions, unreadable-token
 exclusions and files with no text are informational.
 
-Below the rows, each suggestion has its own file count. A file can have
-several suggestions. `daecore sources -w Cedar --review` lists suggested exclusions and shows why
+Below the rows, a `Suggestions` row counts the flagged files for each kind of
+suggestion. A file can have several suggestions. `daecore sources -w Cedar --review` lists suggested exclusions and shows why
 each file was flagged. Suggested patterns cover only flagged files in the
 current listing and leave cited files searchable. An ignore pattern applies
 to discovered files. For a declared file the report names its declaration. Add `--json` to

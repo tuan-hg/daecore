@@ -23,20 +23,24 @@ def source_name(row, dot) -> str:
     return app if row['display_attribution'] == app else f"{app} {dot} {row['display_attribution']}"
 
 
-def render_watcher(watcher, *, pending_unknown, stream=None):
+def render_watcher(watcher, *, pending_unknown, title=None, stream=None):
+    """The live update rows, under ``title`` when given and there is something to show."""
     stream = stream or sys.stdout
-    _emit_status_pending(watcher, pending_unknown=pending_unknown, stream=stream)
-    _emit_status_skipped(watcher, stream=stream)
+    rows = [*_pending_rows(watcher, pending_unknown=pending_unknown, stream=stream), *_skipped_rows(watcher)]
+    if rows and title:
+        term.section(title, stream=stream)
+    for status, label, detail in rows:
+        term.step(status, label, detail=detail, stream=stream)
 
 
-def _emit_status_pending(
+def _pending_rows(
     watcher: dict[str, Any] | None,
     *,
     pending_unknown: bool,
     stream,
-) -> None:
-    """Render bounded queue evidence without pretending it is per-source."""
-
+) -> list[tuple[str, str, str]]:
+    """Bounded queue evidence, without pretending it is per-source."""
+    rows = []
     for family, label in (
         ('corpus', 'Workspace file updates'),
         ('native_memory', 'Agent memory updates'),
@@ -63,28 +67,20 @@ def _emit_status_pending(
             else f'{value:,} {counter_labels[field]}'
             for field, value in counters.items()
         )
-        marker = 'warn' if counters.get('blocked_scopes', 0) else 'info'
-        term.step(marker, label, detail=detail, stream=stream)
+        rows.append(('warn' if counters.get('blocked_scopes', 0) else 'info', label, detail))
     if pending_unknown:
-        term.step(
-            'info',
-            'Pending updates',
-            detail='the background service did not report the number yet',
-            stream=stream,
-        )
+        rows.append(('info', 'Pending updates', 'the background service did not report the number yet'))
+    return rows
 
 
-def _emit_status_skipped(watcher: dict[str, Any] | None, *, stream) -> None:
-    """Name the native-memory items the running daemon found too large to mirror."""
+def _skipped_rows(watcher: dict[str, Any] | None) -> list[tuple[str, str, str]]:
+    """The agent memory items the running service found too large to mirror."""
     native = watcher.get('native_memory') if isinstance(watcher, dict) else None
     if not isinstance(native, dict):
-        return
+        return []
     shown = native.get('skipped') if isinstance(native.get('skipped'), list) else []
-    for item in shown:
-        term.step('warn', 'Native memory item skipped', detail=str(item), stream=stream)
+    rows = [('warn', 'Agent memory item skipped', str(item)) for item in shown]
     total = native.get('skipped_count')
     if type(total) is int and total > len(shown):
-        term.step(
-            'warn', 'Native memory items skipped',
-            detail=f'{total - len(shown)} more not shown', stream=stream,
-        )
+        rows.append(('warn', 'Agent memory items skipped', f'{total - len(shown)} more not shown'))
+    return rows

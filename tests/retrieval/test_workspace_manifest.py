@@ -30,7 +30,7 @@ def test_a_workspace_without_a_record_reports_its_missing_decisions(tmp_path):
     snapshot = build_sources_snapshot()
     rows = {r['workspace_id']: r for r in snapshot['sources'] if r['kind'] == 'corpus'}
     assert rows['ws-b']['decisions'] is None
-    assert rows['ws-b']['decisions_error'] == 'no workspace survey has been recorded'
+    assert rows['ws-b']['decisions_error'] == 'no file scan has been recorded for this workspace'
     assert rows['ws-a']['decisions_error'] is None
     with closing(connections.open_db_readonly(work.served_path())) as conn:
         assert file_ledger.read_workspace(conn, 'ws-b') is None

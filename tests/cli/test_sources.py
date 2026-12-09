@@ -60,6 +60,10 @@ def test_sources_review_json_names_the_evidence_and_never_warns_for_a_suggestion
     output = capsys.readouterr().out
     assert done.value.code == 0
     assert 'nearly empty (3 words)' in output and 'Narrow the declaration docs' in output
+    # The groups sit under their workspace, and the closing line counts the flagged files.
+    lines = output.splitlines()
+    assert lines.index('Suggestions in Alpha') < next(n for n, line in enumerate(lines) if 'nearly empty (3 words)' in line)
+    assert lines[-1].startswith('✓ 2 files suggested for review')
 
 
 def test_sources_ignore_line_option_tests_the_combination_and_preserves_authority(source_home, monkeypatch, capsys):
@@ -75,6 +79,18 @@ def test_sources_ignore_line_option_tests_the_combination_and_preserves_authorit
     assert done.value.code == 0, capsys.readouterr()
     scope, = json.loads(capsys.readouterr().out)['workspaces']
     assert scope['excluded'] == ['docs/a.md'] and scope['kept'] == ['README.md', 'docs/keep.md']
+    assert authority.read_bytes() == before
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'sources', '-w', 'Alpha',
+                                     '--test-ignore', 'docs/*.md', '--test-ignore', '!docs/keep.md'])
+    with pytest.raises(SystemExit) as done:
+        main()
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    assert done.value.code == 0
+    # Each list counts its files, an empty one is left out, and the closing line says nothing was saved.
+    assert lines[lines.index('Excluded · 1 file') + 1] == 'docs/a.md' and 'Kept · 2 files' in lines
+    assert not any(line.startswith('Newly included') for line in lines)
+    assert lines[-1] == 'daecore.toml is unchanged'
+    assert lines[-2].startswith('✓ 1 file excluded · 2 kept · 0 newly included')
     assert authority.read_bytes() == before
 
 
@@ -126,8 +142,10 @@ def test_sources_counts_files_per_signal_after_attention_rows(source_home, capsy
         main()
     output = capsys.readouterr().out
     assert done.value.code == 0
-    assert output.index('queued.md') < output.index('nearly empty')
-    assert output.count('daecore sources --review') == 2
+    # One row counts every kind of suggestion, after the files that need attention.
+    plain = ' '.join(output.split())
+    assert plain.index('queued.md') < plain.index('Suggestions — 2 copies · 3 nearly empty files')
+    assert output.count('daecore sources --review') == 1
 
 
 def test_status_counts_flagged_files_in_an_offline_workspace(source_home, capsys, monkeypatch):
@@ -631,8 +649,9 @@ def test_sources_name_each_source_plainly_and_keep_ids_for_commands(capsys):
                'watcher': None, 'pending_unknown': False, 'complete': True, 'needs_action': False}
     render_sources(payload)
     plain = ' '.join(capsys.readouterr().out.split())
-    assert 'Atlas connected · 124 searchable files · 986 passages' in plain
-    assert 'Claude Code · Atlas connected · 424 memories' in plain and 'Codex connected · 309 memories' in plain
+    # A connected source says only its counts; a state shows when it is something else.
+    assert 'Atlas 124 searchable files · 986 passages' in plain and 'connected ·' not in plain
+    assert 'Claude Code · Atlas 424 memories' in plain and 'Codex 309 memories' in plain
     # A folder nobody connected is one quiet line, not a demand for approval.
     assert '1 more Claude Code memory folder found, not connected' in plain
     assert '@' not in plain
@@ -642,6 +661,79 @@ def test_sources_name_each_source_plainly_and_keep_ids_for_commands(capsys):
     assert f"986 passages · {Path('C:/data/Atlas')}" in detailed and str(Path('C:/data/Codex')) in detailed
     assert 'reference: claude:Atlas@1a2b' in detailed  # what sync disconnect takes
     assert 'connect: daecore sync connect claude:unregistered@08a8ee61' in detailed
+
+
+def test_each_workspace_lists_its_files_under_its_own_name(capsys):
+    from daecore.cli.commands.sources import render_sources
+
+    left_out = {'source_path': 'big.pdf', 'kind': 'file', 'state': 'left_out', 'since': None, 'cause': 'too large',
+                'notes': {}, 'read_notes': [], 'pending': None, 'fix': 'Split the file into smaller files.',
+                'passage_count': None, 'needs_attention': True}
+    attention = {'summary': {}, 'entry_scope': 'attention', 'empty_files': 0, 'entries_truncated': False}
+    rows = [_row('corpus', 'workspace', 'Atlas', searchable_files=3, indexed_count=9, suggestions={'copy': 2},
+                 decisions={**attention, 'entries': []}),
+            _row('corpus', 'workspace', 'Remit', searchable_files=5, indexed_count=20, suggestions={},
+                 decisions={**attention, 'entries': [left_out]})]
+    render_sources({'policy': {'automatic': True}, 'sources': rows, 'sections': {}, 'scope': {'workspace_id': None},
+                    'watcher': None, 'pending_unknown': False, 'complete': True, 'needs_action': True})
+    lines = capsys.readouterr().out.splitlines()
+    # One group holds every workspace; each one's files follow under its name, never a shared heading.
+    assert lines.count('Workspaces') == 1 and 'Needs attention' not in lines
+    atlas, remit = lines.index('Files in Atlas'), lines.index('Files in Remit')
+    assert atlas < [n for n, line in enumerate(lines) if 'Suggestions' in line][0] < remit
+    assert remit < [n for n, line in enumerate(lines) if 'big.pdf' in line][0]
+
+
+def test_workspaces_with_the_same_name_are_told_apart(capsys):
+    from daecore.cli.commands.sources import render_sources
+    from daecore.workspace.identity import qualified_name
+
+    attention = {'summary': {}, 'entry_scope': 'attention', 'empty_files': 2, 'entries': [], 'entries_truncated': False}
+    rows = [_row('corpus', 'workspace', 'Atlas', workspace_id=f'ws-{n}', searchable_files=1, indexed_count=1,
+                 decisions=attention) for n in ('one', 'two')]
+    render_sources({'policy': {'automatic': True}, 'sources': rows, 'sections': {}, 'scope': {'workspace_id': None},
+                    'watcher': None, 'pending_unknown': False, 'complete': True, 'needs_action': False})
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    # As `add` prints a name another workspace shares, so each one's files sit under the right heading.
+    for workspace_id in ('ws-one', 'ws-two'):
+        name = qualified_name('Atlas', workspace_id)
+        assert f'Files in {name}' in lines and any(line.startswith(f'{name} ') for line in lines)
+
+
+def test_an_unreadable_part_is_told_once_where_it_belongs(capsys):
+    from daecore.cli.commands.sources import render_sources
+
+    sections = {'workspaces': {'complete': False, 'error': 'registry file is damaged'},
+                'consent': {'complete': False, 'error': 'consent ledger unreadable'},
+                'watcher': {'complete': False, 'error': 'service did not answer'}}
+    render_sources({'policy': {'automatic': None}, 'sources': [], 'sections': sections,
+                    'scope': {'workspace_id': None}, 'watcher': None, 'pending_unknown': False,
+                    'complete': False, 'needs_action': False})
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    workspaces, memory = lines.index('Workspaces'), lines.index('Agent memory')
+    assert lines[workspaces + 1] == '▲ Workspace list unavailable — registry file is damaged'
+    assert lines[memory + 1] == '▲ Agent memory connections unavailable — consent ledger unreadable'
+    # What no group owns comes before the groups.
+    assert lines.index('▲ Live updates unavailable — service did not answer') < workspaces
+    assert not any('Source list unavailable' in line or 'None' in line for line in lines)
+
+
+def test_a_file_listing_shows_no_agent_memory_and_live_updates_keep_their_heading(source_home, capsys):
+    from daecore.cli.commands.sources import render_sources
+
+    payload = build_sources_snapshot(workspace='Alpha', include_all=True)
+    assert all(row['kind'] == 'corpus' for row in payload['sources'])
+    payload['pending_unknown'] = True
+    render_sources(payload)
+    lines = capsys.readouterr().out.splitlines()
+    # The listing reads no agent memory, so it claims none.
+    assert 'Agent memory' not in lines and 'agent memory source' not in lines[-1]
+    assert lines.index('Live updates') < [n for n, line in enumerate(lines) if 'Pending updates' in line][0]
+    payload = build_sources_snapshot()
+    payload['pending_unknown'] = True
+    render_sources(payload)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines.index('Live updates') == [n for n, line in enumerate(lines) if 'Pending updates' in line][0] - 1
 
 
 def test_sources_say_when_a_missing_folder_leaves(capsys):
@@ -840,7 +932,7 @@ def test_doctor_and_sources_apply_the_same_file_and_folder_warnings(source_home,
         assert report['sections']['file_decisions']['complete'] and report['sources'][0]['decisions_error'] is None
         assert cmd_sources(Namespace(workspace='Alpha')) == (3 if warns else 0)
         screen = capsys.readouterr().out
-        assert 'Cannot list this folder' in screen and 'PermissionError' not in screen
+        assert 'cannot list this folder' in screen and 'PermissionError' not in screen
 
     stem = FOLDER_CHECK if kind == 'folder' else FILE_CHECK
     health = build_builtin_catalog().health_contracts[f'{stem}.health']
@@ -984,7 +1076,7 @@ def test_unlisted_folders_and_files_share_ten_places_with_their_exact_remainder(
         assert entry['kind'] == 'folder' and entry['since'] and not entry['needs_attention']
     assert cmd_sources(Namespace(workspace='Alpha')) == 3
     shown = ' '.join(capsys.readouterr().out.split())
-    assert 'Cannot list this folder since' in shown and '3 more' in shown
+    assert 'cannot list this folder since' in shown and '3 more' in shown
 
 
 def test_path_reports_the_winning_ignore_pattern_including_the_folder_it_pruned(source_home):
@@ -1098,7 +1190,7 @@ def test_path_shows_the_characters_the_decoder_replaced(source_home, capsys):
     # Shown when the one file is asked about, never as a problem.
     assert cmd_sources(Namespace(workspace='Alpha', path='encoding.txt')) == 0
     shown = ' '.join(capsys.readouterr().out.split())
-    assert 'Indexed' in shown and '3 unreadable characters replaced' in shown and 'damaged' not in shown
+    assert 'indexed' in shown and '3 unreadable characters replaced' in shown and 'damaged' not in shown
 
 
 def test_damaged_parts_a_reader_kept_are_named_in_one_phrase():

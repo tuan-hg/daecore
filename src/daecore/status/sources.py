@@ -120,7 +120,7 @@ def _decisions(rows, *, source_path, include_all, review, daemon_alive):
                 summary = file_ledger.read_workspace(conn, workspace_id)
                 if summary is None:
                     if visible:
-                        row['decisions_error'] = 'no workspace survey has been recorded'
+                        row['decisions_error'] = 'no file scan has been recorded for this workspace'
                     continue
                 limit = None if source_path or include_all else ATTENTION_LIMIT
                 files = file_ledger.file_decisions(conn, workspace_id, source_path=source_path, attention_limit=limit,
