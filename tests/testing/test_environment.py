@@ -4,12 +4,8 @@ from __future__ import annotations
 import subprocess
 import sys
 
-import pytest
-
 from daecore.relay_support.environment import child_environment
 from tests._helpers.processes import PROCESS_START
-
-pytestmark = pytest.mark.ci
 
 
 def test_child_cannot_select_the_real_os_credential_store():

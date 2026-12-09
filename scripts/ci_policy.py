@@ -11,7 +11,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FULL_JOBS = frozenset({'core-build', 'contracts', 'suite', 'package', 'release-checks'})
+FULL_JOBS = frozenset({'core-build', 'suite', 'package', 'release-checks'})
 # The job that gathers the released core's wheels. It runs only when the tree's
 # core is that release, so the gate expects it by the core preflight selected.
 LOCKED_CORE_JOB = 'locked-core'

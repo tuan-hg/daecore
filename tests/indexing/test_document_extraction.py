@@ -13,7 +13,7 @@ from daecore.documents.outline import explicit_text_outline
 from tests._helpers import extracted_documents as fixtures
 from tests._helpers.extracted_documents import decoded
 
-pytestmark = [pytest.mark.ci, pytest.mark.usefixtures('held_decoder')]
+pytestmark = pytest.mark.usefixtures('held_decoder')
 
 
 @pytest.mark.parametrize('suffix,unused_module', [('html', 'pypdfium2'), ('pdf', 'lxml.etree')])

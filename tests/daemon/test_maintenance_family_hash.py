@@ -10,8 +10,6 @@ import pytest
 
 from daecore.daemon.maintenance import identity
 
-pytestmark = pytest.mark.ci
-
 
 @pytest.fixture
 def capture_family(tmp_path, monkeypatch):

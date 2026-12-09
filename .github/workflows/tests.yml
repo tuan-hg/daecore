@@ -15,14 +15,12 @@ name: tests
 #               tested operating system.
 #   locked-core the wheels core.lock names, gathered and checked against its
 #               hashes, when the tree's core is that released core.
-#   contracts   on each of the three operating systems: the architecture,
-#               packaging and contract tests, the event semantic-convention
-#               contract, database failure regressions, and the smoke
-#               tests, on Python 3.14, the Python the runtime uses.
-#   suite       the whole test suite on Windows with the default Python
-#               (operator ruling, 2026-11-04). scripts/run_full_suite.py
-#               runs the main phase split by test file across four
-#               machines, and the timing-sensitive phase on a fifth.
+#   suite       the whole test suite on Linux, Windows and macOS, on
+#               Python 3.14, the Python the runtime uses (operator rulings,
+#               2026-11-04 and 2026-12-09). On each system
+#               scripts/run_full_suite.py runs the main phase split by test
+#               file across four machines, and the timing-sensitive phase on
+#               a fifth.
 #   package     the release custody bundle, built by the canonical builder.
 #   release-checks  the exact attested wheel installed on each platform and
 #               Python 3.12 to 3.15, from release-checks.yml: the launcher
@@ -37,7 +35,7 @@ name: tests
 # of this commit would ship. Otherwise they install this run's own build, and
 # the run carries a notice that the commit cannot be released as Daecore.
 #
-# In the preflight, contracts and suite jobs a test that fails is run once more
+# In the preflight and suite jobs a test that fails is run once more
 # alone, by scripts/ci_pytest.py. One that fails again fails the job. One that
 # passes alone is flaky and does not fail it: it shows as a warning on the run
 # and a line in the job's summary (operator ruling, 2026-12-03).
@@ -87,7 +85,7 @@ jobs:
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
     uses: ./.github/workflows/core-build.yml
     with:
-      # The operating systems the contracts job tests; keep the two lists equal.
+      # The operating systems the suite tests; keep the two lists equal.
       platforms: '["ubuntu-latest", "windows-latest", "macos-latest"]'
       artifact-retention-days: 1
 
@@ -164,7 +162,7 @@ jobs:
       - name: Third-party dependencies resolve on every supported Python
         if: steps.policy.outputs.coverage == 'light'
         # The repository-built core is verified in the full tier. Resolve the
-        # remaining closure for each Python the contracts job tests on Linux, so a
+        # remaining closure for each supported Python on Linux, so a
         # dependency that drops a supported version fails here, not after merging.
         run: |
           python scripts/ci_policy.py requirements > "$RUNNER_TEMP/dependencies.in"
@@ -216,84 +214,6 @@ jobs:
           path: locked-core/
           if-no-files-found: error
           retention-days: 1
-
-  contracts:
-    needs: [preflight, core-build, locked-core]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
-    name: contracts and smoke (${{ matrix.os }}, Python ${{ matrix.python }})
-    strategy:
-      fail-fast: false
-      matrix:
-        # The platforms the core-build job builds; keep the two lists equal.
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ['3.14']
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: ${{ matrix.python }}
-      - name: Use a Python that can load SQLite extensions
-        # The python.org macOS build that setup-python installs is compiled
-        # without loadable SQLite extensions, and the keyword index loads the
-        # compiled core as one. uv's managed build includes them.
-        if: runner.os == 'macOS'
-        run: |
-          python -m pip install --require-hashes -r src/daecore/_release/tools.lock
-          uv venv --seed --managed-python --python "${{ matrix.python }}" "$RUNNER_TEMP/python"
-          echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
-      - name: Download the locked core wheels
-        if: needs.preflight.outputs.core == 'locked'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: locked-core-wheels
-          path: locked-core
-      - name: Download this run's core wheels
-        if: needs.preflight.outputs.core != 'locked'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: core-${{ matrix.os }}
-          path: core-wheels
-      - name: Reuse downloaded distributions
-        # Keyed on the dependency declaration, with a prefix fallback so an
-        # edit to one requirement still reuses every unchanged download. One
-        # explicit directory serves every platform's uv.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-py${{ matrix.python }}-${{ hashFiles('pyproject.toml', '.github/ci-dev.lock', 'src/daecore/_release/runtime.lock') }}
-          restore-keys: uv-${{ runner.os }}-py${{ matrix.python }}-
-      - name: Install the compiled core and the collection dependencies
-        id: dependencies
-        env:
-          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
-          CORE: ${{ needs.preflight.outputs.core }}
-        # Marker filtering imports every test module before selecting contracts.
-        run: |
-          python -m pip install --require-hashes -r src/daecore/_release/tools.lock
-          python scripts/install_ci_tests.py --core "$CORE"
-      - name: The contract tests pass
-        # Selected by the `ci` marker rather than by path, so a test keeps its
-        # place here when a layout change moves it; tests/architecture and
-        # tests/packaging carry the marker by directory. The database
-        # regressions reuse the compiled core already installed in this job
-        # and need neither model files nor a real user's keystore.
-        run: python scripts/ci_pytest.py "$RUNNER_TEMP/pytest-reports/contracts" tests -m ci
-      - name: The smoke tests pass
-        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: python scripts/ci_pytest.py "$RUNNER_TEMP/pytest-reports/smoke" tests/ -m smoke
-      - name: Keep pytest failure evidence
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: pytest-contracts-${{ matrix.os }}-py${{ matrix.python }}
-          path: ${{ runner.temp }}/pytest-reports/
-          retention-days: 1
-          if-no-files-found: ignore
 
   suite:
     needs: [preflight, core-build, locked-core]
@@ -452,7 +372,7 @@ jobs:
     # upstream job fails. Only jobs deliberately omitted by the selected tier
     # or core may report skipped; every required job must succeed.
     if: always()
-    needs: [core-build, locked-core, preflight, contracts, suite, package, release-checks]
+    needs: [core-build, locked-core, preflight, suite, package, release-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -6,8 +6,6 @@ from daecore.eligibility import DiscoveredFile, ExcludedPath, consider_discovere
 from daecore.ignore_policy import WorkspaceIgnore
 from tests._helpers import extracted_documents as fixtures
 
-pytestmark = pytest.mark.ci
-
 
 @pytest.mark.parametrize('suffix', ['pdf', 'docx', 'pptx'])
 @pytest.mark.usefixtures('held_decoder')

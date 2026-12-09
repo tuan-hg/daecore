@@ -21,8 +21,6 @@ from daecore.storage.index.shared_generations import (
 from daecore.storage.index.shared_objects import SharedObjects
 from tests.storage.test_search_atoms import _put
 
-pytestmark = pytest.mark.ci
-
 KEY = b'g' * 32
 
 

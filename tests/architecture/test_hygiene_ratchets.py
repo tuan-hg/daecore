@@ -72,11 +72,6 @@ def test_file_size_observation():
         )
 
 
-def test_architecture_guards_carry_the_ci_marker(request):
-    """tests/architecture/conftest.py marks this whole directory for the per-push contracts job."""
-    assert request.node.get_closest_marker('ci') is not None
-
-
 def test_directory_placement():
     src_surfaces = {
         p.name for p in _census.SRC.iterdir()

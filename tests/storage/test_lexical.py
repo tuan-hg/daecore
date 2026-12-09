@@ -15,8 +15,6 @@ from daecore.storage.index import lexical
 from daecore.storage.index.connections import open_db, open_db_readonly
 from daecore.storage.index.errors import SchemaMismatchError
 
-pytestmark = pytest.mark.ci
-
 
 @pytest.fixture
 def catalog(tmp_path):

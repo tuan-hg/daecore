@@ -14,7 +14,6 @@ import pytest
 from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
 
 ROOT = Path(__file__).resolve().parents[2]
-pytestmark = pytest.mark.ci
 
 
 def _load_generator():

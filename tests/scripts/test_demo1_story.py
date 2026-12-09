@@ -10,11 +10,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
-import pytest
-
 from tests.cli.test_public_voice_contract import _FIRST_PERSON, _INTERNAL_STAGE_MARKER
-
-pytestmark = pytest.mark.ci
 
 ROOT = Path(__file__).resolve().parents[2]
 

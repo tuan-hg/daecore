@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = [pytest.mark.usefixtures("offline_store_replacement_authority"), pytest.mark.ci]
+pytestmark = pytest.mark.usefixtures("offline_store_replacement_authority")
 
 
 @pytest.mark.parametrize('interruption', [KeyboardInterrupt, SystemExit])

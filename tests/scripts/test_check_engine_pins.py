@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-pytestmark = pytest.mark.ci
 
 LISTING = (
     'aaaa000000000000000000000000000000000000\trefs/tags/v4.17.0\n'

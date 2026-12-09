@@ -844,7 +844,6 @@ def test_cmd_serve_accepts_only_the_matching_approved_install_start(
     assert uninstall_journal_path().exists()
 
 
-@pytest.mark.ci
 @pytest.mark.skipif(sys.platform != 'linux', reason='only Linux derives a start time from the boot time')
 def test_a_clock_correction_leaves_a_running_process_the_same(tmp_path, monkeypatch):
     pid = os.getpid()

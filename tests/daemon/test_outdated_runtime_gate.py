@@ -310,7 +310,6 @@ def test_manual_custom_pidfile_handoff_has_no_launcher_cancellation_owner(monkey
         child.wait(timeout=10)
 
 
-@pytest.mark.ci
 @pytest.mark.parametrize('phase', ['create', 'wait'])
 @pytest.mark.parametrize('error', [OSError, KeyboardInterrupt, RuntimeError])
 def test_manual_attempt_closes_on_spawn_or_wait_failure(monkeypatch, tmp_path, phase, error):

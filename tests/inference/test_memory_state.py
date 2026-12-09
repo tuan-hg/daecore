@@ -62,7 +62,6 @@ def test_reused_pid_does_not_keep_a_dead_footprint():
     assert MEMORY_BUDGET.snapshot()['devices'] == {}
 
 
-@pytest.mark.ci
 @pytest.mark.parametrize('record', ['footprint', 'estimate'])
 @pytest.mark.skipif(sys.platform != 'linux', reason='only Linux derives a start time from the boot time')
 def test_a_clock_correction_keeps_another_living_process_records(record, tmp_path, monkeypatch):
@@ -84,7 +83,6 @@ def test_a_clock_correction_keeps_another_living_process_records(record, tmp_pat
         other.wait(timeout=10)
 
 
-@pytest.mark.ci
 def test_status_finds_the_gpu_memory_its_own_service_recorded(tmp_path):
     from daecore.status.process_memory import measure_process_memory
 
@@ -179,8 +177,6 @@ def test_two_processes_share_footprints_and_dead_owners_are_pruned(tmp_path):
             proc.wait(timeout=5)
             proc.stdout.close()
             proc.stderr.close()
-
-
 
 
 def test_unverifiable_identity_loses_credit_on_every_device(monkeypatch):

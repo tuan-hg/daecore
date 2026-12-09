@@ -11,7 +11,6 @@ from daecore.config import AUTHORITY_SCHEMA_VERSION, parse_authority_document
 from daecore.setup.cli import parse_args as parse_setup_args
 
 ROOT = Path(__file__).resolve().parents[2]
-pytestmark = pytest.mark.ci
 
 
 @pytest.mark.parametrize(('relative', 'install'), [

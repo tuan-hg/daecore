@@ -545,7 +545,6 @@ def test_query_schema_v2_rejects_missing_channel_status_and_ambiguous_rows() -> 
     ]
 
 
-@pytest.mark.ci
 def test_current_event_writers_pass_whole_home_verification(
     tmp_path, monkeypatch,
 ) -> None:

@@ -13,8 +13,6 @@ from tests.memory.test_projection_outbox import (  # noqa: F401 -- fixture close
     _record,
 )
 
-pytestmark = pytest.mark.ci
-
 
 @pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize('error', [

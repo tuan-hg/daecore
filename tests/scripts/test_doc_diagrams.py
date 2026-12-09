@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-pytestmark = pytest.mark.ci
 
 # `tools/` is not a package, so import the generator by its file.
 _spec = importlib.util.spec_from_file_location('render_doc_diagrams', ROOT / 'tools/render_doc_diagrams.py')

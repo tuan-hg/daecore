@@ -15,8 +15,6 @@ from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import no_window_kwargs
 from tests._helpers.handoffs import capture_handoffs
 
-pytestmark = pytest.mark.ci
-
 
 def test_owner_proof_survives_intended_children_but_not_lock_release(monkeypatch):
     path = update_ownership.update_lock_path()

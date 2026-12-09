@@ -12,8 +12,6 @@ import pytest
 from daecore.relay_support import environment
 from tests.relay._support import load_relay
 
-pytestmark = pytest.mark.ci
-
 
 class ReachedBoundary(BaseException):
     pass

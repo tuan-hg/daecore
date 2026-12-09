@@ -4,8 +4,6 @@ import importlib.util
 
 import pytest
 
-pytestmark = pytest.mark.ci
-
 
 def _catalog_refs(catalog):
     refs = {item.ref for item in catalog.surface_ownership}

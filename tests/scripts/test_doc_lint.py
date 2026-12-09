@@ -4,13 +4,9 @@ import importlib.util
 import sys
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[2]
 DOC_LINT_PATH = ROOT / 'scripts' / 'doc_lint.py'
 
-
-pytestmark = pytest.mark.ci
 
 def _load_doc_lint():
     spec = importlib.util.spec_from_file_location('doc_lint', DOC_LINT_PATH)

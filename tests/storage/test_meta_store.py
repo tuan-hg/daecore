@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-pytestmark = [pytest.mark.usefixtures('canonical_store_authority'), pytest.mark.ci]
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 class MetaStoreTests:

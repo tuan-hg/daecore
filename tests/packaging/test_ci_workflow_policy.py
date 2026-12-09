@@ -16,11 +16,9 @@ should be read as evidence that any platform passed.
 """
 from __future__ import annotations
 
-import ast
 import re
 import sys
 import tomllib
-from fnmatch import fnmatchcase
 from pathlib import Path
 
 import check_launcher
@@ -232,7 +230,6 @@ def test_verification_artifacts_expire_after_the_job_handoff(test_workflow, core
 def test_pytest_jobs_upload_their_own_reports_on_failure(test_workflow):
     for name, artifact, reports in (
         ('preflight', 'pytest-preflight', ('preflight',)),
-        ('contracts', 'pytest-contracts-${{ matrix.os }}-py${{ matrix.python }}', ('contracts', 'smoke')),
         ('suite', 'pytest-suite-${{ matrix.os }}-${{ matrix.part }}', ()),
     ):
         steps = test_workflow['jobs'][name]['steps']
@@ -279,22 +276,22 @@ def test_the_test_install_refuses_a_core_it_was_not_told(monkeypatch, arguments)
 def test_test_jobs_install_the_core_that_preflight_selected(test_workflow) -> None:
     """With the released core, the tests run what a release of the commit would ship.
 
-    Each job downloads exactly one core: the wheels core.lock names when
+    The suite downloads exactly one core: the wheels core.lock names when
     preflight selected them, and this run's own build otherwise.
     """
     selected = 'needs.preflight.outputs.core'
+    built = 'core-${{ matrix.os }}'
     assert test_workflow['jobs']['preflight']['outputs']['core'] == '${{ steps.policy.outputs.core }}'
-    for name, built in (('contracts', 'core-${{ matrix.os }}'), ('suite', 'core-${{ matrix.os }}')):
-        steps = test_workflow['jobs'][name]['steps']
-        downloads = {step['with']['name']: step for step in steps if 'download-artifact' in str(step.get('uses', ''))}
-        assert set(downloads) == {'locked-core-wheels', built}, name
-        assert downloads['locked-core-wheels']['if'] == f"{selected} == 'locked'"
-        assert downloads['locked-core-wheels']['with']['path'] == 'locked-core'
-        assert downloads[built]['if'] == f"{selected} != 'locked'"
-        assert downloads[built]['with']['path'] == 'core-wheels'
-        install = steps[_index(steps, run='scripts/install_ci_tests.py')]
-        assert 'python scripts/install_ci_tests.py --core "$CORE"' in install['run']
-        assert install['env']['CORE'] == '${{ ' + selected + ' }}'
+    steps = test_workflow['jobs']['suite']['steps']
+    downloads = {step['with']['name']: step for step in steps if 'download-artifact' in str(step.get('uses', ''))}
+    assert set(downloads) == {'locked-core-wheels', built}
+    assert downloads['locked-core-wheels']['if'] == f"{selected} == 'locked'"
+    assert downloads['locked-core-wheels']['with']['path'] == 'locked-core'
+    assert downloads[built]['if'] == f"{selected} != 'locked'"
+    assert downloads[built]['with']['path'] == 'core-wheels'
+    install = steps[_index(steps, run='scripts/install_ci_tests.py')]
+    assert 'python scripts/install_ci_tests.py --core "$CORE"' in install['run']
+    assert install['env']['CORE'] == '${{ ' + selected + ' }}'
 
 
 def test_every_downloaded_custody_bundle_is_verified_before_use(release_checks_workflow, publish_workflow) -> None:
@@ -385,21 +382,20 @@ def test_installed_document_check_refuses_a_foreign_source_checkout(tmp_path, in
 # --- The per-push tier -------------------------------------------------------
 
 def test_every_push_tests_every_platform_and_the_whole_suite(test_workflow) -> None:
-    """Every push proves the contracts on each tested platform and the whole
-    suite on each system it has passed on, in shards that together leave
-    nothing out.
+    """Every push runs the whole suite on each tested system, in shards that
+    together leave nothing out.
 
     Windows and macOS joined Linux on every push by operator ruling on
-    2026-10-28, though their minutes bill at a multiple of the Linux rate, and
-    the whole suite replaced its nightly run by ruling on 2026-11-04. It ran on
-    Windows alone until Linux passed it twice in a row on 2026-12-09.
+    2026-10-28, and the whole suite replaced its nightly run by ruling on
+    2026-11-04. It ran on Windows alone until Linux and then macOS each passed
+    it twice in a row on 2026-12-09; the contracts job, which repeated part of
+    it on each system, was removed then.
     """
     assert set(test_workflow['on']) == {'push', 'pull_request', 'schedule', 'workflow_dispatch'}
     assert test_workflow['on']['schedule'] == [{'cron': '0 6 * * 1'}]
     assert not (WORKFLOWS / 'full-suite.yml').exists(), 'the whole suite runs in the per-push workflow'
     jobs = test_workflow['jobs']
-    assert set(jobs) == {'core-build', 'locked-core', 'preflight', 'contracts', 'suite', 'package',
-                         'release-checks', 'ci-gate'}
+    assert set(jobs) == {'core-build', 'locked-core', 'preflight', 'suite', 'package', 'release-checks', 'ci-gate'}
     suite = jobs['suite']
     assert suite['runs-on'] == '${{ matrix.os }}'
     assert suite['strategy']['fail-fast'] is False
@@ -408,13 +404,8 @@ def test_every_push_tests_every_platform_and_the_whole_suite(test_workflow) -> N
         *(f'--phases main --shard {shard}/4' for shard in range(1, 5)), '--phases perf',
     ]
     assert '--workers "$WORKERS" ${{ matrix.arguments }}' in _runs(test_workflow, 'suite')
-    contracts = jobs['contracts']
-    assert contracts['runs-on'] == '${{ matrix.os }}'
-    assert contracts['strategy'] == {'fail-fast': False, 'matrix': {
-        'os': TESTED_PLATFORMS, 'python': [DEFAULT_PYTHON],
-    }}
     for name, job in jobs.items():
-        if 'uses' in job or name in {'contracts', 'suite'}:
+        if 'uses' in job or name == 'suite':
             continue
         assert job['runs-on'] == 'ubuntu-latest', name
         assert 'strategy' not in job, name
@@ -439,8 +430,8 @@ def test_ci_proves_the_python_every_installation_runs_on(test_workflow, release_
         mark in str(step.get('run', '')) for mark in ('runtime.lock', 'core/smoke.py', 'check_document_formats.py'))]
     assert len(runtime_only) == 3
     assert all(step['if'] == f"matrix.python == '{DEFAULT_PYTHON}'" for step in runtime_only)
-    assert installed(test_workflow['jobs']['contracts']['steps']) == '${{ matrix.python }}'
-    assert '--managed-python --python "${{ matrix.python }}"' in _runs(test_workflow, 'contracts')
+    # The python.org macOS build cannot load SQLite extensions, and the keyword index is one.
+    assert f'--managed-python --python {DEFAULT_PYTHON}' in _runs(test_workflow, 'suite')
     pinned = (REPO / 'src/daecore/_release/python-version').read_text(encoding='utf-8').strip()
     assert pinned.rpartition('.')[0] == DEFAULT_PYTHON
     for guide in ('README.md', 'docs/quickstart.md'):
@@ -457,7 +448,6 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
         'core-build': {'preflight'},
         'package': {'preflight'},
         'locked-core': {'preflight'},
-        'contracts': {'preflight', 'core-build', 'locked-core'},
         'suite': {'preflight', 'core-build', 'locked-core'},
         'release-checks': {'preflight', 'package', 'core-build', 'locked-core'},
     }
@@ -468,7 +458,7 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
     }
     assert coupled == allowed, coupled
     selected = "!cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full'"
-    for name in ('core-build', 'package', 'contracts', 'suite'):
+    for name in ('core-build', 'package', 'suite'):
         assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + ' }}'
     # Each condition holds a status function, so the job that gathers the locked
     # core may be skipped without skipping the jobs that name it.
@@ -476,11 +466,6 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
         '${{ ' + selected + " && needs.package.result == 'success' }}")
     assert ' '.join(test_workflow['jobs']['locked-core']['if'].split()) == (
         '${{ ' + selected + " && needs.preflight.outputs.core == 'locked' }}")
-    steps = test_workflow['jobs']['contracts']['steps']
-    install = steps[_index(steps, run='scripts/install_ci_tests.py')]
-    smoke = steps[_index(steps, run='-m smoke')]
-    assert install['id'] == 'dependencies'
-    assert smoke['if'] == "${{ !cancelled() && steps.dependencies.outcome == 'success' }}"
 
 
 def test_a_single_stable_aggregator_reports_the_verdict(test_workflow) -> None:
@@ -602,160 +587,10 @@ def test_preflight_runs_metadata_checks_and_resolves_only_the_light_tier(test_wo
     assert f"for python in {' '.join(sorted(SUPPORTED_PYTHONS))}; do" in resolution['run']
 
 
-def test_the_contract_job_installs_only_what_collection_needs(test_workflow) -> None:
-    """Marker filtering happens after collection, so every test module is
-    imported here, and this job installs no research packages."""
-    body = _runs(test_workflow, 'contracts')
-    assert 'python scripts/install_ci_tests.py' in body
-    for absent in ('torch', 'download.pytorch.org'):
-        assert absent not in body, f'the contracts job still installs {absent}'
-    # The contract selection is a marker, so a test keeps its CI coverage when
-    # a layout change moves it.
-    assert re.search(r'ci_pytest\.py "\$RUNNER_TEMP/pytest-reports/contracts" tests -m ci\b', body)
-    assert 'daecore verify' not in body and 'tests/fixtures/event-home' not in body
-    assert re.search(r'ci_pytest\.py "\$RUNNER_TEMP/pytest-reports/smoke" tests/ -m smoke\b', body)
-
-
-# Test modules outside tests/architecture and tests/packaging that the
-# contracts job selects through their own `pytest.mark.ci`, by file name so a
-# move keeps them: a lost mark would silently drop them from every push.
-CI_MARKED_MODULES = frozenset({
-    'test_backup_encrypted_cleanup.py',
-    'test_check_doc_links.py',
-    'test_check_engine_pins.py',
-    'test_contracts_catalog.py',
-    'test_corpus_date.py',
-    'test_labeler.py',
-    'test_demo1_story.py',
-    'test_dense_codes.py',
-    'test_diagnostics.py',
-    'test_discovered_documents.py',
-    'test_doc_diagrams.py',
-    'test_doc_lint.py',
-    'test_document_extraction.py',
-    'test_document_extraction_build.py',
-    'test_durable_file.py',
-    'test_encrypted_open.py',
-    'test_encrypted_schema.py',
-    'test_entry_capture.py',
-    'test_entry_containment.py',
-    'test_environment.py',
-    'test_gen_env_vars_doc.py',
-    'test_gen_mcp_doc.py',
-    'test_gen_settings_doc.py',
-    'test_generated_reference.py',
-    'test_handoff_environment.py',
-    'test_lexical.py',
-    'test_maintenance_family_hash.py',
-    'test_meta_store.py',
-    'test_outdated_runtime_gate.py',
-    'test_projection_outbox_retry_policy.py',
-    'test_projection_transactions.py',
-    'test_public_voice_contract.py',
-    'test_reader_admission.py',
-    'test_repeatable_install_recipe.py',
-    'test_runtime_custody.py',
-    'test_search_atoms.py',
-    'test_semconv.py',
-    'test_setup_render_relay_stability.py',
-    'test_shared_generations.py',
-    'test_sqlite_identity.py',
-    'test_subprocess_policies.py',
-    'test_update_convergence.py',
-    'test_execution_state.py',
-    'test_lifecycle_gate.py',
-    'test_memory_state.py',
-    'test_process_memory.py',
-})
-
-
-def _is_ci_mark(node: ast.AST) -> bool:
-    if isinstance(node, ast.Call):
-        node = node.func
-    return isinstance(node, ast.Attribute) and ast.unparse(node) == 'pytest.mark.ci'
-
-
-def _applies_ci_mark(tree: ast.Module) -> bool:
-    """True where pytest applies ``pytest.mark.ci``: ``pytestmark`` or a test's decorator.
-
-    A mark bound to any other name, or decorating a helper, selects nothing.
-    """
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            targets, value = node.targets, node.value
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            targets, value = [node.target], node.value
-        else:
-            continue
-        if any(isinstance(target, ast.Name) and target.id == 'pytestmark' for target in targets):
-            marks = value.elts if isinstance(value, ast.List | ast.Tuple) else [value]
-            if any(_is_ci_mark(mark) for mark in marks):
-                return True
-    classes = [node for node in tree.body if isinstance(node, ast.ClassDef)
-               and any(fnmatchcase(node.name, pattern) for pattern in PYTEST_CLASS_PATTERNS)]
-    tests = [
-        node for scope in (tree.body, *(cls.body for cls in classes)) for node in scope
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name.startswith('test')
-    ]
-    return any(_is_ci_mark(decorator) for test in (*classes, *tests) for decorator in test.decorator_list)
-
-
-@pytest.mark.parametrize(('source', 'applied'), [
-    ('import pytest\npytestmark = pytest.mark.ci\n', True),
-    ("import pytest\npytestmark = [pytest.mark.usefixtures('x'), pytest.mark.ci]\n", True),
-    ('import pytest\npytestmark: list = [pytest.mark.ci]\n', True),
-    ('import pytest\n@pytest.mark.ci\ndef test_one():\n    pass\n', True),
-    ('import pytest\nclass TestGroup:\n    @pytest.mark.ci\n    def test_one(self):\n        pass\n', True),
-    ('import pytest\n@pytest.mark.ci\nclass TestGroup:\n    def test_one(self):\n        pass\n', True),
-    ('import pytest\nclass GroupTests:\n    @pytest.mark.ci\n    def test_one(self):\n        pass\n', True),
-    ('import pytest\n@pytest.mark.ci\nclass GroupTests:\n    def test_one(self):\n        pass\n', True),
-    ('import pytest\npytestmark = pytest.mark.ci()\n', True),
-    ('import pytest\n@pytest.mark.ci()\ndef test_one():\n    pass\n', True),
-    ('import pytest\nmarks = pytest.mark.ci\n', False),
-    ('import pytest\n@pytest.mark.ci\ndef helper():\n    pass\n', False),
-    ('import pytest\n@pytest.mark.ci\nclass Helper:\n    def test_one(self):\n        pass\n', False),
-], ids=['pytestmark', 'pytestmark-list', 'annotated', 'test', 'test-method', 'test-class',
-        'suffix-method', 'suffix-class', 'pytestmark-call', 'decorator-call', 'other-name', 'helper', 'helper-class'])
-def test_a_ci_mark_counts_only_where_pytest_applies_it(source, applied) -> None:
-    assert _applies_ci_mark(ast.parse(source)) is applied
-
-
-def test_the_contract_modules_keep_their_ci_mark() -> None:
-    marked_directories = {REPO / 'tests' / 'architecture', REPO / 'tests' / 'packaging'}
-    marked = set()
-    for path in (REPO / 'tests').rglob('test_*.py'):
-        if marked_directories.intersection(path.parents) or '__pycache__' in path.parts:
-            continue
-        text = path.read_text(encoding='utf-8')
-        if 'mark.ci' in text and _applies_ci_mark(ast.parse(text)):
-            marked.add(path.name)
-    assert marked == CI_MARKED_MODULES
-
-
-@pytest.mark.parametrize(('module', 'test_name'), [
-    ('observability/test_semconv.py', 'test_current_event_writers_pass_whole_home_verification'),
-    ('retrieval/test_corpus_date.py', 'test_real_git_preserves_exact_special_filenames'),
-    ('core/test_subprocess_policies.py', 'test_capture_cancellation_cleans_group_after_leader_exit'),
-])
-def test_named_event_and_platform_contracts_run_in_ci(module, test_name) -> None:
-    tree = ast.parse((REPO / 'tests' / module).read_text(encoding='utf-8'))
-    contract = next(
-        node for node in tree.body
-        if isinstance(node, ast.FunctionDef)
-        and node.name == test_name
-    )
-    assert 'pytest.mark.ci' in {ast.unparse(decorator) for decorator in contract.decorator_list}
-
-
-def test_packaging_tests_carry_the_ci_marker(request) -> None:
-    """tests/packaging/conftest.py marks this whole directory for the contracts job."""
-    assert request.node.get_closest_marker('ci') is not None
-
-
 def test_core_builds_every_tested_platform(test_workflow, core_build_workflow) -> None:
-    """Every push builds the compiled core for exactly the platforms the
-    contracts job tests, and every platform by default, which is what a
-    release calls.
+    """Every push builds the compiled core for exactly the systems the whole
+    suite runs on, and every platform by default, which is what a release
+    calls.
 
     Until 2026-10-28 a push built Windows only when core sources changed.
     Now every tested platform needs its wheel on every push; wheels are cached
@@ -764,6 +599,7 @@ def test_core_builds_every_tested_platform(test_workflow, core_build_workflow) -
     core = test_workflow['jobs']['core-build']
     assert core['uses'] == './.github/workflows/core-build.yml'
     assert yaml.safe_load(core['with']['platforms']) == TESTED_PLATFORMS
+    assert set(TESTED_PLATFORMS) == set(SUITE_PLATFORMS)
     assert core['needs'] == 'preflight'
     platforms = core_build_workflow['on']['workflow_call']['inputs']['platforms']
     assert yaml.safe_load(platforms['default']) == ALL_PLATFORMS

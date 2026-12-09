@@ -7,8 +7,6 @@ from daecore.storage.index import chunk_projection, connections, vector_encoding
 from daecore.storage.index.payloads import payloads
 from daecore.storage.index.search_atoms import replace_chunk_vector
 
-pytestmark = pytest.mark.ci
-
 
 @pytest.fixture
 def index(tmp_path):

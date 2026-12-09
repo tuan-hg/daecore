@@ -22,7 +22,7 @@ from tests._helpers.watching import apply_file_turn
 from tests._helpers.workspace_registry import register_workspace
 from tests.indexing.test_source_documents import _build, _documents
 
-pytestmark = [pytest.mark.ci, pytest.mark.usefixtures('held_decoder', 'index_and_store_write_authority', 'model_free_release')]
+pytestmark = pytest.mark.usefixtures('held_decoder', 'index_and_store_write_authority', 'model_free_release')
 
 
 @pytest.fixture

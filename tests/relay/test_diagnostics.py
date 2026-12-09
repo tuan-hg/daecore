@@ -111,7 +111,6 @@ def test_bounded_note_thread_failure_releases_ownership_for_a_later_note(tmp_pat
     assert (tmp_path / 'notes.txt').read_text(encoding='utf-8').endswith('recovered\n')
 
 
-@pytest.mark.ci
 @pytest.mark.parametrize('artifact', [False, True], ids=['source', 'bundle'])
 @pytest.mark.parametrize('stage', ['worker', 'bootstrap'])
 def test_bounded_note_close_failure_allows_a_later_note(tmp_path, monkeypatch, artifact, stage):

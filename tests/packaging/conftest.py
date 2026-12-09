@@ -38,17 +38,6 @@ def _load(name: str, path: Path):
     return module
 
 
-_HERE = Path(__file__).resolve().parent
-
-
-@pytest.hookimpl(tryfirst=True)
-def pytest_collection_modifyitems(items):
-    """Every packaging test runs in the per-push CI contracts job."""
-    for item in items:
-        if item.path.resolve().is_relative_to(_HERE):
-            item.add_marker(pytest.mark.ci)
-
-
 @pytest.fixture(scope='session')
 def build_release():
     """The release builder, loaded once per session."""

@@ -3,8 +3,6 @@ import argparse
 import importlib.util
 from pathlib import Path
 
-import pytest
-
 from daecore.cli.parser.builder import build_parser
 from daecore.cli.parser.surface import CommandRoute, RouteKind, advanced_routes, command_routes
 from daecore.cli.parser.visibility import VisibilityClass
@@ -14,8 +12,6 @@ _spec = importlib.util.spec_from_file_location('gen_cli_doc', Path(__file__).res
 gen_cli_doc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gen_cli_doc)
 
-
-pytestmark = pytest.mark.ci
 
 def test_every_example_has_its_own_copy_block():
     """Copying one example must not also copy the next, such as a preview and the command it previews."""

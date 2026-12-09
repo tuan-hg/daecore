@@ -19,7 +19,7 @@ from daecore.sqlite_identity import DatabaseIntegrityError
 from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._helpers.memory_store import store_config
 
-pytestmark = [pytest.mark.usefixtures("canonical_store_authority"), pytest.mark.ci]
+pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
 
 def _connection() -> sqlite3.Connection:

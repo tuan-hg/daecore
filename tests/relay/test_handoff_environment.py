@@ -15,8 +15,6 @@ from daecore.relay_support import environment, spawn_tracking
 from tests._helpers.handoffs import capture_handoffs, register_current_receiver
 from tests.relay._support import load_relay
 
-pytestmark = pytest.mark.ci
-
 
 @pytest.mark.parametrize('owner', ['source', 'relay', 'seed'])
 def test_copier_keeps_host_and_test_configuration_without_mutating_input(owner):

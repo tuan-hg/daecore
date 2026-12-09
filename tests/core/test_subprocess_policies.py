@@ -82,7 +82,6 @@ def _alive(process) -> bool:
         return False
 
 
-@pytest.mark.ci
 @pytest.mark.skipif(os.name != 'posix', reason='Real POSIX process-group custody')
 def test_capture_cancellation_cleans_group_after_leader_exit(tmp_path, monkeypatch):
     import time

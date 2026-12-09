@@ -701,7 +701,6 @@ def test_cached_commit_date_still_needs_a_head_check_after_status(tmp_path, monk
 
 
 @_real_git
-@pytest.mark.ci
 def test_real_git_preserves_exact_special_filenames(tmp_path):
     names = ['café.md', ' spaces .md']
     if os.name != 'nt':

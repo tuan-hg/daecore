@@ -3,14 +3,10 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-import pytest
-
 from daecore import envconf
 
 ROOT = Path(__file__).resolve().parents[2]
 
-
-pytestmark = pytest.mark.ci
 
 def _load_generator():
     spec = importlib.util.spec_from_file_location('gen_env_vars_doc', ROOT / 'scripts' / 'gen_env_vars_doc.py')

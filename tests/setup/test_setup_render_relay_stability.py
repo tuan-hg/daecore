@@ -57,7 +57,6 @@ class RendererEmitsStablePathTests:
         assert 'runtime/daecore-' not in rendered_arg
         assert '+src' not in rendered_arg
 
-    @pytest.mark.ci
     def test_daecore_cli_prefers_seed_venv_under_a_versioned_runtime(self, monkeypatch, tmp_path):
         """`DAECORE_CLI` must not bake the versioned runtime's own console
         script either -- it too dangles once that runtime is GC'd. When the

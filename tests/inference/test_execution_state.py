@@ -60,14 +60,12 @@ def test_unreferenced_queue_state_still_releases_its_handles(tmp_path):
     assert reference() is None and mapping.closed
 
 
-@pytest.mark.ci
 def test_the_queue_names_a_process_the_way_its_peers_check_it(tmp_path):
     from daecore.inference._execution_state import ExecutionState
 
     assert ExecutionState(tmp_path / 'queue').identity == [os.getpid(), process_start_mark(psutil.Process())]
 
 
-@pytest.mark.ci
 @pytest.mark.skipif(sys.platform != 'linux', reason='only Linux derives a start time from the boot time')
 def test_a_clock_correction_keeps_a_living_queue_owner(tmp_path, monkeypatch):
     from daecore.inference._execution_state import ExecutionState

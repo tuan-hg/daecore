@@ -14,7 +14,7 @@ from daecore.memory.store import MemoryStore
 from tests._helpers.classification import FakeClassifier, label_owed, use_classifier
 from tests._helpers.memory_store import store_config
 
-pytestmark = [pytest.mark.ci, pytest.mark.usefixtures('checked_daecore_home', 'canonical_store_authority')]
+pytestmark = pytest.mark.usefixtures('checked_daecore_home', 'canonical_store_authority')
 
 
 @pytest.fixture
@@ -319,7 +319,6 @@ def test_one_process_labels_at_a_time():
         assert again
 
 
-
 def test_a_lease_fault_shows_in_status_and_the_worker_keeps_going(store, monkeypatch):
     import errno
     import time
@@ -384,7 +383,6 @@ def test_background_service_reports_owed_work_and_wakes_for_new_text(store, monk
     finally:
         service.stop()
     assert classifier.released == 1
-
 
 
 def test_update_progress_reads_debt_without_loading_a_classifier(tmp_path, monkeypatch, capsys):

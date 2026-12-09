@@ -81,7 +81,6 @@ def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start
             child.wait()
 
 
-@pytest.mark.ci
 @pytest.mark.skipif(sys.platform != 'linux', reason='only Linux derives a start time from the boot time')
 def test_a_clock_correction_leaves_the_service_counted(tmp_path, monkeypatch):
     # The service records the time moments after its process began.

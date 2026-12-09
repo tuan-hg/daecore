@@ -720,10 +720,6 @@ def test_a_fitting_scan_clears_blocked_and_the_miss_stays_counted(native_text_se
     assert fitting['capacity_bytes'] == dense.DENSE_CACHE_BYTES
 
 
-
-
-
-
 def test_code_retirement_looks_a_text_up_across_scopes_without_a_partition_scan(native_text_searcher):
     conn = native_text_searcher.conn
     _put(native_text_searcher, 'a.md', 'indexed retirement')
@@ -787,7 +783,6 @@ def test_combined_capacity_includes_the_keyword_reader_once(native_text_searcher
     assert snapshot['blocked'] is True and snapshot['budget_misses'] == 1
 
 
-@pytest.mark.ci
 @pytest.mark.parametrize('rows,forms', [(1, 1), (7, 3), (2048, 1), (2049, 3), (70_000, 3)])
 def test_native_sweep_matches_the_array_chain_bit_for_bit(rows, forms):
     rng = np.random.default_rng(rows * 7 + forms)
@@ -801,7 +796,6 @@ def test_native_sweep_matches_the_array_chain_bit_for_bit(rows, forms):
     assert np.array_equal(actual, expected)
 
 
-@pytest.mark.ci
 def test_native_sweep_refuses_a_ragged_or_misaligned_buffer():
     matrix = np.zeros((3, 12), '<u8')
     threads = dense.sweep_threads()
@@ -813,7 +807,6 @@ def test_native_sweep_refuses_a_ragged_or_misaligned_buffer():
         native.hamming_distances(matrix, np.zeros((1, 12), '<u8'), 96, 0)
 
 
-@pytest.mark.ci
 def test_native_sweep_refuses_buffers_that_can_change_while_the_interpreter_is_released():
     # A read-only view is still mutable through another alias of its owner.
     mutable = bytearray(8)
@@ -823,7 +816,6 @@ def test_native_sweep_refuses_buffers_that_can_change_while_the_interpreter_is_r
     assert native.load().hamming_distances(bytes(8), 8, bytes(8), 1) == bytes(8)
 
 
-@pytest.mark.ci
 def test_sweep_borrows_a_whole_immutable_block_and_copies_only_other_views(monkeypatch):
     data = bytes(range(64))
     matrix = np.frombuffer(data, dtype='<u8').reshape(4, 2)
@@ -843,7 +835,6 @@ def test_sweep_borrows_a_whole_immutable_block_and_copies_only_other_views(monke
     assert all(isinstance(value, bytes) for value in received)
 
 
-@pytest.mark.ci
 def test_sweep_thread_policy_honours_the_override_and_a_physical_core_floor(monkeypatch):
     monkeypatch.setenv('DAECORE_SEARCH_THREADS', '3')
     assert dense.sweep_threads() == 3

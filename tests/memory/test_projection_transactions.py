@@ -7,7 +7,7 @@ from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.storage.database import open_encrypted_db
 from tests.memory.test_projection_outbox import _event, _record
 
-pytestmark = [pytest.mark.usefixtures('canonical_store_authority'), pytest.mark.ci]
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 class _CommitFault:

@@ -5,10 +5,6 @@ import os
 import re
 from pathlib import Path
 
-import pytest
-
-pytestmark = pytest.mark.ci
-
 _FIRST_PERSON = re.compile(
     r'\b(?:I|we|our|us|me|my)\b|\bthe maintainer\b',
     re.IGNORECASE,

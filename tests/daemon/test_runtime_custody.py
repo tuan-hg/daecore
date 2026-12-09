@@ -549,7 +549,6 @@ class SeedLauncherTests:
         assert status.seed_venv == seed
         assert status.current is True
 
-    @pytest.mark.ci
     @pytest.mark.parametrize('damage', ['missing', 'unreadable', 'wrong-owner', OSError, ValueError, RuntimeError])
     def test_direct_seed_recognition_preserves_wrapper_faults(self, tmp_path, monkeypatch, damage):
         seed = tmp_path / 'seed'
@@ -586,7 +585,6 @@ class SeedLauncherTests:
         with pytest.raises(runtime.RuntimeCustodyError, match='does not belong|unreadable'):
             runtime.publish_seed_launcher(target)
 
-    @pytest.mark.ci
     @pytest.mark.parametrize('name', ['seed with spaces', 'seed-' + 's' * 50])
     def test_distlib_shell_trampoline_names_its_python_owner(self, tmp_path, name):
         seed = tmp_path / name
@@ -599,7 +597,6 @@ class SeedLauncherTests:
         assert status.seed_venv == seed
         assert status.current
 
-    @pytest.mark.ci
     @pytest.mark.parametrize('body', [
         b"#!/bin/sh\n", b"#!/bin/sh\nexec python\n' '''\n",
         b"#!/bin/sh\n'''exec' \"broken \"$0\" \"$@\"\n' '''\n",

@@ -16,8 +16,6 @@ import pytest
 
 from tests._helpers.processes import PROCESS_START
 
-pytestmark = pytest.mark.ci
-
 
 def test_projection_writer_prepares_its_repeated_inserts_once(tmp_path):
     from daecore.memory.index_projection import project_selected

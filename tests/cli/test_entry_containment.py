@@ -143,7 +143,6 @@ def test_poisoned_seed_is_contained(tmp_path, spelling, case, reexec):
         ]
 
 
-@pytest.mark.ci
 @pytest.mark.parametrize('spelling', ['daecore', 'daecore-mcp'])
 @pytest.mark.parametrize('foreign', ['seed/site-packages', 'checkout/src'])
 @pytest.mark.parametrize('fallback', [False, True])
