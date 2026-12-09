@@ -363,13 +363,14 @@ def _hold_index_lease(seconds):
     taken = threading.Event()
 
     def hold():
-        with generation_lease(get_context().memory_store().correction_index_path):
+        # The test's own saves can leave the search updater holding the lease: take it when it is free.
+        with generation_lease(get_context().memory_store().correction_index_path, wait_seconds=30):
             taken.set()
             time.sleep(seconds)
 
     holder = threading.Thread(target=hold, name='test-index-holder')
     holder.start()
-    assert taken.wait(5)
+    assert taken.wait(35)
     return holder
 
 
