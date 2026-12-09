@@ -33,6 +33,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -790,6 +791,21 @@ def _is_fs_link(path: Path) -> bool:
     return file_probe.path_is_symlink(path) or file_probe.path_is_junction(path)
 
 
+def _same_entry(entry: Path, named: Path) -> bool:
+    """Whether ``entry`` is the file or folder Daecore opens as ``named``.
+
+    Windows resolves a path to its name's case on disk, so resolved paths compare there. Elsewhere a
+    resolved path keeps the case it was given, and on a case-insensitive macOS volume a folder named in
+    another case is still the one Daecore opens, so file identity decides.
+    """
+    if entry.resolve() == named.resolve():
+        return True
+    if os.name == 'nt':
+        return False
+    entry_stat, named_stat = file_probe.path_stat(entry), file_probe.path_stat(named)
+    return entry_stat is not None and named_stat is not None and os.path.samestat(entry_stat, named_stat)
+
+
 def _remove_path(path: Path, *, dry_run: bool, bundle_payload: bool = False) -> UninstallReport:
     """Remove one non-bundle home artifact (file or dir tree), best-effort.
 
@@ -886,40 +902,39 @@ def reduce_home_to_bundle(
     from daecore.memory.canonical.erasure_ledger import ERASURE_LEDGER_FILENAME
 
     physical_home = target.resolve()
-    store_dirs = {d.resolve() for d in memory_store_dirs(target)}
-    keystore = (target / _KEYSTORE_DIRNAME).resolve()
-    manifest = (target / BUNDLE_MANIFEST_FILENAME).resolve()
-    runtime_root = (target / _RUNTIME_DIRNAME).resolve()
+    stores = memory_store_dirs(target)
+    runtime_root = target / _RUNTIME_DIRNAME
     # The erasure authority travels with the memory it fences. The preserved
     # store carries a monotone erasure-generation floor; deleting the ledger here
     # would hand re-adoption a store that proves erasures happened next to an
     # installation that cannot, and every owned-memory publication path would
     # then fail closed forever. Pending requests live in this same encrypted
     # authority and therefore survive the orphan interval with it.
-    erasure_spine = {
-        (target / ERASURE_LEDGER_FILENAME).resolve(),
-        (target / f'{ERASURE_LEDGER_FILENAME}-wal').resolve(),
-        (target / f'{ERASURE_LEDGER_FILENAME}-shm').resolve(),
-    }
-    # Resolve the projects root too — comparing resolved paths (not the raw
-    # name) keeps this branch case-robust on Windows, matching every other
-    # compare here so the reducer can't diverge from memory_store_dirs under a
-    # case variation and delete a store the presence probe would preserve.
-    projects_root = (target / _PROJECTS_DIRNAME).resolve()
+    spine = (
+        target / _KEYSTORE_DIRNAME,
+        target / BUNDLE_MANIFEST_FILENAME,
+        target / ERASURE_LEDGER_FILENAME,
+        target / f'{ERASURE_LEDGER_FILENAME}-wal',
+        target / f'{ERASURE_LEDGER_FILENAME}-shm',
+    )
+    # Every entry is matched as Daecore opens it (_same_entry), so under a case
+    # variation the reducer cannot diverge from memory_store_dirs and delete a
+    # store the presence probe would preserve.
+    projects_root = target / _PROJECTS_DIRNAME
 
     for entry in sorted(target.iterdir()):
         resolved = entry.resolve()
-        if resolved in (keystore, manifest) or resolved in erasure_spine:
+        if any(_same_entry(entry, named) for named in spine):
             continue  # sealed key material, manifest, erasure authority — the bundle's spine
-        if resolved == runtime_root:
+        if _same_entry(entry, runtime_root):
             reports.append(
                 remove_runtime(entry) if remove_runtime is not None
                 else _remove_path(entry, dry_run=dry_run)
             )
             continue
-        if resolved in store_dirs:
+        if any(_same_entry(entry, store) for store in stores):
             continue  # an encrypted store — preserve wholesale
-        if resolved == projects_root and file_probe.path_is_dir(entry):
+        if _same_entry(entry, projects_root) and file_probe.path_is_dir(entry):
             if _is_fs_link(entry):
                 # A linked projects root — its children live outside the
                 # physical home, so sweeping through it would delete files
@@ -938,7 +953,7 @@ def reduce_home_to_bundle(
             # Preserve the recognised per-project stores; sweep stray children.
             for child in sorted(entry.iterdir()):
                 child_resolved = child.resolve()
-                if child_resolved in store_dirs:
+                if any(_same_entry(child, store) for store in stores):
                     continue
                 if not _is_fs_link(child) and not child_resolved.is_relative_to(physical_home):
                     # A real directory resolving outside the physical home
