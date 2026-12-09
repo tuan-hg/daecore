@@ -4,25 +4,28 @@ name: tests
 # Python PRs use only lint, dependency constraints and third-party resolution;
 # scripts/ci_policy.py selects that exception from the actual tested diff.
 #
-#   lint       ruff over the source, tests, tools, scripts and core, and
-#              actionlint over the workflow files: six runs in August 2026
-#              never started because a workflow file was invalid.
-#   core       the compiled core's wheels, from core-build.yml, for each
-#              tested operating system.
-#   contracts  on each of the three operating systems: the architecture,
-#              packaging and contract tests, the event semantic-convention
-#              contract, database failure regressions, and the operational
-#              smoke gate, on Python 3.14, the Python the runtime uses. The
-#              launcher job covers 3.12, 3.13 and 3.14.
-#   suite      the whole test suite on Windows with the default Python
-#              (operator ruling, 2026-11-04). scripts/run_full_suite.py runs
-#              the main phase split by test file across four machines, and
-#              the timing-sensitive phase on a fifth.
-#   package    the release custody bundle, built by the canonical builder.
-#   wheel      the exact attested wheel installed with the compiled core on
-#              each platform, its entry points loaded, its decoders checked.
+#   preflight   ruff over the source, tests, tools, scripts and core;
+#               actionlint over the workflow files, because six runs in
+#               August 2026 never started on an invalid one; the secret
+#               scan, the lock check and the dependency-policy tests; and
+#               the choice of coverage tier. Nothing else starts until it
+#               passes.
+#   core-build  the compiled core's wheels, from core-build.yml, for each
+#               tested operating system.
+#   contracts   on each of the three operating systems: the architecture,
+#               packaging and contract tests, the event semantic-convention
+#               contract, database failure regressions, and the smoke
+#               tests, on Python 3.14, the Python the runtime uses.
+#   suite       the whole test suite on Windows with the default Python
+#               (operator ruling, 2026-11-04). scripts/run_full_suite.py
+#               runs the main phase split by test file across four
+#               machines, and the timing-sensitive phase on a fifth.
+#   package     the release custody bundle, built by the canonical builder.
+#   wheel       the exact attested wheel installed with the compiled core on
+#               each platform, its entry points loaded, its decoders checked.
+#   launcher    the same wheel alone on Python 3.12 to 3.15, on Linux.
 #
-# In the lint, contracts and suite jobs a test that fails is run once more
+# In the preflight, contracts and suite jobs a test that fails is run once more
 # alone, by scripts/ci_pytest.py. One that fails again fails the job. One that
 # passes alone is flaky and does not fail it: it shows as a warning on the run
 # and a line in the job's summary (operator ruling, 2026-12-03).
@@ -67,17 +70,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  core:
-    needs: lint
-    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full' }}
+  core-build:
+    name: core build
+    needs: preflight
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
     uses: ./.github/workflows/core-build.yml
     with:
       # The operating systems the contracts job tests; keep the two lists equal.
       platforms: '["ubuntu-latest", "windows-latest", "macos-latest"]'
       artifact-retention-days: 1
 
-  lint:
-    name: lint
+  preflight:
+    name: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -118,12 +122,12 @@ jobs:
           tar -xzf gitleaks.tar.gz gitleaks
           tar -xzf actionlint.tar.gz actionlint
           echo "$tools" >> "$GITHUB_PATH"
-      - name: Select required verification
+      - name: Select the coverage tier
         id: policy
         run: python scripts/ci_policy.py plan
-      - name: Ruff
+      - name: The source passes Ruff
         run: ruff check src tests tools scripts core
-      - name: Workflow files
+      - name: The workflow files pass actionlint
         run: actionlint
       - name: No secrets in any commit
         # Each merge is compared with its first parent, so text written while
@@ -132,7 +136,7 @@ jobs:
         run: gitleaks git --redact --no-banner --log-opts="--full-history --all --diff-merges=first-parent --diff-filter=ACMRT" .
       - name: Runtime locks follow the declared dependencies
         run: python scripts/lock_runtime.py --check
-      - name: Dependency constraints and coverage policy
+      - name: The dependency and coverage policy tests pass
         env:
           PYTHONPATH: src
           DAECORE_HOME: ${{ runner.temp }}/dependency-policy-home
@@ -141,7 +145,7 @@ jobs:
         run: |
           python scripts/ci_policy.py preflight-tests > "$RUNNER_TEMP/preflight-tests.txt"
           python scripts/ci_pytest.py "$RUNNER_TEMP/pytest-reports/preflight" --confcutdir=tests/packaging "@$RUNNER_TEMP/preflight-tests.txt"
-      - name: Resolve third-party runtime and development dependencies
+      - name: Third-party dependencies resolve on every supported Python
         if: steps.policy.outputs.coverage == 'light'
         # The repository-built core is verified in the full tier. Resolve the
         # remaining closure for each Python the contracts job tests on Linux, so a
@@ -164,13 +168,13 @@ jobs:
           if-no-files-found: ignore
 
   contracts:
-    needs: [lint, core]
-    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full' }}
-    name: contracts and smoke gate (${{ matrix.os }}, Python ${{ matrix.python }})
+    needs: [preflight, core-build]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
+    name: contracts and smoke (${{ matrix.os }}, Python ${{ matrix.python }})
     strategy:
       fail-fast: false
       matrix:
-        # The platforms the core job builds; keep the two lists equal.
+        # The platforms the core-build job builds; keep the two lists equal.
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ['3.14']
     runs-on: ${{ matrix.os }}
@@ -192,7 +196,8 @@ jobs:
           python -m pip install --require-hashes -r src/daecore/_release/tools.lock
           uv venv --seed --managed-python --python "${{ matrix.python }}" "$RUNNER_TEMP/python"
           echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      - name: Download this run's core wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: core-${{ matrix.os }}
           path: core-wheels
@@ -213,14 +218,14 @@ jobs:
         run: |
           python -m pip install --require-hashes -r src/daecore/_release/tools.lock
           python scripts/install_ci_tests.py
-      - name: Architecture, packaging, contract and database regressions
+      - name: The contract tests pass
         # Selected by the `ci` marker rather than by path, so a test keeps its
         # place here when a layout change moves it; tests/architecture and
         # tests/packaging carry the marker by directory. The database
         # regressions reuse the compiled core already installed in this job
         # and need neither model files nor a real user's keystore.
         run: python scripts/ci_pytest.py "$RUNNER_TEMP/pytest-reports/contracts" tests -m ci
-      - name: Operational smoke gate
+      - name: The smoke tests pass
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: python scripts/ci_pytest.py "$RUNNER_TEMP/pytest-reports/smoke" tests/ -m smoke
       - name: Keep pytest failure evidence
@@ -233,9 +238,9 @@ jobs:
           if-no-files-found: ignore
 
   suite:
-    needs: [lint, core]
-    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full' }}
-    name: full suite (${{ matrix.part }})
+    needs: [preflight, core-build]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
+    name: full suite (windows-latest, ${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
@@ -277,7 +282,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.14'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      - name: Download this run's core wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: core-windows-latest
           path: core-wheels
@@ -304,9 +310,9 @@ jobs:
           if-no-files-found: ignore
 
   package:
-    name: release artifact custody
-    needs: lint
-    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full' }}
+    name: package build
+    needs: preflight
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -327,9 +333,9 @@ jobs:
         # No tag: a rehearsal bundle whose own manifest records that it is not
         # publishable. The custody checks are identical either way.
         run: python scripts/build_release.py
-      - name: Verify the emitted manifest against the emitted bytes
+      - name: The custody bundle matches its manifest
         run: python scripts/build_release.py --verify-manifest dist/release-custody.json
-      - name: Brand residue scan
+      - name: The source tree holds no stale names or private paths
         run: python scripts/check_artifact_residue.py
       - name: Upload the custody bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -343,12 +349,12 @@ jobs:
           retention-days: 1
 
   wheel:
-    name: wheel entry points (${{ matrix.os }})
+    name: installed wheel (${{ matrix.os }}, Python 3.14)
     # A genuine data dependency, not a serialization: this job exercises the
     # exact artifact the custody job attested to rather than rebuilding an
     # unbound substitute.
-    needs: [lint, package, core]
-    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full' && needs.package.result == 'success' }}
+    needs: [preflight, package, core-build]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' && needs.package.result == 'success' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -364,7 +370,8 @@ jobs:
         with:
           python-version: '3.14'
           cache: pip
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      - name: Download this run's core wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: core-${{ matrix.os }}
           path: core-wheels
@@ -373,7 +380,7 @@ jobs:
         with:
           name: release-custody
           path: dist
-      - name: Re-verify downloaded release bytes
+      - name: The custody bundle matches its manifest
         run: python scripts/build_release.py --verify-manifest dist/release-custody.json
       - name: Download the locked core wheels
         if: inputs.clean_setup && runner.os != 'Linux'
@@ -401,7 +408,7 @@ jobs:
             python -m pip install --no-index --find-links core-wheels daecore-core
           fi
           python -m pip install --no-deps "$wheel"
-      - name: Dependency resolution is complete
+      - name: Installed dependencies are consistent
         run: python -m pip check
       - name: Console entry points load
         shell: bash
@@ -431,7 +438,7 @@ jobs:
         run: daecore --version
       - name: Installed document decoders preserve text and locations
         run: python scripts/check_document_formats.py
-      - name: Clean setup at the default home
+      - name: Setup completes at the default home
         if: ${{ !cancelled() && inputs.clean_setup && runner.os != 'Linux' && steps.installed_wheel.outcome == 'success' }}
         shell: bash
         timeout-minutes: 35
@@ -466,12 +473,12 @@ jobs:
           PY
 
   launcher:
-    name: launcher (Python ${{ matrix.python }})
+    name: launcher (ubuntu-latest, Python ${{ matrix.python }})
     # Only the launcher and the handover run on a person's own Python. The
     # runtime is always the exact Python the release locks, so these versions
     # need no source suite: the attested wheel has to install and answer.
-    needs: [lint, package]
-    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full' && needs.package.result == 'success' }}
+    needs: [preflight, package]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' && needs.package.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -488,7 +495,7 @@ jobs:
         with:
           name: release-custody
           path: dist
-      - name: Re-verify downloaded release bytes
+      - name: The custody bundle matches its manifest
         run: python scripts/build_release.py --verify-manifest dist/release-custody.json
       - name: Install the exact wheel
         shell: bash
@@ -497,7 +504,7 @@ jobs:
           wheel=$(ls dist/packages/*.whl)
           python -m pip install --upgrade pip
           python -m pip install "$wheel"
-      - name: Dependency resolution is complete
+      - name: Installed dependencies are consistent
         run: python -m pip check
       - name: The launcher works with nothing set up
         run: python scripts/check_launcher.py
@@ -508,7 +515,7 @@ jobs:
     # upstream job fails. Only jobs deliberately omitted by the selected tier
     # may report skipped; every required job must succeed.
     if: always()
-    needs: [core, lint, contracts, suite, package, wheel, launcher]
+    needs: [core-build, preflight, contracts, suite, package, wheel, launcher]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -516,7 +523,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
-      - name: Require the selected verification jobs to have succeeded
+      - name: Every selected job succeeded
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
         run: python scripts/ci_policy.py gate

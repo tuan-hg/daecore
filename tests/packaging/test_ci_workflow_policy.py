@@ -197,7 +197,7 @@ def test_artifacts_are_built_only_by_the_canonical_builder(test_workflow, publis
 
 
 def test_verification_artifacts_expire_after_the_job_handoff(test_workflow, core_build_workflow):
-    assert test_workflow['jobs']['core']['with']['artifact-retention-days'] == 1
+    assert test_workflow['jobs']['core-build']['with']['artifact-retention-days'] == 1
     uploads = [step for _, step in _steps(test_workflow)
                if 'actions/upload-artifact@' in step.get('uses', '')]
     assert uploads and all(step['with']['retention-days'] == 1 for step in uploads)
@@ -211,7 +211,7 @@ def test_verification_artifacts_expire_after_the_job_handoff(test_workflow, core
 
 def test_pytest_jobs_upload_their_own_reports_on_failure(test_workflow):
     for name, artifact, reports in (
-        ('lint', 'pytest-preflight', ('preflight',)),
+        ('preflight', 'pytest-preflight', ('preflight',)),
         ('contracts', 'pytest-contracts-${{ matrix.os }}-py${{ matrix.python }}', ('contracts', 'smoke')),
         ('suite', 'pytest-suite-${{ matrix.part }}', ()),
     ):
@@ -333,7 +333,7 @@ def test_every_push_tests_every_platform_and_the_whole_suite_on_windows(test_wor
     assert test_workflow['on']['schedule'] == [{'cron': '0 6 * * 1'}]
     assert not (WORKFLOWS / 'full-suite.yml').exists(), 'the whole suite runs in the per-push workflow'
     jobs = test_workflow['jobs']
-    assert set(jobs) == {'core', 'lint', 'contracts', 'suite', 'package', 'wheel', 'launcher', 'ci-gate'}
+    assert set(jobs) == {'core-build', 'preflight', 'contracts', 'suite', 'package', 'wheel', 'launcher', 'ci-gate'}
     suite = jobs['suite']
     assert suite['runs-on'] == 'windows-latest'
     assert suite['strategy']['fail-fast'] is False
@@ -389,12 +389,12 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
     build must not suppress evidence from the other platforms or packaging.
     """
     allowed = {
-        'core': {'lint'},
-        'package': {'lint'},
-        'contracts': {'lint', 'core'},
-        'suite': {'lint', 'core'},
-        'wheel': {'lint', 'package', 'core'},
-        'launcher': {'lint', 'package'},
+        'core-build': {'preflight'},
+        'package': {'preflight'},
+        'contracts': {'preflight', 'core-build'},
+        'suite': {'preflight', 'core-build'},
+        'wheel': {'preflight', 'package', 'core-build'},
+        'launcher': {'preflight', 'package'},
     }
     coupled = {
         name: set([job['needs']] if isinstance(job['needs'], str) else job['needs'])
@@ -402,8 +402,8 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
         if job.get('needs') and name != 'ci-gate'
     }
     assert coupled == allowed, coupled
-    selected = "!cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full'"
-    for name in ('core', 'package', 'contracts', 'suite'):
+    selected = "!cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full'"
+    for name in ('core-build', 'package', 'contracts', 'suite'):
         assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + ' }}'
     for name in ('wheel', 'launcher'):
         assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + " && needs.package.result == 'success' }}"
@@ -422,7 +422,7 @@ def test_a_single_stable_aggregator_reports_the_verdict(test_workflow) -> None:
     )
     others = set(test_workflow['jobs']) - {'ci-gate'}
     assert set(gate['needs']) == others, f'the aggregator does not cover every job: missing {sorted(others - set(gate["needs"]))}'
-    assert others == ci_policy.FULL_JOBS | {'lint'}, 'the gate would refuse every run, but only on a hosted runner'
+    assert others == ci_policy.FULL_JOBS | {'preflight'}, 'the gate would refuse every run, but only on a hosted runner'
     verdict = next(step for step in gate['steps'] if 'ci_policy.py gate' in step.get('run', ''))
     assert verdict['env'] == {'CI_NEEDS': '${{ toJSON(needs) }}'}
     # test_ci_policy.py exercises failures, cancellation, missing results and
@@ -436,16 +436,16 @@ def test_verification_never_requests_write_or_publishing_permission(test_workflo
     )
 
 
-def test_lint_covers_the_workflow_files(test_workflow) -> None:
+def test_preflight_lints_the_source_and_the_workflow_files(test_workflow) -> None:
     """Six runs in August 2026 never started on an invalid workflow file."""
-    body = _runs(test_workflow, 'lint')
+    body = _runs(test_workflow, 'preflight')
     assert 'actionlint' in body and 'ruff check' in body
 
 
-def test_lint_scans_every_commit_with_checksum_pinned_tools(test_workflow) -> None:
+def test_preflight_scans_every_commit_with_checksum_pinned_tools(test_workflow) -> None:
     """An unpinned scanner could change what passes without any change here,
     and a scan that prints what it finds would publish the secret in the log."""
-    steps = test_workflow['jobs']['lint']['steps']
+    steps = test_workflow['jobs']['preflight']['steps']
     install = steps[_index(steps, name='Install gitleaks and actionlint')]
     env = install['env']
     assert re.fullmatch(r'\d+\.\d+\.\d+', str(env['GITLEAKS_VERSION']))
@@ -453,12 +453,12 @@ def test_lint_scans_every_commit_with_checksum_pinned_tools(test_workflow) -> No
     assert re.fullmatch(r'[0-9a-f]{64}', env['GITLEAKS_SHA256'])
     assert re.fullmatch(r'[0-9a-f]{64}', env['ACTIONLINT_SHA256'])
     assert 'sha256sum --check --strict' in install['run']
-    body = _runs(test_workflow, 'lint')
+    body = _runs(test_workflow, 'preflight')
     assert 'actionlint-py' not in body
     scan = steps[_index(steps, run='gitleaks git')]['run']
     # Without a merge diff, git log shows nothing that a merge resolution wrote.
     assert '--redact' in scan and '--diff-merges=first-parent' in scan
-    assert _index(steps, name='Install gitleaks and actionlint') < _index(steps, name='Workflow files') < _index(
+    assert _index(steps, name='Install gitleaks and actionlint') < _index(steps, name='The workflow files pass actionlint') < _index(
         steps, run='gitleaks git')
 
 
@@ -488,10 +488,10 @@ def test_the_secret_scan_exception_covers_only_tokenizer_checksums() -> None:
         assert not re.search(pattern, match), match
 
 
-def test_lint_installs_the_ruff_range_the_project_declares(test_workflow) -> None:
+def test_preflight_installs_the_ruff_range_the_project_declares(test_workflow) -> None:
     """A second copy of Ruff's range in the workflow kept linting with an older
     release after the project adopted a newer one."""
-    body = _runs(test_workflow, 'lint')
+    body = _runs(test_workflow, 'preflight')
     assert 'ci_policy.py tooling' in body
     assert '-r "$RUNNER_TEMP/preflight.txt" -c .github/ci-dev.lock' in body
     assert 'ruff>' not in body and 'ruff<' not in body
@@ -499,16 +499,16 @@ def test_lint_installs_the_ruff_range_the_project_declares(test_workflow) -> Non
 
 
 def test_preflight_runs_metadata_checks_and_resolves_only_the_light_tier(test_workflow) -> None:
-    lint = test_workflow['jobs']['lint']
-    assert lint['outputs'] == {'coverage': '${{ steps.policy.outputs.coverage }}'}
-    checkout = next(step for step in lint['steps'] if step.get('uses', '').startswith('actions/checkout@'))
+    preflight = test_workflow['jobs']['preflight']
+    assert preflight['outputs'] == {'coverage': '${{ steps.policy.outputs.coverage }}'}
+    checkout = next(step for step in preflight['steps'] if step.get('uses', '').startswith('actions/checkout@'))
     # The coverage policy needs the PR merge and both parents; the secret scan
     # needs every commit. A full-history checkout supplies both.
     assert checkout['with']['fetch-depth'] == 0
-    plan = next(step for step in lint['steps'] if step.get('id') == 'policy')
+    plan = next(step for step in preflight['steps'] if step.get('id') == 'policy')
     assert plan['run'] == 'python scripts/ci_policy.py plan'
     assert 'if' not in plan
-    constraints = next(step for step in lint['steps'] if '--confcutdir' in step.get('run', ''))
+    constraints = next(step for step in preflight['steps'] if '--confcutdir' in step.get('run', ''))
     assert 'if' not in constraints
     # One list names the checks, for this step and for the local check before a push.
     assert 'ci_policy.py preflight-tests > "$RUNNER_TEMP/preflight-tests.txt"' in constraints['run']
@@ -518,7 +518,7 @@ def test_preflight_runs_metadata_checks_and_resolves_only_the_light_tier(test_wo
                   'test_compiled_core_is_one_pinned_runtime_dependency'):
         assert any(check in test for test in ci_policy.PREFLIGHT_TESTS)
     assert all((REPO / test.partition('::')[0]).is_file() for test in ci_policy.PREFLIGHT_TESTS)
-    resolution = next(step for step in lint['steps'] if 'uv pip compile' in step.get('run', ''))
+    resolution = next(step for step in preflight['steps'] if 'uv pip compile' in step.get('run', ''))
     assert resolution['if'] == "steps.policy.outputs.coverage == 'light'"
     for argument in ('ci_policy.py requirements', '--only-binary :all:', '--python-version "$python"',
                      '--python-platform x86_64-unknown-linux-gnu'):
@@ -684,10 +684,10 @@ def test_core_builds_every_tested_platform(test_workflow, core_build_workflow) -
     Now every tested platform needs its wheel on every push; wheels are cached
     by their exact core build inputs, so an unchanged core still costs no build.
     """
-    core = test_workflow['jobs']['core']
+    core = test_workflow['jobs']['core-build']
     assert core['uses'] == './.github/workflows/core-build.yml'
     assert yaml.safe_load(core['with']['platforms']) == TESTED_PLATFORMS
-    assert core['needs'] == 'lint'
+    assert core['needs'] == 'preflight'
     platforms = core_build_workflow['on']['workflow_call']['inputs']['platforms']
     assert yaml.safe_load(platforms['default']) == ALL_PLATFORMS
     matrix = core_build_workflow['jobs']['wheels']['strategy']['matrix']['os']
@@ -758,7 +758,8 @@ def test_a_prerelease_builds_once_rehearses_and_records_what_it_proved(workflow_
         assert "'published'" in condition and "'released'" not in condition
         assert 'github.event.release.prerelease' in condition and '!github.event.release.prerelease' not in condition
     assert 'release_run.py gate' in _runs(workflow, 'gate') and gate['permissions'] == {'contents': 'read', 'actions': 'read'}
-    assert jobs['build']['needs'] == 'gate', 'nothing is built for a commit that did not pass ci-gate'
+    builder = 'core-build' if package == 'daecore-core' else 'package'
+    assert jobs[builder]['needs'] == 'gate', 'nothing is built for a commit that did not pass ci-gate'
     scope = 'core-' if package == 'daecore-core' else ''
     rehearse = jobs['rehearse']
     assert rehearse['environment']['name'] == f'{scope}testpypi'
@@ -806,9 +807,9 @@ def test_a_release_publishes_only_the_build_its_rehearsal_proved(workflow_path, 
 def test_the_release_candidate_is_exercised_on_every_supported_platform_and_python(publish_workflow) -> None:
     job = publish_workflow['jobs']['wheel-smoke']
     assert set(job['strategy']['matrix']['os']) == {'ubuntu-latest', 'windows-latest', 'macos-latest'}
-    assert set(job['strategy']['matrix']['python-version']) == LAUNCHER_PYTHONS
-    assert set(job['needs']) == {'build', 'core'}
-    assert set(publish_workflow['jobs']['rehearse']['needs']) == {'build', 'wheel-smoke', 'core'}
+    assert set(job['strategy']['matrix']['python']) == LAUNCHER_PYTHONS
+    assert set(job['needs']) == {'package', 'core'}
+    assert set(publish_workflow['jobs']['rehearse']['needs']) == {'package', 'wheel-smoke', 'core'}
     body = _runs(publish_workflow, 'wheel-smoke')
     assert '--index-url https://pypi.org/simple --require-hashes -r src/daecore/_release/runtime.lock' in body
     # The compiled core comes from the wheels its lock names, never from an index lookup.
@@ -859,7 +860,7 @@ def test_release_builds_are_kept_until_the_release_can_use_them(publish_workflow
                if 'upload-artifact' in step.get('uses', '')}
     assert set(uploads) == {'release-custody', 'core-wheels', 'rehearsal-receipt-${{ github.event.release.id }}'}
     assert set(uploads.values()) == {90}, 'a failed job re-run, or the release itself, needs every one of them'
-    build = core_publish_workflow['jobs']['build']
+    build = core_publish_workflow['jobs']['core-build']
     assert build['uses'] == './.github/workflows/core-build.yml'
     assert build['with'] == {'artifact-retention-days': 90}, 'a release builds the default, complete platform set'
 

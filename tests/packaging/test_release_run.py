@@ -65,7 +65,7 @@ def _run(run_id, *, event='push', branch='main', status='completed', started='20
 def _gate(net, runs, verdicts):
     net.json(_page(f'/repos/{REPO}/actions/workflows/tests.yml/runs?head_sha={SHA}'), {'workflow_runs': runs})
     for run in runs:
-        jobs = [{'name': 'lint', 'conclusion': 'success'}]
+        jobs = [{'name': 'preflight', 'conclusion': 'success'}]
         if run['id'] in verdicts:
             jobs.append({'name': 'ci-gate', 'conclusion': verdicts[run['id']]})
         net.json(_page(f'/repos/{REPO}/actions/runs/{run["id"]}/attempts/{run["run_attempt"]}/jobs'), {'jobs': jobs})

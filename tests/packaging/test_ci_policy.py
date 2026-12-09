@@ -171,7 +171,7 @@ def test_identity_and_event_boundaries_cannot_silently_skip_verification(pr_chec
 
 def _needs(coverage: str) -> dict:
     return {
-        'lint': {'result': 'success', 'outputs': {'coverage': coverage}},
+        'preflight': {'result': 'success', 'outputs': {'coverage': coverage}},
         **{name: {'result': 'skipped' if coverage == 'light' else 'success'} for name in ci_policy.FULL_JOBS},
     }
 

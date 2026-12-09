@@ -1,15 +1,15 @@
 """Check a commit before pushing it to ``main``, as the hosted ``tests`` run will.
 
-Runs the lint job's checks and then the whole suite, through the entry points
+Runs the preflight job's checks and then the whole suite, through the entry points
 the hosted jobs use:
 
 1. ``ruff``, ``actionlint``, the secret scan, the runtime lock check and the
-   dependency-policy tests (the lint job);
+   dependency-policy tests (the preflight job);
 2. the whole suite (``scripts/run_full_suite.py``), about half an hour.
 
 It refuses a working tree that differs from the commit, since a changed or
 untracked file could pass here and be absent from the push. The suite starts
-only when every lint check passed. A test that fails and then passes alone is
+only when every preflight check passed. A test that fails and then passes alone is
 flaky: a hosted run stays green and warns about it, so this check stops and
 names it instead.
 
@@ -32,19 +32,19 @@ PREFLIGHT_LISTING = 'preflight-tests.txt'
 # Commits origin's branches and tags hold, and the ones this push adds.
 _SECRET_SCAN_COMMITS = '--full-history --remotes=origin --tags --diff-merges=first-parent --diff-filter=ACMRT HEAD'
 # Without shellcheck, actionlint skips the shell steps that the hosted runner's actionlint checks.
-_ALSO_NEEDS = {'Workflow files': ('shellcheck',)}
+_ALSO_NEEDS = {'The workflow files pass actionlint': ('shellcheck',)}
 
 
-def lint_steps(basetemp: Path) -> list[tuple[str, list[str], dict[str, str]]]:
-    """Each check of the lint job that a developer machine can run: its name there, the command, added settings."""
+def preflight_steps(basetemp: Path) -> list[tuple[str, list[str], dict[str, str]]]:
+    """Each check of the preflight job that a developer machine can run: its name there, the command, added settings."""
     python = sys.executable
     return [
-        ('Ruff', [python, '-m', 'ruff', 'check', 'src', 'tests', 'tools', 'scripts', 'core'], {}),
-        ('Workflow files', ['actionlint'], {}),
+        ('The source passes Ruff', [python, '-m', 'ruff', 'check', 'src', 'tests', 'tools', 'scripts', 'core'], {}),
+        ('The workflow files pass actionlint', ['actionlint'], {}),
         ('No secrets in any commit',
          ['gitleaks', 'git', '--redact', '--no-banner', f'--log-opts={_SECRET_SCAN_COMMITS}', '.'], {}),
         ('Runtime locks follow the declared dependencies', [python, 'scripts/lock_runtime.py', '--check'], {}),
-        ('Dependency constraints and coverage policy',
+        ('The dependency and coverage policy tests pass',
          [python, 'scripts/ci_pytest.py', str(basetemp / 'reports' / 'preflight'), '--confcutdir=tests/packaging',
           '--basetemp', str(basetemp / 'preflight'), f'@{basetemp / PREFLIGHT_LISTING}'],
          {'PYTHONPATH': str(ROOT / 'src'), 'DAECORE_HOME': str(basetemp / 'dependency-policy-home')}),
@@ -74,12 +74,12 @@ def main(argv: list[str] | None = None) -> int:
     reports = basetemp / 'reports'
     shutil.rmtree(reports, ignore_errors=True)
     basetemp.mkdir(parents=True, exist_ok=True)
-    # The lint job's own list of dependency-policy tests.
+    # The preflight job's own list of dependency-policy tests.
     listing = subprocess.run([sys.executable, '-S', 'scripts/ci_policy.py', 'preflight-tests'], cwd=ROOT,
                              capture_output=True, text=True, check=True).stdout
     (basetemp / PREFLIGHT_LISTING).write_text(listing, encoding='utf-8')
     failed = []
-    for name, command, settings in lint_steps(basetemp):
+    for name, command, settings in preflight_steps(basetemp):
         print(f'\n== {name}', flush=True)
         missing = [tool for tool in (command[0], *_ALSO_NEEDS.get(name, ())) if shutil.which(tool) is None]
         if missing:

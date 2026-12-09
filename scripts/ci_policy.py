@@ -11,7 +11,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FULL_JOBS = frozenset({'core', 'contracts', 'suite', 'package', 'wheel', 'launcher'})
+FULL_JOBS = frozenset({'core-build', 'contracts', 'suite', 'package', 'wheel', 'launcher'})
 # Everything else needs runtime/platform evidence before merge, including the
 # qualified MCP and document-parser pins. New dependencies default to full CI.
 ROUTINE_PACKAGES = frozenset({
@@ -20,7 +20,7 @@ ROUTINE_PACKAGES = frozenset({
     'pytest', 'pytest-xdist', 'hypothesis',
 })
 PREFLIGHT_TOOLS = frozenset({'packaging', 'pytest', 'hatchling', 'ruff', 'uv'})
-# The metadata checks the lint job runs before any expensive job starts. They need
+# The metadata checks the preflight job runs before any expensive job starts. They need
 # neither the compiled core nor the full dependency set; scripts/prepush.py runs
 # the same list.
 PREFLIGHT_TESTS = (
@@ -126,7 +126,7 @@ def select_coverage(event_name: str, event: dict, root: Path) -> tuple[str, str]
         base, head = pr['base']['sha'], pr['head']['sha']
         if not all(re.fullmatch(r'[0-9a-f]{40}', sha) for sha in (base, head)):
             return 'full', 'The pull request commit identities are unavailable.'
-        # The lint job's full-history checkout supplies the merge commit and both
+        # The preflight job's full-history checkout supplies the merge commit and both
         # parent trees. Compare the tested merge to its base, excluding base-only work.
         if _git(root, 'show', '-s', '--format=%P', 'HEAD').split() != [base, head]:
             return 'full', 'The checkout is not the expected pull request merge.'
@@ -144,12 +144,12 @@ def select_coverage(event_name: str, event: dict, root: Path) -> tuple[str, str]
 
 def gate_errors(needs: dict) -> list[str]:
     """A skipped job passes only when the selected tier deliberately excludes it."""
-    if not isinstance(needs, dict) or set(needs) != FULL_JOBS | {'lint'}:
+    if not isinstance(needs, dict) or set(needs) != FULL_JOBS | {'preflight'}:
         return ['The gate did not receive every verification job.']
-    lint = needs['lint']
-    if not isinstance(lint, dict) or lint.get('result') != 'success':
+    preflight = needs['preflight']
+    if not isinstance(preflight, dict) or preflight.get('result') != 'success':
         return ['Preflight checks did not succeed.']
-    outputs = lint.get('outputs', {})
+    outputs = preflight.get('outputs', {})
     coverage = outputs.get('coverage') if isinstance(outputs, dict) else None
     if coverage not in ('light', 'full'):
         return ['Preflight did not select a recognized coverage tier.']

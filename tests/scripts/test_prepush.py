@@ -1,4 +1,4 @@
-"""The check before a push runs the lint job's checks, then the suite, and never passes a flaky test."""
+"""The check before a push runs the preflight job's checks, then the suite, and never passes a flaky test."""
 from __future__ import annotations
 
 import importlib.util
@@ -10,9 +10,9 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-# Lint job steps that need the hosted event or prepare the hosted machine.
-HOSTED_ONLY = {'Install preflight tooling', 'Install gitleaks and actionlint', 'Select required verification',
-               'Resolve third-party runtime and development dependencies'}
+# Preflight job steps that need the hosted event or prepare the hosted machine.
+HOSTED_ONLY = {'Install preflight tooling', 'Install gitleaks and actionlint', 'Select the coverage tier',
+               'Third-party dependencies resolve on every supported Python'}
 
 
 @pytest.fixture
@@ -43,14 +43,14 @@ def _suite_started(module) -> bool:
     return any('scripts/run_full_suite.py' in command for command in module.commands)
 
 
-def test_every_check_of_the_lint_job_runs_here_or_is_named_as_hosted_only(prepush, tmp_path):
-    lint = yaml.safe_load((ROOT / '.github/workflows/tests.yml').read_text(encoding='utf-8'))['jobs']['lint']
-    hosted = {step['name'] for step in lint['steps'] if 'run' in step}
-    local = [name for name, _command, _settings in prepush.lint_steps(tmp_path)]
+def test_every_check_of_the_preflight_job_runs_here_or_is_named_as_hosted_only(prepush, tmp_path):
+    preflight = yaml.safe_load((ROOT / '.github/workflows/tests.yml').read_text(encoding='utf-8'))['jobs']['preflight']
+    hosted = {step['name'] for step in preflight['steps'] if 'run' in step}
+    local = [name for name, _command, _settings in prepush.preflight_steps(tmp_path)]
     assert set(local) | HOSTED_ONLY == hosted and not set(local) & HOSTED_ONLY
     assert prepush.main(['--basetemp', str(tmp_path)]) == 0
     assert len(prepush.commands) == len(local) + 1 and _suite_started(prepush)
-    # The same list of dependency-policy tests the lint job reads.
+    # The same list of dependency-policy tests the preflight job reads.
     assert (tmp_path / prepush.PREFLIGHT_LISTING).read_text(encoding='utf-8') == 'tests/packaging/test_ci_policy.py\n'
 
 
@@ -60,9 +60,9 @@ def test_the_secret_scan_is_the_hosted_one_over_the_commits_origin_holds_and_thi
 
     Here ``--all`` would also read local branches and stashes that are never pushed.
     """
-    lint = yaml.safe_load((ROOT / '.github/workflows/tests.yml').read_text(encoding='utf-8'))['jobs']['lint']
-    (hosted,) = [shlex.split(step['run']) for step in lint['steps'] if step.get('name') == 'No secrets in any commit']
-    local = {name: command for name, command, _settings in prepush.lint_steps(tmp_path)}['No secrets in any commit']
+    preflight = yaml.safe_load((ROOT / '.github/workflows/tests.yml').read_text(encoding='utf-8'))['jobs']['preflight']
+    (hosted,) = [shlex.split(step['run']) for step in preflight['steps'] if step.get('name') == 'No secrets in any commit']
+    local = {name: command for name, command, _settings in prepush.preflight_steps(tmp_path)}['No secrets in any commit']
     expected = [f'{part.replace(" --all ", " --remotes=origin --tags ")} HEAD' if part.startswith('--log-opts=')
                 else part for part in hosted]
     assert ' --all ' in ' '.join(hosted) and local == expected
@@ -72,12 +72,12 @@ def test_the_secret_scan_is_the_hosted_one_over_the_commits_origin_holds_and_thi
     ('fails', 'gitleaks', 'No secrets in any commit'),
     ('missing', 'gitleaks', 'No secrets in any commit'),
     # Without it actionlint skips the shell steps the hosted runner's actionlint checks.
-    ('missing', 'shellcheck', 'Workflow files'),
+    ('missing', 'shellcheck', 'The workflow files pass actionlint'),
 ])
-def test_the_suite_starts_only_after_every_lint_check_passed(prepush, tmp_path, capsys, fault, tool, step):
+def test_the_suite_starts_only_after_every_preflight_check_passed(prepush, tmp_path, capsys, fault, tool, step):
     (prepush.failing if fault == 'fails' else prepush.missing).add(tool)
     assert prepush.main(['--basetemp', str(tmp_path)]) == 1
-    # The other lint checks still ran, so one run shows every lint failure.
+    # The other preflight checks still ran, so one run shows every preflight failure.
     assert not _suite_started(prepush) and len(prepush.commands) == 5 - (fault == 'missing')
     shown = capsys.readouterr().out
     assert f'Failed: {step}. The suite was not started.' in shown

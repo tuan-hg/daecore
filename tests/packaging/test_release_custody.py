@@ -866,7 +866,7 @@ def test_ordinary_directories_are_not_reported_as_indirections(
 def _publish_steps() -> list[dict]:
     workflow = yaml.safe_load(PUBLISH_WORKFLOW.read_text(encoding='utf-8'))
     return [
-        step for job in ('build', 'publish')
+        step for job in ('package', 'publish')
         for step in workflow['jobs'][job]['steps']
     ]
 
