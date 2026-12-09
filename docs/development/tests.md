@@ -185,13 +185,14 @@ discovering it. CI runs it again on every push.
 **Every push to `main`, ordinary pull request, Monday and manual run:**
 
 - On Linux, Windows and macOS with Python 3.14, the Python the runtime uses:
-  the architecture and packaging contracts and the smoke gate.
+  - the architecture and packaging contracts and the smoke gate;
+  - the attested wheel installed into the runtime its lock describes, with its
+    entry points loaded and its document decoders checked.
 - On Linux:
   - lint of the source and the workflow files;
   - a scan of every commit for secrets;
-  - the attested wheel installed into the runtime its lock describes, with its
-    entry points loaded;
-  - the launcher alone on Python 3.12, 3.13 and 3.14.
+  - the package build, with the hash-locked tools a release build uses;
+  - the launcher alone on Python 3.12, 3.13, 3.14 and 3.15.
 - The compiled core, built for all three systems. Wheels are cached by their
   exact build inputs, so only a change to those inputs costs a build.
 - The whole suite on Windows through `scripts/run_full_suite.py`. Its main phase
