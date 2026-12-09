@@ -141,7 +141,9 @@ def test_setup_refusal_uses_the_designed_error_frame(monkeypatch, capsys):
 
     captured = capsys.readouterr()
     assert code == 2
-    assert captured.out == ''
+    # The reason is told once, on the refusal row; the verdict only closes the run.
+    assert 'Setup did not finish' in captured.out
+    assert 'editable runtime requires an explicit override' not in captured.out.lower()
     assert 'Setup refused' in captured.err
     assert 'editable runtime requires an explicit override' in captured.err
     assert 'fix: daecore setup --help' in captured.err
@@ -963,6 +965,39 @@ def test_focused_setup_without_a_terminal_or_yes_changes_nothing_and_says_why_on
     assert (out + err).count('pass --yes') == 1 and 'Not approved' in err
     assert any(row.startswith('✗ Setup did not finish') for row in _rows(out)) and 'Nothing changed' in _rows(out)
     assert not wired.codex_config.exists()
+
+
+def test_check_names_each_file_state_in_plain_words_with_the_fix_that_clears_it(tmp_path, monkeypatch, capsys):
+    from daecore import term
+    from daecore.setup.interaction import CHECK_STATES, report_check
+    from daecore.setup.merge.types import MergeAction
+
+    assert set(CHECK_STATES) == set(MergeAction) - {MergeAction.NOOP}, 'every file state has words'
+
+    def item(name, action, retires=None):
+        return SimpleNamespace(target_path=tmp_path / name, retires=retires, merge_plan=SimpleNamespace(action=action))
+
+    plans = [
+        SimpleNamespace(host='codex', enabled=True, items=[
+            item('a.md', MergeAction.STALE_REFRESH), item('old.md', MergeAction.STALE_REFRESH, retires=object()),
+            item('b.json', MergeAction.ORPHAN_FILE_NO_MARKER), item('c.md', MergeAction.NOOP)]),
+        SimpleNamespace(host='hermes', enabled=True, items=[item('SOUL.md', MergeAction.AWAITS_HOST_FILE)]),
+    ]
+    monkeypatch.setenv('NO_COLOR', '1')
+    with term.lifecycle('Checking agent connections', stream=sys.stdout) as flow:
+        assert report_check(plans, flow=flow) == 1
+    rows = _rows(capsys.readouterr().out)
+    for name, state in (('a.md', 'out of date'), ('old.md', 'no longer used'),
+                        ('b.json', "not proven to be Daecore's"), ('SOUL.md', 'not created by the agent app yet')):
+        assert sum(row.endswith(f'{name} — {state}') for row in rows) == 1, (name, rows)
+    assert not any('c.md' in row for row in rows)
+    assert any(row.startswith('✗ 4 files need updating') for row in rows), rows
+    # A refresh cannot clear a file Daecore cannot prove it owns, or one the agent app has not made.
+    assert [row for row in rows if row.startswith('fix:')] == [
+        'fix: daecore setup --refresh-templates',
+        "fix: move aside what Daecore cannot prove it owns, then run `daecore setup --refresh-templates`",
+        'fix: start Hermes Agent once, then rerun `daecore setup --host hermes`',
+    ], rows
 
 
 def test_interactive_refresh_says_which_files_the_person_kept(wired, monkeypatch, capsys):

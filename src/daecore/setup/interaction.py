@@ -13,22 +13,17 @@ from .merge.types import UNPLACED_ACTIONS, MergeAction
 from .plan import HostPlan, PlanItem
 from .review import action_words
 
-ACTION_SYMBOL = {
-    MergeAction.CREATE: 'CREATE',
-    MergeAction.MERGE_SECTION: 'MERGE',
-    MergeAction.MERGE_KEYS: 'MERGE',
-    MergeAction.STALE_REFRESH: 'UPDATE',
-    MergeAction.CUSTOMIZED: 'CUSTOM',
-    MergeAction.NOOP: 'NOOP',
-    MergeAction.ORPHAN_FILE_NO_MARKER: 'ORPHAN',
-    MergeAction.AWAITS_HOST_FILE: 'WAIT',
+# What `setup --check` says about a file that is not current.
+CHECK_STATES = {
+    MergeAction.CREATE: 'missing',
+    MergeAction.MERGE_SECTION: "Daecore's section is missing",
+    MergeAction.MERGE_KEYS: "Daecore's entry is missing",
+    MergeAction.STALE_REFRESH: 'out of date',
+    MergeAction.CUSTOMIZED: 'edited by hand',
+    MergeAction.ORPHAN_FILE_NO_MARKER: "not proven to be Daecore's",
+    MergeAction.AWAITS_HOST_FILE: 'not created by the agent app yet',
 }
-
-_CHECK_ACTION_STATUS = {
-    action: 'warn'
-    for action in MergeAction
-    if action is not MergeAction.NOOP
-}
+_REFRESH = 'daecore setup --refresh-templates'
 # Set in a merge plan's metadata on a file the person chose to keep at the refresh prompt.
 KEPT = 'kept_by_choice'
 
@@ -291,40 +286,36 @@ def show_failed_writes(report) -> None:
 
 
 
-def report_check(plans: list[HostPlan]) -> int:
-    from daecore import term
+def report_check(plans: list[HostPlan], *, flow) -> int:
+    """``setup --check``: each agent file that is not current, in plain words, then what makes it current.
+    Exits 1 when a file needs updating and 0 when every file is current."""
+    from .review import start_once
 
-    term.header('Set up Daecore', 'check', stream=sys.stdout)
-    rows = []
-    stale = 0
+    rows, fixes = [], []
     for host_plan in plans:
         if not host_plan.enabled:
             continue
         for item in host_plan.items:
             action = item.merge_plan.action
-            # An unplaced target is unresolved too: Daecore's entry is missing
-            # until the user resolves what kept it out.
-            if action in (MergeAction.CREATE, MergeAction.STALE_REFRESH,
-                          MergeAction.MERGE_SECTION, MergeAction.MERGE_KEYS,
-                          MergeAction.CUSTOMIZED, *UNPLACED_ACTIONS):
-                stale += 1
-                rows.append((
-                    _CHECK_ACTION_STATUS.get(action, 'warn'),
-                    _shorten_path(item.target_path),
-                    f'[{ACTION_SYMBOL[action]}] {item.merge_plan.rationale}',
-                ))
-    if rows:
-        term.report(rows, stream=sys.stdout)
-    if stale:
-        term.summary(
-            f'{term.count(stale, "file")} {"needs" if stale == 1 else "need"} updating',
-            ok=False,
-            stream=sys.stdout,
-        )
-        term.fix_hint('daecore setup --refresh-templates', stream=sys.stdout)
-        return 1
-    term.summary('Agent connection files are current', stream=sys.stdout)
-    return 0
+            if action is MergeAction.NOOP:
+                continue
+            rows.append((_shorten_path(item.target_path),
+                         'no longer used' if item.retires is not None else CHECK_STATES[action]))
+            # A refresh cannot clear a file Daecore cannot prove it owns, or one the agent app has not made.
+            fix = (start_once(host_plan.host) if action is MergeAction.AWAITS_HOST_FILE
+                   else f'move aside what Daecore cannot prove it owns, then run `{_REFRESH}`'
+                   if action is MergeAction.ORPHAN_FILE_NO_MARKER else _REFRESH)
+            if fix not in fixes:
+                fixes.append(fix)
+    if not rows:
+        flow.finish('complete', title='Agent connection files are current')
+        return 0
+    for target, state in rows:
+        term.step('warn', target, detail=state, persistent=True, stream=sys.stdout)
+    flow.finish('failed', title=f'{term.count(len(rows), "file")} {"needs" if len(rows) == 1 else "need"} updating')
+    for fix in fixes:
+        term.fix_hint(fix, stream=sys.stdout)
+    return 1
 
 
 

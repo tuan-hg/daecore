@@ -106,6 +106,8 @@ def parse_args(argv: list[str] | None = None):
 
 def _focused_setup_title(options) -> str:
     """The flow header names what focused setup acts on."""
+    if options.check:
+        return 'Checking agent connections'
     if options.refresh_templates:
         return 'Refreshing agent connections'
     if options.plan_file:
@@ -144,20 +146,20 @@ def run(args) -> int:
         prompt_on_tty=prompt_on_tty,
     )
 
-    try:
-        if options.check:
-            return _run(options)
-        with term.lifecycle(_focused_setup_title(options), stream=sys.stdout) as flow:
+    with term.lifecycle(_focused_setup_title(options), stream=sys.stdout) as flow:
+        try:
             rc = _run(options, flow=flow)
-            if not flow.finished:
-                # Only a refusal before any write leaves the flow open.
-                flow.finish('complete' if rc == 0 else 'failed', title=None if rc == 0 else 'Setup did not finish',
-                            detail=None if rc == 0 else 'nothing changed')
-            return rc
-    except ValueError as exc:
-        term.step('fail', 'Setup refused', detail=str(exc), stream=sys.stderr)
-        term.fix_hint('daecore setup --help', stream=sys.stderr)
-        return 2
+        except ValueError as exc:
+            # The refusal and its fix are told once, on their own rows; the verdict only closes the run.
+            term.step('fail', 'Setup refused', detail=str(exc), stream=sys.stderr)
+            term.fix_hint('daecore setup --help', stream=sys.stderr)
+            flow.finish('failed', title='Setup did not finish')
+            return 2
+        if not flow.finished:
+            # Only a refusal before any write leaves the flow open.
+            flow.finish('complete' if rc == 0 else 'failed', title=None if rc == 0 else 'Setup did not finish',
+                        detail=None if rc == 0 else 'nothing changed')
+        return rc
 
 
 
@@ -205,7 +207,7 @@ def _run(opts: CliOptions, *, flow=None) -> int:
     if isinstance(resolved, int):
         return resolved
     if opts.check:
-        return report_check(list(resolved.host_plans))
+        return report_check(list(resolved.host_plans), flow=flow)
     print_connection_review(resolved)
     if not resolved.has_actions:
         # A NOOP is still a claimed postcondition. Validate it through the
