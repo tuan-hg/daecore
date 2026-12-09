@@ -37,7 +37,7 @@ def control_root(home: Path) -> Path:
     return home.parent / 'control'
 
 
-def drill_env(home: Path, *, crash_at: str | None = None) -> dict[str, str]:
+def drill_env(home: Path, *, crash_at: str | None = None, starts_service: bool = False) -> dict[str, str]:
     """A child environment that cannot reach the operator's installation.
 
     Only the explicit test lease is forwarded. Other `DAECORE_*` values
@@ -46,6 +46,12 @@ def drill_env(home: Path, *, crash_at: str | None = None) -> dict[str, str]:
     and could point a child at a real installation. The control plane lives
     outside `DAECORE_HOME` by design, so it needs its own redirect or a drill
     would write user-wide state.
+
+    ``starts_service`` is for a drill that starts a real service in a new home and is not
+    about key custody. A service refuses to provision without a key provider. Windows has
+    its user key store on every machine, but a Linux or macOS machine with no desktop
+    session has none, so there the drill authorizes the machine-derived key, as an admitted
+    test may.
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith('DAECORE_')}
     env['DAECORE_TEST_LAUNCH'] = os.environ['DAECORE_TEST_LAUNCH']
@@ -66,6 +72,8 @@ def drill_env(home: Path, *, crash_at: str | None = None) -> dict[str, str]:
         env['XDG_STATE_HOME'] = str(control / 'xdg-state')
     if crash_at is not None:
         env['DAECORE_CRASHPOINT'] = f'drill:{crash_at}'
+    if starts_service and os.name != 'nt':
+        env['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
     return env
 
 
@@ -75,15 +83,16 @@ def run_driver(
     *argv: str,
     crash_at: str | None = None,
     timeout: float = 240.0,
+    starts_service: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run one driver action in a child, optionally armed to die.
 
     The child is a process entry, so it installs the operation hooks first, as every Daecore process
-    does when it starts.
+    does when it starts. ``starts_service`` is passed to :func:`drill_env`.
     """
     return subprocess.run(
         [sys.executable, '-c', PROCESS_START + driver, str(home), *argv],
-        env=drill_env(home, crash_at=crash_at),
+        env=drill_env(home, crash_at=crash_at, starts_service=starts_service),
         capture_output=True,
         text=True,
         timeout=timeout,

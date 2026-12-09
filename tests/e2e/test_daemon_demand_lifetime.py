@@ -373,7 +373,7 @@ print("RESULT " + json.dumps(out))
 
 def _run(tmp_path: Path, scenario: str, *, timeout: float = 240.0) -> dict:
     home = tmp_path / 'home'
-    done = run_driver(_DRIVER, home, scenario, timeout=timeout)
+    done = run_driver(_DRIVER, home, scenario, timeout=timeout, starts_service=True)
     assert done.returncode == 0, describe(done)
     for line in done.stdout.splitlines():
         if line.startswith('RESULT '):
@@ -512,7 +512,7 @@ print("RESULT " + json.dumps(out))
 def test_model_free_commands_respect_the_daemon_demand_boundary(tmp_path):
     """Inspection stays offline; daemon-backed search starts then releases."""
     home = tmp_path / 'home'
-    done = run_driver(_NO_SPAWN_DRIVER, home, timeout=240.0)
+    done = run_driver(_NO_SPAWN_DRIVER, home, timeout=240.0, starts_service=True)
     assert done.returncode == 0, describe(done)
     payload = None
     for line in done.stdout.splitlines():

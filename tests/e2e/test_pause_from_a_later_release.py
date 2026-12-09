@@ -143,7 +143,7 @@ finally:
 
 
 def test_a_later_releases_records_pause_a_running_daemon_and_read_through_it(tmp_path):
-    evidence = result(run_driver(_DRIVER, tmp_path / 'home', 'pause', timeout=100))
+    evidence = result(run_driver(_DRIVER, tmp_path / 'home', 'pause', timeout=100, starts_service=True))
     assert evidence['read_window_pinned'] is True
     assert evidence['served_during_the_pause'] is True
     assert evidence['stopped'] is True
@@ -151,7 +151,7 @@ def test_a_later_releases_records_pause_a_running_daemon_and_read_through_it(tmp
 
 
 def test_a_later_release_can_cancel_a_pause_on_a_running_daemon(tmp_path):
-    evidence = result(run_driver(_DRIVER, tmp_path / 'home', 'cancel', timeout=100))
+    evidence = result(run_driver(_DRIVER, tmp_path / 'home', 'cancel', timeout=100, starts_service=True))
     assert evidence['entry_failed'] is True
     assert {'quiesce', 'reopen'} <= set(evidence['seen_by_daemon'])
     assert evidence['serving_again'] is True

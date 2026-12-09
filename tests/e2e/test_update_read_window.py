@@ -120,6 +120,6 @@ finally:
 
 @pytest.mark.parametrize('scenario', ['cutover', 'owner_lost'])
 def test_real_process_update_reads_close_before_stop_and_keep_recovery_barriers(tmp_path, scenario):
-    evidence = result(run_driver(_DRIVER, tmp_path / 'home', scenario, timeout=100))
+    evidence = result(run_driver(_DRIVER, tmp_path / 'home', scenario, timeout=100, starts_service=True))
     assert evidence['stopped'] and evidence['recovery_barrier']
     assert evidence['retained_pid'] > 0
