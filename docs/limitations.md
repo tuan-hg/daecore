@@ -140,9 +140,11 @@ promises to sanitize the physical disk. The full boundaries are on
 
 ## Supported operating conditions
 
-Windows 11 x64 is the tested platform. macOS and Linux may work, but they have
-not been fully tested. Apple Silicon can use a Metal execution profile; Intel
-Macs cannot.
+Daecore is tested on Windows 11 x64, macOS on Apple silicon and Linux x64 with
+glibc: every change runs the full test suite on all three, and every release is
+installed, set up, updated and removed on Windows before it is published. Setup installs a compiled core built for those three systems only,
+so an Intel Mac, ARM Linux or a musl-based Linux such as Alpine cannot complete
+setup yet. Apple Silicon can use a Metal execution profile; Intel Macs cannot.
 
 The encrypted stores need a verified local filesystem and usable key storage:
 
@@ -158,7 +160,7 @@ private Python for its runtime, which `daecore uninstall --purge` removes. A
 second home on the same account would share it: purging either home removes it,
 and the other then needs `daecore update` to rebuild its runtime.
 
-A tested platform does not mean every GPU or driver is qualified. Setup and
+A tested system does not mean every GPU or driver is qualified. Setup and
 Doctor check the selected execution profile, and a repair can need a package or
 model download. Installing from source without a prebuilt core wheel also needs
 the core build toolchain; see

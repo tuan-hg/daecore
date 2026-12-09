@@ -8,7 +8,7 @@ them.
 
 | You need | Details |
 |---|---|
-| Windows 11 x64 | The tested platform. macOS and Linux [may work but have not been fully tested](limitations.md#supported-operating-conditions). |
+| Windows 11 x64, macOS on Apple silicon, or Linux x64 | The tested systems. Setup on Linux needs a desktop keyring; [platform limits](limitations.md#supported-operating-conditions) has the details. |
 | Python `>=3.12` | Only for the `daecore` command, and uv can fetch it. Setup then fetches the Python Daecore runs on, `>=3.14,<3.15`, into a private folder and changes nothing else. |
 | uv, or pipx 1.12 or later | One tool installer. Step 1 installs uv if you have neither. |
 | Local storage | Daecore's folder must sit outside cloud-sync folders and network drives, with room for runtime packages, models, indexes and backups; see [measured download and disk sizes](../README.md#what-to-expect). |
@@ -25,16 +25,23 @@ Retrieval and model inference run on your machine. Connected agents receive the 
 ## 1. Choose an installer
 
 Use uv unless pipx is already part of your setup; uv works even on a machine
-without Python. Install it in PowerShell with
+without Python. On Windows, install it in PowerShell with
 [WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
 
 ```powershell
 winget install --exact --id astral-sh.uv
 ```
 
+On macOS or Linux, use its standalone installer, or `brew install uv` if you use
+Homebrew:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
 Reopen the terminal and run `uv --version`; you should see a version number. The
 [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/)
-lists alternatives when WinGet is unavailable.
+lists other ways to install it.
 
 <details open>
 <summary>Use pipx instead</summary>

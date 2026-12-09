@@ -91,8 +91,9 @@ inferred from similar wording.
 
 ## Extraction limits
 
-Windows is the tested platform. The Windows decoder can read its interpreter,
-its private reader files and anything Windows permits every app to read.
+Every change tests the decoder on Windows, Linux and macOS. The Windows decoder
+can read its interpreter, its private reader files and anything Windows permits
+every app to read.
 It receives the document bytes from Daecore. The decoder handles one request
 at a time and serves up to 32 documents from one workspace before replacement.
 It exits at the end of the run. Setup and

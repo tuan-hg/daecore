@@ -23,8 +23,8 @@ It supplies, in one Python wheel:
   limits its memory and allows one process. On Linux it ends with its parent,
   and once its document libraries are loaded a seccomp filter allows only the
   system calls decoding needs, under memory and CPU-time limits. On macOS a
-  deny-by-default sandbox profile confines it. Windows is the tested platform;
-  on Linux and macOS the sandbox may work but has not been fully tested.
+  deny-by-default sandbox profile confines it. Every change tests this
+  confinement on Windows, Linux and macOS.
 
 Wheels are published for CPython 3.14 on Windows x64, Linux x64 and Apple silicon
 macOS, and need no compiler. A source archive is available for other platforms.

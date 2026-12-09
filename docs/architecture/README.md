@@ -42,8 +42,8 @@ Continue with the deep dives on [storage](storage.md),
   system confines: it reads only its own program files and, on Windows, what
   the system grants to every app; it cannot write files, reach the network or
   start a process; and it has a time limit for each document and a 512 MiB
-  memory limit. Windows is the tested platform; on Linux and macOS the
-  confinement may work but has not been fully tested.
+  memory limit. Every change tests this confinement on Windows, Linux and
+  macOS.
 - **The stores.** Saved memory lives in one encrypted store and is the source
   of truth for what agents saved. The index is encrypted too. It holds passages
   from your files and a searchable copy of saved memory, and it can be rebuilt;

@@ -75,7 +75,7 @@ Every tool, by the job it does:
 
 | Area | What to know |
 |---|---|
-| **Platforms** | Tested on Windows 11 x64. macOS and Linux may work, but they have not been fully tested; see [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#supported-operating-conditions). |
+| **Platforms** | Tested on Windows 11 x64, macOS on Apple silicon and Linux x64: every change runs the full test suite on all three. Setup installs a compiled core built for these three systems only, and on Linux it needs a desktop keyring; see [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#supported-operating-conditions). |
 | **Hardware** | A GPU is optional. Setup runs the models with CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, or Metal on Apple Silicon, and otherwise on the CPU. On the CPU, search reranks its results much more slowly and can time out on a busy machine, so a supported GPU is recommended. |
 | **Memory** | Measured on Windows 11 x64. Without a GPU, the two models hold about 1.8 GiB of memory and the service adds its own. With CUDA, the service and its model processes hold about 0.7 GiB of memory at rest; at their measured peaks the service reached about 1.2 GiB and the model processes about 1.3 GiB, and they hold 1.8 GiB of GPU memory. Setup checks memory before it downloads the models, and waits at the model check while other programs hold the memory it needs. |
 | **Downloads and disk** | Daecore and its packages come from PyPI, uv fetches the Python it runs on, and its models come from [Hugging Face](https://huggingface.co/Daecore). Measured on Windows 11 x64 for an empty installation (excluding the managed Python download): about 1.6 GiB downloaded and 1.8 GiB on disk for CPU or Vulkan (about 1.5 GiB is the two models), or about 3.3 GiB downloaded and 4.4 GiB on disk for CUDA, which brings its own CUDA libraries and does not use an installed CUDA toolkit. |
@@ -91,8 +91,8 @@ English-focused.
 
 ## Get started
 
-Daecore is tested on Windows 11 x64. Install it with **uv**, which fetches a
-suitable Python if you have none, then run setup:
+Daecore is tested on Windows, macOS and Linux. Install it with **uv**, which
+fetches a suitable Python if you have none, then run setup:
 
 <details open>
 <summary><strong>Install uv on Windows</strong></summary>
@@ -107,6 +107,20 @@ winget install --exact --id astral-sh.uv
 Open a new terminal and check that `uv --version` prints a version. The
 [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/)
 has alternatives when WinGet is unavailable.
+
+</details>
+
+<details open>
+<summary><strong>Install uv on macOS or Linux</strong></summary>
+
+Install uv with its standalone installer, or with `brew install uv` if you use
+Homebrew:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Open a new terminal and check that `uv --version` prints a version.
 
 </details>
 
