@@ -13,6 +13,9 @@ requires one exact version of it, so most readers want
 - Fixed: the database driver could stop the process when a connection was
   closed while one of its statements was still alive. The driver is now
   sqlcipher3 0.6.5.
+- `serde_json` is updated to 1.0.157, which fixes three published advisories,
+  and `lz4_flex` to 0.14.2. No path in the core was found to reach the
+  `serde_json` flaws.
 
 ## 0.3.0 — first public release
 
