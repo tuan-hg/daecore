@@ -35,7 +35,7 @@ def _inspect(config):
         result = run_doctor(config_override=config)
         # Setup's own flow and receipt carry the verdict; Doctor adds its rows.
         with term.child_flow(stream=sys.stdout) as flow:
-            render_human(result, flow=flow, stream=sys.stdout, passing=False)
+            render_human(result, flow=flow, stream=sys.stdout)
         if result.blocker and result.blocker.get('reason_code') == 'operator_interrupted':
             raise KeyboardInterrupt
         failed = not result.completed or not result.evidence_persisted or result.verdict is DoctorVerdict.FAILED

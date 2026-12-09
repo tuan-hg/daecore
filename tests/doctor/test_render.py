@@ -147,11 +147,12 @@ def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
     assert plain[0] == "Checking Daecore"
     assert r'\x1b[' not in rendered, 'Doctor must preserve its own styling'
     assert '....' not in rendered and 'FAILED' not in rendered
-    assert "    ✓ Proof 1" in plain  # every applicable check shows its row
+    # A passing area is one row; its passing checks are listed only with --verbose.
+    assert "  Models & hardware" in plain and not any("Proof 1" in line for line in plain)
     # The area's row carries its time; its problem sits indented beneath it.
     area = next(index for index, line in enumerate(plain) if 'Installation & settings' in line)
     assert plain[area] == "  ✗ Installation & settings · 2.0s — failed"
-    assert plain[area + 1].startswith("    ✗ Installation and settings: The health proof returned invalid evidence.")
+    assert plain[area + 1].startswith("    ✗ Installation and settings — The health proof returned invalid evidence.")
     assert plain[-1].startswith("✗ 8 passed · 1 failed · diagnosis partial")
 
 
@@ -198,22 +199,21 @@ def _views(monkeypatch, **options):
     return [line.rstrip() for line in stream.getvalue().splitlines()]
 
 
-def test_the_compact_view_lists_applicable_checks_and_verbose_adds_the_rest(monkeypatch) -> None:
+def test_each_area_is_one_row_with_only_its_problems_beneath_and_verbose_lists_every_check(monkeypatch) -> None:
+    """Doctor and setup's final check show each area as one row and only the checks with a problem beneath it,
+    written as every screen writes a problem row; `--verbose` lists every check, passing and not applicable."""
     compact = _views(monkeypatch)
-    assert "    ✓ Hardware setup" in compact and "    ✓ Proof 0" in compact
-    assert not any("Model test run" in line for line in compact)
+    assert not any(name in line for line in compact for name in ("Hardware setup", "Proof 0", "Model test run"))
+    assert sum(line.startswith("  ") and not line.startswith("    ") for line in compact) == 9
     # The problem's evidence sits under it, above its fix.
-    problem = next(index for index, line in enumerate(compact) if "Running models:" in line)
+    problem = next(index for index, line in enumerate(compact)
+                   if line.startswith("    ▲ Running models — One or more models"))
     detail = compact.index("      reranker degraded (gpu_provider_failed)")
     fix = next(index for index, line in enumerate(compact) if line.lstrip().startswith("fix:"))
     assert problem < detail < fix
-    assert any("Model test run" in line for line in _views(monkeypatch, verbose=True))
-
-
-def test_setups_final_check_shows_only_problems(monkeypatch) -> None:
-    rows = _views(monkeypatch, passing=False)
-    assert any("Running models:" in line for line in rows)
-    assert not any("Hardware setup" in line or "Proof 0" in line for line in rows)
+    verbose = _views(monkeypatch, verbose=True)
+    assert "    ✓ Hardware setup" in verbose and "    ✓ Proof 0" in verbose
+    assert any("Model test run" in line for line in verbose)
 
 
 @pytest.mark.parametrize("blocked", [False, True])

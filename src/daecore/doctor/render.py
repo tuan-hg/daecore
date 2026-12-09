@@ -443,19 +443,22 @@ def check_lines(
         *verdict_styles,
         stream=stream,
     )
-    message = check.message or message_for_reason(check.reason_code)
-    label = check.name if check.verdict is DoctorVerdict.PASS else f'{check.name}: {message}'
-    wrapped = term.wrap_text(safe_text(label), max(1, width - 6))
-    lines = [f'    {mark} {wrapped[0]}', *('      ' + line for line in wrapped[1:])]
-    # Everything below the row sits under its text, like every other screen's problems.
     problem = check.verdict is not DoctorVerdict.PASS
-    if problem or check.reason_code == 'workspace_folders_unlisted':
-        count_detail = detail_for_counts(check.reason_code, {**check.counts, **check.measures})
-        if count_detail:
-            lines.extend(
-                "      " + term.style(line, "dim", stream=stream)
-                for line in term.wrap_text(safe_text(count_detail), max(12, width - 6))
-            )
+    name = safe_text(check.name)
+    # A problem reads as every other screen's problem row: the check's name, then a dim dash and its reason.
+    reason = safe_text(check.message or message_for_reason(check.reason_code)) if problem else ''
+    wrapped = term.wrap_text(f"{name} {term.glyph('—', stream)} {reason}" if problem else name, max(1, width - 6))
+    head, rest = wrapped[0], wrapped[1:]
+    if problem:
+        head = head[:len(name)] + term.style(head[len(name):], 'dim', stream=stream)
+        rest = [term.style(line, 'dim', stream=stream) for line in rest]
+    lines = [f'    {mark} {head}', *('      ' + line for line in rest)]
+    # Everything below the row sits under its text, like every other screen's problems.
+    if count_detail := _count_note(check):
+        lines.extend(
+            "      " + term.style(line, "dim", stream=stream)
+            for line in term.wrap_text(safe_text(count_detail), max(12, width - 6))
+        )
     # A problem's evidence sits under it, above its fix; a passing check's only with --verbose.
     if problem or verbose:
         for detail in check.details:
@@ -473,6 +476,20 @@ def check_lines(
             took = '' if seconds is None else f' · {term.fmt_secs(seconds)}'
             lines.append("      " + term.style(f"checked {term.format_when(observed)}{took}", "dim", stream=stream))
     return lines
+
+
+def _count_note(check: CheckResult) -> str | None:
+    """The counts shown beneath a check: a problem's, or the folders a passing check cannot list yet."""
+    if check.verdict is DoctorVerdict.PASS and check.reason_code != 'workspace_folders_unlisted':
+        return None
+    return detail_for_counts(check.reason_code, {**check.counts, **check.measures})
+
+
+def _listed(check: CheckResult, *, verbose: bool) -> bool:
+    """Whether a check has a row: every problem, a passing check with a note, and with --verbose every check."""
+    if verbose or check.verdict not in {DoctorVerdict.PASS, DoctorVerdict.NOT_APPLICABLE}:
+        return True
+    return check.verdict is DoctorVerdict.PASS and _count_note(check) is not None
 
 
 def summary_status(
@@ -676,15 +693,15 @@ def _render_unfinished(result: DoctorResult, output) -> None:
 
 
 def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=None,
-                 times: DoctorTimes | None = None, passing: bool = True) -> None:
-    """Close Doctor's flow: each area with its time, its checks beneath it, then the counts.
+                 times: DoctorTimes | None = None) -> None:
+    """Close Doctor's flow: each area as one row with its time, its problems beneath it, then the counts.
 
     ``flow`` is the flow the checks ran in, or a child flow inside another
-    command's flow, which keeps that command's verdict. ``times`` holds what
-    :class:`CheckProgress` measured: an area shows the span its checks ran,
-    and ``verbose`` adds each check's own time and the run's phases. Every
-    applicable check shows its row; ``passing=False`` keeps only problems, as
-    setup's final check does, and ``verbose`` adds the checks that do not apply.
+    command's flow, such as setup's final check, which keeps that command's
+    verdict. ``times`` holds what :class:`CheckProgress` measured: an area
+    shows the span its checks ran. Beneath it are its problems and any passing
+    check with a note; ``verbose`` adds every check, passing and not
+    applicable, with its own time, and the run's phases.
     """
     output = stream or sys.stdout
     if result.scan.completeness is ScanCompleteness.INVALIDATED:
@@ -700,8 +717,7 @@ def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=No
         term.step(status, area.name, detail=detail, elapsed=term.fmt_secs(spent) if spent else None,
                   persistent=True, stream=output)
         for check in area.checks:
-            if not verbose and (check.verdict is DoctorVerdict.NOT_APPLICABLE
-                                or check.verdict is DoctorVerdict.PASS and not passing):
+            if not _listed(check, verbose=verbose):
                 continue
             span = spans.get(check.check_id)
             lines = check_lines(check, width=width, verbose=verbose, stream=output,

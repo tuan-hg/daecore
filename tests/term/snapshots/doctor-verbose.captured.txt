@@ -76,7 +76,7 @@ Checking Daecore
   ▲ Models & hardware · <t> — could not run
     ✓ Hardware setup
       checked 11 Oct 00:00 · <t>
-    ▲ Model test run: Model verification could not finish while accelerator
+    ▲ Model test run — Model verification could not finish while accelerator
       resources were unavailable.
       fix: Wait for GPU work or memory pressure to clear, then rerun
            `daecore doctor`.
@@ -197,7 +197,7 @@ Checking Daecore
     ✓ Model reporting
       checked 11 Oct 00:00 · <t>
   ✗ Backups & recovery · <t> — failed
-    ✗ Backups and restore: No verified managed recovery checkpoint is
+    ✗ Backups and restore — No verified managed recovery checkpoint is
       available.
       0 verified managed checkpoints
       fix: Check `daecore status -v` for backup blockers. Let Daecore run idle

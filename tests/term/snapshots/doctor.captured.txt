@@ -1,121 +1,42 @@
 Checking Daecore
   Installation & settings · <t>
-    ✓ Daecore folder
-    ✓ Installed program
-    ✓ Settings file
   Models & hardware · <t>
-    ✓ Hardware setup
-    ✓ Model test run
-    ✓ Running models
   Storage & encryption · <t>
-    ✓ Encrypted storage
-    ✓ Storage integrity
   Memory store · <t>
-    ✓ Code reference checks
-    ✓ Exact-word index
-    ✓ Memory links
-    ✓ Search updates
   Search index · <t>
-    ✓ Index integrity
-    ✓ Workspace files
-    ✓ Workspace folders
   Background services · <t>
-    ✓ Agent connections
-    ✓ Agent memory sync
-    ✓ Background service
-    ✓ Background tasks
-    ✓ Folder privacy
-    ✓ Labeling
-    ✓ Live updates
   Self-checks · <t>
-    ✓ Event log
-    ✓ Health records
   Agent apps · <t>
-    ✓ Agent app setup
-    ✓ Model reporting
   Backups & recovery · <t>
-    ✓ Backups and restore
 
 ✓ 27 passed · <t>
 Checking Daecore
   Installation & settings · <t>
-    ✓ Daecore folder
-    ✓ Installed program
-    ✓ Settings file
   ▲ Models & hardware · <t> — could not run
-    ✓ Hardware setup
-    ▲ Model test run: Model verification could not finish while accelerator
+    ▲ Model test run — Model verification could not finish while accelerator
       resources were unavailable.
       fix: Wait for GPU work or memory pressure to clear, then rerun
            `daecore doctor`.
-    ✓ Running models
   Storage & encryption · <t>
-    ✓ Encrypted storage
-    ✓ Storage integrity
   Memory store · <t>
-    ✓ Code reference checks
-    ✓ Exact-word index
-    ✓ Memory links
-    ✓ Search updates
   Search index · <t>
-    ✓ Index integrity
-    ✓ Workspace files
-    ✓ Workspace folders
   Background services · <t>
-    ✓ Agent connections
-    ✓ Agent memory sync
-    ✓ Background service
-    ✓ Background tasks
-    ✓ Folder privacy
-    ✓ Labeling
-    ✓ Live updates
   Self-checks · <t>
-    ✓ Event log
-    ✓ Health records
   Agent apps · <t>
-    ✓ Agent app setup
-    ✓ Model reporting
   Backups & recovery · <t>
-    ✓ Backups and restore
 
 ▲ 26 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
-    ✓ Daecore folder
-    ✓ Installed program
-    ✓ Settings file
   Models & hardware · <t>
-    ✓ Hardware setup
-    ✓ Model test run
-    ✓ Running models
   Storage & encryption · <t>
-    ✓ Encrypted storage
-    ✓ Storage integrity
   Memory store · <t>
-    ✓ Code reference checks
-    ✓ Exact-word index
-    ✓ Memory links
-    ✓ Search updates
   Search index · <t>
-    ✓ Index integrity
-    ✓ Workspace files
-    ✓ Workspace folders
   Background services · <t>
-    ✓ Agent connections
-    ✓ Agent memory sync
-    ✓ Background service
-    ✓ Background tasks
-    ✓ Folder privacy
-    ✓ Labeling
-    ✓ Live updates
   Self-checks · <t>
-    ✓ Event log
-    ✓ Health records
   Agent apps · <t>
-    ✓ Agent app setup
-    ✓ Model reporting
   ✗ Backups & recovery · <t> — failed
-    ✗ Backups and restore: No verified managed recovery checkpoint is
+    ✗ Backups and restore — No verified managed recovery checkpoint is
       available.
       0 verified managed checkpoints
       fix: Check `daecore status -v` for backup blockers. Let Daecore run idle
