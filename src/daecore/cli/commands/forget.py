@@ -289,7 +289,7 @@ def _schedule(args, show) -> int:
                 flow.finish('complete', title='Preview only', detail='nothing scheduled')
             return exit_codes.OK
         if flow is not None:
-            flow.stage('approval', 'Approval', detail='--yes' if args.yes else 'typed confirmation')
+            flow.stage('approval', 'Approve erasure')
         if not args.yes:
             try:
                 # No injected reader: the shared prompt refuses on a
@@ -311,7 +311,9 @@ def _schedule(args, show) -> int:
                             detail='confirmation did not match the required phrase')
                 return exit_codes.FAILED
         if flow is not None:
-            flow.approval_granted(detail='--yes approval recorded' if args.yes else 'typed confirmation matched')
+            from daecore.approval import APPROVED_BY_YES, typed
+
+            flow.approval_granted(detail=APPROVED_BY_YES if args.yes else typed('the confirmation'))
         try:
             with term.loading('Recording the erasure request', flow=flow):
                 request = schedule_forget(config, plan)

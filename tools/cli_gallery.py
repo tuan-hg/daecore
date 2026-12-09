@@ -347,6 +347,7 @@ def forget():
     """Scheduling permanent erasure: the impact being approved, the approval, then the receipt."""
     from datetime import UTC, datetime
 
+    from daecore.approval import typed
     from daecore.cli.commands.forget import _emit_schedule_receipt, _render_impact
     from daecore.time_utils import calendar
 
@@ -356,8 +357,8 @@ def forget():
                            unattributable_held_count=0)
     with term.lifecycle('Scheduling permanent erasure', stream=sys.stdout) as flow:
         _render_impact(plan)
-        flow.stage('approval', 'Approval', detail='typed confirmation')
-        flow.approval_granted(detail='typed confirmation matched')
+        flow.stage('approval', 'Approve erasure')
+        flow.approval_granted(detail=typed('the confirmation'))
         _emit_schedule_receipt(SimpleNamespace(request_id='fr_0a1b2c3d4e5f', record_count=3,
                                                execute_after=datetime(2026, 10, 21, 17, tzinfo=UTC)),
                                json_mode=False, show=calendar().show)

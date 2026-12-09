@@ -160,6 +160,8 @@ def test_exact_typed_confirmation_schedules_with_permanence_disclosure(
     assert 'permanent' in out.lower()
     assert 'restore, import, replay, and rebuild' in out
     assert f'daecore forget undo {requests[0].request_id}' in out
+    # The approval row names what was accepted, in the words every command uses.
+    assert 'Approve erasure — you typed the confirmation' in out
 
 
 def test_all_scope_requires_the_stronger_phrase(cli, monkeypatch, capsys):
@@ -196,6 +198,7 @@ def test_yes_approves_the_same_sealed_plan_without_shortening_the_wait(
     request = list_requests(cli.config)[0]
     assert request.execute_after == request.created_at + FORGET_DELAY
     assert request.record_count == 1
+    assert 'Approve erasure — approved by --yes' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('json_mode', [False, True])

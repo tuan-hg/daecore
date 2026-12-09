@@ -5,7 +5,7 @@ Scheduling permanent erasure
   · Erasure waits 24 hours — undo is available until execution begins
   · Execution is permanent: Daecore prevents its own restore, import, replay, and rebuild paths from reviving erased memory, and no recovery snapshot is kept. Copies managed outside Daecore are not affected.
   · To fix a memory instead, use `daecore memory correct`
-  · Approval — typed confirmation matched
+  · Approve erasure — you typed the confirmation
 
 Forget request
        Request  fr_0a1b2c3d4e5f
