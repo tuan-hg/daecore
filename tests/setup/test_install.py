@@ -231,9 +231,13 @@ class OrchestratorTests:
         )
 
         assert install.run_install(opts) == 1
+        out, err = capsys.readouterr()
         # Names the failing host's plan — a rejected host *selector* would
         # refuse with a ValueError before any host plan is resolved.
-        assert "codex planning failed" in capsys.readouterr().err
+        assert "codex planning failed" in err
+        # Planning said why, so setup adds no row of its own, and one verdict closes it.
+        assert "preflight failed" not in out + err and "resolution exited" not in out + err
+        assert "Setup did not finish" in out and "Nothing changed" in out
 
     def test_install_confirm_detected_imports_native_codex_memory(
         self,
@@ -643,7 +647,7 @@ class FsVirtualizationInstallTests:
 
         captured = capsys.readouterr()
         assert rc == 1
-        assert "virtualized filesystem" in captured.err
+        assert "synced cloud folder" in captured.err
         assert "--force-virtualized-fs" in captured.err
         assert "Move Daecore to a folder on a fixed local drive" in captured.err
 
@@ -716,9 +720,9 @@ class FsVirtualizationInstallTests:
 
         captured = capsys.readouterr()
         assert rc == 1
-        assert "drive-remote" in captured.err
-        assert "override does not apply" in captured.err
-        assert "network/cloud-backed" in captured.err
+        assert "injected remote drive" in captured.err
+        assert "--force-virtualized-fs does not apply" in captured.err
+        assert "network or cloud drive" in captured.err
 
     def test_indeterminate_filesystem_refuses_without_override(
         self,
@@ -742,8 +746,8 @@ class FsVirtualizationInstallTests:
 
         captured = capsys.readouterr()
         assert rc == 1
-        assert "could not verify" in captured.err
-        assert "resolve-failed" in captured.err
+        assert "could not check the drive" in captured.err
+        assert "injected probe failure" in captured.err
 
 
 import pytest  # noqa: E402

@@ -287,7 +287,7 @@ def test_a_device_with_less_memory_than_the_models_need_is_refused_before_any_do
         _plan(project, install_commands)
     refusal = capsys.readouterr().err
     assert "does not have enough memory for Daecore's models" in refusal
-    assert 'this device has 1.0 GiB; nothing was downloaded' in refusal
+    assert 'this device has 1.0 GiB' in refusal
     assert install_commands['calls'] == []
     assert not (home() / "daecore.toml").exists()
 

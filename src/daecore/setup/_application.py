@@ -7,7 +7,7 @@ import sys
 from daecore import term
 
 from . import execute
-from ._contracts import ResolvedSetupPlan
+from ._contracts import UNFINISHED_UNINSTALL, ResolvedSetupPlan
 from ._planning import validate_setup_plan
 from .execute import ApplyOutcome
 from .interaction import show_failed_writes
@@ -45,7 +45,7 @@ def apply_setup_plan(
     if blocked:
         term.step(
             'fail',
-            'An earlier uninstall is not finished',
+            UNFINISHED_UNINSTALL,
             detail=(
                 'run `daecore setup` to rebuild the uninstalled system'
                 if recovery.status is RecoveryStatus.UNINSTALLED

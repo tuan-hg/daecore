@@ -467,7 +467,7 @@ def test_a_preflight_refusal_replays_a_failed_verdict(install_project, monkeypat
 
     assert bootstrap.run_install(options) == 1
     replay = wizard.stream.getvalue()
-    assert 'Failed' in replay
+    assert 'Setup did not finish' in replay
     assert 'Cancelled' not in replay
 
 

@@ -7,6 +7,7 @@ from daecore import term
 from daecore.paths import home
 from daecore.setup.bootstrap.types import (
     FsInstallPlan,
+    FsRefusal,
     InstallOptions,
 )
 from daecore.storage import database
@@ -19,63 +20,47 @@ def _resolve_fs_install_plan(opts: InstallOptions) -> FsInstallPlan:
     verdict = probe_path_safety(home())
     if verdict.status == 'safe':
         return FsInstallPlan()
-
-    if verdict.status == 'indeterminate':
-        return FsInstallPlan(refusal=(
-            '  Refusing install: could not verify the Daecore home filesystem. '
-            f'rule={verdict.rule}; {verdict.detail}; final path: {verdict.final_path}. '
-            '--force-virtualized-fs does not override an indeterminate probe. '
-            'Move it with `daecore relocate <folder on a fixed local drive>`.'
-        ))
-
-    if not verdict.overridable:
-        return FsInstallPlan(refusal=(
-            '  Refusing install: Daecore home is on a network/cloud-backed or '
-            'otherwise hard-refused filesystem. '
-            f'rule={verdict.rule}; {verdict.detail}; final path: {verdict.final_path}. '
-            'The --force-virtualized-fs override does not apply to '
-            'network/cloud-backed locations. Move it with '
-            '`daecore relocate <folder on a fixed local drive>`.'
-        ))
-
-    finding = database.detect_virtualized_path(verdict.final_path)
-    if finding is None:
-        return FsInstallPlan(refusal=(
-            '  Refusing install: filesystem probe returned an overridable '
-            f'{verdict.rule} verdict without a matching advisory finding. '
-            f'{verdict.detail}'
-        ))
-    if opts.force_virtualized_fs:
-        return FsInstallPlan(finding=finding)
-    return FsInstallPlan(refusal=(
-        '  Refusing install: Daecore home is under a known virtualized filesystem. '
-        f'{finding.detail} Pass --force-virtualized-fs to acknowledge data-integrity '
-        f'risk and continue. {finding.action_hint}'
+    finding = None if verdict.status == 'indeterminate' or not verdict.overridable else (
+        database.detect_virtualized_path(verdict.final_path))
+    if finding is not None:
+        if opts.force_virtualized_fs:
+            return FsInstallPlan(finding=finding)
+        return FsInstallPlan(refusal=FsRefusal("Daecore's folder is in a synced cloud folder", finding.detail,
+                                               fix=finding.action_hint.rstrip('.')))
+    # --force-virtualized-fs accepts only a known synced folder, never a network drive or a drive setup could not
+    # check, so the one fix is to move the folder.
+    reason = f'{verdict.final_path}: {verdict.detail}'
+    return FsInstallPlan(refusal=FsRefusal(
+        "Daecore's folder is on a network or cloud drive" if verdict.status == 'unsafe' and not verdict.overridable
+        else "Daecore could not check the drive its folder is on",
+        f'{reason}; --force-virtualized-fs does not apply here' if opts.force_virtualized_fs else reason,
+        fix='daecore relocate <folder on a fixed local drive>',
     ))
 
 
-def _validate_fs_install_plan(plan: FsInstallPlan, opts: InstallOptions) -> str | None:
+def _validate_fs_install_plan(plan: FsInstallPlan, opts: InstallOptions) -> FsRefusal | None:
     """Recheck properties after approval rather than trusting a cached verdict."""
     from daecore.storage.database import invalidate_path
 
     invalidate_path(home())
     current = _resolve_fs_install_plan(opts)
     if current.refusal:
-        return current.refusal.strip()
+        return current.refusal
     if current != plan:
-        return 'filesystem properties changed after approval; prepare a new install plan'
+        return FsRefusal("Daecore's folder changed after the review", 'its drive is not the one setup checked',
+                         fix='run `daecore setup` again')
     return None
+
+
+def refuse(refusal: FsRefusal) -> None:
+    """Name why Daecore's folder cannot hold its store, once."""
+    term.step('fail', refusal.problem, detail=refusal.reason, fix=refusal.fix, stream=sys.stderr)
 
 
 def _apply_fs_install_plan(plan: FsInstallPlan) -> int | None:
     """Apply only the acknowledgement frozen into a safe filesystem plan."""
     if plan.refusal:
-        term.step(
-            'fail',
-            'Filesystem safety refused install',
-            detail=plan.refusal.strip(),
-            stream=sys.stderr,
-        )
+        refuse(plan.refusal)
         return 1
     if plan.finding is None:
         return None

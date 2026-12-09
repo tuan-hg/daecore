@@ -122,9 +122,8 @@ def _resolve_setup_plan(opts: InstallOptions, *, select_hosts=None) -> tuple[Any
             select_hosts=select_hosts,
         )
         if isinstance(resolved, int):
-            if resolved == 130:
-                raise InstallPreparationError(130)
-            return None, f'setup plan resolution exited {resolved}'
+            # Planning has already said why it stopped.
+            raise InstallPreparationError(130 if resolved == 130 else 1)
         return resolved, None
     except (InstallPreparationError, InstallBack):
         raise
@@ -440,7 +439,7 @@ def refuse_user_site_install(flow=None) -> bool:
     term.step(
         'fail',
         "Daecore was installed into Python's per-user folder",
-        detail='setup cannot build its managed runtime from there; nothing was changed',
+        detail='setup cannot build its managed runtime from there',
         fix=('run `pip uninstall daecore daecore-core`, then reinstall with `pipx install daecore` '
              'or `uv tool install daecore`'),
         stream=sys.stderr,
@@ -474,15 +473,9 @@ def _check_model_memory(config, accelerator_plan, flow):
         return None
     needed = term.format_bytes(need.needed_bytes)
     if need.device_too_small:
-        flow.stage('preflight', 'Checking memory for the models', detail='refused')
-        term.step(
-            'fail',
-            "This device does not have enough memory for Daecore's models",
-            detail=(f'the models need about {needed} and this device has '
-                    f'{term.format_bytes(need.installed_bytes)}; nothing was downloaded'),
-            stream=sys.stderr,
-        )
-        raise InstallPreparationError(1)
+        raise _refused(flow, 'Checking memory for the models',
+                       "This device does not have enough memory for Daecore's models",
+                       f'the models need about {needed} and this device has {term.format_bytes(need.installed_bytes)}')
     if need.low_now:
         flow.stage('preflight', 'Checking memory for the models', detail='free memory is low')
         term.step(
@@ -498,6 +491,14 @@ def _check_model_memory(config, accelerator_plan, flow):
     return need
 
 
+def _refused(flow, stage: str, problem: str, reason: str | None = None, *, fix: str | None = None,
+             code: int = 1) -> InstallPreparationError:
+    """Name once why setup stopped before its plan; the error to raise leaves the verdict to the flow's owner."""
+    flow.stage('preflight', stage, detail='refused')
+    term.step('fail', problem, detail=reason, fix=fix, stream=sys.stderr)
+    return InstallPreparationError(code)
+
+
 def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
     """Inspect and freeze one complete plan before any new approved mutation.
 
@@ -507,15 +508,8 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
     if refuse_user_site_install(flow):
         raise InstallPreparationError(1)
     fs_plan = fs_safety._resolve_fs_install_plan(opts)
-    if fs_plan.refusal:
-        flow.stage('preflight', 'Verifying local storage', detail='refused')
-        term.step(
-            'fail',
-            'Filesystem safety preflight refused install',
-            detail=fs_plan.refusal.strip(),
-            stream=sys.stderr,
-        )
-        raise InstallPreparationError(1)
+    if refusal := fs_plan.refusal:
+        raise _refused(flow, 'Verifying local storage', refusal.problem, refusal.reason, fix=refusal.fix)
     flow.stage('preflight', 'Verifying local storage', detail='passed')
     # Adopt an orphaned memory bundle (from a prior `daecore uninstall`) BEFORE
     # provisioning. Discovery is not proof of completed recovery.
@@ -523,24 +517,14 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
     try:
         memory_notice = native_memory._detect_and_report_memory_store(quiet=orphan_manifest is not None)
     except Exception as exc:  # noqa: BLE001 - safety preflight fails closed
-        flow.stage('preflight', 'Verifying memory compatibility', detail='refused')
-        term.step(
-            'fail',
-            'Memory-store detection failed',
-            detail=f'{term.reason(exc)}; nothing was changed',
-            stream=sys.stderr,
-        )
-        raise InstallPreparationError(1) from exc
+        raise _refused(flow, 'Verifying memory compatibility', 'Daecore could not check for an existing memory store',
+                       term.reason(exc)) from exc
     flow.stage('preflight', 'Verifying memory compatibility', detail='passed')
 
     runtime_config = _resolve_runtime_config_plan()
     if runtime_config.refusal:
-        flow.stage('preflight', 'Validating runtime configuration', detail='refused')
-        term.step(
-            'fail', 'Runtime config preflight failed',
-            detail=runtime_config.refusal, stream=sys.stderr,
-        )
-        raise InstallPreparationError(1)
+        raise _refused(flow, 'Validating runtime configuration', "Daecore's settings could not be used",
+                       runtime_config.refusal)
     flow.stage(
         'preflight',
         'Validating runtime configuration',
@@ -553,21 +537,10 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
 
     accelerator_plan = _resolve_acceleration_plan()
     if accelerator_plan.action == 'refused':
-        flow.stage(
-            'preflight',
-            'Resolving execution profile',
-            detail=accelerator_plan.notice or 'refused',
-        )
-        term.step(
-            'fail',
-            'Requested accelerator is not supported on this machine',
-            detail=accelerator_plan.notice or '',
-            stream=sys.stderr,
-        )
         from daecore.inference.profile import PROFILE_STATE_REPAIR
 
-        term.fix_hint(PROFILE_STATE_REPAIR, stream=sys.stderr)
-        raise InstallPreparationError(2)
+        raise _refused(flow, 'Resolving execution profile', 'Requested accelerator is not supported on this device',
+                       accelerator_plan.notice or None, fix=PROFILE_STATE_REPAIR, code=2)
     flow.stage(
         'preflight',
         'Resolving execution profile',
@@ -595,14 +568,7 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
         opts, **({'select_hosts': wizard.hosts} if wizard is not None else {}),
     )
     if setup_error:
-        flow.stage('preflight', 'Verifying agent configuration', detail='refused')
-        term.step(
-            'fail',
-            'Setup preflight failed',
-            detail=setup_error,
-            stream=sys.stderr,
-        )
-        raise InstallPreparationError(1)
+        raise _refused(flow, 'Verifying agent configuration', 'Agent connections could not be planned', setup_error)
     setup_hosts = setup_plan.selected_hosts if setup_plan is not None else ()
 
     from daecore.workspace.registry import load_registry

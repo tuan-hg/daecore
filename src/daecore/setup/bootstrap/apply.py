@@ -24,6 +24,7 @@ from daecore.setup.bootstrap.types import (
 from . import _acceleration as acceleration
 from . import _plan_actions as plan_actions
 from ._activation_receipts import build_receipts
+from .receipt import UNFINISHED, close_unchanged
 
 
 def apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
@@ -72,44 +73,27 @@ class _InstallApplication:
         self.opts = self.plan.options
         config_stale = planning._validate_runtime_config_plan(self.plan.runtime_config)
         if config_stale:
-            detail = config_stale
-            term.step(
-                'fail',
-                'Approved install plan is stale',
-                detail=f'{detail}; install made no changes',
-                stream=sys.stderr,
-            )
-            self.flow.finish(
-                'failed',
-                detail='approved install plan no longer matches disk; nothing changed',
-            )
+            term.step('fail', "Daecore's settings changed after the review", detail=config_stale, stream=sys.stderr)
+            close_unchanged(self.flow)
             return InstallResult(1)
         filesystem_stale = fs_safety._validate_fs_install_plan(self.plan.fs, self.opts)
         if filesystem_stale:
-            term.step('fail', 'Filesystem safety refused install', detail=filesystem_stale, stream=sys.stderr)
-            self.flow.finish('failed', detail='filesystem safety changed; install made no changes')
+            fs_safety.refuse(filesystem_stale)
+            close_unchanged(self.flow)
             return InstallResult(1)
         if self.plan.refresh is not None:
             from daecore.workspace.registry import load_registry
             if load_registry() != self.plan.refresh.registry:
-                term.step('fail', 'Registered workspaces changed after approval', stream=sys.stderr)
-                self.flow.finish('failed', detail='review a new plan; install made no changes')
+                term.step('fail', 'Registered workspaces changed after the review', stream=sys.stderr)
+                close_unchanged(self.flow)
                 return InstallResult(1)
         if self.plan.setup is not None:
             from daecore.setup.cli import validate_setup_plan
 
             setup_stale = validate_setup_plan(self.plan.setup)
             if setup_stale:
-                term.step(
-                    'fail',
-                    'Approved setup subplan is stale',
-                    detail=f'{setup_stale}; install made no changes',
-                    stream=sys.stderr,
-                )
-                self.flow.finish(
-                    'failed',
-                    detail='approved host plan no longer matches disk; nothing changed',
-                )
+                term.step('fail', 'Agent files changed after the review', detail=setup_stale, stream=sys.stderr)
+                close_unchanged(self.flow)
                 return InstallResult(1)
     def _prepare(self):
         refused = self._validate_approval()
@@ -117,11 +101,12 @@ class _InstallApplication:
             return refused
         self.flow.stage('apply', 'Applying approved plan', detail='reviewed choices')
         if plan_actions.record_location() != 0:
-            self.flow.finish('failed', detail="Daecore's location was not recorded; nothing else changed")
+            self.flow.finish('failed', title=UNFINISHED,
+                             detail="Daecore's location was not recorded; nothing else changed")
             return InstallResult(1)
         authority_rc = plan_actions.apply_authority(self.plan.runtime_config)
         if authority_rc != 0:
-            self.flow.finish('failed', detail='configuration authority was not provisioned')
+            self.flow.finish('failed', title=UNFINISHED, detail="Daecore's settings were not saved")
             return InstallResult(1)
         # The notice is already on the preflight stage and in the printed plan;
         # install applies nothing here, so a third rendering says nothing new.
@@ -137,7 +122,7 @@ class _InstallApplication:
         # A failure here ends setup with a verdict that names it.
         self._settle(self.results[-1], told=True)
         if fs_rc is not None:
-            self.flow.finish('failed', detail='filesystem acknowledgement was not saved')
+            self.flow.finish('failed', title=UNFINISHED, detail='the storage acknowledgement was not saved')
             return InstallResult(1, steps=tuple(self.results))
         self.approved_opts = replace(self.plan.options, yes=True)
 

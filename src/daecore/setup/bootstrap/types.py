@@ -177,11 +177,20 @@ class NativeMemoryPlan:
 
 
 @dataclass(frozen=True)
+class FsRefusal:
+    """Why Daecore's folder cannot hold its store: the problem, its reason and the fix."""
+
+    problem: str
+    reason: str
+    fix: str | None = None
+
+
+@dataclass(frozen=True)
 class FsInstallPlan:
     """Filesystem safety verdict with an optional deferred acknowledgement."""
 
     finding: Any | None = None
-    refusal: str | None = None
+    refusal: FsRefusal | None = None
 
 
 @dataclass(frozen=True)

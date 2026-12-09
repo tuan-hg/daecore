@@ -702,6 +702,60 @@ def test_agent_memory_that_stops_setup_names_its_cause_once(corpus, install_comm
     assert applied.count(cause) == 1 and "continuing" not in applied, applied
 
 
+def _network_drive(monkeypatch):
+    from pathlib import Path
+
+    from daecore.storage.database import FsSafetyVerdict
+
+    verdict = FsSafetyVerdict("unsafe", "drive-remote", "the final store path is on a DRIVE_REMOTE volume (Z:\\)",
+                              Path("Z:/daecore"), False)
+    monkeypatch.setattr("daecore.storage.database.probe_path_safety", lambda _path: verdict)
+    return "✗ Daecore's folder is on a network or cloud drive — "
+
+
+def _unreadable_store(monkeypatch):
+    monkeypatch.setattr("daecore.paths.store_presence", lambda: ("error", "access is denied"))
+    return "✗ Daecore could not check for an existing memory store — access is denied"
+
+
+@pytest.mark.parametrize("refusal", [_network_drive, _unreadable_store])
+def test_a_refusal_before_the_plan_is_named_once_and_closes_with_nothing_changed(
+    corpus, install_commands, capsys, monkeypatch, refusal
+):
+    monkeypatch.setenv("NO_COLOR", "1")
+    problem = refusal(monkeypatch)
+    assert install.run_install(intent(corpus, install_commands["commands"])) == 1
+    out, err = capsys.readouterr()
+    rows = [" ".join(line.split()) for line in (err + out).splitlines()]
+    failed = [row for row in rows if row.startswith("✗ ")]
+    # The problem on stderr, then the one verdict.
+    assert len(failed) == 2 and failed[0].startswith(problem), err + out
+    assert failed[1].startswith("✗ Setup did not finish") and "Nothing changed" in rows, err + out
+    if refusal is _network_drive:
+        # One fix, and none of the probe's own words.
+        assert [row for row in rows if row.startswith("fix:")] == ["fix: daecore relocate <folder on a fixed local drive>"]
+        assert "DRIVE_REMOTE" in failed[0] and "rule=" not in err + out
+    assert install_commands["calls"] == []
+
+
+def test_a_cancelled_agent_choice_closes_once_as_cancelled(corpus, install_commands, capsys, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    import questionary
+
+    # A person presses Ctrl-C in the agent checklist of a terminal setup without the wizard.
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(questionary, "checkbox", lambda *_a, **_k: SimpleNamespace(ask=lambda: None))
+    monkeypatch.setenv("NO_COLOR", "1")
+    options = intent(corpus, install_commands["commands"], yes=False, host=(), interactive_host_selection=True)
+    assert install.run_install(options) == 130
+    out, err = capsys.readouterr()
+    rows = [" ".join(line.split()) for line in (out + err).splitlines()]
+    assert sum("Cancelled" in row for row in rows) == 1 and "Nothing changed" in rows, out + err
+    assert not any(row.startswith("✗") for row in rows), out + err
+
+
 def test_receipt_puts_the_final_checks_problems_and_fixes_beneath_its_row(tmp_path):
     from types import SimpleNamespace
 

@@ -6,8 +6,10 @@ from pathlib import Path
 
 import daecore.setup.bootstrap.planning as planning
 from daecore import file_probe, term
+from daecore.setup._contracts import UNFINISHED_UNINSTALL
 from daecore.setup.bootstrap.apply import apply_install
 from daecore.setup.bootstrap.planning import prepare_install
+from daecore.setup.bootstrap.receipt import UNFINISHED, close_unchanged
 from daecore.setup.bootstrap.types import (
     InstallBack,
     InstallCommands,
@@ -28,11 +30,8 @@ def run_from_args(args, *, commands: InstallCommands) -> int:
     if not args.host and args.plan is None and not interactive_host_selection:
         term.step(
             'fail',
-            'Install host selection required',
-            detail=(
-                'unattended installs must repeat --host with exact names, pass '
-                '--host detected, or supply --plan'
-            ),
+            'No agents chosen',
+            detail='setup asks only in a terminal without --yes; pass --host detected, name each with --host, or pass --plan',
             stream=sys.stderr,
         )
         from daecore.setup.cli import HOST_SELECTION_HINT
@@ -145,11 +144,7 @@ def run_install(opts: InstallOptions) -> int:
         try:
             with wizard.display() as flow:
                 rc = _run_install(opts, flow=flow, wizard=wizard)
-                if not flow.finished:
-                    flow.finish(
-                        'complete' if rc == 0 else 'failed',
-                        detail='install exited before final readiness verification',
-                    )
+                _close(flow, rc)
         except KeyboardInterrupt:
             term.cancelled('completed work is kept; run `daecore setup` again to continue', stream=sys.stderr)
             return 130
@@ -170,12 +165,14 @@ def run_install(opts: InstallOptions) -> int:
 
     with term.lifecycle(f'Setting up {home()}', stream=sys.stdout) as flow:
         rc = _run_install(opts, flow=flow)
-        if not flow.finished:
-            flow.finish(
-                'complete' if rc == 0 else 'failed',
-                detail='install exited before final readiness verification',
-            )
+        _close(flow, rc)
     return rc
+
+
+def _close(flow, rc: int) -> None:
+    """Every path closes its own flow; this keeps one that did not from ending without a verdict."""
+    if not flow.finished:
+        flow.finish('complete' if rc == 0 else 'failed', title=None if rc == 0 else UNFINISHED)
 
 
 def _run_install(opts: InstallOptions, *, flow, wizard=None) -> int:
@@ -193,12 +190,9 @@ def _run_install(opts: InstallOptions, *, flow, wizard=None) -> int:
         recovery = recover_uninstall_transaction()
     if recovery.status in {RecoveryStatus.FAILED, RecoveryStatus.PENDING}:
         flow.stage('preflight', 'Verifying prior uninstall recovery', detail='refused')
-        term.step(
-            'fail',
-            'Install cannot supersede a recovery-required uninstall',
-            detail=recovery.reason,
-            stream=sys.stderr,
-        )
+        term.step('fail', UNFINISHED_UNINSTALL, detail=recovery.reason, stream=sys.stderr)
+        # Recovery itself may have changed files, so the verdict does not claim that nothing changed.
+        flow.finish('failed', title=UNFINISHED)
         return 1
     if (
         recovery.applied
@@ -226,6 +220,11 @@ def _run_install(opts: InstallOptions, *, flow, wizard=None) -> int:
             if wizard is None:
                 raise
         except InstallPreparationError as exc:
+            # Preparation only inspects: whatever stopped it, nothing changed.
+            if exc.exit_code == 130:
+                flow.finish('interrupted', detail='nothing changed')
+            else:
+                close_unchanged(flow)
             return exc.exit_code
         finally:
             if plan is not None:
@@ -250,7 +249,7 @@ def _approve_and_apply(plan, *, flow, wizard):
     if not approved:
         # Nothing is written before approval: a no cancels, and no terminal to ask on does not finish.
         if approval_rc == 2:
-            flow.finish('failed', title='Setup did not finish', detail='nothing changed')
+            close_unchanged(flow)
         else:
             flow.finish('interrupted', detail='nothing changed')
         return approval_rc

@@ -7,6 +7,12 @@ from daecore import term
 from daecore.setup.bootstrap.types import BLOCKED_BY_PREREQUISITE, BLOCKED_BY_READINESS, STEP_LABELS
 
 _PROBLEMS = {'advisory', 'unfinished', 'failed', 'blocked', 'skipped'}
+UNFINISHED = 'Setup did not finish'
+
+
+def close_unchanged(flow) -> None:
+    """Close a setup that stopped before it changed anything."""
+    flow.finish('failed', title=UNFINISHED, detail='nothing changed')
 
 
 def waits_on_another(step) -> bool:
@@ -67,7 +73,7 @@ def completion_verdict(plan, result, *, stream=None) -> tuple[str, str, str | No
         if names_its_cause(result):
             # The failed row already says why; the verdict says what happens to the rest.
             detail = 'Finished steps are kept, and the next setup continues from them.'
-        return status, 'Setup did not finish', detail
+        return status, UNFINISHED, detail
     doctor = next(step for step in result.steps if step.name == 'doctor')
     diagnosis = 'full diagnostics passed' if doctor.status == 'ok' else 'diagnostics completed with findings'
     profile = plan.accelerator.label or 'Execution profile'

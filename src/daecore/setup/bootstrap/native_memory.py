@@ -25,10 +25,7 @@ def _detect_and_report_memory_store(*, quiet: bool = False) -> str:
 
     presence, detail = store_presence()
     if presence == 'error':
-        raise OSError(
-            'current memory-store presence probe failed: '
-            f'{detail or "unknown filesystem error"}'
-        )
+        raise OSError(detail or 'its folder could not be read')
     notice = (
         'Existing encrypted memory store detected. Its contents will be preserved and verified.'
         if presence == 'present'

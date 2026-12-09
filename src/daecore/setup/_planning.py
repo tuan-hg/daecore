@@ -138,7 +138,12 @@ class _PlanResolution:
                 enabled = (self.select_hosts(signals) if self.select_hosts is not None else
                            pick_hosts(signals, connected=self.connected or self.flow is not None))
             except KeyboardInterrupt:
-                term.cancelled('nothing was changed', stream=sys.stderr)
+                if self.select_hosts is not None:
+                    # A page of setup's wizard: Ctrl-C there ends setup as it does on every other page.
+                    raise
+                # The flow's owner closes it with the one verdict; full setup passes no flow and closes its own.
+                if self.flow is not None:
+                    self.flow.finish('interrupted', detail='nothing changed')
                 return 130
         else:
             term.step(
@@ -201,16 +206,11 @@ class _PlanResolution:
                     detail=host_plan.planning_error,
                     stream=sys.stderr,
                 )
+            # Full setup, which passes no flow, closes with its own verdict.
             if self.flow is not None:
                 self.flow.finish(
                     'failed',
                     detail='selected host plans are not safe to apply; nothing changed',
-                )
-            else:
-                term.summary(
-                    'Setup preflight failed — nothing was changed',
-                    ok=False,
-                    stream=sys.stderr,
                 )
             return 1
         return None

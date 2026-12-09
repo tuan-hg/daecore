@@ -164,6 +164,21 @@ def test_non_interactive_run_without_a_selector_refuses(wired, monkeypatch, caps
     assert not wired.claude_mcp.exists()
 
 
+def test_a_cancelled_host_choice_closes_once_as_cancelled(wired, monkeypatch, capsys):
+    import questionary
+
+    monkeypatch.setenv('NO_COLOR', '1')
+    monkeypatch.setattr(cli.sys, 'stdin', SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(questionary, 'checkbox', lambda *_a, **_k: SimpleNamespace(ask=lambda: None))
+
+    assert run_host_setup([]) == 130
+
+    captured = capsys.readouterr()
+    rows = _rows(captured.out + captured.err)
+    assert sum('Cancelled' in row for row in rows) == 1 and 'Nothing changed' in rows, rows
+    assert not wired.claude_mcp.exists()
+
+
 def test_detected_selector_installs_only_the_hosts_present_on_disk(wired):
     (wired.home / '.cursor').mkdir()
 
