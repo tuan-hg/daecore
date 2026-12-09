@@ -724,15 +724,23 @@ def version_notice():
 
 def correct():
     """`daecore memory correct --replace`: the review, then the correction and how to undo it."""
-    from daecore.cli.commands.memory.verbs import _finish_correction, _show_corrected, _show_review
+    from daecore.approval import approve_binary, ask
+    from daecore.cli.commands.memory.verbs import (
+        _correction_question,
+        _finish_correction,
+        _show_corrected,
+        _show_review,
+    )
 
     current = SimpleNamespace(record=SimpleNamespace(id=_memory_id(1), is_current=True,
                                                      content='The nightly sync runs at 2 a.m.'))
     with term.lifecycle('Replacing a memory', stream=sys.stdout) as flow:
         _show_review([current], None, 'The nightly sync runs at 3 a.m.', 'the schedule moved')
-        _show_corrected({'outcome': 'replaced', 'retired': [_memory_id(1)], 'id': _memory_id(2),
-                         'correction_id': 'corr_0a1b2c3d4e5f'}, replayed=False)
-        _finish_correction(None, flow=flow)
+        ask(flow, lambda: approve_binary(prompt=_correction_question('replace', [current], None), assume_yes=True,
+                                         dry_run=False, stream=sys.stdout), step='Approve correction', stream=sys.stdout)
+        detail = _show_corrected({'outcome': 'replaced', 'retired': [_memory_id(1)], 'id': _memory_id(2),
+                                  'correction_id': 'corr_0a1b2c3d4e5f'}, replayed=False)
+        _finish_correction(None, flow=flow, detail=detail)
 
 
 def revert():
@@ -740,8 +748,8 @@ def revert():
     from daecore.cli.commands.memory.verbs import _finish_revert, _show_reverted
 
     with term.lifecycle('Reverting correction corr_0a1b2c3d4e5f', stream=sys.stdout) as flow:
-        _show_reverted({'target_ids': [_memory_id(1)], 'removed_count': 1}, None)
-        _finish_revert(flow, stream=sys.stdout)
+        detail = _show_reverted({'target_ids': [_memory_id(1)], 'removed_count': 1}, None)
+        _finish_revert(flow, stream=sys.stdout, detail=detail)
 
 
 def backup():

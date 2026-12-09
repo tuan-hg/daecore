@@ -1,9 +1,8 @@
 Reverting correction corr_0a1b2c3d4e5f
-  · Restored
-    mem_10a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3
-  · Accidental replacement removed
-  · Lexical recall restored
-    refresh restores semantic recall of the reverted record
+  · Search by meaning needs a refresh
+    keyword search already finds the restored memory
     fix: daecore refresh
 
 ✓ Correction reverted · <t>
+  mem_10a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3 restored; the replacement the
+  correction made is removed

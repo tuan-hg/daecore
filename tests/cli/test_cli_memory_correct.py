@@ -129,18 +129,32 @@ def test_a_non_interactive_run_without_yes_refuses_and_changes_nothing(store, ca
 
     code, out = _run(capsys, _args(target.id, retire=True, yes=False, json_mode=False))
 
-    assert code == exit_codes.USAGE and 'pass --yes' in out
+    # Without a terminal the question is refused on its row, as every reviewed plan is.
+    assert code == exit_codes.FAILED and '✗ Not approved' in out and 'pass --yes' in out
+    assert 'Correction did not finish' in out
     assert store.observe(target.id).memory_revision == revision
 
 
 def test_the_review_shows_the_current_text_and_a_declined_prompt_changes_nothing(store, capsys, monkeypatch):
+    from daecore import approval
+    from daecore.evidence_identity import abbreviate
+
     target = store.remember('The service listens on port 3001.').record
-    monkeypatch.setattr('daecore.term.prompts.confirm', lambda *_args, **_kwargs: False)
+    questions = []
+
+    def decline(**kwargs):
+        questions.append(kwargs['prompt'])
+        return approval.ApprovalDecision(approval.ApprovalStatus.DECLINED, 'operator declined the plan')
+
+    monkeypatch.setattr(approval, 'approve_binary', decline)
 
     code, out = _run(capsys, _args(target.id, replace='The service listens on port 3002.', yes=False,
                                    json_mode=False))
 
-    assert code == exit_codes.OK and 'The service listens on port 3001.' in out and 'Nothing corrected' in out
+    # A no cancels the correction, as it cancels every reviewed plan; the question names what it changes.
+    assert code == exit_codes.FAILED and 'The service listens on port 3001.' in out
+    assert questions == [f'Replace {abbreviate(target.id)} with the new text?']
+    assert 'Cancelled' in out and 'Nothing was corrected' in out
     assert store.get(target.id).is_current
 
 
@@ -311,7 +325,7 @@ def test_an_interrupted_prompt_releases_the_store(store, capsys, monkeypatch):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(store, 'close', counted_close)
-    monkeypatch.setattr('daecore.term.prompts.confirm', interrupt)
+    monkeypatch.setattr('daecore.approval.approve_binary', interrupt)
     code, _out = _run(capsys, _args(target.id, retire=True, yes=False, json_mode=False))
 
     assert code == exit_codes.INTERRUPTED and closes
@@ -365,14 +379,17 @@ def test_a_refusal_after_an_erasure_since_the_read_never_names_the_expanded_id(s
     monkeypatch.setattr(verbs, 'preparation_scope', recorded_scope)
     monkeypatch.setattr(PublicationStamp, 'is_current', lambda stamp: not (erased['after_read'] and stamp is stamps[0]))
 
-    def erased_after_the_read(*_args, **_kwargs):
+    checked = correction_request.check_correction
+
+    def erased_after_the_read(*args, **kwargs):
+        # The last step between the read and the write.
         erased['after_read'] = True
-        return True
+        return checked(*args, **kwargs)
 
     def refuse(*_args, **_kwargs):
         raise correction_request.CorrectionRefused('not_found', f'memory record {target.id!r} not found.')
 
-    monkeypatch.setattr('daecore.term.prompts.confirm', erased_after_the_read)
+    monkeypatch.setattr(correction_request, 'check_correction', erased_after_the_read)
     monkeypatch.setattr(correction_request, 'apply_correction', refuse)
 
     code, out = _run(capsys, _args(target.id[:12], retire=True))
@@ -415,3 +432,17 @@ def test_a_correction_the_shared_checks_refuse_is_refused_before_the_prompt(stor
 
     assert code == exit_codes.FAILED and 'identical' in out
     assert store.get(target.id).is_current
+
+
+def test_a_refusal_inside_the_review_ends_the_correction_not_cancelled(store, capsys):
+    """A refusal is told on its row, and the verdict says the correction did not finish; it is never
+    mistaken for a no."""
+    from tests.term.shape import closing_verdicts
+
+    store.remember('The service listens on port 3001.')
+
+    code, out = _run(capsys, _args('mem_' + '0' * 64, retire=True, json_mode=False))
+
+    assert code == exit_codes.FAILED and '✗ Correction refused' in out
+    assert closing_verdicts(out) == ['Correction did not finish — Nothing was corrected']
+    assert 'Cancelled' not in out

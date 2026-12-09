@@ -73,7 +73,11 @@ def test_visible_revert_correction_command_restores_the_exact_target(
         assert code == exit_codes.OK
         assert store.get(target.id).is_current
         out = capsys.readouterr().out
-        assert target.id in out and '✓ Correction reverted' in out
+        from daecore.evidence_identity import abbreviate
+        from tests.term.shape import closing_verdicts
+
+        # The verdict names the restored memory by the id screens show.
+        assert closing_verdicts(out) == [f'Correction reverted — {abbreviate(target.id)} restored']
     finally:
         store.close()
 
@@ -196,7 +200,7 @@ def test_revert_json_prints_only_the_record_on_stdout(tmp_path, monkeypatch, cap
         payload = json.loads(captured.out)
         assert 'schema_version' not in payload and (payload['ok'], payload['target_id']) == (True, target.id)
         assert payload.get('warnings', []) == (['store_close_failed_after_commit'] if close_fails else [])
-        assert 'Lexical recall restored' in captured.err
+        assert 'Search by meaning needs a refresh' in captured.err and 'fix: daecore refresh' in captured.err
     finally:
         close()
 

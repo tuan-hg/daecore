@@ -83,49 +83,50 @@ def cmd_correction_revert(args):
             else:
                 failed(detail)
             return exit_codes.FAILED
+        shown = {'detail': None}
+
         def render():
             if json_mode:
                 machine.emit_success({**result, **({'warnings': [warning]} if warning else {})})
             else:
-                _show_reverted(result, warning)
+                shown['detail'] = _show_reverted(result, warning)
 
         def unavailable():
             if json_mode:
                 machine.emit_success({'outcome': 'reverted', 'result_availability': 'unavailable'})
             else:
-                term.step('info', 'Correction reverted', detail='the state changed before its details could be shown',
-                          persistent=True, stream=sys.stdout)
+                shown['detail'] = 'the state changed before its details could be shown'
         emit_content(render, unavailable)
-        _finish_revert(flow, stream=sys.stderr if json_mode else sys.stdout)
+        _finish_revert(flow, stream=sys.stderr if json_mode else sys.stdout, detail=shown['detail'])
     return exit_codes.OK
 
 
-def _show_reverted(result: dict, warning) -> None:
-    """Name the memories a revert restored."""
+def _show_reverted(result: dict, warning) -> str:
+    """Show what a revert leaves to review, and return what it did as its verdict says it."""
     restored = result.get('target_ids') or [result['target_id']]
-    term.step('info', 'Restored', detail=', '.join(restored), persistent=True, stream=sys.stdout)
-    if result.get('replacement_retired'):
-        term.step('info', 'Prior superseded state restored', detail=result.get('winner_id'), persistent=True,
-                  stream=sys.stdout)
+    winner = result.get('winner_id') if result.get('replacement_retired') else None
+    labels = _labels([*restored, *([winner] if winner else [])])
+    done = f"{', '.join(labels[memory] for memory in restored)} restored"
     if result.get('removed_count'):
-        term.step('info', 'Accidental replacement removed', persistent=True, stream=sys.stdout)
+        done += '; the replacement the correction made is removed'
+    if winner:
+        # The correction had reopened a retired memory as its replacement; undoing it retires that memory again.
+        done += f'; {labels[winner]} is retired again, as before the correction'
     if warning:
         term.step('warn', 'The correction committed; store cleanup needs review', fix='daecore doctor',
                   persistent=True, stream=sys.stdout)
+    return done
 
 
-def _finish_revert(flow, *, stream) -> None:
-    """Say how recall returns, then close the flow when there is one."""
+def _finish_revert(flow, *, stream, detail: str | None = None) -> None:
+    """Say how search finds the restored memory, then close the flow with what the revert did."""
     # The operator CLI has no daemon embedder, so it cannot re-embed the restored
-    # record inline the way the agent-facing MCP revert does. Lexical recall works
-    # immediately; dense/hybrid recall of the reverted record returns after a reindex.
-    term.step(
-        'info', 'Lexical recall restored',
-        detail='refresh restores semantic recall of the reverted record',
-        fix='daecore refresh', persistent=True, stream=stream,
-    )
+    # record inline the way the agent-facing MCP revert does. Keyword search finds it
+    # immediately; search by meaning finds it after a reindex.
+    term.step('info', 'Search by meaning needs a refresh', detail='keyword search already finds the restored memory',
+              fix='daecore refresh', persistent=True, stream=stream)
     if flow is not None:
-        flow.finish('complete', title='Correction reverted')
+        flow.finish('complete', title='Correction reverted', detail=detail)
 
 
 
@@ -233,18 +234,22 @@ def cmd_memory_correct(args):
     from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
     from daecore.memory.records.revisions import MemoryRevisionError, RepairedMemoryReview
     from daecore.memory.reference import resolve_record_reference
-    from daecore.term.prompts import confirm
     from daecore.workspace.registry import current_process_scope
 
     json_mode = bool(getattr(args, 'json', False))
     # The stamp taken before reading. A refusal names what was read then, so it is
     # checked against this stamp, never a later one the write step takes for itself.
     read = {}
+    # The open flow, once there is one: a refusal inside it closes it, instead of leaving it to end as cancelled.
+    opened = {'flow': None}
 
     def refused(message, code, *, fix='daecore memory correct --help', status=exit_codes.FAILED, guarded=False):
         def show(shown):
             if json_mode:
                 machine.emit_error(shown, code=f'correct.{code}')
+            elif opened['flow'] is not None:
+                term.step('fail', 'Correction refused', detail=shown, fix=fix, stream=sys.stdout)
+                opened['flow'].finish('failed', title=_CORRECTION_UNFINISHED, detail='nothing was corrected')
             else:
                 term.step('fail', 'Nothing corrected', detail=shown, fix=fix, stream=sys.stdout)
         # A refusal that names stored memory is withheld if that memory was erased since it was read.
@@ -266,6 +271,7 @@ def cmd_memory_correct(args):
 
     title = {'replace': 'Replacing a memory', 'retire': 'Retiring a memory', 'merge': 'Merging memories'}[operation]
     with ExitStack() as resources, (nullcontext() if json_mode else term.lifecycle(title, stream=sys.stdout)) as flow:
+        opened['flow'] = flow
         try:
             with term.loading('Reading the memories to correct', flow=flow):
                 store = _memory_store()
@@ -332,14 +338,18 @@ def cmd_memory_correct(args):
                 # before the question, so a refusal never follows an approval.
                 if all(current.record.is_current for current in observed):
                     check_correction(store, operation, ids, new_content=text, reason=args.reason)
-                    try:
-                        approved = confirm('Apply this correction?', assume_yes=args.yes, stream=sys.stdout)
-                    except RuntimeError as exc:
-                        return refused(str(exc), 'confirmation_required',
-                                       fix='pass --yes to apply it without a prompt', status=exit_codes.USAGE)
-                    if not approved:
-                        flow.finish('skipped', title='Nothing corrected')
-                        return exit_codes.OK
+                    # --json requires --yes, so only a person is asked.
+                    if not json_mode:
+                        from daecore.approval import approve_binary, ask, close_unapproved
+
+                        question = _correction_question(operation, observed, reused)
+                        decision = ask(flow, lambda: approve_binary(prompt=question, assume_yes=args.yes,
+                                                                    dry_run=False, stream=sys.stdout),
+                                       step='Approve correction', stream=sys.stdout)
+                        if not decision.approved:
+                            close_unapproved(flow, decision, title=_CORRECTION_UNFINISHED,
+                                             unchanged='nothing was corrected')
+                            return exit_codes.FAILED
                 revisions = {full: current.memory_revision for full, current in zip(ids, observed, strict=True)}
                 judge = index_document_judge(load_config().index_path, store=store)
 
@@ -405,11 +415,13 @@ def cmd_memory_correct(args):
         except ValueError as exc:
             return refused(str(exc), 'invalid_request')
 
+        shown = {'detail': None}
+
         def render():
             if json_mode:
                 machine.emit_success({**result, 'replayed': replayed, **({'warnings': [warning]} if warning else {})})
                 return
-            _show_corrected(result, replayed)
+            shown['detail'] = _show_corrected(result, replayed)
 
         def unavailable():
             if json_mode:
@@ -417,56 +429,88 @@ def cmd_memory_correct(args):
                                       'result_availability': 'unavailable',
                                       **({'warnings': [warning]} if warning else {})})
             else:
-                term.step('info', 'Correction applied', detail='the state changed before its details could be shown',
-                          persistent=True, stream=sys.stdout)
+                shown['detail'] = 'the state changed before its details could be shown'
         emit_content(render, unavailable)
         if not json_mode:
-            _finish_correction(warning, flow=flow)
+            _finish_correction(warning, flow=flow, detail=shown['detail'], replayed=replayed)
     return exit_codes.OK
 
 
+_CORRECTION_UNFINISHED = 'Correction did not finish'
+
+
+def _labels(ids) -> dict[str, str]:
+    """Each memory id as screens show it: as short as it stays distinct among these."""
+    from daecore.evidence_identity import abbreviate_many
+
+    unique = list(dict.fromkeys(ids))
+    return dict(zip(unique, abbreviate_many(unique), strict=True))
+
+
+def _reviewed_ids(observed, reused) -> list[str]:
+    return [current.record.id for current in observed] + ([reused.record.id] if reused is not None else [])
+
+
 def _show_review(observed, reused, text, reason) -> bool:
-    """Show what a correction will change before it is approved."""
-    for current in observed:
-        term.step('info', 'Current' if current.record.is_current else 'Already retired',
-                  detail=f'{current.record.id}: {current.record.content}', persistent=True, stream=sys.stdout)
+    """Show what a correction will change before it is approved, as aligned rows: each memory under its id,
+    the new text, and the reason."""
+    labels = _labels(_reviewed_ids(observed, reused))
+    rows = [('Memory' if current.record.is_current else 'Already retired',
+             (labels[current.record.id], *(current.record.content.splitlines() or ['']))) for current in observed]
     if text is not None:
-        term.step('info', 'Reuses' if reused is not None else 'New text',
-                  detail=f'{reused.record.id}: {text}' if reused is not None else text,
-                  persistent=True, stream=sys.stdout)
-    term.step('info', 'Reason', detail=reason, persistent=True, stream=sys.stdout)
+        rows.append(('New text', tuple(text.splitlines() or ['']) if reused is None
+                     else (f'already saved as {labels[reused.record.id]}', *(text.splitlines() or ['']))))
+    rows.append(('Reason', reason))
+    term.review(rows, stream=sys.stdout)
     return True
 
 
-def _show_corrected(result: dict, replayed: bool) -> None:
-    """Show the memories a correction retired, and the one now current."""
-    if replayed:
-        term.step('info', 'Already applied',
-                  detail='the identical command ran within the hour; nothing changed now',
+def _correction_question(operation, observed, reused) -> str:
+    """The one question that approves a reviewed correction, naming what it does."""
+    labels = _labels(_reviewed_ids(observed, reused))
+    first = labels[observed[0].record.id]
+    if operation == 'merge':
+        return f"Merge these {term.count(len(observed), 'memory', 'memories')} into the new text?"
+    if operation == 'retire':
+        return f'Retire {first}?' if len(observed) == 1 else f"Retire these {term.count(len(observed), 'memory', 'memories')}?"
+    return f'Replace {first} with the new text?'
+
+
+def _show_corrected(result: dict, replayed: bool) -> str:
+    """Show what a correction leaves to do, and return what it did as its verdict says it."""
+    if replayed and result.get('result_availability') != 'unchanged':
+        term.step('warn', 'These memories changed since', detail='the verdict below is the result as first applied',
                   persistent=True, stream=sys.stdout)
-        if result.get('result_availability') != 'unchanged':
-            term.step('warn', 'These memories changed since', detail='the result below is as first applied',
-                      fix='daecore search to read their current state', persistent=True, stream=sys.stdout)
-    verdict = {'replaced': 'Replaced', 'retired': 'Retired', 'merged': 'Merged'}.get(result.get('outcome'),
-                                                                                  'Corrected')
-    term.step('info', verdict, detail=', '.join(result.get('retired', ())), persistent=True,
-              stream=sys.stdout)
-    if result.get('id'):
-        term.step('info', 'Now current', detail=result['id'], persistent=True, stream=sys.stdout)
     if result.get('notes_left'):
         term.step('warn', 'Notes stay on the retired memory', detail=', '.join(result['notes_left']),
                   fix='add what still holds to the new memory', persistent=True, stream=sys.stdout)
     elif result.get('notes_left_unavailable'):
         term.step('warn', 'Notes on the retired memories could not be read',
-                  fix='daecore memory inspect each one for notes worth carrying', persistent=True, stream=sys.stdout)
+                  detail='check each one for notes worth carrying', fix='daecore search --inspect <id>',
+                  persistent=True, stream=sys.stdout)
+    retired = list(result.get('retired', ()))
+    labels = _labels([*retired, *([result['id']] if result.get('id') else [])])
+    named = ', '.join(labels[memory] for memory in retired)
+    outcome = result.get('outcome')
+    if outcome == 'replaced' and result.get('id'):
+        done = f"{named} replaced by {labels[result['id']]}"
+    elif outcome == 'merged' and result.get('id'):
+        done = f"{term.count(len(retired), 'memory', 'memories')} merged into {labels[result['id']]}"
+    elif outcome == 'retired':
+        done = f'{named} retired'
+    else:
+        done = 'corrected'
+    if replayed:
+        done = f'the identical command ran within the hour, so nothing changed now: {done}'
     if result.get('correction_id'):
-        term.step('info', 'Undo', fix=f'daecore memory revert {result["correction_id"]}', persistent=True,
-                  stream=sys.stdout)
+        # In backticks, the command stays on one line for copying.
+        done += f"; `daecore memory revert {result['correction_id']}` undoes it"
+    return done
 
 
-def _finish_correction(warning, *, flow) -> None:
-    """Close the correction's flow, noting a store cleanup left to review."""
+def _finish_correction(warning, *, flow, detail: str | None = None, replayed: bool = False) -> None:
+    """Close the correction's flow with what it did, noting a store cleanup left to review."""
     if warning:
         term.step('warn', 'The correction committed; store cleanup needs review', fix='daecore doctor',
                   persistent=True, stream=sys.stdout)
-    flow.finish('complete', title='Correction applied')
+    flow.finish('complete', title='Already applied' if replayed else 'Correction applied', detail=detail)
