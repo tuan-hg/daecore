@@ -32,6 +32,15 @@ def _started(pid, script):
     raise AssertionError('the relay never started')
 
 
+def _others_private_memory_readable(pid) -> bool:
+    """Whether this system tells an ordinary account another process's private memory; macOS refuses."""
+    try:
+        psutil.Process(pid).memory_full_info()
+    except psutil.AccessDenied:
+        return False
+    return True
+
+
 def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start(tmp_path):
     script = relay_script_path()
     script.parent.mkdir(parents=True)
@@ -44,16 +53,22 @@ def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start
                                          **no_window_kwargs()))
         children.append(subprocess.Popen([interpreter, '-I', str(script)], **no_window_kwargs()))
         _started(children[-1].pid, script)
+        # Where the system refuses, status reports another process's private memory as unknown, never as zero.
+        readable = _others_private_memory_readable(children[-1].pid)
         stopped = measure_process_memory(None, tmp_path)
         assert stopped['service']['processes'] == stopped['workers']['processes'] == 0
-        assert stopped['connections']['processes'] == 1 and stopped['connections']['private_bytes'] > 0
+        connections = stopped['connections']
+        assert connections['processes'] == 1
+        assert connections['private_bytes'] > 0 if readable else connections['private_bytes'] is None
         assert stopped['gpu'] is None
         publish_service()
         running = measure_process_memory(os.getpid(), tmp_path)
         service = running['service']
         assert service['processes'] == 1 and service['private_bytes'] > 0
         # Here the relay is this process's child too; a real relay belongs to its agent app.
-        assert running['workers']['processes'] >= 2 and running['workers']['private_bytes'] > 0
+        workers = running['workers']
+        assert workers['processes'] >= 2
+        assert workers['private_bytes'] > 0 if readable else workers['private_bytes'] is None
         if os.name == 'nt' or sys.platform.startswith('linux'):
             assert service['peak_bytes'] >= service['private_bytes']
         assert (running['committed_bytes'] is not None) is (os.name == 'nt')

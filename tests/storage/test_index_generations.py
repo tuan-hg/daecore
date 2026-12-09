@@ -88,7 +88,8 @@ def test_generation_discovery_helpers_share_prune_and_doctor_predicates(tmp_path
     )
     orphan_wal.write_bytes(b'wal')
 
-    assert ig.numeric_generations(base) == [(1, first), (2, second)]
+    # Listing order is the file system's; callers sort when order matters.
+    assert sorted(ig.numeric_generations(base)) == [(1, first), (2, second)]
     assert ig.orphaned_generation_sidecars(base) == [orphan_wal]
 
 

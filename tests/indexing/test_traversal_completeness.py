@@ -1,6 +1,7 @@
 """Traversal completeness is an index-publication invariant."""
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 from pathlib import Path
@@ -66,7 +67,12 @@ def test_directory_enumeration_is_bounded_before_sorting(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX non-UTF8 filename')
 def test_unencodable_source_name_is_an_explicit_incomplete_walk(tmp_path):
-    fd = os.open(os.fsencode(tmp_path) + b'/invalid-\xff.md', os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        fd = os.open(os.fsencode(tmp_path) + b'/invalid-\xff.md', os.O_CREAT | os.O_WRONLY, 0o600)
+    except OSError as error:
+        if error.errno != errno.EILSEQ:
+            raise
+        pytest.skip('this file system refuses a name that is not UTF-8, so no walk can meet one')
     os.close(fd)
     result = walk_files(tmp_path, recursive=True)
     assert not result.report.complete

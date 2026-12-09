@@ -367,20 +367,25 @@ def test_repeated_busy_retirement_reuses_its_existing_job(tmp_path, monkeypatch)
 
 def test_selection_is_checked_before_each_directory_move(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    current, first, selected_later = [runtime(tmp_path, name) for name in ('3.0', '1.0', '2.0')]
+    current, *unselected = [runtime(tmp_path, name) for name in ('3.0', '1.0', '2.0')]
     select_current(current)
     rename = Path.rename
+    moved = []
 
     def select_between_moves(path, target):
         result = rename(path, target)
-        if path == first:
-            select_current(selected_later)
+        if path in unselected and not moved:
+            # The pass moves runtimes in the order the system lists them; select the one not reached yet.
+            moved.append(path)
+            select_current(next(other for other in unselected if other != path))
         return result
 
     monkeypatch.setattr(Path, 'rename', select_between_moves)
     assert gc_runtimes(current.parent, keep={current})
+    first, = moved
+    selected_later, = (other for other in unselected if other != first)
     assert not first.exists()
-    assert (selected_later / 'package.bin').read_bytes() == b'2.0'
+    assert (selected_later / 'package.bin').read_bytes() == selected_later.name.removeprefix('daecore-').encode()
 
 
 def test_executor_without_parent_still_blocks_scheduled_runtime_removal(tmp_path, monkeypatch):
