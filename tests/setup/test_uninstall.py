@@ -624,7 +624,7 @@ def test_uninstall_review_counts_the_agent_files_it_changes_and_names_one_it_lea
             'no Daecore ownership line, so it stays') in said
 
 
-def test_cmd_uninstall_purge_declined_keeps_home(fake_home, monkeypatch):
+def test_cmd_uninstall_purge_declined_keeps_home(fake_home, monkeypatch, capsys):
     _seed_install(fake_home)
     _never_stop_daemon(monkeypatch)
     monkeypatch.setattr(
@@ -636,6 +636,9 @@ def test_cmd_uninstall_purge_declined_keeps_home(fake_home, monkeypatch):
 
     assert rc == exit_codes.FAILED
     assert (fake_home / '.daecore').exists()
+    # A typed answer that did not match is usually a typo, so the cancellation says why.
+    assert closing_verdicts(capsys.readouterr().out) == [
+        'Cancelled — The typed text did not match, so nothing was removed']
 
 
 def test_cmd_uninstall_purge_confirmed_wipes_home(fake_home, monkeypatch):

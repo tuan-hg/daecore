@@ -24,6 +24,10 @@ APPROVED_BY_YES = 'approved by --yes'
 ANSWERED_YES = 'you answered yes'
 
 
+# Why a typed question was declined: text that did not match is usually a typo, not a no.
+TYPED_MISMATCH = 'the typed text did not match'
+
+
 def typed(token: str) -> str:
     """What a typed approval row says was accepted."""
     return f'you typed {token}'
@@ -90,9 +94,11 @@ def ask(flow, decide: Callable[[], ApprovalDecision], *, step: str, stream: Text
 
 def close_unapproved(flow, decision: ApprovalDecision, *, unchanged: str, title: str | None = None) -> None:
     """End a plan that was not approved: a no cancels it, and a refusal, already named on its row, did not
-    finish. Either way the verdict says what stayed unchanged."""
+    finish. Either way the verdict says what stayed unchanged; a typed answer that did not match also says so,
+    because it is usually a typo rather than a no."""
     if decision.status is ApprovalStatus.DECLINED:
-        flow.finish('interrupted', detail=unchanged)
+        flow.finish('interrupted', detail=f'{TYPED_MISMATCH}, so {unchanged}' if decision.detail == TYPED_MISMATCH
+                    else unchanged)
     else:
         flow.finish('failed', title=title, detail=unchanged)
 
@@ -191,10 +197,7 @@ def approve_typed_intent(
         )
     if confirmed:
         return ApprovalDecision(ApprovalStatus.APPROVED, typed(expected_token))
-    return ApprovalDecision(
-        ApprovalStatus.DECLINED,
-        f'expected the exact token {expected_token!r}',
-    )
+    return ApprovalDecision(ApprovalStatus.DECLINED, TYPED_MISMATCH)
 
 
 __all__ = [
