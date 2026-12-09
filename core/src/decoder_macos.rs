@@ -39,36 +39,41 @@ fn seal_macos_decoder(roots: Vec<PathBuf>) -> io::Result<()> {
     let library = Library(handle);
     let init: Init = unsafe { std::mem::transmute(library.symbol(c"sandbox_init_with_parameters")?) };
     let free: FreeError = unsafe { std::mem::transmute(library.symbol(c"sandbox_free_error")?) };
-    // What a hostile document could exploit is killed, so its denial survives a library catching or
-    // clearing EACCES: reading outside these folders, writing, network and new processes. A SIGKILL
-    // leaves no authoritative file result; the parent cannot distinguish it from an external kill.
-    // Any other refusal is quiet: macOS's own sandbox call and loader make harmless ones, such as
-    // existence checks and preference or service lookups, which a kill on every refusal made fatal
-    // before the seal returned. A later rule wins over an earlier one.
-    let mut profile = String::from("(version 1)
-(deny default)
-(deny file-read-data file-write* network* process-exec* process-fork (with send-signal SIGKILL))
-(allow process-info* (target self))
-(allow signal (target self))
-(allow sysctl-read)
-(allow file-read* file-test-existence file-map-executable
-  (subpath \"/usr/lib\") (subpath \"/System/Library/Frameworks\")
-  (subpath \"/System/Library/PrivateFrameworks\") (subpath \"/System/Library/dyld\"))
-(allow file-read-data file-write-data file-ioctl (literal \"/dev/dtracehelper\"))
-");
+    let mut readable = String::from(
+        "(subpath \"/usr/lib\") (subpath \"/System/Library/Frameworks\") \
+         (subpath \"/System/Library/PrivateFrameworks\") (subpath \"/System/Library/dyld\")",
+    );
     let mut parameters = Vec::new();
     for (i, root) in roots.iter().enumerate() {
         if !root.is_absolute() || root.parent().is_none() {
             return Err(io::Error::other("decoder requires an absolute runtime path below root"));
         }
         let key = format!("R{i}");
-        profile.push_str(&format!(
-            "(allow file-read* file-test-existence file-map-executable (subpath (param \"{key}\")))\n"
-        ));
+        readable.push_str(&format!(" (subpath (param \"{key}\"))"));
         parameters.push(CString::new(key)?);
         parameters.push(CString::new(root.as_os_str().as_encoded_bytes())?);
     }
-    let profile = CString::new(profile)?;
+    // What a hostile document could exploit is killed, so its denial survives a library catching or
+    // clearing EACCES: reading outside these folders, writing, network and new processes. A SIGKILL
+    // leaves no authoritative file result; the parent cannot distinguish it from an external kill.
+    // Any other refusal is quiet: macOS's own sandbox call and loader make harmless ones, such as
+    // existence checks and preference or service lookups, which a kill on every refusal made fatal
+    // before the seal returned. Each kill rule leaves out what an allow rule admits, so no request
+    // matches both and the profile never depends on which of two matching rules wins.
+    let helper = "(literal \"/dev/dtracehelper\")";
+    let profile = CString::new(format!(
+        "(version 1)
+(deny default)
+(allow process-info* (target self))
+(allow signal (target self))
+(allow sysctl-read)
+(allow file-read* file-test-existence file-map-executable {readable})
+(allow file-read-data file-write-data file-ioctl {helper})
+(deny file-read-data (require-not (require-any {readable} {helper})) (with send-signal SIGKILL))
+(deny file-write* (require-not {helper}) (with send-signal SIGKILL))
+(deny network* process-exec* process-fork (with send-signal SIGKILL))
+"
+    ))?;
     let mut pointers: Vec<_> = parameters.iter().map(|value| value.as_ptr()).collect();
     pointers.push(ptr::null());
     let mut error = ptr::null_mut();
