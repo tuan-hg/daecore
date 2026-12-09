@@ -12,6 +12,7 @@ import time
 import pytest
 
 from tests._helpers.runtime_targets import make_runtime_target
+from tests._helpers.watching import wait_for
 from tests.relay._support import RELAY_FILE, SRC, stub_reachable_daemon
 from tests.relay._support import FakeTransport as _FakeTransport
 from tests.relay._support import load_relay as _load_relay
@@ -639,8 +640,25 @@ def test_pump_unreachable_respawns_but_fails_back_tools_call_at_most_once():
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {}},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {}},
     ]
-    in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
     out_stream = io.StringIO()
+
+    def replied(request_id):
+        for line in out_stream.getvalue().splitlines():
+            try:
+                if json.loads(line).get("id") == request_id:
+                    return True
+            except ValueError:
+                pass  # a reply still being written
+        return False
+
+    def host():
+        # The relay sends calls concurrently, so the host re-sends only after the first call failed back.
+        for frame in frames[:3]:
+            yield json.dumps(frame) + "\n"
+        wait_for(lambda: replied(2))
+        yield json.dumps(frames[3]) + "\n"
+
+    in_stream = host()
     saved_post = relay.post_jsonrpc
     saved_spawn = relay.maybe_spawn_daemon
     saved_update = relay._update_in_progress

@@ -609,7 +609,9 @@ def test_a_one_row_shortage_waits_a_bounded_step_of_the_requests_allowance(allow
     queued_ms = call.snapshot(time.perf_counter())['model_queue_wait_ms']
     if allowance:
         assert retry == 1 and waited >= MEMORY_RETRY_SECONDS * .9
-        assert budget.wait_remaining == pytest.approx(allowance - MEMORY_RETRY_SECONDS, abs=.05)
+        # The wait is charged as measured and never below the retry step, so a slow sleep spends more.
+        spent = allowance - budget.wait_remaining
+        assert MEMORY_RETRY_SECONDS - 1e-9 <= spent <= max(waited, MEMORY_RETRY_SECONDS) + 1e-9
         assert queued_ms >= MEMORY_RETRY_SECONDS * 900
     else:
         assert retry is None and waited < .05 and queued_ms == 0
