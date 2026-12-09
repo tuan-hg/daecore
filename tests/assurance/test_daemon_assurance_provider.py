@@ -73,3 +73,38 @@ def test_doctor_faults_exactly_the_watcher_state_serving_cannot_read(
     unreadable = any(pause.reason == "watcher_state_unreadable" for pause in read_corpus_pauses())
     assert unreadable == bool(faults)
     assert state.read_bytes() == before
+
+
+@pytest.mark.usefixtures("daemon_scheduler_authority")
+@pytest.mark.parametrize("damage", [
+    "{this is not valid json}", "[]", "null", '{"version": 1, "tasks": []}', '{"version": 1, "tasks": {"a": "x"}}',
+    '{"version": 1, "tasks": {}, "failures": {"a": 5}}', '{"version": 99, "tasks": {}}',
+], ids=["not-json", "list", "null", "task-list", "task-text", "failure-number", "other-version"])
+def test_the_restart_doctor_names_clears_a_damaged_schedule(tmp_path, damage) -> None:
+    """Starting Daecore replays due work, which replaces a schedule Doctor reports as damaged."""
+    from daecore.daemon.assurance_provider import inspect_background_state
+    from daecore.daemon.scheduler import Scheduler
+    from daecore.doctor.guidance import action_for_reason
+
+    (tmp_path / "scheduler_state.json").write_text(damage, encoding="utf-8")
+    assert inspect_background_state(tmp_path).task_faults == 1
+    assert "`daecore restart`" in action_for_reason("background_state_invalid")
+    scheduler = Scheduler(tmp_path / "scheduler_state.json")
+    scheduler.register("any_task", 3600, lambda: None)
+    assert scheduler.replay_overdue(now=99.0) == ["any_task"]
+    assert inspect_background_state(tmp_path).task_faults == 0
+
+
+def test_the_full_refresh_doctor_names_clears_an_unreadable_pause_record(monkeypatch, tmp_path) -> None:
+    """A finished full refresh clears every pause, so the record Doctor reports as damaged goes too."""
+    from daecore.corpus_pause import clear_corpus_pause, read_corpus_pauses
+    from daecore.daemon.assurance_provider import inspect_background_state
+    from daecore.doctor.guidance import action_for_reason
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    (tmp_path / "watcher-state.json").write_text("{this is not valid json}", encoding="utf-8")
+    assert inspect_background_state(tmp_path).pause_faults == 1
+    assert "`daecore refresh --all`" in action_for_reason("live_updates_state_invalid")
+    assert clear_corpus_pause() is True  # a full refresh publishes with no workspace scope
+    assert inspect_background_state(tmp_path).pause_faults == 0
+    assert read_corpus_pauses() == ()

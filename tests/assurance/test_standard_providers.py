@@ -663,13 +663,16 @@ def test_runtime_provider_fails_a_pointer_that_selects_an_incomplete_runtime(
 
 
 def test_a_direct_package_reports_that_its_document_reader_is_paused(tmp_path) -> None:
-    """Without a managed runtime the command runs its installed package directly."""
+    """Without a managed runtime the command runs its installed package directly, so no restart can set up the
+    sandbox; this is told apart from a sandbox that is not confirmed yet."""
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.doctor.guidance import action_for_reason
 
     result = RuntimeConfigurationProvider(tmp_path).observe(_health("runtime.configuration.health"))
 
-    assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, "decoder_level_unverified")
+    assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, "decoder_level_unmanaged")
+    assert action_for_reason(result.reason_code) is None
 
 
 def test_each_installation_check_reports_its_own_problem(tmp_path, monkeypatch) -> None:

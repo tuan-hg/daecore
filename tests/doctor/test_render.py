@@ -383,6 +383,34 @@ def test_a_problem_ends_with_the_fix_line_under_its_text(action, expected):
     assert lines[0].startswith('    ') and lines[-1] == expected
 
 
+@pytest.mark.parametrize('reason', [
+    'background_state_invalid', 'background_state_unavailable', 'configuration_authority_oversized',
+    'decoder_level_below', 'decoder_level_unverified',
+    'event_schema_probe_crashed', 'host_integration_not_installed', 'invalid_intent', 'live_updates_state_invalid',
+    'model_policy_invalid', 'required_capability_disabled', 'storage_authority_invalid',
+    'storage_authority_unreadable', 'storage_external_block', 'storage_probe_crashed', 'storage_probe_degraded',
+])
+def test_every_problem_doctor_reports_names_what_to_do(reason):
+    """The fix line is also the action agents read, so a problem never leaves them without one."""
+    from daecore.doctor.guidance import action_for_reason
+
+    assert '`daecore ' in action_for_reason(reason)
+
+
+@pytest.mark.parametrize('reason', [
+    'acceleration_declined', 'acceleration_hardware_unavailable', 'continuity_shadow_pending',
+    'decoder_level_unmanaged', 'host_model_evidence_unused', 'labeling_not_installed', 'memory_not_initialized',
+    'operator_disabled', 'operator_interrupted', 'recovery_not_yet_applicable', 'storage_not_initialized',
+])
+def test_a_choice_or_a_normal_state_names_no_fix(reason):
+    """These report a choice, a state before setup or a developer install, which no command changes."""
+    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.render import message_for_reason
+
+    assert action_for_reason(reason) is None
+    assert message_for_reason(reason) != reason.replace('_', ' ').capitalize() + '.'
+
+
 def test_a_problem_detail_shows_how_much_the_check_scanned():
     from daecore.assurance.contracts import AssuranceArea
     from daecore.doctor.contracts import CheckResult, DoctorVerdict

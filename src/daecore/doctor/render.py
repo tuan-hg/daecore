@@ -240,6 +240,7 @@ _REASON_MESSAGES = {
     "code_reference_workspace_unchecked": "The last 24 finished code reference checks could not check a project.",
     "configuration_authority_invalid": "The settings file is invalid.",
     "configuration_keys_ignored": "The settings file has keys this version ignores.",
+    "configuration_authority_oversized": "The settings file is larger than 1 MiB, more than Doctor checks.",
     "configuration_authority_missing": "The settings file is missing.",
     "configuration_authority_unreadable": "The settings file could not be read.",
     "workspace_registry_rename_required": "The workspace list still uses its old file name.",
@@ -323,6 +324,10 @@ _REASON_MESSAGES = {
         "The document reader's sandbox does not hold on this device, so reading PDF, Word, PowerPoint and HTML "
         "files is paused. Passages read earlier stay searchable."
     ),
+    "decoder_level_unmanaged": (
+        "Daecore is running from a package without its own runtime, so the document reader's sandbox cannot be "
+        "set up and reading PDF, Word, PowerPoint and HTML files is paused. Passages read earlier stay searchable."
+    ),
     "decoder_level_unverified": (
         "Daecore has not confirmed the document reader's sandbox on this device, so reading PDF, Word, PowerPoint "
         "and HTML files is paused. Passages read earlier stay searchable."
@@ -373,7 +378,9 @@ _REASON_MESSAGES = {
     "storage_driver_missing": (
         "The installed program is missing its storage driver, so it cannot open encrypted storage."
     ),
-    "storage_external_block": "Another task kept Doctor from checking all of encrypted storage.",
+    "storage_external_block": (
+        "The operating system's credential store did not answer, so Daecore could not open encrypted storage."
+    ),
     "storage_integrity_failed": "Encrypted storage failed its structural integrity check.",
     "storage_not_initialized": "Encrypted storage has not been created yet.",
     "storage_probe_crashed": "The encrypted storage check could not finish.",

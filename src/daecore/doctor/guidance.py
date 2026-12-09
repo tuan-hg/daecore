@@ -35,9 +35,42 @@ _WEAK_KEY_ACTION = (
     "tests only."
 )
 _CHECK_FAILED_ACTION = "Fix what the check reports, then run `daecore doctor` again."
+# A state no Daecore command writes, so only a defect or a hand edit produces it.
+_REPORT_ACTION = "Report this with the output of `daecore doctor`."
+# A check that broke while it ran; running it again tells a passing fault from a defect.
+_RETRY_OR_REPORT_ACTION = "Run `daecore doctor` again; if this stays, report it with the output of `daecore doctor`."
+# Daecore checks the document reader's sandbox at every start until it holds.
+_SANDBOX_RECHECK_ACTION = (
+    "Run `daecore restart`; Daecore checks the sandbox again when it starts. If this stays, report it with the "
+    "output of `daecore doctor`."
+)
 
 _REASON_ACTIONS = {
     "background_tasks_failed": "Run `daecore status` to see the failed task and when it runs next.",
+    # Starting Daecore replaces a schedule it cannot read with a fresh one.
+    "background_state_invalid": "Run `daecore restart`; Daecore rebuilds the schedule when it starts.",
+    "background_state_unavailable": _REPORT_ACTION,
+    "decoder_level_below": _SANDBOX_RECHECK_ACTION,
+    "decoder_level_unverified": _SANDBOX_RECHECK_ACTION,
+    "event_schema_probe_crashed": _RETRY_OR_REPORT_ACTION,
+    "host_integration_not_installed": "Run `daecore setup` to connect your agent apps.",
+    "invalid_intent": _REPORT_ACTION,
+    # A finished full refresh clears every pause, the unreadable record included.
+    "live_updates_state_invalid": "Run `daecore refresh --all`; a finished refresh clears the record.",
+    "model_policy_invalid": _REPORT_ACTION,
+    "required_capability_disabled": _REPORT_ACTION,
+    "storage_authority_invalid": _KEEP_AND_RESTORE_ACTION,
+    "storage_authority_unreadable": (
+        "Restore read access from the account that owns Daecore's folder; if the metadata store still cannot be "
+        "read, restore a verified backup with `daecore memory restore`."
+    ),
+    # Doctor's own read of the key can fail while the service holds it, so a restart could stop a working service.
+    "storage_external_block": (
+        "Make sure you are signed in to this account so its credential store answers, then run `daecore doctor` "
+        "again."
+    ),
+    "storage_probe_crashed": _RETRY_OR_REPORT_ACTION,
+    "storage_probe_degraded": _RETRY_OR_REPORT_ACTION,
     "acceleration_not_active": _ACCELERATOR_ACTION,
     "authority_absent": "Run `daecore setup`.",
     "assurance_integrity_failed": _KEEP_AND_RESTORE_ACTION,
@@ -77,6 +110,7 @@ _REASON_ACTIONS = {
         "Fix `daecore.toml`; Daecore keeps its last accepted settings until the file is valid."
     ),
     "configuration_keys_ignored": "Correct or remove the listed keys in `daecore.toml`.",
+    "configuration_authority_oversized": "Make `daecore.toml` smaller than 1 MiB, then run `daecore doctor` again.",
     "configuration_authority_missing": "Run `daecore setup`.",
     "configuration_authority_unreadable": "Run `daecore setup --check`.",
     "continuity_evidence_invalid": "Reconnect your agent app.",

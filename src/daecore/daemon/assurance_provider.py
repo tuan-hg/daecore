@@ -1087,7 +1087,7 @@ class RuntimeConfigurationProvider:
         pointer_present = file_probe.path_exists(pointer, follow_symlinks=False)
         if not select_runtime(self._home).managed:
             # A direct package has no enrolled reader and cannot establish a sandbox receipt.
-            return self._result(ObservationVerdict.WARN, "decoder_level_unverified",
+            return self._result(ObservationVerdict.WARN, "decoder_level_unmanaged",
                                 {"runtime_pointer": int(pointer_present)})
         from daecore.daemon.runtime import (
             artifact_currency,

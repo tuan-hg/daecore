@@ -67,6 +67,10 @@ def test_storage_integrity_names_the_development_key_apart_from_an_unreadable_ke
     assert (weak.verdict.value, weak.reason_code) == ("fail", "storage_weak_key")
     assert (campaign.verdict.value, campaign.reason_code) == ("fail", "storage_weak_key")
     assert (unreadable.verdict.value, unreadable.reason_code) == ("fail", "storage_external_block")
+    # An unreadable key is the operating system's credential store not answering, not another task.
+    assert "credential store" in message_for_reason("storage_external_block")
+    # Doctor's own read can fail while the service holds the key, so the fix never restarts the service.
+    assert "`daecore restart`" not in action_for_reason("storage_external_block")
     for reason in ("storage_weak_key", "weak_key_tier"):
         assert "development key" in message_for_reason(reason)
         assert "credential store" in action_for_reason(reason)
