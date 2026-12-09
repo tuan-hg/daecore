@@ -666,6 +666,42 @@ def test_a_step_that_raises_is_named_on_its_own_row(corpus, install_commands, ca
     assert not any("raised" in row for row in rows)
 
 
+@pytest.mark.parametrize("failure", ["discovery", "unreadable", "import"])
+def test_agent_memory_that_stops_setup_names_its_cause_once(corpus, install_commands, capsys, monkeypatch, failure):
+    from pathlib import Path
+
+    from daecore.memory import native_import
+
+    folder = Path.home() / ".claude/projects/C--work-one/memory"
+    folder.mkdir(parents=True)
+    (folder / "user_preferences.md").write_text("Prefer concise documentation.")
+    discover = native_import.discover_native_memory_sources
+    cause = {"discovery": "access is denied", "unreadable": "some memory folders could not be fully read",
+             "import": "the memory store is locked"}[failure]
+
+    def discover_failing(**kwargs):
+        if failure == "discovery":
+            raise OSError(cause)
+        return [replace(source, readable=False) for source in discover(**kwargs)]
+
+    def import_failing(*_args, **_kwargs):
+        raise RuntimeError(cause)
+
+    if failure != "import":
+        monkeypatch.setattr(native_import, "discover_native_memory_sources", discover_failing)
+    else:
+        monkeypatch.setattr(native_import, "import_native_memory_sources", import_failing)
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert install.run_install(intent(corpus, install_commands["commands"], confirm_detected=True)) == 1
+    out, err = capsys.readouterr()
+    applied = out[out.index("Approve setup"):] + err
+    rows = [" ".join(line.split()) for line in applied.splitlines()]
+    # The step that stopped setup says why on its own row, once, and nothing claims setup carried on.
+    failed = [row for row in rows if row.startswith("✗ Agent memory")]
+    assert len(failed) == 1 and cause in failed[0], applied
+    assert applied.count(cause) == 1 and "continuing" not in applied, applied
+
+
 def test_receipt_puts_the_final_checks_problems_and_fixes_beneath_its_row(tmp_path):
     from types import SimpleNamespace
 

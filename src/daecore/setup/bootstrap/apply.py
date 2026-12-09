@@ -375,8 +375,7 @@ class _InstallApplication:
                                   rc=0 if native_outcome.ok else 1, note=native_outcome.detail))
         if self.on_step is not None:
             self.on_step('Agent memory', self.results[-1])
-        # Every failed sync shows its own row.
-        self._settle(self.results[-1], told=True)
+        self._settle(self.results[-1])
 
     def _activate_after_preparation(self):
         if not (

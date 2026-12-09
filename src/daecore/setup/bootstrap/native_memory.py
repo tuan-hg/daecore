@@ -219,14 +219,9 @@ def _apply_native_memory_plan(
     *,
     config,
 ) -> PlanApplyOutcome:
-    """Save the connection choices and sync the selected agent memory sources."""
+    """Save the connection choices and sync the selected agent memory sources. A problem is the outcome's
+    detail, which setup shows on the step's own row."""
     if plan.error:
-        term.step(
-            'warn',
-            'Agent memory sync unavailable',
-            detail=f'{plan.error}; continuing',
-            stream=sys.stderr,
-        )
         return PlanApplyOutcome(False, plan.error)
 
     from daecore.memory.native_import import (
@@ -261,19 +256,12 @@ def _apply_native_memory_plan(
             )
         grant_install_sources(list(plan.newly_selected), names=names)
     except Exception as exc:  # noqa: BLE001 - a consent failure is reported and its sources dropped
-        message = 'Could not save agent memory connection choices'
-        consent_errors.append(str(exc) or message)
+        consent_errors.append(str(exc) or 'Could not save agent memory connection choices')
         selected = [
             source
             for source in selected
             if source.consent_key not in newly_selected_keys
         ]
-        term.step(
-            'warn',
-            message,
-            detail=str(exc),
-            stream=sys.stderr,
-        )
 
     if not selected:
         return PlanApplyOutcome(False, '; '.join(consent_errors))
@@ -286,13 +274,7 @@ def _apply_native_memory_plan(
             # The reviewed plan contains the full account-wide source census.
             complete_source_set=True,
         )
-    except Exception as exc:  # noqa: BLE001 - an import failure is reported; install continues
-        term.step(
-            'warn',
-            'Agent memory sync failed',
-            detail=f'{exc}; continuing',
-            stream=sys.stderr,
-        )
+    except Exception as exc:  # noqa: BLE001 - an import failure is the step's outcome
         return PlanApplyOutcome(False, f'agent memory sync did not finish: {exc}')
     term.step(
         'ok',
@@ -305,13 +287,6 @@ def _apply_native_memory_plan(
         ),
         stream=sys.stdout,
     )
-    if report.errors:
-        term.step(
-            'warn',
-            'Agent memory sync',
-            detail=f'{term.count(len(report.errors), "file error")}; continuing',
-            stream=sys.stderr,
-        )
     for item in getattr(report, 'skipped', ()) or ():
         term.step('warn', 'Agent memory sync', detail=f'skipped {item}', stream=sys.stderr)
     problems = consent_errors + [str(error) for error in report.errors]
