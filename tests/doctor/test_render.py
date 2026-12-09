@@ -152,8 +152,8 @@ def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
     # The area's row carries its time; its problem sits indented beneath it.
     area = next(index for index, line in enumerate(plain) if 'Installation & settings' in line)
     assert plain[area] == "  ✗ Installation & settings · 2.0s — failed"
-    assert plain[area + 1].startswith("    ✗ Installation and settings — The health proof returned invalid evidence.")
-    assert plain[-1].startswith("✗ 8 passed · 1 failed · diagnosis partial")
+    assert plain[area + 1].startswith("    ✗ Installation and settings — The check returned results Doctor")
+    assert plain[-1].startswith("✗ 8 passed · 1 failed · not complete ·")
 
 
 def _views(monkeypatch, **options):
@@ -251,7 +251,10 @@ def test_missing_evidence_does_not_hide_an_incomplete_scan_or_blocker(blocked):
     assert "could not run" in output.getvalue()
     assert "✗" in output.getvalue().splitlines()[-1]
     if blocked:
-        assert "Restore access." in output.getvalue()
+        # What stopped Doctor is one problem row with its reason and fix, not a panel of internal fields.
+        shown = output.getvalue()
+        assert "✗ Doctor could not save this run's results." in shown
+        assert "fix: Restore access." in shown and "storage" not in shown
 
 
 @pytest.mark.parametrize("reason,changed,cause", [
@@ -358,5 +361,5 @@ def test_a_problem_detail_shows_how_much_the_check_scanned():
                         DoctorVerdict.ATTENTION, reason_code='event_schema_drift',
                         counts={'issues': 2}, measures={'records_checked': 1234})
     lines = check_lines(check, width=100, verbose=False, stream=io.StringIO())
-    assert '      2 schema issues · 1,234 events checked' in lines
+    assert '      2 format problems · 1,234 events checked' in lines
     assert check.as_dict()['measures'] == {'records_checked': 1234}

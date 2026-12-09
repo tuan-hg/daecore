@@ -61,12 +61,12 @@ def render_admission_refusal(args, refusal) -> int:
         with term.lifecycle(TITLE, stream=sys.stdout) as flow:
             term.step(
                 "warn",
-                "Complete diagnosis is unavailable",
-                detail=f"{refusal.reason}; owner: {owner}",
+                "Doctor cannot run its checks now",
+                detail=f"{refusal.reason}; blocked by {owner}",
                 fix=refusal.recovery_action,
                 stream=sys.stdout,
             )
-            flow.finish("partial", title="Diagnosis incomplete")
+            flow.finish("partial", title="Nothing was checked")
     return exit_codes.FAILED
 
 
@@ -108,7 +108,7 @@ def cmd_doctor(args, *, config_override=None) -> int:
                 emit_failure(exc, duration_ms=duration_ms)
             else:
                 progress.phase(None)
-                flow.finish('failed', title='Diagnosis did not complete', detail=shown_error(exc))
+                flow.finish('failed', title='Doctor did not finish', detail=shown_error(exc))
             return exit_codes.FAILED
         finally:
             if progress is not None:

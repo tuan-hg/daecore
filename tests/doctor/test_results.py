@@ -106,14 +106,13 @@ def test_real_health_reasons_render_as_plain_operator_guidance() -> None:
         "Stored memory links reference data that no longer exists."
     )
     assert message_for_reason("host_integration_drift") == (
-        "Managed host files differ from the current Daecore templates."
+        "Daecore's files in your agent apps differ from this version's."
     )
     assert message_for_reason("service_unresponsive") == (
-        "Daecore is running but did not answer its health probe."
+        "Daecore is running but did not answer its health check."
     )
     assert message_for_reason("runtime_artifacts_stale") == (
-        "The stable MCP relay copy or the Daecore command launcher does not match "
-        "the active runtime."
+        "The relay script agent apps start, or the daecore command, does not match the installed program."
     )
 
 
@@ -136,7 +135,7 @@ def test_a_check_that_met_a_failed_lock_names_the_lock_and_the_operators_repair(
     for fault in (OperationAdmissionLockError, LifecycleLockError, ExecutionQueueLockError):
         assert message_for_reason(fault.code) == f"Daecore could not acquire its {fault.noun} lock."
         assert action_for_reason(fault.code) == (
-            "Repair access to Daecore's coordination files, then rerun `daecore doctor`.")
+            "Repair access to Daecore's coordination files, then run `daecore doctor` again.")
 
 
 def test_host_drift_counts_stay_compact_enough_for_one_detail_row() -> None:
@@ -152,7 +151,7 @@ def test_host_drift_counts_stay_compact_enough_for_one_detail_row() -> None:
         },
     )
 
-    assert detail == ("9 outdated files · 2 customized files · 30 managed files · 6 hosts")
+    assert detail == ("9 outdated files · 2 customized files · 30 managed files · 6 agent apps")
     assert len(detail) <= 76
 
 

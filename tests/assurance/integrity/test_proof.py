@@ -321,7 +321,7 @@ def test_every_full_proof_failure_has_operator_guidance(reason_code) -> None:
     if reason_code == 'event_semantics_unverified':
         # Full Doctor already ran. Its next action must resolve the missing
         # resource rather than send the operator back through the same scan.
-        assert 'reported prerequisite' in action
+        assert 'fix what it reports' in action
         assert 'daecore doctor' not in action
     else:
         assert "daecore" in action.lower() or "restore" in action.lower()

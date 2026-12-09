@@ -70,9 +70,9 @@ def test_settings_check_reports_the_registry_rename_with_a_manual_fix(tmp_path, 
     assert result.verdict is ObservationVerdict.FAIL
     assert result.reason_code == 'workspace_registry_rename_required'
     assert result.details == ()
-    assert message_for_reason(result.reason_code) == 'The workspace registry still uses the retired filename.'
+    assert message_for_reason(result.reason_code) == 'The workspace list still uses its old file name.'
     assert action_for_reason(result.reason_code) == (
-        'rename <home>/config.toml to workspaces.toml with the daemon stopped'
+        'With Daecore stopped, rename <home>/config.toml to workspaces.toml.'
     )
 
 

@@ -13,10 +13,10 @@ Checking Daecore
 Checking Daecore
   Installation & settings · <t>
   ▲ Models & hardware · <t> — could not run
-    ▲ Model test run — Model verification could not finish while accelerator
-      resources were unavailable.
-      fix: Wait for GPU work or memory pressure to clear, then rerun
-           daecore doctor.
+    ▲ Model test run — The model test could not finish, because the accelerator
+      was busy or out of memory.
+      fix: Wait until other GPU work ends or memory frees up, then run
+           daecore doctor again.
   Storage & encryption · <t>
   Memory store · <t>
   Search index · <t>
@@ -36,12 +36,11 @@ Checking Daecore
   Self-checks · <t>
   Agent apps · <t>
   ✗ Backups & recovery · <t> — failed
-    ✗ Backups and restore — No verified managed recovery checkpoint is
-      available.
-      0 verified managed checkpoints
-      fix: Check daecore status -v for backup blockers. Let Daecore run idle
-           to create or retry an automatic checkpoint, then rerun
-           daecore doctor. For a separate manual copy, run
+    ✗ Backups and restore — There is no verified automatic backup.
+      0 verified automatic backups
+      fix: Run daecore status -v to see what blocks backups, and leave
+           Daecore idle so it can make or retry an automatic backup; then run
+           daecore doctor again. For a separate copy, run
            daecore memory backup <path>.
 
 ✗ 26 passed · 1 failed · <t>

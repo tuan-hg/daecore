@@ -46,6 +46,8 @@ _AREA_ROWS = {
     AreaPresentation.UNVERIFIED: ('warn', 'could not run'),
     AreaPresentation.NOT_APPLICABLE: ('skip', 'not applicable'),
 }
+# How the verdict names a scan that did not run every check; an unfinished scan has its own screen.
+_SCAN_STATES = {ScanCompleteness.PARTIAL: 'not complete', ScanCompleteness.INTERRUPTED: 'stopped early'}
 # Guidance that is only "Run `command`." reads as the bare command on a fix: line.
 _SINGLE_COMMAND = re.compile(r'Run `([^`]+)`\.')
 _PRESENTATION = {
@@ -90,7 +92,7 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("failed_tasks", "failed background task", "failed background tasks", False),
     ),
     "event_schema_drift": (
-        ("issues", "schema issue", "schema issues", False),
+        ("issues", "format problem", "format problems", False),
         ("records_checked", "event checked", "events checked", False),
     ),
     "event_schema_integrity_failed": (
@@ -115,7 +117,7 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("drifted_targets", "outdated file", "outdated files", False),
         ("customized_targets", "customized file", "customized files", False),
         ("targets", "managed file", "managed files", False),
-        ("managed_hosts", "host", "hosts", False),
+        ("managed_hosts", "agent app", "agent apps", False),
     ),
     "host_model_evidence_missing": (
         ("writes_without_model_evidence", "write without its model", "writes without their model", False),
@@ -135,7 +137,7 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("records", "record", "records", False),
     ),
     "model_functional_probe_failed": (
-        ("failed_model_probes", "failed model probe", "failed model probes", False),
+        ("failed_model_probes", "failed model test", "failed model tests", False),
         ("probed_models", "execution route tested", "execution routes tested", False),
     ),
     "live_updates_degraded": (
@@ -147,24 +149,24 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
     ),
     "recovery_checkpoint_attempt_failed": (
         ("failed_attempts", "failed attempt", "failed attempts", False),
-        ("verified_checkpoints", "verified managed checkpoint", "verified managed checkpoints", False),
+        ("verified_checkpoints", "verified automatic backup", "verified automatic backups", False),
     ),
     "recovery_checkpoint_missing": (
-        ("verified_checkpoints", "verified managed checkpoint", "verified managed checkpoints", True),
+        ("verified_checkpoints", "verified automatic backup", "verified automatic backups", True),
         ("failed_attempts", "failed attempt", "failed attempts", False),
     ),
     "runtime_artifacts_stale": (
-        ("stale_artifacts", "stale runtime artifact", "stale runtime artifacts", False),
-        ("checked_artifacts", "artifact checked", "artifacts checked", False),
+        ("stale_artifacts", "outdated program file", "outdated program files", False),
+        ("checked_artifacts", "file checked", "files checked", False),
     ),
     "retrieval_generation_inconsistent": (
         ("config_hash_faults", "configuration mismatch", "configuration mismatches", False),
-        ("fts_faults", "full-text mismatch", "full-text mismatches", False),
+        ("fts_faults", "word index mismatch", "word index mismatches", False),
         ("payload_faults", "shared retrieval payload fault", "shared retrieval payload faults", False),
-        ("authority_hash_faults", "authority mismatch", "authority mismatches", False),
+        ("authority_hash_faults", "passage settings mismatch", "passage settings mismatches", False),
         ("workspace_ledger_faults", "missing workspace ledger row", "missing workspace ledger rows", False),
         ("source_coverage_faults", "source-coverage fault", "source-coverage faults", False),
-        ("functional_probe_faults", "retrieval probe fault", "retrieval probe faults", False),
+        ("functional_probe_faults", "failed search test", "failed search tests", False),
         ("publication_faults", "publication fault", "publication faults", False),
         ("chunks", "indexed passage", "indexed passages", False),
         ("sources", "source", "sources", False),
@@ -199,30 +201,33 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
 _REASON_MESSAGES = {
     'workspace_files_need_attention': 'Some files need attention.',
     'workspace_folders_overdue': 'Daecore has not listed some folders for more than 24 hours.',
-    "acceleration_declined": (
-        "The operator explicitly selected the CPU profile; acceleration is "
-        "intentionally not in use."
-    ),
-    "acceleration_hardware_unavailable": "No supported accelerator hardware was detected.",
-    "acceleration_not_active": "Accelerator hardware is present, but inference is using CPU.",
-    "assurance_integrity_failed": "The encrypted health history failed its integrity check.",
-    "assurance_record_unavailable": "The encrypted health record could not be read.",
-    "authority_absent": "The encrypted health record has not been created yet.",
+    "acceleration_declined": "You chose the CPU profile, so no accelerator is used.",
+    "acceleration_hardware_unavailable": "No supported accelerator was found on this device.",
+    "acceleration_not_active": "This device has an accelerator, but the models run on the CPU.",
+    "assurance_integrity_failed": "Daecore's health records failed their integrity check.",
+    "assurance_projection_failed": "The summary of Daecore's health records does not match their history.",
+    "assurance_record_unavailable": "Daecore's health records could not be read.",
+    "authority_absent": "Daecore's health records have not been created yet.",
     "background_state_invalid": "The saved state of scheduled tasks is damaged.",
     "background_tasks_failed": "A scheduled task failed on its last attempt; Daecore retries it on schedule.",
     "background_state_unavailable": "The saved state of scheduled tasks could not be read.",
-    "breach_active": "An unresolved integrity breach is active.",
+    "breach_active": "An integrity problem Daecore found earlier is still open.",
+    "checkpoint_boundary_invalid": "The signed checkpoints of Daecore's health records do not match their history.",
+    "checkpoint_chain_invalid": "The signed checkpoints of Daecore's health records are out of order.",
+    "checkpoint_inclusion_failed": "An entry of Daecore's health records is missing from its signed checkpoint.",
+    "checkpoint_root_invalid": "Daecore's health records do not match their signed checkpoint.",
+    "checkpoint_signature_invalid": "A signed checkpoint of Daecore's health records has an invalid signature.",
     "checkpoint_scratch_unavailable": (
-        "The recovery checkpoint could not be verified without temporary space; it was not judged."
+        "Daecore had no temporary disk space to check its automatic backup, so this check has no result."
     ),
-    "classifier_model_unavailable": "The installed classifier's model is unavailable.",
-    "labeling_incomplete": "Background labeling failed or has texts waiting to retry.",
-    "labeling_not_installed": "The classifier is not installed, so nothing is labeled.",
+    "classifier_model_unavailable": "The labeling model is not available.",
+    "labeling_incomplete": "Labeling failed or has texts waiting to try again.",
+    "labeling_not_installed": "The labeling model is not installed, so nothing is labeled.",
     "live_updates_degraded": "Some file changes are not reaching search.",
     "live_updates_state_invalid": "The saved record of paused live updates is damaged.",
     "code_reference_files_unstable": (
-        "A file being written has left a code name inconclusive in each of the last 24 code reference checks of "
-        "a project."
+        "In a project, a file that keeps changing left a code name unresolved in each of the last 24 code "
+        "reference checks."
     ),
     "code_reference_records_unavailable": "The records of the code reference checks could not be read.",
     "code_reference_round_unaccounted": (
@@ -232,36 +237,36 @@ _REASON_MESSAGES = {
     "code_reference_rounds_unfinished": "Code reference checks keep ending before they finish.",
     "code_reference_workspace_unchecked": "The last 24 finished code reference checks could not check a project.",
     "configuration_authority_invalid": "The settings file is invalid.",
-    "configuration_keys_ignored": "The settings file has keys this release ignores.",
-    "configuration_authority_missing": "The Daecore configuration file is missing.",
-    "configuration_authority_unreadable": "The Daecore configuration could not be read.",
-    "workspace_registry_rename_required": "The workspace registry still uses the retired filename.",
-    "continuity_evidence_invalid": "The tool-transport continuity record is invalid.",
-    "continuity_evidence_unavailable": "Tool-transport continuity could not be verified.",
-    "continuity_shadow_pending": "A recent tool-transport handoff is still awaiting confirmation.",
-    "doctor_scan_busy": "Another complete diagnostic scan is already running.",
-    "event_schema_drift": "Some event records do not match the current schema.",
-    "event_schema_integrity_failed": "Retained event history could not be verified.",
-    "event_schema_patch_required": "Event records need a registered schema repair.",
-    "event_schema_probe_crashed": "Event-record inspection could not complete.",
+    "configuration_keys_ignored": "The settings file has keys this version ignores.",
+    "configuration_authority_missing": "The settings file is missing.",
+    "configuration_authority_unreadable": "The settings file could not be read.",
+    "workspace_registry_rename_required": "The workspace list still uses its old file name.",
+    "workspace_registry_unavailable": "The workspace list could not be read.",
+    "continuity_evidence_invalid": "The record of agent connections is damaged.",
+    "continuity_evidence_unavailable": "Doctor could not check the agent connections.",
+    "continuity_shadow_pending": "A recent handover of an agent connection is not confirmed yet.",
+    "doctor_scan_busy": "Another Doctor run is already in progress.",
+    "event_schema_drift": "Some entries in the event log are not in the format this version expects.",
+    "event_schema_integrity_failed": "Doctor could not verify the kept event log.",
+    "event_schema_patch_required": "Some event log entries need a format repair that an update provides.",
+    "event_schema_probe_crashed": "The event log check could not finish.",
+    "event_semantics_unverified": "Doctor could not check the event log, so the health records are not fully verified.",
     "execution_queue_lock_failed": "Daecore could not acquire its model execution lock.",
     "host_entry_inside_home": (
-        "An AI tool's configuration launches a file inside Daecore's folder, which stops working when the "
-        "folder moves."
+        "An agent app's settings start a file inside Daecore's folder, which stops working when the folder moves."
     ),
     "host_entry_names_old_home": (
-        "An AI tool's configuration still points at the folder Daecore moved away from, so that tool cannot "
-        "connect."
+        "An agent app's settings still point at the folder Daecore moved away from, so that app cannot connect."
     ),
-    "host_integration_drift": "Managed host files differ from the current Daecore templates.",
-    "host_integration_not_installed": "No supported agent-host integration is installed.",
+    "host_integration_drift": "Daecore's files in your agent apps differ from this version's.",
+    "host_integration_not_installed": "No agent app is connected to Daecore.",
     "host_model_evidence_missing": (
         "An agent app that reports its model sent its latest write without it, "
         "so that write records only the model the agent named."
     ),
     "host_model_evidence_unused": "No agent app that reports its model has written recently.",
-    "host_plan_failed": "The managed host-file plan could not be resolved safely.",
-    "insufficient_scratch_space": "There is not enough temporary space for the complete scan.",
+    "host_plan_failed": "Doctor could not safely work out which agent app files Daecore manages.",
+    "insufficient_scratch_space": "There is not enough temporary disk space for Doctor's checks.",
     "invalid_intent": "The saved record of which features this installation uses is invalid.",
     "lifecycle_lock_failed": "Daecore could not acquire its lifecycle lock.",
     "memory_consistency_failed": "Stored memory links reference data that no longer exists.",
@@ -271,59 +276,47 @@ _REASON_MESSAGES = {
         "The word index that exact-word search reads lists different memories than the store holds."
     ),
     "missing_intent": "Setup has not recorded which features this installation uses.",
-    "model_functional_probe_failed": "A configured model could not execute a test inference.",
-    "model_probe_unavailable": "Model verification could not finish while accelerator resources were unavailable.",
+    "model_functional_probe_failed": "A model failed its test run.",
+    "model_probe_unavailable": "The model test could not finish, because the accelerator was busy or out of memory.",
     "native_memory_items_skipped": (
         "Some agent memory files are too large to import; the rest of each source is current."
     ),
-    "model_policy_invalid": "The configured model is not permitted by the active policy.",
+    "model_policy_invalid": "The configured model is not allowed by the active model policy.",
     "operation_lock_failed": "Daecore could not acquire its operation lock.",
-    "operator_disabled": "Disabled by the operator.",
-    "operator_interrupted": "The diagnostic scan was interrupted by the operator.",
+    "operator_disabled": "You turned this off.",
+    "operator_interrupted": "You stopped Doctor before it finished.",
     "serving_index_unencrypted": "The search index Daecore serves is not encrypted.",
     "serving_index_unverified": "Daecore could not confirm that the search index it serves is encrypted.",
-    "profile_rebuild_pending": (
-        "An interrupted update left an execution-profile transition "
-        "pending; run `daecore update` to converge it."
-    ),
-    "profile_activation_unfinished": (
-        "The requested execution profile did not finish activating; see "
-        "status for the recorded repair command."
-    ),
-    "profile_state_invalid": (
-        "The persisted execution-profile record is unreadable; serving the "
-        "CPU floor."
-    ),
+    "profile_rebuild_pending": "An interrupted update left a change of hardware profile unfinished.",
+    "profile_activation_unfinished": "The hardware profile you chose did not finish activating.",
+    "profile_state_invalid": "The saved hardware profile cannot be read, so the models run on the CPU.",
     "profile_suspect_degraded": (
-        "The execution profile is marked suspect after a runtime or "
-        "accelerator failure; a suspect search model retries on its own, "
-        "and status names the repair."
+        "The hardware profile is marked suspect after a runtime or accelerator failure; a suspect search model "
+        "tries again on its own."
     ),
-    "proof_checkpoint_failed": "The scan could not seal its recovery checkpoint.",
-    "proof_persistence_failed": "The completed proof could not be written durably.",
-    "provider_crashed": "The health proof could not complete.",
-    "provider_invalid": "The health proof returned invalid evidence.",
-    "provider_missing": "The required health proof is unavailable.",
-    "provider_planning_failed": "The complete health proof could not be planned.",
-    "provider_timed_out": "The complete health proof exceeded its time limit.",
-    "recovery_checkpoint_attempt_failed": "The latest recovery checkpoint attempt failed.",
-    "recovery_checkpoint_missing": "No verified managed recovery checkpoint is available.",
-    "recovery_checkpoint_restore_failed": "The recovery checkpoint failed its restore test.",
-    "recovery_not_yet_applicable": "There is no canonical state to checkpoint yet.",
-    "repair_execution_active": "A repair is already changing the diagnostic subject.",
+    "proof_checkpoint_failed": "Doctor could not seal this run's results into the health records.",
+    "proof_persistence_failed": "Doctor could not save this run's results.",
+    "provider_crashed": "The check could not finish.",
+    "provider_invalid": "The check returned results Doctor could not use.",
+    "provider_missing": "This check is not available.",
+    "provider_planning_failed": "Doctor could not plan this check.",
+    "provider_timed_out": "The check ran past its time limit.",
+    "recovery_checkpoint_attempt_failed": "The latest automatic backup failed.",
+    "recovery_checkpoint_missing": "There is no verified automatic backup.",
+    "recovery_checkpoint_restore_failed": "The automatic backup failed its restore test.",
+    "recovery_not_yet_applicable": "There is nothing to back up yet.",
     "required_model_missing": "A required model is missing or incomplete.",
     "required_capability_disabled": "A required Daecore feature is disabled.",
-    "retrieval_generation_inconsistent": "The active retrieval generation is internally inconsistent.",
-    "retrieval_generation_missing": "No active retrieval generation is available.",
+    "retrieval_generation_inconsistent": "Parts of the search index do not match each other.",
+    "retrieval_generation_missing": "There is no search index to serve.",
     "retrieval_index_unusable": (
         "The search index is damaged or was built for other models; "
         "Daecore refuses requests until it is rebuilt."
     ),
     "runtime_artifacts_stale": (
-        "The stable MCP relay copy or the Daecore command launcher does not match "
-        "the active runtime."
+        "The relay script agent apps start, or the daecore command, does not match the installed program."
     ),
-    "runtime_artifacts_unavailable": "The selected runtime is missing readable host integration artifacts.",
+    "runtime_artifacts_unavailable": "The installed program is missing files that agent apps need to connect.",
     "decoder_level_below": (
         "The document reader's sandbox does not hold on this device, so reading PDF, Word, PowerPoint and HTML "
         "files is paused. Passages read earlier stay searchable."
@@ -332,36 +325,33 @@ _REASON_MESSAGES = {
         "Daecore has not confirmed the document reader's sandbox on this device, so reading PDF, Word, PowerPoint "
         "and HTML files is paused. Passages read earlier stay searchable."
     ),
-    "runtime_pointer_broken": "The active runtime pointer does not resolve to an installed runtime.",
-    "runtime_provider_execution_failed": "The configured accelerator could not execute a test inference.",
+    "runtime_pointer_broken": "The record of which installed program to run names one that is not installed.",
+    "runtime_provider_execution_failed": "The configured accelerator failed a test run.",
     "runtime_provider_shadowed": "Another ONNX Runtime package is masking the accelerator.",
-    "runtime_provider_unavailable": "The configured inference runtime is unavailable.",
+    "runtime_provider_unavailable": "The configured model runtime is not available.",
     "runtime_provider_unsupported": "The installed ONNX Runtime offers DirectML, which is not supported.",
     "service_identity_missing": "Daecore is running without a trusted identity record.",
-    "home_unsafe": "Other accounts can change the Daecore home folder, so Daecore will not write there.",
+    "home_unsafe": "Other accounts can change Daecore's folder, so Daecore will not write there.",
     "home_location_record_damaged": (
         "The record of Daecore's location is damaged, so programs without DAECORE_HOME cannot find Daecore."
     ),
     "home_location_override_disagrees": (
         "DAECORE_HOME names a different folder than the recorded location, and it wins wherever it is set."
     ),
-    "home_foreign_owner": "Another account owns the Daecore home folder, so Daecore will not write there.",
+    "home_foreign_owner": "Another account owns Daecore's folder, so Daecore will not write there.",
     "home_linked": (
-        "The Daecore home is reached through a link or is not a real folder, so Daecore "
-        "will not write there."
+        "Daecore's folder is reached through a link or is not a real folder, so Daecore will not write there."
     ),
     "home_ancestor_unsafe": (
-        "Other accounts can change a folder above the Daecore home, so Daecore will not "
-        "write there."
+        "Other accounts can change a folder above Daecore's folder, so Daecore will not write there."
     ),
-    "home_unopenable": "Daecore cannot open its home folder, so it will not write there.",
+    "home_unopenable": "Daecore cannot open its folder, so it will not write there.",
     "home_posture_exposed": "Other accounts can open Daecore's private files.",
     "home_posture_unverified": (
         "Daecore could not check who can open its private files, so they are not proven private."
     ),
     "transport_credential_unproven": (
-        "The running Daecore did not prove the attach secret its pidfile publishes; "
-        "only its public health tier could be read."
+        "The running Daecore did not prove its identity, so Doctor could read only its public health."
     ),
     "service_busy": (
         "Daecore is running but busy; it answered without finishing "
@@ -371,27 +361,30 @@ _REASON_MESSAGES = {
         "One or more models in the running Daecore are failing or recovering; the work "
         "they do may be incomplete until they run successfully again."
     ),
-    "service_not_checked": "not checked: Daecore did not answer in full; the Background service check says why.",
-    "service_probe_failed": "The Daecore health probe could not complete.",
-    "service_runtime_stale": "Daecore is running an older runtime.",
-    "service_unresponsive": "Daecore is running but did not answer its health probe.",
-    "storage_authority_invalid": "The encrypted storage authority is invalid.",
-    "storage_authority_unreadable": "The encrypted storage authority could not be read.",
+    "service_not_checked": "Not checked, because Daecore did not answer in full; the Background service check says why.",
+    "service_probe_failed": "Daecore's health check could not finish.",
+    "service_runtime_stale": "Daecore is still running an older installed program.",
+    "service_unresponsive": "Daecore is running but did not answer its health check.",
+    "storage_authority_invalid": "Daecore's metadata store (meta.enc) is empty or not a file.",
+    "storage_authority_unreadable": "Daecore's metadata store (meta.enc) could not be read.",
     "storage_breach_detected": "Encrypted storage failed a security integrity check.",
-    "storage_driver_missing": "This runtime is missing its storage driver, so it cannot open encrypted storage.",
-    "storage_external_block": "Another operation prevented a complete storage inspection.",
+    "storage_driver_missing": (
+        "The installed program is missing its storage driver, so it cannot open encrypted storage."
+    ),
+    "storage_external_block": "Another task kept Doctor from checking all of encrypted storage.",
     "storage_integrity_failed": "Encrypted storage failed its structural integrity check.",
     "storage_not_initialized": "Encrypted storage has not been created yet.",
-    "storage_probe_crashed": "Encrypted-storage inspection could not complete.",
-    "storage_probe_degraded": "Encrypted-storage inspection returned incomplete evidence.",
+    "storage_probe_crashed": "The encrypted storage check could not finish.",
+    "storage_probe_degraded": "The encrypted storage check returned incomplete results.",
     "storage_weak_key": (
-        "Encrypted storage has only the development key, which anyone on this machine can "
+        "Encrypted storage has only the development key, which anyone on this device can "
         "recompute, so its stores were not inspected."
     ),
     "weak_key_tier": (
-        "Encrypted storage has only the development key, which anyone on this machine can recompute."
+        "Encrypted storage has only the development key, which anyone on this device can recompute."
     ),
-    "store_locked": "The encrypted assurance record could not be opened.",
+    "scratch_preflight_failed": "Doctor could not use temporary disk space for its checks.",
+    "store_locked": "Daecore's encrypted health records could not be opened.",
     "subject_identity_changed": "Something Doctor was reading changed while it ran, so this result was discarded.",
     "subject_identity_unverified": "Doctor could not recheck what it had read, so this result was discarded.",
 }
@@ -730,31 +723,23 @@ def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=No
             f'{name} {term.fmt_secs(seconds)}' for name, seconds in phases if seconds is not None),
             persistent=True, stream=output)
     if verbose and result.diagnostics:
-        for name in ('findings', 'repairs', 'breaches'):
+        for name, label in (('findings', 'Finding'), ('repairs', 'Repair'), ('breaches', 'Breach')):
             for item in result.diagnostics.get(name, ()):
                 text = ' · '.join(str(item[key]) for key in ('name', 'recipe', 'issue_key', 'state', 'reason_code')
                                    if item.get(key) is not None)
-                term.step('info', name.rstrip('s'), detail=text, persistent=True, stream=output)
+                term.step('info', label, detail=text, persistent=True, stream=output)
         if result.diagnostics.get('truncated'):
-            term.step('info', 'Diagnostic context is limited to 20 entries per section', persistent=True,
-                      stream=output)
+            term.step('info', 'Showing at most 20 of each kind', persistent=True, stream=output)
     if result.blocker is not None:
-        term.panel(
-            "Blocked evidence",
-            [
-                ("owner", str(result.blocker["owner"])),
-                (
-                    "action",
-                    str(result.blocker.get("action") or "No safe automatic action."),
-                ),
-            ],
-            stream=output,
-        )
+        # What held the run back is its own problem: the checks may have run and only saving failed. The
+        # owner stays in JSON; the screen says what happened and how to clear it.
+        action = result.blocker.get('action')
+        term.step('fail', message_for_reason(result.blocker.get('reason_code')),
+                  fix=_fix_text(action) if action else None, persistent=True, stream=output)
     parts = [tally(result.areas)]
-    if result.scan.completeness.value != 'complete':
-        parts.append(f"diagnosis {result.scan.completeness.value}")
+    parts.append(_SCAN_STATES.get(result.scan.completeness, ''))
     if not result.evidence_persisted:
-        parts.append('evidence not saved')
+        parts.append('results not saved')
     status = "fail" if result.blocker else summary_status(
         result.areas, result.verdict, completed=result.completed,
     )
