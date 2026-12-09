@@ -5161,13 +5161,22 @@ def _wait_spawn_broker_result(request):
 def _spawn_broker_invocation(powershell, broker_command):
     # The broker uses a console interpreter with explicit no-window flags;
     # it never relies on a GUI venv redirector's error behavior.
+    # Windows PowerShell reaches WMI through .NET's types, which load no module: the CIM module's first
+    # import indexes every installed module, which took 20 to 45 seconds on a machine with many modules
+    # and a new user profile. PowerShell 7 lacks those types and keeps the CIM module.
+    # WMI's ErrorMode uses its own value map: critical=2, GP=8, open=16.
     source = (
         "$ErrorActionPreference='Stop';"
+        "if($PSVersionTable.PSEdition -eq 'Desktop'){"
+        "$s=([wmiclass]'Win32_ProcessStartup').CreateInstance();"
+        "$s.CreateFlags=[uint32]134218240;$s.ShowWindow=[uint16]0;$s.ErrorMode=[uint16]26;"
+        "$r=([wmiclass]'Win32_Process').Create($env:DAECORE_WMI_SPAWN_COMMAND,$null,$s)"
+        "}else{"
         "$s=New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly "
-        # WMI's ErrorMode uses its own value map: critical=2, GP=8, open=16.
         "-Property @{CreateFlags=[uint32]134218240;ShowWindow=[uint16]0;ErrorMode=[uint16]26};"
         "$r=Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
-        "-Arguments @{CommandLine=$env:DAECORE_WMI_SPAWN_COMMAND;ProcessStartupInformation=$s};"
+        "-Arguments @{CommandLine=$env:DAECORE_WMI_SPAWN_COMMAND;ProcessStartupInformation=$s}"
+        "};"
         "if([int]$r.ReturnValue -ne 0){exit 3}"
     )
     encoded = base64.b64encode(source.encode("utf-16-le")).decode("ascii")
