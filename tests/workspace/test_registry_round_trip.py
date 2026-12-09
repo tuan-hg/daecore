@@ -232,7 +232,8 @@ def test_a_root_path_is_never_invented_for_an_entry_that_has_none():
 
 class TestSignature:
     def test_membership_signature_has_a_fixed_golden_vector(self):
-        registry = Registry(workspaces=(_entry(pid='ws-aaa'),))
+        # A lower-case root: the signature folds letter case only where the file system does.
+        registry = Registry(workspaces=(_entry(pid='ws-aaa', root=os.sep.join(('c:', 'projects', 'repo-a'))),))
 
         assert registry.signature() == '9ff27995f5a9ccca'
 

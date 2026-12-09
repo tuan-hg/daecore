@@ -725,8 +725,9 @@ def test_retained_worker_busy_events_still_pass_log_verification(tmp_path):
 
 def test_a_line_nested_too_deeply_to_decode_is_reported_and_the_next_one_still_checked(tmp_path):
     from daecore.observability.semconv import verify_event_logs
+    from tests._helpers.deep_json import undecodable_nesting
 
-    deep = '{"kind": "lifecycle.started", "x": ' + '[' * 100_000 + ']' * 100_000 + '}'
+    deep = '{"kind": "lifecycle.started", "x": ' + undecodable_nesting() + '}'
     row = {'timestamp': '2026-11-12T00:00:00Z', 'kind': 'code_references.round_unfinished', 'level': 'info',
            'reason': 'cancelled'}
     (tmp_path / 'daemon_events.jsonl').write_text(deep + '\n' + json.dumps(row) + '\n', encoding='utf-8')

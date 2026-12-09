@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -755,6 +756,7 @@ def test_current_consent_requires_a_completed_mirror_receipt(
         consent_state()
 
 
+@pytest.mark.skipif(sys.platform.startswith('linux'), reason='names that differ only by letter case are different files on Linux')
 def test_current_consent_schema_rejects_case_aliases_for_one_source_path(
     tmp_path,
     monkeypatch,

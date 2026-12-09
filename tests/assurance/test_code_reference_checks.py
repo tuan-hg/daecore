@@ -399,13 +399,16 @@ def test_a_check_record_that_cannot_be_read_makes_the_records_unavailable(tmp_pa
 
 
 def test_other_lines_that_cannot_be_read_are_skipped(tmp_path):
+    from tests._helpers.deep_json import undecodable_nesting
+
+    too_deep = undecodable_nesting()
     write_log(tmp_path, times(2, checked(**BOTH)))
     with (tmp_path / 'daemon_events.jsonl').open('a', encoding='utf-8') as log:
         # The event-schema check reports these; they say nothing about the code reference checks.
         log.write('not json\n[1, 2]\n{"kind": 5}\n{"kind": "code_references.round_checked"\n'
                   '{"kind": ["code_references.round_checked"]}\n'
                   # Too deeply nested for the decoder.
-                  + '{"kind": "code_references.round_checked", "x": ' + '[' * 100_000 + ']' * 100_000 + '}\n')
+                  + '{"kind": "code_references.round_checked", "x": ' + too_deep + '}\n')
     assert summarize_round_records(read_round_records(tmp_path), ENABLED)[0] == CURRENT
 
 

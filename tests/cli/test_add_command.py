@@ -178,6 +178,10 @@ def test_add_recreated_root_adopts_it_through_catchup(tmp_path):
     (root / 'docs' / 'old.md').unlink()
     (root / 'docs').rmdir()
     root.rmdir()
+    # Some file systems give the next new folder the number the removed one had, and the
+    # recreated root would then be the same folder to Daecore. These take those numbers first.
+    for holder in ('holds-a-number', 'holds-another'):
+        (tmp_path / holder).mkdir()
     _make_workspace(root, doc_name='new.md', body='# New\n\nThe new checkout describes the current deployment process.\n')
     assert root_identity(root) != original.root_identity
     assert _add(root) == 0
