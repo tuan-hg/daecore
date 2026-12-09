@@ -203,8 +203,8 @@ def _relations_sql(*, component: bool) -> str:
             UNION SELECT r.predecessor FROM relations r JOIN connected c ON r.current_replacement=c.id
             UNION SELECT peer.predecessor FROM relations r JOIN connected c ON r.predecessor=c.id
                 JOIN relations peer ON peer.correction_id=r.correction_id
-        ), selected AS (SELECT * FROM relations WHERE predecessor IN connected OR replacement IN connected
-                        OR current_replacement IN connected)
+        ), selected AS (SELECT * FROM relations r WHERE EXISTS (
+                SELECT 1 FROM connected c WHERE c.id IN (r.predecessor, r.replacement, r.current_replacement)))
         """
     else:
         # Candidate discovery can find an old reference to this content ID.
