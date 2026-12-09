@@ -16,6 +16,8 @@ requires one exact version of it, so most readers want
 - `serde_json` is updated to 1.0.157, which fixes three published advisories,
   and `lz4_flex` to 0.14.2. No path in the core was found to reach the
   `serde_json` flaws.
+- The package's PyPI page now links to Daecore on PyPI, and to the source,
+  the issue tracker and this changelog.
 
 ## 0.3.0 — first public release
 

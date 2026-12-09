@@ -1,6 +1,6 @@
 # daecore-core
 
-`daecore-core` is the compiled core of [Daecore](https://github.com/tuan-hg/daecore),
+`daecore-core` is the compiled core of [Daecore](https://pypi.org/project/daecore/),
 one memory for all your AI agents, stored locally and encrypted. Install Daecore
 rather than this package: each Daecore release requires one exact core version.
 
@@ -19,15 +19,16 @@ It supplies, in one Python wheel:
   PowerPoint and HTML files, confined by the operating system so that it reads
   only its own program files and cannot write files, reach the network or start
   another process. On Windows it runs in an AppContainer with no capabilities,
-  which can still read what the system grants to every app, inside a job limited
-  to 512 MiB and one process. On Linux it ends with its parent, and once its
-  document libraries are loaded a seccomp filter allows only the system calls
-  decoding needs, under memory and CPU-time limits. On macOS a deny-by-default
-  sandbox profile applies before any document library loads. Windows is the
-  tested platform; on Linux and macOS the sandbox may work but has not been
-  fully tested.
+  which can still read what the system grants to every app, inside a job that
+  limits its memory and allows one process. On Linux it ends with its parent,
+  and once its document libraries are loaded a seccomp filter allows only the
+  system calls decoding needs, under memory and CPU-time limits. On macOS a
+  deny-by-default sandbox profile confines it. Windows is the tested platform;
+  on Linux and macOS the sandbox may work but has not been fully tested.
 
 Wheels are published for CPython 3.14 on Windows x64, Linux x64 and Apple silicon
 macOS, and need no compiler. A source archive is available for other platforms.
 Build instructions are in
-[core/README.md](https://github.com/tuan-hg/daecore/blob/main/core/README.md).
+[core/README.md](https://github.com/tuan-hg/daecore/blob/main/core/README.md),
+and each release's changes in the
+[core's changelog](https://github.com/tuan-hg/daecore/blob/main/core/CHANGELOG.md).
