@@ -1,12 +1,17 @@
-Export memories
-  · Forget request — workspace Atlas · 2 memories
-A forget request erases these memories after 14 Nov 09:00. Erase them now, before exporting? It can't be undone. [y/N] y
-  · Memories
-    1,204: 1,180 saved, and 24 from Claude Code and Codex that become saved
-    memories
-  · Not included — documents, settings and agent app connections
-  · Folder — E:\
-Continue? [y/N] y
+Exporting memories
+
+  Forget request  workspace Atlas · 2 memories · erased after 14 Nov 09:00
+
+Erase these 2 memories now, before exporting? It can't be undone. [y/N] y
+  · Approve erasure — you answered yes
+
+      Memories  1,204: 1,180 saved, and 24 from Claude Code and Codex that
+                become saved memories
+  Not included  documents, settings and agent app connections
+        Folder  E:\
+
+Export 1,204 memories to E:\? [y/N] y
+  · Approve export — you answered yes
 
 ✓ Export file saved · <t>
   E:\daecore-memories-2026-11-13.daecore (3 MiB)

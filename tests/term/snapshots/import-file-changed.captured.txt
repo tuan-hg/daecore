@@ -1,10 +1,13 @@
 Code:
-Add memories from another device
-  · From — LAPTOP-OLD, exported 13 Nov 22:52
-  · Adding — 1,204 memories to your saved memories
-  · Not included — documents
-  · Space — needs 800 MiB on C:\ (4.0 GiB free)
-Import? [y/N] y
+Adding memories from another device
+
+          From  LAPTOP-OLD, exported 13 Nov 22:52
+        Adding  1,204 memories to your saved memories
+  Not included  documents
+         Space  needs 800 MiB on C:\ (4.0 GiB free)
+
+Add 1,204 memories from LAPTOP-OLD? [y/N] y
+  · Approve import — you answered yes
 
 ✓ Memories added · <t>
   1,204 memories from LAPTOP-OLD · search ready · verified

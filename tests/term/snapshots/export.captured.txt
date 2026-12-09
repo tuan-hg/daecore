@@ -1,8 +1,11 @@
-Export memories
-  · Memories — 1,204: 1,180 saved, and 24 from Claude Code and Codex that become saved memories
-  · Not included — documents, settings and agent app connections
-  · Folder — E:\
-Continue? [y/N] y
+Exporting memories
+
+      Memories  1,204: 1,180 saved, and 24 from Claude Code and Codex that become saved memories
+  Not included  documents, settings and agent app connections
+        Folder  E:\
+
+Export 1,204 memories to E:\? [y/N] y
+  · Approve export — you answered yes
 
 ✓ Export file saved · <t>
   E:\daecore-memories-2026-11-13.daecore (3 MiB)

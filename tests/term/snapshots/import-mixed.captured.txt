@@ -1,14 +1,17 @@
 Code:
-Add memories from another device
-  · From — LAPTOP-OLD, exported 13 Nov 22:52
-  · Adding — 1,084 memories to your saved memories
-  · Already here — 90 memories; this device keeps its copy
-  · Skipped — 6 memories that depend on corrections from the other device
-  · Withheld — 24 memories this device erased
-  · Links left out — 2 links
-  · Not included — documents
-  · Space — needs 800 MiB on C:\ (4.0 GiB free)
-Import? [y/N] y
+Adding memories from another device
+
+            From  LAPTOP-OLD, exported 13 Nov 22:52
+          Adding  1,084 memories to your saved memories
+    Already here  90 memories; this device keeps its copy
+         Skipped  6 memories that depend on corrections from the other device
+        Withheld  24 memories this device erased
+  Links left out  2 links
+    Not included  documents
+           Space  needs 800 MiB on C:\ (4.0 GiB free)
+
+Add 1,084 memories from LAPTOP-OLD? [y/N] y
+  · Approve import — you answered yes
 Link Atlas (from LAPTOP-OLD) to Atlas here (same Git remote)? [y/N] y
 
 ✓ Memories added · <t>

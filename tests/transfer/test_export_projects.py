@@ -225,7 +225,7 @@ def test_real_import_preview_names_both_clones_and_points_to_add(homes, tmp_path
     def decline(preview):
         offer, = preview.project_offers
         assert offer.original_id == 'ws-source'
-        return approve_import(preview, stream=stream, input_fn=lambda: 'n')
+        return approve_import(preview, stream=stream, input_fn=lambda: 'n').approved
 
     outcome = homes.import_file(exported.path, code, approve=decline)
     assert outcome.refusal_code == 'declined', outcome.detail

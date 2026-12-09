@@ -39,11 +39,31 @@ def _interactive_ready(chrome) -> bool:
     return _stream_is_console(sys.stdin) and _stream_is_console(chrome)
 
 
-def _row(label, detail, *, stream):
-    term.step('info', label, detail=detail, persistent=True, stream=stream)
+# Each file command's screen: its title, its failed verdict, and what a plan not approved leaves unchanged.
+_SCREENS = {
+    'export': ('Exporting memories', 'Export did not finish', 'No export file was saved'),
+    'import': ('Adding memories from another device', 'Import did not finish', 'No memories were added'),
+}
 
 
-def approve_export(preview, *, stream, input_fn=None):
+def _ask(prompt, step, *, flow, stream, input_fn):
+    """One reviewed plan's question, through the approval owner, and its decision."""
+    from daecore import approval
+
+    def decide():
+        decision = approval.approve_binary(prompt=prompt, assume_yes=False, dry_run=False, stream=stream,
+                                           input_fn=input_fn)
+        if decision.status is approval.ApprovalStatus.REFUSED:
+            # These commands have no --yes, so a refusal names only what happened.
+            return approval.ApprovalDecision(decision.status, decision.detail.partition('; pass --yes')[0])
+        return decision
+
+    return approval.ask(flow, decide, step=step, stream=stream)
+
+
+def approve_export(preview, *, stream, input_fn=None, flow=None):
+    """The export plan as aligned rows, then one question that names what it writes and where. Returns the
+    approval decision, which is always true as an object: callers test ``.approved``."""
     from daecore.memory.native_providers import NATIVE_MEMORY_PROVIDERS
 
     counts = preview.manifest.counts
@@ -55,17 +75,18 @@ def approve_export(preview, *, stream, input_fn=None):
             agents.append('other connected agents' if agents else 'connected agents')
         sources = ' and '.join(agents) or 'connected agents'
         total += f': {counts["preserved_records"]:,} saved, and {converted:,} from {sources} that become saved memories'
-    _row('Memories', total, stream=stream)
+    rows = [('Memories', total)]
     if combined := counts['combined_native_duplicates']:
         duplicates = term.count(combined, 'agent memory', 'agent memories')
         verb = 'is' if combined == 1 else 'are'
-        _row('Duplicates', f'{duplicates} with the same text as another memory {verb} combined', stream=stream)
+        rows.append(('Duplicates', f'{duplicates} with the same text as another memory {verb} combined'))
     if preview.withheld_native_records:
-        _row('Withheld', f"{term.count(preview.withheld_native_records, 'agent memory', 'agent memories')} "
-                         'this device erased', stream=stream)
-    _row('Not included', 'documents, settings and agent app connections', stream=stream)
-    _row('Folder', str(preview.folder), stream=stream)
-    return term.confirm('Continue?', stream=stream, input_fn=input_fn)
+        rows.append(('Withheld', f"{term.count(preview.withheld_native_records, 'agent memory', 'agent memories')} "
+                                 'this device erased'))
+    rows.extend((('Not included', 'documents, settings and agent app connections'), ('Folder', str(preview.folder))))
+    term.review(rows, stream=stream)
+    amount = term.count(counts['records'], 'memory', 'memories')
+    return _ask(f'Export {amount} to {preview.folder}?', 'Approve export', flow=flow, stream=stream, input_fn=input_fn)
 
 
 def show_export_code(code, *, stream):
@@ -92,35 +113,37 @@ def enter_export_code(attempt, reason, *, stream, read=None):
         return None
 
 
-def approve_import(preview, *, stream, input_fn=None, show_time=term.format_when):
+def approve_import(preview, *, stream, input_fn=None, show_time=term.format_when, flow=None):
+    """The import plan as aligned rows, then one question that names what it adds and from where. Returns the
+    approval decision, which is always true as an object: callers test ``.approved``."""
     from daecore.transfer.capacity import space_detail
 
     manifest = preview.manifest
     when = show_time(datetime.fromisoformat(manifest.created_at))
-    _row('From', f'{manifest.device_label}, exported {when}', stream=stream)
     amount = term.count(preview.new_records, 'memory', 'memories')
-    _row('Adding', f'{amount} to your saved memories', stream=stream)
+    rows = [('From', f'{manifest.device_label}, exported {when}'), ('Adding', f'{amount} to your saved memories')]
     if preview.already_here:
-        _row('Already here', f'{term.count(preview.already_here, "memory", "memories")}; this device keeps its copy',
-             stream=stream)
+        rows.append(('Already here', f'{term.count(preview.already_here, "memory", "memories")}; '
+                                     'this device keeps its copy'))
     if preview.skipped_records:
         subject = term.count(preview.skipped_records, 'memory', 'memories')
         verb = 'depends' if preview.skipped_records == 1 else 'depend'
-        _row('Skipped', f'{subject} that {verb} on corrections from the other device', stream=stream)
+        rows.append(('Skipped', f'{subject} that {verb} on corrections from the other device'))
     if preview.withheld_records:
-        _row('Withheld', f"{term.count(preview.withheld_records, 'memory', 'memories')} this device erased",
-             stream=stream)
+        rows.append(('Withheld', f"{term.count(preview.withheld_records, 'memory', 'memories')} this device erased"))
     if preview.removed_links:
-        _row('Links left out', term.count(preview.removed_links, 'link'), stream=stream)
+        rows.append(('Links left out', term.count(preview.removed_links, 'link')))
     for offer in preview.project_offers:
         if len(offer.targets) > 1:
             folders = ', '.join(target.label for target in offer.targets)
-            _row(offer.display_name, f'{folders} share this Git remote. '
-                 'Run `daecore add FOLDER` on the folder to link.', stream=stream)
-    _row('Not included', 'documents', stream=stream)
-    for volume in preview.space:
-        _row('Space', space_detail(volume), stream=stream)
-    return term.confirm('Import?', stream=stream, input_fn=input_fn)
+            rows.append((offer.display_name, f'{folders} share this Git remote. '
+                                             'Run `daecore add FOLDER` on the folder to link.'))
+    rows.append(('Not included', 'documents'))
+    rows.extend(('Space' if index == 0 else '', space_detail(volume)) for index, volume in enumerate(preview.space))
+    term.review(rows, stream=stream)
+    prompt = (f'Add {amount} from {manifest.device_label}?' if preview.new_records else
+              f'Import from {manifest.device_label}?')
+    return _ask(prompt, 'Approve import', flow=flow, stream=stream, input_fn=input_fn)
 
 
 class FileScreen(ExitStack):
@@ -135,6 +158,9 @@ class FileScreen(ExitStack):
         self.show_time = calendar().show if as_json else term.format_when
         self.started = time.monotonic()
         self.flow = None
+        self.kind = None
+        # The last approval asked, so a plan not approved ends with what it left unchanged.
+        self.decision = None
         self.untitled = None
         self.work = ExitStack()
         self.bar = None
@@ -156,14 +182,21 @@ class FileScreen(ExitStack):
         self.callback(self._end_step)
         return super().__exit__(*exception)
 
-    def _open(self, title):
+    def _open(self, kind):
         self._end_step()
         if self.untitled is not None:
             self.untitled.finish('complete')
             self.untitled = None
         if self.flow is None:
-            self.flow = self.enter_context(term.lifecycle(title, stream=self.stream, started=self.started))
+            title, failed, _unchanged = _SCREENS[kind]
+            self.kind = kind
+            self.flow = self.enter_context(term.lifecycle(title, stream=self.stream, started=self.started,
+                                                          verdicts={'failed': failed}))
         return self.flow
+
+    def _decide(self, ask) -> bool:
+        self.decision = ask()
+        return self.decision.approved
 
     def enter_code(self, attempt, reason, *, read=None):
         self._end_step()
@@ -172,29 +205,33 @@ class FileScreen(ExitStack):
         return enter_export_code(attempt, reason, stream=self.stream, read=read)
 
     def approve_export(self, preview, *, input_fn=None):
-        self._open('Export memories')
-        return approve_export(preview, stream=self.stream, input_fn=input_fn)
+        flow = self._open('export')
+        return self._decide(lambda: approve_export(preview, stream=self.stream, input_fn=input_fn, flow=flow))
 
     def approve_forget(self, request, *, input_fn=None):
+        """A forget request waiting to erase memories the export would hold: erase them now, or stop the export."""
         from daecore.cli.common import forget_scope_label
 
-        self._open('Export memories')
+        flow = self._open('export')
         count = term.count(request.record_count, 'memory', 'memories')
-        _row('Forget request', f'{forget_scope_label(request.scope)} · {count}', stream=self.stream)
         when = self.show_time(request.execute_after)
+        dot = term.glyph('·', self.stream)
+        them = 'this memory' if request.record_count == 1 else f'these {count}'
         if request.status == 'executing':
-            prompt = f'The forget request due {when} has started erasing. Finish it now to continue exporting?'
+            state, prompt = f'due {when}, already erasing', f'Finish erasing {them} now, before exporting?'
         else:
-            prompt = (f'A forget request erases these memories after {when}. Erase them now, before exporting? '
-                      "It can't be undone.")
+            state, prompt = f'erased after {when}', f"Erase {them} now, before exporting? It can't be undone."
+        term.review([('Forget request', f'{forget_scope_label(request.scope)} {dot} {count} {dot} {state}')],
+                    stream=self.stream)
         try:
-            return term.confirm(prompt, stream=self.stream, input_fn=input_fn)
+            return self._decide(lambda: _ask(prompt, 'Approve erasure', flow=flow, stream=self.stream,
+                                             input_fn=input_fn))
         except KeyboardInterrupt:
+            # Interrupting this offer is a no: it starts nothing early and stops the export.
+            from daecore.approval import ApprovalDecision, ApprovalStatus
+
+            self.decision = ApprovalDecision(ApprovalStatus.DECLINED, 'interrupted')
             return False
-        except RuntimeError as exc:
-            if isinstance(exc.__cause__, EOFError):
-                return False
-            raise
 
     def approve_link(self, offer, *, input_fn=None):
         from daecore.cli.common import project_link_prompt
@@ -204,8 +241,9 @@ class FileScreen(ExitStack):
                             stream=self.stream, input_fn=input_fn)
 
     def approve_import(self, preview, *, input_fn=None):
-        self._open('Add memories from another device')
-        return approve_import(preview, stream=self.stream, input_fn=input_fn, show_time=self.show_time)
+        flow = self._open('import')
+        return self._decide(lambda: approve_import(preview, stream=self.stream, input_fn=input_fn,
+                                                   show_time=self.show_time, flow=flow))
 
     def saved(self, code, outcome):
         self._end_step()
@@ -229,7 +267,7 @@ class FileScreen(ExitStack):
             self.bar.update(counts[0])
 
     def added(self, outcome):
-        flow = self._open('Add memories from another device')
+        flow = self._open('import')
         if not flow.finished:
             amount = term.count(outcome.counts['records'], 'memory', 'memories')
             title = 'Memories added' if outcome.counts['records'] else 'Nothing new to add'
@@ -246,13 +284,20 @@ class FileScreen(ExitStack):
     def finish(self, outcome):
         self._end_step()
         if not outcome.ok:
+            # A no to the plan, or to erasing what a forget request holds, stops the command and needs no fix.
+            unapproved = (self.flow is not None and not self.flow.finished and self.decision is not None
+                          and not self.decision.approved)
             if isinstance(outcome, ImportOutcome) and outcome.refusal_code == 'insufficient_space' and not self.as_json:
-                self._open('Add memories from another device').finish('failed', title='Not enough space', detail=outcome.detail)
+                self._open('import').finish('failed', detail=outcome.detail)
+            elif unapproved:
+                from daecore.approval import close_unapproved
+
+                close_unapproved(self.flow, self.decision, unchanged=_SCREENS[self.kind][2])
             elif self.flow is not None and not self.flow.finished:
                 self.flow.finish('interrupted' if outcome.refusal_code == 'declined' else 'failed', detail=outcome.detail)
             elif not self.as_json:
                 term.paragraph(outcome.detail, stream=sys.stderr)
-            if outcome.recovery_command and not self.as_json:
+            if outcome.recovery_command and not self.as_json and not unapproved:
                 term.fix_hint(outcome.recovery_command, stream=sys.stderr)
         elif isinstance(outcome, ExportOutcome):
             term.emit_line('', stream=self.stream)

@@ -101,6 +101,65 @@ def test_only_an_explicit_yes_ends_the_undo_window(answer, approved):
     assert 'Atlas' in shown and '2 memories' in shown and '[y/N]' in shown
 
 
+@pytest.mark.parametrize('step', ['export', 'forget', 'import'])
+@pytest.mark.parametrize('answer', ['n', None])
+def test_a_plan_not_approved_says_what_stayed_unchanged(monkeypatch, step, answer):
+    from daecore.transfer.export import ExportPreview
+    from daecore.transfer.import_flow import ImportPreview
+    from daecore.transfer.snapshot import pending_forget_refusal
+
+    stream = StringIO()
+    monkeypatch.setattr(sys, 'stderr', stream)
+    counts = {'records': 2, 'preserved_records': 2, 'converted_native_records': 0, 'combined_native_duplicates': 0}
+    manifest = SimpleNamespace(device_label='Laptop', created_at='2026-11-18T00:00:00+00:00', counts=counts)
+
+    def respond():
+        if answer is None:
+            raise EOFError
+        return answer
+
+    with transfer.FileScreen(stream=stream) as screen:
+        if step == 'export':
+            assert not screen.approve_export(ExportPreview('E:/', manifest, 0, ()), input_fn=respond)
+            outcome = ExportOutcome(False, 'export cancelled', refusal_code='declined')
+        elif step == 'forget':
+            request = SimpleNamespace(status='pending', execute_after='2026-11-14T09:00:00Z', record_count=2,
+                                      scope={'kind': 'workspace', 'workspace_label': 'Atlas'})
+            assert not screen.approve_forget(request, input_fn=respond)
+            refusal = pending_forget_refusal(1)
+            outcome = ExportOutcome(False, refusal.reason, refusal_code=refusal.code, recovery_command=refusal.repair)
+        else:
+            assert not screen.approve_import(ImportPreview(manifest, 2, 0, 0, 0, 0), input_fn=respond)
+            outcome = ImportOutcome(False, 'Adding memories was cancelled', refusal_code='declined')
+        assert screen.finish(outcome) == exit_codes.FAILED
+    shown = stream.getvalue()
+    verdict = 'Cancelled' if answer == 'n' else ('Import' if step == 'import' else 'Export') + ' did not finish'
+    unchanged = 'No memories were added' if step == 'import' else 'No export file was saved'
+    assert verdict in shown and unchanged in shown
+    # A no needs no repair, and these commands have no --yes to suggest.
+    assert 'fix:' not in shown and '--yes' not in shown
+    assert ('Not approved' in shown and 'input closed before an answer' in shown) is (answer is None)
+
+
+@pytest.mark.parametrize('step', ['export', 'import'])
+def test_ctrl_c_at_the_plan_question_cancels_the_command(step):
+    from daecore.transfer.export import ExportPreview
+    from daecore.transfer.import_flow import ImportPreview
+
+    counts = {'records': 2, 'preserved_records': 2, 'converted_native_records': 0, 'combined_native_duplicates': 0}
+    manifest = SimpleNamespace(device_label='Laptop', created_at='2026-11-18T00:00:00+00:00', counts=counts)
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    # Unlike the forget offer, where it means no, Ctrl-C here reaches the command, which exits as cancelled.
+    with pytest.raises(KeyboardInterrupt), transfer.FileScreen(stream=StringIO()) as screen:
+        if step == 'export':
+            screen.approve_export(ExportPreview('E:/', manifest, 0, ()), input_fn=interrupt)
+        else:
+            screen.approve_import(ImportPreview(manifest, 2, 0, 0, 0, 0), input_fn=interrupt)
+
+
 @pytest.mark.parametrize('answer,ok', [('yes', True), ('', False)])
 def test_json_export_asks_on_the_terminal_without_progress(tmp_path, monkeypatch, capsys, terminal, answer, ok):
     from functools import partial
@@ -119,7 +178,7 @@ def test_json_export_asks_on_the_terminal_without_progress(tmp_path, monkeypatch
     streams = capsys.readouterr()
     assert exited.value.code == (exit_codes.OK if ok else exit_codes.FAILED), streams
     assert json.loads(streams.out)['ok'] is ok
-    assert "Erase them now, before exporting? It can't be undone. [y/N]" in streams.err
+    assert "Erase this memory now, before exporting? It can't be undone. [y/N]" in streams.err
     assert 'Running forget requests' not in streams.err
     records = homes.read_store(homes.source, homes.source_user)['records']
     assert kept.id in records and (doomed.id in records) != ok
@@ -182,7 +241,7 @@ def test_prompt_times_follow_the_command_output_mode(tmp_path, terminal, monkeyp
         request_id = homes.schedule_source_forget(record.id)
         with homes.as_source():
             instant = find_request(load_config(), request_id).execute_after
-        prefix, path, device = 'A forget request erases these memories after ', homes.exchange, homes.as_source
+        prefix, path, device = '1 memory · erased after ', homes.exchange, homes.as_source
     else:
         homes.prepare_destination()
         approval = Mock(return_value=True)
@@ -389,7 +448,8 @@ def test_json_project_approval_uses_the_terminal_and_preserves_a_decline(tmp_pat
     streams = capsys.readouterr()
     result = json.loads(streams.out)
     assert result['counts']['records'] == 1 and result['file_disposition'] == 'kept'
-    assert streams.err.index('Import? [y/N]') < streams.err.index('Link Destination')
+    # The plan's question comes first; the link offer follows it.
+    assert streams.err.index('Add 1 memory from ') < streams.err.index('Link Destination')
     assert streams.err.count('[y/N]') == 2 and 'Updating search' not in streams.err
     assert code.reveal() not in streams.out + streams.err
     from contextlib import closing
