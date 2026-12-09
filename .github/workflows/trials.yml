@@ -179,12 +179,13 @@ jobs:
             --junitxml "$RUNNER_TEMP/pytest-reports/selected.xml" "${selection[@]}"
       - name: Show what macOS logged about processes it stopped
         # A process the system kills leaves no message of its own. The unified
-        # log names the sandbox rule or the limit that stopped it.
+        # log names the sandbox rule or the limit that stopped it. The system's
+        # own services log many refusals too, so only Python's are kept.
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: |
           log show --last 30m --style compact --predicate \
-            'eventMessage CONTAINS[c] "deny" OR eventMessage CONTAINS[c] "killed" OR eventMessage CONTAINS[c] "EXC_" OR sender == "Sandbox"' \
-            | awk 'tolower($0) ~ /python|daecore|sandbox/' | tail -n 300
+            'eventMessage CONTAINS[c] "Sandbox: python" OR (eventMessage CONTAINS[c] "python" AND (eventMessage CONTAINS[c] "killed" OR eventMessage CONTAINS[c] "EXC_"))' \
+            | tail -n 300
       - name: Upload the test reports
         # Kept whether the part passed or failed: the reports are the result.
         if: ${{ !cancelled() }}
@@ -209,14 +210,17 @@ jobs:
     steps:
       - name: Keep the antivirus scanner out of the test folders
         # As the suite does: log whether real-time scanning is on, then exclude
-        # this run's checkout, temporary folders and interpreters.
+        # this run's checkout, temporary folders and interpreters. The
+        # verifier's install and tool folders are excluded too, so a first
+        # start slowed by scanning can be told apart from a fault.
         shell: pwsh
         run: |
           $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
           if ($null -eq $status) { 'Microsoft Defender status is unavailable'; exit 0 }
           "Real-time protection enabled: $($status.RealTimeProtectionEnabled)"
           try {
-            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE
+            $verifier = "$env:SystemDrive\daecore-sandbox", "$env:LOCALAPPDATA\Daecore\installation-verifier"
+            Add-MpPreference -ExclusionPath (@($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE) + $verifier)
             'Excluded: ' + ((Get-MpPreference).ExclusionPath -join ', ')
           } catch {
             # Exclusion only speeds the run; a refusal must not stop it.
