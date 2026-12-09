@@ -1,7 +1,6 @@
 """Measure denied operations with the installed interpreter, launcher and sibling plain controls."""
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import secrets
@@ -167,18 +166,6 @@ class ProbeProgram:
                     target.unlink()
 
 
-def _seatbelt_denies(pid, operation, target):
-    # Seatbelt's fatal denial and an unrelated kill have the same wait status. Require its live decision
-    # for this process and operation too, before arming the attempt. The decision alone proves nothing.
-    check = ctypes.CDLL('/usr/lib/libsandbox.1.dylib').sandbox_check
-    check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
-    check.restype = ctypes.c_int
-    if operation in {'read', 'write'}:
-        action = b'file-read-data' if operation == 'read' else b'file-write-create'
-        return check(pid, action, 1, ctypes.c_char_p(os.fsencode(target))) == 1
-    return check(pid, b'network-outbound' if operation == 'network' else b'process-fork', 0) == 1
-
-
 def _loopback(listener, nonce):
     deadline = time.monotonic() + LOOPBACK_GRACE_SECONDS
     if not select.select([listener], [], [], LOOPBACK_GRACE_SECONDS)[0]:
@@ -213,7 +200,6 @@ def _exchange(child, operation, argument, nonce, *, confined, listener):
                 return
             if ready != nonce.encode():
                 return
-            seatbelt = sys.platform == 'darwin' and confined and _seatbelt_denies(child.pid, operation, argument)
             frames.send(child.stdin, frames.RESULT, 1, json.dumps((operation, argument, nonce)).encode())
             if frames.receive(child.stdout, frames.RESULT, 1) != nonce.encode():
                 return
@@ -222,8 +208,11 @@ def _exchange(child, operation, argument, nonce, *, confined, listener):
                 result = frames.receive(child.stdout, frames.RESULT, 2).decode('ascii')
             except EOFError:
                 status = child.wait(limits.WORKER_SECONDS)
+                # The policy's own kill, after the child acknowledged this exact challenge: seccomp's SIGSYS
+                # on Linux, the sandbox's SIGKILL on macOS. The callers still require their own witness that
+                # the operation had no effect. Asking macOS's sandbox beforehand would itself set off the kill.
                 if confined and ((sys.platform == 'linux' and status == -signal.SIGSYS)
-                                 or (seatbelt and status == -signal.SIGKILL)):
+                                 or (sys.platform == 'darwin' and status == -signal.SIGKILL)):
                     reply.append('denied')
             else:
                 if loopback:
