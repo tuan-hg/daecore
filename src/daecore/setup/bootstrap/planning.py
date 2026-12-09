@@ -136,8 +136,6 @@ def _approve_install_plan(plan: InstallPlan) -> tuple[bool, int]:
     it exits 2, and answering no exits 1."""
     from daecore.approval import ApprovalStatus, approve_binary
 
-    if not plan.options.yes:
-        term.emit_line('', stream=sys.stderr)  # The question stands apart from the review above it.
     decision = approve_binary(
         prompt='Set up Daecore on this device?',
         assume_yes=plan.options.yes,

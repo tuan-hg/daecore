@@ -925,6 +925,17 @@ def test_focused_setup_reviews_its_changes_then_gives_one_verdict(wired, monkeyp
     assert any(row.startswith('✓ Codex CLI already connected') for row in again) and 'Nothing changed' in again
 
 
+@pytest.mark.parametrize('answered', [False, True], ids=['--yes', 'terminal'])
+def test_one_blank_line_sets_the_review_apart_from_the_approval(wired, monkeypatch, capsys, answered):
+    monkeypatch.setenv('NO_COLOR', '1')
+    if answered:
+        _tty_answering(monkeypatch, 'y')
+    assert run_host_setup(['--host', 'codex'] if answered else ['--host', 'codex', '--yes']) == 0
+    lines = capsys.readouterr().out.splitlines()
+    approval = next(index for index, line in enumerate(lines) if '· Approve' in line)
+    assert lines[approval - 1] == '' and lines[approval - 2].strip(), lines
+
+
 def test_focused_setup_says_connected_in_part_when_it_keeps_a_hand_edited_file(wired, monkeypatch, capsys):
     monkeypatch.setenv('NO_COLOR', '1')
     assert run_host_setup(['--host', 'codex', '--yes']) == 0

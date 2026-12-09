@@ -64,8 +64,6 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
 
         if flow is not None:
             flow.stage('approval', 'Approve')
-        if not opts.yes:
-            term.emit_line('', stream=sys.stderr)  # The question stands apart from the review above it.
         decision = approve_binary(prompt=_question(plan), assume_yes=opts.yes, dry_run=False, stream=sys.stderr)
         if not decision.approved:
             refused = decision.status is ApprovalStatus.REFUSED

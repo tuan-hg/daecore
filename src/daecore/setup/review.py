@@ -139,8 +139,8 @@ def connection_review(setup_plan, *, refresh_templates: bool) -> ConnectionRevie
 
 def show_review(rows, attention, *, stream=None) -> None:
     """A review in plain output: rows of ``(label, value, extra)`` without a heading, then each paragraph that
-    needs attention, set apart. The wizard lists every file behind a key; plain output has no key, so it shows
-    what the wizard shows before that key is pressed."""
+    needs attention, set apart, and a blank line before the steps that follow. The wizard lists every file behind
+    a key; plain output has no key, so it shows what the wizard shows before that key is pressed."""
     stream = stream or sys.stdout
     dot = term.glyph('·', stream)
     term.panel('', [(label, f'{value} {dot} {extra}' if extra else value) for label, value, extra in rows],
@@ -149,6 +149,7 @@ def show_review(rows, attention, *, stream=None) -> None:
         term.emit_line('', stream=stream)
         for line in paragraph.split('\n'):
             term.paragraph(line, indent=2, copy=True, stream=stream)
+    term.emit_line('', stream=stream)
 
 
 def print_connection_review(setup_plan) -> None:
