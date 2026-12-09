@@ -1,0 +1,179 @@
+name: trials
+
+# Temporary measurements, started only by hand. No push, pull request or
+# schedule runs this file, ci-gate does not read it, and it is removed once
+# both questions are answered:
+#
+#   suite            the whole test suite on Linux or macOS, where a push runs
+#                    only the contract and smoke selections: which tests fail
+#                    there, and how long each part takes;
+#   release profile  the installed verifier's release profile on Windows: how
+#                    long it takes on a hosted machine, and whether it passes.
+#
+# Every part runs to its end and keeps its reports, because the result wanted
+# is the list of failures and the times, not one verdict.
+
+on:
+  workflow_dispatch:
+    inputs:
+      trial:
+        description: The measurement to run
+        type: choice
+        required: true
+        options:
+          - suite
+          - release profile
+      system:
+        description: The system the suite runs on; the release profile always runs on Windows
+        type: choice
+        default: ubuntu-latest
+        options:
+          - ubuntu-latest
+          - macos-latest
+
+permissions:
+  contents: read
+
+# One run of each measurement at a time; a newer start replaces an older one.
+concurrency:
+  group: trials-${{ inputs.trial }}-${{ inputs.system }}
+  cancel-in-progress: true
+
+jobs:
+  core-build:
+    name: core build
+    if: inputs.trial == 'suite'
+    uses: ./.github/workflows/core-build.yml
+    with:
+      platforms: ${{ format('["{0}"]', inputs.system) }}
+      artifact-retention-days: 1
+
+  suite:
+    name: full suite (${{ inputs.system }}, ${{ matrix.part }})
+    needs: core-build
+    if: inputs.trial == 'suite'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: main 1 of 4
+            arguments: --phases main --shard 1/4
+          - part: main 2 of 4
+            arguments: --phases main --shard 2/4
+          - part: main 3 of 4
+            arguments: --phases main --shard 3/4
+          - part: main 4 of 4
+            arguments: --phases main --shard 4/4
+          - part: perf
+            arguments: --phases perf
+    runs-on: ${{ inputs.system }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Download this run's core wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: core-${{ inputs.system }}
+          path: core-wheels
+      - name: Create the test environment
+        # Tests treat the running interpreter as a virtual environment, as an
+        # installed Daecore runtime is one. On macOS the environment uses uv's
+        # managed Python: the python.org build that setup-python installs
+        # cannot load SQLite extensions, and the keyword index is one.
+        run: |
+          python -m pip install --require-hashes -r src/daecore/_release/tools.lock
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            uv venv --seed --managed-python --python 3.14 "$RUNNER_TEMP/venv"
+          else
+            uv venv --seed --python "$(python -c 'import sys; print(sys.executable)')" "$RUNNER_TEMP/venv"
+          fi
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+      - name: Install the compiled core and the test dependencies
+        run: python scripts/install_ci_tests.py
+      - name: Run this part of the suite
+        env:
+          # A hosted Linux runner has four processors and a macOS one three.
+          WORKERS: ${{ inputs.system == 'macos-latest' && '3' || '4' }}
+        run: python scripts/run_full_suite.py --basetemp "$RUNNER_TEMP/suite" --report-dir "$RUNNER_TEMP/pytest-reports" --workers "$WORKERS" ${{ matrix.arguments }}
+      - name: Upload the test reports
+        # Kept whether the part passed or failed: the reports are the result.
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: trial-suite-${{ inputs.system }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/pytest-reports/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  release-profile:
+    name: release profile (windows-latest)
+    if: inputs.trial == 'release profile'
+    runs-on: windows-latest
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep the antivirus scanner out of the test folders
+        # As the suite does: log whether real-time scanning is on, then exclude
+        # this run's checkout, temporary folders and interpreters.
+        shell: pwsh
+        run: |
+          $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
+          if ($null -eq $status) { 'Microsoft Defender status is unavailable'; exit 0 }
+          "Real-time protection enabled: $($status.RealTimeProtectionEnabled)"
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE
+            'Excluded: ' + ((Get-MpPreference).ExclusionPath -join ', ')
+          } catch {
+            # Exclusion only speeds the run; a refusal must not stop it.
+            "Exclusion refused: $_"
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The builder reads the history to prove what it builds from.
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Download the core wheels core.lock names
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python scripts/release_run.py core-wheels --repo "$GITHUB_REPOSITORY"
+          --lock src/daecore/_release/core.lock --dest core-wheels --source-out "$RUNNER_TEMP/core-source.json"
+      - name: Create the verifier's environment
+        run: |
+          python -m pip install --require-hashes -r src/daecore/_release/tools.lock
+          uv venv --seed --python "$(python -c 'import sys; print(sys.executable)')" "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/Scripts" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+      - name: Install the compiled core, the test dependencies and the build tools
+        run: |
+          python scripts/install_ci_tests.py
+          python -m pip install --require-hashes -r .github/release-tools.lock
+      - name: Build the custody bundle
+        run: python scripts/build_release.py
+      - name: Run the release profile
+        # The step's own duration in this log is the measurement.
+        run: >-
+          python scripts/verify_installation.py --profile release --manifest dist/release-custody.json
+          --dependency-wheel "$(ls core-wheels/*win_amd64.whl)" --receipt "$RUNNER_TEMP/trial/release-receipt.json"
+      - name: Upload the verifier's receipt
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: trial-release-profile
+          path: ${{ runner.temp }}/trial/
+          retention-days: 7
+          if-no-files-found: ignore

@@ -719,9 +719,27 @@ def test_a_core_wheel_set_is_cached_only_after_a_complete_build(core_build_workf
     assert 'CIBW_ENVIRONMENT_LINUX' not in steps[build]['env'], 'that variable replaces the cargo PATH entry'
 
 
+# --- Trials -------------------------------------------------------------------
+
+def test_the_trials_workflow_starts_only_by_hand_and_decides_nothing() -> None:
+    """It measures the suite on other systems and the release profile; no event
+    starts it, and neither ci-gate nor a release reads its result."""
+    trials = _load(WORKFLOWS / 'trials.yml')
+    assert set(trials['on']) == {'workflow_dispatch'}
+    assert not any('environment' in job for job in trials['jobs'].values())
+    assert 'ci-gate' not in trials['jobs']
+    suite = trials['jobs']['suite']
+    assert suite['strategy']['fail-fast'] is False
+    # The same parts a push runs on Windows, so the two results compare.
+    assert suite['strategy']['matrix'] == _load(TEST_WORKFLOW)['jobs']['suite']['strategy']['matrix']
+    for name in ('suite', 'release-profile'):
+        upload = trials['jobs'][name]['steps'][-1]
+        assert 'actions/upload-artifact@' in upload['uses'] and upload['if'] == '${{ !cancelled() }}', name
+
+
 # --- The release tier ----------------------------------------------------------
 
-RELEASE_WORKFLOWS = [(PUBLISH_WORKFLOW, 'v', 'daecore'), (CORE_PUBLISH_WORKFLOW, 'core-v', 'daecore-core')]
+RELEASE_WORKFLOWS =[(PUBLISH_WORKFLOW, 'v', 'daecore'), (CORE_PUBLISH_WORKFLOW, 'core-v', 'daecore-core')]
 
 
 @pytest.mark.parametrize(('workflow_path', 'prefix', 'package'), RELEASE_WORKFLOWS)
