@@ -20,6 +20,7 @@ from daecore.setup.bootstrap.types import (
     InstallResult,
     StepResult,
 )
+from daecore.setup.review import joined
 
 from . import _acceleration as acceleration
 from . import _plan_actions as plan_actions
@@ -327,8 +328,7 @@ class _InstallApplication:
         # checks the final live topology rather than a pre-start intermediate state.
         for name in (step for step in STEP_NAMES if step != 'doctor'):
             if name in self.opts.skip:
-                self.results.append(StepResult(name=name, status='skipped',
-                                           note='skipped with --skip'))
+                self.results.append(StepResult(name=name, status='skipped', note='skipped'))
                 self._settle(self.results[-1])
                 continue
             blockers = planning._blocked_install_dependencies(self.plan, name, self.results)
@@ -415,10 +415,8 @@ class _InstallApplication:
                     f'{", ".join(dependency_blockers)}'
                 )
             if requested_skips:
-                reasons.append(
-                    'not checked, because you skipped '
-                    f'{", ".join(requested_skips)}'
-                )
+                reasons.append('not checked, because you skipped '
+                               + joined(STEP_LABELS.get(name, name) for name in requested_skips))
             if tombstone_error is not None:
                 reasons.append('blocked by uninstall recovery')
             detail = '; '.join(reasons)
@@ -430,7 +428,7 @@ class _InstallApplication:
             ))
             self._settle(self.results[-1])
         if 'doctor' in self.opts.skip:
-            self.results.append(StepResult(name='doctor', status='skipped', note='skipped with --skip'))
+            self.results.append(StepResult(name='doctor', status='skipped', note='skipped'))
             self._settle(self.results[-1])
 
     def _verify_service(self, install_transaction_id, tombstone_error):

@@ -192,9 +192,9 @@ class OrchestratorTests:
         # receipts are folded into the live row.
         assert [name for name, _args, _kwargs in install_commands["calls"]] == ["models"]
         for label in ("Workspace indexes", "Full diagnostics"):
-            # '—' on a UTF-8 stream, '--' on the ASCII tier.
-            assert re.search(rf"{label} (—|--) skipped with --skip", out), label
-        assert "not checked, because you skipped" in out
+            # '—' on a UTF-8 stream, '--' on the ASCII tier; a skip is no fault, so no warning mark.
+            assert re.search(rf"(‒|-) {label} (—|--) skipped$", out, re.MULTILINE), label
+        assert "not checked, because you skipped Workspace indexes and Full diagnostics" in out
         assert "blocked by prerequisite: doctor" not in out
 
     def test_install_refuses_selected_host_planning_error_before_approval(

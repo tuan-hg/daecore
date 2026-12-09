@@ -727,6 +727,25 @@ def test_agent_memory_an_unattended_setup_finds_is_told_once_in_its_review(
     assert (out + err).count("--confirm-detected") == 1 and "C--work-one" not in out + err
 
 
+@pytest.mark.parametrize("skip", [("doctor",), ("refresh",), ("refresh", "doctor")])
+def test_a_requested_skip_is_told_by_the_review_and_quiet_rows(corpus, install_commands, capsys, monkeypatch, skip):
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert install.run_install(intent(corpus, install_commands["commands"], skip=frozenset(skip))) == 4
+    out, err = capsys.readouterr()
+    rows = [" ".join(line.split()) for line in (out + err).splitlines()]
+    labels = {"refresh": "Workspace indexes", "doctor": "Full diagnostics"}
+    named = " and ".join(labels[name] for name in ("refresh", "doctor") if name in skip)
+    assert rows[rows.index("Skipped") + 1] == f"{named}. Setup finishes in part: it does not check Daecore and MCP."
+    # A skip a person asked for is no fault: each step that did not run has a quiet row, and the verdict says
+    # what comes next instead of repeating the skip.
+    for name in skip:
+        assert f"‒ {labels[name]} — skipped" in rows, out
+    assert f"‒ Daecore and MCP — not checked, because you skipped {named}" in rows, out
+    verdict = next(index for index, row in enumerate(rows) if row.startswith("▲ Set up in part"))
+    assert rows[verdict + 1] == "Finished steps are kept, and setup without --skip runs the rest.", out
+    assert "you skipped doctor" not in out and "skipped with --skip" not in out
+
+
 def _network_drive(monkeypatch):
     from pathlib import Path
 

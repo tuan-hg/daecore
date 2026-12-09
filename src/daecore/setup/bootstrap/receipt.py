@@ -28,7 +28,8 @@ def step_row(step) -> tuple[str, str, str | None, tuple[str, ...]] | None:
     problem = step.status in _PROBLEMS
     if (step.name == 'doctor' and not problem) or waits_on_another(step):
         return None
-    mark = 'skip' if step.status == 'blocked' else 'warn' if problem else 'ok'
+    # A step a person skipped, or one held back, did not run: neither is a fault.
+    mark = 'skip' if step.status in {'blocked', 'skipped'} else 'warn' if problem else 'ok'
     detail, *beneath = (step.note or 'did not complete').split('\n') if problem else (None,)
     return 'fail' if step.status == 'failed' else mark, STEP_LABELS.get(step.name, step.name), detail, tuple(beneath)
 

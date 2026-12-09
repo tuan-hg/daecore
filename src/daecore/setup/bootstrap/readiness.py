@@ -285,14 +285,12 @@ def _verify_install_readiness(
     skipped = [result.name for result in results if result.status == 'skipped']
     blocked = [result.name for result in results if result.status == 'blocked']
     if skipped:
+        # Each skipped step and each one it kept from running has its own row; the verdict says what comes next.
         return InstallReadiness(
             'partial',
             False,
             exit_codes.PARTIAL,
-            (
-                f'you skipped {", ".join(skipped)}'
-                + (f'; not checked: {", ".join(STEP_LABELS.get(name, name) for name in blocked)}' if blocked else '')
-            ),
+            'Finished steps are kept, and setup without --skip runs the rest.',
             _install_retry_command(opts, complete=True),
         )
     if blocked:

@@ -61,7 +61,12 @@ def setup_review(plan) -> SetupReview:
         attention.append('Retained memories from an earlier installation will be preserved. '
                          'Recovery remains pending until the final live verification passes.')
     if plan.options.skip:
-        attention.append('Skipped: ' + ', '.join(sorted(plan.options.skip)) + '\nReadiness will be incomplete.')
+        from daecore.setup import STEP_NAMES
+        from daecore.setup.bootstrap.types import STEP_LABELS
+        from daecore.setup.review import joined
+
+        skipped = joined(STEP_LABELS[name] for name in STEP_NAMES if name in plan.options.skip)
+        attention.append(f'Skipped\n{skipped}. Setup finishes in part: it does not check Daecore and MCP.')
     summary = (
         ('Search', plan.accelerator.label or 'Skipped', None),
         ('Models', 'Embedding model and reranker', None),
