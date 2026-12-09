@@ -11,6 +11,11 @@ arrives on its own pull request**, because it cannot land without a newly
 qualified reranker score mapping ([below](#onnx-runtime)). Security updates
 follow the repository's security settings.
 
+Dependabot cannot read the storage engine that the core bundles: SQLCipher, its
+Python driver and OpenSSL. The `engine pins` workflow checks them once a month
+and fails when one is behind its release line
+([below](#the-bundled-storage-engine)).
+
 ## What each update needs
 
 | Update | Before it lands |
@@ -22,6 +27,7 @@ follow the repository's security settings.
 | Ruff's range | A clean `ruff check src tests tools scripts core` under the new release |
 | `onnxruntime` | A qualification project, not a routine update ([below](#onnx-runtime)) |
 | Rust crates in `core/` | A rebuilt core and its checks ([below](#rust-crates)) |
+| SQLCipher, its driver or OpenSSL in `core/` | New pins, a rebuilt core and its checks ([below](#the-bundled-storage-engine)) |
 | pip, build and twine in the release workflows | A regenerated tools lock ([below](#tools-dependabot-does-not-update)) |
 | cibuildwheel in the core build | A regenerated lock and a rebuilt core ([below](#tools-dependabot-does-not-update)) |
 | gitleaks and actionlint in CI | A new version and checksum ([below](#tools-dependabot-does-not-update)) |
@@ -84,6 +90,26 @@ by the previous core still reopens and ranks the same:
 2. With the rebuilt core, run `python core/reopen_check.py read <dir>`.
 
 Then run `core/smoke.py` and the storage, retrieval and indexing suites.
+
+### The bundled storage engine
+
+`core/build_backend.py` names the engine's three sources: the SQLCipher source
+commit and the driver's source archive, each with its SHA-256, and OpenSSL as a
+Conan recipe revision. `python scripts/check_engine_pins.py` compares them with
+the upstream releases, and the monthly `engine pins` run does the same.
+
+To update one:
+
+1. Set the new source and its digest in `core/build_backend.py`. For OpenSSL,
+   `conan list "openssl/<version>#*" -r conancenter` prints the recipe revision.
+2. Set the versions that the build's own check and `core/smoke.py` expect.
+3. Rebuild the core as for a [crate update](#rust-crates), then run
+   `core/smoke.py` and the storage, backup, retrieval and indexing suites.
+4. Open a store that the released core wrote with the new build, and a store
+   that the new build wrote with the released core. Both must pass
+   `PRAGMA cipher_integrity_check`.
+
+The change reaches an installation only with a core release.
 
 ### Tools Dependabot does not update
 

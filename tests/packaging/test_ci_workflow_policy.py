@@ -622,6 +622,7 @@ def test_the_contract_job_installs_only_what_collection_needs(test_workflow) -> 
 CI_MARKED_MODULES = frozenset({
     'test_backup_encrypted_cleanup.py',
     'test_check_doc_links.py',
+    'test_check_engine_pins.py',
     'test_contracts_catalog.py',
     'test_corpus_date.py',
     'test_labeler.py',

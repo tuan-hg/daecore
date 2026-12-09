@@ -18,7 +18,9 @@ transaction.
 - `Cargo.toml` is the one owner of the package version.
 - `Cargo.lock` fixes the Rust dependencies.
 - `build_backend.py` fixes the SQLCipher source, its Python wrapper and the
-  OpenSSL recipe.
+  OpenSSL recipe. A monthly check reports when one is behind; the
+  [dependency guide](../docs/development/dependencies.md#the-bundled-storage-engine)
+  has the steps to update it.
 
 The wrapper is installed under `daecore_core.sqlcipher`, so Daecore loads one
 encryption driver, and SQLCipher's encrypted-file format is unchanged. A change
