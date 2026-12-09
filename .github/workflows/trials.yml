@@ -260,13 +260,6 @@ jobs:
           python -m pip install --require-hashes -r .github/release-tools.lock
       - name: Build and verify the release pair
         run: python scripts/build_release.py
-      - name: Probe the start broker
-        # Inside a Job Object, as every step here is, setup starts the service
-        # through a WMI request that PowerShell makes. This times that request
-        # in the runner's environment and in the verifier's, with its output
-        # shown, then runs the product's start path in the verifier's
-        # environment with a harmless child in place of the service.
-        run: python .github/trial-tools/windows_start_broker_probe.py
       - name: Watch the stacks of the verifier's processes
         # A first start that never becomes ready logs nothing. Every 40 seconds
         # this writes the Python and native stacks of each process the verifier
@@ -279,15 +272,11 @@ jobs:
           Start-Process pwsh -WindowStyle Hidden -ArgumentList @(
             '-NoProfile', '-File', $watcher, '-PySpy', $pyspy, '-Out', "$env:RUNNER_TEMP\trial\stacks.txt")
       - name: Run the release profile
-        # The step's own duration in this log is the measurement. Setup's first
-        # start stopped at the product's 30-second budget on every hosted run,
-        # with scanning off, and did not become ready within five minutes
-        # either. The receipt is degraded by design while the budget is raised,
-        # and the sandbox is kept so the next step can read its start records.
+        # As a release job would run it: the product's own start budget, and no
+        # kept sandbox. The step's own duration in this log is the measurement.
         run: >-
           python scripts/verify_installation.py --profile release --manifest dist/release-custody.json
           --dependency-wheel "$(ls core-wheels/*win_amd64.whl)" --receipt "$RUNNER_TEMP/trial/release-receipt.json"
-          --start-budget 300 --keep-sandbox
       - name: Show the kept sandbox's start records
         # Whether the service started at all, what the start broker reported,
         # and whether Windows logged a Python crash.
