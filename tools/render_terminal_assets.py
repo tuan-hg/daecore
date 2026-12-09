@@ -55,44 +55,47 @@ def render_frames(sample: dict, name: str, columns: int) -> list[tuple[str, int]
     prompt = term.style('$ ', 'dim', stream=stream) + command + '\n\n'
     with patch.dict(os.environ, {'COLUMNS': str(columns), 'FORCE_COLOR': '1', 'NO_COLOR': ''}):
         if name == 'ingestion':
+            from types import SimpleNamespace
+
+            from daecore.cli.commands import add as command
+
             row = sample['ingestion']
             files = row['files']
             passages = row['passages']
+            root = r'C:\projects\cedar'
+            # The add command's own screen: its flow, review, question and verdict. Only the plan is typed here,
+            # with the recorded counts, and the moving rows are drawn by the same renderers its progress uses.
+            plan = SimpleNamespace(entry=SimpleNamespace(display_name='cedar', workspace_id='ws-cedar', git_remote=None),
+                                   registry=SimpleNamespace(workspaces=()), is_update=False, document_count=files)
+            report = {'groups': [], 'copies_only': 0, 'unexamined': 0, 'not_fully_compared': []}
             # A historical rebuild is not a first-add benchmark. Keep timing
             # out of this illustration rather than inventing a faster result.
             with patch('daecore.term.lifecycle.fmt_secs', return_value=''):
-                flow = term.lifecycle(r'Adding C:\projects\cedar', stream=stream)
+                flow = command._flow(SimpleNamespace(), root, False, stream)
                 # Freeze animation only; the actual flow owns receipts and wrapping.
                 flow._live = False
                 with flow:
-                    flow.stage('preflight', 'Resolving workspace intake', detail=r'C:\projects\cedar')
-                    prefix = prompt + stream.getvalue()
-                    margin = ' ' * LABEL_COLUMN
-                    body = _with_reason(loader_working('Resolving workspace intake'), r'C:\projects\cedar', stream)
-                    for index in range(8):
-                        mark = term.style(loader_frame(index * FRAME_SECONDS, stream), 'bold', stream=stream)
-                        loading = _wrap_row(body, columns - 2, prefix=loader_lead(stream) + mark + ' ', hang=margin)
-                        frames.append((prefix + loading, 180))
-                    # The real add command resolves its files before the plan
-                    # and approval. Keep the reviewed document count visible.
-                    term.panel('Workspace', [
-                        ('workspace', 'cedar'),
-                        ('root', r'C:\projects\cedar'),
-                        ('provenance', 'no git provenance'),
-                        ('sources', '1'),
-                        ('documents', f'{files:,}'),
-                        ('agent memory',
-                         'Claude Code memory for this folder connects at the next sync, '
-                         'unless you disconnected it or left it unticked in setup'),
-                    ], stream=stream)
-                    question = "Register 'cedar' and build its corpus? [y/N] "
-                    frames.append((prompt + stream.getvalue() + question + '▍', 1100))
-                    frames.append((prompt + stream.getvalue() + question + 'y', 400))
-                    stream.write(question + 'y\n')
-                    flow.stage('approval', 'Approval', detail='interactive confirmation')
-                    flow.approval_granted(detail='interactive approval granted')
-                    flow.stage('apply', 'Adding workspace', detail='cedar', settled='Workspace registered')
-                    flow.stage('verify', 'Indexing workspace files', detail='cedar')
+                    for label in ('Reading the folder', 'Checking its files'):
+                        flow.stage('preflight' if label.startswith('Reading') else 'resolved', label, detail=root)
+                        prefix = prompt + stream.getvalue()
+                        margin = ' ' * LABEL_COLUMN
+                        body = _with_reason(loader_working(label), root, stream)
+                        for index in range(4):
+                            mark = term.style(loader_frame(index * FRAME_SECONDS, stream), 'bold', stream=stream)
+                            loading = _wrap_row(body, columns - 2, prefix=loader_lead(stream) + mark + ' ', hang=margin)
+                            frames.append((prefix + loading, 180))
+                    command._render_plan(plan, {'agent_memory': command._agent_memory_note()}, stream, report)
+
+                    def answer():
+                        asked = prompt + stream.getvalue()
+                        frames.append((asked + '▍', 1100))
+                        frames.append((asked + 'y', 400))
+                        stream.write('y\n')
+                        return 'y'
+
+                    command._ask(plan, report, flow, stream, assume_yes=False, input_fn=answer)
+                    flow.stage('apply', 'Adding the workspace', detail='cedar', settled='Workspace added')
+                    flow.stage('verify', 'Indexing its files', detail='cedar')
                     prefix = prompt + stream.getvalue()
                     sample_folders = ('docs/', 'docs/decisions/', 'docs/runbooks/', 'guides/', 'notes/')
                     for index in range(6):
@@ -122,12 +125,9 @@ def render_frames(sample: dict, name: str, columns: int) -> list[tuple[str, int]
                                              place=place, heading=('cedar', None),
                                              stream=stream)
                             frames.append((prefix + frame, 150))
-                    term.step('ok', 'cedar', detail=f'{files:,} files indexed',
-                              persistent=True, stream=stream)
-                    term.step('info', 'Ingestion evidence', detail='daecore sources --workspace cedar',
+                    term.step('ok', 'cedar', detail=f"{term.count(files, 'file')} indexed", persistent=True,
                               stream=stream)
-                    flow.finish('ready', title='Workspace ready',
-                                detail=f"{passages:,} passages in workspace 'cedar'")
+                    flow.finish('ready', detail=f"{term.count(passages, 'passage')} in workspace 'cedar'")
             frames.append((prompt + stream.getvalue().rstrip(), 3500))
         else:
             frames.append((prompt.rstrip(), 180))

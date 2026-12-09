@@ -4,11 +4,13 @@ These images use Daecore's terminal renderer. The command examples come from
 retained local observations and show installation management; agents use memory
 through MCP.
 
-- **Ingestion:** an illustrated `add` flow with file discovery, workspace
-  confirmation and per-file indexing. It uses the counts from a measured
-  first add of one local workspace into an isolated installation on 2026-10-20
-  UTC: 781 documents and 8,701 passages. Command typing, intermediate positions
-  and the condensed sequence are illustrative. Elapsed times are omitted so the
+- **Ingestion:** an illustrated `add` flow: its review, its question answered
+  yes, file discovery and per-file indexing. The renderer draws the review, the
+  question, the approval and the verdict with the `add` command's own screen
+  code, so the illustration changes when the command does. It uses the counts
+  from a measured first add of one local workspace into an isolated
+  installation on 2026-10-20 UTC: 781 files and 8,701 passages. Command typing,
+  intermediate positions and the condensed sequence are illustrative. Elapsed times are omitted so the
   illustration is not read as a benchmark. `cedar` is a neutral example path.
 - **Status:** the Agents, Memory and Workspaces sections returned together by the
   installed status renderer on 2026-10-20 UTC, in their real order. Counts are

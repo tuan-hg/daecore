@@ -196,7 +196,7 @@ local HTML and records such as CSV and JSON need a
   <source media="(max-width: 600px)" srcset="../assets/terminal/ingestion-mobile-light.gif">
   <source media="(prefers-color-scheme: dark)" srcset="../assets/terminal/ingestion-dark.gif">
   <source srcset="../assets/terminal/ingestion-light.gif">
-  <img src="../assets/terminal/ingestion-light.gif" alt="Illustrated add flow: find files, review and confirm the workspace's 781 documents, look for changes and index files, and finish with 8,701 passages in workspace 'cedar'." width="854">
+  <img src="../assets/terminal/ingestion-light.gif" alt="Illustrated add flow: review the workspace's 781 files, answer yes, find, compare and index the files, and finish with 8,701 passages in workspace 'cedar'." width="854">
 </picture>
 
 *Illustrated add flow using the counts from a measured add of one local workspace.
