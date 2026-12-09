@@ -157,7 +157,8 @@ def test_yes_schedules_with_permanence_disclosure(
     out = ' '.join(rendered.split())
     assert 'Erasure is permanent.' in out
     assert "Daecore's own restore, import, replay and rebuild never bring it back" in out
-    assert f'daecore forget undo {requests[0].request_id}' in out
+    # The screen names the request by the start of its id that undo takes.
+    assert f'`daecore forget undo {requests[0].request_id[:19]}` cancels it' in out
     # The approval row names what was accepted, in the words every command uses.
     assert 'Approve erasure — you answered yes' in out
     assert closing_verdicts(rendered)[0].startswith('Erasure scheduled — Forget request ')
@@ -423,7 +424,7 @@ def test_status_reports_without_executing_a_due_request(
 
     assert rc == exit_codes.OK
     out = capsys.readouterr().out
-    assert request_id in out
+    assert request_id[:19] in out and request_id not in out
     assert 'waiting' in out and 'erases after' in out
     assert cli.store.get(record.id) is not None
     assert find_request(cli.config, request_id).status == 'pending'
@@ -493,3 +494,31 @@ def test_undo_before_deadline_and_refusal_after_execution(cli, capsys):
     payload = _stdout_json(capsys)
     assert payload['ok'] is False
     assert 'cannot be undone' in payload['error']
+
+
+def test_a_request_is_found_by_the_short_id_the_screen_shows(cli, monkeypatch, capsys):
+    import daecore.memory.forget as forget_mod
+
+    # Two ids that share their first 16 characters, so the screen must lengthen them to tell them apart.
+    bodies = iter(['3f9c0d2e8a7b41c6' + '0' * 16, '3f9c0d2e8a7b41c6' + '1' * 16])
+    monkeypatch.setattr(forget_mod, 'secrets', SimpleNamespace(token_hex=lambda _size: next(bodies)))
+    first, second = _remember(cli.store, 'first erased'), _remember(cli.store, 'second erased')
+    assert cmd_forget(_args(target=first.id, yes=True)) == exit_codes.OK
+    capsys.readouterr()
+    assert cmd_forget(_args(target=second.id, yes=True)) == exit_codes.OK
+    out = ' '.join(capsys.readouterr().out.split())
+    assert 'Until then, `daecore forget undo fg_3f9c0d2e8a7b41c61` cancels it.' in out
+
+    assert cmd_forget(_args(target='status')) == exit_codes.OK
+    listed = capsys.readouterr().out
+    assert 'fg_3f9c0d2e8a7b41c60 ' in listed and 'fg_3f9c0d2e8a7b41c61 ' in listed
+
+    # A start both share names neither; one too short names nothing.
+    assert cmd_forget(_args(target='undo', request='fg_3f9c0d2e', json=True)) == exit_codes.FAILED
+    assert 'fg_3f9c0d2e matches 2 forget requests; give more of the id: fg_3f9c' in _stdout_json(capsys)['error']
+    assert cmd_forget(_args(target='undo', request='fg_3f9c', json=True)) == exit_codes.FAILED
+    assert "'fg_3f9c' is not a forget request id" in _stdout_json(capsys)['error']
+
+    assert cmd_forget(_args(target='undo', request='fg_3f9c0d2e8a7b41c60')) == exit_codes.OK
+    assert find_request(cli.config, 'fg_3f9c0d2e8a7b41c6' + '0' * 16).status == 'undone'
+    assert find_request(cli.config, 'fg_3f9c0d2e8a7b41c61').status == 'pending'

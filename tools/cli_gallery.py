@@ -349,6 +349,7 @@ def forget():
     from datetime import UTC, datetime
 
     from daecore.cli.commands.forget import _approve, _emit_schedule_receipt, _render_impact
+    from daecore.memory.forget import short_request_ids
     from daecore.time_utils import calendar
 
     ids = tuple(_memory_id(index) for index in range(3))
@@ -358,9 +359,11 @@ def forget():
     with term.lifecycle('Scheduling permanent erasure', stream=sys.stdout) as flow:
         _render_impact(plan)
         _approve(plan, flow, assume_yes=False, input_fn=_answer_yes)
-        _emit_schedule_receipt(SimpleNamespace(request_id='fg_3f9c0d2e8a7b41c6905d1e2f3a4b5c6d', record_count=3,
+        request = 'fg_3f9c0d2e8a7b41c6905d1e2f3a4b5c6d'
+        _emit_schedule_receipt(SimpleNamespace(request_id=request, record_count=3,
                                                execute_after=datetime(2026, 10, 21, 17, tzinfo=UTC)),
-                               json_mode=False, show=calendar().show, flow=flow)
+                               json_mode=False, show=calendar().show, flow=flow,
+                               shown_id=short_request_ids([request])[request])
 
 
 def sync():

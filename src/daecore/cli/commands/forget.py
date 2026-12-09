@@ -12,7 +12,8 @@ question: the 24-hour wait, with undo until erasure begins, is what makes a
 mistaken yes recoverable. ``--yes`` approves that same displayed impact for
 explicitly unattended use and never shortens the wait; ``--json`` never implies
 approval, so scheduling with ``--json`` and no ``--yes`` refuses before
-anything is written.
+anything is written. A request id works in full or by any start of it only one
+request has; screens show the short form.
 """
 from __future__ import annotations
 
@@ -42,7 +43,9 @@ from daecore.memory.forget import (
     find_request,
     list_requests,
     plan_forget,
+    request_ids,
     schedule_forget,
+    short_request_ids,
     undo_forget,
 )
 from daecore.memory.publication import PublicationStamp
@@ -88,6 +91,14 @@ def _render_failure(problem: str, exc: Exception, *, fix: str, json_mode: bool, 
 
 def _memories(count: int) -> str:
     return term.count(count, 'memory', 'memories')
+
+
+def _short_ids(config) -> dict[str, str]:
+    """Every stored request id as screens show it; an id this cannot read shows in full."""
+    try:
+        return short_request_ids(request_ids(config))
+    except (ForgetError, OSError):
+        return {}
 
 
 def _scope(scope: dict) -> str:
@@ -181,14 +192,14 @@ def _approve(plan: ForgetPlan, flow, *, assume_yes: bool, input_fn=None):
                step='Approve erasure', stream=sys.stdout)
 
 
-def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool, show, flow=None) -> None:
-    """``--json`` returns the request; a screen closes with it, by the id the undo command takes."""
+def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool, show, flow=None, shown_id=None) -> None:
+    """``--json`` returns the request; a screen closes with it, by the short id the undo command takes."""
     if json_mode:
         machine.emit_success(
             {'action': 'scheduled', **_request_payload(request, show)},
         )
         return
-    shown = request.request_id
+    shown = shown_id or request.request_id
     flow.finish('complete', title='Erasure scheduled',
                 detail=f'Forget request {shown} erases {_memories(request.record_count)} after '
                        f'{term.format_when(request.execute_after)}. Until then, `daecore forget undo {shown}` '
@@ -297,7 +308,8 @@ def _schedule(args, show) -> int:
                 fix='daecore forget status', json_mode=json_mode, json_label='erasure scheduling failed',
                 flow=flow, title=unfinished, unchanged='nothing was scheduled',
             )
-        _emit_schedule_receipt(request, json_mode=json_mode, show=show, flow=flow)
+        _emit_schedule_receipt(request, json_mode=json_mode, show=show, flow=flow,
+                               shown_id=None if json_mode else _short_ids(config).get(request.request_id))
         return exit_codes.OK
 
 
@@ -349,6 +361,7 @@ def _status(args, show) -> int:
     if not requests:
         term.summary('No forget requests open', stream=sys.stdout)
         return exit_codes.OK
+    shown = _short_ids(config)
     dot = term.glyph('·', sys.stdout)
     rows = []
     for request in requests:
@@ -361,11 +374,11 @@ def _status(args, show) -> int:
             detail = f'erasure started, not finished {dot} {what}'
         else:
             detail = f'waiting {dot} {what} {dot} erases after {term.format_when(request.execute_after)}'
-        rows.append((request.request_id, detail))
+        rows.append((shown.get(request.request_id, request.request_id), detail))
     term.panel('Forget requests', rows, stream=sys.stdout)
     failing = [request for request in requests if request.last_error]
     for request in failing:
-        term.step('warn', f'{request.request_id} last attempt failed',
+        term.step('warn', f'{shown.get(request.request_id, request.request_id)} last attempt failed',
                   detail=request.last_error, stream=sys.stdout)
     term.summary(term.count(len(requests), 'forget request'), ok=None if failing else True, stream=sys.stdout)
     return exit_codes.OK

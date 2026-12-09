@@ -17,6 +17,5 @@ Erase these 3 memories permanently? [y/N] y
   · Approve erasure — you answered yes
 
 ✓ Erasure scheduled · <t>
-  Forget request fg_3f9c0d2e8a7b41c6905d1e2f3a4b5c6d erases 3 memories after
-  21 Oct 17:00. Until then,
-  daecore forget undo fg_3f9c0d2e8a7b41c6905d1e2f3a4b5c6d cancels it.
+  Forget request fg_3f9c0d2e8a7b41c6 erases 3 memories after 21 Oct 17:00.
+  Until then, daecore forget undo fg_3f9c0d2e8a7b41c6 cancels it.

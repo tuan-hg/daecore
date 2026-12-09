@@ -191,7 +191,7 @@ def test_plan_is_revalidated_after_approval(tmp_path):
 
 def test_request_ids_reject_path_traversal_before_any_lookup(tmp_path):
     config = _config(tmp_path)
-    with pytest.raises(ForgetError, match='invalid forget request id'):
+    with pytest.raises(ForgetError, match='is not a forget request id'):
         undo_forget(config, '../../../victim', now=_NOW)
 
 

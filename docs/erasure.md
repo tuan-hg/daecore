@@ -106,7 +106,8 @@ daecore forget undo REQUEST_ID
 ```
 
 The screen ends with the request's ID, its scheduled execution time and the undo
-command.
+command. Screens show the start of each ID, and any start that only one request has
+works in place of the full ID.
 
 - Execution can start later than scheduled if Daecore is unavailable.
 - Undo works only while the request is pending; once execution starts, retries

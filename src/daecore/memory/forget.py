@@ -7,10 +7,12 @@ module owns domain planning and canonical-store application only.
 """
 from __future__ import annotations
 
+import os
+import re
 import secrets
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -18,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from daecore import file_probe
+from daecore.evidence_identity import DISPLAY_BODY_LENGTH, MINIMUM_LOOKUP_LENGTH
 from daecore.memory.canonical.erasure_ledger import (
     ERASURE_LEDGER_FILENAME,
     FORGET_DELAY,
@@ -283,10 +286,56 @@ def list_requests(
         raise ForgetError(str(exc)) from exc
 
 
-def find_request(config, request_id: str) -> ForgetRequest:
+_REQUEST_START = re.compile(rf'fg_[0-9a-f]{{{MINIMUM_LOOKUP_LENGTH},32}}')
+
+
+def _resolve_request(authority: ErasureAuthority, request_id: str) -> str:
+    """The one stored request whose id starts with ``request_id``: the full id, or any start of it with at least
+    eight characters after ``fg_``. A start several requests share is refused with their full ids."""
+    text = str(request_id).strip()
+    if _REQUEST_START.fullmatch(text) is None:
+        raise ForgetError(f'{text!r} is not a forget request id: an id is fg_ and at least '
+                          f'{MINIMUM_LOOKUP_LENGTH} more of its letters and digits')
+    matches = [request.request_id for request in authority.requests(include_closed=True)
+               if request.request_id.startswith(text)]
+    if not matches:
+        raise ForgetError(f'no forget request matches {text}')
+    if len(matches) > 1:
+        raise ForgetError(f'{text} matches {len(matches)} forget requests; give more of the id: '
+                          + ', '.join(matches))
+    return matches[0]
+
+
+def short_request_ids(request_ids: Iterable[str]) -> dict[str, str]:
+    """Each id as a person reads it: ``fg_`` and its first 16 characters, as agent tools show memory ids,
+    lengthened while another of these ids starts the same way. Sorted neighbours are the only ids that can
+    share an id's longest start."""
+    ordered = sorted(set(request_ids))
+    shown = {}
+    for index, request_id in enumerate(ordered):
+        neighbours = ordered[max(index - 1, 0):index] + ordered[index + 1:index + 2]
+        width = max([DISPLAY_BODY_LENGTH, *(len(os.path.commonprefix([request_id, peer])) - 2
+                                           for peer in neighbours)])
+        shown[request_id] = request_id[:3 + width]
+    return shown
+
+
+def request_ids(config) -> tuple[str, ...]:
+    """Every stored request's id, closed ones included, for shortening them on screen."""
+    if not file_probe.path_exists(erasure_ledger_path(_home(config))):
+        return ()
     try:
         with _open_authority(config) as authority:
-            return authority.request(request_id)
+            return tuple(request.request_id for request in authority.requests(include_closed=True))
+    except ErasureAuthorityError as exc:
+        raise ForgetError(str(exc)) from exc
+
+
+def find_request(config, request_id: str) -> ForgetRequest:
+    """The request ``request_id`` names, in full or by a start only it has."""
+    try:
+        with _open_authority(config) as authority:
+            return authority.request(_resolve_request(authority, request_id))
     except ErasureAuthorityError as exc:
         raise ForgetError(str(exc)) from exc
 
@@ -300,7 +349,7 @@ def undo_forget(
     at = now or _utc_now()
     try:
         with _open_authority(config) as authority:
-            request = authority.undo_request(request_id, at=at)
+            request = authority.undo_request(_resolve_request(authority, request_id), at=at)
         _invalidate_watermark(config)
         return request
     except ErasureAuthorityError as exc:
