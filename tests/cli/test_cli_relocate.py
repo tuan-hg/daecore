@@ -84,6 +84,33 @@ def test_relocation_keeps_the_plan_shown_before_approval(tmp_path, monkeypatch):
     assert home_location.home_pointer_path().read_bytes() == before
 
 
+def test_a_declined_move_is_cancelled_and_a_refused_one_did_not_finish(tmp_path, monkeypatch, capsys):
+    """Approval reads as it does for every reviewed plan: a no cancels, and no terminal to ask on names why."""
+    from daecore import approval
+    from daecore.daemon.relocation import coordinator
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda *_a: _allowed(source, target))
+    monkeypatch.setattr(coordinator, 'relocate_home', lambda *_a, **_k: pytest.fail('an unapproved move ran'))
+
+    monkeypatch.setattr(approval, 'approve_binary',
+                        lambda **_k: approval.ApprovalDecision(approval.ApprovalStatus.DECLINED, 'declined'))
+    assert relocate_command.cmd_relocate_home(_args(target)) == 1
+    declined = capsys.readouterr()
+    assert closing_verdicts(declined.out) == ['Cancelled — Nothing was moved']
+    assert '✗' not in declined.out + declined.err
+
+    monkeypatch.setattr(approval, 'approve_binary', lambda **_k: approval.ApprovalDecision(
+        approval.ApprovalStatus.REFUSED, 'no terminal to ask on; pass --yes to approve without asking'))
+    assert relocate_command.cmd_relocate_home(_args(target)) == 1
+    refused = capsys.readouterr().out
+    assert '✗ Not approved — no terminal to ask on; pass --yes to approve without asking' in refused
+    assert closing_verdicts(refused) == ['Move did not finish — Nothing was moved']
+    assert not target.exists()
+
+
 def test_relocation_refuses_in_a_terminal_that_sets_the_home_variable(tmp_path, monkeypatch, capsys):
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()

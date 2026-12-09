@@ -304,8 +304,9 @@ def test_restore_declined_at_the_prompt_replaces_nothing(monkeypatch, tmp_path, 
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
     assert restored == []
-    assert "Restore not approved" in captured.err
-    assert closing_verdicts(captured.out) == ["Failed — Nothing was replaced"]
+    # A no cancels the restore, as it cancels every reviewed plan; it is not a failure.
+    assert closing_verdicts(captured.out) == ["Cancelled — Nothing was replaced"]
+    assert '✗' not in captured.out + captured.err
 
 
 def test_restore_json_refuses_without_an_explicit_approval(monkeypatch, tmp_path, capsys):

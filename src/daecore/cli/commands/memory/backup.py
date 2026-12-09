@@ -491,7 +491,7 @@ def cmd_restore(args) -> int:
 
 
 def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_yes: bool) -> int:
-    from daecore.approval import ApprovalStatus, approve_binary
+    from daecore.approval import approve_binary, ask, close_unapproved
 
     if as_json:
         try:
@@ -520,22 +520,14 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
         for line in plan_lines:
             term.step('info', 'Plan', detail=line, persistent=True, stream=sys.stdout)
 
-        decision = approve_binary(
-            prompt=(
-                'Replace this installation\'s complete canonical state from '
-                f'{checkpoint}?'
-            ),
+        decision = ask(flow, lambda: approve_binary(
+            prompt=f"Replace this installation's complete canonical state from {checkpoint}?",
             assume_yes=assume_yes,
             dry_run=False,
-        )
-        if decision.status is not ApprovalStatus.APPROVED:
-            term.step(
-                'fail',
-                'Restore not approved',
-                detail=decision.detail,
-                stream=sys.stderr,
-            )
-            flow.finish('failed', detail='nothing was replaced')
+            stream=sys.stdout,
+        ), step='Approve restore', stream=sys.stdout)
+        if not decision.approved:
+            close_unapproved(flow, decision, title='Restore did not finish', unchanged='nothing was replaced')
             return exit_codes.FAILED
 
         flow.stage(

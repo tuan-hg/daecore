@@ -922,7 +922,7 @@ def _renamed_plan():
 
 def _relocated(service, *, old, connections=(), plan=None, rename_refused=None):
     """`daecore relocate D:\\Daecore --yes` whose move is recorded: the plan, then the four-part result."""
-    from daecore.cli.commands.relocate import _finish, _render_plan
+    from daecore.cli.commands.relocate import _approve, _finish, _render_plan
     from daecore.daemon.relocation.coordinator import RelocateResult
 
     plan = plan or _relocate_plan()
@@ -930,6 +930,7 @@ def _relocated(service, *, old, connections=(), plan=None, rename_refused=None):
     moved = plan if rename_refused is None else replace(plan, method='copy')
     with term.lifecycle(f'Moving Daecore to {plan.target}', stream=sys.stdout) as flow:
         _render_plan(plan, stream=sys.stdout)
+        _approve(plan, flow, assume_yes=True)
         with term.task("Moving Daecore's home", stream=sys.stdout) as task:
             task.stop('ok')
         _finish(RelocateResult(_RELOCATE_FROM, plan.target, moved=True, dry_run=False, activated=True,

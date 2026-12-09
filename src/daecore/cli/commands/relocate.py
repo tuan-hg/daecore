@@ -124,7 +124,7 @@ def cmd_relocate_home(args) -> int:
     the record again each time it looks for the home, so open terminals and
     agent apps follow the move without a restart.
     """
-    from daecore.approval import ApprovalStatus, approve_binary
+    from daecore.approval import close_unapproved
 
     source = normalize_relocation_path(daecore_home())
     target = normalize_relocation_path(Path(args.path or args.to))  # The parser takes exactly one.
@@ -156,13 +156,20 @@ def cmd_relocate_home(args) -> int:
         if dry_run:
             return _preview(plan, flow)
         _render_plan(plan, stream=sys.stdout)
-
-        decision = approve_binary(prompt=f'Move Daecore to {plan.target}?', assume_yes=assume_yes, dry_run=False)
-        if decision.status not in {ApprovalStatus.APPROVED, ApprovalStatus.NOT_REQUIRED}:
-            term.step('fail', 'Move not approved', detail=decision.detail, stream=sys.stderr)
-            flow.finish('failed', detail='nothing was moved')
+        decision = _approve(plan, flow, assume_yes=assume_yes)
+        if not decision.approved:
+            close_unapproved(flow, decision, title='Move did not finish', unchanged='nothing was moved')
             return exit_codes.FAILED
         return _apply(plan, flow)
+
+
+def _approve(plan: RelocatePlan, flow, *, assume_yes: bool, input_fn=None):
+    """Ask the one question beneath the plan. ``input_fn`` stands in for the person's answer, for previews."""
+    from daecore.approval import approve_binary, ask
+
+    return ask(flow, lambda: approve_binary(prompt=f'Move Daecore to {plan.target}?', assume_yes=assume_yes,
+                                            dry_run=False, stream=sys.stdout, input_fn=input_fn),
+               step='Approve move', stream=sys.stdout)
 
 
 def _apply(plan: RelocatePlan, flow, *, rename_refused: str | None = None) -> int:
