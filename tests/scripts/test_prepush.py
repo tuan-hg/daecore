@@ -11,7 +11,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 # Preflight job steps that need the hosted event or prepare the hosted machine.
-HOSTED_ONLY = {'Install preflight tooling', 'Install gitleaks and actionlint', 'Select the coverage tier',
+HOSTED_ONLY = {'Install preflight tooling', 'Install gitleaks and actionlint', 'Select the coverage tier and the compiled core',
                'Third-party dependencies resolve on every supported Python'}
 
 

@@ -87,11 +87,15 @@ environment from [CONTRIBUTING.md](../../CONTRIBUTING.md) active.
 5. Check that the commit may be released:
 
    ```text
-   GH_TOKEN=$(gh auth token) python scripts/release_run.py gate --repo tuan-hg/daecore --sha <commit>
+   GH_TOKEN=$(gh auth token) python scripts/release_run.py gate --repo tuan-hg/daecore --sha <commit> --locked-core
    ```
 
    It prints `gate_run=` and the passing run's address. Otherwise it names the
-   run that failed or says there is none yet.
+   run that failed or says there is none yet. `--locked-core` also refuses a
+   commit whose core is not the released core that `core.lock` names: such a
+   commit passes its tests with the core it builds, but a release of it would
+   ship the older, locked core. Leave the option out only for the commit of a
+   core release in step 2, which is such a commit by design.
 
 > [!CAUTION]
 > A tag can never be moved or deleted, so a tag the release refuses uses up that
@@ -117,7 +121,7 @@ version already on PyPI.
    python scripts/lock_runtime.py --check
    ```
 
-   Commit, push and check the gate as in step 1.
+   Commit, push and check the gate as in step 1, without `--locked-core`.
 3. Publish the core pre-release on that commit:
 
    ```text
@@ -133,8 +137,8 @@ version already on PyPI.
    python scripts/lock_runtime.py --core-wheels <new-folder>/wheels --require-all-platforms
    ```
 
-5. Commit `core.lock`, push, and check the gate on that commit. Daecore's
-   release is tagged on this commit.
+5. Commit `core.lock`, push, and check the gate on that commit with
+   `--locked-core`. Daecore's release is tagged on this commit.
 
 ### 3. Rehearse Daecore
 
@@ -144,9 +148,10 @@ Use the version's section of `CHANGELOG.md` as the notes:
 gh release create v<version> --target <commit> --prerelease --title "Daecore <version>" --notes-file <notes>
 ```
 
-The `publish` run installs the wheel, with the core `core.lock` names, on every
-supported system and Python version, then rehearses on TestPyPI. Continue when
-it succeeds.
+The `publish` run checks the gate again, then runs the install checks that
+every push runs, on the tagged build and with the core `core.lock` names, on
+every supported system and Python version. Then it rehearses on TestPyPI.
+Continue when it succeeds.
 
 ### 4. Prove the exact files on your machine
 
@@ -156,8 +161,8 @@ on them:
 
 ```text
 gh run download <run-id> --name release-custody --dir <new-folder>/custody
-gh run download <run-id> --name core-wheels --dir <new-folder>/core
-python scripts/verify_installation.py --profile release --manifest <new-folder>/custody/release-custody.json --dependency-wheel <new-folder>/core/core-wheels/<the win_amd64 wheel>
+gh run download <run-id> --name locked-core-wheels --dir <new-folder>/core
+python scripts/verify_installation.py --profile release --manifest <new-folder>/custody/release-custody.json --dependency-wheel <new-folder>/core/<the win_amd64 wheel>
 ```
 
 The verifier exits successfully only when its receipt passes.
@@ -185,7 +190,10 @@ The verifier exits successfully only when its receipt passes.
 ## When something fails
 
 - **The gate refused the tag.** Re-run the commit's tests run until it passes,
-  then re-run the release run with `gh run rerun <run-id>`.
+  then re-run the release run with `gh run rerun <run-id>`. If it refused
+  because the commit did not use the locked core, no re-run helps: that tag
+  cannot be released. Release the core first (step 2), then release the next
+  version number from the commit that holds the new `core.lock`.
 - **A rehearsal failed after its build.** Re-run the failed jobs with
   `gh run rerun <run-id> --failed`; they reuse the same build. If the build
   itself is wrong, fix it and release the next version number.

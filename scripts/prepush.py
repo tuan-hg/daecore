@@ -14,7 +14,7 @@ flaky: a hosted run stays green and warns about it, so this check stops and
 names it instead.
 
 What only a hosted runner shows stays there: Linux and macOS, a slower machine,
-the built wheel and the launcher jobs.
+and the install checks of the built wheel.
 """
 from __future__ import annotations
 

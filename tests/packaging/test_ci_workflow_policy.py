@@ -6,9 +6,9 @@ the workflow files alone: the ones whose absence historically converted a real
 failure into a green run, and the shape of the tiers the project pays for.
 
 The tiers are deliberate. Every push proves lint, the structural contracts,
-the smoke gate and the attested wheel, and the whole suite on Windows; every
-supported platform and Python is exercised on a release candidate; the compiled
-core is rebuilt only when its inputs change.
+the smoke gate, the whole suite on Windows, and the attested wheel on every
+supported platform and Python, through the same file a release candidate
+calls; the compiled core is rebuilt only when its inputs change.
 
 What these tests cannot do is prove the workflows run. A structurally valid
 workflow that fails on a hosted runner is still a failure, and nothing here
@@ -23,9 +23,11 @@ import tomllib
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+import check_launcher
 import ci_policy
 import install_ci_tests
 import pytest
+import release_run
 import yaml
 
 REPO = Path(__file__).resolve().parents[2]
@@ -34,6 +36,7 @@ TEST_WORKFLOW = WORKFLOWS / 'tests.yml'
 PUBLISH_WORKFLOW = WORKFLOWS / 'publish.yml'
 CORE_PUBLISH_WORKFLOW = WORKFLOWS / 'core-publish.yml'
 CORE_BUILD_WORKFLOW = WORKFLOWS / 'core-build.yml'
+RELEASE_CHECKS_WORKFLOW = WORKFLOWS / 'release-checks.yml'
 DEPENDABOT = REPO / '.github' / 'dependabot.yml'
 PYTEST_CLASS_PATTERNS = tomllib.loads((REPO / 'pyproject.toml').read_text(encoding='utf-8'))[
     'tool'
@@ -87,6 +90,11 @@ def core_publish_workflow() -> dict:
 @pytest.fixture(scope='module')
 def core_build_workflow() -> dict:
     return _load(CORE_BUILD_WORKFLOW)
+
+
+@pytest.fixture(scope='module')
+def release_checks_workflow() -> dict:
+    return _load(RELEASE_CHECKS_WORKFLOW)
 
 
 @pytest.fixture(scope='module')
@@ -236,9 +244,11 @@ def test_pytest_jobs_upload_their_own_reports_on_failure(test_workflow):
             assert '--report-dir "$RUNNER_TEMP/pytest-reports"' in body
 
 
-def test_full_test_jobs_install_hash_locked_packages_and_the_current_core(test_workflow, monkeypatch):
-    for name in ('contracts', 'suite'):
-        assert 'python scripts/install_ci_tests.py' in _runs(test_workflow, name)
+@pytest.mark.parametrize(('core', 'core_install'), [
+    ('built', ['--find-links', 'core-wheels', 'daecore-core']),
+    ('locked', ['--find-links', 'locked-core', '--require-hashes', '-r', 'src/daecore/_release/core.lock']),
+])
+def test_full_test_jobs_install_hash_locked_packages_and_the_selected_core(monkeypatch, core, core_install):
     calls = []
 
     def capture(command, *, check):
@@ -246,20 +256,47 @@ def test_full_test_jobs_install_hash_locked_packages_and_the_current_core(test_w
         calls.append(command[5:])
 
     monkeypatch.setattr(install_ci_tests.subprocess, 'run', capture)
-    install_ci_tests.main()
+    install_ci_tests.main(['--core', core])
     assert calls == [
-        ['--no-cache', '--no-index', '--find-links', 'core-wheels', 'daecore-core'],
+        ['--no-cache', '--no-index', *core_install],
         ['--require-hashes', '-r', 'src/daecore/_release/runtime.lock', '-r', '.github/ci-dev.lock'],
         ['--no-deps', '--build-constraint', '.github/ci-dev.lock', '-e', '.'],
         ['--no-cache', '--no-index', '--group', 'runtime', '--group', 'dev'],
     ]
 
 
-def test_every_downloaded_custody_bundle_is_verified_before_use(test_workflow, publish_workflow) -> None:
+@pytest.mark.parametrize('arguments', [[], ['--core', ''], ['--core', 'changed'], ['--core', 'pin-only']])
+def test_the_test_install_refuses_a_core_it_was_not_told(monkeypatch, arguments) -> None:
+    """The caller names the core. A missing or unknown name installs nothing; no folder is probed."""
+    monkeypatch.setattr(install_ci_tests.subprocess, 'run', lambda *args, **kwargs: pytest.fail('installed'))
+    with pytest.raises(SystemExit):
+        install_ci_tests.main(arguments)
+
+
+def test_test_jobs_install_the_core_that_preflight_selected(test_workflow) -> None:
+    """With the released core, the tests run what a release of the commit would ship.
+
+    Each job downloads exactly one core: the wheels core.lock names when
+    preflight selected them, and this run's own build otherwise.
+    """
+    selected = 'needs.preflight.outputs.core'
+    assert test_workflow['jobs']['preflight']['outputs']['core'] == '${{ steps.policy.outputs.core }}'
+    for name, built in (('contracts', 'core-${{ matrix.os }}'), ('suite', 'core-windows-latest')):
+        steps = test_workflow['jobs'][name]['steps']
+        downloads = {step['with']['name']: step for step in steps if 'download-artifact' in str(step.get('uses', ''))}
+        assert set(downloads) == {'locked-core-wheels', built}, name
+        assert downloads['locked-core-wheels']['if'] == f"{selected} == 'locked'"
+        assert downloads['locked-core-wheels']['with']['path'] == 'locked-core'
+        assert downloads[built]['if'] == f"{selected} != 'locked'"
+        assert downloads[built]['with']['path'] == 'core-wheels'
+        install = steps[_index(steps, run='scripts/install_ci_tests.py')]
+        assert 'python scripts/install_ci_tests.py --core "$CORE"' in install['run']
+        assert install['env']['CORE'] == '${{ ' + selected + ' }}'
+
+
+def test_every_downloaded_custody_bundle_is_verified_before_use(release_checks_workflow, publish_workflow) -> None:
     for workflow, job_name in (
-        (test_workflow, 'wheel'),
-        (test_workflow, 'launcher'),
-        (publish_workflow, 'wheel-smoke'),
+        (release_checks_workflow, 'installed-wheel'),
         (publish_workflow, 'rehearse'),
         (publish_workflow, 'publish'),
     ):
@@ -278,22 +315,36 @@ def test_every_downloaded_custody_bundle_is_verified_before_use(test_workflow, p
         assert download < verify < consume, job_name
 
 
-def test_console_entry_points_are_loaded_rather_than_help_probed(test_workflow, publish_workflow) -> None:
+def test_console_commands_are_loaded_rather_than_help_probed(release_checks_workflow, monkeypatch) -> None:
     """The MCP server exits non-zero on `--help` by design, so a `--help` probe
     would need its status suppressed and thereby also suppress an ImportError.
     Loading the entry point proves the same import chain with a meaningful
-    exit status."""
-    for workflow, job_name in ((test_workflow, 'wheel'), (publish_workflow, 'wheel-smoke')):
-        body = _runs(workflow, job_name)
-        assert 'daecore-mcp' in body and 'entry.load()' in body, job_name
-        assert '--help' not in body.split('daecore-mcp')[1][:200], job_name
+    exit status. The launcher check owns it, with only the wheel and uv installed."""
+    steps = release_checks_workflow['jobs']['installed-wheel']['steps']
+    launcher = _index(steps, run='python scripts/check_launcher.py')
+    assert 'if' not in steps[launcher], 'every Python and system checks the launcher'
+    assert _index(steps, run='"$wheel"') < launcher < _index(steps, run='runtime.lock')
+    loaded = []
+
+    class Entry:
+        def __init__(self, name):
+            self.name = name
+
+        def load(self):
+            loaded.append(self.name)
+
+    present = [Entry('daecore'), Entry('daecore-mcp'), Entry('unrelated')]
+    monkeypatch.setattr(check_launcher.importlib.metadata, 'entry_points', lambda group: present)
+    check_launcher._load_commands()
+    assert loaded == ['daecore', 'daecore-mcp']
+    del present[1]
+    with pytest.raises(AssertionError, match='daecore-mcp'):
+        check_launcher._load_commands()
 
 
-def test_installed_document_checks_run_after_the_attested_wheel_install(test_workflow, publish_workflow):
-    for workflow, job_name in ((test_workflow, 'wheel'), (publish_workflow, 'wheel-smoke')):
-        steps = workflow['jobs'][job_name]['steps']
-        assert _index(steps, run='pip install') < _index(steps, run='scripts/check_document_formats.py')
-    steps = test_workflow['jobs']['wheel']['steps']
+def test_installed_document_checks_run_after_the_attested_wheel_install(release_checks_workflow):
+    steps = release_checks_workflow['jobs']['installed-wheel']['steps']
+    assert _index(steps, run='"$wheel"') < _index(steps, run='scripts/check_document_formats.py')
     artifact = next(step for step in steps if step.get('with', {}).get('path') == 'core-wheels')
     assert artifact['with']['name'] == 'core-${{ matrix.os }}'
 
@@ -342,7 +393,8 @@ def test_every_push_tests_every_platform_and_the_whole_suite_on_windows(test_wor
     assert test_workflow['on']['schedule'] == [{'cron': '0 6 * * 1'}]
     assert not (WORKFLOWS / 'full-suite.yml').exists(), 'the whole suite runs in the per-push workflow'
     jobs = test_workflow['jobs']
-    assert set(jobs) == {'core-build', 'preflight', 'contracts', 'suite', 'package', 'wheel', 'launcher', 'ci-gate'}
+    assert set(jobs) == {'core-build', 'locked-core', 'preflight', 'contracts', 'suite', 'package',
+                         'release-checks', 'ci-gate'}
     suite = jobs['suite']
     assert suite['runs-on'] == 'windows-latest'
     assert suite['strategy']['fail-fast'] is False
@@ -355,34 +407,32 @@ def test_every_push_tests_every_platform_and_the_whole_suite_on_windows(test_wor
     assert contracts['strategy'] == {'fail-fast': False, 'matrix': {
         'os': TESTED_PLATFORMS, 'python': [DEFAULT_PYTHON],
     }}
-    wheel = jobs['wheel']
-    assert wheel['runs-on'] == '${{ matrix.os }}'
-    assert wheel['strategy'] == {'fail-fast': False, 'matrix': {'os': TESTED_PLATFORMS}}
-    launcher = jobs['launcher']
-    assert launcher['runs-on'] == 'ubuntu-latest'
-    assert launcher['strategy'] == {'fail-fast': False, 'matrix': {'python': sorted(LAUNCHER_PYTHONS)}}
-    assert 'scripts/check_launcher.py' in _runs(test_workflow, 'launcher')
     for name, job in jobs.items():
-        if 'uses' in job or name in {'contracts', 'suite', 'wheel', 'launcher'}:
+        if 'uses' in job or name in {'contracts', 'suite'}:
             continue
         assert job['runs-on'] == 'ubuntu-latest', name
         assert 'strategy' not in job, name
 
 
-def test_ci_proves_the_python_every_installation_runs_on(test_workflow) -> None:
+def test_ci_proves_the_python_every_installation_runs_on(test_workflow, release_checks_workflow) -> None:
     """Setup installs the Python the release pins, so CI must prove that same Python.
 
     Every system runs the default on each push, and the whole suite and the
-    wheel check use it. The rest of the range holds only the launcher, which
-    the guides install on any supported Python; their fallback for an older
-    one names the default.
+    runtime part of the install checks use it. The rest of the range holds
+    only the launcher, which the guides install on any supported Python;
+    their fallback for an older one names the default.
     """
     def installed(steps):
         return next(step['with']['python-version'] for step in steps
                     if str(step.get('uses', '')).startswith('actions/setup-python'))
 
     assert installed(test_workflow['jobs']['suite']['steps']) == DEFAULT_PYTHON
-    assert installed(test_workflow['jobs']['wheel']['steps']) == DEFAULT_PYTHON
+    checks = release_checks_workflow['jobs']['installed-wheel']
+    assert installed(checks['steps']) == '${{ matrix.python }}'
+    runtime_only = [step for step in checks['steps'] if any(
+        mark in str(step.get('run', '')) for mark in ('runtime.lock', 'core/smoke.py', 'check_document_formats.py'))]
+    assert len(runtime_only) == 3
+    assert all(step['if'] == f"matrix.python == '{DEFAULT_PYTHON}'" for step in runtime_only)
     assert installed(test_workflow['jobs']['contracts']['steps']) == '${{ matrix.python }}'
     assert '--managed-python --python "${{ matrix.python }}"' in _runs(test_workflow, 'contracts')
     pinned = (REPO / 'src/daecore/_release/python-version').read_text(encoding='utf-8').strip()
@@ -400,10 +450,10 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
     allowed = {
         'core-build': {'preflight'},
         'package': {'preflight'},
-        'contracts': {'preflight', 'core-build'},
-        'suite': {'preflight', 'core-build'},
-        'wheel': {'preflight', 'package', 'core-build'},
-        'launcher': {'preflight', 'package'},
+        'locked-core': {'preflight'},
+        'contracts': {'preflight', 'core-build', 'locked-core'},
+        'suite': {'preflight', 'core-build', 'locked-core'},
+        'release-checks': {'preflight', 'package', 'core-build', 'locked-core'},
     }
     coupled = {
         name: set([job['needs']] if isinstance(job['needs'], str) else job['needs'])
@@ -414,8 +464,12 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
     selected = "!cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full'"
     for name in ('core-build', 'package', 'contracts', 'suite'):
         assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + ' }}'
-    for name in ('wheel', 'launcher'):
-        assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + " && needs.package.result == 'success' }}"
+    # Each condition holds a status function, so the job that gathers the locked
+    # core may be skipped without skipping the jobs that name it.
+    assert test_workflow['jobs']['release-checks']['if'] == (
+        '${{ ' + selected + " && needs.package.result == 'success' }}")
+    assert ' '.join(test_workflow['jobs']['locked-core']['if'].split()) == (
+        '${{ ' + selected + " && needs.preflight.outputs.core == 'locked' }}")
     steps = test_workflow['jobs']['contracts']['steps']
     install = steps[_index(steps, run='scripts/install_ci_tests.py')]
     smoke = steps[_index(steps, run='-m smoke')]
@@ -431,7 +485,8 @@ def test_a_single_stable_aggregator_reports_the_verdict(test_workflow) -> None:
     )
     others = set(test_workflow['jobs']) - {'ci-gate'}
     assert set(gate['needs']) == others, f'the aggregator does not cover every job: missing {sorted(others - set(gate["needs"]))}'
-    assert others == ci_policy.FULL_JOBS | {'preflight'}, 'the gate would refuse every run, but only on a hosted runner'
+    assert others == ci_policy.FULL_JOBS | {'preflight', ci_policy.LOCKED_CORE_JOB}, (
+        'the gate would refuse every run, but only on a hosted runner')
     verdict = next(step for step in gate['steps'] if 'ci_policy.py gate' in step.get('run', ''))
     assert verdict['env'] == {'CI_NEEDS': '${{ toJSON(needs) }}'}
     # test_ci_policy.py exercises failures, cancellation, missing results and
@@ -509,13 +564,15 @@ def test_preflight_installs_the_ruff_range_the_project_declares(test_workflow) -
 
 def test_preflight_runs_metadata_checks_and_resolves_only_the_light_tier(test_workflow) -> None:
     preflight = test_workflow['jobs']['preflight']
-    assert preflight['outputs'] == {'coverage': '${{ steps.policy.outputs.coverage }}'}
+    assert preflight['outputs'] == {'coverage': '${{ steps.policy.outputs.coverage }}',
+                                    'core': '${{ steps.policy.outputs.core }}'}
     checkout = next(step for step in preflight['steps'] if step.get('uses', '').startswith('actions/checkout@'))
     # The coverage policy needs the PR merge and both parents; the secret scan
-    # needs every commit. A full-history checkout supplies both.
+    # needs every commit; the core state needs the core's release tag. A
+    # full-history checkout supplies all three.
     assert checkout['with']['fetch-depth'] == 0
     plan = next(step for step in preflight['steps'] if step.get('id') == 'policy')
-    assert plan['run'] == 'python scripts/ci_policy.py plan'
+    assert plan['run'].split('\n') == ['python scripts/ci_policy.py plan', 'python scripts/ci_policy.py core', '']
     assert 'if' not in plan
     constraints = next(step for step in preflight['steps'] if '--confcutdir' in step.get('run', ''))
     assert 'if' not in constraints
@@ -906,23 +963,83 @@ def test_a_release_publishes_only_the_build_its_rehearsal_proved(workflow_path, 
         assert order[0] < _index(steps, run='release_run.py core-ready') < order[3], 'the compiled core goes first'
 
 
-def test_the_release_candidate_is_exercised_on_every_supported_platform_and_python(publish_workflow) -> None:
-    job = publish_workflow['jobs']['wheel-smoke']
-    assert set(job['strategy']['matrix']['os']) == {'ubuntu-latest', 'windows-latest', 'macos-latest'}
-    assert set(job['strategy']['matrix']['python']) == LAUNCHER_PYTHONS
-    assert set(job['needs']) == {'package', 'core'}
-    assert set(publish_workflow['jobs']['rehearse']['needs']) == {'package', 'wheel-smoke', 'core'}
-    body = _runs(publish_workflow, 'wheel-smoke')
+def test_a_push_and_a_release_candidate_run_the_same_install_checks(
+        test_workflow, publish_workflow, release_checks_workflow) -> None:
+    """One file owns "the built wheel installs and works", on every supported platform and Python.
+
+    Both workflows call it, so a release meets no check and no matrix cell
+    that a push has not already run. Neither caller keeps an install check of
+    its own, which would be the second owner that let them drift apart.
+    """
+    for workflow in (test_workflow, publish_workflow):
+        assert workflow['jobs']['release-checks']['uses'] == './.github/workflows/release-checks.yml'
+        own = ' '.join(str(step.get('run', '')) for _, step in _steps(workflow))
+        for check in ('check_launcher.py', 'check_document_formats.py', 'core/smoke.py', '"$wheel"', 'pip check'):
+            assert check not in own
+    assert test_workflow['jobs']['release-checks']['with'] == {
+        'core': '${{ needs.preflight.outputs.core }}', 'clean-setup': '${{ inputs.clean_setup == true }}'}
+    assert publish_workflow['jobs']['release-checks']['with'] == {'core': 'locked'}, (
+        'a release always installs the released core that core.lock names')
+    assert set(publish_workflow['jobs']['release-checks']['needs']) == {'package', 'locked-core'}
+    assert set(publish_workflow['jobs']['rehearse']['needs']) == {'package', 'release-checks', 'locked-core'}
+    assert release_checks_workflow['on'] == {'workflow_call': {'inputs': {
+        'core': {'description': release_checks_workflow['on']['workflow_call']['inputs']['core']['description'],
+                 'type': 'string', 'required': True},
+        'clean-setup': {'description': 'Also check clean setup at the default home on Windows and macOS',
+                        'type': 'boolean', 'default': False},
+    }}}
+    assert set(release_checks_workflow['jobs']) == {'installed-wheel'}
+    job = release_checks_workflow['jobs']['installed-wheel']
+    assert job['strategy'] == {'fail-fast': False, 'matrix': {
+        'os': ALL_PLATFORMS, 'python': sorted(LAUNCHER_PYTHONS)}}
+    body = _runs(release_checks_workflow, 'installed-wheel')
     assert '--index-url https://pypi.org/simple --require-hashes -r src/daecore/_release/runtime.lock' in body
-    # The compiled core comes from the wheels its lock names, never from an index lookup.
-    assert '--no-index --find-links core-download/core-wheels --require-hashes -r src/daecore/_release/core.lock' in body
+    # The compiled core comes from downloaded wheels, never from an index lookup:
+    # by the lock's hashes when it is the released core, otherwise this run's build.
+    assert 'locked) python -m pip install --no-index --find-links locked-core --require-hashes -r src/daecore/_release/core.lock ;;' in body
+    assert 'built) python -m pip install --no-index --find-links core-wheels --no-deps daecore-core ;;' in body
+    assert "*) echo \"::error::unknown core '$CORE'\"; exit 1 ;;" in body
     assert 'core/smoke.py' in body
-    assert 'release_run.py core-wheels' in _runs(publish_workflow, 'core')
 
 
-def test_the_wheel_and_its_uv_install_by_locked_hashes(publish_workflow) -> None:
+def test_the_locked_core_is_gathered_once_and_checked_against_its_lock(test_workflow, publish_workflow) -> None:
+    """One job per run gathers the wheels core.lock names; every other job takes its artifact."""
+    gather = 'release_run.py core-wheels'
+    for workflow in (test_workflow, publish_workflow):
+        assert [job for job, step in _steps(workflow) if gather in str(step.get('run', ''))] == ['locked-core']
+        job = workflow['jobs']['locked-core']
+        assert job['permissions'] == {'contents': 'read', 'actions': 'read'}, 'a core pre-release is read from its run'
+        upload = job['steps'][-1]
+        assert upload['with']['name'] == 'locked-core-wheels' and upload['with']['path'] == 'locked-core/'
+    def commands(workflow):
+        return [step['run'] for step in workflow['jobs']['locked-core']['steps'] if 'run' in step]
+
+    assert commands(test_workflow) == commands(publish_workflow)
+    # The record of where the core came from travels with the wheels to the rehearsal's receipt.
+    assert '--dest locked-core --source-out locked-core/core-source.json' in commands(publish_workflow)[0]
+    record = next(step for step in publish_workflow['jobs']['rehearse']['steps']
+                  if step.get('with', {}).get('name') == 'locked-core-wheels')
+    assert record['with']['path'] == 'core-record'
+    assert '--core-source core-record/core-source.json' in _runs(publish_workflow, 'rehearse')
+
+
+def test_a_daecore_release_needs_a_commit_that_tested_the_released_core(
+        test_workflow, publish_workflow, core_publish_workflow) -> None:
+    """ci-gate passes a commit whose core changed, because the core's own release is cut from one.
+
+    A Daecore release of such a commit would ship the old core, so its gate
+    also asks for the job that gathers the locked wheels, which runs only when
+    the commit's core is the released one. The core's own release does not ask.
+    """
+    assert '--locked-core' in _runs(publish_workflow, 'gate')
+    assert '--locked-core' not in _runs(core_publish_workflow, 'gate')
+    for workflow in (test_workflow, publish_workflow):
+        assert workflow['jobs']['locked-core']['name'] == release_run.LOCKED_CORE_JOB
+
+
+def test_the_wheel_and_its_uv_install_by_locked_hashes(release_checks_workflow) -> None:
     """Where the built wheel is installed, uv comes from tools.lock by hash and the wheel brings nothing else."""
-    installs = [line.strip() for line in _runs(publish_workflow, 'wheel-smoke').splitlines()
+    installs = [line.strip() for line in _runs(release_checks_workflow, 'installed-wheel').splitlines()
                 if 'pip install' in line and '--upgrade pip' not in line]
     wheel = [line for line in installs if 'dist/packages' in line or '"$wheel"' in line]
     assert wheel and all('--no-deps' in line for line in wheel)
@@ -976,7 +1093,7 @@ def test_release_builds_are_kept_until_the_release_can_use_them(publish_workflow
     """A release may follow its rehearsal by up to 90 days."""
     uploads = {step['with']['name']: step['with']['retention-days'] for _, step in _steps(publish_workflow)
                if 'upload-artifact' in step.get('uses', '')}
-    assert set(uploads) == {'release-custody', 'core-wheels', 'rehearsal-receipt-${{ github.event.release.id }}'}
+    assert set(uploads) == {'release-custody', 'locked-core-wheels', 'rehearsal-receipt-${{ github.event.release.id }}'}
     assert set(uploads.values()) == {90}, 'a failed job re-run, or the release itself, needs every one of them'
     build = core_publish_workflow['jobs']['core-build']
     assert build['uses'] == './.github/workflows/core-build.yml'

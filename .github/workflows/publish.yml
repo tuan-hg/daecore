@@ -3,9 +3,10 @@ name: publish
 # Two release events on one `v<version>` tag of the main package, over one build:
 #
 #   * publishing the GitHub release as a PRE-release checks that the tag's
-#     commit passed ci-gate, builds the custody bundle once and keeps it for 90
-#     days, installs the attested wheel on every supported operating system and
-#     Python version with the compiled core that core.lock names, uploads the
+#     commit passed ci-gate with the core that core.lock names, builds the
+#     custody bundle once and keeps it for 90 days, runs release-checks.yml,
+#     which installs the attested wheel on every supported operating system and
+#     Python version with that core and which every push runs too, uploads the
 #     bundle to TestPyPI under the `testpypi` environment, reads every file back
 #     and compares its bytes, and only then records a receipt of what it proved;
 #   * changing that pre-release into a release (`released`) builds nothing. It
@@ -58,9 +59,11 @@ jobs:
         with:
           python-version: '3.12'
       - name: The tag's commit passed ci-gate on main
+        # With the released core: a commit whose core changed since its release
+        # passes ci-gate, but a Daecore release of it would ship the old core.
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/release_run.py gate --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA"
+        run: python scripts/release_run.py gate --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --locked-core
 
   package:
     name: package build (tagged)
@@ -108,7 +111,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  core:
+  locked-core:
     name: locked core wheels
     # The compiled core this release's core.lock names: from PyPI when it is
     # already published, otherwise from the rehearsed build of its core
@@ -130,106 +133,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: >-
           python scripts/release_run.py core-wheels --repo "$GITHUB_REPOSITORY"
-          --lock src/daecore/_release/core.lock --dest core-wheels --source-out core-source.json
+          --lock src/daecore/_release/core.lock --dest locked-core --source-out locked-core/core-source.json
       - name: Upload the gathered core wheels
         # Kept as long as the build, so a failed job re-run days later still
         # finds the wheels it rehearsed against.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: core-wheels
-          path: |
-            core-wheels/
-            core-source.json
+          name: locked-core-wheels
+          path: locked-core/
           if-no-files-found: error
           retention-days: 90
 
-  wheel-smoke:
-    name: installed wheel (${{ matrix.os }}, Python ${{ matrix.python }})
-    # The cheap check the launch contract puts on the whole supported matrix:
-    # the attested wheel installs and exposes its entry points on every Python
-    # a launcher may run on, and on the Python the runtime uses its locked list
-    # installs and its core storage works. Installed-system scenarios stay with
-    # scripts/verify_installation.py.
-    needs: [package, core]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ['3.12', '3.13', '3.14', '3.15']
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: ${{ matrix.python }}
-      - name: Download the custody bundle
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: release-custody
-          path: dist
-      - name: The custody bundle matches its manifest
-        run: python scripts/build_release.py --verify-manifest dist/release-custody.json
-      - name: Download the gathered core wheels
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: core-wheels
-          path: core-download
-      - name: Install the exact wheel
-        # Its one dependency, uv, comes from tools.lock by its locked hashes
-        # rather than from whatever PyPI serves that day.
-        shell: bash
-        run: |
-          set -euo pipefail
-          wheel=$(ls dist/packages/*.whl)
-          python -m pip install --upgrade pip
-          python -m pip install --index-url https://pypi.org/simple --require-hashes -r src/daecore/_release/tools.lock
-          python -m pip install --no-deps "$wheel"
-      - name: Installed dependencies are consistent
-        run: python -m pip check
-      - name: Console entry points load
-        shell: bash
-        # Loaded rather than executed with `--help`: the MCP server exits
-        # non-zero on `--help` by design, and loading proves the import chain
-        # with a meaningful exit status.
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import importlib.metadata as metadata
-          names = {'daecore', 'daecore-mcp'}
-          found = {
-              entry.name: entry
-              for entry in metadata.entry_points(group='console_scripts')
-              if entry.name in names
-          }
-          missing = names - set(found)
-          if missing:
-              raise SystemExit(f'wheel exposes no console script for {sorted(missing)}')
-          for name, entry in sorted(found.items()):
-              entry.load()
-              print(f'{name}: loaded {entry.value}')
-          PY
-      - name: The installed package reports its version
-        run: daecore --version
-      - name: Install the runtime's locked list
-        # Third-party packages from PyPI by their locked hashes; the compiled
-        # core from the gathered wheels, by the same lock's hashes.
-        if: matrix.python == '3.14'
-        run: |
-          python -m pip install --index-url https://pypi.org/simple --require-hashes -r src/daecore/_release/runtime.lock
-          python -m pip install --no-index --find-links core-download/core-wheels --require-hashes -r src/daecore/_release/core.lock
-      - name: The compiled core works on this platform
-        if: matrix.python == '3.14'
-        run: python core/smoke.py
-      - name: Installed document decoders preserve text and locations
-        if: matrix.python == '3.14'
-        run: python scripts/check_document_formats.py
+  release-checks:
+    name: release checks
+    # The cheap check the launch contract puts on the whole supported matrix,
+    # in the file every push runs: the attested wheel installs and its launcher
+    # works on every Python a launcher may run on, and on the Python the
+    # runtime uses its locked list installs and its core storage works. A
+    # release always installs the released core that core.lock names.
+    needs: [package, locked-core]
+    uses: ./.github/workflows/release-checks.yml
+    with:
+      core: locked
 
   rehearse:
     if: >-
       ${{ startsWith(github.event.release.tag_name, 'v')
           && github.event.action == 'published' && github.event.release.prerelease }}
-    needs: [package, wheel-smoke, core]
+    needs: [package, release-checks, locked-core]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -253,7 +184,7 @@ jobs:
       - name: Download the compiled core's source record
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: core-wheels
+          name: locked-core-wheels
           path: core-record
       - name: Rehearse publication on TestPyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1

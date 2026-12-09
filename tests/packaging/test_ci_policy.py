@@ -11,6 +11,7 @@ import tomllib
 from pathlib import Path
 
 import ci_policy
+import lock_runtime
 import pytest
 from packaging.requirements import Requirement
 
@@ -169,16 +170,24 @@ def test_identity_and_event_boundaries_cannot_silently_skip_verification(pr_chec
     assert ci_policy.select_coverage('pull_request', event, root)[0] == 'full'
 
 
-def _needs(coverage: str) -> dict:
+def _needs(coverage: str, core: str = 'locked') -> dict:
+    gathered = coverage == 'full' and core == 'locked'
     return {
-        'preflight': {'result': 'success', 'outputs': {'coverage': coverage}},
+        'preflight': {'result': 'success', 'outputs': {'coverage': coverage, 'core': core}},
         **{name: {'result': 'skipped' if coverage == 'light' else 'success'} for name in ci_policy.FULL_JOBS},
+        ci_policy.LOCKED_CORE_JOB: {'result': 'success' if gathered else 'skipped'},
     }
 
 
+@pytest.mark.parametrize('core', ['locked', 'built'])
 @pytest.mark.parametrize('coverage', ['light', 'full'])
-def test_gate_accepts_only_the_complete_selected_verdict(coverage) -> None:
-    needs = _needs(coverage)
+def test_gate_accepts_only_the_complete_selected_verdict(coverage, core) -> None:
+    """Every job reports what the tier and the core select, the job that gathers the locked core too.
+
+    That job is skipped when the tree's core is not the released one, and a
+    skip is refused when it is: the test jobs would then have had no core.
+    """
+    needs = _needs(coverage, core)
     assert ci_policy.gate_errors(needs) == []
     for name in needs:
         for result in ('success', 'skipped', 'failure', 'cancelled', 'unknown', None):
@@ -186,7 +195,7 @@ def test_gate_accepts_only_the_complete_selected_verdict(coverage) -> None:
                 continue
             damaged = copy.deepcopy(needs)
             damaged[name]['result'] = result
-            assert ci_policy.gate_errors(damaged), (coverage, name, result)
+            assert ci_policy.gate_errors(damaged), (coverage, core, name, result)
         assert ci_policy.gate_errors({key: value for key, value in needs.items() if key != name})
     assert ci_policy.gate_errors({**needs, 'unexpected': {'result': 'success'}})
 
@@ -194,6 +203,43 @@ def test_gate_accepts_only_the_complete_selected_verdict(coverage) -> None:
 @pytest.mark.parametrize('coverage', [None, '', 'unknown', 'FULL'])
 def test_a_missing_or_unknown_plan_never_passes(coverage) -> None:
     assert ci_policy.gate_errors(_needs(coverage))
+
+
+@pytest.mark.parametrize('core', [None, '', 'changed', 'pin-only', 'LOCKED'])
+@pytest.mark.parametrize('gathered', ['success', 'skipped'])
+def test_a_missing_or_unknown_core_never_passes(core, gathered) -> None:
+    needs = _needs('full', core)
+    needs[ci_policy.LOCKED_CORE_JOB]['result'] = gathered
+    assert ci_policy.gate_errors(needs) == ['Preflight did not say which core the jobs install.']
+
+
+@pytest.mark.parametrize(('state', 'changed', 'core', 'notice'), [
+    ('locked', [], 'locked', ''),
+    ('pin-only', [], 'built', 'Core.lock has no hashes yet, so the jobs test the core built from this commit.'),
+    ('changed', ['core/Cargo.lock'], 'built', 'The core source differs from core-v0.3.0 (core/Cargo.lock), so'),
+    ('changed', ['core/Cargo.lock', 'core/src/lib.rs', 'core/src/store.rs'], 'built',
+     'The core source differs from core-v0.3.0 (core/Cargo.lock and 2 more), so'),
+])
+def test_the_jobs_install_the_locked_core_only_when_the_tree_is_that_release(
+        monkeypatch, tmp_path, capsys, state, changed, core, notice) -> None:
+    """A commit whose core is not the released one tests its own build, and its run says it cannot be released."""
+    monkeypatch.setattr(lock_runtime, 'core_state', lambda root: (state, changed))
+    monkeypatch.setattr(lock_runtime, 'core_tag', lambda root: 'core-v0.3.0')
+    selected, message = ci_policy.select_core(tmp_path)
+    assert selected == core
+    assert message.startswith(notice)
+    assert bool(message) == (state != 'locked')
+    if message:
+        assert message.endswith('The commit cannot be released as Daecore until the core is released and '
+                                'core.lock is written from it.')
+    # The command gives the jobs the choice as a step output, and the run the notice.
+    output = tmp_path / 'output.txt'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(output))
+    monkeypatch.setattr(sys, 'argv', ['ci_policy.py', 'core'])
+    assert ci_policy.main() == 0
+    assert output.read_text(encoding='utf-8') == f'core={core}\n'
+    printed = capsys.readouterr().out
+    assert ('::notice title=This commit cannot be released as Daecore::' in printed) == (state != 'locked')
 
 
 def test_gate_cli_needs_only_the_standard_library() -> None:

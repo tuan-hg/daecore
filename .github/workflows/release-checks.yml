@@ -1,0 +1,158 @@
+name: release checks
+
+# "The built wheel installs and works", for one custody bundle, on every
+# supported operating system and Python version. tests.yml calls this on every
+# push and publish.yml on a release candidate, so a check added here for a
+# release runs on every push too, and a release never meets a check, or a
+# matrix cell, for the first time.
+#
+# The calling run holds two artifacts this reads:
+#
+#   release-custody     the wheel and its manifest, from scripts/build_release.py;
+#   the compiled core   `locked-core-wheels`, the wheels core.lock names, when
+#                       `core` is `locked`; `core-<system>`, the calling run's
+#                       own build, when it is `built`.
+#
+# Every Python proves the part of Daecore that runs on a person's own Python:
+# the wheel installs with only its locked uv, and the launcher works with
+# nothing set up. The runtime's Python also proves what setup installs: the
+# runtime's locked list, the compiled core, and the document decoders.
+# Installed-system scenarios stay with scripts/verify_installation.py.
+
+on:
+  workflow_call:
+    inputs:
+      core:
+        description: >-
+          The compiled core to install: `locked` for the wheels core.lock
+          names, `built` for the calling run's own core build
+        type: string
+        required: true
+      clean-setup:
+        description: Also check clean setup at the default home on Windows and macOS
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  installed-wheel:
+    name: installed wheel (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ['3.12', '3.13', '3.14', '3.15']
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Download the custody bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-custody
+          path: dist
+      - name: The custody bundle matches its manifest
+        run: python scripts/build_release.py --verify-manifest dist/release-custody.json
+      - name: Install the exact wheel
+        # Its one dependency, uv, comes from tools.lock by its locked hashes
+        # rather than from whatever PyPI serves that day.
+        run: |
+          set -euo pipefail
+          wheel=$(ls dist/packages/*.whl)
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://pypi.org/simple --require-hashes -r src/daecore/_release/tools.lock
+          python -m pip install --no-deps "$wheel"
+      - name: Installed dependencies are consistent
+        run: python -m pip check
+      - name: The launcher works with nothing set up
+        # With only the wheel and uv installed: both console commands load, the
+        # version answers, and a command that needs a home refuses without
+        # creating one.
+        run: python scripts/check_launcher.py
+      - name: Download the locked core wheels
+        if: matrix.python == '3.14' && inputs.core == 'locked'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: locked-core-wheels
+          path: locked-core
+      - name: Download this run's core wheels
+        if: matrix.python == '3.14' && inputs.core != 'locked'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: core-${{ matrix.os }}
+          path: core-wheels
+      - name: Install the runtime's locked list
+        # Third-party packages from PyPI by their locked hashes. The compiled
+        # core comes from the downloaded wheels and never from an index: by
+        # core.lock's hashes when it is the released core, and otherwise the one
+        # build this run made.
+        id: runtime
+        if: matrix.python == '3.14'
+        env:
+          CORE: ${{ inputs.core }}
+        run: |
+          set -euo pipefail
+          python -m pip install --index-url https://pypi.org/simple --require-hashes -r src/daecore/_release/runtime.lock
+          case "$CORE" in
+            locked) python -m pip install --no-index --find-links locked-core --require-hashes -r src/daecore/_release/core.lock ;;
+            built) python -m pip install --no-index --find-links core-wheels --no-deps daecore-core ;;
+            *) echo "::error::unknown core '$CORE'"; exit 1 ;;
+          esac
+      - name: Installed dependencies are consistent
+        if: matrix.python == '3.14'
+        run: python -m pip check
+      - name: The compiled core works on this platform
+        if: matrix.python == '3.14'
+        run: python core/smoke.py
+      - name: Installed document decoders preserve text and locations
+        if: matrix.python == '3.14'
+        run: python scripts/check_document_formats.py
+      - name: Clean setup needs the released core
+        # Setup provisions a runtime from core.lock's hashes, which only the
+        # locked wheels satisfy. A request that cannot run fails; it is not skipped.
+        if: inputs.clean-setup && inputs.core != 'locked'
+        run: |
+          echo "::error::clean setup was requested, but this commit's core is not the released core that core.lock names"
+          exit 1
+      - name: Setup completes at the default home
+        if: >-
+          ${{ !cancelled() && inputs.clean-setup && inputs.core == 'locked' && matrix.python == '3.14'
+              && runner.os != 'Linux' && steps.runtime.outcome == 'success' }}
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          unset DAECORE_HOME PYTHONPATH
+          # The launcher fetches the wheel again to provision the managed runtime.
+          # Serve it and the locked core from disk without publishing either wheel.
+          wheel_index=$(python - <<'PY'
+          import os
+          from pathlib import Path
+
+          from _daecore_entry import daecore_home, default_home
+          from scripts.installation_verifier.local_index import write_index
+
+          home = default_home()
+          if daecore_home() != home or os.path.lexists(home):
+              raise SystemExit(f'Expected an unused default home at {home}')
+          wheels = [*Path('dist/packages').glob('*.whl'), *Path('locked-core').glob('*.whl')]
+          print(write_index(Path('dist/setup-index').resolve(), wheels))
+          PY
+          )
+          printf 'version: 1\nhosts: {}\n' > dist/setup-plan.yml
+          UV_INDEX="$wheel_index" daecore setup --plan dist/setup-plan.yml --yes
+          python - <<'PY'
+          from _daecore_entry import daecore_home, default_home, select_runtime
+
+          home = daecore_home()
+          if home != default_home() or not home.is_dir() or select_runtime(home).target is None:
+              raise SystemExit(f'Setup did not activate a runtime at the default home {default_home()}')
+          print(f'Setup activated the runtime at {home}')
+          PY

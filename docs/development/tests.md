@@ -185,19 +185,36 @@ discovering it. CI runs it again on every push.
 **Every push to `main`, ordinary pull request, Monday and manual run:**
 
 - On Linux, Windows and macOS with Python 3.14, the Python the runtime uses:
-  - the architecture and packaging contracts and the smoke gate;
-  - the attested wheel installed into the runtime its lock describes, with its
-    entry points loaded and its document decoders checked.
+  the architecture and packaging contracts and the smoke gate.
 - On Linux:
   - lint of the source and the workflow files;
   - a scan of every commit for secrets;
-  - the package build, with the hash-locked tools a release build uses;
-  - the launcher alone on Python 3.12, 3.13, 3.14 and 3.15.
+  - the package build, with the hash-locked tools a release build uses.
+- The install checks of that built wheel, on Linux, Windows and macOS with
+  Python 3.12, 3.13, 3.14 and 3.15. Each one installs the wheel with only its
+  locked `uv` and checks the launcher with nothing set up. With Python 3.14
+  it also installs the runtime's locked list and the compiled core, and checks
+  the core and the document decoders. A release candidate runs the same
+  workflow file, `release-checks.yml`, so it meets no check for the first time.
 - The compiled core, built for all three systems. Wheels are cached by their
   exact build inputs, so only a change to those inputs costs a build.
 - The whole suite on Windows through `scripts/run_full_suite.py`. Its main phase
   is split by test file across four machines (`--phases main --shard K/4`), and
   the `perf` phase runs on a fifth.
+
+**Which compiled core the jobs install** depends on whether the commit's core
+is a released one. `python scripts/lock_runtime.py --core-state` prints the
+answer:
+
+| State | Meaning | The test and install jobs use |
+|---|---|---|
+| `locked` | `core.lock` has its hashes, and no core build input differs from the core's release tag. | The wheels `core.lock` names, checked by hash: the core a release of this commit would ship. |
+| `changed` | `core.lock` has its hashes, but a core build input differs from that tag. | The core this run built. |
+| `pin-only` | `core.lock` has no hashes yet: a core release is being prepared. | The core this run built. |
+
+Only a `locked` commit can be released as Daecore. A run in another state
+carries a notice that says so, and [the release gate](releasing.md) refuses it
+before a tag exists. The core's own release is cut from a `pin-only` commit.
 
 **Routine Dependabot Python pull requests:**
 
@@ -220,8 +237,8 @@ verification before merge:
 
 **A release candidate**, when a `v<version>` or `core-v<version>` GitHub release
 is published as a pre-release: once its commit has passed `ci-gate`, the build
-is made once and kept for 90 days, and the wheel is exercised on every supported
-system and Python version. Every file is uploaded to TestPyPI and read back by
+is made once and kept for 90 days, and the install checks that every push runs
+exercise that build. Every file is uploaded to TestPyPI and read back by
 digest. Converting the pre-release into a release publishes exactly those files
 to PyPI and reads them back; that conversion is the human step before anything
 is public. Each upload runs in an environment that accepts only its own release
@@ -248,7 +265,8 @@ here, so a warning that comes back on every run points at shared state.
 `ci-gate` is the one aggregator: a branch rule that requires anything should
 require only that name. Cheap preflight checks must pass before expensive jobs
 start, and the gate requires every job the preflight selected. Only jobs left
-out of the lightweight tier on purpose may be skipped.
+out on purpose may be skipped: those outside the lightweight tier, and the job
+that gathers the locked core when the commit's core is not a released one.
 
 > [!NOTE]
 > Dependency resolution proves that version constraints can be satisfied, not

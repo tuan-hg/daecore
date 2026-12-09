@@ -9,10 +9,12 @@ name: tests
 #               August 2026 never started on an invalid one; the secret
 #               scan, the lock check, and the policy and release-structure
 #               tests; and
-#               the choice of coverage tier. Nothing else starts until it
-#               passes.
+#               the choice of coverage tier and of the compiled core. Nothing
+#               else starts until it passes.
 #   core-build  the compiled core's wheels, from core-build.yml, for each
 #               tested operating system.
+#   locked-core the wheels core.lock names, gathered and checked against its
+#               hashes, when the tree's core is that released core.
 #   contracts   on each of the three operating systems: the architecture,
 #               packaging and contract tests, the event semantic-convention
 #               contract, database failure regressions, and the smoke
@@ -22,9 +24,18 @@ name: tests
 #               runs the main phase split by test file across four
 #               machines, and the timing-sensitive phase on a fifth.
 #   package     the release custody bundle, built by the canonical builder.
-#   wheel       the exact attested wheel installed with the compiled core on
-#               each platform, its entry points loaded, its decoders checked.
-#   launcher    the same wheel alone on Python 3.12 to 3.15, on Linux.
+#   release-checks  the exact attested wheel installed on each platform and
+#               Python 3.12 to 3.15, from release-checks.yml: the launcher
+#               everywhere, and on the runtime's Python the locked list, the
+#               compiled core and the document decoders. A release candidate
+#               calls the same file.
+#
+# The compiled core the test and install jobs use follows the core's state,
+# which scripts/lock_runtime.py decides and preflight reports. When core.lock
+# holds its hashes and no core build input differs from the core's release
+# tag, they install the wheels core.lock names, by hash: the core a release
+# of this commit would ship. Otherwise they install this run's own build, and
+# the run carries a notice that the commit cannot be released as Daecore.
 #
 # In the preflight, contracts and suite jobs a test that fails is run once more
 # alone, by scripts/ci_pytest.py. One that fails again fails the job. One that
@@ -32,8 +43,7 @@ name: tests
 # and a line in the job's summary (operator ruling, 2026-12-03).
 #
 # The installed-system scenarios are release work owned by
-# scripts/verify_installation.py. Every supported operating system and Python
-# version is exercised by the publish workflow on a release candidate.
+# scripts/verify_installation.py.
 #
 # Core wheels are cached by their exact core build inputs, so an unchanged core
 # costs no build; a core change rebuilds all three, and macOS runners bill at a
@@ -87,11 +97,13 @@ jobs:
     timeout-minutes: 20
     outputs:
       coverage: ${{ steps.policy.outputs.coverage }}
+      core: ${{ steps.policy.outputs.core }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # All history, for the secret scan. It includes the PR merge and both
-          # parent trees that the coverage policy compares.
+          # parent trees that the coverage policy compares, and the core's
+          # release tag, which the core state is read against.
           fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
@@ -123,9 +135,11 @@ jobs:
           tar -xzf gitleaks.tar.gz gitleaks
           tar -xzf actionlint.tar.gz actionlint
           echo "$tools" >> "$GITHUB_PATH"
-      - name: Select the coverage tier
+      - name: Select the coverage tier and the compiled core
         id: policy
-        run: python scripts/ci_policy.py plan
+        run: |
+          python scripts/ci_policy.py plan
+          python scripts/ci_policy.py core
       - name: The source passes Ruff
         run: ruff check src tests tools scripts core
       - name: The workflow files pass actionlint
@@ -169,8 +183,42 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
+  locked-core:
+    name: locked core wheels
+    # The compiled core core.lock names: from PyPI when it is published,
+    # otherwise from the rehearsed build of its core pre-release. Every wheel is
+    # checked against the lock's hashes. scripts/release_run.py asks for this
+    # job by name before a Daecore release.
+    needs: preflight
+    if: >-
+      ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full'
+          && needs.preflight.outputs.core == 'locked' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Gather the core wheels core.lock names
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python scripts/release_run.py core-wheels --repo "$GITHUB_REPOSITORY"
+          --lock src/daecore/_release/core.lock --dest locked-core --source-out locked-core/core-source.json
+      - name: Upload the gathered core wheels
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: locked-core-wheels
+          path: locked-core/
+          if-no-files-found: error
+          retention-days: 1
+
   contracts:
-    needs: [preflight, core-build]
+    needs: [preflight, core-build, locked-core]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
     name: contracts and smoke (${{ matrix.os }}, Python ${{ matrix.python }})
     strategy:
@@ -198,7 +246,14 @@ jobs:
           python -m pip install --require-hashes -r src/daecore/_release/tools.lock
           uv venv --seed --managed-python --python "${{ matrix.python }}" "$RUNNER_TEMP/python"
           echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
+      - name: Download the locked core wheels
+        if: needs.preflight.outputs.core == 'locked'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: locked-core-wheels
+          path: locked-core
       - name: Download this run's core wheels
+        if: needs.preflight.outputs.core != 'locked'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: core-${{ matrix.os }}
@@ -216,10 +271,11 @@ jobs:
         id: dependencies
         env:
           UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+          CORE: ${{ needs.preflight.outputs.core }}
         # Marker filtering imports every test module before selecting contracts.
         run: |
           python -m pip install --require-hashes -r src/daecore/_release/tools.lock
-          python scripts/install_ci_tests.py
+          python scripts/install_ci_tests.py --core "$CORE"
       - name: The contract tests pass
         # Selected by the `ci` marker rather than by path, so a test keeps its
         # place here when a layout change moves it; tests/architecture and
@@ -240,7 +296,7 @@ jobs:
           if-no-files-found: ignore
 
   suite:
-    needs: [preflight, core-build]
+    needs: [preflight, core-build, locked-core]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
     name: full suite (windows-latest, ${{ matrix.part }})
     strategy:
@@ -284,7 +340,14 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.14'
+      - name: Download the locked core wheels
+        if: needs.preflight.outputs.core == 'locked'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: locked-core-wheels
+          path: locked-core
       - name: Download this run's core wheels
+        if: needs.preflight.outputs.core != 'locked'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: core-windows-latest
@@ -298,7 +361,9 @@ jobs:
           echo "$RUNNER_TEMP/venv/Scripts" >> "$GITHUB_PATH"
           echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
       - name: Install the compiled core and the test dependencies
-        run: python scripts/install_ci_tests.py
+        env:
+          CORE: ${{ needs.preflight.outputs.core }}
+        run: python scripts/install_ci_tests.py --core "$CORE"
       - name: Run this part of the suite
         # A hosted Windows runner has four processors.
         run: python scripts/run_full_suite.py --basetemp "$RUNNER_TEMP/suite" --report-dir "$RUNNER_TEMP/pytest-reports" --workers 4 ${{ matrix.arguments }}
@@ -350,174 +415,26 @@ jobs:
           # Per-push rehearsal bytes only serve the jobs in this run.
           retention-days: 1
 
-  wheel:
-    name: installed wheel (${{ matrix.os }}, Python 3.14)
-    # A genuine data dependency, not a serialization: this job exercises the
-    # exact artifact the custody job attested to rather than rebuilding an
-    # unbound substitute.
-    needs: [preflight, package, core-build]
+  release-checks:
+    name: release checks
+    # A genuine data dependency, not a serialization: these jobs exercise the
+    # exact artifact the package job attested to, with the core this run
+    # selected, rather than rebuilding an unbound substitute. A release
+    # candidate calls the same file on its tagged build.
+    needs: [preflight, package, core-build, locked-core]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' && needs.package.result == 'success' }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: '3.14'
-          cache: pip
-      - name: Download this run's core wheels
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: core-${{ matrix.os }}
-          path: core-wheels
-      - name: Download the custody bundle
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: release-custody
-          path: dist
-      - name: The custody bundle matches its manifest
-        run: python scripts/build_release.py --verify-manifest dist/release-custody.json
-      - name: Download the locked core wheels
-        if: inputs.clean_setup && runner.os != 'Linux'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: >-
-          python scripts/release_run.py core-wheels --repo "$GITHUB_REPOSITORY"
-          --lock src/daecore/_release/core.lock --dest locked-core --source-out core-source.json
-      - name: Install the exact wheel into the runtime its lock describes
-        id: installed_wheel
-        shell: bash
-        env:
-          USE_LOCKED_CORE: ${{ inputs.clean_setup && runner.os != 'Linux' }}
-        # The wheel depends only on uv. A managed runtime takes everything else
-        # from the release's lock, so this job does the same.
-        run: |
-          set -euo pipefail
-          wheel=$(ls dist/packages/*.whl)
-          python -m pip install --upgrade pip
-          python -m pip install --require-hashes -r src/daecore/_release/runtime.lock
-          if [[ "$USE_LOCKED_CORE" == true ]]; then
-            python -m pip install --no-index --find-links locked-core --require-hashes -r src/daecore/_release/core.lock
-          else
-            python -m pip install --no-index --find-links core-wheels daecore-core
-          fi
-          python -m pip install --no-deps "$wheel"
-      - name: Installed dependencies are consistent
-        run: python -m pip check
-      - name: Console entry points load
-        shell: bash
-        # Both entry points are LOADED rather than executed with `--help`: the
-        # MCP server exits non-zero on `--help` by design, so a `--help` probe
-        # would need its status suppressed and thereby also suppress an
-        # ImportError. Loading the entry point proves the import chain the
-        # console script depends on, and its exit status means something.
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import importlib.metadata as metadata
-          names = {'daecore', 'daecore-mcp'}
-          found = {
-              entry.name: entry
-              for entry in metadata.entry_points(group='console_scripts')
-              if entry.name in names
-          }
-          missing = names - set(found)
-          if missing:
-              raise SystemExit(f'wheel exposes no console script for {sorted(missing)}')
-          for name, entry in sorted(found.items()):
-              entry.load()
-              print(f'{name}: loaded {entry.value}')
-          PY
-      - name: The installed package reports its version
-        run: daecore --version
-      - name: Installed document decoders preserve text and locations
-        run: python scripts/check_document_formats.py
-      - name: Setup completes at the default home
-        if: ${{ !cancelled() && inputs.clean_setup && runner.os != 'Linux' && steps.installed_wheel.outcome == 'success' }}
-        shell: bash
-        timeout-minutes: 35
-        run: |
-          set -euo pipefail
-          unset DAECORE_HOME PYTHONPATH
-          # The launcher fetches the wheel again to provision the managed runtime.
-          # Serve it and the locked core from disk without publishing either wheel.
-          wheel_index=$(python - <<'PY'
-          import os
-          from pathlib import Path
-
-          from _daecore_entry import daecore_home, default_home
-          from scripts.installation_verifier.local_index import write_index
-
-          home = default_home()
-          if daecore_home() != home or os.path.lexists(home):
-              raise SystemExit(f'Expected an unused default home at {home}')
-          wheels = [*Path('dist/packages').glob('*.whl'), *Path('locked-core').glob('*.whl')]
-          print(write_index(Path('dist/setup-index').resolve(), wheels))
-          PY
-          )
-          printf 'version: 1\nhosts: {}\n' > dist/setup-plan.yml
-          UV_INDEX="$wheel_index" daecore setup --plan dist/setup-plan.yml --yes
-          python - <<'PY'
-          from _daecore_entry import daecore_home, default_home, select_runtime
-
-          home = daecore_home()
-          if home != default_home() or not home.is_dir() or select_runtime(home).target is None:
-              raise SystemExit(f'Setup did not activate a runtime at the default home {default_home()}')
-          print(f'Setup activated the runtime at {home}')
-          PY
-
-  launcher:
-    name: launcher (ubuntu-latest, Python ${{ matrix.python }})
-    # Only the launcher and the handover run on a person's own Python. The
-    # runtime is always the exact Python the release locks, so these versions
-    # need no source suite: the attested wheel has to install and answer.
-    needs: [preflight, package]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' && needs.package.result == 'success' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ['3.12', '3.13', '3.14', '3.15']
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: ${{ matrix.python }}
-      - name: Download the custody bundle
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: release-custody
-          path: dist
-      - name: The custody bundle matches its manifest
-        run: python scripts/build_release.py --verify-manifest dist/release-custody.json
-      - name: Install the exact wheel
-        shell: bash
-        run: |
-          set -euo pipefail
-          wheel=$(ls dist/packages/*.whl)
-          python -m pip install --upgrade pip
-          python -m pip install "$wheel"
-      - name: Installed dependencies are consistent
-        run: python -m pip check
-      - name: The launcher works with nothing set up
-        run: python scripts/check_launcher.py
+    uses: ./.github/workflows/release-checks.yml
+    with:
+      core: ${{ needs.preflight.outputs.core }}
+      clean-setup: ${{ inputs.clean_setup == true }}
 
   ci-gate:
     name: ci-gate
     # The one stable required check. `always()` so it still runs when an
     # upstream job fails. Only jobs deliberately omitted by the selected tier
-    # may report skipped; every required job must succeed.
+    # or core may report skipped; every required job must succeed.
     if: always()
-    needs: [core-build, preflight, contracts, suite, package, wheel, launcher]
+    needs: [core-build, locked-core, preflight, contracts, suite, package, release-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -14,9 +14,10 @@ those files. The release workflows call this script between those events:
     core-wheels      the core wheels core.lock names, from PyPI or the core pre-release
     core-ready       PyPI already serves every core wheel core.lock names
 
-Before tagging, run the gate locally against the commit you are about to tag:
+Before tagging, run the gate locally against the commit you are about to tag,
+with --locked-core for a Daecore release:
 
-    GH_TOKEN=$(gh auth token) python scripts/release_run.py gate --repo tuan-hg/daecore --sha <commit>
+    GH_TOKEN=$(gh auth token) python scripts/release_run.py gate --repo tuan-hg/daecore --sha <commit> --locked-core
 
 The script uses only the standard library, so a runner needs nothing installed.
 Network access goes through ``_fetch`` alone, which the tests replace.
@@ -48,6 +49,8 @@ RECEIPT_VERSION = 1
 # Runs whose ci-gate verdict belongs to the commit itself. A pull-request run
 # tests a merge with main, and a Dependabot one may skip the platform jobs.
 GATE_EVENTS = frozenset({'push', 'schedule', 'workflow_dispatch'})
+# The tests job that gathers the wheels core.lock names, as GitHub reports it.
+LOCKED_CORE_JOB = 'locked core wheels'
 STABLE_TAG = re.compile(r'(?:core-)?v(\d+\.\d+\.\d+)')
 CORE_HASH = re.compile(r'--hash=sha256:([0-9a-f]{64})')
 
@@ -131,12 +134,18 @@ def _output(**values: object) -> None:
 
 # --- ci-gate ---------------------------------------------------------------
 
-def gate(repo: str, sha: str, token: str | None, *, workflow: str = 'tests.yml') -> dict:
+def gate(repo: str, sha: str, token: str | None, *, workflow: str = 'tests.yml',
+         locked_core: bool = False) -> dict:
     """The newest completed tests run on main for ``sha``, whose ci-gate passed.
 
     Only the newest qualifying run counts: a later failure on the same commit
     is newer evidence than an earlier pass. A cancelled run counts as no pass,
     which is what a superseded push leaves behind.
+
+    ``locked_core`` also requires that the run gathered the wheels ``core.lock``
+    names, which it does only when the commit's core is that released core. A
+    Daecore release needs it; ci-gate alone passes a commit whose core changed,
+    because the core's own release is cut from such a commit.
     """
     runs = [run for run in _pages(f'/repos/{repo}/actions/workflows/{workflow}/runs?head_sha={sha}',
                                   'workflow_runs', token)
@@ -147,13 +156,17 @@ def gate(repo: str, sha: str, token: str | None, *, workflow: str = 'tests.yml')
             f'commit {sha} has no completed tests run on main. Push it, let its run finish, '
             'or run the tests workflow on it, then try again.')
     newest = max(runs, key=lambda run: (run['run_started_at'], run['id']))
-    jobs = _pages(f'/repos/{repo}/actions/runs/{newest["id"]}/attempts/{newest["run_attempt"]}/jobs',
-                  'jobs', token)
-    verdict = next((job['conclusion'] for job in jobs if job['name'] == 'ci-gate'), None)
+    jobs = {job['name']: job['conclusion'] for job in _pages(
+        f'/repos/{repo}/actions/runs/{newest["id"]}/attempts/{newest["run_attempt"]}/jobs', 'jobs', token)}
+    verdict = jobs.get('ci-gate')
     if verdict != 'success':
         raise ReleaseRunError(
             f'ci-gate did not pass in the newest tests run for {sha} ({verdict or "no ci-gate job"}): '
             f'{newest["html_url"]}. Re-run that workflow on the commit before releasing it.')
+    if locked_core and jobs.get(LOCKED_CORE_JOB) != 'success':
+        raise ReleaseRunError(
+            f'the tests run for {sha} did not use the core that core.lock names, so the core in that commit is '
+            f'not a released one: {newest["html_url"]}. Release the core and write core.lock from it first.')
     return newest
 
 
@@ -443,6 +456,9 @@ def main(argv: list[str] | None = None) -> int:
     command = commands.add_parser('gate', help='The commit passed ci-gate in a completed tests run on main.')
     command.add_argument('--repo', required=True)
     command.add_argument('--sha', required=True)
+    command.add_argument('--locked-core', action='store_true',
+                         help='Also require that the run tested the released core core.lock names: '
+                              'a Daecore release needs it, a core release does not.')
 
     command = commands.add_parser('stable', help='A final release carries a plain X.Y.Z tag.')
     command.add_argument('--tag', required=True)
@@ -484,7 +500,7 @@ def main(argv: list[str] | None = None) -> int:
     token = os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN')
     try:
         if args.command == 'gate':
-            run = gate(args.repo, args.sha, token)
+            run = gate(args.repo, args.sha, token, locked_core=args.locked_core)
             _output(gate_run=run['html_url'])
         elif args.command == 'stable':
             _output(version=stable(args.tag))

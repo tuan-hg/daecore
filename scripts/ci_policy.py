@@ -1,4 +1,4 @@
-"""Select Dependabot coverage and enforce the corresponding CI verdict."""
+"""Select each run's coverage tier and compiled core, and enforce the matching CI verdict."""
 from __future__ import annotations
 
 import argparse
@@ -11,7 +11,14 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FULL_JOBS = frozenset({'core-build', 'contracts', 'suite', 'package', 'wheel', 'launcher'})
+FULL_JOBS = frozenset({'core-build', 'contracts', 'suite', 'package', 'release-checks'})
+# The job that gathers the released core's wheels. It runs only when the tree's
+# core is that release, so the gate expects it by the core preflight selected.
+LOCKED_CORE_JOB = 'locked-core'
+# The compiled core the jobs install in each state that lock_runtime.core_state
+# reports: the wheels core.lock names when the tree's core is that release, and
+# this run's build in the two states where no released core matches the tree.
+CORES = {'pin-only': 'built', 'locked': 'locked', 'changed': 'built'}
 # Everything else needs runtime/platform evidence before merge, including the
 # qualified MCP and document-parser pins. New dependencies default to full CI.
 ROUTINE_PACKAGES = frozenset({
@@ -154,9 +161,26 @@ def select_coverage(event_name: str, event: dict, root: Path) -> tuple[str, str]
         return 'full', 'The pull request change could not be verified.'
 
 
+def select_core(root: Path) -> tuple[str, str]:
+    """The core the jobs install, and a notice when the commit cannot be released as Daecore."""
+    import lock_runtime
+
+    state, changed = lock_runtime.core_state(root)
+    if state == 'locked':
+        return CORES[state], ''
+    if state == 'pin-only':
+        reason = 'core.lock has no hashes yet'
+    else:
+        others = f' and {len(changed) - 1} more' if len(changed) > 1 else ''
+        reason = f'the core source differs from {lock_runtime.core_tag(root)} ({changed[0]}{others})'
+    return CORES[state], (
+        f'{reason[0].upper()}{reason[1:]}, so the jobs test the core built from this commit. The commit cannot '
+        'be released as Daecore until the core is released and core.lock is written from it.')
+
+
 def gate_errors(needs: dict) -> list[str]:
-    """A skipped job passes only when the selected tier deliberately excludes it."""
-    if not isinstance(needs, dict) or set(needs) != FULL_JOBS | {'preflight'}:
+    """A skipped job passes only when the selected tier or core deliberately excludes it."""
+    if not isinstance(needs, dict) or set(needs) != FULL_JOBS | {'preflight', LOCKED_CORE_JOB}:
         return ['The gate did not receive every verification job.']
     preflight = needs['preflight']
     if not isinstance(preflight, dict) or preflight.get('result') != 'success':
@@ -165,17 +189,21 @@ def gate_errors(needs: dict) -> list[str]:
     coverage = outputs.get('coverage') if isinstance(outputs, dict) else None
     if coverage not in ('light', 'full'):
         return ['Preflight did not select a recognized coverage tier.']
-    expected = 'skipped' if coverage == 'light' else 'success'
+    core = outputs.get('core')
+    if core not in ('built', 'locked'):
+        return ['Preflight did not say which core the jobs install.']
+    expected = dict.fromkeys(FULL_JOBS, 'skipped' if coverage == 'light' else 'success')
+    expected[LOCKED_CORE_JOB] = 'success' if coverage == 'full' and core == 'locked' else 'skipped'
     return [
-        f'{name} must report {expected} for {coverage} coverage.'
-        for name in sorted(FULL_JOBS)
-        if not isinstance(needs[name], dict) or needs[name].get('result') != expected
+        f'{name} must report {result} for {coverage} coverage with the {core} core.'
+        for name, result in sorted(expected.items())
+        if not isinstance(needs[name], dict) or needs[name].get('result') != result
     ]
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('tooling', 'requirements', 'preflight-tests', 'plan', 'gate'))
+    parser.add_argument('command', choices=('tooling', 'requirements', 'preflight-tests', 'plan', 'core', 'gate'))
     args = parser.parse_args()
     if args.command in ('tooling', 'requirements'):
         print('\n'.join(requirements(ROOT, tooling=args.command == 'tooling')))
@@ -187,6 +215,13 @@ def main() -> int:
         with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
             output.write(f'coverage={coverage}\n')
         print(f'{coverage}: {reason}')
+    elif args.command == 'core':
+        core, notice = select_core(ROOT)
+        with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
+            output.write(f'core={core}\n')
+        print(f'{core}: the compiled core the test and install jobs use')
+        if notice:
+            print(f'::notice title=This commit cannot be released as Daecore::{notice}')
     else:
         errors = gate_errors(json.loads(os.environ['CI_NEEDS']))
         for error in errors:

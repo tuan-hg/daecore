@@ -62,10 +62,12 @@ def _run(run_id, *, event='push', branch='main', status='completed', started='20
             'run_started_at': started, 'run_attempt': attempt, 'html_url': f'https://github.com/runs/{run_id}'}
 
 
-def _gate(net, runs, verdicts):
+def _gate(net, runs, verdicts, *, locked_core=None):
     net.json(_page(f'/repos/{REPO}/actions/workflows/tests.yml/runs?head_sha={SHA}'), {'workflow_runs': runs})
     for run in runs:
         jobs = [{'name': 'preflight', 'conclusion': 'success'}]
+        if locked_core:
+            jobs.append({'name': 'locked core wheels', 'conclusion': locked_core})
         if run['id'] in verdicts:
             jobs.append({'name': 'ci-gate', 'conclusion': verdicts[run['id']]})
         net.json(_page(f'/repos/{REPO}/actions/runs/{run["id"]}/attempts/{run["run_attempt"]}/jobs'), {'jobs': jobs})
@@ -105,6 +107,22 @@ def test_only_a_completed_run_of_the_commit_itself_on_main_counts(net, run):
     _gate(net, [run], {1: 'success'})
     with pytest.raises(ReleaseRunError, match='no completed tests run on main'):
         release_run.gate(REPO, SHA, None)
+
+
+@pytest.mark.parametrize('gathered', [None, 'skipped', 'failure'])
+def test_a_daecore_release_needs_a_run_that_used_the_locked_core(net, gathered):
+    """ci-gate passes a commit whose core changed since its release; only the core's own release may use it."""
+    _gate(net, [_run(1)], {1: 'success'}, locked_core=gathered)
+    assert release_run.gate(REPO, SHA, None)['id'] == 1
+    with pytest.raises(ReleaseRunError, match='did not use the core that core.lock names'):
+        release_run.gate(REPO, SHA, None, locked_core=True)
+
+
+def test_a_run_that_used_the_locked_core_may_release_daecore(net, capsys):
+    _gate(net, [_run(1)], {1: 'success'}, locked_core='success')
+    assert release_run.gate(REPO, SHA, None, locked_core=True)['id'] == 1
+    assert release_run.main(['gate', '--repo', REPO, '--sha', SHA, '--locked-core']) == 0
+    assert 'gate_run=https://github.com/runs/1' in capsys.readouterr().out
 
 
 # --- version ---------------------------------------------------------------
