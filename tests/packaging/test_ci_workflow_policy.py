@@ -522,6 +522,10 @@ def test_preflight_runs_metadata_checks_and_resolves_only_the_light_tier(test_wo
     # One list names the checks, for this step and for the local check before a push.
     assert 'ci_policy.py preflight-tests > "$RUNNER_TEMP/preflight-tests.txt"' in constraints['run']
     assert '"@$RUNNER_TEMP/preflight-tests.txt"' in constraints['run']
+    # The release-structure modules run here too: a broken release rule shows in the first minute.
+    for module in ('test_ci_workflow_policy.py', 'test_release_run.py', 'test_release_custody.py',
+                   'test_core_release.py', 'test_runtime_lock.py'):
+        assert f'tests/packaging/{module}' in ci_policy.PREFLIGHT_TESTS
     for check in ('test_ci_policy.py', 'test_model_transfer_dependencies.py',
                   'test_cpu_onnx_runtime_matches_the_execution_profile_contract',
                   'test_compiled_core_is_one_pinned_runtime_dependency'):

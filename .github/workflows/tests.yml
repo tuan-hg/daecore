@@ -7,7 +7,8 @@ name: tests
 #   preflight   ruff over the source, tests, tools, scripts and core;
 #               actionlint over the workflow files, because six runs in
 #               August 2026 never started on an invalid one; the secret
-#               scan, the lock check and the dependency-policy tests; and
+#               scan, the lock check, and the policy and release-structure
+#               tests; and
 #               the choice of coverage tier. Nothing else starts until it
 #               passes.
 #   core-build  the compiled core's wheels, from core-build.yml, for each
@@ -136,12 +137,13 @@ jobs:
         run: gitleaks git --redact --no-banner --log-opts="--full-history --all --diff-merges=first-parent --diff-filter=ACMRT" .
       - name: Runtime locks follow the declared dependencies
         run: python scripts/lock_runtime.py --check
-      - name: The dependency and coverage policy tests pass
+      - name: The policy and release-structure tests pass
         env:
           PYTHONPATH: src
           DAECORE_HOME: ${{ runner.temp }}/dependency-policy-home
-        # Limit collection to these metadata checks; the root conftest and
-        # runtime suites require the compiled core and the full dependency set.
+        # Limit collection to these metadata checks, which include the tests of
+        # the release's own rules; the root conftest and runtime suites require
+        # the compiled core and the full dependency set.
         run: |
           python scripts/ci_policy.py preflight-tests > "$RUNNER_TEMP/preflight-tests.txt"
           python scripts/ci_pytest.py "$RUNNER_TEMP/pytest-reports/preflight" --confcutdir=tests/packaging "@$RUNNER_TEMP/preflight-tests.txt"

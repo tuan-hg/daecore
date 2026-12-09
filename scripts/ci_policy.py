@@ -19,12 +19,24 @@ ROUTINE_PACKAGES = frozenset({
     'rich', 'tomlkit', 'questionary', 'prompt-toolkit',
     'pytest', 'pytest-xdist', 'hypothesis',
 })
-PREFLIGHT_TOOLS = frozenset({'packaging', 'pytest', 'hatchling', 'ruff', 'uv'})
+PREFLIGHT_TOOLS = frozenset({'packaging', 'pytest', 'hatchling', 'ruff', 'uv', 'pyyaml'})
 # The metadata checks the preflight job runs before any expensive job starts. They need
 # neither the compiled core nor the full dependency set; scripts/prepush.py runs
-# the same list.
+# the same list. The release-structure modules are here so that a release rule a
+# commit breaks shows in the first minute, not after a full install on each system.
+# The list names paths because selecting by marker would import every packaging
+# test module, and most of those need the full dependency set.
 PREFLIGHT_TESTS = (
     'tests/packaging/test_ci_policy.py',
+    'tests/packaging/test_ci_workflow_policy.py',
+    'tests/packaging/test_release_run.py',
+    'tests/packaging/test_release_custody.py',
+    'tests/packaging/test_build_release.py',
+    'tests/packaging/test_later_release_contract.py',
+    'tests/packaging/test_release_archive_safety.py',
+    'tests/packaging/test_archive_limits.py',
+    'tests/packaging/test_core_release.py',
+    'tests/packaging/test_runtime_lock.py',
     'tests/packaging/test_model_transfer_dependencies.py',
     'tests/packaging/test_pyproject_dependencies.py::test_mcp_qualifies_one_exact_runtime_release',
     'tests/packaging/test_pyproject_dependencies.py::test_direct_runtime_imports_are_declared_directly',

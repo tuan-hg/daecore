@@ -4,7 +4,7 @@ Runs the preflight job's checks and then the whole suite, through the entry poin
 the hosted jobs use:
 
 1. ``ruff``, ``actionlint``, the secret scan, the runtime lock check and the
-   dependency-policy tests (the preflight job);
+   policy and release-structure tests (the preflight job);
 2. the whole suite (``scripts/run_full_suite.py``), about half an hour.
 
 It refuses a working tree that differs from the commit, since a changed or
@@ -44,7 +44,7 @@ def preflight_steps(basetemp: Path) -> list[tuple[str, list[str], dict[str, str]
         ('No secrets in any commit',
          ['gitleaks', 'git', '--redact', '--no-banner', f'--log-opts={_SECRET_SCAN_COMMITS}', '.'], {}),
         ('Runtime locks follow the declared dependencies', [python, 'scripts/lock_runtime.py', '--check'], {}),
-        ('The dependency and coverage policy tests pass',
+        ('The policy and release-structure tests pass',
          [python, 'scripts/ci_pytest.py', str(basetemp / 'reports' / 'preflight'), '--confcutdir=tests/packaging',
           '--basetemp', str(basetemp / 'preflight'), f'@{basetemp / PREFLIGHT_LISTING}'],
          {'PYTHONPATH': str(ROOT / 'src'), 'DAECORE_HOME': str(basetemp / 'dependency-policy-home')}),
@@ -74,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
     reports = basetemp / 'reports'
     shutil.rmtree(reports, ignore_errors=True)
     basetemp.mkdir(parents=True, exist_ok=True)
-    # The preflight job's own list of dependency-policy tests.
+    # The preflight job's own list of policy and release-structure tests.
     listing = subprocess.run([sys.executable, '-S', 'scripts/ci_policy.py', 'preflight-tests'], cwd=ROOT,
                              capture_output=True, text=True, check=True).stdout
     (basetemp / PREFLIGHT_LISTING).write_text(listing, encoding='utf-8')

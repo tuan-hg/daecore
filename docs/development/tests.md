@@ -153,8 +153,8 @@ It refuses a working tree with changed or untracked files, which could pass
 here and be missing from the push; while you are still working, run it from a
 clean clone. It runs the preflight job's checks first: `ruff`, `actionlint`, the
 secret scan over every commit on `origin` and those the push adds, the runtime
-lock check and the dependency-policy tests. `actionlint` and `gitleaks` must be
-installed at the releases CI uses (see [dependency updates](dependencies.md)),
+lock check, and the policy and release-structure tests. `actionlint` and
+`gitleaks` must be installed at the releases CI uses (see [dependency updates](dependencies.md)),
 and so must ShellCheck, which `actionlint` needs to check the workflows' shell
 steps as the hosted runner does. When every preflight check passes, it runs the whole
 suite, about half an hour. It stops with its own exit status when a test fails
