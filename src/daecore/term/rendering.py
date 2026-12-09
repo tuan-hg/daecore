@@ -776,7 +776,8 @@ def panel(
     """
     s = _resolve(stream)
     norm = [
-        (safe_text(r[0]), tuple(safe_text(line) for line in (r[1] if isinstance(r[1], (list, tuple)) else (r[1],))),
+        (safe_text(r[0]),
+         tuple(safe_text(line) for line in (r[1] if isinstance(r[1], (list, tuple)) else (r[1],))) or ('',),
          tuple(r[2]) if len(r) >= 3 and r[2] else (), tuple(r[3]) if len(r) >= 4 and r[3] else ('dim',))
         for r in rows
     ]

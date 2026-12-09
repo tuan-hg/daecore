@@ -1023,6 +1023,21 @@ def _rows(text):
     return [' '.join(line.split()) for line in text.splitlines()]
 
 
+def test_disconnecting_a_source_whose_folders_are_gone_still_reviews_it(tmp_path, monkeypatch, capsys):
+    from daecore.sync.consent import DisconnectPlan
+
+    monkeypatch.setenv('NO_COLOR', '1')
+    plan = DisconnectPlan(source_ref='codex', source_id='src_test', consent_key='imported:codex', kind='codex',
+                          paths=(), segments=(), workspace_id=None, display_attribution='Codex',
+                          already_disconnected=False, mirror_path='Codex mirror', consent_revision='r1',
+                          fingerprint='fp', record_ids=('mem_1',))
+    with patch('daecore.sync.consent.plan_disconnect', return_value=plan):
+        cmd_sync(_args(action='disconnect', source_ref='codex', dry_run=True))
+
+    rows = _rows(capsys.readouterr().out)
+    assert 'Folders 0 folders' in rows, rows
+
+
 def test_connect_names_every_folder_it_reads(tmp_path, monkeypatch, capsys):
     from dataclasses import replace
 

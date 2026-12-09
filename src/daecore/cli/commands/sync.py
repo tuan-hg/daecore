@@ -595,7 +595,10 @@ def _memories(count: int) -> str:
 def _folders(plan) -> tuple[str, str | tuple[str, ...]]:
     """Every folder the source is read from, one per line, so the review names what is approved."""
     paths = tuple(str(path) for path in plan.paths)
-    return ('Folder', paths[0]) if len(paths) == 1 else ('Folders', paths)
+    if len(paths) == 1:
+        return 'Folder', paths[0]
+    # A source whose folders are gone has none left to name.
+    return 'Folders', paths or term.count(0, 'folder')
 
 
 def _connect_rows(plan) -> list[tuple[str, str]]:
