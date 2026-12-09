@@ -430,6 +430,7 @@ class InstallWizard:
         will run on it. ``remeasure`` reads the models' memory need again."""
         from daecore.inference.system import system_details
         from daecore.paths import home
+        from daecore.setup.bootstrap.review import LANGUAGE
 
         if self.resume > 0:
             return
@@ -437,7 +438,7 @@ class InstallWizard:
                       (row.partition(': ') for row in system_details(acceleration.hardware)))
         run = (('Search', acceleration.label or 'Not selected', acceleration.selection_reason or None),
                ('Folder', str(home()), None),
-               ('Language', 'English-focused search', None))
+               (*LANGUAGE, None))
 
         def device(memory):
             warning = None

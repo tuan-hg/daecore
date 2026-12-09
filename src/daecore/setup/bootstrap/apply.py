@@ -332,8 +332,8 @@ class _InstallApplication:
         for name in (step for step in STEP_NAMES if step != 'doctor'):
             if name in self.opts.skip:
                 self.results.append(StepResult(name=name, status='skipped',
-                                           note='--skip flag'))
-                _print_step_skipped(name)
+                                           note='skipped with --skip'))
+                _show_step(self.results[-1])
                 continue
             blockers = planning._blocked_install_dependencies(self.plan, name, self.results)
             if blockers:
@@ -344,7 +344,6 @@ class _InstallApplication:
                     rc=1,
                     note=detail,
                 ))
-                _print_step_blocked(name, blockers)
                 continue
             result = self._execute_step(name)
             self.results.append(result)
@@ -356,7 +355,6 @@ class _InstallApplication:
         if blockers:
             self.results.append(StepResult(name='native-memory', status='blocked', rc=1,
                                            note=f'{BLOCKED_BY_PREREQUISITE}: {", ".join(blockers)}'))
-            _print_step_blocked('native-memory', blockers)
             return
         if self.on_step is not None:
             self.on_step('Connecting agent memory')
@@ -418,7 +416,7 @@ class _InstallApplication:
                 )
             if requested_skips:
                 reasons.append(
-                    'live readiness withheld by requested skip: '
+                    'not checked, because you skipped '
                     f'{", ".join(requested_skips)}'
                 )
             if tombstone_error is not None:
@@ -430,10 +428,10 @@ class _InstallApplication:
                 rc=1,
                 note=detail,
             ))
-            term.step('skip', 'Daecore and MCP readiness', detail=detail, stream=sys.stdout)
+            _show_step(self.results[-1])
         if 'doctor' in self.opts.skip:
-            self.results.append(StepResult(name='doctor', status='skipped', note='--skip flag'))
-            _print_step_skipped('doctor')
+            self.results.append(StepResult(name='doctor', status='skipped', note='skipped with --skip'))
+            _show_step(self.results[-1])
 
     def _verify_service(self, install_transaction_id, tombstone_error):
         if self.on_step is not None:
@@ -508,7 +506,6 @@ class _InstallApplication:
                             f'{", ".join(doctor_blockers)}'
                         ),
                     )
-                    _print_step_blocked('doctor', doctor_blockers)
                 else:
                     doctor_result = self._execute_step('doctor')
             else:
@@ -518,7 +515,6 @@ class _InstallApplication:
                     rc=1,
                     note=f'{BLOCKED_BY_READINESS}: {readiness.status}',
                 )
-                _print_step_blocked('doctor', ('daemon+mcp',))
             self.results.append(doctor_result)
             if self.on_step is not None:
                 self.on_step('Full diagnostics', doctor_result)
@@ -566,8 +562,9 @@ class _InstallApplication:
             1 if any(result.status == 'failed' for result in self.results) else readiness.exit_code,
             steps=tuple(self.results), readiness=readiness, host_activations=host_activations,
         )
-        from daecore.setup.bootstrap.receipt import close_flow
+        from daecore.setup.bootstrap.receipt import close_flow, show_not_started
 
+        show_not_started(self.results, stream=sys.stdout)
         close_flow(self.plan, result, self.flow, stream=sys.stdout)
         return result
 
@@ -582,14 +579,10 @@ def _print_step_header(name: str) -> None:
     term.step('info', STEP_LABELS[name], stream=sys.stdout)
 
 
-def _print_step_skipped(name: str) -> None:
-    term.step('skip', name, detail='--skip flag', stream=sys.stdout)
+def _show_step(step) -> None:
+    """Show a step's row as soon as it settles, as the receipt shows it; a step that never started because an
+    earlier one did not finish joins one row at the end instead."""
+    from daecore.setup.bootstrap.receipt import show_step_row, step_row
 
-
-def _print_step_blocked(name: str, blockers: tuple[str, ...]) -> None:
-    term.step(
-        'skip',
-        name,
-        detail=f'{BLOCKED_BY_PREREQUISITE}: {", ".join(blockers)}',
-        stream=sys.stdout,
-    )
+    if row := step_row(step):
+        show_step_row(row, stream=sys.stdout)

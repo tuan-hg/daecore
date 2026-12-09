@@ -6,7 +6,6 @@ from pathlib import Path
 
 import daecore.setup.bootstrap.planning as planning
 from daecore import file_probe, term
-from daecore.setup import STEP_NAMES
 from daecore.setup.bootstrap.apply import apply_install
 from daecore.setup.bootstrap.planning import prepare_install
 from daecore.setup.bootstrap.types import (
@@ -218,7 +217,6 @@ def _run_install(opts: InstallOptions, *, flow, wizard=None) -> int:
             stream=sys.stdout,
         )
 
-    _print_install_context(opts)
     while True:
         plan = None
         try:
@@ -243,20 +241,21 @@ def _approve_and_apply(plan, *, flow, wizard):
                f"{term.count(len(plan.native_memory.selected), 'memory source')}",
     )
     if wizard is None:
-        planning._print_install_plan(plan)
-    flow.stage(
-        'approval',
-        'Approval',
-        detail='--yes' if opts.yes else 'interactive confirmation',
-    )
+        from daecore.setup.bootstrap.review import print_review
+
+        print_review(plan)
+    flow.stage('approval', 'Approve setup')
     approved, approval_rc = (wizard.approve(plan) if wizard is not None
                              else planning._approve_install_plan(plan))
     if not approved:
-        flow.finish('interrupted', detail='operator approval not granted')
+        # Nothing is written before approval: a no cancels, and no terminal to ask on does not finish.
+        if approval_rc == 2:
+            flow.finish('failed', title='Setup did not finish', detail='nothing changed')
+        else:
+            flow.finish('interrupted', detail='nothing changed')
         return approval_rc
-    flow.approval_granted(
-        detail='--yes approval recorded' if opts.yes else 'interactive approval granted',
-    )
+    flow.approval_granted(detail='approved by --yes' if opts.yes else 'you approved the review' if wizard is not None
+                          else 'you answered yes')
     result = apply_install(plan, flow=flow, **({'on_step': wizard.step} if wizard is not None else {}))
     if wizard is not None:
         wizard.result = result
@@ -264,21 +263,3 @@ def _approve_and_apply(plan, *, flow, wizard):
         from daecore.setup.bootstrap.receipt import render_completion
         render_completion(plan, result, outcome_shown=True)
     return result.exit_code
-
-
-
-def _print_install_context(opts: InstallOptions) -> None:
-    rows = [
-        ('scope', 'this user account'),
-        ('steps', ', '.join(s for s in STEP_NAMES if s not in opts.skip)),
-    ]
-    if opts.skip:
-        rows.append(('skipping', ', '.join(sorted(opts.skip))))
-    term.panel('Context', rows, stream=sys.stdout)
-    # `language:` substring is load-bearing for the default-language disclosure.
-    term.step(
-        'info',
-        'language: English-focused retrieval by default',
-        detail='Gemma embeddings + Ettin reranking; retrieval quality is qualified on English',
-        stream=sys.stdout,
-    )

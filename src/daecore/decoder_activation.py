@@ -10,7 +10,8 @@ from daecore.document_extraction.level import RuntimeLevel, bind_decoder, instal
 from daecore.paths import home
 from daecore.relay_support.runtime_selection import read_runtime_pointer
 
-_PAUSED = 'Reading PDF, Word, PowerPoint and HTML files is paused. Run daecore doctor for details.'
+_PAUSED = 'reading PDF, Word, PowerPoint and HTML files is paused'
+_DETAILS = '`daecore doctor` for details'
 _FAILURES = (OSError, RuntimeError, ValueError, ImportError, AttributeError)
 
 
@@ -65,14 +66,14 @@ def activate_selected(*, daemon, runtime=None, first=False):
             except _FAILURES as error:
                 if store is not None and (first or daemon):
                     store.check(None, force=True)
-                note = f'{_PAUSED} ({error})'
+                note = f'{_PAUSED} ({error}); {_DETAILS}'
                 return store, None
 
         store, program = prepare()
         if store is not None or daemon:
             stack.enter_context(bind_decoder(store, program, daemon=daemon, prepare=prepare, force=first))
             if not daemon and store.observed().state != 'held' and note is None:
-                note = _PAUSED
+                note = f'{_PAUSED}; {_DETAILS}'
         yield note
 
 

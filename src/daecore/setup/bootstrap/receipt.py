@@ -9,6 +9,41 @@ from daecore.setup.bootstrap.types import BLOCKED_BY_PREREQUISITE, BLOCKED_BY_RE
 _PROBLEMS = {'advisory', 'unfinished', 'failed', 'blocked', 'skipped'}
 
 
+def waits_on_another(step) -> bool:
+    """Whether ``step`` never started because an earlier step did not finish: such steps share one row."""
+    return step.status == 'blocked' and step.note.startswith((BLOCKED_BY_PREREQUISITE, BLOCKED_BY_READINESS))
+
+
+def step_row(step) -> tuple[str, str, str | None, tuple[str, ...]] | None:
+    """How setup shows one step's result: ``(status, label, detail, beneath)``, or None for a clean diagnosis
+    and for a step that joins the ``Not started`` row. A step held back for another reason keeps its own row.
+    A note of several lines, such as the final check's problems, keeps its first line beside the label and the
+    rest beneath it."""
+    problem = step.status in _PROBLEMS
+    if (step.name == 'doctor' and not problem) or waits_on_another(step):
+        return None
+    mark = 'skip' if step.status == 'blocked' else 'warn' if problem else 'ok'
+    detail, *beneath = (step.note or 'did not complete').split('\n') if problem else (None,)
+    return 'fail' if step.status == 'failed' else mark, STEP_LABELS.get(step.name, step.name), detail, tuple(beneath)
+
+
+def show_step_row(row, *, stream=None) -> None:
+    """Write one :func:`step_row`: the row, then each line beneath it, a fix on its own ``fix:`` line."""
+    status, label, detail, beneath = row
+    term.step(status, label, detail=detail, persistent=True, stream=stream)
+    for line in beneath:
+        if line.startswith('fix: '):
+            term.fix_hint(line.removeprefix('fix: '), stream=stream)
+        else:
+            term.paragraph(line, indent=4, copy=True, stream=stream)
+
+
+def show_not_started(steps, *, stream=None) -> None:
+    """Write the one row that names every step that never started because an earlier one did not finish."""
+    if waiting := ', '.join(STEP_LABELS.get(step.name, step.name) for step in steps if waits_on_another(step)):
+        term.step('skip', 'Not started', detail=waiting, persistent=True, stream=stream)
+
+
 def _ready(result) -> bool:
     return result.exit_code == 0 and result.readiness is not None and result.readiness.verified
 
@@ -83,21 +118,10 @@ def render_completion(plan, result, *, outcome_shown=False, started=None, stream
 
             home = active_home()
         with term.lifecycle(f'Setting up {home}', stream=stream, started=started) as flow:
-            waiting = []
             for step in result.steps:
-                problem = step.status in _PROBLEMS
-                if step.name == 'doctor' and not problem:
-                    continue  # a clean diagnosis needs no row of its own
-                label = STEP_LABELS.get(step.name, step.name)
-                if step.status == 'blocked' and step.note.startswith((BLOCKED_BY_PREREQUISITE, BLOCKED_BY_READINESS)):
-                    waiting.append(label)
-                    continue
-                mark = 'skip' if step.status == 'blocked' else 'warn' if problem else 'ok'
-                term.step('fail' if step.status == 'failed' else mark, label,
-                          detail=(step.note or 'did not complete') if problem else None,
-                          persistent=True, stream=stream)
-            if waiting:
-                term.step('skip', 'Not started', detail=', '.join(waiting), persistent=True, stream=stream)
+                if row := step_row(step):
+                    show_step_row(row, stream=stream)
+            show_not_started(result.steps, stream=stream)
             close_flow(plan, result, flow, stream=stream)
     if not _ready(result):
         if result.readiness and result.readiness.retry_command:

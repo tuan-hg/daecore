@@ -539,6 +539,77 @@ def test_cli_releases_the_prepared_sources_when_approval_or_display_stops(
     assert install_commands["calls"] == []
 
 
+@pytest.mark.parametrize("terminal", [True, False])
+def test_text_setup_shows_one_review_then_a_no_or_a_missing_terminal_changes_nothing(
+    corpus, install_commands, capsys, monkeypatch, terminal
+):
+    import sys
+
+    def answer(*_args):
+        assert terminal, "setup asked a question with no terminal to answer it"
+        return "n"
+
+    from daecore.setup import hosts
+
+    real_sandboxes = hosts.host_sandboxes
+    # Codex's sandbox exists only on Windows.
+    monkeypatch.setattr(hosts, "host_sandboxes", lambda names, **_kwargs: real_sandboxes(names, platform="nt"))
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: terminal)
+    monkeypatch.setattr("builtins.input", answer)
+    code = install.run_install(intent(corpus, install_commands["commands"], yes=False))
+    out, err = capsys.readouterr()
+    rows = [" ".join(line.split()) for line in out.splitlines()]
+    # The wizard's summary, with the language its Device page names.
+    assert any(row.startswith("Agents Codex CLI") for row in rows), out
+    assert "Language English-focused search" in rows
+    assert sum(row.startswith("Folder ") for row in rows) == 1
+    # Access the person never granted is named before they approve.
+    sandbox = rows.index("Codex sandbox")
+    assert "CodexSandboxUsers group, which can read the Daecore folder" in rows[sandbox + 1]
+    assert "Nothing changed" in rows
+    if terminal:
+        assert code == 1
+        assert "Set up Daecore on this device?" in err
+        assert any("Cancelled" in row for row in rows), out
+    else:
+        assert code == 2
+        # The refusal is said once, by its own row, and setup did not finish.
+        assert (out + err).count("pass --yes") == 1 and "Not approved" in err
+        assert any("Setup did not finish" in row for row in rows), out
+    assert install_commands["calls"] == []
+
+
+def test_text_setup_names_every_step_a_failure_kept_from_starting_in_one_row(
+    corpus, install_commands, capsys, monkeypatch
+):
+    monkeypatch.setenv("NO_COLOR", "1")
+    install_commands["models"] = 1
+    assert install.run_install(intent(corpus, install_commands["commands"])) == 1
+    out = capsys.readouterr().out
+    waiting = [line for line in out.splitlines() if "Not started" in line]
+    assert len(waiting) == 1, out
+    assert "Agent configuration" in waiting[0] and "Full diagnostics" in waiting[0]
+    assert "blocked by prerequisite" not in out
+
+
+def test_receipt_puts_the_final_checks_problems_and_fixes_beneath_its_row(tmp_path):
+    from types import SimpleNamespace
+
+    from daecore.setup.bootstrap.receipt import render_completion
+    from daecore.setup.bootstrap.types import InstallResult, StepResult
+
+    note = "26 passed, 1 failed\nBackups and restore: There is no verified automatic backup.\nfix: Run daecore status -v."
+    result = InstallResult(1, steps=(StepResult("models", "ok"), StepResult("doctor", "failed", 1, note)))
+    stream = io.StringIO()
+    render_completion(SimpleNamespace(), result, stream=stream, home=tmp_path)
+    lines = stream.getvalue().splitlines()
+    row = next(index for index, line in enumerate(lines) if "Full diagnostics" in line)
+    assert "26 passed, 1 failed" in lines[row]
+    assert lines[row + 1] == "    Backups and restore: There is no verified automatic backup."
+    assert lines[row + 2].startswith("    ") and lines[row + 2].split() == ["fix:", "Run", "daecore", "status", "-v."]
+
+
 @pytest.mark.parametrize("failed", ["models", "refresh", "doctor"])
 def test_required_command_failure_is_never_reported_as_ready(corpus, install_commands, failed):
     install_commands[failed] = 1

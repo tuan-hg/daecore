@@ -6,6 +6,7 @@ import sys
 from daecore import envconf, term
 from daecore.paths import home
 from daecore.setup.bootstrap.types import (
+    STEP_LABELS,
     InstallOptions,
     InstallReadiness,
     McpReadinessProbe,
@@ -289,8 +290,8 @@ def _verify_install_readiness(
             False,
             exit_codes.PARTIAL,
             (
-                f'requested skips: {", ".join(skipped)}'
-                + (f'; blocked dependants: {", ".join(blocked)}' if blocked else '')
+                f'you skipped {", ".join(skipped)}'
+                + (f'; not checked: {", ".join(STEP_LABELS.get(name, name) for name in blocked)}' if blocked else '')
             ),
             _install_retry_command(opts, complete=True),
         )

@@ -31,26 +31,30 @@ def resolve_setup_plan(
     connected: bool = False,
     setup_config=None,
     select_hosts=None,
+    shows_review: bool = False,
 ) -> ResolvedSetupPlan | int:
     """Resolve and preflight the complete setup plan without applying it.
 
     The integer return values are terminal resolution outcomes (usage,
     cancellation, or failed preflight). A returned ``ResolvedSetupPlan`` is
-    the only object accepted by the approval and apply phases.
+    the only object accepted by the approval and apply phases. A caller that
+    ``shows_review`` prints its own review of the plan, so planning prints no
+    rows of its own beyond a refusal.
     """
     return _PlanResolution(
-        opts, flow=flow, connected=connected, select_hosts=select_hosts,
+        opts, flow=flow, connected=connected, select_hosts=select_hosts, shows_review=shows_review,
     ).resolve(setup_config)
 
 
 class _PlanResolution:
     """Ordered planning phases with one selection and presentation context."""
 
-    def __init__(self, opts: CliOptions, *, flow, connected, select_hosts):
+    def __init__(self, opts: CliOptions, *, flow, connected, select_hosts, shows_review=False):
         self.opts = opts
         self.flow = flow
         self.connected = connected
         self.select_hosts = select_hosts
+        self.shows_review = shows_review
 
     def resolve(self, setup_config):
         if setup_config is None:
@@ -89,10 +93,11 @@ class _PlanResolution:
             return preflight
         advisory = _cursor_node_advisory(plans)
         advisories = (advisory,) if advisory else ()
-        for detail in advisories:
-            term.step('warn', 'Grok Build session prerequisite', detail=detail, persistent=True, stream=sys.stdout)
-        for label, detail in _host_sandbox_notes(plans):
-            term.step('info', label, detail=detail, persistent=True, stream=sys.stdout)
+        if not self.shows_review:
+            for detail in advisories:
+                term.step('warn', 'Grok Build session prerequisite', detail=detail, persistent=True, stream=sys.stdout)
+            for label, detail in host_sandbox_notes(plans):
+                term.step('info', label, detail=detail, persistent=True, stream=sys.stdout)
 
         if self.opts.check:
             return ResolvedSetupPlan(
@@ -257,8 +262,9 @@ class _PlanResolution:
                 detail=f'{term.count(write_count, "host write")}; relay='
                        f'{"publish" if relay_plan.needs_write else "current"}',
             )
-        print_plan_summary(plans, connected=self.connected or self.flow is not None)
-        print_dependency_plan(relay_plan)
+        if not self.shows_review:
+            print_plan_summary(plans, connected=self.connected or self.flow is not None)
+            print_dependency_plan(relay_plan)
 
         if relay_plan.error and relay_dependent_items:
             hosts = ', '.join(sorted({hp.host for hp, _ in relay_dependent_items}))
@@ -474,29 +480,27 @@ def _cursor_node_advisory(plans: list[HostPlan]) -> str | None:
 
 
 
-def _host_sandbox_notes(
+def host_sandbox_notes(
     plans: list[HostPlan],
     *,
     platform: str = os.name,
 ) -> list[tuple[str, str]]:
-    """One line per selected host whose sandbox this platform recognises.
+    """One ``(label, note)`` per selected host whose sandbox this platform recognises.
 
     A host that runs commands under its own sandbox account reaches the
-    daemon through the read grant that account holds on the Daecore home.
-    Health and Doctor report that grant as the host's sandbox once the host
-    is managed, so setup says so here rather than leaving the operator to
-    find a grant they never made.
+    daemon through the read access that account holds on the Daecore home.
+    Health and Doctor report that access as the host's sandbox once the host
+    is managed, so setup says so rather than leaving the operator to find
+    access they never granted.
     """
     from .hosts import host_sandboxes
 
     selected = [plan.host for plan in plans if plan.enabled]
     return [
         (
-            sandbox.label.lower(),
-            f'commands run inside the {sandbox.label} use the local '
-            f'{sandbox.principal} group; a read grant it holds on the Daecore '
-            'home is reported by health and Doctor as that sandbox, not as '
-            'exposure',
+            sandbox.label,
+            f'Commands run inside the {sandbox.label} use the local {sandbox.principal} group, which can read '
+            f'the Daecore folder. Health and Doctor report that access as the {sandbox.label}, not as exposure.',
         )
         for sandbox in host_sandboxes(selected, platform=platform)
     ]

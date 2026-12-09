@@ -186,12 +186,8 @@ def _resolve_native_memory_plan(
         supported = ', '.join(
             provider.display_name for provider in NATIVE_MEMORY_PROVIDERS
         )
-        term.step(
-            'skip',
-            'Agent memory',
-            detail=f'no supported agent memory detected for {supported}',
-            stream=sys.stdout,
-        )
+        # Nothing to connect is no problem; the review's Agent memory row says so.
+        term.step('info', 'Agent memory', detail=f'none found for {supported}', stream=sys.stdout)
         return NativeMemoryPlan()
 
     _print_native_memory_sources(sources)

@@ -120,6 +120,8 @@ def _resolve_setup_plan(opts: InstallOptions, *, select_hosts=None) -> tuple[Any
             connected=True,
             setup_config=setup_config,
             select_hosts=select_hosts,
+            # Setup shows the plan in its own review, the wizard's page or the text path's summary.
+            shows_review=True,
         )
         if isinstance(resolved, int):
             if resolved == 130:
@@ -132,91 +134,25 @@ def _resolve_setup_plan(opts: InstallOptions, *, select_hosts=None) -> tuple[Any
         return None, term.reason(exc)
 
 
-
-
-def _print_install_plan(plan: InstallPlan) -> None:
-    """Render the frozen choices, blast-radius ceilings, and postconditions."""
-    selected_sources = plan.native_memory.selected
-    frozen_workspace_configs = (
-        dict(plan.refresh.workspace_configs)
-        if plan.refresh is not None and plan.refresh.workspace_configs
-        else {}
-    )
-    source_ceiling = sum(
-        len(config.selection.files) for config in frozen_workspace_configs.values()
-        if config is not None
-    )
-    rows: list[tuple[str, str]] = [
-        ('steps', ' -> '.join(plan.nodes) if plan.nodes else '(none)'),
-        (
-            'models',
-            f'{plan.runtime_config.config.embedder_model} / '
-            f'{plan.runtime_config.config.reranker_model}',
-        ),
-        (
-            'source ceiling',
-            term.count(source_ceiling, 'approved file'),
-        ),
-        ('hosts', ', '.join(plan.setup_hosts) if plan.setup_hosts else '(none)'),
-        (
-            'host actions',
-            term.count(plan.setup.write_count, 'file')
-            if plan.setup is not None
-            else '(none)',
-        ),
-        ('scope', 'user'),
-        (
-            'execution profile',
-            # The preflight stage already showed the full notice; a table
-            # cell gets its lead sentence so one row cannot swallow the
-            # approval table.
-            (
-                plan.accelerator.notice
-                or plan.accelerator.label or 'unavailable'
-            ).partition('. ')[0],
-        ),
-        ('external memory', term.count(len(selected_sources), 'selected source')),
-        ('workspace repair', plan.refresh.detail if plan.refresh is not None else '(skipped)'),
-        (
-            'template policy',
-            'restore marked content; approve displayed unmarked replacements'
-            if plan.options.refresh_templates
-            else 'restore marked content; keep unmarked content for review',
-        ),
-        ('postconditions', 'Daecore start, then MCP initialize/tools/health, then doctor'),
-    ]
-    if plan.fs.finding is not None:
-        rows.append(('filesystem advisory', f'acknowledge {plan.fs.finding.kind}'))
-    if plan.orphan_manifest is not None:
-        rows.append(('recovery bundle', 'retain marker until readiness is verified'))
-    term.panel('Resolved plan', rows, stream=sys.stdout)
-    if lines := install_review(plan):
-        term.section('Document review', stream=sys.stdout)
-        for line in lines:
-            term.paragraph(line, stream=sys.stdout)
-
-
 def _approve_install_plan(plan: InstallPlan) -> tuple[bool, int]:
-    """Approve the frozen install intent; source selection has already occurred."""
+    """Ask setup's one question beneath its review. With no terminal and no `--yes`, the refusal names the flag;
+    it exits 2, and answering no exits 1."""
     from daecore.approval import ApprovalStatus, approve_binary
 
+    if not plan.options.yes:
+        term.emit_line('', stream=sys.stderr)  # The question stands apart from the review above it.
     decision = approve_binary(
-        prompt='Apply this resolved install plan?',
+        prompt='Set up Daecore on this device?',
         assume_yes=plan.options.yes,
         dry_run=False,
         stream=sys.stderr,
     )
     if decision.approved:
         return True, 0
-    if decision.detail:
-        term.step(
-            'fail',
-            'Install approval refused',
-            detail=decision.detail,
-            stream=sys.stderr,
-        )
-    term.cancelled('the install plan was not applied', stream=sys.stderr)
-    return False, 2 if decision.status == ApprovalStatus.REFUSED else 1
+    if decision.status == ApprovalStatus.REFUSED:
+        term.step('fail', 'Not approved', detail=decision.detail, stream=sys.stderr)
+        return False, 2
+    return False, 1
 
 
 def _resolve_acceleration_plan() -> AcceleratorInstallPlan:

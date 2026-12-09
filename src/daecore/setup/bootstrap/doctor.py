@@ -45,8 +45,10 @@ def _inspect(config):
     for area in result.areas:
         for check in area.checks:
             if check.verdict in {DoctorVerdict.ATTENTION, DoctorVerdict.FAILED}:
-                notes.append(f'{check.name}: {check.message or message_for_reason(check.reason_code)}'
-                             + (f' {check.action}' if check.action else ''))
+                # One line for the problem and one for its fix, which the receipt shows beneath its row.
+                notes.append(f'{check.name}: {check.message or message_for_reason(check.reason_code)}')
+                if check.action:
+                    notes.append(f'fix: {check.action}')
     return StepResult('doctor', status, int(failed), '\n'.join(notes))
 
 

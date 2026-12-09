@@ -866,7 +866,7 @@ def test_plan_discloses_the_selected_hosts_current_platform_sandbox(
     expected = os.name == 'nt' and 'codex' in selected
     assert ('CodexSandboxUsers' in output) is expected
     if expected:
-        assert 'codex sandbox' in output
+        assert 'Codex sandbox' in output
         assert 'not as exposure' in output
 
 

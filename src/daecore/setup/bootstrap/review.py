@@ -5,9 +5,14 @@ person would not expect in full, and every file the setup changes.
 """
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 
 from daecore import term
+
+# How Daecore searches, named where setup says how it will run: the wizard's Device page and the text path's
+# review.
+LANGUAGE = ('Language', 'English-focused search')
 
 
 @dataclass(frozen=True)
@@ -23,6 +28,7 @@ class SetupReview:
 def setup_review(plan) -> SetupReview:
     """The review of ``plan``: a short summary, everything unusual in full, and every file."""
     from daecore.paths import home
+    from daecore.setup._planning import host_sandbox_notes
     from daecore.setup.bootstrap.planning import install_review
     from daecore.setup.hosts import HOST_INTEGRATIONS
     from daecore.setup.merge.types import MergeAction
@@ -43,6 +49,7 @@ def setup_review(plan) -> SetupReview:
         details.append(f'Search: {plan.accelerator.label or "Skipped"}\n{plan.accelerator.notice}')
     if plan.setup is not None:
         attention.extend(plan.setup.advisories)
+        attention.extend(f'{label}\n{note}' for label, note in host_sandbox_notes(plan.setup.host_plans))
         for host in plan.setup.host_plans:
             if not host.enabled:
                 continue
@@ -102,4 +109,18 @@ def setup_review(plan) -> SetupReview:
     return SetupReview(summary, tuple(attention), tuple(details))
 
 
-__all__ = ['SetupReview', 'setup_review']
+def print_review(plan) -> None:
+    """The text path's review: the wizard's summary, with the language its Device page names, then each unusual
+    item in full. The wizard lists every file behind a key; this path has no key, so it shows what the wizard
+    shows before that key is pressed."""
+    review = setup_review(plan)
+    dot = term.glyph('·', sys.stdout)
+    rows = [(label, f'{value} {dot} {aside}' if aside else value) for label, value, aside in review.summary]
+    term.panel('', [*rows, LANGUAGE], stream=sys.stdout)
+    for paragraph in review.attention:
+        term.emit_line('', stream=sys.stdout)
+        for line in paragraph.split('\n'):
+            term.paragraph(line, indent=2, copy=True, stream=sys.stdout)
+
+
+__all__ = ['LANGUAGE', 'SetupReview', 'print_review', 'setup_review']

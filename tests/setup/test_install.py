@@ -189,10 +189,10 @@ class OrchestratorTests:
         # Requested skips remain durable exceptions even though routine success
         # receipts are folded into the live row.
         assert [name for name, _args, _kwargs in install_commands["calls"]] == ["models"]
-        for step_name in ("refresh", "doctor"):
+        for label in ("Workspace indexes", "Full diagnostics"):
             # '—' on a UTF-8 stream, '--' on the ASCII tier.
-            assert re.search(rf"{step_name} (—|--) --skip flag", out), step_name
-        assert "live readiness withheld by requested skip:" in out
+            assert re.search(rf"{label} (—|--) skipped with --skip", out), label
+        assert "not checked, because you skipped" in out
         assert "blocked by prerequisite: doctor" not in out
 
     def test_install_refuses_selected_host_planning_error_before_approval(
@@ -476,7 +476,9 @@ class OrchestratorTests:
             if path.is_file()
         }
         assert second_state == first_state
-        assert "nothing to do" in out2
+        # The review says nothing changes: its Agents row carries no file count.
+        agents = next(line for line in out2.splitlines() if line.strip().startswith("Agents"))
+        assert "to change" not in agents, agents
 
 
 

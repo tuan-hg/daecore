@@ -98,12 +98,8 @@ def apply_hosts(
     from daecore.setup.cli import apply_setup_plan
 
     if not plan.has_actions:
-        term.step(
-            'skip',
-            'Host setup',
-            detail='already current; nothing to do',
-            stream=sys.stdout,
-        )
+        # Nothing to change is a success, so it stays quiet like every finished step.
+        term.step('info', 'Agent configuration', detail='already current', stream=sys.stdout)
         # NOOP host artifacts remain required postconditions. The shared
         # apply boundary revalidates their frozen preimages without writing.
         return apply_setup_plan(
@@ -147,7 +143,7 @@ def apply_refresh(
         term.step('fail', 'Workspace repair unavailable', detail=plan.detail, stream=sys.stderr)
         return 1
     if plan.action == 'no-work':
-        term.step('skip', 'Workspace repair', detail=plan.detail, stream=sys.stdout)
+        term.step('info', 'Workspace indexes', detail=plan.detail, stream=sys.stdout)
         return 0
     if plan.frozen_inputs is not None:
         try:
