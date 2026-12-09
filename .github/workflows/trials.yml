@@ -249,6 +249,11 @@ jobs:
           python -m pip install --require-hashes -r .github/release-tools.lock
       - name: Build and verify the release pair
         run: python scripts/build_release.py
+      - name: Probe the start broker
+        # Inside a Job Object, as every step here is, setup starts the service
+        # through a WMI request. This shows that request's own output and runs
+        # the product's start path with a harmless child in place of the service.
+        run: python .github/trial-tools/windows_start_broker_probe.py
       - name: Watch the stacks of the verifier's processes
         # A first start that never becomes ready logs nothing. Every 40 seconds
         # this writes the Python and native stacks of each process the verifier
