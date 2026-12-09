@@ -482,9 +482,9 @@ whole, including an oversized historical body alone. That whole-body behavior
 still needs qualification through each installed host: server byte checks do not
 prove what a host delivers to its model.
 
-Cancellation and permanent-forget decisions survive a supported restore, each
-under its own rules. A device transfer applies the receiving device's own
-decisions and carries none from the exporting device. These decisions cancel
+Cancellations and erasures survive a supported restore, each under its own
+rules. A device transfer applies the receiving device's own and carries none
+from the exporting device. They cancel
 saved instances, not all future statements with identical wording. Recovery
 publishes the exact source snapshot it checked, then an ordinary refresh can see
 later edits. See [storage and recovery](../architecture/storage.md).

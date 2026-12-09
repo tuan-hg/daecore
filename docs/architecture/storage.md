@@ -370,7 +370,7 @@ report anything still pointing at it.
 `daecore memory export [FOLDER]` reads the store in one transaction and stages
 the selected records, events and corrections under the exporting device's key.
 After you review exact counts and approve, the writer encrypts the file in the
-destination folder, checks for intervening forget decisions and publishes
+destination folder, checks for erasures made meanwhile and publishes
 without overwriting an existing file before displaying the six-word code.
 
 - **What transfers:** saved memories keep their identities, history, repeat
@@ -395,7 +395,7 @@ authenticates the final chunk, validates counts and references and stages
 members in `work/import-<export_id>/payload/state.enc`. The approval screen
 lists the exporting device, export time, memories to add, required and free
 space, exact matches already present, memories skipped because their correction
-history cannot be separated, memories withheld by local forget decisions and
+history cannot be separated, memories withheld because this device erased them and
 links left out. Exact matches keep their local state and history with one
 arrival audit per export file, repeating the same import adds no duplicate
 entry, and an interrupted attempt can restart from the original file.

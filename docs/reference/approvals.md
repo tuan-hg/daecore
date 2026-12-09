@@ -162,8 +162,9 @@ it combined with `--yes`.
   uses temporary scratch.
 - Applying rechecks the relevant source and destination state.
 
-[Erasing memory](../erasure.md) has its own typed confirmation and undo
-window. Neither a saved filter nor a successful preview is approval to erase.
+[Erasing memory](../erasure.md) asks before it schedules erasure and keeps a
+24-hour undo window. Neither a saved filter nor a successful preview is approval
+to erase.
 
 ## Source connections
 
