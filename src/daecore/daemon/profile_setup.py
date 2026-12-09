@@ -30,13 +30,15 @@ def configure_accelerator(mode: str, *, expected_profile: str | None = None,
     except ValueError:
         title = 'Choosing acceleration for this device'
     try:
-        with term.lifecycle(title, stream=sys.stdout) as flow:
+        with term.lifecycle(title, stream=sys.stdout, verdicts={'failed': 'Acceleration change did not finish'}) as flow:
             try:
                 return _configure(mode, lock, flow, expected_profile=expected_profile,
                                   requested_source=requested_source)
             except (OSError, ValueError, RuntimeError) as exc:
-                term.step('fail', 'Acceleration setup stopped', detail=str(exc), stream=sys.stderr)
-                flow.finish('failed', detail='see the reported failure before retrying')
+                # The cause is told once, on its row; it can follow a committed switch, so the verdict claims
+                # nothing about what stayed.
+                term.step('fail', 'Acceleration change stopped', detail=str(exc), stream=sys.stderr)
+                flow.finish('failed')
                 return 1
     finally:
         lock.release()
@@ -72,7 +74,8 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
         intent_error = runtime_change.reconcile_assurance_intents(source='setup')
         if intent_error is not None:
             raise RuntimeError(f'acceleration health registration failed: {intent_error}')
-        flow.finish('complete', detail=f'{resolution.profile.label} is already configured and verified')
+        flow.finish('complete', title='No change needed',
+                    detail=f'{resolution.profile.label} is already configured and verified')
         return 0
 
     flow.stage('preflight', 'Verifying the installed package', detail='the Daecore release will stay the same')
@@ -123,7 +126,7 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
 
         outcome = activation.run_update_transition(request, update_lock=lock, notify=notify)
         if outcome.status != 'committed':
-            term.step('fail', 'Acceleration change did not finish', detail=outcome.detail, stream=sys.stderr)
+            term.step('fail', 'The runtime change failed', detail=outcome.detail, stream=sys.stderr)
             term.fix_hint(f'daecore setup --accelerator {mode}', stream=sys.stderr)
             flow.finish('failed', detail='previous runtime restored' if outcome.status == 'failed-restored'
                         else 'the recovery result above describes what remains')
@@ -140,5 +143,6 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
         intent_error = runtime_change.reconcile_assurance_intents(source='setup')
         if intent_error is not None:
             raise RuntimeError(f'acceleration is active, but its health registration failed: {intent_error}')
-        flow.finish('complete', detail=f'{resolution.profile.label} configured · Daecore {snapshot.version} retained')
+        flow.finish('complete', title='Acceleration changed',
+                    detail=f'{resolution.profile.label} configured; Daecore {snapshot.version} kept')
         return 0

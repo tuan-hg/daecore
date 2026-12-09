@@ -94,7 +94,9 @@ def environment(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('outcome', ['committed', 'failed-restored', 'restoration-failed', 'committed-incomplete'])
-def test_same_release_uses_transaction_and_reports_recovery(environment, monkeypatch, outcome):
+def test_same_release_uses_transaction_and_reports_recovery(environment, monkeypatch, capsys, outcome):
+    from tests.term.shape import closing_verdicts
+
     prior, current, receipt = environment
     requests = []
     def transition(request, **kwargs):
@@ -117,6 +119,16 @@ def test_same_release_uses_transaction_and_reports_recovery(environment, monkeyp
     assert result == (0 if outcome == 'committed' else 1)
     if outcome != 'committed':
         assert receipt[0] == prior
+    # The verdict names the change; a failure is told on its row and the verdict says what remains.
+    captured = capsys.readouterr()
+    verdict = closing_verdicts(captured.out)
+    if outcome == 'committed':
+        assert len(verdict) == 1 and verdict[0].startswith('Acceleration changed — ')
+    else:
+        assert '✗ The runtime change failed — transaction evidence' in captured.err
+        assert verdict == ['Acceleration change did not finish — ' + (
+            'Previous runtime restored' if outcome == 'failed-restored'
+            else 'The recovery result above describes what remains')]
 
 
 def test_pending_recovery_failure_prevents_a_fresh_candidate(environment, monkeypatch, capsys):
