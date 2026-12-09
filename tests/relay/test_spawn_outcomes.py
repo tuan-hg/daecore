@@ -442,15 +442,64 @@ def test_seed_launcher_is_preserved_and_started_without_a_window(relay, monkeypa
         assert kwargs['creationflags'] & subprocess.CREATE_NEW_PROCESS_GROUP
 
 
-def test_broker_timeout_does_not_authorize_a_second_creation(relay, monkeypatch, tmp_path):
+def _spawn_requests(relay):
+    return sorted((relay.daecore_home() / 'relay').glob('.daemon-spawn-*.json'))
+
+
+@pytest.mark.parametrize('stop', ['timeout', 'exit code 1'])
+def test_a_stopped_start_request_no_broker_claimed_is_taken_back(relay, monkeypatch, tmp_path, stop):
+    monkeypatch.setattr(relay, 'find_executable', lambda name, **_k: str(tmp_path / 'powershell.exe') if name == 'powershell.exe' else str(tmp_path / name))
+    sent = []
+
+    def stopped(args, **_kwargs):
+        sent.extend(_spawn_requests(relay))
+        if stop == 'timeout':
+            raise subprocess.TimeoutExpired(args, 10)
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(subprocess, 'run', stopped)
+    with pytest.raises(relay.SpawnRequestWithdrawn, match='taken back and nothing was started') as raised:
+        relay._spawn_via_windows_broker(['daemon', 'serve'], env={}, cwd=None, boot_log_path=None)
+    assert ('within 10 seconds' if stop == 'timeout' else 'exit code 1') in str(raised.value)
+    assert len(sent) == 1 and _spawn_requests(relay) == []
+    # A broker that Windows creates after all finds nothing to claim, so it starts nothing.
+    monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: pytest.fail('a withdrawn request started a process'))
+    assert relay._run_daemon_spawn_broker(sent[0]) == 2
+
+
+def test_a_stopped_start_request_a_broker_claimed_first_is_not_started_twice(relay, monkeypatch, tmp_path):
     monkeypatch.setattr(relay, 'find_executable', lambda name, **_k: str(tmp_path / 'powershell.exe') if name == 'powershell.exe' else str(tmp_path / name))
 
-    def timeout(*args, **kwargs):
-        raise subprocess.TimeoutExpired(args[0], 10)
+    def claimed_then_timeout(args, **_kwargs):
+        [request] = _spawn_requests(relay)
+        os.replace(request, relay._claimed_spawn_request_path(request))
+        raise subprocess.TimeoutExpired(args, 10)
 
-    monkeypatch.setattr(subprocess, 'run', timeout)
+    monkeypatch.setattr(subprocess, 'run', claimed_then_timeout)
     accepted, process = relay._spawn_via_windows_broker(
         ['daemon', 'serve'], env={}, cwd=None, boot_log_path=None,
     )
+    # The broker is starting the service where this process cannot watch it: wait, never start another.
     assert accepted and process is None
-    assert list((relay.daecore_home() / 'relay').glob('.daemon-spawn-*.json'))
+
+
+def test_a_relay_notes_a_withdrawn_start_and_tries_its_next_command(relay, monkeypatch, capsys):
+    monkeypatch.setattr(relay, '_spawn_turn', lambda *_a, **_k: 'lead')
+    monkeypatch.setattr(relay, 'select_runtime', lambda _home: None)
+    monkeypatch.setattr(relay, '_daecore_serve_commands',
+                        lambda _selection: [[relay.sys.executable, 'first'], [relay.sys.executable, 'second']])
+    monkeypatch.setattr(relay, '_local_daemon_identity', lambda *_a: False)
+    tried = []
+
+    def spawn(cmd, *, boot_log=None, **_kwargs):
+        tried.append(cmd[1])
+        if boot_log is not None:
+            boot_log.close()
+        if cmd[1] == 'first':
+            raise relay.SpawnRequestWithdrawn('Windows did not answer, so the request was taken back')
+        return False, None
+
+    monkeypatch.setattr(relay, 'spawn_daemon_process', spawn)
+    assert relay._spawn_elected_daemon('127.0.0.1', 1234, deadline=time.monotonic() + 60) is False
+    assert tried == ['first', 'second']
+    assert 'daecore relay: Windows did not answer, so the request was taken back' in capsys.readouterr().err

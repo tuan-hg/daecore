@@ -120,6 +120,28 @@ def test_job_broker_preparation_failure_is_a_clean_spawn_refusal(
     assert handle.closed
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='the spawn broker for a process inside a job exists only on Windows')
+def test_a_withdrawn_job_broker_request_reaches_the_caller(monkeypatch, tmp_path):
+    relay = load_relay("daecore_mcp_relay_job_withdrawn")
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    handle = (tmp_path / "daemon-boot.log").open("ab")
+    monkeypatch.setattr(relay, "_windows_process_in_job", lambda: True)
+    withdrawn = relay.SpawnRequestWithdrawn("Windows did not answer, so the request was taken back")
+    monkeypatch.setattr(
+        relay, "_spawn_via_windows_broker", lambda *_a, **_k: (_ for _ in ()).throw(withdrawn),
+    )
+
+    with pytest.raises(relay.SpawnRequestWithdrawn) as raised:
+        relay.spawn_daemon_process(
+            ["daemon", "serve"], env={"DAECORE_HOME": str(tmp_path)}, cwd=None, boot_log=handle,
+        )
+
+    # Setup shows this reason at once; nothing can start, so the start's reservation is released.
+    assert raised.value is withdrawn
+    assert handle.closed
+    assert not relay.pending_spawn_path(tmp_path).exists()
+
+
 def test_wmi_command_exposes_only_the_private_request_path(
     monkeypatch, tmp_path,
 ):
@@ -194,6 +216,7 @@ def test_broker_consumes_request_and_spawns_the_exact_child(
 
     assert relay._run_daemon_spawn_broker(request) == 0
     assert not request.exists(), "the environment-bearing request is one-shot"
+    assert not relay._claimed_spawn_request_path(request).exists()
     result = json.loads(
         relay._spawn_result_path(request).read_text(encoding="utf-8")
     )
@@ -210,6 +233,34 @@ def test_broker_consumes_request_and_spawns_the_exact_child(
         assert flags & subprocess.CREATE_NO_WINDOW
         assert flags & subprocess.CREATE_NEW_PROCESS_GROUP
 
+    attempt.close()
+
+
+def test_a_start_request_the_broker_claimed_cannot_be_taken_back(
+    monkeypatch, tmp_path,
+):
+    relay = load_relay("daecore_mcp_relay_claimed_request")
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    env = {"DAECORE_HOME": str(tmp_path)}
+    attempt = relay.DaemonSpawnAttempt(env)
+    attempt.reserve()
+    request = relay._write_spawn_request(
+        [sys.executable, "serve"], env=env, cwd=str(tmp_path), boot_log_path=None,
+    )
+    real_replace = os.replace
+    withdrawn = []
+
+    def claim_then_race(source, target):
+        real_replace(source, target)
+        if Path(source) == request:
+            # The starter's request times out just after the broker claimed it.
+            withdrawn.append(relay._withdraw_spawn_request(request))
+
+    monkeypatch.setattr(relay.os, "replace", claim_then_race)
+    monkeypatch.setattr(subprocess, "Popen", lambda *_a, **_k: SimpleNamespace(pid=17))
+
+    assert relay._run_daemon_spawn_broker(request) == 0
+    assert withdrawn == [False]
     attempt.close()
 
 

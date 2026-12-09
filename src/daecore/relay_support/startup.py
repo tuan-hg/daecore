@@ -483,6 +483,10 @@ def spawn_daemon_process(
                 attempt.close()
                 return False, None
             return True, attempt
+        except spawn_broker.SpawnRequestWithdrawn:
+            # Nothing can start from the request any more; the caller reports why.
+            attempt.close()
+            raise
         except OSError as exc:
             attempt.close()
             diagnostics.stderr_note(
@@ -676,11 +680,15 @@ def _spawn_elected_daemon(host: str, port: int, *, deadline: float) -> bool:
         if deadline - time.monotonic() <= 0:
             return False
         cmd = [*prefix, 'serve', '--host', host, '--port', str(port)]
-        accepted, process = spawn_daemon_process(
-            cmd, env=_relay_spawn_env(prefix), cwd=None,
-            boot_log=_open_daemon_boot_log(cmd),
-            startup_allowance_sec=max(spawn_records.SPAWN_RECOVERY_WAIT_SEC, deadline - time.monotonic()),
-        )
+        try:
+            accepted, process = spawn_daemon_process(
+                cmd, env=_relay_spawn_env(prefix), cwd=None,
+                boot_log=_open_daemon_boot_log(cmd),
+                startup_allowance_sec=max(spawn_records.SPAWN_RECOVERY_WAIT_SEC, deadline - time.monotonic()),
+            )
+        except spawn_broker.SpawnRequestWithdrawn as exc:
+            diagnostics.stderr_note(f'daecore relay: {diagnostics.exception_reason(exc)}', bounded=True)
+            continue
         if not accepted:
             continue
         try:

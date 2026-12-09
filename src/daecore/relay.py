@@ -5052,6 +5052,27 @@ def _spawn_result_path(request_path: Path) -> Path:
 
 
 
+def _claimed_spawn_request_path(request_path: Path) -> Path:
+    return request_path.with_name(f"{request_path.stem}-claimed.json")
+
+
+
+class SpawnRequestWithdrawn(OSError):
+    """Windows did not confirm a start request in time, and it was taken back before any broker claimed it."""
+
+
+
+def _withdraw_spawn_request(request: Path) -> bool:
+    """Take back a request no broker has claimed. True means nothing can start from it."""
+    try:
+        request.unlink()
+    except OSError:
+        # A broker renamed it first, or the outcome is unknown: the start may still happen.
+        return False
+    return True
+
+
+
 def _write_spawn_result(request_path: Path, *, pid: int | None) -> None:
     """Publish whether the outside-job broker created a daemon child."""
     result = _spawn_result_path(request_path)
@@ -5217,7 +5238,6 @@ def _spawn_via_windows_broker(
         request.unlink(missing_ok=True)
         return False, None
     command, broker_env = _spawn_broker_invocation(powershell, broker_command)
-    accepted = False
     try:
         completed = subprocess.run(
             command,
@@ -5229,25 +5249,29 @@ def _spawn_via_windows_broker(
             env=broker_env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        if completed.returncode == 3:
-            return False, None
-        accepted = True
-        if completed.returncode != 0:
-            return True, None
-        return _wait_spawn_broker_result(request)
     except subprocess.TimeoutExpired:
-        # The WMI request may have created a broker before its client timed
-        # out. Preserve the request and wait; a second launcher is unsafe.
-        accepted = True
-        return True, None
+        stopped = "Windows did not answer the request to start Daecore's service within 10 seconds"
     except OSError:
+        stopped = None
+    else:
+        if completed.returncode == 0:
+            return _wait_spawn_broker_result(request)
+        # Exit code 3 is WMI's refusal to create the broker.
+        stopped = (None if completed.returncode == 3 else
+                   f"PowerShell stopped with exit code {completed.returncode} while asking Windows "
+                   "to start Daecore's service")
+    if stopped is None:
+        # PowerShell never ran, or WMI refused: no broker exists that could claim the request.
+        try:
+            request.unlink(missing_ok=True)
+        except OSError:
+            pass
         return False, None
-    finally:
-        if not accepted:
-            try:
-                request.unlink(missing_ok=True)
-            except OSError:
-                pass
+    # WMI may still create the broker after PowerShell stopped. Taking the request back decides the
+    # race: a broker that renamed it first is starting the service, and a second start is unsafe.
+    if _withdraw_spawn_request(request):
+        raise SpawnRequestWithdrawn(f"{stopped}, so the request was taken back and nothing was started")
+    return True, None
 
 
 
@@ -5296,17 +5320,20 @@ def _parse_spawn_broker_request(raw, request_path):
 
 
 def _run_daemon_spawn_broker(request_path: Path) -> int:
-    """Consume one private request and start the daemon outside the host job."""
+    """Claim one private request and start the daemon outside the host job."""
     capture_handoffs()
     import subprocess
 
+    claimed = _claimed_spawn_request_path(request_path)
     try:
-        raw = request_path.read_bytes()
+        # Claim before reading: a starter whose request timed out takes back one no broker renamed.
+        os.replace(request_path, claimed)
+        raw = claimed.read_bytes()
     except OSError:
         return 2
     finally:
         try:
-            request_path.unlink(missing_ok=True)
+            claimed.unlink(missing_ok=True)
         except OSError:
             pass
     parsed = _parse_spawn_broker_request(raw, request_path)
@@ -5832,6 +5859,10 @@ def spawn_daemon_process(
                 attempt.close()
                 return False, None
             return True, attempt
+        except SpawnRequestWithdrawn:
+            # Nothing can start from the request any more; the caller reports why.
+            attempt.close()
+            raise
         except OSError as exc:
             attempt.close()
             stderr_note(
@@ -6025,11 +6056,15 @@ def _spawn_elected_daemon(host: str, port: int, *, deadline: float) -> bool:
         if deadline - time.monotonic() <= 0:
             return False
         cmd = [*prefix, 'serve', '--host', host, '--port', str(port)]
-        accepted, process = spawn_daemon_process(
-            cmd, env=_relay_spawn_env(prefix), cwd=None,
-            boot_log=_open_daemon_boot_log(cmd),
-            startup_allowance_sec=max(SPAWN_RECOVERY_WAIT_SEC, deadline - time.monotonic()),
-        )
+        try:
+            accepted, process = spawn_daemon_process(
+                cmd, env=_relay_spawn_env(prefix), cwd=None,
+                boot_log=_open_daemon_boot_log(cmd),
+                startup_allowance_sec=max(SPAWN_RECOVERY_WAIT_SEC, deadline - time.monotonic()),
+            )
+        except SpawnRequestWithdrawn as exc:
+            stderr_note(f'daecore relay: {exception_reason(exc)}', bounded=True)
+            continue
         if not accepted:
             continue
         try:
