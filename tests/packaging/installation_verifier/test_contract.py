@@ -140,6 +140,25 @@ def test_runner_admits_only_test_commands_without_replacing_the_launcher(
         assert not admitted()
 
 
+@pytest.mark.parametrize('budget', [None, 300])
+def test_a_start_budget_reaches_every_child_and_degrades_the_run(
+    box, tmp_path, monkeypatch, verify_installation, budget,
+):
+    observed = []
+    monkeypatch.setattr(runner.subprocess, 'run', lambda command, **kwargs: observed.append(kwargs['env'])
+                        or SimpleNamespace(returncode=0, stdout='', stderr=''))
+    drive = runner.Runner(box, _receipt(tmp_path, roles=box.roles()))
+    verify_installation._apply_start_budget(drive, budget)
+    assert drive.run('status').ok
+    expected = None if budget is None else str(budget)
+    assert observed[0].get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC') == observed[0].get('DAECORE_SPAWN_TIMEOUT') == expected
+    written = tmp_path / 'receipt.json'
+    steps = json.loads(written.read_text(encoding='utf-8'))['steps'] if written.exists() else []
+    # A run that waited longer than the product would proves less, so its receipt can never pass.
+    assert [step['status'] for step in steps if step['name'] == 'start_budget_override'] == (
+        [] if budget is None else [receipt.STATUS_DEGRADED])
+
+
 def test_background_child_uses_isolated_environment_and_is_reaped_on_failure(box, tmp_path):
     import time
 

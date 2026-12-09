@@ -301,7 +301,23 @@ def _argument_parser() -> argparse.ArgumentParser:
         default=5,
         help='Samples per warm measurement.',
     )
+    parser.add_argument(
+        '--start-budget',
+        type=_positive_int,
+        help='Seconds a new service may take to become ready in every command the run starts, instead of '
+             "the product's own budgets. It tells a slow first start from a stuck one; the receipt is then "
+             'degraded and never proves a release.',
+    )
     return parser
+
+
+def _apply_start_budget(drive, budget: int | None) -> None:
+    """Give every child the longer start budget a run asked for, and degrade its receipt for it."""
+    if budget is None:
+        return
+    drive.start_budget = budget
+    drive.record('start_budget_override', status=STATUS_DEGRADED,
+                 detail=f'a new service could take {budget} seconds to become ready, not the product budget')
 
 
 def _refuse_incoherent_options(parser, args, profile) -> None:
@@ -592,6 +608,7 @@ def main(argv: list[str] | None = None) -> int:
         receipt,
         allow_weak_encryption=profile.allow_weak_encryption and not args.macos_keychain,
     )
+    _apply_start_budget(drive, args.start_budget)
     drive.failure_transcript_path = tooling.diagnostic_path(tooling_root, box.run_id)
     _say(f'sandbox: {box.root}')
     _say(f'receipt: {args.receipt}')

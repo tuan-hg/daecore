@@ -197,6 +197,9 @@ class Runner:
         self.macos_keychain = None
         self.failure_transcript_path: Path | None = None
         self.test_admission = dict(test_admission or {})
+        # Seconds a new service may take to become ready in every child, set only by a run that overrides
+        # the product's own budgets to tell a slow first start from a stuck one.
+        self.start_budget: int | None = None
         self._dependency_constraint: Path | None = None
         # The ``UV_INDEX`` value every child uses once a profile opens a package index.
         self.package_index: str | None = None
@@ -347,6 +350,10 @@ class Runner:
             env['DAECORE_CRASHPOINT'] = f'drill:{crash_at}'
         if self.package_index is not None:
             env['UV_INDEX'] = self.package_index
+        if self.start_budget is not None:
+            # The launcher's wait and the service's own wait for its listener; whole seconds, as the
+            # service reads the second one as an integer on its restart path.
+            env['DAECORE_LAUNCHER_SPAWN_BUDGET_SEC'] = env['DAECORE_SPAWN_TIMEOUT'] = str(self.start_budget)
         env.update(environment or {})
         env.pop('DAECORE_TEST_LAUNCH', None)
         if self.allow_weak_encryption or crash_at is not None:

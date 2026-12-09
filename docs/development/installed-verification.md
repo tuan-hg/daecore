@@ -68,6 +68,7 @@ build over an existing installation.
 | `--after-crash WHAT` | `published-update`, with `--update-crash-at` | Take one thing away before the next update |
 | `--macos-keychain` | Any, on a disposable GitHub-hosted Mac | Use an isolated strong keychain |
 | `--keep-sandbox` | All | Keep the sandbox for diagnosis |
+| `--start-budget SECONDS` | All | Let a new service take this long to become ready, to tell a slow first start from a stuck one; the receipt is then degraded |
 
 The verifier refuses an option the chosen profile does not take.
 `python scripts/verify_installation.py --help` lists the rest: the interpreter
