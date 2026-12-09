@@ -53,6 +53,9 @@ DEFAULT_PYTHON = '3.14'
 ALL_PLATFORMS = ['ubuntu-latest', 'windows-latest', 'macos-latest']
 # What every push builds and tests (operator ruling, 2026-10-28).
 TESTED_PLATFORMS = ALL_PLATFORMS
+# Where every push runs the whole suite: a system joins once that suite has
+# passed twice in a row on a hosted runner.
+SUITE_PLATFORMS = ['windows-latest', 'ubuntu-latest']
 PUBLISHING_ENVIRONMENTS = {'testpypi', 'pypi', 'core-testpypi', 'core-pypi'}
 
 # A 40-character hex commit SHA. A tag is mutable, so a tag-pinned action can
@@ -230,7 +233,7 @@ def test_pytest_jobs_upload_their_own_reports_on_failure(test_workflow):
     for name, artifact, reports in (
         ('preflight', 'pytest-preflight', ('preflight',)),
         ('contracts', 'pytest-contracts-${{ matrix.os }}-py${{ matrix.python }}', ('contracts', 'smoke')),
-        ('suite', 'pytest-suite-${{ matrix.part }}', ()),
+        ('suite', 'pytest-suite-${{ matrix.os }}-${{ matrix.part }}', ()),
     ):
         steps = test_workflow['jobs'][name]['steps']
         upload = steps[-1]
@@ -281,7 +284,7 @@ def test_test_jobs_install_the_core_that_preflight_selected(test_workflow) -> No
     """
     selected = 'needs.preflight.outputs.core'
     assert test_workflow['jobs']['preflight']['outputs']['core'] == '${{ steps.policy.outputs.core }}'
-    for name, built in (('contracts', 'core-${{ matrix.os }}'), ('suite', 'core-windows-latest')):
+    for name, built in (('contracts', 'core-${{ matrix.os }}'), ('suite', 'core-${{ matrix.os }}')):
         steps = test_workflow['jobs'][name]['steps']
         downloads = {step['with']['name']: step for step in steps if 'download-artifact' in str(step.get('uses', ''))}
         assert set(downloads) == {'locked-core-wheels', built}, name
@@ -381,13 +384,15 @@ def test_installed_document_check_refuses_a_foreign_source_checkout(tmp_path, in
 
 # --- The per-push tier -------------------------------------------------------
 
-def test_every_push_tests_every_platform_and_the_whole_suite_on_windows(test_workflow) -> None:
+def test_every_push_tests_every_platform_and_the_whole_suite(test_workflow) -> None:
     """Every push proves the contracts on each tested platform and the whole
-    suite on Windows, in shards that together leave nothing out.
+    suite on each system it has passed on, in shards that together leave
+    nothing out.
 
     Windows and macOS joined Linux on every push by operator ruling on
     2026-10-28, though their minutes bill at a multiple of the Linux rate, and
-    the whole suite replaced its nightly run by ruling on 2026-11-04.
+    the whole suite replaced its nightly run by ruling on 2026-11-04. It ran on
+    Windows alone until Linux passed it twice in a row on 2026-12-09.
     """
     assert set(test_workflow['on']) == {'push', 'pull_request', 'schedule', 'workflow_dispatch'}
     assert test_workflow['on']['schedule'] == [{'cron': '0 6 * * 1'}]
@@ -396,12 +401,13 @@ def test_every_push_tests_every_platform_and_the_whole_suite_on_windows(test_wor
     assert set(jobs) == {'core-build', 'locked-core', 'preflight', 'contracts', 'suite', 'package',
                          'release-checks', 'ci-gate'}
     suite = jobs['suite']
-    assert suite['runs-on'] == 'windows-latest'
+    assert suite['runs-on'] == '${{ matrix.os }}'
     assert suite['strategy']['fail-fast'] is False
+    assert suite['strategy']['matrix']['os'] == SUITE_PLATFORMS
     assert [part['arguments'] for part in suite['strategy']['matrix']['include']] == [
         *(f'--phases main --shard {shard}/4' for shard in range(1, 5)), '--phases perf',
     ]
-    assert '--workers 4 ${{ matrix.arguments }}' in _runs(test_workflow, 'suite')
+    assert '--workers "$WORKERS" ${{ matrix.arguments }}' in _runs(test_workflow, 'suite')
     contracts = jobs['contracts']
     assert contracts['runs-on'] == '${{ matrix.os }}'
     assert contracts['strategy'] == {'fail-fast': False, 'matrix': {
@@ -886,8 +892,9 @@ def test_the_trials_workflow_starts_only_by_hand_and_decides_nothing() -> None:
     assert 'ci-gate' not in trials['jobs']
     suite = trials['jobs']['suite']
     assert suite['strategy']['fail-fast'] is False
-    # The same parts a push runs on Windows, so the two results compare.
-    assert suite['strategy']['matrix'] == _load(TEST_WORKFLOW)['jobs']['suite']['strategy']['matrix']
+    # The same parts a push runs, so the two results compare.
+    pushed = _load(TEST_WORKFLOW)['jobs']['suite']['strategy']['matrix']
+    assert suite['strategy']['matrix']['include'] == pushed['include']
     for name in ('suite', 'selection', 'release-profile'):
         upload = trials['jobs'][name]['steps'][-1]
         assert 'actions/upload-artifact@' in upload['uses'] and upload['if'] == '${{ !cancelled() }}', name

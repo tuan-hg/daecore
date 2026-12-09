@@ -198,9 +198,10 @@ discovering it. CI runs it again on every push.
   workflow file, `release-checks.yml`, so it meets no check for the first time.
 - The compiled core, built for all three systems. Wheels are cached by their
   exact build inputs, so only a change to those inputs costs a build.
-- The whole suite on Windows through `scripts/run_full_suite.py`. Its main phase
-  is split by test file across four machines (`--phases main --shard K/4`), and
-  the `perf` phase runs on a fifth.
+- The whole suite on Windows and Linux through `scripts/run_full_suite.py`. On
+  each system its main phase is split by test file across four machines
+  (`--phases main --shard K/4`), and the `perf` phase runs on a fifth. A system
+  joins once its whole suite has passed twice in a row on a hosted runner.
 
 **Which compiled core the jobs install** depends on whether the commit's core
 is a released one. `python scripts/lock_runtime.py --core-state` prints the

@@ -298,10 +298,14 @@ jobs:
   suite:
     needs: [preflight, core-build, locked-core]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
-    name: full suite (windows-latest, ${{ matrix.part }})
+    name: full suite (${{ matrix.os }}, ${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
+        # A system joins once its whole suite has passed twice in a row on a
+        # hosted runner.
+        os: [windows-latest, ubuntu-latest]
+        part: [main 1 of 4, main 2 of 4, main 3 of 4, main 4 of 4, perf]
         include:
           - part: main 1 of 4
             arguments: --phases main --shard 1/4
@@ -313,7 +317,7 @@ jobs:
             arguments: --phases main --shard 4/4
           - part: perf
             arguments: --phases perf
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     defaults:
       run:
@@ -324,6 +328,7 @@ jobs:
         # whether real-time scanning is on, then exclude this run's checkout,
         # temporary folders and interpreters; a runner without the scanner's
         # commands only logs that.
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
@@ -350,28 +355,41 @@ jobs:
         if: needs.preflight.outputs.core != 'locked'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: core-windows-latest
+          name: core-${{ matrix.os }}
           path: core-wheels
       - name: Create the test environment
         # Tests treat the running interpreter as a virtual environment, as an
-        # installed Daecore runtime is one; a system install is not.
+        # installed Daecore runtime is one; a system install is not. On macOS
+        # the environment uses uv's managed Python: the python.org build that
+        # setup-python installs cannot load SQLite extensions, and the keyword
+        # index is one.
         run: |
           python -m pip install --require-hashes -r src/daecore/_release/tools.lock
-          uv venv --seed --python "$(python -c 'import sys; print(sys.executable)')" "$RUNNER_TEMP/venv"
-          echo "$RUNNER_TEMP/venv/Scripts" >> "$GITHUB_PATH"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            uv venv --seed --managed-python --python 3.14 "$RUNNER_TEMP/venv"
+          else
+            uv venv --seed --python "$(python -c 'import sys; print(sys.executable)')" "$RUNNER_TEMP/venv"
+          fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            echo "$RUNNER_TEMP/venv/Scripts" >> "$GITHUB_PATH"
+          else
+            echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          fi
           echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
       - name: Install the compiled core and the test dependencies
         env:
           CORE: ${{ needs.preflight.outputs.core }}
         run: python scripts/install_ci_tests.py --core "$CORE"
       - name: Run this part of the suite
-        # A hosted Windows runner has four processors.
-        run: python scripts/run_full_suite.py --basetemp "$RUNNER_TEMP/suite" --report-dir "$RUNNER_TEMP/pytest-reports" --workers 4 ${{ matrix.arguments }}
+        env:
+          # Hosted Windows and Linux runners have four processors, macOS ones three.
+          WORKERS: ${{ matrix.os == 'macos-latest' && '3' || '4' }}
+        run: python scripts/run_full_suite.py --basetemp "$RUNNER_TEMP/suite" --report-dir "$RUNNER_TEMP/pytest-reports" --workers "$WORKERS" ${{ matrix.arguments }}
       - name: Keep pytest failure evidence
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: pytest-suite-${{ matrix.part }}
+          name: pytest-suite-${{ matrix.os }}-${{ matrix.part }}
           path: ${{ runner.temp }}/pytest-reports/
           retention-days: 1
           if-no-files-found: ignore
