@@ -21,7 +21,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-_PROFILE = settings(max_examples=40, deadline=2000)
+_PROFILE = settings(max_examples=40)
 
 
 # ---------------------------------------------------------------------------

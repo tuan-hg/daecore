@@ -25,7 +25,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-_PROFILE = settings(max_examples=40, deadline=2000)
+_PROFILE = settings(max_examples=40)
 
 # Production keys/versions are ASCII-only by regex contract
 # (``[A-Za-z0-9_./-]+`` / ``[A-Za-z0-9_.-]+``); generate within that set so

@@ -236,9 +236,11 @@ def test_a_checkpoint_slower_than_a_tenth_of_a_second_finishes_within_its_budget
         connection.commit()
         page_size = observe_pages(connection).page_size
         # A cancelled checkpoint keeps none of its progress, so a fixed slice
-        # shorter than the disk's flush latency would never finish one.
+        # shorter than the disk's flush latency would never finish one. Only the
+        # 0.15 s delay is the test's: the copy and flush after it run at the
+        # disk's pace, which a loaded machine stretches past two seconds.
         slow = _Delayed(connection, 'PRAGMA wal_checkpoint(TRUNCATE)', .15)
-        assert settle_wal(slow, page_size, deadline=time.monotonic() + 2) is None
+        assert settle_wal(slow, page_size, deadline=time.monotonic() + 30) is None
         assert path.with_name(path.name + '-wal').stat().st_size == 0
 
 

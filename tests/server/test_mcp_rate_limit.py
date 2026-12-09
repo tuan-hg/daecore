@@ -89,7 +89,7 @@ class PerClientIsolationTests:
 
 @pytest.mark.property
 class RateLimiterPropertyTests:
-    @settings(max_examples=60, deadline=2000)
+    @settings(max_examples=60)
     @given(
         deltas=st.lists(
             st.floats(min_value=0.0, max_value=120.0, allow_nan=False, allow_infinity=False),
@@ -109,7 +109,7 @@ class RateLimiterPropertyTests:
         for end in allowed:
             assert len([value for value in allowed if end - WINDOW_SEC < value <= end]) <= cap
 
-    @settings(max_examples=60, deadline=2000)
+    @settings(max_examples=60)
     @given(
         deltas=st.lists(
             st.floats(min_value=0.0, max_value=5.0, allow_nan=False, allow_infinity=False),

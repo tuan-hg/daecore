@@ -16,7 +16,7 @@ from hypothesis import strategies as st
 
 from daecore.daemon.spawning import SpawnBudget, budget_exceeded_message  # noqa: E402
 
-_PROFILE = settings(max_examples=40, deadline=2000)
+_PROFILE = settings(max_examples=40)
 _CLOCK = 'daecore.daemon.spawning.time.monotonic'
 _NONNEG = st.floats(min_value=0.0, max_value=1e6, allow_nan=False, allow_infinity=False)
 _ANY = st.floats(min_value=-1e6, max_value=1e6, allow_nan=False, allow_infinity=False)

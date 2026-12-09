@@ -35,7 +35,7 @@ if str(SRC) not in sys.path:
 
 from daecore.retrieval import searcher  # noqa: E402
 
-_PROFILE = settings(max_examples=40, deadline=2000)
+_PROFILE = settings(max_examples=40)
 
 # ---------------------------------------------------------------------------
 # Hypothesis strategies

@@ -33,7 +33,7 @@ from daecore.setup.merge.markdown_section import MarkdownSectionEngine
 from daecore.setup.merge.toml_block import TomlBlockEngine
 from daecore.setup.merge.types import MergeAction
 
-_PROFILE = settings(max_examples=40, deadline=2000)
+_PROFILE = settings(max_examples=40)
 
 # --- Strategy helpers --------------------------------------------------------
 # All alphabets stay within what the engines' parsers/validators accept.

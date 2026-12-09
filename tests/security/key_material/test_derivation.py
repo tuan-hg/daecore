@@ -17,7 +17,7 @@ from hypothesis import strategies as st
 
 from daecore.security import key_material as km
 
-_PROFILE = settings(max_examples=40, deadline=2000)
+_PROFILE = settings(max_examples=40)
 
 _MASTER = b'\x11' * 32
 

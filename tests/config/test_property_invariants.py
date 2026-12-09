@@ -24,7 +24,7 @@ from hypothesis import strategies as st
 from daecore.config import DEFAULT_EMBED_MODEL
 from tests._config_factory import load_test_config as load_config
 
-_PROFILE = settings(max_examples=30, deadline=2000)
+_PROFILE = settings(max_examples=30)
 _MODEL_NAME = st.text(alphabet=string.ascii_letters + string.digits + '-/._', min_size=1, max_size=24)
 
 

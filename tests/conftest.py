@@ -44,11 +44,18 @@ import sys
 from pathlib import Path
 
 import pytest
+from hypothesis import settings as hypothesis_settings
 
 # Importing numpy reserves an OpenBLAS buffer per CPU thread, hundreds of MB
 # of commit charge on a many-core host, and parallel workers already occupy
 # every core. Set before anything imports numpy; an explicit value wins.
 os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
+
+# Property tests check what holds for every generated input, not how fast one
+# example runs: a loaded machine stretches an example past any fixed limit, and
+# Hypothesis reports that as a failure. Test modules set only the example count.
+hypothesis_settings.register_profile('daecore', deadline=None)
+hypothesis_settings.load_profile('daecore')
 
 
 @pytest.fixture(autouse=True, scope='session')

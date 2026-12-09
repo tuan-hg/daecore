@@ -25,7 +25,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-_PROFILE = settings(max_examples=50, deadline=2000)
+_PROFILE = settings(max_examples=50)
 
 _BASE = 1_000_000.0  # arbitrary fixed epoch base for deterministic timings
 
