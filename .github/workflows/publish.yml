@@ -267,18 +267,12 @@ jobs:
           skip-existing: true
       - name: Read every file back from TestPyPI
         # Each file is downloaded by its exact name and compared by digest;
-        # nothing is resolved or installed from TestPyPI.
+        # nothing is resolved or installed from TestPyPI. Only the receipt
+        # follows: the install jobs already proved these exact bytes, and a
+        # check that failed after the upload would use up the version number.
         run: |
           version=$(python -c "import json; print(json.load(open('dist/release-custody.json'))['package']['version'])")
           python scripts/release_run.py readback --index testpypi --project daecore --version "$version" --dist dist/packages
-      - name: The read-back wheel installs and answers
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m pip install --index-url https://pypi.org/simple --require-hashes -r src/daecore/_release/tools.lock
-          python -m pip install --no-deps "$(ls dist/packages/*.whl)"
-          python -m pip check
-          daecore --version
       - name: Record what this rehearsal proved
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}

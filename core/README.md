@@ -125,9 +125,9 @@ A release uses a `core-v<version>` tag and two release events over one build:
 1. **Publishing the GitHub release as a pre-release** runs `core-publish.yml`.
    Once the tag's commit has passed CI, it builds the three wheels and the source
    archive once and keeps them for 90 days. It checks the tag, the wheels'
-   metadata, required components, notices and the source archive, uploads them
-   to TestPyPI, reads every file back by digest, and installs and exercises its
-   own Linux wheel.
+   metadata, required components, notices and the source archive, installs and
+   exercises its own Linux wheel, then uploads the files to TestPyPI and reads
+   every one back by digest.
 2. **Converting the pre-release into a release** publishes exactly those files
    to PyPI without building, then reads every file back.
 

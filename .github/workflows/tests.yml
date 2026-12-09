@@ -326,9 +326,9 @@ jobs:
           python-version: '3.12'
           cache: pip
       - name: Install build tooling
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install build twine
+        # The hashed list a release build installs, so a push proves the
+        # release's own build tools and not whatever is newest that day.
+        run: python -m pip install --require-hashes -r .github/release-tools.lock
       - name: Build and verify the release pair
         # No tag: a rehearsal bundle whose own manifest records that it is not
         # publishable. The custody checks are identical either way.

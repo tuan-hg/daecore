@@ -196,6 +196,15 @@ def test_artifacts_are_built_only_by_the_canonical_builder(test_workflow, publis
     assert not offenders, offenders
 
 
+def test_a_push_builds_with_the_release_build_tools(test_workflow, publish_workflow) -> None:
+    """An unpinned builder on a push would first meet the release's pinned one on release day."""
+    install = 'python -m pip install --require-hashes -r .github/release-tools.lock'
+    for workflow in (test_workflow, publish_workflow):
+        installs = [line.strip() for job, step in _steps(workflow) if job == 'package'
+                    for line in str(step.get('run', '')).splitlines() if 'pip install' in line]
+        assert installs == [install]
+
+
 def test_verification_artifacts_expire_after_the_job_handoff(test_workflow, core_build_workflow):
     assert test_workflow['jobs']['core-build']['with']['artifact-retention-days'] == 1
     uploads = [step for _, step in _steps(test_workflow)
@@ -772,6 +781,9 @@ def test_a_prerelease_builds_once_rehearses_and_records_what_it_proved(workflow_
     receipt = _index(steps, run='release_run.py receipt')
     keep = _index(steps, uses='upload-artifact')
     assert upload < readback < receipt < keep
+    # A check that failed after the upload would use up the version number for
+    # a reason the upload did not cause, so only the read-back and the receipt follow it.
+    assert [readback, receipt, keep] == list(range(upload + 1, len(steps)))
     assert steps[keep]['with']['name'] == 'rehearsal-receipt-${{ github.event.release.id }}'
     assert steps[keep]['with']['retention-days'] == 90
     body = _runs(workflow, 'rehearse')
@@ -820,14 +832,30 @@ def test_the_release_candidate_is_exercised_on_every_supported_platform_and_pyth
 
 def test_the_wheel_and_its_uv_install_by_locked_hashes(publish_workflow) -> None:
     """Where the built wheel is installed, uv comes from tools.lock by hash and the wheel brings nothing else."""
-    for job_name in ('wheel-smoke', 'rehearse'):
-        installs = [line.strip() for line in _runs(publish_workflow, job_name).splitlines()
-                    if 'pip install' in line and '--upgrade pip' not in line]
-        wheel = [line for line in installs if 'dist/packages' in line or '"$wheel"' in line]
-        assert wheel and all('--no-deps' in line for line in wheel), job_name
-        assert ('python -m pip install --index-url https://pypi.org/simple --require-hashes '
-                '-r src/daecore/_release/tools.lock') in installs, job_name
-        assert all('--no-deps' in line or '--require-hashes' in line for line in installs), job_name
+    installs = [line.strip() for line in _runs(publish_workflow, 'wheel-smoke').splitlines()
+                if 'pip install' in line and '--upgrade pip' not in line]
+    wheel = [line for line in installs if 'dist/packages' in line or '"$wheel"' in line]
+    assert wheel and all('--no-deps' in line for line in wheel)
+    assert ('python -m pip install --index-url https://pypi.org/simple --require-hashes '
+            '-r src/daecore/_release/tools.lock') in installs
+    assert all('--no-deps' in line or '--require-hashes' in line for line in installs)
+
+
+@pytest.mark.parametrize(('workflow_path', 'job_name'), [
+    (PUBLISH_WORKFLOW, 'rehearse'), (PUBLISH_WORKFLOW, 'publish'), (CORE_PUBLISH_WORKFLOW, 'publish'),
+])
+def test_jobs_that_only_carry_verified_files_install_nothing(workflow_path, job_name) -> None:
+    """Daecore's rehearsal and both PyPI jobs run only standard-library scripts and the publisher.
+
+    The two PyPI jobs hold the upload token, and every file they carry was
+    checked, installed and exercised by an earlier job.
+    """
+    assert 'pip install' not in _runs(_load(workflow_path), job_name)
+
+
+def test_the_core_is_exercised_before_its_rehearsal_upload(core_publish_workflow) -> None:
+    steps = core_publish_workflow['jobs']['rehearse']['steps']
+    assert _index(steps, run='twine check') < _index(steps, run='core/smoke.py') < _index(steps, uses='pypi-publish')
 
 
 @pytest.mark.parametrize(('workflow_path', 'prefix', 'package'), RELEASE_WORKFLOWS)

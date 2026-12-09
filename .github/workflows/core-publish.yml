@@ -5,10 +5,10 @@ name: core publish
 #
 #   * publishing the GitHub release as a PRE-release checks that the tag's
 #     commit passed ci-gate, builds the wheels for every platform and the
-#     source archive once and keeps them for 90 days, verifies them, uploads
-#     them to TestPyPI under the `core-testpypi` environment, reads every file
-#     back and compares its bytes, installs this run's own Linux wheel by path
-#     and exercises it, and only then records a receipt of what it proved;
+#     source archive once and keeps them for 90 days, verifies them, installs
+#     and exercises this run's own Linux wheel by path, uploads them to
+#     TestPyPI under the `core-testpypi` environment, reads every file back
+#     and compares its bytes, and only then records a receipt of what it proved;
 #   * changing that pre-release into a release (`released`) builds nothing. It
 #     refuses anything but a plain X.Y.Z tag, fetches the build that this
 #     release's rehearsal proved, verifies it again, publishes exactly those
@@ -98,6 +98,13 @@ jobs:
           python core/check_release.py core-dist --tag "$RELEASE_TAG"
           python -m pip install --require-hashes -r .github/release-tools.lock
           python -m twine check core-dist/*
+      - name: This run's own Linux wheel installs and works
+        # Before the upload: a failure after it would use up the version number.
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-deps core-dist/*manylinux*.whl
+          python core/smoke.py
       - name: Rehearse publication on TestPyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
         with:
@@ -115,12 +122,6 @@ jobs:
         run: |
           version=$(python -c "import sys, tomllib; sys.path.insert(0, 'core'); import check_release; print(check_release.python_version(tomllib.load(open('core/Cargo.toml', 'rb'))['package']['version']))")
           python scripts/release_run.py readback --index testpypi --project daecore-core --version "$version" --dist core-dist
-      - name: This run's own Linux wheel installs and works
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m pip install --no-deps core-dist/*manylinux*.whl
-          python core/smoke.py
       - name: Record what this rehearsal proved
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
@@ -175,12 +176,11 @@ jobs:
           mkdir core-dist
           mv fetched/*.whl fetched/*.tar.gz core-dist/
       - name: The core files match the tag and their metadata
+        # The standard library only: this job holds the PyPI token, so it
+        # installs nothing. The rehearsal ran twine on these exact bytes.
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          python core/check_release.py core-dist --tag "$RELEASE_TAG"
-          python -m pip install --require-hashes -r .github/release-tools.lock
-          python -m twine check core-dist/*
+        run: python core/check_release.py core-dist --tag "$RELEASE_TAG"
       - name: Files already on PyPI are these files
         env:
           VERSION: ${{ steps.version.outputs.version }}
