@@ -11,6 +11,7 @@ from daecore.daemon.maintenance import completion
 from daecore.daemon.maintenance.completion import collect_completed_operation_work
 from daecore.operation_files import WorkArea, WorkResult
 from daecore.operations.errors import OperationAuthorityError
+from tests._helpers.private_folders import private_mkdir
 
 PAGE = 128
 
@@ -18,7 +19,7 @@ PAGE = 128
 def _completed(home, total):
     paths = [home / 'work' / f'maintenance-release-{index:032x}' for index in range(total)]
     for path in paths:
-        path.mkdir(parents=True)
+        private_mkdir(path)
     return paths
 
 

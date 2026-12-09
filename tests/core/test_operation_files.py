@@ -17,6 +17,7 @@ import pytest
 from daecore.filesystem_walk import logical_path
 from daecore.operation_files import PreimageChanged, WorkArea, WorkError, replace_file
 from tests._helpers import renames
+from tests._helpers.private_folders import private_mkdir
 
 
 def _child(home: Path, body: str, *, wait: bool = True):
@@ -135,11 +136,11 @@ def test_failed_lease_handle_setup_closes_the_raw_descriptor(tmp_path, monkeypat
 
 def test_an_overfull_area_can_reclaim_interrupted_allocations_and_accept_new_work(tmp_path):
     area = WorkArea(tmp_path)
-    area.root.mkdir()
+    private_mkdir(area.root)
     # Empty generated groups represent a crash before control publication.
     # Exceed the former 4100-entry scan ceiling using real directory entries.
     for number in range(4101):
-        (area.root / f'snapshot-{number:032x}').mkdir()
+        private_mkdir(area.root / f'snapshot-{number:032x}')
     unknown = area.root / 'keep.txt'
     unknown.write_bytes(b'not owned by the collector')
     with pytest.raises(WorkError, match='full'):
@@ -162,7 +163,7 @@ def test_an_overfull_area_can_reclaim_interrupted_allocations_and_accept_new_wor
 
 def test_inventory_timeout_preserves_completed_cleanup_and_reports_deferral(tmp_path, monkeypatch):
     area = WorkArea(tmp_path)
-    area.root.mkdir()
+    private_mkdir(area.root)
     temporary = area.root / '..publication-roots.json.interrupted.tmp'
     temporary.write_bytes(b'{}')
 
@@ -864,7 +865,7 @@ with area.allocate('snapshot', reason='scratch') as group:
     (candidate,) = area.planned_removals()
     original = candidate.path.with_name(candidate.path.name + '-original')
     candidate.path.rename(original)
-    candidate.path.mkdir()
+    private_mkdir(candidate.path)
     (candidate.path / 'control.json').write_bytes((original / 'control.json').read_bytes())
     (candidate.path / 'payload').write_bytes(b'new')
     assert area.remove(candidate).status == 'changed'

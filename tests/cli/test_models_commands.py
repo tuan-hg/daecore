@@ -21,6 +21,7 @@ import pytest
 from daecore import exit_codes
 from daecore.config import ResourcesConfig
 from daecore.inference.model.cache import CacheCollectionReport
+from tests._helpers.private_folders import private_mkdir
 from tests.term.shape import closing_verdicts
 
 
@@ -365,8 +366,7 @@ def test_the_disk_space_cleanup_runs_the_daily_owners_under_setup(tmp_path):
     from tests._helpers.index_diagnostics import write_diagnostic
 
     rejected = write_diagnostic(index, 'rejected generation').primary
-    orphan = tmp_path / 'work' / ('snapshot-' + 'a' * 32)
-    orphan.mkdir(parents=True)
+    orphan = private_mkdir(tmp_path / 'work' / ('snapshot-' + 'a' * 32))
     diagnostics = tmp_path / 'update-errors'
     diagnostics.mkdir()
     logs = [diagnostics / f'failure-{number:020d}.log' for number in range(7)]
