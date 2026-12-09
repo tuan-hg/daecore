@@ -12,9 +12,9 @@ name: trials
 #   core build       the core built as a release builds it, with no cache: how
 #                    long each platform takes;
 #   selected tests   the tests named in `selection`, on Linux or macOS, with
-#                    every test's result and, on macOS, what the system logged
-#                    about processes it stopped: the way to read one failure
-#                    there without a run of the whole suite.
+#                    every test's result and, on macOS, every sandbox refusal
+#                    the system logged: the way to read one failure there
+#                    without a run of the whole suite.
 #
 # Every part runs to its end and keeps its reports, because the result wanted
 # is the list of failures and the times, not one verdict.
@@ -177,22 +177,13 @@ jobs:
           read -r -a selection <<< "$SELECTION"
           python -m pytest -v -rA -p no:cacheprovider --basetemp "$RUNNER_TEMP/selected" \
             --junitxml "$RUNNER_TEMP/pytest-reports/selected.xml" "${selection[@]}"
-      - name: Probe the confined decoder without its kill
-        # The decoder's sandbox kills it on any refusal and leaves no trace.
-        # The probe starts it as Daecore does, once with the real seal and every
-        # file open and import after it printed, and once refusing instead of
-        # killing, so the refused operation shows.
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        run: python .github/trial-tools/macos_decoder_probe.py
-      - name: Show what macOS logged about processes it stopped
-        # A process the system kills leaves no message of its own. The unified
-        # log may name the sandbox rule, the code-signing check or the limit
-        # that stopped it. Only kernel and sandbox lines that name Python stay.
+      - name: Show what macOS's sandbox refused
+        # A process the sandbox kills leaves no message of its own; the unified
+        # log names each refused operation and its target. Only Python's stay.
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: |
-          log show --last 30m --style compact --predicate \
-            'eventMessage CONTAINS[c] "python" AND (process == "kernel" OR eventMessage CONTAINS[c] "sandbox")' \
-            | tail -n 400
+          log show --last 30m --style compact --predicate 'eventMessage CONTAINS "deny("' \
+            | { grep -F python || echo 'the log holds no sandbox refusal by Python'; } | tail -n 400
       - name: Upload the test reports
         # Kept whether the part passed or failed: the reports are the result.
         if: ${{ !cancelled() }}
