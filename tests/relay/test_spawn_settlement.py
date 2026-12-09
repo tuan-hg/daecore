@@ -455,6 +455,7 @@ def test_broker_dispatched_after_timeout_cannot_create_a_child(isolated_home, mo
         attempt.close()
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='the spawn broker runs only on Windows')
 def test_broker_paused_in_dispatch_keeps_election_blocked(isolated_home, monkeypatch):
     entered, resume = threading.Event(), threading.Event()
     popen = subprocess.Popen

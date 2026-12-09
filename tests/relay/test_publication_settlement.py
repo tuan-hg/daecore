@@ -7,12 +7,12 @@ import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 
 import pytest
 
 from daecore.daemon import pidfile
 from tests._helpers.processes import require_breakaway
+from tests._helpers.renames import lands_at
 from tests.relay._settlement_trace import traced_settlement
 from tests.relay._support import load_relay
 
@@ -139,11 +139,11 @@ def test_publication_owner_blocks_settlement_and_keeps_its_child(attempt, monkey
     publish = os.replace
     path = home / 'daemon.pid'
 
-    def paused(source, target, *args, **kwargs):
-        if Path(target) == path:
+    def paused(source, target, **directories):
+        if lands_at(target, path, **directories):
             entered.set()
             assert release.wait(5)
-        return publish(source, target, *args, **kwargs)
+        return publish(source, target, **directories)
 
     monkeypatch.setattr(os, 'replace', paused)
     worker = threading.Thread(target=lambda: pidfile.write_pidfile(

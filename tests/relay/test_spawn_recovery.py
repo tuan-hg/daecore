@@ -132,6 +132,7 @@ def test_unreadable_pidfile_expires_only_without_a_proven_live_child(recovery, m
     assert attempt.pending_path.exists() is (observed == 'child-start')
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='the spawn broker runs only on Windows')
 def test_expiry_cannot_retire_a_paused_brokers_reservation(recovery, monkeypatch):
     relay, home, clock, owner = recovery
     attempt = _reserve(recovery)
