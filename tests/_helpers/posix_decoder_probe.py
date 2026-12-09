@@ -11,6 +11,9 @@ from pathlib import Path
 
 
 def run(entry, mode, secret):
+    # The launcher starts a decoder in its program's folder, which the seal covers, and macOS reads the working
+    # folder after the seal. This shim lives in a test folder, so it moves to the real program's folder first.
+    os.chdir(Path(entry).parent)
     fired = threading.Event()
     answered = threading.Event()
     if mode == 'inherit':
