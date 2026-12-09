@@ -177,6 +177,14 @@ jobs:
           read -r -a selection <<< "$SELECTION"
           python -m pytest -v -rA -p no:cacheprovider --basetemp "$RUNNER_TEMP/selected" \
             --junitxml "$RUNNER_TEMP/pytest-reports/selected.xml" "${selection[@]}"
+      - name: Probe the confined decoder on real documents
+        # The decoder's sandbox kills it at its first refused read, so a run
+        # names one missing permission at a time. The probe decodes the
+        # four-format test's documents under the core's profile and under
+        # copies that refuse quietly or allow and report, so the log names
+        # every operation the profile would stop, in one run.
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: python .github/trial-tools/macos_decoder_probe.py
       - name: Show what macOS's sandbox refused
         # A process the sandbox kills leaves no message of its own; the unified
         # log names each refused operation and its target. Only Python's stay.
