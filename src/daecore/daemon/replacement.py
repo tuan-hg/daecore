@@ -112,9 +112,9 @@ def _post_admin(
 def stop_drained_daemon(host: str, port: int, pid: int, start: str | None) -> bool:
     """Stop the daemon whose drain the caller holds; True once its process is gone.
 
-    It is first asked to exit on its own, which needs no signal and so also
-    works where a process cannot be pinned (macOS). Only a process still
-    running after that grace is signalled, where a pin makes signalling safe.
+    It is first asked to exit on its own, which needs no signal. Only a process
+    still running after that grace is signalled: through a pin on Windows and
+    Linux, and after a fresh check of its start on macOS, which has no pin.
     A request left without a reply gets the same grace, since the daemon may
     have received it; one the daemon declined is signalled at once.
     """
@@ -130,7 +130,8 @@ def terminate(pid: int, start: str | None) -> bool:
     ``start`` is the start token that process published in its pidfile (see
     :func:`published_start_token`). Only the process it names is signalled; a
     PID that now names another process means the daemon has already exited.
-    Without a token the PID cannot be pinned, so its exit is only awaited.
+    Without a token nothing proves which process the PID names, so its exit is
+    only awaited.
     """
     if not processes.valid_process_start_token(start):
         return processes.wait_for_process_exit(pid)

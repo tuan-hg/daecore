@@ -106,15 +106,51 @@ def test_terminate_reports_a_reaped_daemon_as_stopped():
 
 
 @pytest.mark.parametrize("exits", [True, False])
-def test_a_process_nothing_can_pin_is_never_signalled(monkeypatch, exits):
-    """Without a handle or pidfd no signal is safe, so the exit is only awaited."""
+def test_a_linux_process_nothing_can_pin_is_never_signalled(monkeypatch, exits):
+    """A Linux kernel without process descriptors pins nothing, so the exit is only awaited."""
     from types import SimpleNamespace
 
     tokens = iter(["42000123", ""] if exits else [])
     # No pidfd_open, so nothing pins the process, and no kill: a signal would raise.
     monkeypatch.setattr(processes, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(processes, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(processes, "process_start_token", lambda _pid: next(tokens, "42000123"))
     assert processes.stop_process(4321, "42000123", timeout=0.3) is exits
+
+
+@pytest.mark.parametrize(("observed", "signalled", "stopped"), [
+    # Its start still matches: it is signalled, and it is gone once its token reads as exited.
+    (["42000123", ""], True, True),
+    # It ignores the signal for the whole wait.
+    (["42000123"], True, False),
+    # The number now names another process: the one named has exited, and nothing is sent.
+    (["99000999"], False, True),
+    # Its start cannot be read: nothing proves which process the number names.
+    ([None], False, False),
+], ids=["stops", "survives", "number reused", "unobservable"])
+def test_macos_signals_only_the_process_whose_start_it_just_read(monkeypatch, observed, signalled, stopped):
+    """macOS has nothing that pins a process, so the start token is read right before the signal."""
+    import signal
+    from types import SimpleNamespace
+
+    tokens, sent = iter(observed), []
+    monkeypatch.setattr(processes, "os", SimpleNamespace(name="posix", kill=lambda pid, signum: sent.append((pid, signum))))
+    monkeypatch.setattr(processes, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(processes, "process_start_token", lambda _pid: next(tokens, observed[-1]))
+    assert processes.stop_process(4321, "42000123", timeout=0.3) is stopped
+    assert sent == ([(4321, signal.SIGTERM)] if signalled else [])
+
+
+def test_a_macos_process_that_exits_under_the_signal_reads_as_stopped(monkeypatch):
+    from types import SimpleNamespace
+
+    def gone(_pid, _signum):
+        raise ProcessLookupError
+
+    monkeypatch.setattr(processes, "os", SimpleNamespace(name="posix", kill=gone))
+    monkeypatch.setattr(processes, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(processes, "process_start_token", lambda _pid: "42000123")
+    assert processes.stop_process(4321, "42000123", timeout=0.3) is True
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows process-object semantics")

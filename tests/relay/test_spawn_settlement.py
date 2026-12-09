@@ -319,6 +319,25 @@ def test_pid_reuse_or_unverifiable_identity_never_authorizes_a_signal(monkeypatc
     assert relay._stop_spawn_process({'pid': 123456, 'start': 'original-start'}, home=tmp_path) is (observed is not None)
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='the kill signal this macOS branch sends does not exist on Windows')
+@pytest.mark.parametrize(('reread', 'signalled', 'stopped'), [
+    ('recorded-start', True, True), ('another-start', False, True), (None, False, False),
+], ids=['same process', 'number reused', 'unobservable'])
+def test_macos_stops_a_child_it_does_not_own_only_while_its_start_still_matches(
+        monkeypatch, tmp_path, reread, signalled, stopped):
+    """Nothing pins a process on macOS, so its start is read again right before the signal."""
+    import signal
+
+    # The stop reads the start, walks the process tree, and reads it again before it signals.
+    reads, sent = iter(['recorded-start', reread]), []
+    monkeypatch.setattr(relay, 'process_start_token', lambda _pid: next(reads, ''))
+    monkeypatch.setattr(relay, '_spawn_children_protection', lambda *_a, **_k: False)
+    monkeypatch.setattr(relay, 'os', SimpleNamespace(name='posix', kill=lambda pid, signum: sent.append((pid, signum))))
+    monkeypatch.setattr(relay, 'sys', SimpleNamespace(platform='darwin'))
+    assert relay._stop_spawn_process({'pid': 123456, 'start': 'recorded-start'}, home=tmp_path) is stopped
+    assert sent == ([(123456, signal.SIGKILL)] if signalled else [])
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='Windows process access rights')
 def test_access_denied_is_not_evidence_that_a_child_exited(monkeypatch, tmp_path):
     def denied(_pid, **_kwargs):

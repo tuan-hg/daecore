@@ -183,14 +183,19 @@ def stop_process(pid: int, start: str, *, timeout: float) -> bool:
     The process is pinned before it is signalled, by a handle on Windows and a
     pidfd on Linux, and its start token is rechecked through that pin, so a
     PID that now names another process is never signalled: the process
-    ``start`` names has already exited. Where nothing can pin it (macOS, or a
-    kernel without pidfds) no signal is safe, so its exit is only awaited. An
-    unobservable token signals nothing.
+    ``start`` names has already exited. macOS has nothing that pins a process,
+    so there the token is read immediately before the signal
+    (:func:`signal_unpinned`). On a Linux kernel without pidfds no signal is
+    sent and the exit is only awaited. An unobservable token signals nothing.
     """
     if os.name == 'nt':
         return _stop_windows_process(pid, start, timeout)
     pin = None
     try:
+        if sys.platform == 'darwin':
+            import signal
+
+            return signal_unpinned(pid, start, signal.SIGTERM, timeout=timeout)
         if hasattr(os, 'pidfd_open'):
             try:
                 pin = os.pidfd_open(pid)
@@ -235,8 +240,29 @@ def _signal_pinned(pin: int, pid: int, start: str, timeout: float) -> bool:
     return bool(select.select([pin], [], [], timeout)[0])
 
 
+def signal_unpinned(pid: int, start: str, signum: int, *, timeout: float) -> bool:
+    """Signal the macOS process ``pid`` that started at ``start``; True once it is gone.
+
+    macOS has no handle or descriptor that holds a process's number, so the start
+    token is read immediately before the signal and nothing is sent unless it still
+    matches. One gap remains that a pin would close: the process could exit, and
+    its number pass to a new process, in the time between that read and the
+    signal. The alternative, never signalling, left an interrupted update unable
+    to stop the process it had started (decided 2026-12-09). A caller that owns
+    the process object, or can ask the process to exit by itself, still does
+    that first.
+    """
+    observed = process_start_token(pid)
+    if observed is None:
+        return False
+    if observed != start:
+        return True
+    os.kill(pid, signum)
+    return _await_exit(pid, start, timeout)
+
+
 def _await_exit(pid: int, start: str, timeout: float) -> bool:
-    """Without a pin no signal is safe, so an exit is only awaited."""
+    """Wait for the process ``start`` names to be gone, sending nothing."""
     deadline = time.monotonic() + timeout
     while process_start_token(pid) in (start, None):
         if time.monotonic() >= deadline:

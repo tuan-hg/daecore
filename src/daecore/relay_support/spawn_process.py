@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -159,6 +160,11 @@ def _stop_spawn_process(record: dict, owned=None, remember_children=None, *, hom
             return True
         if expected and observed == expected and hasattr(os, 'pidfd_open'):
             return _stop_spawn_pidfd(pid, expected)
+        if expected and observed == expected and sys.platform == 'darwin':
+            import signal
+
+            # Nothing pins a process on macOS: its start is read again right before the signal.
+            return processes.signal_unpinned(pid, expected, signal.SIGKILL, timeout=5)
         # No safe signal primitive for a process we do not own. Retain its
         # identity in the pending record rather than signal a reusable PID.
         return False
