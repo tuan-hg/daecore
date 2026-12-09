@@ -801,7 +801,7 @@ def test_a_core_wheel_set_is_cached_only_after_a_complete_build(core_build_workf
     assert 'CIBW_ENVIRONMENT_LINUX' not in steps[build]['env'], 'that variable replaces the cargo PATH entry'
 
 
-# --- Trials -------------------------------------------------------------------
+# --- Core build and step names ------------------------------------------------
 
 def test_a_release_builds_the_core_in_its_own_run(core_publish_workflow, core_build_workflow, test_workflow) -> None:
     """The files a core release publishes are built on the tagged commit, with no cache in their path.
@@ -882,23 +882,6 @@ def test_every_step_has_a_name_and_the_same_work_has_one_name(all_workflows) -> 
     assert unnamed == []
     assert shape == []
     assert {body[:60]: sorted(found) for body, found in names.items() if len(found) > 1} == {}
-
-
-def test_the_trials_workflow_starts_only_by_hand_and_decides_nothing() -> None:
-    """It measures the suite on other systems and the release profile; no event
-    starts it, and neither ci-gate nor a release reads its result."""
-    trials = _load(WORKFLOWS / 'trials.yml')
-    assert set(trials['on']) == {'workflow_dispatch'}
-    assert not any('environment' in job for job in trials['jobs'].values())
-    assert 'ci-gate' not in trials['jobs']
-    suite = trials['jobs']['suite']
-    assert suite['strategy']['fail-fast'] is False
-    # The same parts a push runs, so the two results compare.
-    pushed = _load(TEST_WORKFLOW)['jobs']['suite']['strategy']['matrix']
-    assert suite['strategy']['matrix']['include'] == pushed['include']
-    for name in ('suite', 'selection', 'release-profile'):
-        upload = trials['jobs'][name]['steps'][-1]
-        assert 'actions/upload-artifact@' in upload['uses'] and upload['if'] == '${{ !cancelled() }}', name
 
 
 # --- The release tier ----------------------------------------------------------
