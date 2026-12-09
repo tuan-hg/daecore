@@ -213,7 +213,7 @@ Automatic sync then follows the workspace's files and connected agent memory.
 | Check the service and indexing | `daecore status` |
 | Diagnose a problem | `daecore doctor`, then follow the fix it reports; Doctor reports problems and does not repair them |
 | See which memories need attention | `daecore memory health` |
-| Update | `daecore update`, then reconnect the agent if prompted; see [updates](usage.md#updating-and-edited-host-files) |
+| Update | `daecore update`; open agent sessions reconnect by themselves. See [updates](usage.md#updating-and-edited-host-files) |
 | Check Daecore's sections in your agent apps' files | `daecore setup --check` |
 | Remove Daecore | `daecore uninstall --dry-run` first; see [uninstalling](usage.md#uninstalling) |
 
