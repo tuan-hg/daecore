@@ -9,8 +9,7 @@ profile, which it reads from the core's source:
   mirror      the probe's copy of that profile, sealed through ctypes: the copy matches when this fails alike;
   refuse      the copy without its kills: each refused operation fails quietly and the log names it;
   report      the copy with each kill rule turned into an allow rule that reports: the decoder runs unchanged
-              and the log names every operation the kill rules would have stopped;
-  + openssl   the copy, also reading OpenSSL's configuration file: the candidate rule.
+              and the log names every operation the kill rules would have stopped.
 
 The ctypes seal loads ctypes before the seal, which the decoder does not. After each run the unified log's
 sandbox lines for that process follow. It always exits 0 once it has run: it measures.
@@ -37,7 +36,6 @@ from tests._helpers import extracted_documents  # noqa: E402
 ENTRY = Path(session.__file__).with_name('entry.py').resolve()
 PROFILE_SOURCE = ROOT / 'core' / 'src' / 'decoder_macos.rs'
 KILL = '(with send-signal SIGKILL)'
-OPENSSL_CONFIG = '(literal "/private/etc/ssl/openssl.cnf")'
 
 CHILD = r'''
 import json, os, runpy, sys
@@ -53,10 +51,12 @@ def probe_seal(roots):
     # Built here, as the core builds it: one numbered parameter per folder the decoder seals.
     import ctypes
     readable = pieces['readable'] + ''.join(f' (subpath (param "R{index}"))' for index in range(len(roots)))
-    text = pieces['template'].replace('{readable}', readable + pieces['extra']).replace('{helper}', pieces['helper'])
+    text = pieces['template'].replace('{readable}', readable).replace('{helper}', pieces['helper'])
+    text = text.replace('{quiet}', pieces['quiet'])
     parameters = []
     for index, root in enumerate(roots):
         parameters += [f'R{index}'.encode(), os.fsencode(root)]
+    parameters += [b'BIN', os.fsencode(os.path.dirname(os.path.realpath(sys.executable)))]
     init = ctypes.CDLL('/usr/lib/libsandbox.1.dylib').sandbox_init_with_parameters
     init.argtypes = [ctypes.c_char_p, ctypes.c_uint64, ctypes.POINTER(ctypes.c_char_p),
                      ctypes.POINTER(ctypes.c_char_p)]
@@ -82,20 +82,22 @@ def rust_string(literal: str) -> str:
     return re.sub(r'\\\n\s*', '', literal).replace('\\"', '"')
 
 
-def profile_template() -> tuple[str, str, str]:
-    """The core's profile text with its two placeholders, the readable folders and the helper device."""
+def profile_template() -> tuple[str, str, str, str]:
+    """The core's profile text with its placeholders, the readable folders, the helper device and the quiet reads."""
     source = PROFILE_SOURCE.read_text(encoding='utf-8')
     readable = re.search(r'let mut readable = String::from\(\s*"(.*?)",?\s*\);', source, re.S)
     helper = re.search(r'let helper = "(.*?)";', source)
+    quiet = re.search(r'let quiet = "(.*?)";', source)
     template = re.search(r'format!\(\s*"(\(version 1\).*?)"\s*\)\)', source, re.S)
-    if not (readable and helper and template) or KILL not in template.group(1):
+    if not (readable and helper and quiet and template) or KILL not in template.group(1):
         raise SystemExit(f'{PROFILE_SOURCE} no longer holds the profile this probe expects')
-    return rust_string(template.group(1)), rust_string(readable.group(1)), rust_string(helper.group(1))
+    return (rust_string(template.group(1)), rust_string(readable.group(1)), rust_string(helper.group(1)),
+            rust_string(quiet.group(1)))
 
 
-def pieces(template: str, *, extra: str = '') -> str:
-    _, readable, helper = profile_template()
-    return json.dumps({'template': template, 'readable': readable, 'helper': helper, 'extra': extra})
+def pieces(template: str) -> str:
+    _, readable, helper, quiet = profile_template()
+    return json.dumps({'template': template, 'readable': readable, 'helper': helper, 'quiet': quiet})
 
 
 def reporting(text: str) -> str:
@@ -180,7 +182,6 @@ def main() -> None:
             ('mirror', 'probe', pieces(template)),
             ('refuse', 'probe', pieces(template.replace(f' {KILL}', ''))),
             ('report', 'probe', pieces(reporting(template))),
-            ('+ openssl configuration', 'probe', pieces(template, extra=f' {OPENSSL_CONFIG}')),
         )
         for label, mode, text in variants:
             run(label, mode, text, child, libraries, stream)
