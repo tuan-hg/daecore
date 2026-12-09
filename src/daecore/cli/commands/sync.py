@@ -178,6 +178,7 @@ _SHOWN = {
     'contract': 'its index needs a rebuild',
     'held': 'removing its missing files is on hold',
     'incomplete': 'some of its files could not be checked',
+    'busy': 'its index stayed busy',
 }
 
 
@@ -259,10 +260,19 @@ def _attach_runtime_state(result: SyncResult) -> None:
 
 
 def _catch_up(args, flow) -> list[LaneResult]:
+    from daecore.cli.commands.retrieval.refresh_reporting import announce_build_wait
     from daecore.sync.catchup import catch_up_all
 
+    announced = []
+
+    def waiting(limit):
+        # Several workspaces can each wait; the line is shown once.
+        if not announced:
+            announced.append(limit)
+            announce_build_wait(limit)
+
     with term.loading('Catching up sources', flow=flow):
-        return catch_up_all(refresh=lambda entry: _refresh_for_sync(args, entry))
+        return catch_up_all(refresh=lambda entry: _refresh_for_sync(args, entry), on_wait=waiting)
 
 
 def _manual_result(args, flow=None) -> SyncResult:

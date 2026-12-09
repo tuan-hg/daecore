@@ -464,6 +464,40 @@ def test_a_workspace_sync_cannot_reach_names_the_fix_that_can(tmp_path, monkeypa
     refresh.assert_not_called()
 
 
+def test_a_workspace_whose_index_stayed_busy_says_so_and_names_sync(tmp_path, monkeypatch, capsys):
+    """Daecore's own update did not pause in time; running sync again is the fix."""
+    from contextlib import nullcontext
+    from dataclasses import dataclass
+
+    from daecore.storage.index.generations import GenerationLeaseHeldError
+
+    @dataclass(frozen=True)
+    class Config:
+        index_path: str
+        embedder_model: str = 'test-embedder'
+        repo_root: object = None
+        workspace_id: object = None
+
+    def held(*_args, **_kwargs):
+        raise GenerationLeaseHeldError('generation lifecycle already active')
+
+    serving = SimpleNamespace(file_turns=SimpleNamespace(check_workspace=held))
+    monkeypatch.setenv('NO_COLOR', '1')
+    monkeypatch.setenv('DAECORE_REFRESH_PRIORITY_WAIT_SEC', '0')
+    entry = SimpleNamespace(**{**vars(_entry()), 'availability': 'available'})
+    with (
+        _catchup_home(tmp_path, monkeypatch, entries=(entry,)),
+        patch('daecore.config.load_config', return_value=Config(index_path=str(tmp_path / 'index.db'))),
+        patch('daecore.server.lifecycle.ServingContext', lambda _config: nullcontext(serving)),
+        patch('daecore.retrieval.embedders.BuildEmbedderLease', lambda **_kw: SimpleNamespace(release=lambda: None)),
+    ):
+        cmd_sync(_args())
+
+    rows = _rows(capsys.readouterr().out)
+    problem = next(index for index, row in enumerate(rows) if row.endswith('— its index stayed busy'))
+    assert rows[problem + 1] == 'fix: daecore sync', rows
+
+
 @contextmanager
 def _auto_sync_seams(
     tmp_path, monkeypatch, *, restart_rc=exit_codes.OK, saved_policy=False, daemon_alive=True,

@@ -33,18 +33,12 @@ class _FakeEmbedder:
 
 
 def _sync_asks() -> list:
-    """The workspaces `daecore sync` would rebuild once the daemon's own turns let go of the index."""
+    """The workspaces `daecore sync` would rebuild now."""
     from daecore.sync.catchup import catch_up_all
 
-    def answer():
-        asked = []
-        lanes = catch_up_all(refresh=lambda entry: asked.append(None if entry is None else entry.workspace_id) or 0)
-        failed = [lane for lane in lanes if lane.family == 'corpus' and not lane.ok]
-        # A daemon turn can hold the index after its queue empties; sync then defers and names itself as the repair.
-        return None if any(lane.detail == 'deferred' for lane in failed) else (failed, asked)
-
-    failed, asked = wait_for(answer)
-    assert failed == []  # A failure names its lane.
+    asked = []
+    lanes = catch_up_all(refresh=lambda entry: asked.append(None if entry is None else entry.workspace_id) or 0)
+    assert [lane for lane in lanes if lane.family == 'corpus' and not lane.ok] == []  # A failure names its lane.
     return asked
 
 
@@ -326,6 +320,70 @@ def _documents_opened(monkeypatch) -> list:
 
     monkeypatch.setattr(source_capture, 'open_checked_regular', counted)
     return opened
+
+
+def _hold_the_index(release):
+    """Hold the index lease on another thread, as Daecore's own update does for one step."""
+    import threading
+
+    from daecore.config import load_config
+    from daecore.storage.index.generations import generation_lease
+
+    taken = threading.Event()
+
+    def hold():
+        with generation_lease(load_config().index_path):
+            taken.set()
+            release.wait(60)
+
+    holder = threading.Thread(target=hold, name='test-index-update')
+    holder.start()
+    assert taken.wait(30)
+    return holder
+
+
+def test_sync_asks_daecore_to_pause_then_checks_once_the_index_is_free(monkeypatch):
+    import threading
+
+    from daecore.storage.index.generations import build_priority_path
+    from daecore.sync.catchup import catch_up_all
+
+    with _served_repository(monkeypatch):
+        release = threading.Event()
+        holder = _hold_the_index(release)
+        waits = []
+
+        def waiting(limit):
+            # Sync holds operator priority while it waits; the update lets go at its next save point.
+            waits.append(build_priority_path().exists())
+            release.set()
+
+        try:
+            lanes = catch_up_all(refresh=lambda _entry: pytest.fail('a current workspace needs no refresh'),
+                                 on_wait=waiting)
+        finally:
+            release.set()
+            holder.join()
+        assert waits == [True]
+        assert [(lane.lane_id, lane.detail) for lane in lanes if lane.family == 'corpus'] == [('ws-test', 'current')]
+
+
+def test_sync_names_an_index_that_stays_busy_past_its_wait(monkeypatch):
+    import threading
+
+    from daecore.sync.catchup import catch_up_all
+
+    monkeypatch.setenv('DAECORE_REFRESH_PRIORITY_WAIT_SEC', '0')
+    with _served_repository(monkeypatch):
+        release = threading.Event()
+        holder = _hold_the_index(release)
+        try:
+            lanes = catch_up_all(refresh=lambda _entry: pytest.fail('a current workspace needs no refresh'))
+        finally:
+            release.set()
+            holder.join()
+        [lane] = [lane for lane in lanes if lane.family == 'corpus']
+        assert (lane.ok, lane.detail, lane.repair) == (False, 'busy', 'daecore sync')
 
 
 def test_a_start_on_a_current_index_finds_nothing_to_do_and_reads_no_document(monkeypatch):

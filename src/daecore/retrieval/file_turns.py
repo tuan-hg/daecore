@@ -125,7 +125,7 @@ class FileTurnDispatcher:
                 del self._drain.index
 
     @contextmanager
-    def _connection(self, config, *, foreground):
+    def _connection(self, config, *, foreground, raise_when_held=False):
         # Register before trying the writer. A released writer lock alone gives no precedence to a waiting edit.
         with self._order:
             if foreground:
@@ -142,6 +142,8 @@ class FileTurnDispatcher:
                 try:
                     held.enter_context(generations.generation_lease(config.index_path))
                 except generations.GenerationLeaseHeldError:
+                    if raise_when_held:
+                        raise
                     yield 'deferred'
                     return
                 if self._withheld(config.workspace_id):
@@ -237,14 +239,16 @@ class FileTurnDispatcher:
 
     @runtime_survey_storage()
     def check_workspace(self, config, *, trigger, survey_with=None, scheduled=True,
-                        watch: sweep.SettleWatch | None = None):
+                        watch: sweep.SettleWatch | None = None, wait_turn=False):
         """Apply policy and compare this workspace. Only an explicit sync releases a proven mass loss.
-        ``watch`` hears the files the look finds and the comparison's progress."""
+        ``watch`` hears the files the look finds and the comparison's progress. With ``wait_turn``, an
+        index another holder has raises ``GenerationLeaseHeldError`` instead of deferring, so a caller
+        holding operator priority can wait for it."""
         watch = watch or sweep.SettleWatch()
         # Close the snapshot before the last writable descriptor so SQLite can checkpoint the WAL.
         # drain_index retains a descriptor, while _connection releases the lease and writer each turn.
         with self.drain_index(), ExitStack() as held:
-            with self._connection(config, foreground=False) as index:
+            with self._connection(config, foreground=False, raise_when_held=wait_turn) as index:
                 if isinstance(index, str):
                     return PassResult(index, {})
                 policy = workspace_resolution.available_workspace_policy(config)
@@ -295,7 +299,7 @@ class FileTurnDispatcher:
                     return
                 changed = any(ignore_file_digest(Path(path), in_tree=in_tree) != digest
                               for path, in_tree, digest in surveyed.ignore_files)
-                with self._connection(config, foreground=False) as index:
+                with self._connection(config, foreground=False, raise_when_held=wait_turn) as index:
                     if isinstance(index, str):
                         stopped = index
                     elif _generation(config) != generation:

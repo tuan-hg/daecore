@@ -8,14 +8,17 @@ from daecore import exit_codes
 from daecore.sync.result import LaneResult
 
 
-def catch_up_all(*, refresh: Callable[[Any | None], int]) -> list[LaneResult]:
+def catch_up_all(*, refresh: Callable[[Any | None], int],
+                 on_wait: Callable[[float], None] | None = None) -> list[LaneResult]:
     """Attempt every enabled workspace and every consented native source.
 
     Lanes are independent: one failure does not skip the rest. The only
-    consent granted here is for an enabled workspace's own memory.
+    consent granted here is for an enabled workspace's own memory. A
+    workspace whose index Daecore's own update holds waits for that update
+    to pause, and ``on_wait`` hears the wait's limit in seconds.
     """
     lanes: list[LaneResult] = []
-    lanes.extend(_catch_up_workspaces(refresh))
+    lanes.extend(_catch_up_workspaces(refresh, on_wait))
     lanes.extend(_catch_up_native())
     return lanes
 
@@ -40,7 +43,40 @@ def _repair(detail: str, entry, registry) -> str | None:
     return 'daecore sync'
 
 
-def _catch_up_workspaces(refresh: Callable[[Any | None], int]) -> list[LaneResult]:
+def _check_in_turn(serving, workspace, model, on_wait) -> str:
+    """Compare one workspace and publish what changed, once Daecore's own update lets go of its index.
+
+    Operator priority asks a running automatic update to pause at its next save point, as refresh
+    does, and the check waits while that update finishes its step. Only a held index is waited
+    out; any other answer stands. ``busy`` means the index stayed held past the wait's limit.
+    """
+    from daecore.retrieval import rebuild
+    from daecore.retrieval.embedders import embed_passages
+    from daecore.storage.index.generations import GenerationLeaseHeldError, manual_build_priority
+
+    def waiting(limit):
+        # A loaded model is never held while waiting for the index; the next read loads it again.
+        model.release()
+        if on_wait is not None:
+            on_wait(limit)
+
+    try:
+        with manual_build_priority('sync'):
+            checked = rebuild.wait_for_manual_build(
+                lambda: serving.file_turns.check_workspace(workspace, trigger='sync', wait_turn=True),
+                on_wait=waiting)
+            detail = checked.end
+            if detail in {'complete', 'held', 'incomplete'}:
+                done = serving.file_turns.drain_ready(workspace, embed=lambda chunks: embed_passages(chunks, model))
+                if detail == 'complete' or done.end in {'index-fault', 'contract'}:
+                    detail = 'current' if done.end == 'empty' else done.end
+    except GenerationLeaseHeldError:
+        return 'busy'
+    return detail
+
+
+def _catch_up_workspaces(refresh: Callable[[Any | None], int],
+                         on_wait: Callable[[float], None] | None) -> list[LaneResult]:
     from daecore.config import hard_refresh_required, load_config
     from daecore.workspace.registry import load_registry
 
@@ -82,7 +118,7 @@ def _catch_up_workspaces(refresh: Callable[[Any | None], int]) -> list[LaneResul
     from dataclasses import replace
     from pathlib import Path
 
-    from daecore.retrieval.embedders import BuildEmbedderLease, embed_passages
+    from daecore.retrieval.embedders import BuildEmbedderLease
     from daecore.server.lifecycle import ServingContext
 
     lanes = []
@@ -100,12 +136,7 @@ def _catch_up_workspaces(refresh: Callable[[Any | None], int]) -> list[LaneResul
                     detail = entry.availability
                 else:
                     workspace = replace(config, repo_root=Path(entry.root_path), workspace_id=scope)
-                    checked = serving.file_turns.check_workspace(workspace, trigger='sync')
-                    detail = checked.end
-                    if detail in {'complete', 'held', 'incomplete'}:
-                        done = serving.file_turns.drain_ready(workspace, embed=lambda chunks: embed_passages(chunks, model))
-                        if detail == 'complete' or done.end in {'index-fault', 'contract'}:
-                            detail = 'current' if done.end == 'empty' else done.end
+                    detail = _check_in_turn(serving, workspace, model, on_wait)
             except Exception as exc:  # noqa: BLE001 - a failed workspace never suppresses its neighbors
                 detail = str(exc)
             lanes.append(LaneResult(lane_id=scope, family='corpus', source_ref=entry.source_ref, ok=detail == 'current',
