@@ -149,7 +149,8 @@ def test_isolated_update_requires_expected_selection_and_unchanged_state(
                 self.updated = True
                 index = tmp_path / 'update-candidate-index'
                 assert kwargs['environment'] == {
-                    'UV_INDEX': '', 'UV_DEFAULT_INDEX': index.as_uri(), 'UV_NO_CONFIG': '1',
+                    'UV_INDEX': f'verifier={index.as_uri()}', 'UV_INDEX_STRATEGY': 'first-index',
+                    'UV_NO_CONFIG': '1',
                 }
                 assert list(index.iterdir()) == [index / 'daecore']
                 assert list((index / 'daecore').glob('*.whl')) == [index / 'daecore' / wheel.name]
@@ -159,6 +160,10 @@ def test_isolated_update_requires_expected_selection_and_unchanged_state(
                 if stderr is None:
                     for name, value in kwargs['environment'].items():
                         monkeypatch.setenv(name, value)
+                    # PyPI stays out of a unit test; the candidate index alone answers for daecore.
+                    empty = tmp_path / 'no-default-index'
+                    empty.mkdir()
+                    monkeypatch.setenv('UV_DEFAULT_INDEX', empty.as_uri())
                     monkeypatch.setenv('UV_CACHE_DIR', str(tmp_path / 'uv-cache'))
                     home = tmp_path / 'home'
                     home.mkdir()

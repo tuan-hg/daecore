@@ -311,9 +311,11 @@ external migration into product code, or assume it happened.
   automatic and explicit selection through public setup and status.
 
 The `isolated_update_preserves_runtime_and_memory` receipt step runs plain
-`daecore update` against a local index containing only the candidate wheel. The
-resolver must identify and exclude a prerelease, or report a stable candidate
-already current. The active runtime target and package bytes must match their
+`daecore update` against a local index containing only the candidate wheel. uv
+asks that index first, so the candidate is the only Daecore the resolver sees,
+while the launcher's locked tools still come from PyPI. The resolver must
+identify and exclude a prerelease, or report a stable candidate already
+current. The active runtime target and package bytes must match their
 pre-update values, and exact inspection must return the same saved record.
 The profile stops before intake and measurements if this check fails.
 The [`published-update` profile](#published-update) covers upgrading from an

@@ -421,12 +421,12 @@ def _exercise_isolated_update(
         return False
 
     _, version, _, _ = parse_wheel_filename(candidate_wheel.name)
-    index = drive.box.root / 'update-candidate-index'
-    local_index.write_index(index, [candidate_wheel])
+    index = local_index.write_index(drive.box.root / 'update-candidate-index', [candidate_wheel])
     attempted = drive.run(
         'update', timeout=600, accept=(1,) if version.is_prerelease else (0,),
-        # Replace the ordinary first-party index and its live default for this command only.
-        environment={'UV_INDEX': '', 'UV_DEFAULT_INDEX': index.as_uri(), 'UV_NO_CONFIG': '1'},
+        # The candidate is the only daecore the resolver sees: uv takes each package from the first
+        # index that holds it. The launcher's locked tools still come from PyPI, as in a real update.
+        environment={'UV_INDEX': index, 'UV_INDEX_STRATEGY': 'first-index', 'UV_NO_CONFIG': '1'},
     )
     if version.is_prerelease:
         # The resolver must have seen this exact wheel's version and excluded it.
