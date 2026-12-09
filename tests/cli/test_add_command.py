@@ -248,6 +248,45 @@ def test_add_registers_and_builds(tmp_path, capsys):
         conn.close()
 
 
+def test_add_waits_for_daecore_to_let_go_of_the_index_then_builds(tmp_path, monkeypatch, capsys):
+    import threading
+
+    from daecore.cli.commands.retrieval import refresh_reporting
+    from daecore.config import load_config
+    from daecore.storage.index.generations import build_priority_path, generation_lease
+
+    root = tmp_path / 'repo-a'
+    _make_workspace(
+        root, doc_name='a.md',
+        body='# Alpha\n\nThe alpha workspace documentation, with enough body '
+             'content for the section parser to index it as a real chunk.\n',
+    )
+    taken, release, waits = threading.Event(), threading.Event(), []
+
+    def hold():
+        # Daecore's own update holds the index for one step.
+        with generation_lease(load_config().index_path):
+            taken.set()
+            release.wait(60)
+
+    def waiting(_limit):
+        # add holds operator priority while it waits; the update lets go at its next save point.
+        waits.append(build_priority_path().exists())
+        release.set()
+
+    monkeypatch.setattr(refresh_reporting, 'announce_build_wait', waiting)
+    holder = threading.Thread(target=hold, name='test-index-update')
+    holder.start()
+    try:
+        assert taken.wait(30)
+        rc = _add(root)
+    finally:
+        release.set()
+        holder.join()
+    assert (rc, waits) == (0, [True])
+    assert index_exists(tmp_path / 'home' / 'index.db')
+
+
 def test_add_reports_its_workspace_chunks_apart_from_the_shared_index(tmp_path, capsys):
     import json
 

@@ -123,10 +123,12 @@ def _question(plan) -> tuple[str, str]:
 
 
 def _apply_intake(plan, flow, out) -> tuple[int, str, dict, str | None]:
+    from daecore.cli.commands.retrieval.refresh_reporting import announce_build_wait
     from daecore.config import load_config
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
     from daecore.inference.residency import ResidencyEscalationRequired
-    from daecore.retrieval.rebuild import rebuild_index
+    from daecore.retrieval.rebuild import rebuild_index, wait_for_manual_build
+    from daecore.storage.index.generations import manual_build_priority
 
     stale = intake.validate_intake_plan(plan)
     if stale:
@@ -155,9 +157,12 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict, str | None]:
         # any file it left out, which sync and per-file updates read.
         root_config = load_config()
         pin_gpu_reserve_mb(root_config.resources.gpu_reserve_mb)
-        with term.suspend_live_output(stream=out):
-            stats = rebuild_index(root_config, registry, workspace_id=entry.workspace_id,
-                                  workspace_config_overrides={entry.workspace_id: plan.approval})
+        # As refresh does: Daecore's own update pauses at its next save point, and the build waits for the index.
+        with term.suspend_live_output(stream=out), manual_build_priority('workspace add'):
+            stats = wait_for_manual_build(
+                lambda: rebuild_index(root_config, registry, workspace_id=entry.workspace_id,
+                                      workspace_config_overrides={entry.workspace_id: plan.approval}),
+                on_wait=announce_build_wait)
     except ResidencyEscalationRequired as exc:
         term.step('fail', 'Indexing needs Daecore stopped',
                   detail=f'{exc} The refresh below stops Daecore while it works.', stream=out)
