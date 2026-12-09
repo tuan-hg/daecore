@@ -23,6 +23,7 @@ from daecore.security.key_material._records import (
     read_provider_record,
     write_provider_record,
 )
+from tests._helpers import renames
 
 
 @pytest.fixture(autouse=True)
@@ -36,13 +37,13 @@ def test_nonambient_custody_is_staged_only_inside_its_explicit_home(tmp_path, mo
     observed = []
     publish = os.rename if os.name == 'nt' else os.link
 
-    def inspect_publication(source, destination, *args, **kwargs):
-        if Path(destination).parent == owner / '.keystore':
-            source = Path(source)
-            assert source.is_relative_to(owner), 'custody bytes left their explicit home'
-            assert source.parent != owner / '.keystore', 'work must not pollute the keystore inventory'
-            observed.append(source.read_bytes())
-        return publish(source, destination, *args, **kwargs)
+    def inspect_publication(source, destination, **directories):
+        if renames.lands_in(destination, owner / '.keystore', **directories):
+            staged = renames.source_path(source, **directories).resolve()
+            assert staged.is_relative_to(owner.resolve()), 'custody bytes left their explicit home'
+            assert staged.parent != (owner / '.keystore').resolve(), 'work must not pollute the keystore inventory'
+            observed.append(renames.source_bytes(source, **directories))
+        return publish(source, destination, **directories)
 
     monkeypatch.setattr(os, 'rename' if os.name == 'nt' else 'link', inspect_publication)
     identifier = load_home_id(home=owner, create=True)

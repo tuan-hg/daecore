@@ -2,7 +2,6 @@
 
 import json
 from argparse import Namespace
-from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -17,9 +16,10 @@ pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 
 
 class VenvDetectionTests:
-    def test_venv_root_is_grandparent_of_executable(self):
-        exe = Path("C:/x/pipx/venvs/daecore/Scripts/python.exe")
-        assert update_currency.venv_root_of(exe) == Path("C:/x/pipx/venvs/daecore")
+    def test_venv_root_is_grandparent_of_executable(self, tmp_path):
+        # An absolute path in the running system's own form: "C:/x" is a relative path elsewhere.
+        venv = tmp_path / "pipx" / "venvs" / "daecore"
+        assert update_currency.venv_root_of(venv / "Scripts" / "python.exe") == venv
 
 
 class HandoverPlanTests:

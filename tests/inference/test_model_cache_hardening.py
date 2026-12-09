@@ -81,6 +81,8 @@ def test_bundle_inventory_accepts_a_lexically_unresolved_models_home(
     bundle = _bundle("role", _REV_A, b"payload")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"payload"))
     stage_managed_bundle(bundle, quiet=True)
+    # The component exists: Windows drops "name/.." without looking, and other systems walk it.
+    (models_home / "unused-component").mkdir()
     aliased = models_home / "unused-component" / ".."
     monkeypatch.setattr("daecore.paths.models_home", lambda: aliased)
 

@@ -57,7 +57,9 @@ def test_restore_flushes_both_pointer_and_rollback_directory_changes(tmp_path, m
 
     assert runtime.current_target() == first.resolve()
     assert not (tmp_path / 'runtime/current.rollback').exists()
-    assert flushed_directories == [(tmp_path / 'runtime').stat().st_ino] * 2
+    # The restore also flushes the work folder in which it staged the pointer. The runtime
+    # folder is flushed twice: for the pointer put in place, and for the rollback removed.
+    assert flushed_directories.count((tmp_path / 'runtime').stat().st_ino) == 2
 
 
 def test_restore_none_returns_to_the_pre_managed_runtime_state(

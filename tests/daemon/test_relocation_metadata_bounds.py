@@ -123,11 +123,15 @@ def test_oversized_destination_marker_is_refused_before_reading(tmp_path, monkey
         read_relocation_marker(tmp_path)
 
 
-@pytest.mark.parametrize('payload', [b'[' * 50000 + b']' * 50000, b'{"n":' + b'9' * 5000 + b'}'],
-                         ids=['excessive-depth', 'overlong-integer'])
-def test_deep_or_overlong_numeric_metadata_is_a_typed_refusal(tmp_path, payload):
+@pytest.mark.parametrize(('payload', 'refusal'), [
+    # Nesting this deep exhausts the decoder's stack where the stack is small, and decodes to a
+    # list where it is large. Either way the marker is refused, and never as an unhandled error.
+    (b'[' * 50000 + b']' * 50000, 'valid JSON|root is not an object'),
+    (b'{"n":' + b'9' * 5000 + b'}', 'valid JSON'),
+], ids=['excessive-depth', 'overlong-integer'])
+def test_deep_or_overlong_numeric_metadata_is_a_typed_refusal(tmp_path, payload, refusal):
     (tmp_path / SET_ASIDE_MARKER_NAME).write_bytes(payload)
-    with pytest.raises(RelocationStateError, match='valid JSON'):
+    with pytest.raises(RelocationStateError, match=refusal):
         read_relocation_marker(tmp_path)
 
 

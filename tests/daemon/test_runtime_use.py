@@ -185,9 +185,13 @@ if __name__ == '__main__':
     os._exit(0)
 ''')
     ready, release = tmp_path / 'ready', tmp_path / 'release'
-    result = subprocess.run([str(runtime_executable(root, 'python')), '-I', str(worker), str(ready), str(release)],
-                            capture_output=True, text=True, timeout=20, **no_window_kwargs())
-    assert result.returncode == 0, result.stdout + result.stderr
+    log = tmp_path / 'worker.log'
+    with log.open('w', encoding='utf-8') as output:
+        # A file, not a pipe: the worker outlives its parent and keeps the streams it inherited,
+        # so on POSIX a pipe would stay open and this call would wait for it until its time limit.
+        result = subprocess.run([str(runtime_executable(root, 'python')), '-I', str(worker), str(ready), str(release)],
+                                stdout=output, stderr=subprocess.STDOUT, timeout=20, **no_window_kwargs())
+    assert result.returncode == 0, log.read_text(encoding='utf-8')
     child = psutil.Process(int(ready.read_text()))
     try:
         with pytest.raises(OSError):
@@ -195,7 +199,18 @@ if __name__ == '__main__':
     finally:
         release.touch()
         child.wait(timeout=15)
-    with runtime_use.RuntimeUsePin(root, exclusive=True):
+    # The worker is not always the last process to leave the runtime: on Linux the hold was
+    # seen to free a few milliseconds after the worker exits. Wait for the hold, within a limit.
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            pin = runtime_use.RuntimeUsePin(root, exclusive=True)
+            break
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+    with pin:
         root.rename(root.with_name('detached'))
 
 

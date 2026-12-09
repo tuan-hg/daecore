@@ -12,6 +12,7 @@ there, as the test does here.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 
@@ -21,6 +22,29 @@ def lands_at(destination, target: Path, *, dst_dir_fd: int | None = None, **_dir
         return Path(destination) == Path(target)
     return (os.fspath(destination) == Path(target).name
             and os.path.samestat(os.fstat(dst_dir_fd), os.stat(Path(target).parent)))
+
+
+def lands_in(destination, folder: Path, *, dst_dir_fd: int | None = None, **_directories) -> bool:
+    """Whether the intercepted call puts its file directly inside ``folder``."""
+    if dst_dir_fd is None:
+        return Path(destination).parent == Path(folder)
+    try:
+        return os.path.samestat(os.fstat(dst_dir_fd), os.stat(folder))
+    except FileNotFoundError:
+        return False
+
+
+def source_path(source, *, src_dir_fd: int | None = None, **_directories) -> Path:
+    """The full path of the file the intercepted call takes its bytes from."""
+    if src_dir_fd is None:
+        return Path(source)
+    if sys.platform == 'darwin':
+        import fcntl
+
+        held = os.fsdecode(fcntl.fcntl(src_dir_fd, fcntl.F_GETPATH, bytes(1024)).split(b'\0', 1)[0])
+    else:
+        held = os.readlink(f'/proc/self/fd/{src_dir_fd}')
+    return Path(held) / source
 
 
 def source_bytes(source, *, src_dir_fd: int | None = None, **_directories) -> bytes:

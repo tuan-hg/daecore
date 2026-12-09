@@ -411,7 +411,9 @@ def test_candidate_interpreter_executes_the_state_compatibility_probe(
         return real_run([*command[:5], '-c', bootstrap, 'candidate-check'], **kwargs)
 
     monkeypatch.setattr(subprocess, 'run', execute_candidate)
-    candidate_root = Path(sys.executable).resolve().parents[1]
+    # The environment this test runs in. Its interpreter is a link to the base Python on POSIX,
+    # so resolving the executable would name the base installation, which has no packages.
+    candidate_root = Path(sys.prefix)
 
     with pytest.raises(RuntimeError, match=expected):
         candidate_checks.validate_runtime_candidate(candidate_root)

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._helpers.runtime_targets import make_runtime_target
+from tests._helpers.runtime_targets import make_runtime_target, site_packages
 
 
 def _make_target(tmp_path: Path, name: str) -> Path:
@@ -51,7 +51,7 @@ def test_running_inside_current_target_is_current(monkeypatch, tmp_path):
         identity, 'runtime_fingerprint_for_install',
         lambda _root: (_ for _ in ()).throw(AssertionError('not reached')),
     )
-    pkg = target / 'Lib' / 'site-packages' / 'daecore' / '__init__.py'
+    pkg = site_packages(target) / 'daecore' / '__init__.py'
     pkg.parent.mkdir(parents=True, exist_ok=True)
     pkg.write_text('', encoding='utf-8')
     assert spawn_guard.outdated_runtime_spawn_divergence(str(pkg)) is None
