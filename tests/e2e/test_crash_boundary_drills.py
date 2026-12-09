@@ -261,8 +261,12 @@ def _run_build(
         env['XDG_STATE_HOME'] = str(session.control_home / 'xdg-state')
     if crash_at is not None:
         env['DAECORE_CRASHPOINT'] = f'drill:{crash_at}'
+    # A child that hangs prints every thread's stack and exits before this wait ends, so the failure
+    # shows where it stopped instead of a timeout.
+    watchdog = f'import faulthandler\nfaulthandler.dump_traceback_later({timeout - 30:.0f}, exit=True)\n'
     return subprocess.run(
-        [sys.executable, '-c', PROCESS_START + _PUBLISH_ONE_GENERATION, str(session.repo), *(['refresh'] if refresh else [])],
+        [sys.executable, '-c', PROCESS_START + watchdog + _PUBLISH_ONE_GENERATION, str(session.repo),
+         *(['refresh'] if refresh else [])],
         env=env,
         capture_output=True,
         text=True,
