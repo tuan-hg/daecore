@@ -775,6 +775,19 @@ def test_interactive_picker_offers_one_user_scope_group(wired, monkeypatch, caps
     capsys.readouterr()
 
 
+def test_ctrl_c_on_the_wizards_agent_page_ends_setup_as_on_every_page(wired, monkeypatch, capsys):
+    signals = {host: SimpleNamespace(detected=False) for host in HOST_KEYS}
+    monkeypatch.setattr('daecore.setup.detection.detect_all', lambda: signals)
+
+    def interrupted(_signals):
+        raise KeyboardInterrupt
+
+    # The wizard owns Ctrl-C on every page, so planning neither settles it as exit 130 nor prints a verdict.
+    with pytest.raises(KeyboardInterrupt):
+        cli.resolve_setup_plan(_options(interactive=True), connected=True, select_hosts=interrupted)
+    assert capsys.readouterr().out == ''
+
+
 def test_connected_picker_does_not_repeat_the_command_header(wired, monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, 'questionary', SimpleNamespace(
         Separator=lambda title: SimpleNamespace(title=title),
