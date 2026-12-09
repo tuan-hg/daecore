@@ -531,7 +531,7 @@ Exit codes: 0 success; 1 failed; 2 invalid usage; 5 Daecore or this workspace is
 
 Save memories in an encrypted export file
 
-Choose a folder outside the Daecore home. Keep the code separate from the file. You need both to add the memories on another device. If a permanent forget is scheduled, export asks whether to run it now. Press Enter to keep its undo window and cancel the export. You can export while Daecore is disabled once all forget requests have run or been undone.
+Choose a folder outside the Daecore home. Keep the code separate from the file. You need both to add the memories on another device. If a forget request is waiting, export asks whether to erase its memories now. Press Enter to keep its undo window and cancel the export. You can export while Daecore is disabled once all forget requests have run or been undone.
 
 | Argument | Meaning |
 |---|---|

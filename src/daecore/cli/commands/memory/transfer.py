@@ -61,8 +61,8 @@ def approve_export(preview, *, stream, input_fn=None):
         verb = 'is' if combined == 1 else 'are'
         _row('Duplicates', f'{duplicates} with the same text as another memory {verb} combined', stream=stream)
     if preview.withheld_native_records:
-        _row('Withheld by this device’s forget decisions',
-             term.count(preview.withheld_native_records, 'agent memory', 'agent memories'), stream=stream)
+        _row('Withheld', f"{term.count(preview.withheld_native_records, 'agent memory', 'agent memories')} "
+                         'this device erased', stream=stream)
     _row('Not included', 'documents, settings and agent app connections', stream=stream)
     _row('Folder', str(preview.folder), stream=stream)
     return term.confirm('Continue?', stream=stream, input_fn=input_fn)
@@ -108,8 +108,8 @@ def approve_import(preview, *, stream, input_fn=None, show_time=term.format_when
         verb = 'depends' if preview.skipped_records == 1 else 'depend'
         _row('Skipped', f'{subject} that {verb} on corrections from the other device', stream=stream)
     if preview.withheld_records:
-        _row('Withheld by this device’s forget decisions',
-             term.count(preview.withheld_records, 'memory', 'memories'), stream=stream)
+        _row('Withheld', f"{term.count(preview.withheld_records, 'memory', 'memories')} this device erased",
+             stream=stream)
     if preview.removed_links:
         _row('Links left out', term.count(preview.removed_links, 'link'), stream=stream)
     for offer in preview.project_offers:
@@ -180,13 +180,13 @@ class FileScreen(ExitStack):
 
         self._open('Export memories')
         count = term.count(request.record_count, 'memory', 'memories')
-        _row('Permanent forget', f'{forget_scope_label(request.scope)} · {count}', stream=self.stream)
+        _row('Forget request', f'{forget_scope_label(request.scope)} · {count}', stream=self.stream)
         when = self.show_time(request.execute_after)
         if request.status == 'executing':
-            prompt = f'The permanent forget scheduled for {when} has started. Finish it now to continue exporting?'
+            prompt = f'The forget request due {when} has started erasing. Finish it now to continue exporting?'
         else:
-            prompt = (f'A permanent forget is scheduled for {when}. Run it now so it isn\'t left behind? '
-                      "It can't be undone after that.")
+            prompt = (f'A forget request erases these memories after {when}. Erase them now, before exporting? '
+                      "It can't be undone.")
         try:
             return term.confirm(prompt, stream=self.stream, input_fn=input_fn)
         except KeyboardInterrupt:

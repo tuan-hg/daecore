@@ -71,7 +71,7 @@ def no_search_reason(config) -> str | None:
     # The frozen view refuses reads once a forget falls due, and the proof must end before one does.
     latest = utc_now() + timedelta(seconds=SERVING_SECONDS + CALL_SECONDS)
     if any(row.status == 'executing' or row.execute_after <= latest for row in unresolved_forget_requests(config)):
-        return 'a scheduled forget is due'
+        return 'a forget request is due'
     return None
 
 

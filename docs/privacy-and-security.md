@@ -135,7 +135,7 @@ original evidence private, review any proposed excerpt yourself, and use the
 
 ## Erasure and retained copies
 
-[Erasing memory](erasure.md) removes the approved saved-memory records and
+[Erasing memory](erasure.md) removes the approved saved memories and
 their older revisions after the waiting period. Supported restore, import and
 rebuild paths consult the retained erasure record. This is not a wipe of every
 copy of the words, and deliberately saving the same text later creates a new
@@ -145,7 +145,7 @@ record that can be admitted.
 |---|---|
 | Remove a workspace | Removes its registration, indexed documents and project links. Original files and saved memory remain. Daecore retains the project name and portable Git remote for future link offers. |
 | Disconnect agent memory | Revokes that source and removes Daecore's mirror; original host files remain. |
-| `forget` | Erases the approved saved-memory records and cleans up associated database history; does not remove query logs, source-owned agent memory, documents or external copies. |
+| `forget` | Erases the approved saved memories and cleans up associated database history; does not remove query logs, source-owned agent memory, documents or external copies. |
 | Ordinary uninstall | Retains an encrypted memory bundle and the key material needed for later setup. |
 | Uninstall with purge | Also removes that retained bundle and this installation's key material, subject to the reported removal result. |
 

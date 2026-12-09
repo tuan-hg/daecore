@@ -313,7 +313,7 @@ Update fetches the newest release, prepares and verifies a new managed runtime,
 then tries one real search on it. It switches to the new runtime only if that
 works; otherwise the old version keeps running with its data unchanged. The
 search is skipped when Daecore is turned off, nothing is indexed yet, a security
-alert is blocking reads or a scheduled forget is due, and the result says so.
+alert is blocking reads or a forget request is due, and the result says so.
 Read the reported result: a failed or interrupted update may need recovery.
 
 > [!IMPORTANT]

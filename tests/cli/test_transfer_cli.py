@@ -119,8 +119,8 @@ def test_json_export_asks_on_the_terminal_without_progress(tmp_path, monkeypatch
     streams = capsys.readouterr()
     assert exited.value.code == (exit_codes.OK if ok else exit_codes.FAILED), streams
     assert json.loads(streams.out)['ok'] is ok
-    assert "It can't be undone after that. [y/N]" in streams.err
-    assert 'Running permanent forgets' not in streams.err
+    assert "Erase them now, before exporting? It can't be undone. [y/N]" in streams.err
+    assert 'Running forget requests' not in streams.err
     records = homes.read_store(homes.source, homes.source_user)['records']
     assert kept.id in records and (doomed.id in records) != ok
 
@@ -182,7 +182,7 @@ def test_prompt_times_follow_the_command_output_mode(tmp_path, terminal, monkeyp
         request_id = homes.schedule_source_forget(record.id)
         with homes.as_source():
             instant = find_request(load_config(), request_id).execute_after
-        prefix, path, device = 'permanent forget is scheduled for ', homes.exchange, homes.as_source
+        prefix, path, device = 'A forget request erases these memories after ', homes.exchange, homes.as_source
     else:
         homes.prepare_destination()
         approval = Mock(return_value=True)
@@ -366,7 +366,7 @@ def test_operator_sees_one_scope_prompt_and_code_never_enters_json(monkeypatch, 
         assert 'Not included' in streams.err and 'documents' in streams.err
         assert 'Test device, exported' in streams.err
         assert '1 memory to your saved memories' in streams.err
-        assert 'Withheld by this device' in streams.err and '1 memory' in streams.err
+        assert 'Withheld' in streams.err and '1 memory this device erased' in streams.err
 
 
 def test_json_project_approval_uses_the_terminal_and_preserves_a_decline(tmp_path, monkeypatch, capsys, terminal):

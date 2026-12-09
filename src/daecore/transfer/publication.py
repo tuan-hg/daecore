@@ -529,7 +529,7 @@ def _require_finished_undos(home: Path, *, master_key: bytes) -> None:
         with ErasureAuthority.open(home, master_key=master_key, read_only=True) as authority:
             pending = authority.pending_cancellations()
     except ErasureAuthorityError as exc:
-        raise TransferRefusal('destination_not_ready', f'this device’s forget decisions cannot be read: {exc}',
+        raise TransferRefusal('destination_not_ready', f'this device’s forget requests cannot be read: {exc}',
                               repair=REPAIR_DOCTOR) from exc
     if pending:
         raise TransferRefusal(
@@ -549,7 +549,7 @@ def _destination_erasure(home: Path, *, master_key: bytes, floor: int) -> Any:
     except ErasureAuthorityError as exc:
         raise TransferRefusal(
             'destination_not_ready',
-            f'this device’s forget decisions cannot be read: {exc}',
+            f'this device’s forget requests cannot be read: {exc}',
             repair=REPAIR_DOCTOR,
         ) from exc
 

@@ -30,7 +30,7 @@ def interrupt_forget_export(folder, boundary):
         os._exit(97)
 
     def report(label, _total):
-        if boundary == 'answered' and label == 'Running permanent forgets':
+        if boundary == 'answered' and label == 'Running forget requests':
             stop()
 
     original = ErasureAuthority.begin_execution
@@ -109,7 +109,7 @@ def test_export_asks_about_each_forget_before_starting_any(homes, accept_all):
     steps = []
     result, code = homes.export(approve_forget=answer, progress=lambda label, position: steps.append((label, position)))
     assert offers == ids
-    assert [p for label, p in steps if label == 'Running permanent forgets'] == (
+    assert [p for label, p in steps if label == 'Running forget requests'] == (
         [(0, 2), (1, 2), (2, 2)] if accept_all else []
     )
     if not accept_all:

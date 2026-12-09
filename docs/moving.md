@@ -18,7 +18,7 @@ To move Daecore's folder to another drive on the same device, see
 |---|---|
 | Saved memories, current and retired, with their history, corrections, notes and citations | Your project folders and documents; each device indexes its own |
 | Agent memory from connected agent apps, which arrives as saved memory | Agent app connections, settings, models and keys |
-| The project each memory belongs to, by name and Git remote | Search history, usage and scheduled forgets |
+| The project each memory belongs to, by name and Git remote | Search history, usage and forget requests |
 
 The file captures one point in time. After the move, the two devices are independent: a later change on one does
 not reach the other. To bring later memories over, export again.
@@ -39,7 +39,7 @@ explains which counts the destination keeps.
 
 1. Run `daecore memory export FOLDER`, naming a folder outside Daecore's own folder, such as a USB drive. Without
    `FOLDER`, the file goes in the current folder.
-2. If a permanent forget is scheduled, export asks whether to run it now. Pressing Enter keeps its undo window and
+2. If a forget request is waiting, export asks whether to erase its memories now. Pressing Enter keeps its undo window and
    cancels the export.
 3. Check the counts and approve.
 4. Daecore writes `daecore-memories-YYYY-MM-DD.daecore` and shows a six-word code once. Write the code down and
@@ -96,7 +96,7 @@ afterwards, see [troubleshooting](troubleshooting.md#setup-refuses-a-cloud-synce
 
 ## Related pages
 
-- [Erasing memory](erasure.md): how forget decisions travel with an export.
+- [Erasing memory](erasure.md): how erasures travel with an export.
 - [Privacy and security](privacy-and-security.md#erasure-and-retained-copies):
   what an export file holds.
 - [Troubleshooting](troubleshooting.md#moving-memories-and-daecores-folder):

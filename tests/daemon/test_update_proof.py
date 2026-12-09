@@ -41,7 +41,7 @@ def test_a_forget_far_enough_away_does_not_stop_the_search(searchable, monkeypat
 @pytest.mark.parametrize('row', [_due_in(60), _due_in(3600, 'executing')], ids=['due-soon', 'executing'])
 def test_a_forget_the_search_could_meet_stops_it(searchable, monkeypatch, row):
     monkeypatch.setattr('daecore.memory.forget.unresolved_forget_requests', lambda _config: [row])
-    assert update_proof.no_search_reason(searchable) == 'a scheduled forget is due'
+    assert update_proof.no_search_reason(searchable) == 'a forget request is due'
 
 
 def test_a_turned_off_installation_runs_no_search(searchable, monkeypatch):

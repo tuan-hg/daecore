@@ -122,7 +122,7 @@ other device. Both need an interactive terminal.
   settings and agent app connections stay on their original device.
 - The file captures one point in time; export again to capture later changes.
 - Export works while Daecore is disabled if no forget request is outstanding.
-  Enable Daecore to run a scheduled forget during export or to import.
+  Enable Daecore to run a forget request during export or to import.
 
 A stored format this version cannot read is refused, and nothing changes. When a
 release changes a stored format, the conversion ships inside that release and
@@ -132,7 +132,7 @@ delete or relabel data to get past it. Recovery can stay blocked when its
 journal, key or other required evidence cannot establish a safe continuation or
 rollback.
 
-[Erasure](erasure.md) removes saved-memory records through Daecore's supported
+[Erasure](erasure.md) removes saved memories through Daecore's supported
 paths. It does not delete query history, source documents, host histories,
 external backups or kept damaged-store copies, and neither encryption nor purge
 promises to sanitize the physical disk. The full boundaries are on

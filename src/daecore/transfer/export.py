@@ -101,7 +101,7 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
         if approve_forget is not None:
             try:
                 offer_outstanding_forgets(config, master_key=key, ask=approve_forget,
-                                          progress=lambda done, total: report('Running permanent forgets', (done, total)))
+                                          progress=lambda done, total: report('Running forget requests', (done, total)))
             except ForgetStillPending as exc:
                 raise pending_forget_refusal(exc.count) from exc
             except (ForgetError, ErasureAuthorityError) as exc:

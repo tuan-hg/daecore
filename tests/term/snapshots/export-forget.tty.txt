@@ -1,6 +1,6 @@
 Export memories
-  · Permanent forget — workspace Atlas · 2 memories
-A permanent forget is scheduled for 14 Nov 09:00. Run it now so it isn't left behind? It can't be undone after that. [y/N] y
+  · Forget request — workspace Atlas · 2 memories
+A forget request erases these memories after 14 Nov 09:00. Erase them now, before exporting? It can't be undone. [y/N] y
   · Memories
     1,204: 1,180 saved, and 24 from Claude Code and Codex that become saved
     memories

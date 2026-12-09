@@ -285,7 +285,7 @@ def _refuse_scheduled_erasure(config: Any) -> None:
     except (ErasureAuthorityError, ForgetError) as exc:
         raise TransferRefusal(
             'source_state_inconsistent',
-            f'this device’s forget decisions cannot be read: {exc}',
+            f'this device’s forget requests cannot be read: {exc}',
             repair=REPAIR_DOCTOR,
         ) from exc
     if unresolved:
@@ -314,7 +314,7 @@ def _refuse_unapplied_erasure(config: Any, store: Any) -> None:
     except ForgetError as exc:
         raise TransferRefusal(
             'source_state_inconsistent',
-            f'this device’s forget decisions cannot be read: {exc}',
+            f'this device’s forget requests cannot be read: {exc}',
             repair=REPAIR_DOCTOR,
         ) from exc
     if owed:
@@ -577,7 +577,7 @@ def refuse_erasure_after_snapshot(
                 or any(admission.is_identity_refused(identity) for identity in snapshot.native_identities)):
             raise TransferRefusal(
                 'source_erasure_pending',
-                'forget decisions on this device changed after the snapshot was prepared; '
+                'forget requests on this device changed after the snapshot was prepared; '
                 'run `daecore memory export` again',
                 repair=REPAIR_FORGET_STATUS,
             )
@@ -603,7 +603,7 @@ def _source_erasure_admission(config: Any, floor: int, master_key: bytes) -> Any
     except ErasureAuthorityError as exc:
         raise TransferRefusal(
             'source_state_inconsistent',
-            f'this device’s forget decisions cannot be read: {exc}',
+            f'this device’s forget requests cannot be read: {exc}',
             repair=REPAIR_DOCTOR,
         ) from exc
 

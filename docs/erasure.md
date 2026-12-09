@@ -122,9 +122,9 @@ works in place of the full ID.
   before the export, and starting one ends its undo window, even if you then
   cancel the export. Pressing Enter at any offer cancels the export and leaves
   every request on its schedule. Running a forget requires Daecore to be enabled.
-- Forget decisions stay on the device that made them. Export skips agent memory
+- Erasures stay on the device that made them. Export skips agent memory
   whose conversion to saved memory would recreate wording this device forgot.
-- The device opening an export file applies its own forget decisions, so import
+- The device opening an export file applies its own erasures, so import
   cannot restore a memory it erased, and never changes those decisions. An
   interrupted import rolls back.
 - Forgetting a memory does not remove it from an export file made earlier.
@@ -135,6 +135,6 @@ works in place of the full ID.
   what erasure leaves behind.
 - [Approvals](reference/approvals.md#workspace-changes-and-previews): previews and
   unattended confirmation.
-- [Moving to another device](moving.md): exports and forget decisions.
+- [Moving to another device](moving.md): exports and erasures.
 - [Storage and recovery](architecture/storage.md#erasure-survives-supported-recovery):
   how a restore keeps erased memories from returning.

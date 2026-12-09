@@ -101,8 +101,8 @@ COMMANDS: Mapping[str, CommandHelp] = MappingProxyType({
     'memory export': CommandHelp(
         'Save memories in an encrypted export file',
         notes=('Choose a folder outside the Daecore home. Keep the code separate from the file. '
-               'You need both to add the memories on another device. If a permanent forget is scheduled, '
-               'export asks whether to run it now. Press Enter to keep its undo window and cancel the export. '
+               'You need both to add the memories on another device. If a forget request is waiting, '
+               'export asks whether to erase its memories now. Press Enter to keep its undo window and cancel the export. '
                'You can export while Daecore is disabled once all forget requests have run or been undone.',),
         examples=('daecore memory export .',),
         exits={_OK: None, _FAILED: None, _DISABLED: 'the on/off state could not be read'},

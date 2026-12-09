@@ -714,8 +714,8 @@ Options
 
 Notes
   Choose a folder outside the Daecore home. Keep the code separate from the
-  file. You need both to add the memories on another device. If a permanent
-  forget is scheduled, export asks whether to run it now. Press Enter to keep
+  file. You need both to add the memories on another device. If a forget request
+  is waiting, export asks whether to erase its memories now. Press Enter to keep
   its undo window and cancel the export. You can export while Daecore is
   disabled once all forget requests have run or been undone.
 
