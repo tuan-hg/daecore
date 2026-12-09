@@ -126,8 +126,10 @@ def recovery_gallery():
     """Current owner output shared by status, Doctor and restore previews."""
     gib = 1024**3
     with TemporaryDirectory(prefix='daecore-gallery-') as temporary:
-        home = Path(temporary) / 'home'
-        control = Path(temporary) / ('DaecoreControl' if os.name == 'nt' else 'daecore-control') / 'control' / 'runtime-use'
+        # The readers report long paths; a TEMP in 8.3 short form (C:\Users\NAME~1) would not compare with them.
+        base = Path(temporary).resolve()
+        home = base / 'home'
+        control = base / ('DaecoreControl' if os.name == 'nt' else 'daecore-control') / 'control' / 'runtime-use'
         _populate(home, control)
         # A rendering fixture has no latency contract. Keep the real readers
         # and entry limits, but do not turn CI scheduling or fixture creation
