@@ -320,8 +320,8 @@ def test_removal_preview_keeps_its_impact_on_a_strict_ascii_stream(installation,
         assert cmd_remove(SimpleNamespace(workspace=first.workspace_id, dry_run=True, yes=False, json=False)) == 0
     stream.flush()
     text = output.getvalue().decode('ascii')
-    for expected in (first.display_name, str(Path(first.root_path)), '1 file - 1 passage',
-                     'saved memories', 'kept with their provenance', 'original files', 'untouched on disk'):
+    for expected in (first.display_name, str(Path(first.root_path)), '1 file - 1 passage from Daecore',
+                     'saved memories, and the original files on disk'):
         assert expected in text
 
 
@@ -396,9 +396,9 @@ def test_declined_cli_removal_uses_the_skip_convention(installation, monkeypatch
         payload = json.loads(captured.out)
         assert payload['cancelled'] and not payload['pending'] and not payload['ok']
     else:
-        # A declined approval ends with the skip mark and what stayed unchanged.
-        assert '‒ Nothing removed' in captured.out and 'declined' in captured.out
-        assert 'removal incomplete' not in captured.out
+        # A declined approval cancels, as add and setup do, and says what stayed unchanged.
+        assert '‒ Cancelled' in captured.out and 'Nothing was removed' in captured.out
+        assert 'did not finish' not in captured.out
     assert load_registry() == before
 
 
@@ -428,3 +428,58 @@ def test_public_unregister_command_needs_no_index_or_models(tmp_path, monkeypatc
     assert not load_registry().workspaces
     assert not load_authority_document().stanzas
     assert source.read_text() == 'keep this source file'
+
+
+@pytest.mark.parametrize('how', ['--yes', 'no terminal'])
+def test_cli_removal_reviews_as_rows_then_ends_with_one_verdict(installation, monkeypatch, capsys, how):
+    import sys
+    from types import SimpleNamespace
+
+    from daecore.cli.commands.remove import cmd_remove
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    first, _second, _base, _memory = installation
+    monkeypatch.setenv('NO_COLOR', '1')
+    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(isatty=lambda: False))
+    with operation_scope('daecore.cli.unregister', initiator=Initiator.CLI, trace_routine_lifecycle=False):
+        rc = cmd_remove(SimpleNamespace(workspace=first.workspace_id, dry_run=False, yes=how == '--yes',
+                                        json=False, cancel=False))
+    rows = [' '.join(line.split()) for line in capsys.readouterr().out.splitlines()]
+    # What goes and what stays, as aligned rows, then one blank line before the approval.
+    assert 'Removes 1 file · 1 passage from Daecore' in rows and 'Keeps saved memories, and the original files on disk' in rows
+    marked = [row for row in rows if row.startswith(('✓', '✗', '▲', '‒', '·'))]
+    if how == '--yes':
+        assert rc == 0 and marked == ['· Approve removal — approved by --yes', marked[-1]], rows
+        assert marked[-1].startswith(f'✓ {first.display_name} removed') and rows[rows.index(marked[0]) - 1] == ''
+    else:
+        # No terminal to ask on: the reason shows once, on its own row, and nothing was removed.
+        assert rc == 1 and marked[0].startswith('✗ Not approved — ') and len(marked) == 2, rows
+        assert marked[1].startswith('✗ Removal did not finish') and 'Nothing was removed' in rows
+        assert load_registry().get(first.workspace_id) == first
+
+
+@pytest.mark.parametrize('mode', ['cancel', 'preview'])
+def test_a_failed_cancellation_or_preview_never_advises_running_the_removal(installation, monkeypatch, capsys, mode):
+    from types import SimpleNamespace
+
+    from daecore.cli.commands.remove import cmd_remove
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    first, _second, _base, _memory = installation
+    pending = request_removal(first)
+    monkeypatch.setenv('NO_COLOR', '1')
+
+    def fails(*_args, **_kwargs):
+        raise RuntimeError('the registry is locked')
+
+    monkeypatch.setattr('daecore.workspace.availability.cancel_removal', fails)
+    monkeypatch.setattr('daecore.retrieval.workspace_withdrawal.plan_removal', fails)
+    scope = 'daecore.cli.unregister' if mode == 'cancel' else 'daecore.cli.unregister.preview'
+    with operation_scope(scope, initiator=Initiator.CLI, trace_routine_lifecycle=False):
+        cmd_remove(SimpleNamespace(workspace=pending.workspace_id, dry_run=mode == 'preview', yes=False, json=False,
+                                   cancel=mode == 'cancel'))
+    out = capsys.readouterr().out
+    assert ('Cancellation did not finish' if mode == 'cancel' else 'Preview did not finish') in out, out
+    assert 'Removal did not finish' not in out and 'finishes it' not in out, out

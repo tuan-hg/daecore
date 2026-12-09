@@ -68,7 +68,7 @@ def cmd_remove(args) -> int:
                                               **result})
                     else:
                         _render_plan(plan, label, stream=out)
-                        flow.finish('complete', title='Preview only', detail='nothing removed')
+                        flow.finish('complete', title='Preview only', detail=_UNCHANGED)
                     return exit_codes.OK
                 assume_yes = bool(getattr(args, 'yes', False))
                 decision = None
@@ -76,28 +76,36 @@ def cmd_remove(args) -> int:
                     def approve(count):
                         nonlocal decision
                         if decision is None:
+                            from daecore.approval import ApprovalStatus, granted
+
                             _render_plan(plan, label, stream=out)
+                            term.emit_line('', stream=out)  # One blank line sets the review apart from its approval.
                             if flow is not None:
-                                flow.stage('approval', 'Approval',
-                                           detail='--yes' if assume_yes else 'interactive confirmation')
-                            decision = approve_binary(prompt=f'Remove {label} and its indexed file content from Daecore?',
+                                flow.stage('approval', 'Approve removal')
+                            decision = approve_binary(prompt=f'Remove {label} from Daecore?',
                                                       assume_yes=assume_yes, dry_run=False, stream=out)
                             if decision.approved:
                                 if flow is not None:
-                                    flow.approval_granted(detail='--yes approval recorded' if assume_yes
-                                                          else 'interactive approval granted')
+                                    flow.approval_granted(detail=granted(assume_yes=assume_yes))
                                     flow.stage('apply', 'Removing indexed content')
                                 priority.enter_context(manual_build_priority('workspace removal'))
+                            elif decision.status is ApprovalStatus.REFUSED and flow is not None:
+                                term.step('fail', 'Not approved', detail=decision.detail, stream=out)
                         return decision.approved
 
                     result = wait_for_manual_build(lambda: finish_removal(entry, approve=approve, plan=plan))
                 if result.get('cancelled'):
+                    from daecore.approval import ApprovalStatus
+
                     detail = decision.detail or 'workspace removal was not approved'
                     if as_json:
                         machine.emit_error(detail,
                                            command='remove', cancelled=True, pending=False)
+                    elif decision.status is ApprovalStatus.DECLINED:
+                        flow.finish('interrupted', detail=_UNCHANGED)
                     else:
-                        flow.finish('skip', title='Nothing removed', detail=detail)
+                        # The refusal has already shown its reason on the approval's own row.
+                        flow.finish('failed', title=_UNFINISHED, detail=_UNCHANGED)
                     return exit_codes.FAILED
         except Exception as exc:  # noqa: BLE001 - report failure without losing durable retry intent
             try:
@@ -126,23 +134,40 @@ def cmd_remove(args) -> int:
             elif cancel:
                 applied = result['cancellation_applied']
                 flow.finish('complete', title=f'Removal cancelled for {label}' if applied else 'No removal was pending',
-                            detail='corpus stays unavailable until a successful refresh' if applied else None)
+                            detail='its files return to search after the next successful refresh' if applied
+                            else 'nothing changed')
             else:
-                term.step('info', 'Saved memories kept; original files untouched', persistent=True, stream=out)
-                flow.finish('complete',
-                            title=f"{label}: {term.count(result['removed_chunks'], 'passage')} removed from Daecore")
+                # The review already said what stays; the verdict confirms it.
+                flow.finish('complete', title=f'{label} removed',
+                            detail=f"{term.count(result['removed_chunks'], 'passage')} removed from Daecore; saved "
+                                   'memories and the original files are kept')
         else:
-            flow.finish('partial' if result['pending'] else 'failed', title='Workspace removal incomplete',
-                        detail=result['error'])
+            from daecore.workspace.scope import command_argument
+
+            # A removal that stopped partway stays pending, and running it again finishes it. A failed preview
+            # or cancellation changed nothing of its own, so it gives no such advice.
+            removing = not (dry_run or cancel)
+            again = f'; it stays pending, and `daecore remove {command_argument(args.workspace)}` finishes it'
+            flow.finish('partial' if result['pending'] else 'failed',
+                        title=_UNFINISHED if removing else 'Preview did not finish' if dry_run
+                        else 'Cancellation did not finish',
+                        detail=result['error'] + (again if result['pending'] and removing else ''))
     return code
 
 
+_UNCHANGED = 'nothing was removed'
+_UNFINISHED = 'Removal did not finish'
+
+
 def _render_plan(plan, label: str, *, stream) -> None:
+    """The removal as aligned rows, as setup's review shows its plan: what goes and what stays."""
     chunks, files = plan.inventory.chunk_count, len(plan.inventory.documents)
-    term.panel('Remove workspace', [
-        ('workspace', label), ('root', str(Path(plan.entry.root_path))),
-        ('remove from Daecore', f'{term.count(files, "file")} {term.glyph("·", stream)} {term.count(chunks, "passage")}'),
-        ('saved memories', 'kept with their provenance'),
-        ('original files', 'untouched on disk'),
-        ('removal pending', 'yes; can be cancelled until it commits' if plan.entry.availability == 'removing' else 'no'),
-    ], stream=stream)
+    dot = term.glyph('·', stream)
+    rows = [
+        ('Workspace', label), ('Folder', str(Path(plan.entry.root_path))),
+        ('Removes', f'{term.count(files, "file")} {dot} {term.count(chunks, "passage")} from Daecore'),
+        ('Keeps', 'saved memories, and the original files on disk'),
+    ]
+    if plan.entry.availability == 'removing':
+        rows.append(('Pending', 'an earlier removal; it can be cancelled until it finishes'))
+    term.panel('', rows, stream=stream)

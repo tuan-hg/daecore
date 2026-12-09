@@ -329,14 +329,14 @@ def memory_import(*, mixed=False, finish='kept', enough_space=True):
 
 
 def preview():
-    from daecore.cli.commands.remove import _render_plan
+    from daecore.cli.commands.remove import _UNCHANGED, _render_plan
 
     # A string path keeps one spelling on every platform.
     with term.lifecycle('Previewing removal of Atlas', stream=sys.stdout) as flow:
         _render_plan(SimpleNamespace(entry=SimpleNamespace(root_path=r'C:\work\Atlas', availability='active'),
                                     inventory=SimpleNamespace(chunk_count=986, documents=range(124))), 'Atlas',
                      stream=sys.stdout)
-        flow.finish('complete', title='Preview only', detail='nothing removed')
+        flow.finish('complete', title='Preview only', detail=_UNCHANGED)
 
 
 def _memory_id(number: int) -> str:
