@@ -177,15 +177,22 @@ jobs:
           read -r -a selection <<< "$SELECTION"
           python -m pytest -v -rA -p no:cacheprovider --basetemp "$RUNNER_TEMP/selected" \
             --junitxml "$RUNNER_TEMP/pytest-reports/selected.xml" "${selection[@]}"
+      - name: Probe the confined decoder without its kill
+        # The decoder's sandbox kills it on any refusal and leaves no trace.
+        # The probe starts it as Daecore does, once with the real seal and every
+        # file open and import after it printed, and once refusing instead of
+        # killing, so the refused operation shows.
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: python .github/trial-tools/macos_decoder_probe.py
       - name: Show what macOS logged about processes it stopped
         # A process the system kills leaves no message of its own. The unified
-        # log names the sandbox rule or the limit that stopped it. The system's
-        # own services log many refusals too, so only Python's are kept.
+        # log may name the sandbox rule, the code-signing check or the limit
+        # that stopped it. Only kernel and sandbox lines that name Python stay.
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: |
           log show --last 30m --style compact --predicate \
-            'eventMessage CONTAINS[c] "Sandbox: python" OR (eventMessage CONTAINS[c] "python" AND (eventMessage CONTAINS[c] "killed" OR eventMessage CONTAINS[c] "EXC_"))' \
-            | tail -n 300
+            'eventMessage CONTAINS[c] "python" AND (process == "kernel" OR eventMessage CONTAINS[c] "sandbox")' \
+            | tail -n 400
       - name: Upload the test reports
         # Kept whether the part passed or failed: the reports are the result.
         if: ${{ !cancelled() }}
@@ -252,10 +259,14 @@ jobs:
       - name: Build and verify the release pair
         run: python scripts/build_release.py
       - name: Run the release profile
-        # The step's own duration in this log is the measurement.
+        # The step's own duration in this log is the measurement. Setup's first
+        # start stopped at the product's 30-second budget on every hosted run,
+        # with scanning off; five minutes tells a slow start from a stuck one.
+        # The receipt is degraded by design while the budget is raised.
         run: >-
           python scripts/verify_installation.py --profile release --manifest dist/release-custody.json
           --dependency-wheel "$(ls core-wheels/*win_amd64.whl)" --receipt "$RUNNER_TEMP/trial/release-receipt.json"
+          --start-budget 300
       - name: Collect the verifier's transcripts
         # The receipt holds only a digest of each failed command's output; the
         # text is in the transcripts the verifier keeps beside its tools.
