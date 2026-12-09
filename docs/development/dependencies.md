@@ -23,6 +23,7 @@ follow the repository's security settings.
 | `onnxruntime` | A qualification project, not a routine update ([below](#onnx-runtime)) |
 | Rust crates in `core/` | A rebuilt core and its checks ([below](#rust-crates)) |
 | pip, build and twine in the release workflows | A regenerated tools lock ([below](#tools-dependabot-does-not-update)) |
+| cibuildwheel in the core build | A regenerated lock and a rebuilt core ([below](#tools-dependabot-does-not-update)) |
 | gitleaks and actionlint in CI | A new version and checksum ([below](#tools-dependabot-does-not-update)) |
 | A new Python minor | A rebuilt environment and the full suite ([below](#a-new-python-minor)) |
 
@@ -89,6 +90,9 @@ Then run `core/smoke.py` and the storage, retrieval and indexing suites.
 - **pip, build and twine in the release workflows.** Regenerate
   `.github/release-tools.lock` with the command in its header, then run the
   release-tier workflow tests in `tests/packaging`.
+- **cibuildwheel in the core build.** Regenerate `.github/cibuildwheel.lock`
+  with the command in its header. The lock is part of the core's wheel cache
+  key, so the next push rebuilds the core on every platform.
 - **gitleaks and actionlint in CI.** In the preflight job's install step, set the new
   version and the Linux archive's SHA-256 from the release's checksums file.
   Then run the [before-push checks](tests.md#before-you-push) with the same

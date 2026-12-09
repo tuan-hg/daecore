@@ -8,7 +8,9 @@ name: trials
 #                    only the contract and smoke selections: which tests fail
 #                    there, and how long each part takes;
 #   release profile  the installed verifier's release profile on Windows: how
-#                    long it takes on a hosted machine, and whether it passes.
+#                    long it takes on a hosted machine, and whether it passes;
+#   core build       the core built as a release builds it, with no cache: how
+#                    long each platform takes.
 #
 # Every part runs to its end and keeps its reports, because the result wanted
 # is the list of failures and the times, not one verdict.
@@ -23,6 +25,7 @@ on:
         options:
           - suite
           - release profile
+          - core build without caches
       system:
         description: The system the suite runs on; the release profile always runs on Windows
         type: choice
@@ -47,6 +50,16 @@ jobs:
     with:
       platforms: ${{ format('["{0}"]', inputs.system) }}
       artifact-retention-days: 1
+      # One platform is not a release set.
+      check-wheel-set: false
+
+  core-build-uncached:
+    name: core build without caches
+    if: inputs.trial == 'core build without caches'
+    uses: ./.github/workflows/core-build.yml
+    with:
+      artifact-retention-days: 1
+      use-cache: false
 
   suite:
     name: full suite (${{ inputs.system }}, ${{ matrix.part }})
@@ -152,7 +165,7 @@ jobs:
         run: >-
           python scripts/release_run.py core-wheels --repo "$GITHUB_REPOSITORY"
           --lock src/daecore/_release/core.lock --dest core-wheels --source-out "$RUNNER_TEMP/core-source.json"
-      - name: Create the verifier's environment
+      - name: Create the test environment
         run: |
           python -m pip install --require-hashes -r src/daecore/_release/tools.lock
           uv venv --seed --python "$(python -c 'import sys; print(sys.executable)')" "$RUNNER_TEMP/venv"
@@ -162,7 +175,7 @@ jobs:
         run: |
           python scripts/install_ci_tests.py
           python -m pip install --require-hashes -r .github/release-tools.lock
-      - name: Build the custody bundle
+      - name: Build and verify the release pair
         run: python scripts/build_release.py
       - name: Run the release profile
         # The step's own duration in this log is the measurement.

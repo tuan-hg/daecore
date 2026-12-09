@@ -1,4 +1,9 @@
-"""Check the complete companion release before its publishing job gets credentials."""
+"""Check the core's release files: on every push, and before a publishing job gets credentials.
+
+    check_release.py DIRECTORY --tag core-v<version>   the complete set, and that the tag names it
+    check_release.py DIRECTORY                         the complete set a push built, before any tag
+    check_release.py DIRECTORY --source-only           the one source archive, before any wheel
+"""
 from __future__ import annotations
 
 import argparse
@@ -131,20 +136,34 @@ def check_source(source: Path, version: str) -> None:
         raise ValueError(f'source archive is missing a build input: {sorted(missing)[0]}')
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def check_source_only(directory: Path, version: str) -> None:
+    """Validate the one source archive in ``directory``, before any wheel exists."""
+    sources = sorted(directory.glob('*.tar.gz'))
+    if len(sources) != 1:
+        raise ValueError(f'expected one source archive, found {len(sources)}')
+    check_source(sources[0], version)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('directory', type=Path)
-    parser.add_argument('--tag', required=True)
-    args = parser.parse_args()
+    parser.add_argument('--tag', help='the release tag: it must name this version and the checked-out commit')
+    parser.add_argument('--source-only', action='store_true', help='check only the one source archive')
+    args = parser.parse_args(argv)
     version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
-    if args.tag != f'core-v{version}':
-        parser.error('release tag differs from Cargo.toml')
-    def revision(ref):
-        return subprocess.check_output(['git', 'rev-parse', '--verify', f'{ref}^{{commit}}'], cwd=ROOT, text=True).strip()
-    if revision(args.tag) != revision('HEAD'):
-        parser.error('release tag does not identify the checked-out source')
-    check(args.directory, python_version(version))
-    print('All native release artifacts passed.')
+    if args.tag is not None:
+        if args.tag != f'core-v{version}':
+            parser.error('release tag differs from Cargo.toml')
+        def revision(ref):
+            return subprocess.check_output(['git', 'rev-parse', '--verify', f'{ref}^{{commit}}'], cwd=ROOT, text=True).strip()
+        if revision(args.tag) != revision('HEAD'):
+            parser.error('release tag does not identify the checked-out source')
+    if args.source_only:
+        check_source_only(args.directory, python_version(version))
+        print('The core source archive passed.')
+    else:
+        check(args.directory, python_version(version))
+        print('All native release artifacts passed.')
 
 
 if __name__ == '__main__':

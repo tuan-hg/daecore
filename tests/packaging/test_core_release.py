@@ -184,6 +184,29 @@ def test_release_accepts_bound_optional_source_metadata_and_directories(release)
     module.check(directory, '0.1.0')
 
 
+def test_the_source_archive_is_checked_alone_before_any_wheel_exists(release):
+    module, directory = release
+    for wheel in directory.glob('*.whl'):
+        wheel.unlink()
+    module.check_source_only(directory, '0.1.0')
+    (directory / 'daecore_core-0.1.1.tar.gz').write_bytes(b'')
+    with pytest.raises(ValueError, match='expected one source archive, found 2'):
+        module.check_source_only(directory, '0.1.0')
+
+
+def test_a_push_checks_the_complete_set_without_a_tag(release, monkeypatch, capsys):
+    """Without a tag the check reads the version from the tree, so it runs before any release exists."""
+    module, directory = release
+    monkeypatch.setattr(module, 'python_version', lambda cargo_version: '0.1.0')
+    module.main([str(directory)])
+    assert 'All native release artifacts passed.' in capsys.readouterr().out
+    next(directory.glob('*win_amd64.whl')).unlink()
+    with pytest.raises(ValueError, match='release needs all 3 platform wheels'):
+        module.main([str(directory)])
+    with pytest.raises(SystemExit):
+        module.main([str(directory), '--tag', 'core-v0.0.0-not-this-version'])
+
+
 def test_core_ci_builds_the_same_wheels_consumed_by_source_ci():
     import yaml
 

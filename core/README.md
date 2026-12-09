@@ -117,6 +117,9 @@ update from it resolves the separately published core normally.
 `core-build.yml` builds and tests CPython 3.14 wheels on Windows x64, Linux x64
 and Apple silicon macOS. Wheels are cached by the exact build inputs that
 produced them, so per-push verification rebuilds only when those inputs change.
+Every build that covers all three platforms also runs the release's own check of
+the complete set, `core/check_release.py`, so a wheel that is missing a
+component or carries the wrong tags fails on a push.
 Linux wheels use the manylinux 2.28 baseline, a source archive stays available to
 other platforms, and the package metadata limits installation to Python 3.14.
 
@@ -124,7 +127,8 @@ A release uses a `core-v<version>` tag and two release events over one build:
 
 1. **Publishing the GitHub release as a pre-release** runs `core-publish.yml`.
    Once the tag's commit has passed CI, it builds the three wheels and the source
-   archive once and keeps them for 90 days. It checks the tag, the wheels'
+   archive once, in its own run and without the per-push caches, and keeps them
+   for 90 days. It checks the tag, the wheels'
    metadata, required components, notices and the source archive, installs and
    exercises its own Linux wheel, then uploads the files to TestPyPI and reads
    every one back by digest.

@@ -717,12 +717,17 @@ def test_a_core_wheel_set_is_cached_only_after_a_complete_build(core_build_workf
     upload = _index(steps, uses='upload-artifact')
     assert restore < rust < build < save < upload
     assert steps[restore]['id'] == 'wheels'
-    assert steps[rust]['if'] == "matrix.os == 'ubuntu-latest' && steps.wheels.outputs.cache-hit != 'true'"
+    cached = "format('{0}', inputs.use-cache) != 'false'"
+    missed = "steps.wheels.outputs.cache-hit != 'true'"
+    assert steps[restore]['if'] == cached
+    assert steps[rust]['if'] == f"matrix.os == 'ubuntu-latest' && {missed}"
     assert steps[rust]['working-directory'] == 'core'
     metadata = tomllib.loads((REPO / 'core' / 'pyproject.toml').read_text(encoding='utf-8'))
     assert metadata['tool']['cibuildwheel']['test-command'] == 'python {package}/smoke.py'
-    for index in (build, save):
-        assert steps[index]['if'] == "steps.wheels.outputs.cache-hit != 'true'"
+    assert steps[build]['if'] == missed
+    assert steps[save]['if'] == f'{cached} && {missed}'
+    openssl = next(step for step in steps if step.get('with', {}).get('path') == '.ci-conan')
+    assert openssl['if'] == f'{cached} && {missed}'
     assert steps[save]['with']['key'] == '${{ steps.wheels.outputs.cache-primary-key }}'
     assert not any(
         str(step.get('uses', '')).startswith('actions/cache@') and step.get('with', {}).get('path') == 'core-wheels'
@@ -733,6 +738,87 @@ def test_a_core_wheel_set_is_cached_only_after_a_complete_build(core_build_workf
 
 
 # --- Trials -------------------------------------------------------------------
+
+def test_a_release_builds_the_core_in_its_own_run(core_publish_workflow, core_build_workflow, test_workflow) -> None:
+    """The files a core release publishes are built on the tagged commit, with no cache in their path.
+
+    A push keeps the caches. An absent input, as on a manual run, reads as an
+    empty text, so only an explicit false turns them off.
+    """
+    option = core_build_workflow['on']['workflow_call']['inputs']['use-cache']
+    assert option['type'] == 'boolean' and option['default'] is True
+    assert core_publish_workflow['jobs']['core-build']['with']['use-cache'] is False
+    assert 'use-cache' not in test_workflow['jobs']['core-build']['with']
+
+
+def test_the_core_wheel_cache_key_names_every_build_input(core_build_workflow) -> None:
+    """A build input the key left out would let a push, and the tests, use a stale wheel."""
+    steps = core_build_workflow['jobs']['wheels']['steps']
+    key = next(step for step in steps if step.get('id') == 'wheels')['with']['key']
+    patterns = re.findall(r"'([^']+)'", key[key.index('hashFiles('):])
+    declared = tomllib.loads((REPO / 'core' / 'pyproject.toml').read_text(encoding='utf-8'))[
+        'tool']['daecore-core']['build-inputs']
+    assert declared
+
+    def covered(entry: str) -> bool:
+        path = f'core/{entry}'
+        if entry.endswith('/'):
+            return f'{path}**' in patterns
+        return any(path == pattern or (pattern.endswith('/**') and path.startswith(pattern[:-2]))
+                   for pattern in patterns)
+
+    assert [entry for entry in declared if not covered(entry)] == []
+    # The builder's own files rebuild the wheels too.
+    assert {'.github/workflows/core-build.yml', '.github/cibuildwheel.lock'} <= set(patterns)
+
+
+def test_every_core_build_checks_the_complete_release_set(core_build_workflow, core_publish_workflow, test_workflow):
+    """The check a release runs before its upload also runs on every push, before any tag exists."""
+    jobs = core_build_workflow['jobs']
+    assert set(jobs) == {'wheels', 'source', 'wheel-set'}
+    assert set(jobs['wheel-set']['needs']) == {'wheels', 'source'}
+    assert jobs['wheel-set']['if'] == "format('{0}', inputs.check-wheel-set) != 'false'"
+    assert 'python core/check_release.py core-dist' == jobs['wheel-set']['steps'][-1]['run']
+    assert 'python core/check_release.py core-source --source-only' in _runs(core_build_workflow, 'source')
+    assert 'check-wheel-set' not in test_workflow['jobs']['core-build']['with'], 'a push checks the set'
+    assert 'check-wheel-set' not in core_publish_workflow['jobs']['core-build']['with']
+    # The release still proves that the tag names these files.
+    assert 'check_release.py core-dist --tag "$RELEASE_TAG"' in _runs(core_publish_workflow, 'rehearse')
+
+
+def test_the_core_build_installs_its_tools_by_hash(core_build_workflow) -> None:
+    """A release calls this workflow to build what it publishes, so it follows the release's rule."""
+    installs = [line.strip() for _, step in _steps(core_build_workflow)
+                for line in str(step.get('run', '')).splitlines() if 'pip install' in line]
+    assert installs == ['python -m pip install --require-hashes -r .github/cibuildwheel.lock',
+                        'python -m pip install --require-hashes -r .github/release-tools.lock']
+    lock = (REPO / '.github' / 'cibuildwheel.lock').read_text(encoding='utf-8')
+    assert re.search(r'^cibuildwheel==\d+\.\d+\.\d+ \\$', lock, re.MULTILINE)
+
+
+def test_every_step_has_a_name_and_the_same_work_has_one_name(all_workflows) -> None:
+    """A red step is read by its name. An action step starts with a verb and a
+    check step states what it proves; that part is kept by review. This holds
+    what a test can: every step but checkout and Python setup has a name, in
+    sentence case, and two steps with the same commands share it."""
+    unnamed, shape, names = [], [], {}
+    for workflow, label in all_workflows:
+        for job_name, step in _steps(workflow):
+            uses = str(step.get('uses', ''))
+            if uses.startswith(('actions/checkout@', 'actions/setup-python@')):
+                continue
+            name = step.get('name')
+            if not name:
+                unnamed.append(f'{label}:{job_name}: {uses or step.get("run", "")[:40]}')
+                continue
+            if not name[0].isupper() or name.endswith('.'):
+                shape.append(f'{label}:{job_name}: {name}')
+            if 'run' in step:
+                names.setdefault(' '.join(step['run'].split()), set()).add(name)
+    assert unnamed == []
+    assert shape == []
+    assert {body[:60]: sorted(found) for body, found in names.items() if len(found) > 1} == {}
+
 
 def test_the_trials_workflow_starts_only_by_hand_and_decides_nothing() -> None:
     """It measures the suite on other systems and the release profile; no event
@@ -894,7 +980,8 @@ def test_release_builds_are_kept_until_the_release_can_use_them(publish_workflow
     assert set(uploads.values()) == {90}, 'a failed job re-run, or the release itself, needs every one of them'
     build = core_publish_workflow['jobs']['core-build']
     assert build['uses'] == './.github/workflows/core-build.yml'
-    assert build['with'] == {'artifact-retention-days': 90}, 'a release builds the default, complete platform set'
+    assert build['with'] == {'artifact-retention-days': 90, 'use-cache': False}, (
+        'a release builds the default, complete platform set')
 
 
 # --- Dependency updates -------------------------------------------------------------

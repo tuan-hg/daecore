@@ -63,6 +63,9 @@ jobs:
       # The release publishes these exact files, so they are kept for the 90
       # days a release may wait between its rehearsal and its conversion.
       artifact-retention-days: 90
+      # Built here, on the tagged commit: no wheel a push run cached, and no
+      # cached OpenSSL build, is in the path of a published file.
+      use-cache: false
 
   rehearse:
     if: >-

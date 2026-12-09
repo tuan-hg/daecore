@@ -2,13 +2,22 @@ name: core build
 
 # Builds the compiled core (daecore-core) for the platforms it is asked for.
 #
-# Full verification calls this with Linux, Windows and macOS, and the nightly
-# full suite with Windows; routine Dependabot Python PRs omit it. Releases and
-# manual runs build every platform by default. A wheel set is cached by the
-# exact core build inputs that produced it, so unchanged inputs cost no build,
-# and the OpenSSL build cache is kept beside the checkout so a changed core
-# still reuses its encryption dependency. Both caches are keyed on this file
-# too, so a builder or image change never serves stale wheels.
+# Full verification calls this with Linux, Windows and macOS; routine
+# Dependabot Python PRs omit it. Releases and manual runs build every platform
+# by default. On a push, a wheel set is cached by the exact core build inputs
+# that produced it, so unchanged inputs cost no build, and the OpenSSL build
+# cache is kept beside the checkout so a changed core still reuses its
+# encryption dependency. Both caches are keyed on this file too, so a builder
+# or image change never serves stale wheels.
+#
+# A release passes `use-cache: false`: the files it publishes are built in its
+# own run, on the tagged commit, with no cache in their path.
+#
+#   wheels          one wheel per platform, built and exercised by cibuildwheel;
+#   source archive  the source archive, checked against this tree's build inputs;
+#   wheel set       the complete set a release would publish: every platform's
+#                   wheel with its identity, tags, native components and
+#                   notices, and the one source archive.
 
 on:
   workflow_call:
@@ -23,6 +32,16 @@ on:
         type: number
         required: false
         default: 0
+      use-cache:
+        description: Reuse cached wheels and the cached OpenSSL build; a release passes false
+        type: boolean
+        required: false
+        default: true
+      check-wheel-set:
+        description: Check the complete release set; pass false when not every platform is built
+        type: boolean
+        required: false
+        default: true
   workflow_dispatch: {}
 
 permissions:
@@ -30,6 +49,7 @@ permissions:
 
 jobs:
   wheels:
+    name: wheels (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -48,12 +68,16 @@ jobs:
         with:
           python-version: '3.12'
       - name: Restore wheels built from these exact core build inputs
+        # The key names every file in `build-inputs` of core/pyproject.toml and
+        # the builder's own files. A manual run has no inputs, which reads as
+        # an empty text and not as false, so it uses the caches.
         id: wheels
+        if: format('{0}', inputs.use-cache) != 'false'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: core-wheels
-          key: core-wheels-v1-${{ matrix.os }}-${{ hashFiles('core/src/**', 'core/python/**', 'core/Cargo.toml', 'core/Cargo.lock', 'core/rust-toolchain.toml', 'core/pyproject.toml', 'core/build_backend.py', 'core/smoke.py', 'core/LICENSE', 'core/NOTICE', 'core/PYPI.md', '.github/workflows/core-build.yml') }}
-      - name: Rust unit tests
+          key: core-wheels-v1-${{ matrix.os }}-${{ hashFiles('core/src/**', 'core/python/**', 'core/Cargo.toml', 'core/Cargo.lock', 'core/rust-toolchain.toml', 'core/pyproject.toml', 'core/build_backend.py', 'core/smoke.py', 'core/LICENSE', 'core/NOTICE', 'core/PYPI.md', '.github/cibuildwheel.lock', '.github/workflows/core-build.yml') }}
+      - name: The Rust unit tests pass
         # Reuse the exact-input wheel cache decision. A Linux wheel set is
         # saved only after these tests and the platform smoke both pass.
         if: matrix.os == 'ubuntu-latest' && steps.wheels.outputs.cache-hit != 'true'
@@ -63,7 +87,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/core-tests
         run: cargo test --locked
       - name: Restore the OpenSSL build cache
-        if: steps.wheels.outputs.cache-hit != 'true'
+        if: format('{0}', inputs.use-cache) != 'false' && steps.wheels.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: .ci-conan
@@ -77,24 +101,27 @@ jobs:
           # puts cargo on PATH, stays in force.
           CIBW_ENVIRONMENT_PASS_LINUX: CONAN_HOME
         run: |
-          python -m pip install cibuildwheel==4.2.1
+          python -m pip install --require-hashes -r .github/cibuildwheel.lock
           python -m cibuildwheel core --output-dir core-wheels
-      - name: Keep the wheel set for unchanged core build inputs
+      - name: Save the wheel set for unchanged core build inputs
         # Saved only after a complete, exercised build. A single cache step
         # saves in its post-job hook whatever the build left behind, so a
         # build that died halfway would be served as complete forever after.
-        if: steps.wheels.outputs.cache-hit != 'true'
+        if: format('{0}', inputs.use-cache) != 'false' && steps.wheels.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: core-wheels
           key: ${{ steps.wheels.outputs.cache-primary-key }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      - name: Upload this platform's core wheel
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: core-${{ matrix.os }}
           path: core-wheels/*.whl
           if-no-files-found: error
           retention-days: ${{ inputs.artifact-retention-days || 0 }}
+
   source:
+    name: source archive
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -102,24 +129,40 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
-      - name: Build source distribution
+      - name: Build the core source archive
         run: |
-          python -m pip install build twine
+          python -m pip install --require-hashes -r .github/release-tools.lock
           python -m build --sdist core --outdir core-source
-          PYTHONPATH=core python - <<'PY'
-          import tomllib
-          from pathlib import Path
-
-          from check_release import ROOT, check_source, python_version
-
-          cargo = tomllib.loads((ROOT / 'Cargo.toml').read_text(encoding='utf-8'))
-          source, = Path('core-source').glob('*.tar.gz')
-          check_source(source, python_version(cargo['package']['version']))
-          PY
-          python -m twine check core-source/*
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      - name: The source archive holds exactly this tree's build inputs
+        run: python core/check_release.py core-source --source-only
+      - name: The source archive's metadata is valid
+        run: python -m twine check core-source/*
+      - name: Upload the core source archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: core-source
           path: core-source/*.tar.gz
           if-no-files-found: error
           retention-days: ${{ inputs.artifact-retention-days || 0 }}
+
+  wheel-set:
+    name: wheel set
+    # The check a release runs before it uploads, on every push that builds
+    # every platform, so an incomplete or mislabelled wheel shows before a tag.
+    needs: [wheels, source]
+    if: format('{0}', inputs.check-wheel-set) != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Download this run's core files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: core-*
+          path: core-dist
+          merge-multiple: true
+      - name: The core files are one complete release set
+        run: python core/check_release.py core-dist
