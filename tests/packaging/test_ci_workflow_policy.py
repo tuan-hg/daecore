@@ -55,7 +55,7 @@ ALL_PLATFORMS = ['ubuntu-latest', 'windows-latest', 'macos-latest']
 TESTED_PLATFORMS = ALL_PLATFORMS
 # Where every push runs the whole suite: a system joins once that suite has
 # passed twice in a row on a hosted runner.
-SUITE_PLATFORMS = ['windows-latest', 'ubuntu-latest']
+SUITE_PLATFORMS = ['windows-latest', 'ubuntu-latest', 'macos-latest']
 PUBLISHING_ENVIRONMENTS = {'testpypi', 'pypi', 'core-testpypi', 'core-pypi'}
 
 # A 40-character hex commit SHA. A tag is mutable, so a tag-pinned action can
