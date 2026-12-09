@@ -9,10 +9,14 @@ profile, which it reads from the core's source:
   mirror      the probe's copy of that profile, sealed through ctypes: the copy matches when this fails alike;
   refuse      the copy without its kills: each refused operation fails quietly and the log names it;
   report      the copy with each kill rule turned into an allow rule that reports: the decoder runs unchanged
-              and the log names every operation the kill rules would have stopped.
+              and the log names every operation the kill rules would have stopped;
+  report, with the working folder outside the sealed folders, as the launcher tests' layout makes it.
 
 The ctypes seal loads ctypes before the seal, which the decoder does not. After each run the unified log's
-sandbox lines for that process follow. It always exits 0 once it has run: it measures.
+sandbox lines for that process follow. Last, ten children sealed by the core's seal try each operation the
+profile kills (read and write outside, connect, fork) once, catch the refusal and stay alive three seconds,
+so each line shows whether macOS kills the process at once, later or never. It always exits 0 once it has
+run: it measures.
 """
 from __future__ import annotations
 
@@ -144,11 +148,12 @@ def sandbox_lines(pid: int) -> list[str]:
     return [f'{verdict} {operation} {target} (x{count})' for (verdict, operation, target), count in unique.items()]
 
 
-def run(label: str, mode: str, text: str, child: Path, libraries: list[str], stream: bytes) -> None:
+def run(label: str, mode: str, text: str, child: Path, libraries: list[str], stream: bytes, *,
+        cwd: Path = ENTRY.parent) -> None:
     base = str(Path(sys._base_executable).resolve())
     command = [base, '-I', '-B', '-S', '-u', str(child), mode, text, str(ENTRY), *libraries]
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               cwd=ENTRY.parent, env={})
+                               cwd=cwd, env={})
     try:
         output, errors = process.communicate(stream, timeout=300)
     except subprocess.TimeoutExpired:
@@ -185,6 +190,98 @@ def main() -> None:
         )
         for label, mode, text in variants:
             run(label, mode, text, child, libraries, stream)
+        # The launcher tests keep their program in a temporary folder, which becomes the decoder's working
+        # folder, outside every sealed folder; in Daecore the working folder is the reader program's own.
+        run('report, working folder outside the sealed folders', 'probe', pieces(reporting(template)), child,
+            libraries, stream, cwd=Path(folder))
+    kill_timing(libraries)
 
+
+KILL_CHILD = r'''
+import os, socket, sys, time
+from pathlib import Path
+
+operation, target, program, *libraries = sys.argv[1:]
+sys.path.extend(libraries)
+from daecore_core import _native
+
+# The roots the decoder seals: its interpreter's paths, the selected packages, its program and interpreter.
+roots = sorted({Path(path).resolve() for path in sys.path} | {Path(program), Path(sys.executable).resolve()})
+_native.seal_macos_decoder(roots)
+start = time.monotonic()
+
+def say(text):
+    os.write(1, f'{time.monotonic() - start:.3f} {text}\n'.encode())
+
+say('sealed')
+try:
+    if operation == 'read':
+        os.close(os.open(target, os.O_RDONLY))
+    elif operation == 'write':
+        os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    elif operation == 'network':
+        socket.create_connection(('127.0.0.1', int(target)), timeout=2).close()
+    elif operation == 'fork':
+        pid = os.fork()
+        if pid == 0:
+            os._exit(0)
+        os.waitpid(pid, 0)
+    say('succeeded')
+except OSError as exc:
+    say(f'refused, errno {exc.errno}')
+for _ in range(12):
+    time.sleep(0.25)
+    say('alive')
+say('survived')
+'''
+
+
+def kill_timing(libraries: list[str]) -> None:
+    """Per operation, ten sealed children each try it once, catch the refusal and stay alive three seconds."""
+    import secrets
+    import socket
+
+    base = str(Path(sys._base_executable).resolve())
+    program = str(ENTRY.parents[1])
+    print('===== does a refused operation kill the sealed process, and when? (core seal, ten runs each)')
+    with tempfile.TemporaryDirectory() as folder:
+        child = Path(folder) / 'kill_child.py'
+        child.write_text(KILL_CHILD, encoding='utf-8')
+        for operation in ('read', 'write', 'network', 'fork'):
+            outcomes = []
+            for repeat in range(10):
+                target = Path(folder) / secrets.token_hex(8)
+                listener = None
+                if operation == 'read':
+                    target.write_text('secret', encoding='ascii')
+                argument = str(target)
+                if operation == 'network':
+                    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    listener.bind(('127.0.0.1', 0))
+                    listener.listen(1)
+                    argument = str(listener.getsockname()[1])
+                process = subprocess.Popen([base, '-I', '-B', '-S', '-u', str(child), operation, argument, program,
+                                            *libraries], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           cwd=ENTRY.parent, env={})
+                try:
+                    output, errors = process.communicate(timeout=30)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    output, errors = process.communicate()
+                finally:
+                    if listener is not None:
+                        listener.close()
+                lines = output.decode('utf-8', 'replace').split('\n')
+                said = [line for line in lines if line]
+                attempt = next((line for line in said if 'refused' in line or 'succeeded' in line), 'no attempt')
+                last = said[-1] if said else '(nothing)'
+                outcomes.append(f'exit {process.returncode}; {attempt}; last: {last}')
+                if repeat == 0:
+                    tail = errors.decode('utf-8', 'replace').strip().splitlines()[-2:]
+                    print(f'  {operation}, first run, stderr: {tail or "(none)"}')
+                    for line in sandbox_lines(process.pid)[:12]:
+                        print('    ', line[:260])
+            for outcome in outcomes:
+                print(f'  {operation}: {outcome}')
 
 main()

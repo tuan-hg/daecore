@@ -1,12 +1,13 @@
-"""Trial tool, removed with trials.yml: why setup's WMI start request is slow in the verifier's environment.
+"""Trial tool, removed with trials.yml: which part of the verifier's environment slows setup's start request.
 
 Setup starts the service through ``Win32_Process.Create`` when it runs inside a Job Object, as every step of
 a hosted runner does. It makes that request through PowerShell, discards PowerShell's output and stops it
-after 10 seconds. On the hosted runner the request took 0.5 seconds in the runner's own environment and 17
-to 25 seconds in the minimal environment the verifier gives setup, even with a warm user profile. This times
-each step of the request inside PowerShell, in the runner's environment, in the verifier's, and in the
-verifier's with groups of the runner's variables added back, and lists the variables the verifier leaves out
-by name. The child WMI creates is a harmless ``cmd /c exit 0``. It always exits 0 once it has run: it measures.
+after 10 seconds. On the hosted runner, in the minimal environment the verifier gives setup, PowerShell spent
+44 seconds on ``Import-Module CimCmdlets`` with a new user profile and 20 with a warm one; with the runner's
+variables added back, 0.1. This times each step of the request inside PowerShell, every case with a new
+profile: the verifier's environment, the module loaded by its path instead of its name, and one group of the
+runner's variables added back at a time. The child WMI creates is a harmless ``cmd /c exit 0``. It always
+exits 0 once it has run: it measures.
 """
 from __future__ import annotations
 
@@ -28,11 +29,24 @@ from installation_verifier.sandbox import child_env  # noqa: E402
 SYSTEM_ROOT = os.environ.get('SystemRoot', r'C:\Windows')
 POWERSHELL = SYSTEM_ROOT + r'\System32\WindowsPowerShell\v1.0\powershell.exe'
 HARMLESS = subprocess.list2cmdline([SYSTEM_ROOT + r'\System32\cmd.exe', '/c', 'exit', '0'])
+BY_NAME = "Import-Module CimCmdlets;"
+BY_PATH = "Import-Module (Join-Path $PSHOME 'Modules\\CimCmdlets\\CimCmdlets.psd1');"
+# The same request through .NET's WMI types, which load no PowerShell module.
+THROUGH_NET = (
+    "$w=[Diagnostics.Stopwatch]::StartNew();$ErrorActionPreference='Stop';"
+    "'started ' + $w.Elapsed.TotalSeconds.ToString('0.0');"
+    "$s=([wmiclass]'Win32_ProcessStartup').CreateInstance();"
+    "$s.CreateFlags=[uint32]134218240;$s.ShowWindow=[uint16]0;$s.ErrorMode=[uint16]26;"
+    "'startup ' + $w.Elapsed.TotalSeconds.ToString('0.0');"
+    "$r=([wmiclass]'Win32_Process').Create($env:PROBE_COMMAND,$null,$s);"
+    "'created ' + $w.Elapsed.TotalSeconds.ToString('0.0') + ' returned ' + $r.ReturnValue"
+)
 # The product's request, in its order, with a time stamp after each step.
 TIMED_REQUEST = (
     "$w=[Diagnostics.Stopwatch]::StartNew();$ErrorActionPreference='Stop';"
-    "'started ' + $w.Elapsed.TotalSeconds.ToString('0.0');"
-    "Import-Module CimCmdlets;"
+    "'started ' + $w.Elapsed.TotalSeconds.ToString('0.0') + '; module path entries: ' + "
+    "@($env:PSModulePath -split ';' | Where-Object { $_ }).Count;"
+    "IMPORT"
     "'module ' + $w.Elapsed.TotalSeconds.ToString('0.0');"
     "$s=New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly "
     "-Property @{CreateFlags=[uint32]134218240;ShowWindow=[uint16]0;ErrorMode=[uint16]26};"
@@ -41,9 +55,16 @@ TIMED_REQUEST = (
     "-Arguments @{CommandLine=$env:PROBE_COMMAND;ProcessStartupInformation=$s};"
     "'created ' + $w.Elapsed.TotalSeconds.ToString('0.0') + ' returned ' + $r.ReturnValue"
 )
-# Variables the verifier sets for its own reasons; the runner's values never replace them here.
-REDIRECTED = {'PATH', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP',
-              'TMPDIR', 'PYTHONPATH'}
+# Groups of the runner's variables, each added back alone. Windows names variables in capitals here.
+GROUPS = {
+    'module path': ('PSMODULEPATH',),
+    'module analysis cache path': ('PSMODULEANALYSISCACHEPATH',),
+    'module path and analysis cache path': ('PSMODULEPATH', 'PSMODULEANALYSISCACHEPATH'),
+    'Windows folders': ('ALLUSERSPROFILE', 'PROGRAMDATA', 'PUBLIC', 'COMMONPROGRAMFILES', 'COMMONPROGRAMFILES(X86)',
+                        'COMMONPROGRAMW6432', 'PROGRAMFILES(X86)', 'PROGRAMW6432'),
+    'user and computer names': ('COMPUTERNAME', 'USERNAME', 'USERDOMAIN', 'USERDOMAIN_ROAMINGPROFILE',
+                                'LOGONSERVER'),
+}
 
 
 def in_job() -> bool:
@@ -63,9 +84,10 @@ def sandbox_environment(root: Path) -> dict[str, str]:
         root=root, temp=root / 'tmp', profile=profile, control=root / 'control'))
 
 
-def timed(label: str, env: dict[str, str]) -> None:
+def timed(label: str, env: dict[str, str], *, load: str = BY_NAME, script: str | None = None) -> None:
     env = {**env, 'PROBE_COMMAND': HARMLESS}
-    command = [POWERSHELL, '-NoProfile', '-NonInteractive', '-Command', TIMED_REQUEST]
+    script = script or TIMED_REQUEST.replace('IMPORT', load)
+    command = [POWERSHELL, '-NoProfile', '-NonInteractive', '-Command', script]
     started = time.monotonic()
     try:
         done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=180,
@@ -81,20 +103,22 @@ def timed(label: str, env: dict[str, str]) -> None:
 
 
 def compare(folder: Path) -> None:
-    runner = dict(os.environ)
-    verifier = sandbox_environment(folder / 'timed')
-    missing = sorted(name for name in runner if name.upper() not in {key.upper() for key in verifier})
-    print('variables the runner has and the verifier leaves out:', ', '.join(missing))
-    system = {name: runner[name] for name in missing
-              if name.upper() not in REDIRECTED and not name.upper().startswith(('GITHUB', 'RUNNER', 'ACTIONS',
-                                                                                  'DAECORE', 'PYTHON', 'PIP'))}
-    print('of those, the ones put back as "system variables":', ', '.join(sorted(system)))
+    runner = {name.upper(): value for name, value in os.environ.items()}
+    for name in ('PSMODULEPATH', 'PSMODULEANALYSISCACHEPATH'):
+        print(f'the runner sets {name}:', runner.get(name, '(not set)'))
+    fresh = iter(range(100))
+
+    def verifier() -> dict[str, str]:
+        # A new profile for every case, so no case warms another's.
+        return sandbox_environment(folder / f'case-{next(fresh)}')
+
+    # Settled on 2026-12-09: only PSModuleAnalysisCachePath, which the hosted image sets, made the module
+    # import fast; loading the module by its path did not. These cases test a request that loads no module.
     timed('runner environment', runner)
-    timed('verifier environment', verifier)
-    timed('verifier environment, same profile again', verifier)
-    if 'PSModulePath' in runner:
-        timed('verifier environment + PSModulePath', {**verifier, 'PSModulePath': runner['PSModulePath']})
-    timed('verifier environment + system variables', {**verifier, **system})
+    timed('verifier environment', verifier())
+    timed('runner environment, WMI through .NET', runner, script=THROUGH_NET)
+    timed('verifier environment, WMI through .NET', verifier(), script=THROUGH_NET)
+    timed('verifier environment, WMI through .NET, again', verifier(), script=THROUGH_NET)
 
 
 def main() -> None:
