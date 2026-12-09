@@ -269,11 +269,18 @@ jobs:
         # The step's own duration in this log is the measurement. Setup's first
         # start stopped at the product's 30-second budget on every hosted run,
         # with scanning off, and did not become ready within five minutes
-        # either. The receipt is degraded by design while the budget is raised.
+        # either. The receipt is degraded by design while the budget is raised,
+        # and the sandbox is kept so the next step can read its start records.
         run: >-
           python scripts/verify_installation.py --profile release --manifest dist/release-custody.json
           --dependency-wheel "$(ls core-wheels/*win_amd64.whl)" --receipt "$RUNNER_TEMP/trial/release-receipt.json"
-          --start-budget 300
+          --start-budget 300 --keep-sandbox
+      - name: Show the kept sandbox's start records
+        # Whether the service started at all, what the start broker reported,
+        # and whether Windows logged a Python crash.
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: '& (Join-Path $env:GITHUB_WORKSPACE ".github\trial-tools\start_records.ps1")'
       - name: Collect the verifier's transcripts
         # The receipt holds only a digest of each failed command's output; the
         # text is in the transcripts the verifier keeps beside its tools.
