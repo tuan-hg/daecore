@@ -323,7 +323,7 @@ def test_offline_branch_withholds_success_when_publication_is_incomplete(
 
     assert rc == exit_codes.DRIFT
     shown = capsys.readouterr().err
-    assert ("withheld before the switch" in shown) is (not switched)
+    assert ("The new index was not switched in" in shown) is (not switched)
     assert ("new index is serving" in shown) is switched
     assert "workspace changed" in shown
 
@@ -350,7 +350,7 @@ def test_refresh_reports_the_publication_under_either_execution_mode(
     rendered = capsys.readouterr()
     assert '9 passages' in rendered.out
     assert ('ws-b: missing' in rendered.err) == ('unavailable_workspaces' in facts)
-    assert ('Memory left out' in rendered.err) == bool(facts.get('memory_projection_degraded'))
+    assert ('Memories left out' in rendered.err) == bool(facts.get('memory_projection_degraded'))
     assert ('config-revision-advanced' in rendered.err) == ('publication_incomplete' in facts)
     if offline:
         evidence = _offline_seam['fence'].reopen_evidence
@@ -382,7 +382,7 @@ def test_offline_branch_renders_memory_projection_failure_consistently(
 
     assert rc == exit_codes.DRIFT
     err = capsys.readouterr().err
-    assert "Memory left out of the new index" in err
+    assert "Memories left out of the new index" in err
     assert "MemoryStoreUnavailable" not in err
     assert "fix: daecore refresh --all" in err
 
@@ -410,7 +410,7 @@ def test_offline_branch_failure_before_cutover_reopens_frozen_then_refuses(
     assert fence.reopen_evidence is None  # never reopened on current
     assert fence.frozen_evidence is not None
     assert fence.frozen_evidence["outcome"] == "preflight-refused"
-    assert "offline refresh did not complete" in capsys.readouterr().err
+    assert "The refresh with Daecore stopped did not finish" in capsys.readouterr().err
 
 
 def test_offline_branch_refuses_neutrally_when_fence_entry_is_blocked(
@@ -447,7 +447,7 @@ def test_offline_branch_refuses_neutrally_when_fence_entry_is_blocked(
 
     assert rc == exit_codes.FAILED
     err = capsys.readouterr().err
-    assert "offline refresh did not complete" in err
+    assert "The refresh with Daecore stopped did not finish" in err
     assert "blocked by another lifecycle operation" in err
 
 
@@ -473,7 +473,7 @@ def test_offline_branch_hands_a_lock_fault_to_the_command_boundary(tmp_path, mon
     with pytest.raises(MaintenanceFenceError) as raised:
         refresh_offline.run(_config(tmp_path), _offline_decision(), connected=True)
     assert lock_fault(raised.value) is fault
-    assert "offline refresh did not complete" not in capsys.readouterr().err
+    assert "The refresh with Daecore stopped did not finish" not in capsys.readouterr().err
 
 
 # --- live backstop ----------------------------------------------------------
@@ -508,7 +508,7 @@ def test_live_build_residency_escalation_refuses_without_entering_a_fence(
 
     assert rc == exit_codes.FAILED
     err = capsys.readouterr().err
-    assert "exclusive maintenance" in err
+    assert "This refresh needs Daecore stopped" in err
     assert "daecore refresh" in err
     # The neutral decision reason surfaced verbatim; no raw telemetry.
     assert "offline maintenance path" in err

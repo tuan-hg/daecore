@@ -185,10 +185,11 @@ def test_refresh_preflight_warns_when_unserved_candidate_expanded(capsys, monkey
     )
 
     out = capsys.readouterr().out
-    assert "15,548 more passages than the served corpus" in out
-    assert "scripts/kaggle/classifier-refit/dataset/train.jsonl (7,868)" in out
-    assert "review the largest prepared sources below" in out
-    assert "press Ctrl-C now if they are unexpected" in out
+    assert "▲ 15,548 more passages than the index serves now" in out
+    assert "if the largest sources below are unexpected, press Ctrl-C now" in out
+    # The sources it points to stay listed beneath it, one per line for copying.
+    warning = next(i for i, line in enumerate(out.splitlines()) if "more passages than the index" in line)
+    assert out.splitlines()[warning + 1] == "    scripts/kaggle/classifier-refit/dataset/train.jsonl  7,868 passages"
 
 
 def test_refresh_cold_preflight_never_promises_reuse(monkeypatch, capsys):
@@ -674,7 +675,7 @@ def test_refresh_reports_partial_when_memory_projection_is_incomplete(
     )
 
     assert rc == exit_codes.DRIFT
-    assert "Memory left out of the new index" in capsys.readouterr().err
+    assert "Memories left out of the new index" in capsys.readouterr().err
 
 
 def _global_refresh_config(monkeypatch, tmp_path):
@@ -742,7 +743,7 @@ def test_refresh_all_completes_an_interrupted_publication_instead_of_rebuilding(
 
     assert rc == exit_codes.OK
     out = capsys.readouterr().out
-    assert "Completed a previously interrupted publication" in out
+    assert "Finished the refresh that was interrupted" in out
     # Pin the wiring, not just the routing: recovery reconciles against the
     # config this refresh resolved and the registry it validated, or it would
     # complete some other home's generation.
@@ -778,7 +779,7 @@ def test_refresh_all_is_non_success_when_the_publication_cannot_be_completed(
     assert rc != exit_codes.OK
     assert rc == exit_codes.DRIFT
     err = capsys.readouterr().err
-    assert "Interrupted publication not completed" in err
+    assert "The interrupted refresh could not be finished" in err
     assert "could not be verified" in err
 
 
@@ -885,7 +886,7 @@ def test_refresh_reports_non_success_when_publication_did_not_complete(
 
     assert rc == exit_codes.DRIFT
     err = capsys.readouterr().err
-    assert ("withheld before the switch" in err) is (not switched)
+    assert ("The new index was not switched in" in err) is (not switched)
     assert ("new index is serving" in err) is switched
     assert "workspace changed" in err
 
@@ -1389,3 +1390,53 @@ def test_unreadable_profile_state_blocks_refresh(tmp_path, capsys, cold):
 
     assert _refresh_with_config(tmp_path, cold=cold) == exit_codes.FAILED
     assert 'execution-profile state is unreadable' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('readable', [True, False])
+def test_workspaces_not_refreshed_are_named_with_why_they_kept_their_files(monkeypatch, capsys, readable):
+    """A person reads each workspace's name and why it kept its last indexed files, never its id or the build's
+    own state word; an unreadable workspace list still leaves the warning shown, by id."""
+    from types import SimpleNamespace
+
+    from daecore.cli.commands.retrieval import refresh_reporting
+    from daecore.workspace import registry as registry_module
+
+    entries = [SimpleNamespace(workspace_id='ws-1a2b', display_name='Handbook'),
+               SimpleNamespace(workspace_id='ws-3c4d', display_name='Research')]
+
+    def load_registry():
+        if not readable:
+            raise ValueError('daecore registry is unreadable')
+        return SimpleNamespace(workspaces=entries)
+
+    monkeypatch.setattr(registry_module, 'load_registry', load_registry)
+    status = SimpleNamespace(incomplete=None, serving_incomplete=False, memory_degraded=False,
+                             unavailable={'ws-1a2b': 'unavailable', 'ws-3c4d': 'root unlisted'})
+    refresh_reporting.partial_warnings(status)
+    err = ' '.join(capsys.readouterr().err.split())
+    names = ('Handbook', 'Research') if readable else ('ws-1a2b', 'ws-3c4d')
+    assert ('Some workspaces were not refreshed; they keep the files they last indexed — '
+            f'{names[0]}: its folder could not be reached; {names[1]}: its folder could not be listed') in err
+    assert 'fix: daecore status' in err
+
+
+@pytest.mark.parametrize(('selected', 'raw', 'device', 'shown'), [
+    # A GPU with no runtime loaded: a warning with its fix, since Doctor can repair it.
+    ('CPUExecutionProvider', 'CPUExecutionProvider', 'GPU 0',
+     '▲ Indexing on the CPU — GPU 0 found, but no GPU runtime is loaded'),
+    # A loaded GPU runtime the model is not qualified on: a warning, with no fix Doctor could make.
+    ('CPUExecutionProvider', 'CUDAExecutionProvider', 'GPU 0', '▲ Indexing on the CPU — m is not qualified to run on CUDA'),
+])
+def test_indexing_on_the_cpu_with_a_gpu_present_stays_a_warning(capsys, selected, raw, device, shown):
+    """Inside a flow an information row passes across the live row and leaves nothing; these stay on screen."""
+    import sys
+
+    from daecore import term
+    from daecore.cli.commands.retrieval.refresh_reporting import _ComputeObservation
+
+    with term.lifecycle('Refreshing every workspace', stream=sys.stdout) as flow:
+        _ComputeObservation('m', selected, raw, device).show(lambda: None)
+        flow.finish('complete', title='Ready')
+    out = capsys.readouterr().out
+    assert shown in out
+    assert ('fix: daecore doctor' in out) is (raw == 'CPUExecutionProvider')

@@ -44,11 +44,8 @@ def preflight(
     if state.inspection_error:
         term.step(
             "warn",
-            "Preflight evidence incomplete",
-            detail=(
-                f"{state.inspection_error}; the build still validates every reuse "
-                "decision before publishing"
-            ),
+            "Could not read the current index state",
+            detail=f"{state.inspection_error}; the refresh still checks everything it reuses before publishing",
             stream=sys.stdout,
         )
     return state
@@ -121,24 +118,20 @@ class _ComputeObservation:
         elif demoted:
             # An accelerated provider IS loaded; the registered graph excludes
             # it. Distinct from the no-provider state — `daecore doctor` would
-            # find nothing to repair here.
+            # find nothing to repair here, so the warning names no fix.
             label = self.raw_selected.replace("ExecutionProvider", "")
-            compute = (
-                f"CPU — {self.model} is not qualified on {label}"
-            )
+            term.step("warn" if self.device else "info", "Indexing on the CPU",
+                      detail=f"{self.model} is not qualified to run on {label}", stream=sys.stdout)
+            compute = None
         elif self.device:
-            compute = (
-                f"CPU — {self.device} detected but no accelerated provider loaded; "
-                "run `daecore doctor`"
-            )
+            # The one wrong state here: a GPU that indexing cannot use.
+            term.step("warn", "Indexing on the CPU", detail=f"{self.device} found, but no GPU runtime is loaded",
+                      fix="daecore doctor", stream=sys.stdout)
+            compute = None
         else:
             compute = "CPU"
-        term.step(
-            "warn" if (self.device and not self.selected.startswith(("WebGpu", "CUDA"))) else "info",
-            "Indexing compute",
-            detail=compute,
-            stream=sys.stdout,
-        )
+        if compute is not None:
+            term.step("info", "Indexing compute", detail=compute, stream=sys.stdout)
         notice = accelerator_notice()
         if notice:
             term.step("info", "Accelerator", detail=notice, stream=sys.stdout)
@@ -232,27 +225,23 @@ def _show_candidate(state, cold):
                     or delta > state.served_chunks // 4
                 )
             )
+            if large_growth:
+                # The sources stay listed beneath it, so the warning can be acted on before work starts.
+                term.step("warn", f"{term.count(delta, 'more passage')} than the index serves now",
+                          detail="expected after adding files or workspaces; if the largest sources below are "
+                                 "unexpected, press Ctrl-C now", stream=sys.stdout)
+                for path, count in state.candidate_top_sources or ():
+                    term.paragraph(f"{path}  {term.count(count, 'passage')}", indent=4, copy=True,
+                                   stream=sys.stdout)
+                return
             if delta > 0:
-                size_detail = (
-                    f"{term.count(delta, 'more passage')} than the served corpus — expected "
-                    "when files or workspaces were added"
-                    + (
-                        "; review the largest prepared sources below; "
-                        "press Ctrl-C now if they are unexpected"
-                        if large_growth
-                        else ""
-                    )
-                )
+                size_detail = (f"{term.count(delta, 'more passage')} than the served corpus — expected "
+                               "when files or workspaces were added")
             elif delta < 0:
                 size_detail = f"{term.count(abs(delta), 'fewer passage')} than the served corpus"
             else:
                 size_detail = "same passage count as the served corpus"
-            term.step(
-                "warn" if large_growth else "info",
-                "Candidate corpus size",
-                detail=size_detail,
-                stream=sys.stdout,
-            )
+            term.step("info", "Candidate corpus size", detail=size_detail, stream=sys.stdout)
         if state.candidate_top_sources:
             largest = ", ".join(
                 f"{path} ({count:,})"
@@ -282,25 +271,43 @@ def partial_warnings(status: PublicationStatus) -> None:
     if status.incomplete:
         term.step(
             'warn',
-            ('The new index is serving, but its handoff is incomplete' if status.serving_incomplete
-             else 'The new index was withheld before the switch'),
+            ('The new index is serving, but switching to it did not finish' if status.serving_incomplete
+             else 'The new index was not switched in'),
             detail=status.incomplete,
             stream=sys.stderr,
         )
     if status.memory_degraded:
         term.step(
             'warn',
-            'Memory left out of the new index',
-            detail='the workspace index was published without memory vectors',
+            'Memories left out of the new index',
+            detail='it was published without embeddings for memories',
             stream=sys.stderr,
         )
     if status.incomplete or status.memory_degraded:
         term.fix_hint('daecore refresh --all', stream=sys.stderr)
     if status.unavailable:
-        term.step('warn', 'Some workspace corpus remains unavailable',
-                  detail='; '.join(f'{key}: {value}' for key, value in status.unavailable.items()),
+        names = _workspace_names()
+        term.step('warn', 'Some workspaces were not refreshed; they keep the files they last indexed',
+                  detail='; '.join(f'{names.get(key, key)}: {_UNREFRESHED.get(value, value)}'
+                                   for key, value in status.unavailable.items()),
                   stream=sys.stderr)
         term.fix_hint('daecore status', stream=sys.stderr)
+
+
+# Why a workspace kept the files it last indexed, by the build's outcome for it.
+_UNREFRESHED = {'unavailable': 'its folder could not be reached', 'root unlisted': 'its folder could not be listed'}
+
+
+def _workspace_names() -> dict[str, str]:
+    """Each workspace's name as screens show it, by its id; empty when the registry cannot be read."""
+    from daecore.workspace.registry import load_registry
+    from daecore.workspace.scope import display_label
+
+    try:
+        registry = load_registry()
+    except Exception:  # noqa: BLE001 - a warning never fails over the names it adds
+        return {}
+    return {entry.workspace_id: display_label(entry, registry) for entry in registry.workspaces}
 
 
 
@@ -369,12 +376,12 @@ def verified_receipt(
                 f'indexed {term.count(chunk_count, "passage")}'
                 + ('; Daecore restart deferred' if restart_failed else '')
                 + (
-                    '; memory left out of the index'
+                    '; memories left out of the index'
                     if status.memory_degraded
                     else ''
                 )
                 + (
-                    '; publication did not complete'
+                    '; switching to the new index did not finish'
                     if status.incomplete
                     else ''
                 )
@@ -386,7 +393,7 @@ def publication_outcome(complete, note):
     if not complete:
         term.step(
             'fail',
-            'Interrupted publication not completed',
+            'The interrupted refresh could not be finished',
             detail=note,
             stream=sys.stderr,
         )
@@ -396,7 +403,7 @@ def publication_outcome(complete, note):
     # operator gets that the previous refresh never finished publishing.
     term.step(
         'ok',
-        'Completed a previously interrupted publication',
+        'Finished the refresh that was interrupted',
         detail=note,
         persistent=True,
         stream=sys.stdout,
@@ -415,10 +422,11 @@ def residency_refusal(exc) -> int:
     processor-only host-memory floor: the fence stops the daemon and re-probes,
     so the rerun measures a host this one could not.
     """
+    # Running it again stops Daecore for the refresh, which measures memory this run could not.
     term.step(
         'fail',
-        'Refresh requires exclusive maintenance',
-        detail=str(exc),
+        'This refresh needs Daecore stopped',
+        detail=f'{exc} Running it again stops Daecore while it works.',
         stream=sys.stderr,
     )
     term.fix_hint('daecore refresh', stream=sys.stderr)
@@ -430,8 +438,7 @@ def announce_build_wait(budget):
     term.step(
         'info', 'Index busy',
         detail=(
-            'an automatic build owns the generation lifecycle; '
-            'asked it to yield at its next durable batch — '
+            'an automatic update is running; asked it to pause at its next save point, '
             f'waiting up to {int(budget)}s'
         ),
         stream=sys.stderr,

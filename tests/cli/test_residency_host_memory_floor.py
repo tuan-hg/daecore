@@ -153,7 +153,7 @@ class TestRefreshSurfaces:
 
         err = capsys.readouterr().err
         assert rc == exit_codes.FAILED
-        assert "Refresh requires exclusive maintenance" in err
+        assert "This refresh needs Daecore stopped" in err
         assert "fix: daecore refresh" in err
 
     @pytest.mark.parametrize(
@@ -207,7 +207,7 @@ class TestRefreshSurfaces:
 
         assert entered == ['scope']
         assert rc == exit_codes.FAILED
-        assert 'offline refresh did not complete' in capsys.readouterr().err
+        assert 'The refresh with Daecore stopped did not finish' in capsys.readouterr().err
 
     def test_a_generic_offline_failure_keeps_the_neutral_refusal(
         self, monkeypatch, capsys,
@@ -226,7 +226,7 @@ class TestRefreshSurfaces:
 
         err = capsys.readouterr().err
         assert rc == exit_codes.FAILED
-        assert 'offline refresh did not complete' in err
+        assert 'The refresh with Daecore stopped did not finish' in err
         assert 'fix: daecore refresh' in err
 
 

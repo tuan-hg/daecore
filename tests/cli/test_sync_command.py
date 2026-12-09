@@ -426,7 +426,7 @@ def test_a_refresh_that_failed_inside_sync_keeps_its_own_fix(tmp_path, monkeypat
     monkeypatch.setenv('NO_COLOR', '1')
 
     def refresh(*_args, **_kwargs):
-        term.step('warn', 'The new index was withheld before the switch', detail='another workspace changed',
+        term.step('warn', 'The new index was not switched in', detail='another workspace changed',
                   fix='daecore refresh --all', stream=sys.stdout)
         return exit_codes.FAILED
 

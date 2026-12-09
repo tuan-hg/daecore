@@ -159,7 +159,8 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict, str | None]:
             stats = rebuild_index(root_config, registry, workspace_id=entry.workspace_id,
                                   workspace_config_overrides={entry.workspace_id: plan.approval})
     except ResidencyEscalationRequired as exc:
-        term.step('fail', 'Index build requires exclusive maintenance', detail=str(exc), stream=out)
+        term.step('fail', 'Indexing needs Daecore stopped',
+                  detail=f'{exc} The refresh below stops Daecore while it works.', stream=out)
         term.fix_hint('daecore refresh', stream=out)
         return (exit_codes.FAILED if plan.is_update else exit_codes.PARTIAL,
                 'workspace registered; index build deferred to offline maintenance',

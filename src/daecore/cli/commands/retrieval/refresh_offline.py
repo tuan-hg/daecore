@@ -36,11 +36,8 @@ def run(
 
     term.step(
         'info',
-        'Maintenance',
-        detail=(
-            'resource-heavy rebuild requires exclusive maintenance; entering '
-            'offline automatically'
-        ),
+        'Refreshing with Daecore stopped',
+        detail='this rebuild needs more memory than it can use while Daecore runs',
         stream=sys.stdout,
     )
     try:
@@ -75,7 +72,7 @@ def _failure(exc):
     from daecore.cli.common import host_memory_floor_refusal
 
     floor = host_memory_floor_refusal(exc, subject='refresh')
-    title = floor.title if floor else 'offline refresh did not complete'
+    title = floor.title if floor else 'The refresh with Daecore stopped did not finish'
     term.step(
         'fail',
         title,
@@ -124,11 +121,11 @@ def _finish_build(result, config, connected, flow, finish_flow):
         if finish_flow and not flow.finished:
             flow.finish(
                 'ready' if chunk_count > 0 and code == exit_codes.OK else 'partial',
-                detail=f'rebuilt {term.count(chunk_count, "passage")} under exclusive maintenance',
+                detail=f'rebuilt {term.count(chunk_count, "passage")} with Daecore stopped',
             )
     elif not connected:
         term.summary(
-            f"Indexed {term.count(chunk_count, 'passage')} under exclusive maintenance",
+            f"Indexed {term.count(chunk_count, 'passage')} with Daecore stopped",
             ok=chunk_count > 0,
             stream=sys.stdout,
         )

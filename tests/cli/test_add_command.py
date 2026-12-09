@@ -1167,7 +1167,7 @@ def test_add_residency_escalation_keeps_registration_and_refuses_neutrally(
     #
     # Fault model: removing the specific `except ResidencyEscalationRequired`
     # falls through to the generic build-failure handler -- the message oracle
-    # below (tailored 'exclusive maintenance' PRESENT, generic 'indexing
+    # below (tailored 'needs Daecore stopped' PRESENT, generic 'indexing
     # failed' ABSENT) flips. Returning OK is caught by rc == 4; rolling back
     # the registry is caught by the persisted config-side-effect assertion.
     from daecore.inference import residency
@@ -1199,7 +1199,7 @@ def test_add_residency_escalation_keeps_registration_and_refuses_neutrally(
 
     out = capsys.readouterr().out
     # Tailored neutral refusal, in the refresh live-escalation register.
-    assert "exclusive maintenance" in out
+    assert "Indexing needs Daecore stopped" in out
     assert "daecore refresh" in out
     # The decision's neutral one-sentence reason surfaced verbatim (no telemetry).
     assert decision.reason in out
