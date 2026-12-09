@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import sys
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime
 from pathlib import Path
@@ -93,7 +94,11 @@ def test_gallery_screen_matches_its_snapshot(name, form, monkeypatch):
         SNAPSHOTS.mkdir(exist_ok=True)
         path.write_bytes(text.encode('utf-8'))
     assert path.exists(), f'missing snapshot {path.name}: run with DAECORE_UPDATE_SNAPSHOTS=1'
-    assert text == path.read_text(encoding='utf-8'), f'{path.name} changed: review the diff, then regenerate'
+    expected = path.read_text(encoding='utf-8')
+    if sys.platform != 'win32':
+        # The snapshots hold the Windows wording, and the status screen names Task Manager only there.
+        expected = expected.replace('Private memory, as Task Manager shows it', 'Private memory')
+    assert text == expected, f'{path.name} changed: review the diff, then regenerate'
 
 
 def test_a_clock_a_screen_leaves_behind_reads_the_real_time_once_the_screen_is_done():
