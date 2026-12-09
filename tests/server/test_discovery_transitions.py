@@ -397,4 +397,6 @@ def test_routine_changes_settle_in_place_without_an_automatic_build(monkeypatch)
 
         wait_for(maintenance_tick)
         assert _subset(_state(root, 'notes/missed.md'), _TAKEN) == _TAKEN
+        # A turn still in flight holds the index, and sync would answer that it deferred.
+        wait_for(settled)
         assert not harness.receipts('error') and _sync_asks() == []
