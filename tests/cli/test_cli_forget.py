@@ -273,7 +273,7 @@ def test_piped_stdin_cannot_satisfy_the_typed_confirmation(
     assert rc == exit_codes.FAILED
     assert list_requests(cli.config) == []
     out = capsys.readouterr().out
-    assert 'non-interactive' in out
+    assert 'no terminal to ask for typed confirmation' in out.lower()
     assert '--yes' in out
 
     def _closed_pipe(_prompt=''):
@@ -284,7 +284,7 @@ def test_piped_stdin_cannot_satisfy_the_typed_confirmation(
     rc = cmd_forget(_args(target=record.id))
     assert rc == exit_codes.FAILED
     assert list_requests(cli.config) == []
-    assert 'input stream closed' in capsys.readouterr().out
+    assert 'input closed before' in capsys.readouterr().out.lower()
 
 
 def test_json_without_yes_refuses_before_any_mutation(cli, capsys):

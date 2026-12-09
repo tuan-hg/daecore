@@ -1453,7 +1453,7 @@ def test_cmd_uninstall_default_confirm_abort_removes_nothing(tmp_path, monkeypat
     assert (home / 'projects' / 'default' / 'store.enc').exists()
     captured = capsys.readouterr()
     assert closing_verdicts(captured.out) == [closing]
-    assert ('pass --yes to proceed' in captured.err) is not terminal
+    assert ('pass --yes to approve without asking' in captured.err) is not terminal
     assert 'aborted' not in captured.out
 
 

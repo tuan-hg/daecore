@@ -206,7 +206,7 @@ def test_binary_closed_input_is_a_refusal_not_an_uncaught_eof() -> None:
     )
 
     assert decision.status is ApprovalStatus.REFUSED
-    assert 'input stream closed' in decision.detail
+    assert 'input closed before' in decision.detail
     assert decision.exit_code == exit_codes.FAILED
 
 
@@ -306,7 +306,7 @@ def test_typed_confirmation_closed_input_refuses_without_escaping() -> None:
     )
 
     assert decision.status is ApprovalStatus.REFUSED
-    assert 'input stream closed' in decision.detail
+    assert 'input closed before' in decision.detail
     assert '--yes --confirm-purge PURGE' in decision.detail
     assert decision.exit_code == exit_codes.FAILED
 

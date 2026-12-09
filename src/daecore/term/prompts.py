@@ -37,10 +37,7 @@ def confirm(
         except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
             is_tty = False
         if not is_tty:
-            raise RuntimeError(
-                'refusing to prompt for confirmation on a non-interactive '
-                'stream; pass --yes to proceed without confirmation'
-            )
+            raise RuntimeError('no terminal to ask on; pass --yes to approve without asking')
         input_fn = input
     suffix = '[Y/n]' if default else '[y/N]'
     with suspend_live_output(stream=out):
@@ -49,10 +46,7 @@ def confirm(
         try:
             raw = (input_fn() or '').strip().lower()
         except EOFError as exc:
-            raise RuntimeError(
-                'refusing to prompt for confirmation: input stream closed; '
-                'pass --yes to proceed without confirmation'
-            ) from exc
+            raise RuntimeError('input closed before an answer; pass --yes to approve without asking') from exc
     if not raw:
         return default
     return raw in ('y', 'yes')

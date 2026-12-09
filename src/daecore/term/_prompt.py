@@ -27,18 +27,14 @@ def _require_interactive(what: str, input_fn):
         except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
             is_tty = False
         if not is_tty:
-            raise RuntimeError(
-                f'refusing to prompt for {what} on a non-interactive stream'
-            )
+            raise RuntimeError(f'no terminal to ask for {what}')
         input_fn = input
     reader = input_fn
     def read():
         try:
             return reader()
         except EOFError as exc:
-            raise RuntimeError(
-                f'refusing to prompt for {what}: input stream closed'
-            ) from exc
+            raise RuntimeError(f'input closed before {what} was given') from exc
     return read
 
 
