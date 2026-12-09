@@ -888,7 +888,7 @@ def test_the_trials_workflow_starts_only_by_hand_and_decides_nothing() -> None:
     assert suite['strategy']['fail-fast'] is False
     # The same parts a push runs on Windows, so the two results compare.
     assert suite['strategy']['matrix'] == _load(TEST_WORKFLOW)['jobs']['suite']['strategy']['matrix']
-    for name in ('suite', 'release-profile'):
+    for name in ('suite', 'selection', 'release-profile'):
         upload = trials['jobs'][name]['steps'][-1]
         assert 'actions/upload-artifact@' in upload['uses'] and upload['if'] == '${{ !cancelled() }}', name
 

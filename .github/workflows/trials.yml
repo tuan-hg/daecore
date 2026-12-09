@@ -10,7 +10,11 @@ name: trials
 #   release profile  the installed verifier's release profile on Windows: how
 #                    long it takes on a hosted machine, and whether it passes;
 #   core build       the core built as a release builds it, with no cache: how
-#                    long each platform takes.
+#                    long each platform takes;
+#   selected tests   the tests named in `selection`, on Linux or macOS, with
+#                    every test's result and, on macOS, what the system logged
+#                    about processes it stopped: the way to read one failure
+#                    there without a run of the whole suite.
 #
 # Every part runs to its end and keeps its reports, because the result wanted
 # is the list of failures and the times, not one verdict.
@@ -26,13 +30,18 @@ on:
           - suite
           - release profile
           - core build without caches
+          - selected tests
       system:
-        description: The system the suite runs on; the release profile always runs on Windows
+        description: The system the suite or the selected tests run on; the release profile always runs on Windows
         type: choice
         default: ubuntu-latest
         options:
           - ubuntu-latest
           - macos-latest
+      selection:
+        description: For selected tests, the pytest arguments that name them, separated by spaces
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -45,7 +54,7 @@ concurrency:
 jobs:
   core-build:
     name: core build
-    if: inputs.trial == 'suite'
+    if: inputs.trial == 'suite' || inputs.trial == 'selected tests'
     uses: ./.github/workflows/core-build.yml
     with:
       platforms: ${{ format('["{0}"]', inputs.system) }}
@@ -121,6 +130,67 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: trial-suite-${{ inputs.system }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/pytest-reports/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  selection:
+    name: selected tests (${{ inputs.system }})
+    needs: core-build
+    if: inputs.trial == 'selected tests'
+    runs-on: ${{ inputs.system }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Download this run's core wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: core-${{ inputs.system }}
+          path: core-wheels
+      - name: Create the test environment
+        # Tests treat the running interpreter as a virtual environment, as an
+        # installed Daecore runtime is one. On macOS the environment uses uv's
+        # managed Python: the python.org build that setup-python installs
+        # cannot load SQLite extensions, and the keyword index is one.
+        run: |
+          python -m pip install --require-hashes -r src/daecore/_release/tools.lock
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            uv venv --seed --managed-python --python 3.14 "$RUNNER_TEMP/venv"
+          else
+            uv venv --seed --python "$(python -c 'import sys; print(sys.executable)')" "$RUNNER_TEMP/venv"
+          fi
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+      - name: Install the compiled core and the test dependencies
+        run: python scripts/install_ci_tests.py --core built
+      - name: Run the selected tests
+        env:
+          SELECTION: ${{ inputs.selection }}
+        # Each test's result is printed, and a failure keeps its full output.
+        run: |
+          read -r -a selection <<< "$SELECTION"
+          python -m pytest -v -rA -p no:cacheprovider --basetemp "$RUNNER_TEMP/selected" \
+            --junitxml "$RUNNER_TEMP/pytest-reports/selected.xml" "${selection[@]}"
+      - name: Show what macOS logged about processes it stopped
+        # A process the system kills leaves no message of its own. The unified
+        # log names the sandbox rule or the limit that stopped it.
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          log show --last 30m --style compact --predicate \
+            'eventMessage CONTAINS[c] "deny" OR eventMessage CONTAINS[c] "killed" OR eventMessage CONTAINS[c] "EXC_" OR sender == "Sandbox"' \
+            | awk 'tolower($0) ~ /python|daecore|sandbox/' | tail -n 300
+      - name: Upload the test reports
+        # Kept whether the part passed or failed: the reports are the result.
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: trial-selected-${{ inputs.system }}
           path: ${{ runner.temp }}/pytest-reports/
           retention-days: 7
           if-no-files-found: ignore
