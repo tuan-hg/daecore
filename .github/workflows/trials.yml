@@ -182,6 +182,16 @@ jobs:
         run: >-
           python scripts/verify_installation.py --profile release --manifest dist/release-custody.json
           --dependency-wheel "$(ls core-wheels/*win_amd64.whl)" --receipt "$RUNNER_TEMP/trial/release-receipt.json"
+      - name: Collect the verifier's transcripts
+        # The receipt holds only a digest of each failed command's output; the
+        # text is in the transcripts the verifier keeps beside its tools.
+        if: ${{ !cancelled() }}
+        run: |
+          diagnostics="$LOCALAPPDATA/Daecore/installation-verifier/tooling/diagnostics"
+          if [ -d "$diagnostics" ]; then
+            mkdir -p "$RUNNER_TEMP/trial"
+            cp -r "$diagnostics" "$RUNNER_TEMP/trial/diagnostics"
+          fi
       - name: Upload the verifier's receipt
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
