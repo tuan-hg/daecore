@@ -12,12 +12,12 @@
 
 <div align="center">
 
-[![MCP compatible](https://img.shields.io/badge/MCP-compatible-00656B?style=flat&labelColor=101714&logo=modelcontextprotocol&logoColor=white)](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/README.md)
-[![Inference: 100% local](https://img.shields.io/badge/Inference-100%25_local-00656B?style=flat&labelColor=101714&logo=onnx&logoColor=white)](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#local-processing-and-network-access)
-[![Tests on main](https://img.shields.io/github/actions/workflow/status/tuan-hg/daecore/tests.yml?branch=main&event=push&style=flat&labelColor=101714&logo=githubactions&logoColor=white&label=Tests)](https://github.com/tuan-hg/daecore/actions/workflows/tests.yml?query=branch%3Amain)
-[![PyPI version](https://img.shields.io/pypi/v/daecore?style=flat&labelColor=101714&color=59685E&logo=pypi&logoColor=white&label=PyPI)](https://pypi.org/project/daecore/)
-[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-59685E?style=flat&labelColor=101714&logo=python&logoColor=white)](https://github.com/tuan-hg/daecore/blob/main/docs/quickstart.md#requirements)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-59685E?style=flat&labelColor=101714)](https://github.com/tuan-hg/daecore/blob/main/LICENSE)
+[![MCP compatible](https://img.shields.io/badge/MCP-compatible-0F9488?style=flat&labelColor=101714&logo=modelcontextprotocol&logoColor=white)](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/README.md)
+[![Models: 100% local](https://img.shields.io/badge/Models-100%25_local-7E57C2?style=flat&labelColor=101714&logo=onnx&logoColor=white)](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#local-processing-and-network-access)
+[![Tests on main](https://img.shields.io/github/actions/workflow/status/tuan-hg/daecore/tests.yml?branch=main&event=push&style=flat&labelColor=101714&logo=data:image%2Fsvg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZD0iTTkgMi41aDZNMTAgMi41djYuNkw0LjQgMTkuMWExLjYgMS42IDAgMCAwIDEuNCAyLjRoMTIuNGExLjYgMS42IDAgMCAwIDEuNC0yLjRMMTQgOS4xVjIuNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik03IDE0LjVoMTBsMi42IDQuNmExLjYgMS42IDAgMCAxLTEuNCAyLjRINS44YTEuNiAxLjYgMCAwIDEtMS40LTIuNHoiIGZpbGw9IiNmZmYiLz48L3N2Zz4%3D&label=Tests)](https://github.com/tuan-hg/daecore/actions/workflows/tests.yml?query=branch%3Amain)
+[![PyPI version](https://img.shields.io/pypi/v/daecore?style=flat&labelColor=101714&color=3775A9&logo=pypi&logoColor=white&label=PyPI)](https://pypi.org/project/daecore/)
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-FFD43B?style=flat&labelColor=101714&logo=python&logoColor=white)](https://github.com/tuan-hg/daecore/blob/main/docs/quickstart.md#requirements)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-6C7A89?style=flat&labelColor=101714)](https://github.com/tuan-hg/daecore/blob/main/LICENSE)
 
 [Ask your agents](#ask-your-agents) ·
 [Get started](#get-started) ·
