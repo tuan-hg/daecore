@@ -5,14 +5,10 @@ from typing import Any
 
 from daecore.setup.bootstrap.types import HostActivationReceipt, StepResult
 from daecore.setup.hosts import HOST_INTEGRATIONS
+from daecore.setup.review import new_session, replace_edits, start_once
 
 _HOST_ACTIVATION_LABELS = {
     integration.key: integration.title for integration in HOST_INTEGRATIONS
-}
-
-_HOST_NEW_SESSION_ACTIONS = {
-    integration.key: f'start a new {integration.title} session'
-    for integration in HOST_INTEGRATIONS
 }
 
 def _host_plan_changes_configuration(setup_plan: Any, host_plan: Any) -> bool:
@@ -59,10 +55,7 @@ def build_receipts(
         if not host_plan.enabled or host_plan.host not in _HOST_ACTIVATION_LABELS:
             continue
         host = host_plan.host
-        session_action = _HOST_NEW_SESSION_ACTIONS.get(
-            host,
-            f'start a new {host} session',
-        )
+        session_action = new_session(host)
         if setup_result is not None and setup_result.status == 'skipped' and any(
             item.merge_plan.action is MergeAction.AWAITS_HOST_FILE for item in host_plan.items
         ):
@@ -70,9 +63,7 @@ def build_receipts(
                 host=host,
                 activation='unknown',
                 evidence_class='host_files_awaited',
-                next_action=(
-                    f'start {_HOST_ACTIVATION_LABELS[host]} once, then rerun `daecore setup --host {host}`'
-                ),
+                next_action=start_once(host),
             ))
             continue
         if setup_result is None or setup_result.status != 'ok':
@@ -92,7 +83,7 @@ def build_receipts(
                     else 'setup_not_applied'
                 ),
                 next_action=(
-                    f'run `daecore setup --host {host} --refresh-templates`'
+                    replace_edits(host)
                     if customized_preserved
                     else f'rerun `daecore setup --host {host}`'
                 ),

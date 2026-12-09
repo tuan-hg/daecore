@@ -180,7 +180,7 @@ class SetupCliFailsWhenRelayProvisioningFailsTests:
         )
         captured = capsys.readouterr()
         assert not (codex_home / 'hooks.json').exists()
-        assert 'failed=3' in captured.out  # MCP registration and both rendered connection references.
+        assert '3 files not written' in captured.out  # MCP registration and both rendered connection references.
         for root in ('.agents', '.claude'):
             assert not (Path.home() / root / 'skills/daecore-management/references/connect-any-host.md').exists()
 

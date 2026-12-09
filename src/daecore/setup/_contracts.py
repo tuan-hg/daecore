@@ -74,11 +74,14 @@ class ResolvedSetupPlan:
 
 
 
-def has_writes(plans: list[HostPlan]) -> bool:
+def has_writes(plans: list[HostPlan], *, replaces_edits: bool = True) -> bool:
+    """Whether applying ``plans`` would write a file. A file edited by hand is written only when the run
+    ``replaces_edits`` (``--refresh-templates``); otherwise setup keeps it."""
+    kept = (MergeAction.NOOP, *UNPLACED_ACTIONS, *(() if replaces_edits else (MergeAction.CUSTOMIZED,)))
     for hp in plans:
         if not hp.enabled:
             continue
         for item in hp.items:
-            if item.merge_plan.action not in (MergeAction.NOOP, *UNPLACED_ACTIONS):
+            if item.merge_plan.action not in kept:
                 return True
     return False

@@ -32,6 +32,7 @@ from ._planning import (
 from .hosts import HOST_KEYS
 from .interaction import approve_setup_plan as approve_setup_plan
 from .interaction import report_check
+from .review import joined, print_connection_review, title
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -111,10 +112,8 @@ def _focused_setup_title(options) -> str:
         return f'Applying {Path(options.plan_file).name}'
     if not options.hosts or 'detected' in options.hosts:
         return 'Connecting the detected agents'
-    from .hosts import host_integration
-
-    names = [host_integration(key).title for key in dict.fromkeys(options.hosts)]
-    return 'Connecting ' + (names[0] if len(names) == 1 else ', '.join(names[:-1]) + ' and ' + names[-1])
+    # The order the review and the verdict use, whatever order the options came in.
+    return 'Connecting ' + joined(title(key) for key in HOST_KEYS if key in options.hosts)
 
 
 
@@ -151,10 +150,9 @@ def run(args) -> int:
         with term.lifecycle(_focused_setup_title(options), stream=sys.stdout) as flow:
             rc = _run(options, flow=flow)
             if not flow.finished:
-                flow.finish(
-                    'complete' if rc == 0 else 'failed',
-                    detail='setup did not reach a terminal apply verdict',
-                )
+                # Only a refusal before any write leaves the flow open.
+                flow.finish('complete' if rc == 0 else 'failed', title=None if rc == 0 else 'Setup did not finish',
+                            detail=None if rc == 0 else 'nothing changed')
             return rc
     except ValueError as exc:
         term.step('fail', 'Setup refused', detail=str(exc), stream=sys.stderr)
@@ -208,14 +206,12 @@ def _run(opts: CliOptions, *, flow=None) -> int:
         return resolved
     if opts.check:
         return report_check(list(resolved.host_plans))
+    print_connection_review(resolved)
     if not resolved.has_actions:
         # A NOOP is still a claimed postcondition. Validate it through the
         # same apply boundary so a file removed/changed during planning cannot
-        # be reported as current.
-        rc = apply_setup_plan(resolved, flow=flow)
-        if flow is None and rc == 0:
-            term.summary('Setup is current — nothing to do', stream=sys.stdout)
-        return rc
+        # be reported as current. Nothing changes, so there is nothing to approve.
+        return apply_setup_plan(resolved, flow=flow)
     approval_rc = approve_setup_plan(resolved, flow=flow)
     if approval_rc is not None:
         return approval_rc

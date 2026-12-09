@@ -7,10 +7,11 @@ from pathlib import Path
 
 from daecore import term
 
-from ._contracts import ResolvedSetupPlan, StableRelayPlan, has_writes
+from ._contracts import ResolvedSetupPlan, has_writes
 from .hosts import HOST_INTEGRATIONS, HOST_KEYS
 from .merge.types import UNPLACED_ACTIONS, MergeAction
 from .plan import HostPlan, PlanItem
+from .review import action_words
 
 ACTION_SYMBOL = {
     MergeAction.CREATE: 'CREATE',
@@ -23,25 +24,13 @@ ACTION_SYMBOL = {
     MergeAction.AWAITS_HOST_FILE: 'WAIT',
 }
 
-# A resolved plan has not applied anything yet: pending writes are neutral,
-# while ambiguous/customized inputs are warnings.  The check surface uses a
-# separate warning map below because every displayed row is unresolved drift.
-_PLAN_ACTION_STATUS = {
-    MergeAction.CREATE: 'info',
-    MergeAction.MERGE_SECTION: 'info',
-    MergeAction.MERGE_KEYS: 'info',
-    MergeAction.STALE_REFRESH: 'info',
-    MergeAction.CUSTOMIZED: 'warn',
-    MergeAction.NOOP: 'skip',
-    MergeAction.ORPHAN_FILE_NO_MARKER: 'warn',
-    MergeAction.AWAITS_HOST_FILE: 'warn',
-}
-
 _CHECK_ACTION_STATUS = {
     action: 'warn'
     for action in MergeAction
     if action is not MergeAction.NOOP
 }
+# Set in a merge plan's metadata on a file the person chose to keep at the refresh prompt.
+KEPT = 'kept_by_choice'
 
 # Width of the fixed scope tag column, so the description column lines up.
 _SCOPE_TAG = 'user'
@@ -49,13 +38,14 @@ _SCOPE_TAG = 'user'
 
 
 def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
-    """Approve ``plan`` without changing its mutation policy.
+    """Approve ``plan`` without changing its mutation policy: one question beneath its review.
 
-    Returns ``None`` when approved, otherwise the command exit code. The only
-    permitted plan refinement is the standalone interactive refresh picker,
-    which resolves explicit per-file approvals before apply. Install passes a
-    plan already covered by its top-level approval and does not call this
-    function.
+    Returns ``None`` when approved, otherwise the command exit code: 2 when
+    there is no terminal to ask on and no ``--yes``, 1 when the answer is no.
+    The only permitted plan refinement is the standalone interactive refresh
+    picker, which resolves explicit per-file approvals before apply. Install
+    passes a plan already covered by its top-level approval and does not call
+    this function.
     """
     opts = plan.options
     plans = list(plan.host_plans)
@@ -75,74 +65,45 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
         plan.relay is not None and plan.relay.needs_write
     )
     if not approved_by_refresh_prompt or dependency_approval_required:
-        from daecore.approval import approve_binary
+        from daecore.approval import ApprovalStatus, approve_binary
 
         if flow is not None:
-            flow.stage(
-                'approval',
-                'Approval',
-                detail='--yes' if opts.yes else 'interactive confirmation',
-            )
-        decision = approve_binary(
-            prompt=(
-                'Apply this resolved setup plan, including relay publication?'
-                if dependency_approval_required
-                else 'Apply this resolved setup plan?'
-            ),
-            assume_yes=opts.yes,
-            dry_run=False,
-            stream=sys.stderr,
-        )
+            flow.stage('approval', 'Approve')
+        if not opts.yes:
+            term.emit_line('', stream=sys.stderr)  # The question stands apart from the review above it.
+        decision = approve_binary(prompt=_question(plan), assume_yes=opts.yes, dry_run=False, stream=sys.stderr)
         if not decision.approved:
-            if decision.detail:
-                term.step(
-                    'fail', 'Setup approval refused', detail=decision.detail,
-                    stream=sys.stderr,
-                )
-            # One closing line: the flow's verdict when setup has one.
+            refused = decision.status is ApprovalStatus.REFUSED
+            if refused:
+                term.step('fail', 'Not approved', detail=decision.detail, stream=sys.stderr)
+            # Nothing is written before approval: a no cancels, and no terminal to ask on does not finish.
             if flow is not None:
-                flow.finish(
-                    'failed' if decision.status.value == 'refused' else 'interrupted',
-                    detail='the setup plan was not applied',
-                )
+                if refused:
+                    flow.finish('failed', title='Setup did not finish', detail='nothing changed')
+                else:
+                    flow.finish('interrupted', detail='nothing changed')
             else:
-                term.cancelled('the setup plan was not applied', stream=sys.stderr)
-            return 2 if decision.status.value == 'refused' else 1
+                term.cancelled('nothing changed', stream=sys.stderr)
+            return 2 if refused else 1
         if flow is not None:
-            flow.approval_granted(
-                detail=(
-                    '--yes approval recorded'
-                    if opts.yes
-                    else 'interactive approval granted'
-                ),
-            )
+            flow.approval_granted(detail='approved by --yes' if opts.yes else 'you answered yes')
     elif flow is not None:
-        flow.stage('approval', 'Approval', detail='interactive per-file selection')
-        flow.approval_granted(detail='interactive per-file selection approved')
+        flow.stage('approval', 'Approve')
+        flow.approval_granted(detail='you chose each file')
     return None
 
 
+def _question(plan: ResolvedSetupPlan) -> str:
+    """Focused setup's one question, naming what it changes."""
+    from .review import connection_review, joined
 
-def print_dependency_plan(relay_plan: StableRelayPlan) -> None:
-    """Render non-host actions that share setup's approval boundary."""
-    from daecore import term
-
-    if not relay_plan.applicable:
-        term.step(
-            'skip', 'Stable relay', detail='not required by selected hosts',
-            stream=sys.stdout,
-        )
-    elif relay_plan.error:
-        term.step('warn', 'Stable relay', detail=relay_plan.error, stream=sys.stdout)
-    elif relay_plan.needs_write:
-        term.step(
-            'info',
-            'Stable relay',
-            detail=f'publish {relay_plan.destination}',
-            stream=sys.stdout,
-        )
-    else:
-        term.step('skip', 'Stable relay', detail='current', stream=sys.stdout)
+    opts = plan.options
+    if opts.refresh_templates:
+        return 'Refresh agent connections?'
+    if opts.plan_file:
+        return f'Apply {Path(opts.plan_file).name}?'
+    agents = connection_review(plan, refresh_templates=False).agents
+    return f'Connect {joined(agents)}?' if agents else 'Apply these changes?'
 
 
 
@@ -172,12 +133,9 @@ def approve_replacements(plans: list[HostPlan]) -> None:
                 continue
             if accept_all:
                 continue
-            label = ACTION_SYMBOL[item.merge_plan.action]
-            path = _shorten_path(item.target_path)
             term.step(
                 'info',
-                f'[{label}] {path}',
-                detail=item.merge_plan.rationale,
+                f'{action_words(item, refresh_templates=True)}: {_shorten_path(item.target_path)}',
                 stream=sys.stderr,
             )
             if item.merge_plan.diff_preview:
@@ -188,11 +146,11 @@ def approve_replacements(plans: list[HostPlan]) -> None:
                 term.block('  diff (first 30 lines)\n' + preview, stream=sys.stderr)
             try:
                 ans = term.choose(
-                    'Apply this managed replacement?',
+                    'Change this file?',
                     [
-                        ('y', 'yes, apply this file'),
+                        ('y', 'yes, change this file'),
                         ('n', 'no, keep this file'),
-                        ('a', 'apply this and all remaining files'),
+                        ('a', 'change this and every remaining file'),
                         ('q', 'quit and keep every remaining file'),
                     ],
                     default='n',
@@ -203,14 +161,20 @@ def approve_replacements(plans: list[HostPlan]) -> None:
             if ans.startswith('a'):
                 accept_all = True
             elif ans.startswith('q'):
-                item.merge_plan.action = MergeAction.NOOP
-                item.merge_plan.rationale = 'user quit refresh-templates loop'
+                _keep(item, 'user quit refresh-templates loop')
                 # Mark the rest as NOOP too.
                 _flag_remaining_noop(plans, item)
                 return
             elif not ans.startswith('y'):
-                item.merge_plan.action = MergeAction.NOOP
-                item.merge_plan.rationale = 'user declined refresh-templates for this file'
+                _keep(item, 'user declined refresh-templates for this file')
+
+
+def _keep(item: PlanItem, rationale: str) -> None:
+    """Leave a file as it is because the person chose to; a file with nothing to change stays unmarked."""
+    if item.merge_plan.action not in (MergeAction.NOOP, *UNPLACED_ACTIONS):
+        item.merge_plan.metadata[KEPT] = True
+    item.merge_plan.action = MergeAction.NOOP
+    item.merge_plan.rationale = rationale
 
 
 
@@ -225,8 +189,7 @@ def _flag_remaining_noop(plans: list[HostPlan], current_item: PlanItem) -> None:
                 if item is current_item:
                     seen_current = True
                 continue
-            item.merge_plan.action = MergeAction.NOOP
-            item.merge_plan.rationale = 'user quit refresh-templates loop'
+            _keep(item, 'user quit refresh-templates loop')
 
 
 
@@ -313,36 +276,8 @@ def _stdin_pick(
 
 
 
-def print_plan_summary(
-    plans: list[HostPlan],
-    *,
-    connected: bool = False,
-) -> None:
-    from daecore import term
-
-    if not connected:
-        term.header('Set up Daecore', 'plan', stream=sys.stdout)
-    rows = []
-    for host_plan in plans:
-        if not host_plan.enabled:
-            rows.append(('skip', host_plan.host, host_plan.skip_reason or 'disabled'))
-            continue
-        for item in host_plan.items:
-            action = item.merge_plan.action
-            rows.append((
-                _PLAN_ACTION_STATUS.get(action, 'info'),
-                _shorten_path(item.target_path),
-                f'[{ACTION_SYMBOL[action]}] {item.merge_plan.rationale}',
-            ))
-    term.report(rows, stream=sys.stdout)
-
-
-
-def print_apply_report(
-    report,
-    *,
-    render_verdict: bool = True,
-) -> None:
+def show_failed_writes(report) -> None:
+    """One row for each file setup could not write, with the reason."""
     from daecore import term
 
     if report.failed:
@@ -351,14 +286,6 @@ def print_apply_report(
                 ('fail', _shorten_path(o.item.target_path), str(o.error))
                 for o in report.outcomes if o.status == 'failed'
             ],
-            stream=sys.stdout,
-        )
-    if render_verdict:
-        term.summary(
-            f'APPLY summary: written={report.written} '
-            f'sidecars={report.sidecars} '
-            f'noop={report.noop} failed={report.failed}',
-            ok=not report.failed,
             stream=sys.stdout,
         )
 

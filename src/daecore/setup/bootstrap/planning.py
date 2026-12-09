@@ -120,8 +120,6 @@ def _resolve_setup_plan(opts: InstallOptions, *, select_hosts=None) -> tuple[Any
             connected=True,
             setup_config=setup_config,
             select_hosts=select_hosts,
-            # Setup shows the plan in its own review, the wizard's page or the text path's summary.
-            shows_review=True,
         )
         if isinstance(resolved, int):
             if resolved == 130:

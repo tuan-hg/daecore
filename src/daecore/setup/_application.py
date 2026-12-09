@@ -10,7 +10,7 @@ from . import execute
 from ._contracts import ResolvedSetupPlan
 from ._planning import validate_setup_plan
 from .execute import ApplyOutcome
-from .interaction import print_apply_report
+from .interaction import show_failed_writes
 from .merge.types import SetupError
 from .plan import HostPlan
 
@@ -19,7 +19,6 @@ def apply_setup_plan(
     plan: ResolvedSetupPlan,
     *,
     flow=None,
-    connected: bool = False,
     allow_completed_uninstall: bool = False,
 ) -> int:
     """Apply one approved plan under the user-wide host-writer lease.
@@ -46,7 +45,7 @@ def apply_setup_plan(
     if blocked:
         term.step(
             'fail',
-            'Setup blocked by uninstall state',
+            'An earlier uninstall is not finished',
             detail=(
                 'run `daecore setup` to rebuild the uninstalled system'
                 if recovery.status is RecoveryStatus.UNINSTALLED
@@ -61,18 +60,18 @@ def apply_setup_plan(
         attempt = acquire_host_config_lease(operation='setup')
     except OSError as exc:
         term.step(
-            'fail', 'Host configuration writer unavailable',
+            'fail', 'Agent files cannot be changed now',
             detail=term.reason(exc), stream=sys.stderr,
         )
         return 1
     if attempt.lease is None:
         term.step(
-            'fail', 'Host configuration writer busy',
+            'fail', 'Another program is changing agent files',
             detail=attempt.decision.reason, stream=sys.stderr,
         )
         return 1
     try:
-        return _SetupApplication(plan, flow=flow, connected=connected).apply()
+        return _SetupApplication(plan, flow=flow).apply()
     finally:
         attempt.lease.release()
 
@@ -81,7 +80,7 @@ def apply_setup_plan(
 class _SetupApplication:
     """Keep the write sequence explicit while each phase owns its failure report."""
 
-    def __init__(self, plan: ResolvedSetupPlan, *, flow=None, connected=False):
+    def __init__(self, plan: ResolvedSetupPlan, *, flow=None):
         self.plan = plan
         self.opts = plan.options
         self.plans = list(plan.host_plans)
@@ -90,7 +89,6 @@ class _SetupApplication:
             raise ValueError('setup apply requires a fully resolved relay plan')
         self.relay_dependent_items = list(plan.relay_dependent_items)
         self.flow = flow
-        self.connected = connected
 
     def apply(self):
         if not self._validate() or not self._record_targets():
@@ -104,29 +102,21 @@ class _SetupApplication:
             )
         relay_failed = self._publish_relay()
         report = self._write_hosts(relay_failed)
-        print_apply_report(report, render_verdict=not self.connected)
+        show_failed_writes(report)
         rc = 0 if report.all_ok and not relay_failed else 1
         if not self._complete_record(report):
             rc = 1
         if rc == 0:
             rc = self._record_success()
-        self._finish(report, rc)
+        self._finish(report, rc, relay_failed)
         return rc
 
     def _validate(self):
         stale = validate_setup_plan(self.plan)
         if stale:
-            term.step(
-                'fail',
-                'Setup plan is stale',
-                detail=f'{stale}; nothing was changed',
-                stream=sys.stderr,
-            )
+            term.step('fail', 'Agent files changed after the review', detail=stale, stream=sys.stderr)
             if self.flow is not None:
-                self.flow.finish(
-                    'failed',
-                    detail='approved host plan no longer matches disk; nothing changed',
-                )
+                self.flow.finish('failed', title='Setup did not finish', detail='nothing changed')
             return False
         return True
 
@@ -140,14 +130,9 @@ class _SetupApplication:
         try:
             write_record((*read_record(), *self.record_current))
         except (OSError, SetupError) as exc:
-            term.step(
-                'fail',
-                'Setup target record',
-                detail=f'{exc}; nothing was changed',
-                stream=sys.stderr,
-            )
+            term.step('fail', "Setup's record of its files was not saved", detail=str(exc), stream=sys.stderr)
             if self.flow is not None:
-                self.flow.finish('failed', detail='setup target record could not be saved; nothing changed')
+                self.flow.finish('failed', title='Setup did not finish', detail='nothing changed')
             return False
         return True
 
@@ -173,24 +158,17 @@ class _SetupApplication:
                     relay_detail = str(exc)
             term.step(
                 'fail' if relay_failed else 'ok',
-                'Stable relay',
+                'Local MCP connection',
                 detail=relay_detail,
                 stream=sys.stdout,
             )
         elif self.relay_plan.error:
-            term.step('warn', 'Stable relay', detail=self.relay_plan.error, stream=sys.stdout)
+            term.step('warn', 'Local MCP connection', detail=self.relay_plan.error, stream=sys.stdout)
         return relay_failed
 
     def _write_hosts(self, relay_failed):
+        # Each file that needs a relay that failed to publish gets its own failure row.
         relay_blocked_items = self.relay_dependent_items if relay_failed else []
-        if relay_blocked_items:
-            hosts = ', '.join(sorted({hp.host for hp, _ in relay_blocked_items}))
-            term.step(
-                'fail', 'Relay path',
-                detail='could not provision the stable MCP relay copy -- refusing '
-                       f'to write relay-referencing config for: {hosts}',
-                stream=sys.stdout,
-            )
 
         skip_customized = not self.opts.refresh_templates
         # Interactive [y]/[a] and --yes approve the same customized replacements.
@@ -220,7 +198,7 @@ class _SetupApplication:
         # Disk writes for every planned host action. The interactive
         # refresh/confirm prompts already ran above, so this region is
         # prompt-free and the spinner is guaranteed to reach .stop().
-        with term.task('Applying host configurations', stream=sys.stdout) as _t:
+        with term.task('Writing agent files', stream=sys.stdout) as _t:
             report = execute.apply_plans(
                 plans_to_apply,
                 skip_customized=skip_customized,
@@ -231,19 +209,12 @@ class _SetupApplication:
                     ApplyOutcome(
                         item=item,
                         status='failed',
-                        error=(
-                            'stable MCP relay copy is missing on disk; refusing to '
-                            'write a config that would reference it'
-                        ),
+                        error='not written, because the local MCP connection it needs was not published',
                     )
                 )
-            _t.stop(
-                'fail' if report.failed else 'ok',
-                detail=(
-                    f'written={report.written} '
-                    f'noop={report.noop} failed={report.failed}'
-                ),
-            )
+            # The failed files follow with their reasons, and the verdict counts them.
+            _t.stop('fail' if report.failed else 'ok',
+                    detail=None if report.failed else term.count(report.written, 'file') + ' written')
         return report
 
     def _complete_record(self, report):
@@ -262,12 +233,8 @@ class _SetupApplication:
         try:
             write_record(updated_record(read_record(), self.record_hosts, self.record_current, unremoved))
         except (OSError, SetupError) as exc:
-            term.step(
-                'fail',
-                'Setup target record',
-                detail=f'{exc}; the earlier record still names every target',
-                stream=sys.stderr,
-            )
+            term.step('fail', "Setup's record of its files was not updated",
+                      detail=f'{exc}; the earlier record still lists every file', stream=sys.stderr)
             return False
         return True
 
@@ -309,25 +276,59 @@ class _SetupApplication:
                 )
         return 0
 
-    def _finish(self, report, rc):
-        if self.flow is not None:
-            self.flow.stage(
-                'verify',
-                'Verifying host configuration',
-                detail=(
-                    f'written={report.written}; '
-                    f'noop={report.noop}; failed={report.failed}'
-                ),
-            )
-            self.flow.finish(
-                'ready' if rc == 0 else 'failed',
-                detail=(
-                    f'host configuration verified; written={report.written}; '
-                    f'unchanged={report.noop}'
-                    if rc == 0
-                    else 'required host actions remain unresolved'
-                ),
-            )
+    def _finish(self, report, rc, relay_failed):
+        """Focused setup's one verdict: connected, connected in part with what remains, already connected, or
+        did not finish."""
+        if self.flow is None:
+            return
+        from .interaction import KEPT
+        from .merge.types import MergeAction
+        from .review import connection_review, joined, new_session, replace_edits, start_once, title
+
+        refreshing = self.opts.refresh_templates
+        agents = connection_review(self.plan, refresh_templates=refreshing).agents
+        subject = 'Agent connections' if refreshing or not agents else joined(agents)
+        if rc != 0:
+            self.flow.finish('failed', title='Setup did not finish', detail=(
+                term.count(report.failed, 'file') + ' not written' if report.failed
+                else 'the local MCP connection was not published' if relay_failed
+                else 'the files were written, but setup could not record that'))
+            return
+        remaining, unowned, changed = [], 0, []
+        kept = sum(bool(item.merge_plan.metadata.get(KEPT))
+                   for host_plan in self.plans if host_plan.enabled for item in host_plan.items)
+        for host_plan in self.plans:
+            if not host_plan.enabled:
+                continue
+            actions = [item.merge_plan.action for item in host_plan.items]
+            if MergeAction.AWAITS_HOST_FILE in actions:
+                remaining.append(start_once(host_plan.host))
+            if MergeAction.CUSTOMIZED in actions and not refreshing:
+                remaining.append(f'{title(host_plan.host)} keeps your edits; {replace_edits(host_plan.host)} to '
+                                 'replace them')
+            unowned += actions.count(MergeAction.ORPHAN_FILE_NO_MARKER)
+            if any(item.merge_plan.is_writable for item in host_plan.items) and host_plan.host != 'shared':
+                changed.append(host_plan.host)
+        if unowned:
+            remaining.append(term.count(unowned, 'file') + " Daecore cannot prove it owns stayed as it was")
+        written = report.written + (1 if self.relay_plan.needs_write else 0)
+        session = (new_session(changed[0]) if len(changed) == 1
+                   else 'start a new session in each agent app' if changed else None)
+        # Files the person chose to keep at the refresh prompt are their choice, not a problem.
+        kept_note = f'you kept {term.count(kept, "file")} as it was' if kept == 1 else (
+            f'you kept {term.count(kept, "file")} as they were' if kept else None)
+        if remaining:
+            self.flow.finish('partial', title=f'{subject} {"refreshed" if refreshing else "connected"} in part',
+                             detail='; '.join(remaining))
+        elif written:
+            self.flow.finish('complete', title=f'{subject} {"refreshed" if refreshing else "connected"}',
+                             detail=' · '.join(part for part in (term.count(written, 'file') + ' written', kept_note,
+                                                                 session) if part))
+        elif kept:
+            self.flow.finish('complete', title=f'{subject} unchanged', detail=kept_note)
+        else:
+            self.flow.finish('complete', title=f'{subject} {"already current" if refreshing else "already connected"}',
+                             detail='nothing changed')
 
 
 def _recorded_inputs(plans: list[HostPlan]):

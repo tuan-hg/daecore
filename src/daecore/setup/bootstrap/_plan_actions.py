@@ -94,11 +94,7 @@ def apply_hosts(
 
     # NOOP host artifacts remain required postconditions. The shared apply
     # boundary revalidates their frozen preimages without writing.
-    return apply_setup_plan(
-        plan,
-        connected=True,
-        allow_completed_uninstall=allow_completed_uninstall,
-    )
+    return apply_setup_plan(plan, allow_completed_uninstall=allow_completed_uninstall)
 
 
 

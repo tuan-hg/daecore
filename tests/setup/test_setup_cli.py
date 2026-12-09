@@ -778,6 +778,12 @@ def test_connected_picker_does_not_repeat_the_command_header(wired, monkeypatch,
 # === Uninstall-recovery receipts ===
 
 
+def _nothing_to_change():
+    """A resolved plan with no agent, no advice and no relay: nothing to change or approve."""
+    return SimpleNamespace(has_actions=False, host_plans=(), options=SimpleNamespace(refresh_templates=False),
+                           advisories=(), relay=None)
+
+
 def test_recovery_receipt_survives_a_standalone_setup_lifecycle(monkeypatch, capsys):
     from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
 
@@ -792,7 +798,7 @@ def test_recovery_receipt_survives_a_standalone_setup_lifecycle(monkeypatch, cap
         'daecore.daemon.uninstall_transaction.recover_uninstall_transaction',
         lambda: recovery,
     )
-    resolved = SimpleNamespace(has_actions=False)
+    resolved = _nothing_to_change()
     monkeypatch.setattr(cli, 'resolve_setup_plan', lambda _opts, **_kwargs: resolved)
 
     def apply_setup_plan(_plan, *, flow=None, **_kwargs):
@@ -828,7 +834,7 @@ def test_previously_completed_rollback_does_not_print_an_applied_receipt(
     )
     monkeypatch.setattr(
         cli, 'resolve_setup_plan',
-        lambda _opts, **_kwargs: SimpleNamespace(has_actions=False),
+        lambda _opts, **_kwargs: _nothing_to_change(),
     )
     monkeypatch.setattr(cli, 'apply_setup_plan', lambda *_a, **_kw: 0)
 
@@ -846,13 +852,14 @@ def test_cursor_node_advisory_fires_only_for_cursor_without_node(wired, monkeypa
     from daecore.relay_support import spawn_broker
     original = spawn_broker.find_executable
     monkeypatch.setattr(spawn_broker, 'find_executable', lambda name: node if name == 'node' else original(name))
+    from daecore.setup.review import print_connection_review
+
     plan = cli.resolve_setup_plan(_options(hosts=tuple(selected)))
     assert isinstance(plan, cli.ResolvedSetupPlan)
     assert bool(plan.advisories) is warning
-    output = capsys.readouterr().out
-    assert ('Grok Build session prerequisite' in output) is warning
-    if warning:
-        assert "'node' was not found on PATH" in output
+    # The review before approval says so, as the command shows it.
+    print_connection_review(plan)
+    assert ("'node' was not found on PATH" in capsys.readouterr().out) is warning
 
 
 @pytest.mark.parametrize('selected', [('claude',), ('codex',)])
@@ -861,7 +868,12 @@ def test_plan_discloses_the_selected_hosts_current_platform_sandbox(
 ):
     import os
 
-    assert isinstance(cli.resolve_setup_plan(_options(hosts=selected)), cli.ResolvedSetupPlan)
+    from daecore.setup.review import print_connection_review
+
+    plan = cli.resolve_setup_plan(_options(hosts=selected))
+    assert isinstance(plan, cli.ResolvedSetupPlan)
+    # The review before approval names it, as the command shows it.
+    print_connection_review(plan)
     output = capsys.readouterr().out
     expected = os.name == 'nt' and 'codex' in selected
     assert ('CodexSandboxUsers' in output) is expected
@@ -877,3 +889,93 @@ def test_retired_editable_runtime_environment_cannot_authorize_host_writes(wired
     assert cli.run(cli.parse_args(['--host', 'codex', '--yes'])) == 2
     assert 'editable/source Daecore runtime' in capsys.readouterr().err
     assert not wired.codex_config.exists()
+
+
+def _rows(text):
+    return [' '.join(line.split()) for line in text.splitlines()]
+
+
+def test_focused_setup_reviews_its_changes_then_gives_one_verdict(wired, monkeypatch, capsys):
+    monkeypatch.setenv('NO_COLOR', '1')
+    assert run_host_setup(['--host', 'codex', '--yes']) == 0
+    first = _rows(capsys.readouterr().out)
+    assert any(row.startswith('Agents Codex CLI · ') and row.endswith(' to change') for row in first), first
+    assert [row for row in first if row.startswith(('✓', '✗', '▲'))] == [
+        next(row for row in first if row.startswith('✓ Codex CLI connected'))], first
+    assert any(row.endswith('written · start a new Codex CLI session') for row in first), first
+    assert run_host_setup(['--host', 'codex', '--yes']) == 0
+    again = _rows(capsys.readouterr().out)
+    assert any(row.startswith('✓ Codex CLI already connected') for row in again) and 'Nothing changed' in again
+
+
+def test_focused_setup_says_connected_in_part_when_it_keeps_a_hand_edited_file(wired, monkeypatch, capsys):
+    monkeypatch.setenv('NO_COLOR', '1')
+    assert run_host_setup(['--host', 'codex', '--yes']) == 0
+    text = wired.codex_config.read_text()
+    sentinel = '# _daecore_owned: codex.mcp_servers.daecore@1\n'
+    assert sentinel in text and 'startup_timeout_sec = 60' in text
+    edited = text.replace(sentinel, '', 1).replace('startup_timeout_sec = 60', 'startup_timeout_sec = 90', 1)
+    wired.codex_config.write_text(edited)
+    capsys.readouterr()
+    assert run_host_setup(['--host', 'codex', '--yes']) == 0
+    rows = _rows(capsys.readouterr().out)
+    # The kept file is no change, and the verdict says what the person can do about it.
+    assert 'Agents Codex CLI' in rows, rows
+    assert any(row.startswith('▲ Codex CLI connected in part') for row in rows), rows
+    assert 'Codex CLI keeps your edits; run `daecore setup --host codex --refresh-templates` to replace them' in rows
+    assert wired.codex_config.read_text() == edited
+
+
+def test_a_run_that_only_keeps_a_hand_edited_file_asks_nothing(wired, monkeypatch, capsys):
+    monkeypatch.setenv('NO_COLOR', '1')
+    assert run_host_setup(['--host', 'codex', '--yes']) == 0
+    text = wired.codex_config.read_text()
+    edited = text.replace('# _daecore_owned: codex.mcp_servers.daecore@1\n', '', 1).replace(
+        'startup_timeout_sec = 60', 'startup_timeout_sec = 90', 1)
+    wired.codex_config.write_text(edited)
+    capsys.readouterr()
+
+    def asked(*_args):
+        raise AssertionError('setup asked to approve a run that changes nothing')
+
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr('builtins.input', asked)
+    assert run_host_setup(['--host', 'codex']) == 0
+    rows = _rows(capsys.readouterr().out)
+    assert any(row.startswith('▲ Codex CLI connected in part') for row in rows), rows
+    assert wired.codex_config.read_text() == edited
+
+
+def test_focused_setup_says_what_an_agent_that_has_not_made_its_files_needs(wired, monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'hermes-home'))
+    monkeypatch.setenv('NO_COLOR', '1')
+    assert run_host_setup(['--host', 'codex', '--host', 'hermes', '--yes']) == 0
+    rows = _rows(capsys.readouterr().out)
+    assert any(row.startswith('▲ Codex CLI and Hermes Agent connected in part') for row in rows), rows
+    assert 'Start Hermes Agent once, then rerun `daecore setup --host hermes`' in rows
+
+
+def test_focused_setup_without_a_terminal_or_yes_changes_nothing_and_says_why_once(wired, monkeypatch, capsys):
+    monkeypatch.setenv('NO_COLOR', '1')
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: False)
+    assert run_host_setup(['--host', 'codex']) == 2
+    out, err = capsys.readouterr()
+    assert (out + err).count('pass --yes') == 1 and 'Not approved' in err
+    assert any(row.startswith('✗ Setup did not finish') for row in _rows(out)) and 'Nothing changed' in _rows(out)
+    assert not wired.codex_config.exists()
+
+
+def test_interactive_refresh_says_which_files_the_person_kept(wired, monkeypatch, capsys):
+    monkeypatch.setenv('NO_COLOR', '1')
+    assert run_host_setup(['--host', 'claude', '--yes']) == 0
+    edited = _edit_installed_section(wired.claude_rule)
+    capsys.readouterr()
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr('daecore.term.choose', lambda *_args, **_kwargs: 'n')
+    monkeypatch.setattr('builtins.input', lambda *_: 'y')
+    assert run_host_setup(['--refresh-templates']) == 0
+    rows = _rows(capsys.readouterr().out)
+    # The file differs from Daecore's version because the person kept it, so nothing is "already current".
+    assert any(row.startswith('✓ Agent connections unchanged') for row in rows), rows
+    assert 'You kept 1 file as it was' in rows
+    assert wired.claude_rule.read_bytes() == edited

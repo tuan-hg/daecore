@@ -549,11 +549,10 @@ def test_text_setup_shows_one_review_then_a_no_or_a_missing_terminal_changes_not
         assert terminal, "setup asked a question with no terminal to answer it"
         return "n"
 
-    from daecore.setup import hosts
+    from daecore.setup import hosts, review
 
-    real_sandboxes = hosts.host_sandboxes
-    # Codex's sandbox exists only on Windows.
-    monkeypatch.setattr(hosts, "host_sandboxes", lambda names, **_kwargs: real_sandboxes(names, platform="nt"))
+    # Codex's sandbox exists only on Windows; the review reads it where it was imported.
+    monkeypatch.setattr(review, "host_sandboxes", lambda names, **_kwargs: hosts.host_sandboxes(names, platform="nt"))
     monkeypatch.setenv("NO_COLOR", "1")
     monkeypatch.setattr(sys.stdin, "isatty", lambda: terminal)
     monkeypatch.setattr("builtins.input", answer)

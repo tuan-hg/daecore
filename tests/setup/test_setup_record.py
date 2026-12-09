@@ -327,7 +327,8 @@ def test_a_record_that_cannot_be_saved_first_blocks_every_host_write(wired, monk
     monkeypatch.setattr(record, 'write_record', refuse)
 
     assert run_host_setup(['--host', 'codex', '--yes']) == 1
-    assert 'nothing was changed' in capsys.readouterr().err
+    out, err = capsys.readouterr()
+    assert 'disk full' in err and 'Nothing changed' in out
     assert not wired.codex_config.exists()
 
 
