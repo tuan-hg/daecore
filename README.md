@@ -151,10 +151,11 @@ Claude Code and Codex memory; the original files stay in place. When it finishes
 you should see **Ready on this device**.
 
 > [!TIP]
-> If `daecore` is not found after installing, run `uv tool update-shell` and
-> reopen the terminal, or restart VS Code or another editor whose terminal you
-> use. If your default Python is older than 3.12, add
-> `--python 3.14` to the install command.
+> If `daecore` is not found after installing, run `uv tool update-shell`, or
+> `pipx ensurepath` if you used pipx, then reopen the terminal. A terminal in
+> VS Code or another editor keeps the PATH the editor started with, so close
+> every window of the editor and start it again. If your default Python is
+> older than 3.12, add `--python 3.14` to the install command.
 
 **Check the connection:** open a new session in a connected agent and ask it to
 call Daecore's `health` tool. Then follow the
