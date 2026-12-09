@@ -45,17 +45,6 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
     opts = plan.options
     plans = list(plan.host_plans)
 
-    # Refresh has a per-file selection flow. An interactive [a]ll and --yes
-    # both approve every displayed action; declines become NOOP before apply.
-    approved_by_refresh_prompt = False
-    if (
-        opts.refresh_templates
-        and opts.prompt_on_tty
-        and has_writes(plans)
-    ):
-        approve_replacements(plans)
-        approved_by_refresh_prompt = has_writes(plans)
-
     dependency_approval_required = bool(
         plan.relay is not None and plan.relay.needs_write
     )
@@ -67,15 +56,16 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
         close_unapproved,
     )
 
-    if not approved_by_refresh_prompt or dependency_approval_required:
-        def decide():
-            return approve_binary(prompt=_question(plan), assume_yes=opts.yes, dry_run=False, stream=sys.stderr)
-    else:
-        def decide():
-            # The refresh picker asked about each file already.
-            return ApprovalDecision(ApprovalStatus.APPROVED, 'you chose each file')
-    # The review ends with its own blank line.
-    decision = ask(flow, decide, step='Approve', stream=sys.stderr, apart=False)
+    def decide():
+        # Refresh has a per-file selection flow. An interactive [a]ll and --yes
+        # both approve every displayed action; declines become NOOP before apply.
+        if opts.refresh_templates and opts.prompt_on_tty and has_writes(plans):
+            approve_replacements(plans)
+            if has_writes(plans) and not dependency_approval_required:
+                return ApprovalDecision(ApprovalStatus.APPROVED, 'you chose each file')
+        return approve_binary(prompt=_question(plan), assume_yes=opts.yes, dry_run=False, stream=sys.stderr)
+
+    decision = ask(flow, decide, step='Approve', stream=sys.stderr)
     if decision.approved:
         return None
     # Nothing is written before approval: a no cancels, and no terminal to ask on does not finish.

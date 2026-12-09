@@ -1283,3 +1283,22 @@ def test_a_failed_rebuild_after_a_root_move_reports_the_move_and_a_retry_stays_i
     result = json.loads(capsys.readouterr().out)
     assert retry == exit_codes.PARTIAL
     assert result['complete'] is False and result['detail'] == 'corpus catch-up is pending'
+
+
+@pytest.mark.parametrize('assume_yes', [True, False], ids=['--yes', 'terminal'])
+def test_one_blank_line_sets_the_review_apart_from_the_approval(tmp_path, monkeypatch, capsys, assume_yes):
+    root = tmp_path / 'repo-apart'
+    # Long enough that the look at the files flags nothing, so the question is the plain yes-or-no one.
+    _make_workspace(root, doc_name='a.md', body='# Alpha\n\n' + 'The alpha workspace documentation describes the '
+                                                'release process the team follows. ' * 8)
+    monkeypatch.setenv('NO_COLOR', '1')
+    if not assume_yes:
+        monkeypatch.setattr('daecore.approval.sys.stdin', SimpleNamespace(isatty=lambda: True))
+        monkeypatch.setattr('builtins.input', lambda: 'y')
+    with mock.patch.object(rebuild, 'build_workspace_index', side_effect=RuntimeError('boom')):
+        cmd_add(SimpleNamespace(path=str(root), yes=assume_yes))
+
+    lines = capsys.readouterr().out.splitlines()
+    # The question, or the approval row when --yes answers it, follows the review after one blank line.
+    first = next(index for index, line in enumerate(lines) if '[y/N]' in line or '· Approve adding' in line)
+    assert lines[first - 1] == '' and lines[first - 2].strip(), lines

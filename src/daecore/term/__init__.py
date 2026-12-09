@@ -64,6 +64,7 @@ from daecore.term.rendering import (  # noqa: F401
     panel,
     paragraph,
     report,
+    review,
     section,
     state_notice,
     status_mark,

@@ -802,6 +802,18 @@ def panel(
     _emit_text(s, '\n'.join(out) + '\n')
 
 
+def review(rows, attention=(), *, stream=None) -> None:
+    """A plan under review, before the question that approves it: aligned ``(label, value)`` rows without a
+    heading, then each paragraph that needs attention, set apart by a blank line. Its first line names it; the
+    question's own blank line follows, from the approval that asks it."""
+    s = _resolve(stream)
+    panel('', rows, stream=s)
+    for text in attention:
+        emit_line('', stream=s)
+        for line in text.split('\n'):
+            paragraph(line, indent=2, copy=True, stream=s)
+
+
 # Bar cells, shared by progress rows and distributions: binary ▮/▯ cells, no
 # partials, no caps. Fill is bold (colour belongs to outcome marks); the
 # remainder is dim.

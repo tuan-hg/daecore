@@ -88,7 +88,7 @@ def _confirm_uninstall(flow, *, purge: bool, home_path, moved_from=(), assume_ye
             input_fn=input_fn,
         )
 
-    return ask(flow, decide, step='Approve removal', stream=sys.stderr, apart=not assume_yes)
+    return ask(flow, decide, step='Approve removal', stream=sys.stderr)
 
 
 def _review_uninstall(items, *, purge: bool, record_count: int | None, key_plan, moves_left) -> None:

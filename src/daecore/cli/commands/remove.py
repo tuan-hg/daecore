@@ -162,4 +162,4 @@ def _render_plan(plan, label: str, *, stream) -> None:
     ]
     if plan.entry.availability == 'removing':
         rows.append(('Pending', 'an earlier removal; it can be cancelled until it finishes'))
-    term.panel('', rows, stream=stream)
+    term.review(rows, stream=stream)

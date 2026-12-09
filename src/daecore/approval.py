@@ -65,15 +65,18 @@ def ask(flow, decide: Callable[[], ApprovalDecision], *, step: str, stream: Text
         apart: bool = True) -> ApprovalDecision:
     """Ask a reviewed plan's one question, beneath its review.
 
-    ``apart`` writes the blank line that sets the question apart from the
-    review above it. The approval row starts as ``step``, ``decide`` asks, and
-    the row settles with the decision's own words for what was accepted. A
-    refusal, such as no terminal to ask on, shows its reason on a ``Not
-    approved`` row; a no shows nothing here, because the verdict says the plan
-    was cancelled. Without a flow, machine output reports a refusal itself.
+    One blank line sets the question apart from the review above it, unless
+    ``apart`` is false because no review is shown above it, as when setup's
+    wizard shows its review on its own page. The line goes where the flow
+    writes the review and the approval row, which can differ from the
+    question's ``stream``. The approval row starts as ``step``, ``decide``
+    asks, and the row settles with the decision's own words for what was
+    accepted. A refusal, such as no terminal to ask on, shows its reason on a
+    ``Not approved`` row; a no shows nothing here, because the verdict says the
+    plan was cancelled. Without a flow, machine output reports a refusal itself.
     """
     if apart:
-        term.emit_line('', stream=stream)
+        term.emit_line('', stream=flow.stream if flow is not None else stream)
     if flow is not None:
         flow.stage('approval', step)
     decision = decide()

@@ -285,7 +285,7 @@ def _ask(plan, report, flow, out, *, assume_yes, input_fn=None):
         chosen, decision = _approve_intake(plan, report, prompt, assume_yes, out, input_fn)
         return decision
 
-    decision = ask(flow, decide, step=step, stream=out, apart=not assume_yes)
+    decision = ask(flow, decide, step=step, stream=out)
     return chosen, decision
 
 

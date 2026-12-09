@@ -261,8 +261,8 @@ def _approve_and_apply(plan, *, flow, wizard):
             wizard.approve(plan)
             return ApprovalDecision(ApprovalStatus.APPROVED,
                                     APPROVED_BY_YES if opts.yes else 'you approved the review')
-    # The plain review ends with its own blank line.
-    decision = ask(flow, decide, step='Approve setup', stream=sys.stderr, apart=False)
+    # The wizard shows its review on its own page, so nothing above the question needs setting apart.
+    decision = ask(flow, decide, step='Approve setup', stream=sys.stderr, apart=wizard is None)
     if not decision.approved:
         # Nothing is written before approval: a no cancels, and no terminal to ask on does not finish.
         close_unapproved(flow, decision, title=UNFINISHED, unchanged='nothing changed')

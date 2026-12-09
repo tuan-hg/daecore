@@ -337,3 +337,36 @@ def test_purge_dry_run_needs_no_confirmation() -> None:
 
     assert decision.status is ApprovalStatus.NOT_REQUIRED
     assert decision.approved
+
+
+def test_the_blank_line_goes_where_the_flow_writes_the_review(monkeypatch) -> None:
+    """Setup and uninstall ask on stderr beneath a review on stdout: the line that sets the question apart stays
+    with the review and the approval row, so redirected output keeps it, and a refusal's reason stays with the
+    question."""
+    from daecore import term
+    from daecore.approval import ask
+    from tests.term.streams import Utf8Pipe
+
+    monkeypatch.setenv('NO_COLOR', '1')
+
+    def run(answer):
+        rows, questions = Utf8Pipe(), Utf8Pipe()
+        with term.lifecycle('Removing', stream=rows) as flow:
+            decision = ask(flow, lambda: approve_binary(prompt='Remove it?', assume_yes=False, dry_run=False,
+                                                        stream=questions, input_fn=answer),
+                           step='Approve removal', stream=questions)
+            flow.finish('complete')
+        return decision, rows.getvalue(), questions.getvalue()
+
+    decision, rows, questions = run(lambda: 'y')
+    assert decision.approved
+    assert rows.startswith('Removing\n\n  · Approve removal — you answered yes\n'), rows
+    assert questions.startswith('Remove it?'), questions
+
+    decision, rows, questions = run(_closed)
+    assert decision.status is ApprovalStatus.REFUSED
+    assert '✗ Not approved — input closed before' in questions and 'Not approved' not in rows
+
+
+def _closed() -> str:
+    raise EOFError

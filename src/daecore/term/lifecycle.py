@@ -250,6 +250,11 @@ class LifecycleFlow:
         """Whether a terminal lifecycle verdict has already been rendered."""
         return self._finished
 
+    @property
+    def stream(self):
+        """Where this flow writes its rows and verdict."""
+        return self._s
+
     def _appear_at(self) -> float:
         """The live row shows once the command has run a second; after that a
         restarted row returns at once."""

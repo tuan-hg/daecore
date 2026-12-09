@@ -602,7 +602,7 @@ def _disconnect_rows(plan) -> list[tuple[str, str]]:
 
 def _review(rows, *, out) -> None:
     """The plan as aligned label and value rows, as setup's review shows its plan."""
-    term.panel('', rows, stream=out)
+    term.review(rows, stream=out)
 
 
 def _approve_plan(args, flow, *, rows, question: str):

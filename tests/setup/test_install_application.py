@@ -511,20 +511,20 @@ def test_cli_releases_the_prepared_sources_when_approval_or_display_stops(
 
     prepared = []
     real_prepare = install.prepare_install
-    real_panel = term.panel
+    real_review = term.review
 
     def prepare(*args, **kwargs):
         plan = real_prepare(*args, **kwargs)
         prepared.append(plan)
         return plan
 
-    def panel(*args, **kwargs):
+    def review(*args, **kwargs):
         if prepared and interruption == "render":
             raise OSError("terminal closed after preparation")
-        return real_panel(*args, **kwargs)
+        return real_review(*args, **kwargs)
 
     monkeypatch.setattr(install, "prepare_install", prepare)
-    monkeypatch.setattr(term, "panel", panel)
+    monkeypatch.setattr(term, "review", review)
     monkeypatch.setattr(
         "daecore.approval.approve_binary",
         lambda **_kw: ApprovalDecision(ApprovalStatus.DECLINED, "operator declined"),

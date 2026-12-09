@@ -843,3 +843,20 @@ def test_a_lock_fault_before_the_transaction_reaches_the_command_boundary(tmp_pa
             home_safety=None,
         )
     assert lock_fault(raised.value) is fault
+
+
+@pytest.mark.parametrize('assume_yes', [True, False], ids=['--yes', 'terminal'])
+def test_one_blank_line_sets_the_review_apart_from_the_approval(fake_home, monkeypatch, capsys, assume_yes):
+    _seed_install(fake_home)
+    _never_stop_daemon(monkeypatch)
+    monkeypatch.setenv('NO_COLOR', '1')
+    if not assume_yes:
+        monkeypatch.setattr('daecore.approval.sys.stdin', SimpleNamespace(isatty=lambda: True))
+        monkeypatch.setattr('builtins.input', lambda: 'y')
+
+    assert cmd_uninstall(_uninstall_args(yes=assume_yes)) == exit_codes.OK
+
+    # The review and the approval row are on stdout, the question on stderr: the blank line stays with the rows.
+    lines = capsys.readouterr().out.splitlines()
+    approval = next(index for index, line in enumerate(lines) if '· Approve removal' in line)
+    assert lines[approval - 1] == '' and lines[approval - 2].strip(), lines
