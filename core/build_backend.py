@@ -31,14 +31,14 @@ from maturin import prepare_metadata_for_build_wheel as prepare_metadata_for_bui
 
 ROOT = Path(__file__).resolve().parent
 WRAPPER = (
-    'https://files.pythonhosted.org/packages/ae/c1/414003d77549c444bafd636149ab3ace6f4e2cb4666c9955d54ad62096cb/sqlcipher3-0.6.2.tar.gz',
-    'a2b675289ba8889f389625a21f3a01f1ff159a551b5b88fba8fd92da0e02380a',
+    'https://files.pythonhosted.org/packages/8b/89/6f67a4ea4e837f32b837808665c03b9caca82b3df699c870676b362d6df5/sqlcipher3-0.6.5.tar.gz',
+    '368a77f1bc8f6a5b88a7b0774bcf681dc8127511948727a359223629efd9d634',
 )
 CIPHER = (
-    'https://codeload.github.com/sqlcipher/sqlcipher/tar.gz/810db22f575ee7cf94ea96a3e91622b5fcece3dc',
-    '0263d97b99b679d1c538c5ed07397979627bef67441bc0a384729e645d882a65',
+    'https://codeload.github.com/sqlcipher/sqlcipher/tar.gz/367f8d64f4252a7c1dd478a56ebe4b31c66b1867',
+    'caa05dc47d87800af28ae83c7185d4adbcb9406ec3f66b8e4c9110b6687a11ca',
 )
-OPENSSL = 'openssl/3.5.8#19f279813c32a9d544795e4a7853cf09'
+OPENSSL = 'openssl/3.5.10#da9860195189fb3a5812dc3243ec7869'
 JOM = 'jom/1.1.4'
 
 
@@ -515,7 +515,7 @@ def _prepare(timings=None):
         probe = (
             'from daecore_core import sqlcipher; '
             'c=sqlcipher.connect(":memory:"); '
-            'assert c.execute("PRAGMA cipher_version").fetchone()[0].startswith("4.17.0"), "unexpected SQLCipher"; '
+            'assert c.execute("PRAGMA cipher_version").fetchone()[0].startswith("4.21.0"), "unexpected SQLCipher"; '
             'assert sqlcipher.Connection.__module__.startswith("daecore_core.sqlcipher"); c.close()'
         )
         subprocess.run([sys.executable, '-c', probe], cwd=root, env=env, check=True)

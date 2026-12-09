@@ -74,8 +74,8 @@ def main():
         conn = sqlcipher.connect(path, check_same_thread=False)
         try:
             conn.execute(f"PRAGMA key=\"x'{key}'\"")
-            assert conn.execute('PRAGMA cipher_version').fetchone()[0] == '4.17.0 community'
-            assert conn.execute('PRAGMA cipher_provider_version').fetchone()[0].startswith('OpenSSL 3.5.8 ')
+            assert conn.execute('PRAGMA cipher_version').fetchone()[0] == '4.21.0 community'
+            assert conn.execute('PRAGMA cipher_provider_version').fetchone()[0].startswith('OpenSSL 3.5.10 ')
             conn.execute('CREATE TABLE evidence(text TEXT)')
             conn.execute('CREATE TABLE files(name TEXT PRIMARY KEY, data BLOB NOT NULL)')
             conn.executemany('INSERT INTO evidence VALUES(?)', [(text,) for text in texts])
