@@ -217,7 +217,7 @@ def test_each_area_is_one_row_with_only_its_problems_beneath_and_verbose_lists_e
 
 
 @pytest.mark.parametrize("blocked", [False, True])
-def test_missing_evidence_does_not_hide_an_incomplete_scan_or_blocker(blocked):
+def test_missing_evidence_does_not_hide_an_incomplete_scan_or_blocker(monkeypatch, blocked):
     from daecore import term
     from daecore.assurance.contracts import AssuranceArea
     from daecore.doctor.contracts import (
@@ -246,6 +246,7 @@ def test_missing_evidence_does_not_hide_an_incomplete_scan_or_blocker(blocked):
         if blocked else None,
     )
     output = _Tty()
+    monkeypatch.setenv("NO_COLOR", "1")
     with term.lifecycle(TITLE, stream=output) as flow:
         render_human(result, flow=flow, stream=output)
     assert "could not run" in output.getvalue()
