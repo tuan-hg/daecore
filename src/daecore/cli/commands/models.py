@@ -35,7 +35,9 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
     that proof. A check refused for memory waits and tries again for as long
     as ``memory_wait`` allows; left out, the shared bounded wait applies.
     ``on_failure`` receives each failed role's outcome, so setup's receipt
-    can name the cause and its fix after this step's rows are gone.
+    can name the cause and its fix after this step's rows are gone. A
+    caller that passes it closes with that fix itself, so these rows carry
+    no fix of their own.
     The daemon owns in-memory loading in
     the background — a successful run means verified, servable bytes on
     disk, never a warm daemon.
@@ -153,7 +155,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
         from daecore.retrieval.searcher import require_relevance_mapping
 
         result = prepare_models(
-            config, observe=model_preparation_observer(config, rerun=rerun),
+            config, observe=model_preparation_observer(config, rerun=rerun, fixes=on_failure is None),
             collect=lambda: collect_model_cache(runtime_targets=lease_runtime_targets),
             require_mapping=lambda reranker: require_relevance_mapping(reranker, config.embedder_model),
             memory_wait=memory_wait,
@@ -163,7 +165,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
             on_failure(outcome)
         degraded = [o.role for o in result.roles if o.state == PREPARE_DEGRADED]
         # A refused folder already closed its row with the fix that names the rerun.
-        if (failed or degraded) and not any(o.remedy for o in result.roles):
+        if (failed or degraded) and on_failure is None and not any(o.remedy for o in result.roles):
             term.fix_hint(rerun, stream=sys.stdout)
         elapsed = term.fmt_secs(time.perf_counter() - t0)
         cache = result.cache

@@ -182,14 +182,15 @@ def _tracked_bundle(role: str, config):
 
 
 
-def model_preparation_observer(config, *, rerun: str):
+def model_preparation_observer(config, *, rerun: str, fixes: bool = True):
     """A ``prepare_models`` observer: one live task row per role, with a byte
     bar while the bundle stages, ending in the glyph the outcome earned —
     ``✓`` ready, ``▲`` documented degradation, ``✗`` failure. A degraded role
     must never render as a failed one: the ▲ row IS the honest record. A
     check that waits for memory says so on its row while it waits. A refused
     folder, or a check that never got its memory, follows its row with a fix
-    ending in ``rerun``, the command that prepares the models again."""
+    ending in ``rerun``, the command that prepares the models again, unless
+    ``fixes`` is false because the calling command closes with the fix."""
     from daecore import term
     from daecore.inference.model_preparation import PREPARE_DEGRADED, PREPARE_READY
 
@@ -254,7 +255,8 @@ def model_preparation_observer(config, *, rerun: str):
                         else:
                             task.stop('warn' if outcome.state == PREPARE_DEGRADED else 'fail',
                                       detail=outcome.detail, path=outcome.path,
-                                      fix=outcome.remedy and f'{outcome.remedy}, then run {rerun}')
+                                      fix=f'{outcome.remedy}, then run {rerun}' if fixes and outcome.remedy
+                                      else None)
                 except Exception:  # noqa: BLE001 - final display failure must not replace preparation failure
                     if failure is None:
                         raise

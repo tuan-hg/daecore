@@ -46,6 +46,8 @@ _AREA_ROWS = {
     AreaPresentation.UNVERIFIED: ('warn', 'could not run'),
     AreaPresentation.NOT_APPLICABLE: ('skip', 'not applicable'),
 }
+# Areas a command that only wants problems leaves out when nothing is listed beneath them.
+_QUIET_AREAS = frozenset({AreaPresentation.PASS, AreaPresentation.NOT_APPLICABLE})
 # How the verdict names a scan that did not run every check; an unfinished scan has its own screen.
 _SCAN_STATES = {ScanCompleteness.PARTIAL: 'not complete', ScanCompleteness.INTERRUPTED: 'stopped early'}
 # Guidance that is only "Run `command`." reads as the bare command on a fix: line.
@@ -686,7 +688,7 @@ def _render_unfinished(result: DoctorResult, output) -> None:
 
 
 def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=None,
-                 times: DoctorTimes | None = None) -> None:
+                 times: DoctorTimes | None = None, only_problems: bool = False) -> None:
     """Close Doctor's flow: each area as one row with its time, its problems beneath it, then the counts.
 
     ``flow`` is the flow the checks ran in, or a child flow inside another
@@ -694,7 +696,9 @@ def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=No
     verdict. ``times`` holds what :class:`CheckProgress` measured: an area
     shows the span its checks ran. Beneath it are its problems and any passing
     check with a note; ``verbose`` adds every check, passing and not
-    applicable, with its own time, and the run's phases.
+    applicable, with its own time, and the run's phases. ``only_problems``
+    leaves out an area that passed with nothing beneath it, for a command
+    whose own verdict already says the checks passed.
     """
     output = stream or sys.stdout
     if result.scan.completeness is ScanCompleteness.INVALIDATED:
@@ -705,13 +709,14 @@ def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=No
     # A spare column keeps a full-width problem line from wrapping on its own.
     width = term.term_width(output) - 1
     for area in result.areas:
+        listed = [check for check in area.checks if _listed(check, verbose=verbose)]
+        if only_problems and not listed and area.presentation in _QUIET_AREAS:
+            continue
         status, detail = _AREA_ROWS[area.presentation]
         spent = _span(spans[check.check_id] for check in area.checks if check.check_id in spans)
         term.step(status, area.name, detail=detail, elapsed=term.fmt_secs(spent) if spent else None,
                   persistent=True, stream=output)
-        for check in area.checks:
-            if not _listed(check, verbose=verbose):
-                continue
+        for check in listed:
             span = spans.get(check.check_id)
             lines = check_lines(check, width=width, verbose=verbose, stream=output,
                                 seconds=None if span is None else span[1] - span[0])

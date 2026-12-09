@@ -134,6 +134,8 @@ class _InstallApplication:
         ))
         if self.on_step is not None:
             self.on_step('Local storage', self.results[-1])
+        # A failure here ends setup with a verdict that names it.
+        self._settle(self.results[-1], told=True)
         if fs_rc is not None:
             self.flow.finish('failed', detail='filesystem acknowledgement was not saved')
             return InstallResult(1, steps=tuple(self.results))
@@ -150,7 +152,8 @@ class _InstallApplication:
         # What clears a failed model check, when its cause names one.
         self.failure_remedy: str | None = None
 
-    def _execute_step(self, name: str):
+    def _execute_step(self, name: str) -> tuple[StepResult, bool]:
+        """Run one step: its result, and whether the step's own rows already told its problem."""
         if self.on_step is not None:
             self.on_step(f'{"Verifying" if name == "doctor" else "Preparing"} {STEP_LABELS[name].lower()}')
         _print_step_header(name)
@@ -164,20 +167,26 @@ class _InstallApplication:
                 outcome.rc = plan_actions.apply_refresh(self.plan.refresh, self.approved_opts)
             elif name == 'doctor':
                 from daecore.setup.bootstrap.doctor import verify
-                return verify(self.plan.runtime_config)
+                # Doctor's rows, or the final check's own refusal row, tell its problems.
+                return verify(self.plan.runtime_config), True
             else:
                 raise ValueError(f'unknown install step {name!r}')
         except SystemExit as exc:
             outcome.rc = int(exc.code) if isinstance(exc.code, int) else 1
         except Exception as exc:  # noqa: BLE001 — surface anything as a step failure
-            term.step(
-                'fail',
-                f'Step {name!r} raised',
-                detail=str(exc),
-                stream=sys.stderr,
-            )
-            return StepResult(name=name, status='failed', rc=1, note=str(exc))
-        return self._step_result(name, outcome)
+            return StepResult(name=name, status='failed', rc=1, note=str(exc)), False
+        result = self._step_result(name, outcome)
+        # A command that exits non-zero has shown why; the model step also shows a degraded model.
+        return result, outcome.rc != 0 or result.status == 'advisory'
+
+    def _settle(self, step: StepResult, *, told: bool = False) -> None:
+        """Show a settled step in plain output as the receipt shows it: a quiet row when it passed, its problem
+        otherwise, unless the step's own rows already told that problem. A step that never started because an
+        earlier one did not finish joins one row at the end. The wizard shows its own receipt."""
+        from daecore.setup.bootstrap.receipt import show_step_row, step_row
+
+        if self.on_step is None and not (told and step.status != 'ok') and (row := step_row(step)):
+            show_step_row(row, stream=sys.stdout)
 
     def _step_result(self, name: str, outcome: _StepOutcome):
         if name == 'models' and outcome.acceleration_note is not None and outcome.rc in (
@@ -233,7 +242,9 @@ class _InstallApplication:
                 return StepResult(name=name, status='skipped', rc=4, note='. '.join(unmet))
         cause = outcome.failures[0] if outcome.failures and outcome.rc != 0 else None
         if cause is not None:
-            self.failure_remedy = cause.remedy
+            # The verdict gives the one fix for every failed model; their own rows carry none.
+            remedies = dict.fromkeys(failure.remedy for failure in outcome.failures if failure.remedy)
+            self.failure_remedy = '; '.join(remedies) or None
         return StepResult(
             name=name,
             status='ok' if outcome.rc == 0 else 'failed',
@@ -333,7 +344,7 @@ class _InstallApplication:
             if name in self.opts.skip:
                 self.results.append(StepResult(name=name, status='skipped',
                                            note='skipped with --skip'))
-                _show_step(self.results[-1])
+                self._settle(self.results[-1])
                 continue
             blockers = planning._blocked_install_dependencies(self.plan, name, self.results)
             if blockers:
@@ -345,10 +356,11 @@ class _InstallApplication:
                     note=detail,
                 ))
                 continue
-            result = self._execute_step(name)
+            result, told = self._execute_step(name)
             self.results.append(result)
             if self.on_step is not None:
                 self.on_step(STEP_LABELS[name], result)
+            self._settle(result, told=told)
 
     def _apply_native_memory(self):
         blockers = planning._blocked_install_dependencies(self.plan, 'native-memory', self.results)
@@ -363,6 +375,8 @@ class _InstallApplication:
                                   rc=0 if native_outcome.ok else 1, note=native_outcome.detail))
         if self.on_step is not None:
             self.on_step('Agent memory', self.results[-1])
+        # Every failed sync shows its own row.
+        self._settle(self.results[-1], told=True)
 
     def _activate_after_preparation(self):
         if not (
@@ -381,6 +395,8 @@ class _InstallApplication:
                                                     note=acceleration_note or ''))
         if acceleration_note is None:
             return
+        # The models already showed as passed; what did not finish is the faster profile.
+        self._settle(StepResult('acceleration', 'unfinished', note=acceleration_note))
         for index, result in enumerate(self.results):
             if result.name == 'models':
                 self.results[index] = StepResult(
@@ -428,10 +444,10 @@ class _InstallApplication:
                 rc=1,
                 note=detail,
             ))
-            _show_step(self.results[-1])
+            self._settle(self.results[-1])
         if 'doctor' in self.opts.skip:
             self.results.append(StepResult(name='doctor', status='skipped', note='skipped with --skip'))
-            _show_step(self.results[-1])
+            self._settle(self.results[-1])
 
     def _verify_service(self, install_transaction_id, tombstone_error):
         if self.on_step is not None:
@@ -482,6 +498,8 @@ class _InstallApplication:
                 rc=daemon_rc,
                 note=readiness.detail,
             ))
+            # A failed readiness check closed its own row with the cause.
+            self._settle(self.results[-1], told=daemon_status == 'failed')
 
         if self.on_step is not None:
             service = next(result for result in self.results if result.name == 'daemon+mcp')
@@ -507,7 +525,7 @@ class _InstallApplication:
                         ),
                     )
                 else:
-                    doctor_result = self._execute_step('doctor')
+                    doctor_result, _told = self._execute_step('doctor')
             else:
                 doctor_result = StepResult(
                     name='doctor',
@@ -577,12 +595,3 @@ def _print_step_header(name: str) -> None:
     # with a rule, which is for grouping many rows (doctor's checklist), not
     # for introducing a single step's output.
     term.step('info', STEP_LABELS[name], stream=sys.stdout)
-
-
-def _show_step(step) -> None:
-    """Show a step's row as soon as it settles, as the receipt shows it; a step that never started because an
-    earlier one did not finish joins one row at the end instead."""
-    from daecore.setup.bootstrap.receipt import show_step_row, step_row
-
-    if row := step_row(step):
-        show_step_row(row, stream=sys.stdout)

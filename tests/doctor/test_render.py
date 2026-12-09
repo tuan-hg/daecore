@@ -200,8 +200,8 @@ def _views(monkeypatch, **options):
 
 
 def test_each_area_is_one_row_with_only_its_problems_beneath_and_verbose_lists_every_check(monkeypatch) -> None:
-    """Doctor and setup's final check show each area as one row and only the checks with a problem beneath it,
-    written as every screen writes a problem row; `--verbose` lists every check, passing and not applicable."""
+    """Doctor shows each area as one row and only the checks with a problem beneath it, written as every screen
+    writes a problem row; `--verbose` lists every check, passing and not applicable."""
     compact = _views(monkeypatch)
     assert not any(name in line for line in compact for name in ("Hardware setup", "Proof 0", "Model test run"))
     assert sum(line.startswith("  ") and not line.startswith("    ") for line in compact) == 9
@@ -214,6 +214,36 @@ def test_each_area_is_one_row_with_only_its_problems_beneath_and_verbose_lists_e
     verbose = _views(monkeypatch, verbose=True)
     assert "    ✓ Hardware setup" in verbose and "    ✓ Proof 0" in verbose
     assert any("Model test run" in line for line in verbose)
+
+
+def test_a_check_inside_another_command_shows_only_the_areas_with_something_beneath(monkeypatch) -> None:
+    """Setup's final check leaves out an area that passed with nothing beneath it, because setup's verdict says
+    the checks passed. An area with a problem, and a passing area whose check carries a note, still show."""
+    from dataclasses import replace
+
+    from daecore import term
+    from daecore.doctor.contracts import DoctorVerdict
+    from daecore.doctor.render import TITLE, render_human
+    from tests._helpers.doctor import doctor_result
+
+    checks = [check for area in doctor_result().areas for check in area.checks]
+    failing = checks[0]
+    noted = next(check for check in checks if check.area is not failing.area)
+    changed = {failing.check_id: replace(failing, verdict=DoctorVerdict.FAILED, reason_code="provider_missing"),
+               noted.check_id: replace(noted, reason_code="workspace_folders_unlisted",
+                                       counts={"unlisted_folders": 1})}
+    result = doctor_result(checks=tuple(changed.get(check.check_id, check) for check in checks))
+    names = {area.name: area for area in result.areas}
+    stream = _Tty()
+    monkeypatch.setenv("NO_COLOR", "1")
+    with term.lifecycle(TITLE, stream=stream) as flow:
+        render_human(result, flow=flow, stream=stream, only_problems=True)
+    lines = stream.getvalue().splitlines()
+    shown = [name for line in lines if line.startswith("  ") and not line.startswith("    ")
+             for name in names if line.lstrip("✗▲ ").split(" — ")[0].split(" · ")[0] == name]
+    assert shown == [area.name for area in result.areas if any(check.check_id in changed for check in area.checks)]
+    assert len(shown) == 2
+    assert any("1 folder Daecore cannot list" in line for line in lines)
 
 
 @pytest.mark.parametrize("blocked", [False, True])

@@ -95,7 +95,7 @@ def test_in_process_diagnostics_record_the_actual_exit_status(switched, monkeypa
 
 @pytest.mark.parametrize('managed', [False, True])
 @pytest.mark.parametrize('change', ['none', 'authority', 'runtime', 'admission-resume'])
-def test_in_process_proof_revalidates_the_same_identity(switched, monkeypatch, managed, change):
+def test_in_process_proof_revalidates_the_same_identity(switched, monkeypatch, capsys, managed, change):
     import sys
     from pathlib import Path
 
@@ -122,10 +122,13 @@ def test_in_process_proof_revalidates_the_same_identity(switched, monkeypatch, m
             selected[0] = other
         return doctor_result()
     monkeypatch.setattr('daecore.doctor.session.run_doctor', inspect)
+    monkeypatch.setenv('NO_COLOR', '1')
     result = doctor.verify(config)
     assert result.status == ('ok' if change == 'none' else 'failed')
     if change != 'none':
-        assert 'changed during verification' in result.note
+        # Doctor's rows show no problem, so the final check's own row says why it gave no result.
+        assert result.note == 'the runtime or settings changed while the check ran'
+        assert 'Full diagnostics — the runtime or settings changed while the check ran' in capsys.readouterr().out
 
 
 def _authority_attempts(monkeypatch, states):

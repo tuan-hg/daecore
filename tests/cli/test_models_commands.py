@@ -168,6 +168,9 @@ def test_a_failed_role_is_handed_to_the_caller_with_its_cause(capsys):
     assert rc == exit_codes.FAILED
     assert [(outcome.role, outcome.state) for outcome in failures] == [('embedder', 'failed')]
     assert 'network down' in failures[0].detail
+    # The caller closes with the fix, so the rows here carry none.
+    out = capsys.readouterr().out
+    assert 'network down' in out and 'fix:' not in out
 
 
 @pytest.mark.usefixtures('classifier_installed')

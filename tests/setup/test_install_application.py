@@ -593,6 +593,80 @@ def test_text_setup_names_every_step_a_failure_kept_from_starting_in_one_row(
     assert "blocked by prerequisite" not in out
 
 
+_STEPS = ["Local storage", "Models", "Agent configuration", "Workspace indexes", "Agent memory", "Daecore and MCP"]
+
+
+def test_plain_setup_lists_each_step_once_as_its_receipt_does(corpus, install_commands, capsys, monkeypatch, tmp_path):
+    from daecore.setup.bootstrap.receipt import render_completion
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    plan, result = apply(corpus, install_commands["commands"])
+    shown = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    receipt = io.StringIO()
+    render_completion(plan, result, stream=receipt, home=tmp_path)
+    assert [line for line in shown if line in _STEPS] == _STEPS
+    assert [line.strip() for line in receipt.getvalue().splitlines() if line.strip() in _STEPS] == _STEPS
+    # Every check passed, so the final check adds no area rows; the verdict says so.
+    assert not any(line.startswith(("Installation & settings", "Backups & recovery")) for line in shown)
+
+
+def test_a_failed_model_check_is_told_once_with_one_fix(corpus, install_commands, capsys, monkeypatch):
+    from contextlib import ExitStack
+
+    from daecore.cli.commands.models import cmd_models_prepare
+    from tests.cli.test_models_commands import _prepare_patches
+
+    def prepare_models(args, **kwargs):
+        # The real model step and its rows, with each model's preparation faked.
+        with ExitStack() as stack:
+            _embedder, reranker, _classifier = _prepare_patches(stack)
+            reranker.side_effect = RuntimeError("the reranker graph did not load")
+            return cmd_models_prepare(args, **kwargs)
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    commands = replace(install_commands["commands"], prepare_models=prepare_models)
+    assert install.run_install(intent(corpus, commands)) == 1
+    out, err = capsys.readouterr()
+    # From approval on: the memory check before the review can warn with its own fix when memory is short.
+    applied = out[out.index("Approve setup"):] + err
+    assert applied.count("the reranker graph did not load") == 1
+    assert applied.count("fix:") == 1, applied
+    assert [line.strip() for line in out.splitlines() if line.strip() in _STEPS] == ["Local storage"]
+
+
+def test_the_one_fix_names_what_clears_every_failed_model(corpus, install_commands, capsys, monkeypatch):
+    from daecore.inference.model_preparation import PREPARE_FAILED, RolePrepareOutcome
+
+    def prepare_models(_args, *, on_failure, **_kwargs):
+        on_failure(RolePrepareOutcome("reranker", PREPARE_FAILED, "not enough free memory",
+                                      remedy="close other programs that use memory"))
+        on_failure(RolePrepareOutcome("classifier", PREPARE_FAILED, "the model folder is locked",
+                                      remedy="close the program that holds the model folder"))
+        return 1
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    commands = replace(install_commands["commands"], prepare_models=prepare_models)
+    assert install.run_install(intent(corpus, commands)) == 1
+    out = capsys.readouterr().out
+    # From approval on: the memory check before the review can warn with its own fix when memory is short.
+    fixes = [line.strip() for line in out[out.index("Approve setup"):].splitlines() if line.strip().startswith("fix:")]
+    assert fixes == ["fix: close other programs that use memory; close the program that holds the model folder, "
+                     "then run daecore setup --host codex --yes"], fixes
+
+
+def test_a_step_that_raises_is_named_on_its_own_row(corpus, install_commands, capsys, monkeypatch):
+    def apply_hosts(*_args, **_kwargs):
+        raise RuntimeError("the agent configuration folder disappeared")
+
+    monkeypatch.setattr("daecore.setup.bootstrap._plan_actions.apply_hosts", apply_hosts)
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert install.run_install(intent(corpus, install_commands["commands"])) == 1
+    out, err = capsys.readouterr()
+    rows = [" ".join(line.split()) for line in (out + err).splitlines()]
+    assert "✗ Agent configuration — the agent configuration folder disappeared" in rows, out + err
+    assert not any("raised" in row for row in rows)
+
+
 def test_receipt_puts_the_final_checks_problems_and_fixes_beneath_its_row(tmp_path):
     from types import SimpleNamespace
 
@@ -689,7 +763,7 @@ def test_degraded_models_unblock_consumers_with_a_visible_advisory(corpus, insta
 
 
 def test_an_approved_corpus_without_a_populated_index_cannot_claim_memory_readiness(
-    corpus, install_commands
+    corpus, install_commands, capsys, monkeypatch
 ):
     from mcp import types
 
@@ -699,10 +773,14 @@ def test_an_approved_corpus_without_a_populated_index_cannot_claim_memory_readin
         content=[],
         _meta={HEALTH_READINESS_META_KEY: HealthReadiness("ready", "missing", 0).as_metadata()},
     )
+    monkeypatch.setenv("NO_COLOR", "1")
     _, result = apply(corpus, install_commands["commands"])
     assert result.exit_code == 1
     assert "applicable workspace corpus" in result.readiness.detail
     assert "doctor" not in [call[0] for call in install_commands["calls"]]
+    # No check's row told it, so plain output says it on the step's own row.
+    rows = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
+    assert sum(row.startswith("✗ Daecore and MCP — an applicable workspace corpus") for row in rows) == 1, rows
 
 
 def test_native_import_failure_keeps_independent_corpus_work_but_blocks_readiness(

@@ -356,7 +356,7 @@ def test_a_failed_activation_is_recorded_only_once_the_models_pass(
 
 @pytest.mark.parametrize('mode', ['failed-change', 'unrecorded-success', 'dead-daemon'])
 def test_unfinished_acceleration_keeps_cpu_and_still_runs_independent_doctor(
-    apply_install_plan, install_commands, monkeypatch, mode,
+    apply_install_plan, install_commands, monkeypatch, capsys, mode,
 ):
     select(monkeypatch, 'vulkan.r1')
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
@@ -378,6 +378,9 @@ def test_unfinished_acceleration_keeps_cpu_and_still_runs_independent_doctor(
     if mode != 'dead-daemon':
         # The repair repeats the request that did not finish, exactly.
         assert result.readiness.retry_command == f'daecore setup --accelerator {plan.accelerator.requested_mode}'
+    # Plain output says once that the faster profile did not finish; nothing else prints it.
+    note = next(step.note for step in result.steps if step.name == 'models')
+    assert note and capsys.readouterr().out.count(note) == 1
 
 
 @pytest.mark.parametrize('explicit', [False, True])

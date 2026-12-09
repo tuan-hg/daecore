@@ -33,9 +33,9 @@ def _inspect(config):
                          on_wait=lambda: term.step('info', WAITING,
                                                    detail='Ctrl-C stops only verification', stream=sys.stderr)) as context:
         result = run_doctor(config_override=config)
-        # Setup's own flow and receipt carry the verdict; Doctor adds its rows.
+        # Setup's own flow and receipt carry the verdict; Doctor adds a row for each area with a problem.
         with term.child_flow(stream=sys.stdout) as flow:
-            render_human(result, flow=flow, stream=sys.stdout)
+            render_human(result, flow=flow, stream=sys.stdout, only_problems=True)
         if result.blocker and result.blocker.get('reason_code') == 'operator_interrupted':
             raise KeyboardInterrupt
         failed = not result.completed or not result.evidence_persisted or result.verdict is DoctorVerdict.FAILED
@@ -78,6 +78,14 @@ def _authority_digest():
     return hashlib.sha256(authority_config_path().read_bytes()).hexdigest()
 
 
+def _not_checked(note: str) -> StepResult:
+    """A final check that gave no result: Doctor showed nothing for it, so its own row says why."""
+    from daecore.setup.bootstrap.types import STEP_LABELS
+
+    term.step('fail', STEP_LABELS['doctor'], detail=note, persistent=True, stream=sys.stdout)
+    return StepResult('doctor', 'failed', 1, note)
+
+
 def verify(runtime_config):
     from daecore.operations.runtime import yield_operation_admission
     from daecore.paths import home
@@ -87,7 +95,7 @@ def verify(runtime_config):
 
     stale = _validate_runtime_config_plan(runtime_config)
     if stale:
-        return StepResult('doctor', 'failed', 1, f'Approved configuration changed: {stale}')
+        return _not_checked(f'the approved settings changed: {stale}')
     target = select_runtime(home()).require_target()
     digest = _authority_digest()
     await_health_record(runtime_config.config)
@@ -112,13 +120,13 @@ def verify(runtime_config):
                 result = StepResult(**step)
             except (KeyError, TypeError, ValueError) as exc:
                 detail = completed.stderr.strip() or str(exc)
-                return StepResult('doctor', 'failed', 1, f'Active-runtime diagnostics did not complete: {detail}')
+                return _not_checked(f'the check did not finish in the runtime that serves agents: {detail}')
             term.block(text, stream=sys.stdout)
     # Reacquire bootstrap's admission before accepting the proof. A queued
     # runtime change may complete while that admission is being returned.
     if (_validate_runtime_config_plan(runtime_config)
             or select_runtime(home()).require_target() != target or _authority_digest() != digest):
-        return StepResult('doctor', 'failed', 1, 'Runtime or configuration changed during verification')
+        return _not_checked('the runtime or settings changed while the check ran')
     return result
 
 

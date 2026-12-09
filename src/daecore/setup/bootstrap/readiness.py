@@ -358,9 +358,7 @@ def _verify_install_readiness(
         # Keep this invariant explicit even if a future probe changes the
         # definition of `verified` without updating this consumer.
         detail = 'verified MCP readiness probe has no structured readiness block'
-        return InstallReadiness(
-            'failed', False, 1, detail, _install_retry_command(opts),
-        )
+        return _not_proven(detail, opts)
     chunk_count = readiness.chunk_count
     index_ready = readiness.index_populated
     if index_ready:
@@ -390,13 +388,7 @@ def _verify_install_readiness(
             if corpus_applicable is True
             else 'workspace indexability could not be proven; refusing a memory-ready verdict'
         )
-        return InstallReadiness(
-            'failed',
-            False,
-            exit_codes.FAILED,
-            detail,
-            _install_retry_command(opts),
-        )
+        return _not_proven(detail, opts)
     if unfinished_note:
         return InstallReadiness(
             'partial',
@@ -412,6 +404,12 @@ def _verify_install_readiness(
         0,
         'Daecore, MCP, and memory verified; no workspace index is available',
     )
+
+
+def _not_proven(detail: str, opts) -> InstallReadiness:
+    """A readiness failure no check row has told: its own row says why, as a failed check's row does."""
+    term.step('fail', STEP_LABELS['daemon+mcp'], detail=detail, persistent=True, stream=sys.stdout)
+    return InstallReadiness('failed', False, 1, detail, _install_retry_command(opts))
 
 
 def _unfinished_acceleration_repair() -> str:

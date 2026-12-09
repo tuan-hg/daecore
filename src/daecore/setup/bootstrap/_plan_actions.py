@@ -88,25 +88,12 @@ def apply_hosts(
 ) -> int:
     """Apply the exact setup object covered by install's top-level approval."""
     if plan is None:
-        term.step(
-            'skip',
-            'Host setup',
-            detail='no supported agent hosts resolved during preflight; nothing to wire',
-            stream=sys.stdout,
-        )
+        # No agent selected: the review said so, and the step's row stays quiet.
         return 0
     from daecore.setup.cli import apply_setup_plan
 
-    if not plan.has_actions:
-        # Nothing to change is a success, so it stays quiet like every finished step.
-        term.step('info', 'Agent configuration', detail='already current', stream=sys.stdout)
-        # NOOP host artifacts remain required postconditions. The shared
-        # apply boundary revalidates their frozen preimages without writing.
-        return apply_setup_plan(
-            plan,
-            connected=True,
-            allow_completed_uninstall=allow_completed_uninstall,
-        )
+    # NOOP host artifacts remain required postconditions. The shared apply
+    # boundary revalidates their frozen preimages without writing.
     return apply_setup_plan(
         plan,
         connected=True,
@@ -121,7 +108,6 @@ def apply_refresh(
 ) -> int:
     """Refresh approved inputs; the enclosing install owns their lifetime."""
     if plan is None:
-        term.step('skip', 'Workspace refresh', detail='not planned', stream=sys.stdout)
         return 0
     config_stale = planning._validate_runtime_config_plan(plan.runtime_config)
     if config_stale:
@@ -143,7 +129,6 @@ def apply_refresh(
         term.step('fail', 'Workspace repair unavailable', detail=plan.detail, stream=sys.stderr)
         return 1
     if plan.action == 'no-work':
-        term.step('info', 'Workspace indexes', detail=plan.detail, stream=sys.stdout)
         return 0
     if plan.frozen_inputs is not None:
         try:
@@ -166,12 +151,6 @@ def apply_refresh(
                 stream=sys.stderr,
             )
             return 1
-        term.step(
-            'skip',
-            'Workspace index already current',
-            detail=detail,
-            stream=sys.stdout,
-        )
         return 0
 
     # An approved repair is installation-wide and reuses valid build artifacts.
