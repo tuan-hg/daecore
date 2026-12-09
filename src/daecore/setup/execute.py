@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from daecore import file_probe
+from daecore.exception_text import SINCE_REVIEW
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.setup.merge.types import UNPLACED_ACTIONS, MergeAction, SetupError
@@ -215,14 +216,14 @@ def _preimage_mismatch(item: PlanItem) -> str | None:
             validate_skill_path(path)
         actual_exists = file_probe.path_exists(path)
         if actual_exists != expected_exists:
-            return 'target existence changed after setup plan resolution'
+            return SINCE_REVIEW['existence']
         if not actual_exists:
             return None
         actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError as exc:
         return f'could not validate target preimage: {exc}'
     if actual_hash != getattr(item, 'expected_content_hash', None):
-        return 'target content changed after setup plan resolution'
+        return SINCE_REVIEW['content']
     return None
 
 

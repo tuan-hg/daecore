@@ -348,8 +348,8 @@ def test_an_edit_saved_while_the_payload_is_staged_is_refused_and_kept(
     report = apply_plans([HostPlan(host='cursor', enabled=True, items=[item])])
 
     [outcome] = report.outcomes
-    changed = 'content' if predecessor else 'existence'
-    assert (outcome.status, outcome.error) == ('failed', f'target {changed} changed after setup plan resolution')
+    changed = 'edited' if predecessor else 'created or deleted'
+    assert (outcome.status, outcome.error) == ('failed', f'it was {changed} since the review')
     assert target.read_bytes() == saved
     assert sorted(p.name for p in tmp_path.iterdir()) == ['hook.js']
 
@@ -410,7 +410,7 @@ def test_a_target_deleted_as_setup_probes_it_stays_deleted(predecessor, tmp_path
     report = apply_plans([HostPlan(host='codex', enabled=True, items=[item])])
 
     [outcome] = report.outcomes
-    assert (outcome.status, outcome.error) == ('failed', 'target existence changed after setup plan resolution')
+    assert (outcome.status, outcome.error) == ('failed', 'it was created or deleted since the review')
     assert not target.exists()
     assert sorted(p.name for p in tmp_path.iterdir()) == []
 
@@ -467,6 +467,6 @@ def test_missing_predecessor_is_reported_as_a_stale_plan(tmp_path):
     from daecore.setup.merge.types import SetupError
 
     target = tmp_path / 'removed-host-file'
-    with pytest.raises(SetupError, match='target existence changed after setup plan resolution'):
+    with pytest.raises(SetupError, match='it was created or deleted since the review'):
         publish_text(target, 'replacement', preimage=hashlib.sha256(b'original').hexdigest())
     assert not target.exists()

@@ -42,6 +42,7 @@ from typing import Any
 
 from daecore import exception_text, file_probe
 from daecore._atomic_file import publish_bytes
+from daecore.exception_text import SINCE_REVIEW
 from daecore.filesystem_walk import physical_path
 from daecore.operation_files import PreimageChanged, require_preimage
 from daecore.paths import home
@@ -449,7 +450,7 @@ def validate_uninstall_plan(items: list[UninstallItem]) -> list[UninstallReport]
             failures.append(UninstallReport(
                 item=item,
                 status='error',
-                detail='target existence changed after uninstall plan resolution',
+                detail=SINCE_REVIEW['existence'],
             ))
             continue
         actual_hash = hashlib.sha256(current).hexdigest() if current is not None else None
@@ -457,7 +458,7 @@ def validate_uninstall_plan(items: list[UninstallItem]) -> list[UninstallReport]
             failures.append(UninstallReport(
                 item=item,
                 status='error',
-                detail='target content changed after uninstall plan resolution',
+                detail=SINCE_REVIEW['content'],
             ))
     return failures
 
@@ -497,7 +498,7 @@ def _apply_one(item: UninstallItem, *, dry_run: bool) -> UninstallReport:
         return UninstallReport(
             item=item,
             status='error',
-            detail=f'target {exc.subject} changed after uninstall plan resolution',
+            detail=SINCE_REVIEW[exc.subject],
         )
     except OSError as exc:
         return UninstallReport(
@@ -774,7 +775,7 @@ def revalidate_home_safety(proof: HomeSafetyProof) -> str | None:
     if current.target_identity != proof.target_identity:
         return f'{proof.target} was replaced after approval'
     if current.store_identities != proof.store_identities:
-        return f'{proof.target} memory-store set changed after approval'
+        return f'{proof.target}: its memory store changed since the review'
     refusal = preflight_home_reduction(proof.target)
     if refusal is not None:
         return refusal

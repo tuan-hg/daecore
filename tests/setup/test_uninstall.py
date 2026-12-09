@@ -320,7 +320,7 @@ def test_stale_later_target_aborts_before_the_first_unlink(fake_home):
         paths['claude_mcp'].read_text(encoding='utf-8')
     )['mcpServers']
     assert any(
-        report.status == 'error' and 'content changed' in report.detail
+        report.status == 'error' and report.detail == 'edited since the review'
         for report in reports
     )
 
@@ -350,7 +350,7 @@ def test_an_edit_saved_after_validation_is_refused_and_kept(fake_home, monkeypat
     reports = apply_uninstall(build_uninstall_plan(), dry_run=False)
 
     [report] = [report for report in reports if report.item.target_path == target]
-    assert (report.status, report.detail) == ('error', 'target content changed after uninstall plan resolution')
+    assert (report.status, report.detail) == ('error', 'edited since the review')
     assert target.read_bytes() == edited
 
 

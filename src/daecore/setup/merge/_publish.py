@@ -34,6 +34,7 @@ import stat
 from pathlib import Path
 
 from daecore._atomic_file import publish_bytes
+from daecore.exception_text import SINCE_REVIEW
 from daecore.operation_files import PreimageChanged, require_preimage
 
 from .types import SetupError
@@ -90,7 +91,7 @@ def remove_file(path: Path, *, preimage: str) -> None:
 
 
 def _stale(subject: str) -> SetupError:
-    return SetupError(f'target {subject} changed after setup plan resolution')
+    return SetupError(f'it was {SINCE_REVIEW[subject]}')
 
 
 __all__ = ['publish_text', 'remove_file', 'render_diff']

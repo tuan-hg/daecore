@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import file_probe
+from daecore.exception_text import SINCE_REVIEW
 
 
 @dataclass(frozen=True)
@@ -425,23 +426,17 @@ def perform_workspace_intake(
             expected_authority_existed is not None
             and preview.authority_existed != expected_authority_existed
         ):
-            raise ValueError(
-                'configuration authority existence changed after approval'
-            )
+            raise ValueError(f"Daecore's settings file was {SINCE_REVIEW['existence']}")
         if (
             expected_authority_existed is not None
             and preview.authority_sha256 != expected_authority_sha256
         ):
-            raise ValueError(
-                'configuration authority changed after approval'
-            )
+            raise ValueError(f"Daecore's settings file was {SINCE_REVIEW['content']}")
         if (
             expected_policy_hash is not None
             and preview.policy_hash != expected_policy_hash
         ):
-            raise ValueError(
-                'workspace corpus policy changed after approval'
-            )
+            raise ValueError("the workspace's indexing rules changed since the review")
         return preview.payload if preview.changed else None
 
     return run_intake_transaction(
@@ -643,10 +638,10 @@ def validate_intake_plan(plan: WorkspaceIntakePlan) -> str | None:
     from daecore.workspace.scope import workspace_at_root
 
     if authority_config_path().resolve() != plan.authority_path.resolve():
-        return 'the installation home changed after add plan resolution'
+        return "Daecore's folder moved since the review"
 
     if plan.entry.root_identity and root_identity(Path(plan.entry.root_path)) != plan.entry.root_identity:
-        return 'workspace directory changed after intake plan resolution'
+        return 'the folder was replaced since the review'
 
     # Identity is never re-derived: it was minted for this root (new intake) or
     # read from the registry (repeat intake). What must still hold is that the
@@ -654,9 +649,9 @@ def validate_intake_plan(plan: WorkspaceIntakePlan) -> str | None:
     owner = workspace_at_root(plan.registry, plan.entry.root_path)
     if plan.is_update:
         if owner is None or owner.workspace_id != plan.entry.workspace_id:
-            return 'workspace registration for this root changed after add plan resolution'
+            return "this folder's registration changed since the review"
     elif owner is not None:
-        return 'this root was registered by another operation after add plan resolution'
+        return 'another command added this folder since the review'
     try:
         payload = plan.authority_path.read_bytes()
     except FileNotFoundError:
@@ -664,13 +659,13 @@ def validate_intake_plan(plan: WorkspaceIntakePlan) -> str | None:
     except OSError as exc:
         return f'could not validate workspace config: {exc}'
     if (payload is not None) != plan.authority_exists:
-        return 'workspace configuration existence changed after add plan resolution'
+        return f"Daecore's settings file was {SINCE_REVIEW['existence']}"
     actual_hash = hashlib.sha256(payload).hexdigest() if payload is not None else None
     if actual_hash != plan.authority_hash:
-        return 'workspace configuration changed after add plan resolution'
+        return f"Daecore's settings file was {SINCE_REVIEW['content']}"
     try:
         if load_registry() != plan.registry:
-            return 'workspace registry changed after add plan resolution'
+            return 'the workspace list changed since the review'
     except (OSError, ValueError) as exc:
         return f'could not revalidate workspace registry: {exc}'
     return None

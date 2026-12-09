@@ -315,7 +315,7 @@ def _validate_runtime_config_plan(plan: RuntimeConfigPlan) -> str | None:
         from daecore.config import authority_config_path
 
         if authority_config_path().resolve() != plan.source_path:
-            return 'the Daecore home changed after approval'
+            return "Daecore's folder moved since the review"
         exists, content_hash, _payload = _read_path_preimage(plan.source_path)
     except (OSError, RuntimeError) as exc:
         return f'could not validate runtime config: {exc}'
@@ -326,7 +326,7 @@ def _validate_runtime_config_plan(plan: RuntimeConfigPlan) -> str | None:
         (True, content_hash) for content_hash in approved_hashes
     }
     if (exists, content_hash) not in approved_states:
-        return f'{plan.source_path}: runtime config changed after approval'
+        return f'{plan.source_path}: changed since the review'
     return None
 
 

@@ -1133,7 +1133,7 @@ def test_add_refuses_a_config_change_that_lands_after_the_final_check(tmp_path, 
     monkeypatch.setattr(intake, 'validate_intake_plan', validate_then_change)
 
     assert cmd_add(SimpleNamespace(path=str(root), yes=True)) == exit_codes.FAILED
-    assert 'configuration authority existence changed after approval' in capsys.readouterr().out
+    assert "Daecore's settings file was created or deleted since the review" in capsys.readouterr().out
     assert load_registry().workspaces == ()
 
 

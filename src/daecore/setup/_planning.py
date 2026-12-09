@@ -6,6 +6,7 @@ import os
 import sys
 
 from daecore import file_probe, term
+from daecore.exception_text import SINCE_REVIEW
 
 from . import detection, render
 from ._contracts import (
@@ -323,11 +324,11 @@ def validate_setup_plan(plan: ResolvedSetupPlan) -> str | None:
         try:
             actual_exists = file_probe.path_exists(relay.destination)
             if actual_exists != relay.destination_exists:
-                return 'stable relay existence changed after setup plan resolution'
+                return f"{relay.destination}: {SINCE_REVIEW['existence']}"
             if actual_exists:
                 actual_hash = hashlib.sha256(relay.destination.read_bytes()).hexdigest()
                 if actual_hash != relay.destination_hash:
-                    return 'stable relay content changed after setup plan resolution'
+                    return f"{relay.destination}: {SINCE_REVIEW['content']}"
         except OSError as exc:
             return f'could not validate stable relay preimage: {exc}'
 
