@@ -2309,3 +2309,20 @@ def test_the_keychain_probe_waits_for_the_runtime_first_setup_makes(monkeypatch,
     assert lifecycle.first_run_setup(drive, "cpu") is True
     probed = ["probe", "macos_keychain_roundtrip"] if keychain else []
     assert order == ["--yes", "daecore_install", *probed, "--accelerator", "execution_profile_setup"]
+
+
+def test_a_failed_first_setup_keeps_the_service_boot_log(monkeypatch, tmp_path) -> None:
+    """Setup that stops at "did not become ready" names no cause; the boot log in the sandbox does."""
+    kept = []
+    monkeypatch.setattr(host_wiring, "setup_installed",
+                        lambda _drive, *arguments, **_options: SimpleNamespace(ok=arguments[0] != "--yes"))
+    drive = SimpleNamespace(
+        macos_keychain=None,
+        box=SimpleNamespace(home=tmp_path),
+        step=lambda *_arguments, **_options: None,
+        attach_diagnosis=lambda label, source: kept.append((label, source)),
+    )
+
+    lifecycle.first_run_setup(drive, "cpu")
+
+    assert kept == [("daemon-boot.log", tmp_path / "daemon-boot.log")]

@@ -145,6 +145,10 @@ def first_run_setup(drive: runner.Runner, expected_mode: str) -> bool:
     )
     if install.ok:
         macos_keychain_roundtrip(drive)
+    else:
+        # A setup that stops because the service did not become ready names no cause itself:
+        # the service's boot log holds it. Keep what it says before the sandbox is removed.
+        drive.attach_diagnosis('daemon-boot.log', drive.box.home / 'daemon-boot.log')
     if expected_mode == 'metal' and (not install.ok or not _record_metal_selection(drive, 'auto')):
         return False
     profile = host_wiring.setup_installed(drive, '--accelerator', expected_mode)
