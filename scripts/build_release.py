@@ -502,7 +502,9 @@ def require_production_candidate(
 
     A run without a tag is a rehearsal and may build from a dirty tree; its
     manifest and output say so. A tagged run must name this exact package
-    version and must come from a clean candidate tree.
+    version, must come from a clean candidate tree, and must ship the core its
+    tree builds: a complete core.lock, and no core build input changed since
+    the core release that lock names.
     """
     if release_tag is None:
         return
@@ -521,6 +523,17 @@ def require_production_candidate(
     )
     if problems:
         raise ReleaseError(f'{problems[0]}; write it with scripts/lock_runtime.py --core-wheels')
+    # The tests ran the core this tree builds; the release ships the core the lock names.
+    try:
+        state, changed = lock_runtime.core_state()
+    except lock_runtime.LockError as exc:
+        raise ReleaseError(str(exc)) from exc
+    if state == 'changed':
+        more = f' and {len(changed) - 1} more' if len(changed) > 1 else ''
+        raise ReleaseError(
+            f'the core source differs from {lock_runtime.core_tag()}, the core that core.lock names: '
+            f'{changed[0]}{more}. Release the core and write core.lock from it before this release'
+        )
 
 
 def resolve_tag_commit(release_tag: str) -> str | None:

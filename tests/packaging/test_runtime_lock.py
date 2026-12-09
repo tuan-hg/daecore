@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -122,3 +124,93 @@ def test_one_overlay_list_serves_windows_too() -> None:
 
     overlay = (lock_runtime.RELEASE / 'overlay-cuda.lock').read_text(encoding='utf-8')
     assert Version(lock_runtime.locked_versions(overlay)['nvidia-cublas-cu12']) < Version('12.9.3')
+
+
+# --- Whether the tree's core is the released core the lock names ----------------
+
+def _git(repo: Path, *arguments: str) -> None:
+    environment = {name: value for name, value in os.environ.items() if not name.startswith('GIT_')}
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                    '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', *arguments],
+                   check=True, capture_output=True, env=environment)
+
+
+@pytest.fixture
+def core_tree(tmp_path, monkeypatch):
+    """A repository with a released core, and a core lock that names that release's wheels."""
+    repo = tmp_path / 'repo'
+    core = repo / 'core'
+    (core / 'src').mkdir(parents=True)
+    (core / 'pyproject.toml').write_text(
+        '[tool.daecore-core]\nbuild-inputs = ["Cargo.toml", "Cargo.lock", "pyproject.toml", "src/"]\n', encoding='utf-8')
+    (core / 'Cargo.toml').write_text('[package]\nname = "daecore-core"\nversion = "1.2.3-rc.1"\n', encoding='utf-8')
+    (core / 'Cargo.lock').write_text('version = 4\n', encoding='utf-8')
+    (core / 'src' / 'lib.rs').write_text('// the core\n', encoding='utf-8')
+    (core / 'README.md').write_text('For contributors.\n', encoding='utf-8')
+    _git(repo, 'init', '--quiet')
+    _git(repo, 'add', '.')
+    _git(repo, 'commit', '--quiet', '-m', 'core 1.2.3-rc.1')
+    _git(repo, 'tag', 'core-v1.2.3-rc.1')
+    lock = tmp_path / 'core.lock'
+    lock.write_text(f'daecore-core==1.2.3rc1 \\\n    --hash=sha256:{"a" * 64}\n', encoding='utf-8')
+    monkeypatch.setattr(lock_runtime, 'CORE_LOCK', lock)
+    return repo, lock
+
+
+def test_a_core_unchanged_since_its_release_is_the_locked_core(core_tree) -> None:
+    repo, _lock = core_tree
+    assert lock_runtime.core_state(repo) == ('locked', [])
+    # Only build inputs count: the contributor guide never reaches a wheel.
+    (repo / 'core' / 'README.md').write_text('Rewritten.\n', encoding='utf-8')
+    (repo / 'README.md').write_text('The product.\n', encoding='utf-8')
+    _git(repo, 'add', '.')
+    _git(repo, 'commit', '--quiet', '-m', 'docs')
+    assert lock_runtime.core_state(repo) == ('locked', [])
+
+
+@pytest.mark.parametrize(('path', 'committed'), [
+    ('core/Cargo.lock', True), ('core/src/lib.rs', False), ('core/src/new.rs', False), ('core/src/new.rs', True),
+], ids=['dependency-update', 'uncommitted-edit', 'untracked-source', 'new-source'])
+def test_a_core_build_input_changed_since_its_release_is_named(core_tree, path, committed) -> None:
+    """A release would ship the locked core while the tests ran this one."""
+    repo, _lock = core_tree
+    (repo / path).write_text('changed after the core release\n', encoding='utf-8')
+    if committed:
+        _git(repo, 'add', '.')
+        _git(repo, 'commit', '--quiet', '-m', 'change the core')
+    assert lock_runtime.core_state(repo) == ('changed', [path])
+
+
+def test_a_removed_core_source_file_counts_as_a_change(core_tree) -> None:
+    repo, _lock = core_tree
+    (repo / 'core' / 'src' / 'lib.rs').unlink()
+    assert lock_runtime.core_state(repo) == ('changed', ['core/src/lib.rs'])
+
+
+def test_a_lock_without_hashes_means_a_core_release_is_being_prepared(core_tree) -> None:
+    """No tag exists yet in this state, and none is asked for."""
+    repo, lock = core_tree
+    lock.write_text('daecore-core==1.2.4\n', encoding='utf-8')
+    (repo / 'core' / 'Cargo.toml').write_text('[package]\nname = "daecore-core"\nversion = "1.2.4"\n', encoding='utf-8')
+    assert lock_runtime.core_state(repo) == ('pin-only', [])
+
+
+def test_a_hashed_lock_whose_core_tag_is_absent_is_an_error_not_a_state(core_tree) -> None:
+    repo, _lock = core_tree
+    _git(repo, 'tag', '--delete', 'core-v1.2.3-rc.1')
+    with pytest.raises(lock_runtime.LockError, match='the tag core-v1.2.3-rc.1 is not in this clone'):
+        lock_runtime.core_state(repo)
+
+
+def test_the_core_state_ignores_a_git_directory_named_by_the_caller(core_tree, monkeypatch) -> None:
+    """A rebase step exports GIT_DIR; the comparison must still read the given repository."""
+    repo, _lock = core_tree
+    monkeypatch.setenv('GIT_DIR', str(repo.parent / 'elsewhere' / '.git'))
+    assert lock_runtime.core_state(repo) == ('locked', [])
+
+
+def test_the_declared_core_build_inputs_exist() -> None:
+    inputs = lock_runtime.core_build_inputs()
+    assert inputs and all(entry.startswith('core/') for entry in inputs)
+    missing = [entry for entry in inputs if not (lock_runtime.ROOT / entry).exists()]
+    assert missing == []

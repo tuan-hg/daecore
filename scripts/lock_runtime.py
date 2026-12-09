@@ -25,6 +25,7 @@ Usage:
     python scripts/lock_runtime.py --core-wheels <folder> [--require-all-platforms]
     python scripts/lock_runtime.py --check
     python scripts/lock_runtime.py --check-platforms
+    python scripts/lock_runtime.py --core-state
 """
 from __future__ import annotations
 
@@ -241,6 +242,57 @@ def core_lock_problems(text: str, requirement: str, *, require_hashes: bool) -> 
     return []
 
 
+def core_build_inputs(root: Path = ROOT) -> list[str]:
+    """The files a core wheel is built from, as repository paths; one ending in ``/`` names a folder.
+
+    ``core/pyproject.toml`` owns the list, and the core's build backend builds from exactly these files.
+    """
+    core = tomllib.loads((root / 'core' / 'pyproject.toml').read_text(encoding='utf-8'))
+    return [f'core/{entry}' for entry in core['tool']['daecore-core']['build-inputs']]
+
+
+def core_tag(root: Path = ROOT) -> str:
+    """The release tag of the core version this tree declares."""
+    version = tomllib.loads((root / 'core' / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+    return f'core-v{version}'
+
+
+def core_state(root: Path = ROOT) -> tuple[str, list[str]]:
+    """Whether this tree's core is the released core that ``core.lock`` names.
+
+    ``pin-only``  the lock has no hash: a core release is being prepared, and only a core
+                  built from the tree exists;
+    ``locked``    the lock has its hashes, and no core build input differs from the core's
+                  release tag: the locked wheels are this tree's core;
+    ``changed``   the lock has its hashes, and the returned build inputs differ from that
+                  tag: tests would run one core and a release would ship another.
+
+    A hashed lock is written from a core pre-release, so its tag exists; a clone that lacks
+    it has not fetched the tags, which is an error and not a state.
+    """
+    if '--hash=sha256:' not in CORE_LOCK.read_text(encoding='utf-8'):
+        return 'pin-only', []
+    tag = core_tag(root)
+    # A caller such as a rebase step exports GIT_DIR, which would point git at another repository.
+    environment = {name: value for name, value in os.environ.items()
+                   if name not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')}
+
+    def git(*arguments: str) -> subprocess.CompletedProcess:
+        return subprocess.run(['git', '-C', str(root), *arguments], capture_output=True, text=True,
+                              encoding='utf-8', env=environment, check=False)
+
+    if git('rev-parse', '--verify', '--quiet', f'refs/tags/{tag}^{{commit}}').returncode != 0:
+        raise LockError(f'core.lock has hashes, but the tag {tag} is not in this clone; fetch the tags')
+    inputs = core_build_inputs(root)
+    tracked = git('diff', '--name-only', f'refs/tags/{tag}', '--', *inputs)
+    untracked = git('ls-files', '--others', '--exclude-standard', '--', *inputs)
+    for result in (tracked, untracked):
+        if result.returncode != 0:
+            raise LockError(f'git could not compare the core with {tag}: {result.stderr.strip()}')
+    changed = sorted({line for result in (tracked, untracked) for line in result.stdout.splitlines() if line})
+    return ('changed', changed) if changed else ('locked', [])
+
+
 def platform_problems(python_version: str) -> list[str]:
     """Each list a platform cannot install from binary wheels alone; empty when all can."""
     problems = []
@@ -270,6 +322,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--check-platforms', action='store_true', help='Refuse a list some platform cannot install.')
     parser.add_argument('--core-wheels', type=Path, help='Write core.lock from the wheels in this folder.')
     parser.add_argument('--require-all-platforms', action='store_true', help='Refuse a core lock missing a platform.')
+    parser.add_argument('--core-state', action='store_true',
+                        help='Print whether this tree\'s core is the one core.lock names: pin-only, locked or changed.')
     parser.add_argument('--upgrade', action='store_true', help='Pick the newest versions, not the locked ones.')
     args = parser.parse_args(argv)
     try:
@@ -277,6 +331,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.core_wheels is not None:
             wheels = sorted(args.core_wheels.glob('daecore_core-*.whl'))
             _write(CORE_LOCK, core_lock_text(wheels, requirement, require_all_platforms=args.require_all_platforms))
+            return 0
+        if args.core_state:
+            state, changed = core_state()
+            print(state)
+            for path in changed:
+                print(f'differs from {core_tag()}: {path}', file=sys.stderr)
             return 0
         if args.check:
             runtime = RUNTIME_LOCK.read_text(encoding='utf-8')
