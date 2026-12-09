@@ -979,6 +979,26 @@ def _rows(text):
     return [' '.join(line.split()) for line in text.splitlines()]
 
 
+def test_connect_names_every_folder_it_reads(tmp_path, monkeypatch, capsys):
+    from dataclasses import replace
+
+    from daecore.sync.consent import ConsentOutcome
+
+    monkeypatch.setenv('NO_COLOR', '1')
+    folders = (str(tmp_path / 'one'), str(tmp_path / 'two'))
+    plan = replace(_codex_plan(tmp_path), paths=folders, segments=tuple((folder, '') for folder in folders))
+    outcome = ConsentOutcome(plan=plan, reconciled=True, lifecycle='current', detail='consented and mirrored')
+    with (
+        patch('daecore.sync.consent.plan_connect', return_value=plan),
+        patch('daecore.sync.consent.apply_connect', return_value=outcome),
+    ):
+        assert cmd_sync(_args(action='connect', source_ref='codex', yes=True)) == exit_codes.OK
+
+    rows = _rows(capsys.readouterr().out)
+    at = rows.index(f'Folders {folders[0]}')
+    assert rows[at + 1] == folders[1], rows
+
+
 @pytest.mark.parametrize('how', ['--yes', 'no terminal', '--dry-run', 'unknown source'])
 def test_connect_shows_its_plan_as_review_rows_then_one_verdict(tmp_path, monkeypatch, capsys, how):
     from daecore.memory.consent import SourceConsentError

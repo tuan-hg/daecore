@@ -13,6 +13,7 @@ from daecore import term
 # How Daecore searches, named where setup says how it will run: the wizard's Device page and the text path's
 # review.
 LANGUAGE = ('Language', 'English-focused search')
+AGENT_MEMORY = 'Agent memory'
 
 
 @dataclass(frozen=True)
@@ -71,7 +72,7 @@ def setup_review(plan) -> SetupReview:
         ('Search', plan.accelerator.label or 'Skipped', None),
         ('Models', 'Embedding model and reranker', None),
         agents,
-        ('Agent memory', term.count(len(sources), 'folder') if sources else 'None selected',
+        (AGENT_MEMORY, term.count(len(sources), 'folder') if sources else 'None selected',
          term.count(sum(len(getattr(source, 'files', ())) for source in sources), 'file') if sources else None),
         ('Folder', str(home()), None),
     )
@@ -97,7 +98,11 @@ def print_review(plan) -> None:
     from daecore.setup.review import show_review
 
     review = setup_review(plan)
-    show_review((*review.summary, (*LANGUAGE, None)), review.attention)
+    # The wizard lists the agent memory folders behind a key; plain output names each one under its row.
+    folders = tuple(str(source.path) for source in plan.native_memory.selected)
+    rows = [(label, (value, *folders) if label == AGENT_MEMORY and folders else value, extra)
+            for label, value, extra in review.summary]
+    show_review((*rows, (*LANGUAGE, None)), review.attention)
 
 
 __all__ = ['LANGUAGE', 'SetupReview', 'print_review', 'setup_review']

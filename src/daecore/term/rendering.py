@@ -769,13 +769,15 @@ def panel(
     is ``(label, value)``, ``(label, value, value_styles)`` or ``(label, value,
     value_styles, label_styles)``; the third element colors just that value
     (e.g. green ``ready`` / red ``down``) and the fourth replaces the dim label,
-    as for a bold total. Labels right-align to one column. Narrow terminals wrap
-    or stack complete fields; pipes keep full rows.
+    as for a bold total. A value that is a sequence of lines puts each line
+    beneath the first, in the value column, as a list of folders reads. Labels
+    right-align to one column. Narrow terminals wrap or stack complete fields;
+    pipes keep full rows.
     """
     s = _resolve(stream)
     norm = [
-        (safe_text(r[0]), safe_text(r[1]), tuple(r[2]) if len(r) >= 3 and r[2] else (),
-         tuple(r[3]) if len(r) >= 4 and r[3] else ('dim',))
+        (safe_text(r[0]), tuple(safe_text(line) for line in (r[1] if isinstance(r[1], (list, tuple)) else (r[1],))),
+         tuple(r[2]) if len(r) >= 3 and r[2] else (), tuple(r[3]) if len(r) >= 4 and r[3] else ('dim',))
         for r in rows
     ]
     label_w = max((_visible_len(k) for k, *_ in norm), default=0)
@@ -787,16 +789,16 @@ def panel(
 
     out = ['', *(style(t, *title_styles, stream=s) for t in heading(title)),
            *(style(t, 'dim', stream=s) for t in heading(subtitle))]
-    for k, v, vstyles, kstyles in norm:
+    for k, lines, vstyles, kstyles in norm:
         prefix = '  ' + ' ' * (label_w - _visible_len(k)) + k + '  '
         prefix_width = _visible_len(prefix)
         if is_tty and tw - prefix_width < 24:
             out.extend('  ' + style(chunk, *kstyles, stream=s)
                        for chunk in wrap_text(k, tw - 2))
             out.extend('    ' + _marked(chunk, vstyles, s)
-                       for chunk in wrap_text(v, tw - 4))
+                       for line in lines for chunk in wrap_text(line, tw - 4))
         else:
-            values = wrap_text(v, tw - prefix_width) if is_tty else [v]
+            values = [chunk for line in lines for chunk in (wrap_text(line, tw - prefix_width) if is_tty else [line])]
             out.append(style(prefix, *kstyles, stream=s) + _marked(values[0], vstyles, s))
             out.extend(' ' * prefix_width + _marked(chunk, vstyles, s) for chunk in values[1:])
     _emit_text(s, '\n'.join(out) + '\n')

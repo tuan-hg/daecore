@@ -582,11 +582,10 @@ def _memories(count: int) -> str:
     return term.count(count, 'memory', 'memories')
 
 
-def _folders(plan) -> tuple[str, str]:
-    paths = list(plan.paths)
-    if len(paths) == 1:
-        return 'Folder', paths[0]
-    return 'Folders', term.count(len(paths), 'folder')
+def _folders(plan) -> tuple[str, str | tuple[str, ...]]:
+    """Every folder the source is read from, one per line, so the review names what is approved."""
+    paths = tuple(str(path) for path in plan.paths)
+    return ('Folder', paths[0]) if len(paths) == 1 else ('Folders', paths)
 
 
 def _connect_rows(plan) -> list[tuple[str, str]]:

@@ -245,6 +245,20 @@ class StepShapeTests(unittest.TestCase):
         self.assertEqual(piped.getvalue(), '\nIndex & retrieval\n')
         assert_clean(piped.getvalue(), tier='piped')
 
+    def test_a_panel_value_of_several_lines_lists_them_in_the_value_column(self):
+        # A review names each folder it reads, one per line, under the label that names them.
+        rows = [('Source', 'Claude Code'), ('Folders', (r'C:\work\one\memory', r'C:\work\two\memory'))]
+        piped = Plain()
+        term.panel('', rows, stream=piped)
+        self.assertEqual(piped.getvalue().splitlines()[1:], [
+            '   Source  Claude Code', r'  Folders  C:\work\one\memory', r'           C:\work\two\memory'])
+        with mock.patch.dict(os.environ, {'COLUMNS': '30', 'NO_COLOR': '1'}, clear=False):
+            narrow = PlainTTY()
+            term.panel('', rows, stream=narrow)
+        # Too narrow for the value column, each line stacks beneath the label.
+        self.assertEqual(narrow.getvalue().splitlines()[3:], [
+            '  Folders', r'    C:\work\one\memory', r'    C:\work\two\memory'])
+
     def test_summary_verdict_keeps_the_one_success_glyph(self):
         s = Plain()
         term.summary('updated to 1.2.3', elapsed='2m 04s', ok=True, stream=s)

@@ -727,6 +727,26 @@ def test_agent_memory_an_unattended_setup_finds_is_told_once_in_its_review(
     assert (out + err).count("--confirm-detected") == 1 and "C--work-one" not in out + err
 
 
+def test_agent_memory_setup_connects_is_named_folder_by_folder_in_its_review(corpus, install_commands, capsys,
+                                                                            monkeypatch):
+    from pathlib import Path
+
+    folders = []
+    for encoded in ("C--work-one", "D--work-two"):
+        folder = Path.home() / ".claude/projects" / encoded / "memory"
+        folder.mkdir(parents=True)
+        (folder / "user_preferences.md").write_text("Prefer concise documentation.")
+        folders.append(folder)
+    monkeypatch.setenv("NO_COLOR", "1")
+    install.run_install(intent(corpus, install_commands["commands"], confirm_detected=True))
+    out = capsys.readouterr().out
+    lines = [line.strip() for line in out[:out.index("Approve setup")].splitlines()]
+    row = next(index for index, line in enumerate(lines) if line.startswith("Agent memory"))
+    # The person approves exactly the folders that get read, each named under the row that counts them.
+    assert lines[row].startswith("Agent memory  2 folders"), lines
+    assert sorted(lines[row + 1:row + 3]) == sorted(str(folder) for folder in folders), lines
+
+
 @pytest.mark.parametrize("skip", [("doctor",), ("refresh",), ("refresh", "doctor")])
 def test_a_requested_skip_is_told_by_the_review_and_quiet_rows(corpus, install_commands, capsys, monkeypatch, skip):
     monkeypatch.setenv("NO_COLOR", "1")
