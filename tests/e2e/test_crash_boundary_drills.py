@@ -249,6 +249,11 @@ def _run_build(
     # machine-derived key tier so the child never depends on a host TPM or
     # OS keychain (the deterministic analog of the retired plaintext opt-out).
     env['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
+    # The seed build runs from a session fixture, before the suite's per-test
+    # fixture turns the keyring database off, so the child turns it off itself.
+    # Otherwise it writes to the real OS keychain; on a hosted Mac that call
+    # blocked until the drill's wait ran out.
+    env['PYTHON_KEYRING_BACKEND'] = 'keyring.backends.null.Keyring'
     env['DAECORE_HOME'] = str(home)
     env['DAECORE_MODELS_HOME'] = str(session.models_home)
     # The lifecycle/operation control plane lives outside DAECORE_HOME by
