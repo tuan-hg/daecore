@@ -115,7 +115,9 @@ def test_plain_tty_resize_preserves_every_field_without_cursor_controls(monkeypa
 def test_spinner_column_and_frames_do_not_bypass_width_probe_limit(monkeypatch):
     monkeypatch.setenv('FORCE_COLOR', '1')
     monkeypatch.delenv('NO_COLOR', raising=False)
+    # Either variable answers its dimension from the environment, with no measurement to count.
     monkeypatch.delenv('COLUMNS', raising=False)
+    monkeypatch.delenv('LINES', raising=False)
     now = time.monotonic()
     monkeypatch.setattr(time, 'monotonic', lambda: now)
     calls = []
