@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 from daecore import exit_codes, term
 from daecore.cli import data
@@ -143,82 +144,172 @@ def section_label(section_path: str) -> str:
     return ' > '.join(part.strip() for part in section_path.split(' > ') if part.strip())
 
 
-def _render_search(response, *, verbose: bool) -> None:
-    from daecore.evidence_identity import abbreviate_many
+_KINDS = {'owned_memory': 'saved memory', 'imported_memory': 'agent memory', 'corpus': 'file passage'}
+_PREFIX_KINDS = {'mem_': 'saved memory', 'imp_': 'agent memory', 'corp_': 'file passages'}
+
+
+class _Row(NamedTuple):
+    """One warning as a person reads it: what happened and why, the fix where stored data needs a repair,
+    and whether the fault also cost the results their usefulness estimates."""
+
+    text: str
+    fix: str | None = None
+    unestimated: bool = False
+
+
+# What each search notice means for a person. The agent wording names channels, tools and fusion order; a
+# person reads what was searched and why. A notice whose code has no row is told as incomplete results.
+_EMBEDDER = _Row('Matched by keywords only: the embedding model was unavailable', unestimated=True)
+_MODEL_FAILED = _Row('A model failed during this search: results may be less relevant', unestimated=True)
+_RERANK_FAILED = 'Reranking failed: matches are in search order'
+_NO_ESTIMATES = 'Usefulness estimates unavailable: showing the best available matches'
+_NOTICE_ROWS = {
+    'corpus_embedder_unavailable': _EMBEDDER,
+    'memory_embedder_unavailable': _EMBEDDER,
+    'corpus_index_unavailable': _Row('Files were not searched: the file index could not be read',
+                                     'daecore doctor', unestimated=True),
+    # A rejected calibration only removes the estimates.
+    'calibration_rejected': _Row(_NO_ESTIMATES, unestimated=True),
+}
+# A memory channel that served less names its cause in the notice's reason.
+_UNREAD_MEMORY = _Row('Memories were not searched: they could not be read', 'daecore doctor')
+_MEMORY_ROWS = {
+    'memory_embedder_unavailable': _EMBEDDER,
+    'memory_store_unavailable': _UNREAD_MEMORY,
+    'memory_context_unavailable': _UNREAD_MEMORY,
+    'memory_index_unavailable': _Row('Some memories may be missing: the memory index could not be read',
+                                     'daecore doctor', unestimated=True),
+    'memory_record_unreadable': _Row('An unreadable memory was left out', 'daecore doctor'),
+}
+_MEMORY_DEFAULT = _Row('Some memories may be missing from the results')
+_UNKNOWN = _Row('Results may be incomplete')
+
+_PIPELINES = {'hybrid_rerank': 'keywords and meaning, then reranked', 'hybrid_fusion': 'keywords and meaning',
+              'lexical_fallback': 'keywords only'}
+_RERANKER_STATES = {'served': 'used', 'degraded': 'failed', 'operator_off': 'turned off',
+                    'unavailable': 'unavailable', 'not_run_no_candidates': 'not run: nothing to rerank'}
+
+
+def _model_failure(code: str) -> bool:
+    """A model that failed during the search: the reranker, or an accelerator failure of either model."""
+    return code.startswith(('gpu_', 'rerank'))
+
+
+def _notice_row(notice: dict) -> _Row | None:
+    """The row one notice reads as, or None for a code no row covers."""
     from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE, notice_cause
 
-    items = list(response.items)
-    status = (response.selection or {}).get('status')
-    dot = term.glyph('·', sys.stdout)
-    if not items:
-        term.report([('info', 'No ranked matches' if response.pending else 'No relevant evidence found', '')], stream=sys.stdout)
-    else:
-        labels = abbreviate_many([str(item['reference']) for item in items])
-        for item, label in zip(items, labels, strict=True):
-            kind = {'owned_memory': 'saved memory', 'imported_memory': 'agent memory',
-                    'corpus': 'file passage'}[item['kind']]
-            probability = item.get('usefulness_probability')
-            estimate = (f'estimated usefulness {probability:.0%}' if probability is not None
-                        else 'usefulness estimate unavailable')
-            term.block('', stream=sys.stdout)
-            # Keep operands on one emitted line; terminals may soft-wrap them.
-            term.block('  ' + term.style(f"{int(item['rank'])}.", 'bold') + f' {label}', stream=sys.stdout, styled=True)
-            term.paragraph(term.style(f'{kind} {dot} {estimate}', 'dim'), indent=4, stream=sys.stdout, styled=True)
-            term.paragraph(date_label(item, term.format_when), indent=4, stream=sys.stdout)
-            location = item.get('source_path')
-            section = section_label(item.get('section_path') or '')
-            if location:
-                term.block(
-                    '    ' + str(location) + (f' {dot} {section}' if section else ''),
-                    stream=sys.stdout,
-                )
-            term.excerpt(item.get('excerpt') or '', max_lines=6, complete=not item.get('truncated'),
-                         inspect=f'daecore search --inspect {label}', stream=sys.stdout)
-    for pending in response.pending:
-        term.block('', stream=sys.stdout)
-        term.paragraph('Memory awaiting indexing (unranked)', indent=2, stream=sys.stdout)
-        term.block(f"    {pending['reference']}", stream=sys.stdout)
-        term.paragraph(date_label(pending, term.format_when), indent=4, stream=sys.stdout)
-        term.excerpt(pending['excerpt'], max_lines=6,
-                     inspect=f"daecore search --inspect {pending['reference']}", stream=sys.stdout)
-    if status == 'low_confidence_best_available':
-        term.report([('warn', 'Low confidence: showing the best available matches', '')], stream=sys.stdout)
-    elif items and status == 'reranker_not_configured':
-        # The operator's choice, not a fault.
-        term.report([('info', 'Reranking is turned off: matches are in search order', '')],
-                    stream=sys.stdout)
-    elif items and status != 'confident':
-        term.report([('warn', 'Confidence unavailable: showing the best available matches', '')], stream=sys.stdout)
+    code = str(notice.get('code'))
+    if code == CORPUS_UNRESOLVED_CODE:
+        return _Row('Searched memory only: ' + notice_cause(str(notice.get('message') or '')))
+    if code == 'recall_limit_reached':
+        # The agent notice routes to the browse tool, which search does not offer.
+        omitted = notice.get('count')
+        return _Row((f"{term.count(omitted, 'more matching result')} not shown" if omitted
+                     else 'More matching results may exist') + '; narrow or rephrase the query to see them')
+    if code == 'memory_channel_degraded':
+        return _MEMORY_ROWS.get(str(notice.get('reason')), _MEMORY_DEFAULT)
+    if _model_failure(code):
+        return _MODEL_FAILED
+    return _NOTICE_ROWS.get(code)
+
+
+def _notice_rows(response) -> dict[_Row, list[str]]:
+    """Each notice as one person-facing row with the codes it tells, each row told once."""
+    rows: dict[_Row, list[str]] = {}
     for notice in response.notices:
-        message = str(notice.get('message') or notice.get('reason') or 'Search is operating with limited information')
-        if notice.get('code') == CORPUS_UNRESOLVED_CODE:
-            # The agent notice names its channels; a person reads the cause and the remedy.
-            message = 'Searched memory only: ' + notice_cause(message)
-        elif notice.get('code') == 'recall_limit_reached':
-            # The agent notice routes to the browse tool, which search does not offer.
-            omitted = notice.get('count')
-            message = (f"{term.count(omitted, 'more matching result')} not shown" if omitted
-                       else 'More matching results may exist') + '; narrow or rephrase the query to see them.'
-        term.report([('warn', message, str(notice.get('code')) if verbose else '')], stream=sys.stderr)
+        code = str(notice.get('code'))
+        if code == 'memory_channel_degraded':
+            code = f"{code} ({notice.get('reason')})"
+        rows.setdefault(_notice_row(notice) or _UNKNOWN, []).append(code)
+    return {row: list(dict.fromkeys(codes)) for row, codes in rows.items()}
+
+
+def _ranking_row(status: str | None, reranker_state: str | None, *, explained: bool) -> tuple[str, str] | None:
+    """How the results are ordered, when that is not the calibrated order: a row only where no notice
+    already gives the cause. Without results there is no order to tell."""
+    if status is None:
+        return None
+    if status == 'low_confidence_best_available':
+        return 'warn', 'Low confidence: showing the best available matches'
+    if status == 'reranker_not_configured':
+        # The operator's choice, not a fault.
+        return 'info', 'Reranking is turned off: matches are in search order'
+    if reranker_state == 'degraded':
+        return 'warn', _RERANK_FAILED
+    if status in ('confident', 'no_candidates') or explained:
+        return None
+    return 'warn', _NO_ESTIMATES
+
+
+def _render_card(head: str, label: str, detail: str, item: dict, dot: str) -> None:
+    term.block('', stream=sys.stdout)
+    # Keep operands on one emitted line; terminals may soft-wrap them.
+    term.block('  ' + head + f' {label}', stream=sys.stdout, styled=True)
+    term.paragraph(term.style(detail, 'dim'), indent=4, stream=sys.stdout, styled=True)
+    term.paragraph(date_label(item, term.format_when), indent=4, stream=sys.stdout)
+    location = item.get('source_path')
+    section = section_label(item.get('section_path') or '')
+    if location:
+        term.block('    ' + str(location) + (f' {dot} {section}' if section else ''), stream=sys.stdout)
+    term.excerpt(item.get('excerpt') or '', max_lines=6, complete=not item.get('truncated'),
+                 inspect=f'daecore search --inspect {label}', stream=sys.stdout)
+
+
+def _render_search(response, *, verbose: bool) -> None:
+    from daecore.evidence_identity import abbreviate_many
+
+    items, pending = list(response.items), list(response.pending)
+    status = (response.selection or {}).get('status')
+    reranker_state = (response.ranking or {}).get('reranker_state')
+    dot = term.glyph('·', sys.stdout)
+    labels = abbreviate_many([str(entry['reference']) for entry in (*items, *pending)])
+    for item, label in zip(items, labels[:len(items)], strict=True):
+        probability = item.get('usefulness_probability')
+        estimate = (f'estimated usefulness {probability:.0%}' if probability is not None
+                    else 'usefulness estimate unavailable')
+        _render_card(term.style(f"{int(item['rank'])}.", 'bold'), label,
+                     f"{_KINDS[item['kind']]} {dot} {estimate}", item, dot)
+    for entry, label in zip(pending, labels[len(items):], strict=True):
+        # Saved moments ago: shown apart from the ranked results and their count.
+        kind = _PREFIX_KINDS['imp_' if str(entry['reference']).startswith('imp_') else 'mem_']
+        _render_card(dot, label, f'{kind} {dot} awaiting indexing, not ranked', entry, dot)
+    notices = _notice_rows(response)
+    ranking = _ranking_row(status if items else None, reranker_state,
+                           explained=any(row.unestimated for row in notices))
+    # A failed reranker is the ranking row's to tell, when that row is shown: its model notices join it.
+    ranked = notices.pop(_MODEL_FAILED, []) if ranking and ranking[1] == _RERANK_FAILED else []
+    if (items or pending) and (ranking or notices):
+        term.block('', stream=sys.stdout)
+    # -v names the codes each row tells; an unknown notice has only its code to tell.
+    if ranking:
+        term.step(ranking[0], ranking[1], detail=', '.join(ranked) if verbose and ranked else None,
+                  stream=sys.stdout)
+    for row, codes in notices.items():
+        term.step('warn', row.text, detail=', '.join(codes) if verbose or row is _UNKNOWN else None, fix=row.fix,
+                  stream=sys.stderr)
     if verbose:
         request = response.request
-        ranking = response.ranking or {}
+        prefixes = request.get('id_prefix') or tuple(_PREFIX_KINDS)
+        ranking_info = response.ranking or {}
+        pipeline, state = ranking_info.get('pipeline'), ranking_info.get('reranker_state')
         term.panel(
-            'Served request',
+            'Search details',
             [
-                ('workspace', str(request.get('workspaces'))),
-                ('id_prefix', ', '.join(request.get('id_prefix') or ('mem_', 'imp_', 'corp_'))),
-                ('pipeline', str(ranking.get('pipeline') or 'unknown')),
-                ('reranker', str(ranking.get('reranker_state') or 'unknown')),
-                ('generation', str(ranking.get('generation') or 'none')),
-                ('ranking identity', str(ranking.get('identity') or 'unknown')),
+                ('workspaces', ', '.join(request['workspaces']) if isinstance(request.get('workspaces'), list)
+                 else str(request.get('workspaces'))),
+                ('kinds', ', '.join(_PREFIX_KINDS.get(prefix, prefix) for prefix in prefixes)),
+                ('ranking', _PIPELINES.get(pipeline, str(pipeline or 'unknown'))),
+                ('reranker', _RERANKER_STATES.get(state, str(state or 'unknown'))),
+                ('index generation', str(ranking_info.get('generation') or 'none')),
+                ('ranking identity', str(ranking_info.get('identity') or 'unknown')),
             ],
             stream=sys.stdout,
         )
-    summary = f"{len(items):,} result{'' if len(items) == 1 else 's'}"
-    if response.pending:
-        summary += f' {dot} {len(response.pending):,} awaiting indexing'
-    attention = bool(response.notices or response.pending or (items and status != 'confident'))
+    summary = f"{len(items):,} result{'' if len(items) == 1 else 's'}" if items else 'No matches'
+    if pending:
+        summary += f' {dot} {len(pending):,} awaiting indexing'
+    attention = bool(notices or pending or (ranking and ranking[0] == 'warn'))
     term.summary(summary, ok=None if attention else True, stream=sys.stdout)
 
 
@@ -228,6 +319,10 @@ def _render_inspection(response) -> None:
     )
 
     data.emit(render_inspection_markdown(_shown_inspection(response.inspection or {})), end='')
+
+
+# Refusals of the request as written: its query, reference or cursor.
+_REFUSED_REQUESTS = frozenset({'invalid_request', 'invalid_reference', 'invalid_continuation'})
 
 
 def cmd_search(args):
@@ -245,6 +340,7 @@ def cmd_search(args):
         execute_daemon_retrieval,
     )
 
+    noun = 'Inspection' if request.mode == 'inspect' else 'Search'
     try:
         if machine_mode:
             response = execute_daemon_retrieval(request)
@@ -269,27 +365,25 @@ def cmd_search(args):
                 retryable=exc.retryable,
             ).to_payload()))
         else:
-            term.step('fail', 'Search failed' if exc.code == 'deadline_exceeded' else 'Search unavailable',
-                      detail=str(exc), stream=sys.stderr)
-            term.fix_hint('daecore doctor', stream=sys.stderr)
+            # A daemon address set in the environment is refused with its own remedy.
+            term.step('fail', f'{noun} failed' if exc.code == 'deadline_exceeded' else f'{noun} unavailable',
+                      detail=str(exc), fix=None if exc.code == 'explicit_daemon_url_unsupported' else
+                      'daecore doctor', stream=sys.stderr)
         return exit_codes.FAILED
+    refused = not response.ok and response.code in _REFUSED_REQUESTS
     if machine_mode:
         data.emit_json(_shown_payload(response.to_payload()))
+    elif refused:
+        from daecore.term.verb_help import render_usage_error
+
+        # Daecore refused the request as written, as a refusal before it was sent would be.
+        render_usage_error('daecore search', response.error)
     elif not response.ok:
-        term.step(
-            'fail',
-            'Search failed',
-            detail=response.error,
-            stream=sys.stderr,
-        )
+        term.step('fail', f'{noun} failed', detail=response.error, stream=sys.stderr)
     elif response.mode == 'inspect':
         _render_inspection(response)
     else:
         _render_search(response, verbose=bool(getattr(args, 'verbose', False)))
     if not response.ok:
-        return (
-            exit_codes.USAGE
-            if response.code in {'invalid_request', 'invalid_reference', 'invalid_continuation'}
-            else exit_codes.FAILED
-        )
+        return exit_codes.USAGE if refused else exit_codes.FAILED
     return exit_codes.OK

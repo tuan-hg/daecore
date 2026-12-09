@@ -480,7 +480,7 @@ def test_piped_search_prints_a_one_paragraph_passage_whole(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert full.strip() in output
     assert 'more line' not in output
-    assert 'Confidence unavailable' in output
+    assert 'Usefulness estimates unavailable' in output
 
 
 @pytest.mark.parametrize('status,probability', [('confident', .93), ('low_confidence_best_available', .31),
@@ -507,10 +507,11 @@ def test_cards_distinguish_estimates_from_unavailable_ranking(monkeypatch, capsy
         assert 'usefulness estimate unavailable' in text and '%' not in text
     else:
         assert f'estimated usefulness {probability:.0%}' in text
-    assert ('▲ 1 result' if status != 'confident' else '✓ 1 result') in text
     # An installation without a reranker is told so plainly, not warned of a fault.
+    settled = status in ('confident', 'reranker_not_configured')
+    assert ('✓ 1 result' if settled else '▲ 1 result') in text
     assert ('Reranking is turned off' in text) is (status == 'reranker_not_configured')
-    assert ('Confidence unavailable' in text) is (status == 'ranking_degraded')
+    assert ('Usefulness estimates unavailable' in text) is (status == 'ranking_degraded')
 
 
 def test_card_bodies_wrap_to_six_lines_and_pipes_ignore_width(monkeypatch):
@@ -550,9 +551,10 @@ def test_card_bodies_wrap_to_six_lines_and_pipes_ignore_width(monkeypatch):
             reference_line = f"  1. {abbreviate('mem_' + 'a' * 64)}"
             pointer = [line for line in text.splitlines() if line.lstrip().startswith('… ')]
             assert reference_line in text.splitlines()  # Copyable, including at 24 columns.
-            pending_line = f'    {pending_reference}'
+            # A pending memory is a card too, apart from the ranked results; its kind comes from its id.
+            pending_line = f'  · {abbreviate(pending_reference)}'
             assert pending_line in text.splitlines()
-            assert 'Saved memory awaiting' not in text
+            assert 'agent memory · awaiting indexing, not ranked' in ' '.join(text.split())
             if tty:
                 lines = text.split(reference_line)[1].splitlines()
                 start = next(i for i, line in enumerate(lines) if 'Quoted' in line)
@@ -620,6 +622,8 @@ def test_deeply_indented_evidence_does_not_expand_into_one_row_per_character(mon
 def test_pending_unranked_memory_and_notices_precede_the_closing_count(monkeypatch, capsys):
     from dataclasses import replace
 
+    from daecore.server.notices import tool_notice
+
     def execute(request, **_waits):
         response = _search_response(request)
         return replace(response, items=(), pending=({'reference': 'mem_'+'b'*64,
@@ -629,14 +633,15 @@ def test_pending_unranked_memory_and_notices_precede_the_closing_count(monkeypat
                        selection={'policy': 'relevance-threshold', 'status': 'no_candidates',
                                   'depth': 0, 'calibration_id': None, 'estimated_precision': None},
                        channels={name: {**state, 'delivered': 0} for name, state in response.channels.items()},
-                       notices=({'code': 'projection_pending', 'message': 'Indexing is still pending.'},))
+                       notices=(tool_notice('corpus_index_unavailable'),))
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
     assert cmd_search(_args()) == 0
     captured = capsys.readouterr()
-    assert 'projection_pending' not in captured.err
-    assert 'Indexing is still pending.' in captured.err
-    assert captured.out.index('Saved but not searchable yet.') < captured.out.index('0 results')
-    assert '▲ 0 results · 1 awaiting indexing' in captured.out
+    assert 'corpus_index_unavailable' not in captured.err
+    assert 'Files were not searched: the file index could not be read' in captured.err
+    assert 'fix: daecore doctor' in captured.err
+    assert captured.out.index('Saved but not searchable yet.') < captured.out.index('No matches')
+    assert '▲ No matches · 1 awaiting indexing' in captured.out
 
 
 def test_unresolved_workspace_notice_names_the_disabled_workspace(monkeypatch, capsys):
@@ -741,3 +746,147 @@ def test_a_card_labels_its_date_by_what_the_date_is(monkeypatch, fields, shown):
     monkeypatch.setattr(time_utils, 'calendar', lambda: time_utils.UTC_CALENDAR)
     monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
     assert date_label(fields, term.format_when) == shown
+
+
+def _notices_case():
+    from daecore.inference.failures import CALLER_LIMIT_CODES, TEMPORARY_ACCELERATOR_CODES
+    from daecore.server.notices import tool_notice
+    from daecore.server.reads import degradation
+    from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE, unresolved_notice
+
+    memory_reasons = (degradation.MEMORY_EMBEDDER_UNAVAILABLE, degradation.MEMORY_INDEX_UNAVAILABLE,
+                      'memory_store_unavailable', 'memory_context_unavailable', 'memory_record_unreadable')
+    return [
+        tool_notice(degradation.CORPUS_EMBEDDER_UNAVAILABLE), tool_notice(degradation.CORPUS_INDEX_UNAVAILABLE),
+        *(tool_notice('memory_channel_degraded', reason=reason) for reason in memory_reasons),
+        *({'code': code, 'message': 'agent text'}
+          for code in ('rerank-failed', 'rerank-suspended', *sorted(TEMPORARY_ACCELERATOR_CODES | CALLER_LIMIT_CODES))),
+        tool_notice('recall_limit_reached', count=4, limit=20),
+        {'code': CORPUS_UNRESOLVED_CODE, 'reason': 'workspace_disabled',
+         'message': unresolved_notice('workspace_disabled', 'docs')},
+    ]
+
+
+@pytest.mark.parametrize('index', range(len(_notices_case())))
+def test_every_notice_search_can_send_reads_as_plain_words(monkeypatch, capsys, index):
+    """The agent notice names channels, tools and fusion order; a person reads what was searched and why."""
+    from dataclasses import replace
+
+    notice = _notices_case()[index]
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
+                        lambda request, **_waits: replace(_search_response(request), notices=(notice,)))
+    assert cmd_search(_args()) == 0
+    err = capsys.readouterr().err
+    assert err.count('▲') == 1
+    assert 'Results may be incomplete' not in err and notice['code'] not in err
+    assert not [word for word in ('channel', 'health', 'browse', 'fusion', 'lexical', 'agent text') if word in err]
+
+
+@pytest.mark.parametrize('verbose', [False, True])
+def test_a_failed_reranker_is_told_once(monkeypatch, capsys, verbose):
+    """The failed reranker leaves its cards unestimated and in search order: one row says so, with its cause
+    code under -v, instead of a generic row beside each model notice."""
+    from dataclasses import replace
+
+    from daecore.server.notices import tool_notice
+
+    def execute(request, **_waits):
+        response = _search_response(request)
+        return replace(response, selection={**response.selection, 'status': 'ranking_degraded'},
+                       ranking={**response.ranking, 'reranker_state': 'degraded', 'pipeline': 'hybrid_fusion'},
+                       notices=({'code': 'gpu_memory_insufficient', 'message': 'agent text'},
+                                tool_notice('gpu_memory_insufficient', reason='reduced quality')))
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    assert cmd_search(_args(verbose=verbose)) == 0
+    captured = capsys.readouterr()
+    rows = [line for line in (captured.out + captured.err).splitlines() if line.startswith('  ▲')]
+    assert rows == ['  ▲ Reranking failed: matches are in search order'
+                    + (' — gpu_memory_insufficient' if verbose else '')]
+    assert 'usefulness estimate unavailable' in captured.out
+    assert ('reranker  failed' in captured.out) is verbose
+
+
+def test_an_unknown_notice_is_told_by_its_code(monkeypatch, capsys):
+    from dataclasses import replace
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', lambda request, **_waits: replace(
+        _search_response(request), notices=({'code': 'new_fault', 'message': 'Agent wording.'},)))
+    assert cmd_search(_args()) == 0
+    err = capsys.readouterr().err
+    assert '▲ Results may be incomplete — new_fault' in err and 'Agent wording' not in err
+
+
+def test_no_match_is_one_closing_line(monkeypatch, capsys):
+    from dataclasses import replace
+
+    def execute(request, **_waits):
+        response = _search_response(request)
+        return replace(response, items=(), selection={**response.selection, 'status': 'no_candidates', 'depth': 0},
+                       channels={name: {**state, 'delivered': 0} for name, state in response.channels.items()})
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    assert cmd_search(_args()) == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(lines) == 1 and lines[0].startswith('✓ No matches · ')
+
+
+@pytest.mark.parametrize('code', ['invalid_request', 'invalid_reference'])
+def test_a_refused_request_reads_as_a_usage_error(monkeypatch, capsys, code):
+    """Daecore refused the request as written, so it reads as a refusal before sending would: exit 2 with
+    the help pointer, not a failed search."""
+    inspect = code == 'invalid_reference'
+
+    def execute(request, **_waits):
+        return RetrievalResponse.failure(request, mode=request.mode, error='nothing you can read has this id',
+                                         code=code)
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    args = _args(query=None, inspect='mem_' + 'z' * 8) if inspect else _args()
+    assert cmd_search(args) == 2
+    err = capsys.readouterr().err
+    assert '✗ nothing you can read has this id' in err and 'daecore search --help' in err
+    assert 'failed' not in err
+
+
+def test_an_inspection_failure_names_inspection(monkeypatch, capsys):
+    from daecore.daemon.retrieval_client import DaemonRetrievalError
+
+    def execute(request, **_waits):
+        return RetrievalResponse.failure(request, mode=request.mode, error='Daecore is busy; retry shortly.',
+                                         code='operation_refused', retryable=True)
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    assert cmd_search(_args(query=None, inspect='mem_' + 'z' * 8)) == 1
+    assert '✗ Inspection failed — Daecore is busy; retry shortly.' in capsys.readouterr().err
+
+    def unavailable(request, **_waits):
+        raise DaemonRetrievalError('CLI search requires the local authenticated Daecore service; remove '
+                                   'DAECORE_DAEMON_URL and retry', code='explicit_daemon_url_unsupported',
+                                   retryable=False)
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', unavailable)
+    assert cmd_search(_args()) == 1
+    err = capsys.readouterr().err
+    # Its message names its own remedy, so no second one follows.
+    assert '✗ Search unavailable — CLI search requires' in err and 'fix:' not in err
+
+
+def test_a_failed_reranker_without_results_is_still_told(monkeypatch, capsys):
+    """With no results there is no order to tell, so the model's notice keeps its own row and the search closes
+    with attention instead of a clean no-match."""
+    from dataclasses import replace
+
+    def execute(request, **_waits):
+        response = _search_response(request)
+        return replace(response, items=(), selection={**response.selection, 'status': 'no_candidates', 'depth': 0},
+                       channels={name: {**state, 'delivered': 0} for name, state in response.channels.items()},
+                       ranking={**response.ranking, 'reranker_state': 'degraded'},
+                       notices=({'code': 'rerank-suspended', 'message': 'agent text'},))
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    assert cmd_search(_args()) == 0
+    captured = capsys.readouterr()
+    assert '▲ A model failed during this search: results may be less relevant' in captured.err
+    assert 'Reranking failed' not in captured.out
+    assert '▲ No matches' in captured.out

@@ -34,7 +34,7 @@ def _search_response():
                 'usefulness_probability': .86, 'recorded_at': '2026-10-18', 'time_basis': 'dated_in_document',
                 'source_path': 'docs/release.md',
                 'section_path': 'Verification', 'excerpt': 'A passing check proves only the behavior it exercises.'}],
-        pending=[], selection={'status': 'confident'}, notices=[],
+        pending=[], selection={'status': 'confident'}, notices=[], ranking={'reranker_state': 'served'},
     )
 
 
@@ -42,6 +42,31 @@ def search():
     from daecore.cli.commands.retrieval.search import _render_search
 
     _render_search(_search_response(), verbose=False)
+
+
+def search_degraded():
+    """A search whose reranker failed and that left out an unreadable memory: each cause is told once."""
+    from daecore.cli.commands.retrieval.search import _render_search
+
+    response = _search_response()
+    response.items = [{**item, 'usefulness_probability': None} for item in response.items]
+    response.selection = {'status': 'ranking_degraded'}
+    response.ranking = {'reranker_state': 'degraded'}
+    response.notices = [{'code': 'gpu_memory_insufficient', 'message': 'agent text'},
+                        {'code': 'memory_channel_degraded', 'reason': 'memory_record_unreadable',
+                         'message': 'agent text'}]
+    _render_search(response, verbose=False)
+
+
+def search_none():
+    """No ranked match, with a memory saved moments ago and not yet searchable."""
+    from daecore.cli.commands.retrieval.search import _render_search
+
+    response = _search_response()
+    response.items, response.selection = [], {'status': 'no_candidates'}
+    response.pending = [{'reference': 'mem_' + 'd' * 64, 'recorded_at': '2026-10-20T15:06:00Z',
+                         'time_basis': 'recorded', 'excerpt': 'Run the full suite before a push.'}]
+    _render_search(response, verbose=False)
 
 
 def search_start():
@@ -1075,7 +1100,8 @@ def help_pages():
 
 SCREENS = {'front': render_front_door,
            'help': lambda: build_parser().print_help(), 'help-all': help_all, 'search': search,
-           'search-start': search_start, 'cancelled': cancelled,
+           'search-start': search_start, 'search-degraded': search_degraded, 'search-none': search_none,
+           'cancelled': cancelled,
            'sources': sources, 'status': status, 'status-verbose': lambda: status(verbose=True),
            'doctor': doctor, 'doctor-verbose': lambda: doctor(verbose=True), 'memory-health': memory_health,
            'restore': restore, 'export': memory_export, 'export-saved': lambda: memory_export(converted=0),
