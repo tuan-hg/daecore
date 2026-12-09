@@ -344,11 +344,11 @@ def _memory_id(number: int) -> str:
 
 
 def forget():
-    """Scheduling permanent erasure: the impact being approved, the approval, then the receipt."""
+    """Scheduling permanent erasure: the impact under review, its question answered, then the verdict naming the
+    request that undo takes."""
     from datetime import UTC, datetime
 
-    from daecore.approval import typed
-    from daecore.cli.commands.forget import _emit_schedule_receipt, _render_impact
+    from daecore.cli.commands.forget import _approve, _emit_schedule_receipt, _render_impact
     from daecore.time_utils import calendar
 
     ids = tuple(_memory_id(index) for index in range(3))
@@ -357,12 +357,10 @@ def forget():
                            unattributable_held_count=0)
     with term.lifecycle('Scheduling permanent erasure', stream=sys.stdout) as flow:
         _render_impact(plan)
-        flow.stage('approval', 'Approve erasure')
-        flow.approval_granted(detail=typed('the confirmation'))
-        _emit_schedule_receipt(SimpleNamespace(request_id='fr_0a1b2c3d4e5f', record_count=3,
+        _approve(plan, flow, assume_yes=False, input_fn=_answer_yes)
+        _emit_schedule_receipt(SimpleNamespace(request_id='fg_3f9c0d2e8a7b41c6905d1e2f3a4b5c6d', record_count=3,
                                                execute_after=datetime(2026, 10, 21, 17, tzinfo=UTC)),
-                               json_mode=False, show=calendar().show)
-        flow.finish('complete', title='Erasure scheduled')
+                               json_mode=False, show=calendar().show, flow=flow)
 
 
 def sync():
@@ -430,7 +428,8 @@ def prompts():
 
     term.confirm(project_link_prompt('Atlas (removed)', 'Atlas', 'same name'), input_fn=lambda: 'n')
     term.block('n')
-    term.typed_confirm('Confirm permanent erasure', expected='FORGET', input_fn=lambda: 'cancel')
+    term.typed_confirm(r'Delete Daecore and all memory in C:\Users\person\.daecore? This cannot be undone.',
+                       expected='PURGE', input_fn=lambda: 'cancel')
     term.block('cancel')
     term.header('Host checklist (static preview)')
     for selected, name, detail in [(True, 'Codex', 'Detected'), (False, 'Grok Build (Cursor)', 'Available')]:

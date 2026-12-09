@@ -92,9 +92,9 @@ never smaller successful plans.
 
 ## 2. Schedule erasure
 
-Run the same command without `--dry-run` to review its current impact and type the
-confirmation phrase. Explicitly authorized unattended use requires `--yes`; JSON
-never implies approval. Scheduling fixes the exact memories it will erase; it does
+Run the same command without `--dry-run` to review its current impact and answer
+`y`. A mistaken yes can be undone during the 24-hour wait. Explicitly authorized
+unattended use requires `--yes`; JSON never implies approval. Scheduling fixes the exact memories it will erase; it does
 not add new filter matches or newer replacements during the wait.
 
 ## 3. Check or cancel a pending request
@@ -105,7 +105,8 @@ daecore forget status REQUEST_ID
 daecore forget undo REQUEST_ID
 ```
 
-The receipt gives the scheduled execution time and the undo command.
+The screen ends with the request's ID, its scheduled execution time and the undo
+command.
 
 - Execution can start later than scheduled if Daecore is unavailable.
 - Undo works only while the request is pending; once execution starts, retries

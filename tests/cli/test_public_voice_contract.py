@@ -7,8 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore.memory.erasure_selection import required_confirmation_phrase
-
 pytestmark = pytest.mark.ci
 
 _FIRST_PERSON = re.compile(
@@ -92,21 +90,6 @@ def _public_markdown_paths(root: Path) -> list[Path]:
         children[:] = [name for name in children if name != 'master-design']
         paths.extend(Path(directory) / name for name in files if name.endswith('.md'))
     return paths
-
-
-def test_destructive_confirmation_phrases_are_explicit_operator_acknowledgements() -> None:
-    assert required_confirmation_phrase(3) == (
-        'I understand Daecore will permanently erase 3 memories and cannot '
-        'restore them'
-    )
-    assert required_confirmation_phrase(1) == (
-        'I understand Daecore will permanently erase 1 memory and cannot '
-        'restore them'
-    )
-    assert required_confirmation_phrase(3, all_records=True) == (
-        'I understand Daecore will permanently erase ALL 3 of my memories '
-        'and cannot restore them'
-    )
 
 
 def test_security_policy_ships_with_reporting_guidance() -> None:

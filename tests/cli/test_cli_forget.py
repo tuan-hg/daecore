@@ -12,7 +12,6 @@ import pytest
 from daecore import exit_codes
 from daecore.cli.commands import forget as forget_commands
 from daecore.cli.commands.forget import cmd_forget
-from daecore.memory.erasure_selection import required_confirmation_phrase
 from daecore.memory.forget import FORGET_DELAY, find_request, list_requests
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import imp_ref
@@ -108,10 +107,8 @@ def test_erasure_warning_matches_direct_and_expanded_revisions(cli, capsys, sele
                            target={'all': None, 'older': older.id, 'newer': newer.id}[selection])) == exit_codes.OK
     output = capsys.readouterr().out
     matches = f"{direct} direct match{'' if direct == 1 else 'es'}"
-    older = f"{historical} additional older revision{'' if historical == 1 else 's'}"
-    assert f'{matches} · {older}' in output
-    assert 'newer replacements are erased only if directly selected' in output
-    assert 'newer replacements are excluded' not in output
+    older = f"{historical} older revision{'' if historical == 1 else 's'}"
+    assert f'Includes  {matches} · {older} · newer replacements only if selected directly' in output
 
 
 # ---------------------------------------------------------------------------
@@ -119,36 +116,36 @@ def test_erasure_warning_matches_direct_and_expanded_revisions(cli, capsys, sele
 # ---------------------------------------------------------------------------
 
 
-def _interactive_typed_phrase(monkeypatch, phrase_fn):
-    """Simulate an operator at a real terminal typing the phrase.
+def _answering(monkeypatch, answer):
+    """Simulate an operator at a real terminal answering the question.
 
     The prompt refuses any non-interactive stdin outright, so tests present a
     TTY-shaped stdin and answer through ``builtins.input`` — the same reader
     the prompt binds for a genuine terminal.
     """
+    monkeypatch.setattr('daecore.approval.sys.stdin', SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr(sys.stdin, 'isatty', lambda: True, raising=False)
-    monkeypatch.setattr('builtins.input', phrase_fn)
+    monkeypatch.setattr('builtins.input', lambda _prompt='': answer)
 
 
-def test_wrong_typed_confirmation_schedules_nothing(cli, monkeypatch, capsys):
-    record = _remember(cli.store, 'confirm me exactly')
-    _interactive_typed_phrase(monkeypatch, lambda _prompt='': 'wrong phrase')
+def test_no_schedules_nothing(cli, monkeypatch, capsys):
+    record = _remember(cli.store, 'left as it is')
+    _answering(monkeypatch, 'n')
 
     rc = cmd_forget(_args(target=record.id))
 
     assert rc == exit_codes.FAILED
     assert list_requests(cli.config) == []
     out = capsys.readouterr().out
-    assert closing_verdicts(out) == ['Nothing scheduled — Confirmation did not match the required phrase']
+    assert 'Erase this memory permanently? [y/N]' in out
+    assert closing_verdicts(out) == ['Cancelled — Nothing was scheduled']
 
 
-def test_exact_typed_confirmation_schedules_with_permanence_disclosure(
+def test_yes_schedules_with_permanence_disclosure(
     cli, monkeypatch, capsys,
 ):
-    record = _remember(cli.store, 'typed approval target')
-    _interactive_typed_phrase(
-        monkeypatch, lambda _prompt='': required_confirmation_phrase(1),
-    )
+    record = _remember(cli.store, 'approved target')
+    _answering(monkeypatch, 'y')
 
     rc = cmd_forget(_args(target=record.id))
 
@@ -156,30 +153,22 @@ def test_exact_typed_confirmation_schedules_with_permanence_disclosure(
     requests = list_requests(cli.config)
     assert len(requests) == 1
     assert requests[0].execute_after == requests[0].created_at + FORGET_DELAY
-    out = capsys.readouterr().out
-    assert 'permanent' in out.lower()
-    assert 'restore, import, replay, and rebuild' in out
+    rendered = capsys.readouterr().out
+    out = ' '.join(rendered.split())
+    assert 'Erasure is permanent.' in out
+    assert "Daecore's own restore, import, replay and rebuild never bring it back" in out
     assert f'daecore forget undo {requests[0].request_id}' in out
     # The approval row names what was accepted, in the words every command uses.
-    assert 'Approve erasure — you typed the confirmation' in out
+    assert 'Approve erasure — you answered yes' in out
+    assert closing_verdicts(rendered)[0].startswith('Erasure scheduled — Forget request ')
 
 
-def test_all_scope_requires_the_stronger_phrase(cli, monkeypatch, capsys):
+def test_all_scope_asks_about_every_memory(cli, monkeypatch, capsys):
     _remember(cli.store, 'a')
     _remember(cli.store, 'b')
-    # The scoped phrase must NOT approve --all.
-    _interactive_typed_phrase(
-        monkeypatch, lambda _prompt='': required_confirmation_phrase(2),
-    )
-    assert cmd_forget(_args(all=True)) == exit_codes.FAILED
-    assert list_requests(cli.config) == []
-    capsys.readouterr()
-
-    _interactive_typed_phrase(
-        monkeypatch,
-        lambda _prompt='': required_confirmation_phrase(2, all_records=True),
-    )
+    _answering(monkeypatch, 'y')
     assert cmd_forget(_args(all=True)) == exit_codes.OK
+    assert 'Erase all 2 memories permanently? [y/N]' in capsys.readouterr().out
     assert list_requests(cli.config)[0].scope == {'kind': 'all'}
 
 
@@ -223,8 +212,8 @@ def test_forget_shows_local_times_without_changing_the_request(cli, monkeypatch,
     record = _remember(cli.store, 'locally dated erasure')
     assert cmd_forget(_args(target=record.id, yes=True, json=json_mode)) == exit_codes.OK
     request = list_requests(cli.config)[0]
-    output = capsys.readouterr().out
-    assert ('2026-10-22T21:52:00-05:00' if json_mode else 'Erases after  22 Oct 21:52') in output
+    output = ' '.join(capsys.readouterr().out.split())
+    assert ('2026-10-22T21:52:00-05:00' if json_mode else 'erases 1 memory after 22 Oct 21:52') in output
     if json_mode:
         payload = json.loads(output)
         assert payload['created_at'] == '2026-10-21T21:52:00-05:00'
@@ -252,29 +241,27 @@ def test_forget_shows_local_times_without_changing_the_request(cli, monkeypatch,
     assert find_request(cli.config, pending.request_id).completed_at == at
 
 
-def test_piped_stdin_cannot_satisfy_the_typed_confirmation(
+def test_piped_stdin_cannot_approve(
     cli, monkeypatch, capsys,
 ):
-    """Automation echoing the exact phrase into stdin is not approval.
+    """Automation echoing yes into stdin is not approval.
 
     A non-interactive stdin must refuse the prompt outright — unattended
     approval is what --yes exists to make explicit — and the refusal must be
     a clean failure, not a traceback, including for a closed/empty pipe.
     """
     record = _remember(cli.store, 'piped approval attempt')
+    monkeypatch.setattr('daecore.approval.sys.stdin', SimpleNamespace(isatty=lambda: False))
     monkeypatch.setattr(sys.stdin, 'isatty', lambda: False, raising=False)
-    monkeypatch.setattr(
-        'builtins.input',
-        lambda _prompt='': required_confirmation_phrase(1),
-    )
+    monkeypatch.setattr('builtins.input', lambda _prompt='': 'y')
 
     rc = cmd_forget(_args(target=record.id))
 
     assert rc == exit_codes.FAILED
     assert list_requests(cli.config) == []
     out = capsys.readouterr().out
-    assert 'no terminal to ask for typed confirmation' in out.lower()
-    assert '--yes' in out
+    assert 'Not approved — no terminal to ask on; pass --yes to approve without asking' in out
+    assert closing_verdicts(out) == ['Scheduling did not finish — Nothing was scheduled']
 
     def _closed_pipe(_prompt=''):
         raise EOFError

@@ -31,42 +31,37 @@ def _forget_args(**overrides):
     return SimpleNamespace(**base)
 
 
-def test_forget_exact_phrase_is_collected_by_term_prompt(monkeypatch):
+def test_forget_question_is_collected_by_term_prompt(monkeypatch):
     from daecore.cli.commands import forget as forget_commands
-    from daecore.memory.erasure_selection import ForgetPlan, required_confirmation_phrase
+    from daecore.memory.erasure_selection import ForgetPlan
 
-    phrase = required_confirmation_phrase(2)
     plan = ForgetPlan(
         scope={'kind': 'workspace', 'workspace_id': 'repo'},
         record_ids=(mem_ref('1'), mem_ref('2')),
         incarnation_ids=('1' * 64, '2' * 64),
-        confirmation_phrase=phrase, direct_match_count=2, shared_origin_count=0,
+        direct_match_count=2, shared_origin_count=0,
     )
-    calls: list[tuple[str, str]] = []
+    calls: list[str] = []
     monkeypatch.setattr(forget_commands, 'load_config', lambda: SimpleNamespace())
     monkeypatch.setattr(forget_commands, 'plan_forget', lambda *_a, **_k: plan)
-    monkeypatch.setattr(
-        forget_commands.term,
-        'typed_confirm',
-        lambda prompt, expected, **_kwargs: calls.append((prompt, expected)) or False,
-    )
+    # The shared prompt, which refuses outright when no terminal can answer it.
+    monkeypatch.setattr('daecore.term.confirm', lambda prompt, **_kwargs: calls.append(prompt) or False)
 
     rc = forget_commands.cmd_forget(_forget_args(workspace='repo'))
 
     assert rc == exit_codes.FAILED
-    assert calls == [('Confirm permanent erasure', phrase)]
+    assert calls == ['Erase these 2 memories permanently?']
 
 
 def test_forget_prompt_interrupts_before_scheduling(monkeypatch):
     from daecore.cli.commands import forget as forget_commands
-    from daecore.memory.erasure_selection import ForgetPlan, required_confirmation_phrase
+    from daecore.memory.erasure_selection import ForgetPlan
 
-    phrase = required_confirmation_phrase(1)
     plan = ForgetPlan(
         scope={'kind': 'workspace', 'workspace_id': 'repo'},
         record_ids=(mem_ref('1'),),
         incarnation_ids=('1' * 64,),
-        confirmation_phrase=phrase, direct_match_count=1, shared_origin_count=0,
+        direct_match_count=1, shared_origin_count=0,
     )
     scheduled: list[object] = []
     monkeypatch.setattr(forget_commands, 'load_config', lambda: SimpleNamespace())
@@ -76,11 +71,7 @@ def test_forget_prompt_interrupts_before_scheduling(monkeypatch):
         'schedule_forget',
         lambda *_args, **_kwargs: scheduled.append(object()),
     )
-    monkeypatch.setattr(
-        forget_commands.term,
-        'typed_confirm',
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(KeyboardInterrupt),
-    )
+    monkeypatch.setattr('daecore.term.confirm', lambda *_args, **_kwargs: (_ for _ in ()).throw(KeyboardInterrupt))
 
     with pytest.raises(KeyboardInterrupt):
         forget_commands.cmd_forget(_forget_args(workspace='repo'))

@@ -1,23 +1,22 @@
 Scheduling permanent erasure
-  ▲ Permanent erasure request
-    3 memory records · memory
-    mem_00a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3
-  · 1 direct match · 2 additional older revisions
-    newer replacements are erased only if directly selected
-  · Selected records
-    mem_00a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3,
-    mem_10a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3, mem_20a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3
-  · Erasure waits 24 hours — undo is available until execution begins
-  · Execution is permanent: Daecore prevents its own restore, import, replay,
-    and rebuild paths from reviving erased memory, and no recovery snapshot is
-    kept. Copies managed outside Daecore are not affected.
-  · To fix a memory instead, use daecore memory correct
-  · Approve erasure — you typed the confirmation
 
-Forget request
-       Request  fr_0a1b2c3d4e5f
-       Records  3
-  Erases after  21 Oct 17:00
-  · Undo until erasure begins — daecore forget undo fr_0a1b2c3d4e5f
+    Erases  3 memories · memory mem_00a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3
+  Includes  1 direct match · 2 older revisions · newer replacements only if
+            selected directly
+  Memories  mem_00a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3,
+            mem_10a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3,
+            mem_20a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3
+     Waits  24 hours · undo is available until erasure begins
+
+  Erasure is permanent. Daecore's own restore, import, replay and rebuild never
+  bring it back, and no recovery snapshot is kept. Copies managed outside
+  Daecore are not affected.
+  To fix a memory instead, use daecore memory correct.
+
+Erase these 3 memories permanently? [y/N] y
+  · Approve erasure — you answered yes
 
 ✓ Erasure scheduled · <t>
+  Forget request fg_3f9c0d2e8a7b41c6905d1e2f3a4b5c6d erases 3 memories after
+  21 Oct 17:00. Until then,
+  daecore forget undo fg_3f9c0d2e8a7b41c6905d1e2f3a4b5c6d cancels it.

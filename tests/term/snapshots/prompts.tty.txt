@@ -1,7 +1,7 @@
 Apply the previewed changes? [y/N] n
 Link Atlas (removed) to Atlas here (same name)? [y/N] n
-Confirm permanent erasure
-  type 'FORGET' to proceed, anything else aborts
+Delete Daecore and all memory in C:\Users\person\.daecore? This cannot be undone.
+  type 'PURGE' to proceed, anything else aborts
 > cancel
 
 Host checklist (static preview)

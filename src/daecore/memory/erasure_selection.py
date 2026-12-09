@@ -44,7 +44,6 @@ class ForgetPlan:
     scope: dict[str, Any]
     record_ids: tuple[str, ...]
     incarnation_ids: tuple[str, ...]
-    confirmation_phrase: str
     direct_match_count: int
     shared_origin_count: int | None
     quarantined_count: int = 0
@@ -78,13 +77,6 @@ class ForgetPlan:
     def targets(self):
         return tuple(ErasureTarget(record_id, incarnation_id) for record_id, incarnation_id
                      in zip(self.record_ids, self.incarnation_ids, strict=True))
-
-
-def required_confirmation_phrase(record_count: int, *, all_records: bool = False) -> str:
-    noun = 'memory' if record_count == 1 else 'memories'
-    if all_records:
-        return f'I understand Daecore will permanently erase ALL {record_count} of my memories and cannot restore them'
-    return f'I understand Daecore will permanently erase {record_count} {noun} and cannot restore them'
 
 
 def _unique_object(pairs):
@@ -382,6 +374,5 @@ def capture_forget_plan(connection, *, reference, workspace, filters, deadline):
     token = workspace or (filters or {}).get('origin_workspace')
     selection = (token, resolve_forget_workspace(connection, token, projects=projects)[0]) if token else None
     return ForgetPlan(scope, ordered, tuple(targets[rid] for rid in ordered),
-                      required_confirmation_phrase(len(ordered), all_records=scope['kind'] == 'all'),
                       len(direct), shared if known else None, int(held), len(excluded - targets.keys()),
                       origin_selection=selection)

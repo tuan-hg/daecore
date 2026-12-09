@@ -7,11 +7,12 @@ status [REQUEST]`` reads encrypted request state without executing anything;
 adapter: resolution, approval, the delay, and the state machine live in
 :mod:`daecore.memory.forget`.
 
-Approval rules are strict. Interactive scheduling renders the complete
-bounded impact and requires the exact typed confirmation phrase; ``--yes``
-approves that same displayed impact for explicitly unattended use and never
-shortens the wait; ``--json`` never implies approval, so scheduling with
-``--json`` and no ``--yes`` refuses before anything is written.
+Scheduling shows the complete bounded impact and asks one yes-or-no
+question: the 24-hour wait, with undo until erasure begins, is what makes a
+mistaken yes recoverable. ``--yes`` approves that same displayed impact for
+explicitly unattended use and never shortens the wait; ``--json`` never implies
+approval, so scheduling with ``--json`` and no ``--yes`` refuses before
+anything is written.
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from daecore.cli.content_output import emit_content
 from daecore.config import load_config
 from daecore.evidence_identity import (
     EvidenceIdentityError,
+    abbreviate,
     abbreviate_many,
 )
 from daecore.memory.erasure_selection import (
@@ -45,10 +47,10 @@ from daecore.memory.forget import (
 )
 from daecore.memory.publication import PublicationStamp
 
-_PERMANENCE_DISCLOSURE = (
-    'Execution is permanent: Daecore prevents its own restore, import, '
-    'replay, and rebuild paths from reviving erased memory, and no recovery '
-    'snapshot is kept. Copies managed outside Daecore are not affected.'
+_PERMANENCE = (
+    "Erasure is permanent. Daecore's own restore, import, replay and rebuild never bring it back, and no "
+    'recovery snapshot is kept. Copies managed outside Daecore are not affected.\n'
+    'To fix a memory instead, use `daecore memory correct`.'
 )
 
 
@@ -66,21 +68,33 @@ def _usage_error(message: str, *, json_mode: bool = False) -> int:
     return exit_codes.USAGE
 
 
-def _render_failure(label: str, exc: Exception, *, fix: str, json_mode: bool,
-                    flow=None, verdict: str = '') -> int:
+def _render_failure(problem: str, exc: Exception, *, fix: str, json_mode: bool, json_label: str,
+                    flow=None, title: str | None = None, unchanged: str | None = None) -> int:
+    """A failure told once: the problem in plain words with its cause and fix, then, inside a flow, the
+    verdict saying what stayed unchanged. ``--json`` keeps its own wording of the problem."""
     detail = shown_error(exc, machine=json_mode)
     if json_mode:
         machine.emit_error(
-            f'{label}: {detail}',
+            f'{json_label}: {detail}',
         )
     elif flow is not None:
-        # Inside a flow the problem keeps its fix, and the verdict closes the flow.
-        term.step('fail', label, detail=detail, fix=fix, stream=sys.stdout)
-        flow.finish('failed', title=verdict)
+        term.step('fail', problem, detail=detail, fix=fix, stream=sys.stdout)
+        flow.finish('failed', title=title, detail=unchanged)
     else:
-        term.step('fail', label, detail=detail, stream=sys.stderr)
+        term.step('fail', problem, detail=detail, stream=sys.stderr)
         term.fix_hint(fix, stream=sys.stderr)
     return exit_codes.FAILED
+
+
+def _memories(count: int) -> str:
+    return term.count(count, 'memory', 'memories')
+
+
+def _scope(scope: dict) -> str:
+    """What a request erases, with a memory id shortened as the screen shows every memory id."""
+    if scope.get('kind') == 'record' and scope.get('reference'):
+        scope = {**scope, 'reference': abbreviate(scope['reference'])}
+    return forget_scope_label(scope)
 
 
 def _request_payload(request: ForgetRequest, show) -> dict:
@@ -118,91 +132,67 @@ def _impact_counts(impact: ForgetPlan | ForgetRequest) -> dict:
 
 
 def _render_impact(plan: ForgetPlan) -> None:
-    # Every row is the impact being approved, so each stays in the flow.
-    count = plan.record_count
-    noun = 'memory record' if count == 1 else 'memory records'
-    term.step(
-        'warn',
-        'Permanent erasure request',
-        detail=f'{count} {noun} · {forget_scope_label(plan.scope)}',
-        stream=sys.stdout,
-    )
-    term.step('info', f"{term.count(plan.direct_match_count, 'direct match', 'direct matches')} · "
-                      f"{term.count(plan.historical_count, 'additional older revision')}",
-              detail='newer replacements are erased only if directly selected', persistent=True, stream=sys.stdout)
-    if plan.shared_origin_count is None:
-        term.step('warn', 'Shared workspace attribution is unknown for unreadable records', stream=sys.stdout)
-    elif plan.shared_origin_count:
-        term.step('warn', f"{term.count(plan.shared_origin_count, 'record')} shared across workspaces",
-                  detail='erasure removes each one from every workspace', stream=sys.stdout)
+    """The impact being approved, as a review: what is erased, what it includes and when, then each caution and
+    the permanence, set apart."""
+    dot = term.glyph('·', sys.stdout)
+    rows = [
+        ('Erases', f'{_memories(plan.record_count)} {dot} {_scope(plan.scope)}'),
+        ('Includes', f"{term.count(plan.direct_match_count, 'direct match', 'direct matches')} {dot} "
+                     f"{term.count(plan.historical_count, 'older revision')} {dot} "
+                     'newer replacements only if selected directly'),
+    ]
     sample = abbreviate_many(plan.record_ids[:5])
     if sample:
-        remainder = count - len(sample)
-        listed = ', '.join(sample)
-        if remainder > 0:
-            listed += f', and {remainder} more'
-        term.step('info', 'Selected records', detail=listed, persistent=True, stream=sys.stdout)
+        remainder = plan.record_count - len(sample)
+        rows.append(('Memories', ', '.join(sample) + (f', and {remainder} more' if remainder > 0 else '')))
     if plan.quarantined_count:
-        noun_q = 'record' if plan.quarantined_count == 1 else 'records'
-        term.step(
-            'info',
-            f'{plan.quarantined_count} quarantined {noun_q} included',
-            detail='content is unreadable but will be permanently erased',
-            persistent=True,
-            stream=sys.stdout,
-        )
+        rows.append(('Unreadable', f'{_memories(plan.quarantined_count)} included {dot} '
+                                   'their text cannot be read, and they are erased too'))
+    rows.append(('Waits', f'{int(FORGET_DELAY.total_seconds() // 3600)} hours {dot} '
+                          'undo is available until erasure begins'))
+    attention = []
+    if plan.shared_origin_count is None:
+        attention.append('Workspaces unknown\nSome selected memories cannot be read, so Daecore cannot tell '
+                         'which workspaces they belong to.')
+    elif plan.shared_origin_count:
+        shared = _memories(plan.shared_origin_count)
+        attention.append(f'Shared across workspaces\n{shared} {"belongs" if plan.shared_origin_count == 1 else "belong"}'
+                         ' to more than one workspace; erasure removes '
+                         f'{"it" if plan.shared_origin_count == 1 else "them"} from every one.')
     if plan.unattributable_held_count:
-        noun_q = (
-            'record' if plan.unattributable_held_count == 1 else 'records'
-        )
-        term.step(
-            'warn',
-            f'{plan.unattributable_held_count} quarantined {noun_q} NOT included',
-            detail=(
-                'quarantined content cannot be attributed to a workspace; '
-                'erase it with an exact reference or --all'
-            ),
-            persistent=True,
-            stream=sys.stdout,
-        )
-    term.step(
-        'info',
-        f'Erasure waits {int(FORGET_DELAY.total_seconds() // 3600)} hours',
-        detail='undo is available until execution begins',
-        persistent=True,
-        stream=sys.stdout,
-    )
-    term.step(
-        'info',
-        _PERMANENCE_DISCLOSURE,
-        persistent=True,
-        stream=sys.stdout,
-    )
-    term.step('info', 'To fix a memory instead, use `daecore memory correct`', persistent=True, stream=sys.stdout)
+        attention.append(f'Not included\n{term.count(plan.unattributable_held_count, "unreadable memory", "unreadable memories")}'
+                         ' cannot be linked to a workspace. An exact reference or --all erases them.')
+    term.review(rows, [*attention, _PERMANENCE], stream=sys.stdout)
 
 
-def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool, show) -> None:
+def _approve(plan: ForgetPlan, flow, *, assume_yes: bool, input_fn=None):
+    """Ask the one question beneath the review, naming what it erases. ``input_fn`` stands in for the person's
+    answer, for previews."""
+    from daecore.approval import approve_binary, ask
+
+    if plan.scope.get('kind') == 'all':
+        question = f'Erase all {_memories(plan.record_count)} permanently?'
+    elif plan.record_count == 1:
+        question = 'Erase this memory permanently?'
+    else:
+        question = f'Erase these {_memories(plan.record_count)} permanently?'
+    return ask(flow, lambda: approve_binary(prompt=question, assume_yes=assume_yes, dry_run=False,
+                                            stream=sys.stdout, input_fn=input_fn),
+               step='Approve erasure', stream=sys.stdout)
+
+
+def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool, show, flow=None) -> None:
+    """``--json`` returns the request; a screen closes with it, by the id the undo command takes."""
     if json_mode:
         machine.emit_success(
             {'action': 'scheduled', **_request_payload(request, show)},
         )
         return
-    term.panel(
-        'Forget request',
-        [
-            ('Request', request.request_id),
-            ('Records', f'{request.record_count:,}'),
-            ('Erases after', term.format_when(request.execute_after)),
-        ],
-        stream=sys.stdout,
-    )
-    term.step(
-        'info',
-        'Undo until erasure begins',
-        detail=f'daecore forget undo {request.request_id}',
-        persistent=True,
-        stream=sys.stdout,
-    )
+    shown = request.request_id
+    flow.finish('complete', title='Erasure scheduled',
+                detail=f'Forget request {shown} erases {_memories(request.record_count)} after '
+                       f'{term.format_when(request.execute_after)}. Until then, `daecore forget undo {shown}` '
+                       'cancels it.')
 
 
 def _schedule(args, show) -> int:
@@ -234,6 +224,7 @@ def _schedule(args, show) -> int:
         return exit_codes.FAILED
     config = load_config()
     title = 'Previewing permanent erasure' if args.dry_run else 'Scheduling permanent erasure'
+    unfinished = 'Preview did not finish' if args.dry_run else 'Scheduling did not finish'
     # Human output is one flow; --json keeps stdout for its one envelope.
     with nullcontext() if json_mode else term.lifecycle(title, stream=sys.stdout) as flow:
         try:
@@ -258,9 +249,9 @@ def _schedule(args, show) -> int:
                 )
         except (ForgetError, EvidenceIdentityError, OSError, UnicodeError) as exc:
             return _render_failure(
-                'erasure planning failed', exc,
-                fix='daecore forget --help', json_mode=json_mode,
-                flow=flow, verdict='Nothing scheduled',
+                'Erasure could not be planned', exc,
+                fix='daecore forget --help', json_mode=json_mode, json_label='erasure planning failed',
+                flow=flow, title=unfinished, unchanged='nothing was scheduled',
             )
         def preview():
             if not json_mode:
@@ -281,51 +272,32 @@ def _schedule(args, show) -> int:
         stamp = PublicationStamp(config, daecore_home_for(config).resolve(), plan.exclusion_generation,
                                  lambda: plan.exclusion_generation)
         if not emit_content(preview, lambda: False, stamp=stamp):
-            return _render_failure('erasure preview changed', ForgetError('inspect the current memory and preview again'),
-                                   fix='daecore forget --help', json_mode=json_mode, flow=flow,
-                                   verdict='Nothing scheduled')
+            return _render_failure('Memories changed during the review',
+                                   ForgetError('inspect the current memory and preview again'),
+                                   fix='daecore forget --help', json_mode=json_mode,
+                                   json_label='erasure preview changed', flow=flow, title=unfinished,
+                                   unchanged='nothing was scheduled')
         if args.dry_run:
             if not json_mode:
-                flow.finish('complete', title='Preview only', detail='nothing scheduled')
+                flow.finish('complete', title='Preview only', detail='nothing was scheduled')
             return exit_codes.OK
-        if flow is not None:
-            flow.stage('approval', 'Approve erasure')
-        if not args.yes:
-            try:
-                # No injected reader: the shared prompt refuses on a
-                # non-interactive stdin, so piped automation can never satisfy
-                # the typed phrase — unattended approval is exactly what --yes
-                # exists to make explicit.
-                confirmed = term.typed_confirm(
-                    'Confirm permanent erasure',
-                    plan.confirmation_phrase,
-                    stream=sys.stdout,
-                )
-            except RuntimeError as exc:
-                flow.finish('skip', title='Nothing scheduled',
-                            detail=f'{exc}; run in an interactive terminal, or approve the same '
-                                   'displayed impact explicitly with --yes')
-                return exit_codes.FAILED
-            if not confirmed:
-                flow.finish('skip', title='Nothing scheduled',
-                            detail='confirmation did not match the required phrase')
-                return exit_codes.FAILED
-        if flow is not None:
-            from daecore.approval import APPROVED_BY_YES, typed
+        if not json_mode:
+            from daecore.approval import close_unapproved
 
-            flow.approval_granted(detail=APPROVED_BY_YES if args.yes else typed('the confirmation'))
+            decision = _approve(plan, flow, assume_yes=args.yes)
+            if not decision.approved:
+                close_unapproved(flow, decision, title=unfinished, unchanged='nothing was scheduled')
+                return exit_codes.FAILED
         try:
-            with term.loading('Recording the erasure request', flow=flow):
+            with term.loading('Recording the forget request', flow=flow):
                 request = schedule_forget(config, plan)
         except (ForgetError, OSError) as exc:
             return _render_failure(
-                'erasure scheduling failed', exc,
-                fix='daecore forget status', json_mode=json_mode,
-                flow=flow, verdict='Nothing scheduled',
+                'Erasure could not be scheduled', exc,
+                fix='daecore forget status', json_mode=json_mode, json_label='erasure scheduling failed',
+                flow=flow, title=unfinished, unchanged='nothing was scheduled',
             )
-        _emit_schedule_receipt(request, json_mode=json_mode, show=show)
-        if flow is not None:
-            flow.finish('complete', title='Erasure scheduled')
+        _emit_schedule_receipt(request, json_mode=json_mode, show=show, flow=flow)
         return exit_codes.OK
 
 
@@ -363,8 +335,8 @@ def _status(args, show) -> int:
             requests = list_requests(config)
     except (ForgetError, OSError) as exc:
         return _render_failure(
-            'forget status failed', exc,
-            fix='daecore forget status', json_mode=json_mode,
+            'Forget requests could not be read', exc,
+            fix='daecore forget status', json_mode=json_mode, json_label='forget status failed',
         )
     if json_mode:
         machine.emit_success(
@@ -375,13 +347,12 @@ def _status(args, show) -> int:
         )
         return exit_codes.OK
     if not requests:
-        term.step('info', 'No open forget requests', stream=sys.stdout)
         term.summary('No forget requests open', stream=sys.stdout)
         return exit_codes.OK
-    term.header('Forget requests', stream=sys.stdout)
     dot = term.glyph('·', sys.stdout)
+    rows = []
     for request in requests:
-        what = f"{forget_scope_label(request.scope)} {dot} {term.count(request.record_count, 'record')}"
+        what = f'{_scope(request.scope)} {dot} {_memories(request.record_count)}'
         if request.completed_at:
             detail = f'erased {term.format_when(request.completed_at)} {dot} {what}'
         elif request.undone_at:
@@ -390,15 +361,13 @@ def _status(args, show) -> int:
             detail = f'erasure started, not finished {dot} {what}'
         else:
             detail = f'waiting {dot} {what} {dot} erases after {term.format_when(request.execute_after)}'
-        term.step('info', request.request_id, detail=detail, stream=sys.stdout)
-        if request.last_error:
-            term.step(
-                'warn',
-                f'{request.request_id} last attempt failed',
-                detail=request.last_error,
-                stream=sys.stdout,
-            )
-    term.summary(term.count(len(requests), 'forget request'), stream=sys.stdout)
+        rows.append((request.request_id, detail))
+    term.panel('Forget requests', rows, stream=sys.stdout)
+    failing = [request for request in requests if request.last_error]
+    for request in failing:
+        term.step('warn', f'{request.request_id} last attempt failed',
+                  detail=request.last_error, stream=sys.stdout)
+    term.summary(term.count(len(requests), 'forget request'), ok=None if failing else True, stream=sys.stdout)
     return exit_codes.OK
 
 
@@ -420,9 +389,9 @@ def _undo(args, show) -> int:
                 request = undo_forget(config, args.request)
         except (ForgetError, OSError) as exc:
             return _render_failure(
-                'forget undo failed', exc,
-                fix='daecore forget status', json_mode=json_mode,
-                flow=flow, verdict='Nothing undone',
+                'Forget request could not be undone', exc,
+                fix='daecore forget status', json_mode=json_mode, json_label='forget undo failed',
+                flow=flow, title='Undo did not finish', unchanged='nothing changed',
             )
         if json_mode:
             machine.emit_success(
@@ -430,7 +399,7 @@ def _undo(args, show) -> int:
             )
             return exit_codes.OK
         flow.finish('complete', title='Forget request undone',
-                    detail=f'{term.count(request.record_count, "record")} left untouched')
+                    detail=f'its {_memories(request.record_count)} stay saved')
     return exit_codes.OK
 
 
