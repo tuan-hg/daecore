@@ -20,6 +20,26 @@ def catch_up_all(*, refresh: Callable[[Any | None], int]) -> list[LaneResult]:
     return lanes
 
 
+def _repair(detail: str, entry, registry) -> str | None:
+    """What clears a workspace's catch-up state: a sync again only where one can."""
+    from daecore.workspace.scope import display_label
+
+    if detail == 'current':
+        return None
+    if detail in {'index-fault', 'contract'}:
+        return 'daecore refresh --all'
+    if detail == 'missing':
+        return ('restore its folder, or run '
+                f'`daecore add <new folder> --reattach {display_label(entry, registry)}` if it moved')
+    if detail == 'inaccessible':
+        return 'give your account access to its folder, then run `daecore sync`'
+    if detail == 'removing':
+        return f'daecore remove {display_label(entry, registry)}'
+    if detail == 'incomplete':
+        return 'daecore sources -v'
+    return 'daecore sync'
+
+
 def _catch_up_workspaces(refresh: Callable[[Any | None], int]) -> list[LaneResult]:
     from daecore.config import hard_refresh_required, load_config
     from daecore.workspace.registry import load_registry
@@ -45,7 +65,7 @@ def _catch_up_workspaces(refresh: Callable[[Any | None], int]) -> list[LaneResul
                 family='corpus',
                 source_ref=None,
                 ok=False,
-                detail='a hard configuration change requires an explicit refresh',
+                detail='new settings need every index rebuilt',
                 repair='daecore refresh --all',
             )]
     except Exception as exc:  # noqa: BLE001 - report failure without skipping native lanes
@@ -89,8 +109,7 @@ def _catch_up_workspaces(refresh: Callable[[Any | None], int]) -> list[LaneResul
             except Exception as exc:  # noqa: BLE001 - a failed workspace never suppresses its neighbors
                 detail = str(exc)
             lanes.append(LaneResult(lane_id=scope, family='corpus', source_ref=entry.source_ref, ok=detail == 'current',
-                                    detail=detail, repair=None if detail == 'current' else
-                                    'daecore refresh --all' if detail in {'index-fault', 'contract'} else 'daecore sync'))
+                                    detail=detail, repair=_repair(detail, entry, registry)))
     return lanes
 
 

@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from daecore import exit_codes
+from daecore import exit_codes, term
 from daecore.cli.commands.sync import cmd_sync
 from daecore.cli.dispatch import _validate_sync_args
 from daecore.cli.handlers import _build_command_handlers
@@ -415,9 +416,52 @@ def test_hard_refresh_is_one_failed_corpus_lane(tmp_path, monkeypatch, capsys):
 
     assert rc == exit_codes.FAILED
     refresh.assert_not_called()
-    rendered = capsys.readouterr().out
-    assert 'hard configuration change' in rendered or 'configuration' in rendered
-    assert 'daecore refresh --all' in rendered
+    rows = _rows(capsys.readouterr().out)
+    assert '✗ Settings — new settings need every index rebuilt' in rows
+    assert 'fix: daecore refresh --all' in rows
+
+
+def test_a_refresh_that_failed_inside_sync_keeps_its_own_fix(tmp_path, monkeypatch, capsys):
+    """The refresh shows its cause and fix; sync then names the workspace once, without a second, different fix."""
+    monkeypatch.setenv('NO_COLOR', '1')
+
+    def refresh(*_args, **_kwargs):
+        term.step('warn', 'The new index was withheld before the switch', detail='another workspace changed',
+                  fix='daecore refresh --all', stream=sys.stdout)
+        return exit_codes.FAILED
+
+    with (
+        _catchup_home(tmp_path, monkeypatch),
+        patch('daecore.cli.commands.retrieval.refresh.cmd_refresh', side_effect=refresh),
+    ):
+        cmd_sync(_args())
+
+    rows = _rows(capsys.readouterr().out)
+    assert [row for row in rows if row.startswith('fix:')] == ['fix: daecore refresh --all'], rows
+    assert any(row.endswith('— indexing did not finish') for row in rows), rows
+
+
+@pytest.mark.parametrize(('availability', 'words', 'fix'), [
+    ('missing', 'its folder is missing',
+     'restore its folder, or run `daecore add <new folder> --reattach demo` if it moved'),
+    ('inaccessible', 'its folder cannot be read', 'give your account access to its folder, then run `daecore sync`'),
+    ('removing', 'its removal did not finish', 'daecore remove demo'),
+])
+def test_a_workspace_sync_cannot_reach_names_the_fix_that_can(tmp_path, monkeypatch, capsys, availability, words,
+                                                              fix):
+    """Running sync again fixes none of these, so the fix names what does, on screen and for agents."""
+    monkeypatch.setenv('NO_COLOR', '1')
+    entry = SimpleNamespace(**{**vars(_entry()), 'availability': availability})
+    with (
+        _catchup_home(tmp_path, monkeypatch, entries=(entry,)),
+        patch('daecore.cli.commands.retrieval.refresh.cmd_refresh') as refresh,
+    ):
+        cmd_sync(_args())
+
+    rows = _rows(capsys.readouterr().out)
+    problem = next(index for index, row in enumerate(rows) if row.endswith(f'— {words}'))
+    assert rows[problem + 1] == f'fix: {fix}', rows
+    refresh.assert_not_called()
 
 
 @contextmanager

@@ -141,14 +141,17 @@ def _emit_result(result: SyncResult, *, json_mode: bool, flow=None) -> int:
             detail=_shown_detail(lane),
             stream=sys.stdout,
         )
-        if lane.repair:
+        # A refresh that failed inside sync showed its cause and fix above; a second fix here would contradict it.
+        if lane.repair and not _refresh_reported(lane):
             fix(lane.repair)
     summary = result.summary[:1].upper() + result.summary[1:]
     if result.title is not None and not result.ok and not result.declined and result.error:
         # The problem shows once on its own row; the verdict then says what it means for the command.
         term.step('fail' if result.exit_code == exit_codes.FAILED else 'warn', result.problem or summary,
                   detail=result.error, stream=sys.stdout)
-    if result.repair and result.exit_code != exit_codes.OK:
+    # The command's repair repeats a workspace's; one a failed refresh answered with its own fix stays unsaid.
+    answered = {lane.repair for lane in result.lanes if not lane.ok and _refresh_reported(lane)}
+    if result.repair and result.exit_code != exit_codes.OK and result.repair not in answered:
         fix(result.repair)
     title = result.title or summary
     detail = result.note if result.note is not None else (
@@ -170,16 +173,23 @@ def _emit_result(result: SyncResult, *, json_mode: bool, flow=None) -> int:
 _SHOWN = {
     'missing': 'its folder is missing',
     'inaccessible': 'its folder cannot be read',
-    'removing': 'it is being removed',
+    'removing': 'its removal did not finish',
     'index-fault': 'its index needs a rebuild',
     'contract': 'its index needs a rebuild',
+    'held': 'removing its missing files is on hold',
+    'incomplete': 'some of its files could not be checked',
 }
+
+
+def _refresh_reported(lane: LaneResult) -> bool:
+    """Whether the refresh inside sync ended with a failure it has already shown, with its own fix."""
+    return lane.family == 'corpus' and lane.detail.startswith('catch-up publication exited')
 
 
 def _shown_detail(lane: LaneResult) -> str:
     if lane.family != 'corpus':
         return lane.detail
-    if lane.detail.startswith('catch-up publication exited'):
+    if _refresh_reported(lane):
         return 'indexing did not finish'
     return _SHOWN.get(lane.detail, lane.detail)
 
