@@ -72,6 +72,16 @@ def test_a_refused_group_stop_on_macos_is_a_failure_only_while_the_leader_runs(m
     assert killed == ([child.pid] if leader == 'running' else [])
 
 
+def _alive(process) -> bool:
+    """Whether an owned process still runs. A killed POSIX process stays a zombie until its parent collects it."""
+    import psutil
+
+    try:
+        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
 @pytest.mark.ci
 @pytest.mark.skipif(os.name != 'posix', reason='Real POSIX process-group custody')
 def test_capture_cancellation_cleans_group_after_leader_exit(tmp_path, monkeypatch):
@@ -95,12 +105,6 @@ def test_capture_cancellation_cleans_group_after_leader_exit(tmp_path, monkeypat
             raise failure
         return code
 
-    def alive(process):
-        try:
-            return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
-        except psutil.NoSuchProcess:
-            return False
-
     monkeypatch.setattr(subprocess.Popen, 'wait', wait_then_interrupt)
     descendant = None
     try:
@@ -112,16 +116,16 @@ def test_capture_cancellation_cleans_group_after_leader_exit(tmp_path, monkeypat
         except psutil.NoSuchProcess:
             return
         deadline = time.monotonic() + 5
-        while alive(descendant) and time.monotonic() < deadline:
+        while _alive(descendant) and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert not alive(descendant), 'the exited leader left a live owned descendant'
+        assert not _alive(descendant), 'the exited leader left a live owned descendant'
     finally:
         if descendant is None and pidfile.exists():
             try:
                 descendant = psutil.Process(json.loads(pidfile.read_text()))
             except psutil.NoSuchProcess:
                 pass
-        if descendant is not None and alive(descendant):
+        if descendant is not None and _alive(descendant):
             descendant.kill()
             try:
                 descendant.wait(timeout=5)
@@ -131,6 +135,7 @@ def test_capture_cancellation_cleans_group_after_leader_exit(tmp_path, monkeypat
 
 @pytest.mark.parametrize('cleanup_fault', ['none', 'pending', 'late', 'missing', 'timeout', 'refused'] if os.name == 'nt' else ['none'])
 def test_capture_timeout_terminates_the_owned_process_tree(tmp_path, monkeypatch, cleanup_fault):
+    import time
 
     import psutil
 
@@ -152,7 +157,6 @@ def test_capture_timeout_terminates_the_owned_process_tree(tmp_path, monkeypatch
     cleanup = None
     if cleanup_fault == 'pending':
         import threading
-        import time
 
         run = subprocess.run
 
@@ -191,8 +195,22 @@ def test_capture_timeout_terminates_the_owned_process_tree(tmp_path, monkeypatch
         with pytest.raises(subprocess.TimeoutExpired) as failure:
             subprocesses.run_captured([sys.executable, '-c', script, str(pidfile)], timeout=2)
         assert failure.value.timeout == 2
+        owned = []
         for pid in json.loads(pidfile.read_text()):
-            assert not psutil.pid_exists(pid), f'owned child still running: {pid}'
+            try:
+                owned.append(psutil.Process(pid))
+            except psutil.NoSuchProcess:
+                pass
+        if os.name == 'nt':
+            # The helper waits for every descendant before it returns, so each handle reads the exit at once.
+            running = psutil.wait_procs(owned, timeout=0)[1]
+        else:
+            # POSIX kills the whole group and collects only the leader: a descendant can still be dying,
+            # or a zombie its new parent has not collected, a moment after the helper returns.
+            deadline = time.monotonic() + 10
+            while (running := [process for process in owned if _alive(process)]) and time.monotonic() < deadline:
+                time.sleep(0.02)
+        assert running == [], f'owned children still running: {[process.pid for process in running]}'
     finally:
         if cleanup is not None:
             cleanup.join(timeout=15)

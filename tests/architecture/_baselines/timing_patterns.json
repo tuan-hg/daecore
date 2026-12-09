@@ -8,9 +8,6 @@
  "tests/core/test_operation_files.py": {
   "wall-clock bound": 4
  },
- "tests/core/test_subprocess_policies.py": {
-  "process list": 1
- },
  "tests/daemon/test_daemon_drain.py": {
   "wall-clock bound": 1
  },
