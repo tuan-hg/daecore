@@ -37,6 +37,9 @@ on:
         default: ubuntu-latest
         options:
           - ubuntu-latest
+          # An older Linux: the decoder's system-call filter allows a fixed
+          # list, and an older C library can reach the kernel by other calls.
+          - ubuntu-22.04
           - macos-latest
       selection:
         description: For selected tests, the pytest arguments that name them, separated by spaces
