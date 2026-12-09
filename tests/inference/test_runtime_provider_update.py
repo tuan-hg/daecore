@@ -9,6 +9,7 @@ from unittest import mock
 import pytest
 
 from daecore.inference import accelerator, hardware, probe
+from tests._helpers.simulated_host import simulate_host
 
 
 def test_runtime_mode_uses_realized_provider_and_prefers_cuda():
@@ -135,6 +136,7 @@ HELPERS = ('available_provider_names', 'session_arguments')
     ('vulkan', HELPERS, (), None),
 ], ids=['no-helpers', 'partial-helpers', 'directml', 'complete-cpu', 'complete-cuda', 'complete-vulkan'])
 def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, mode, exports, offered, refusal):
+    simulate_host(monkeypatch, 'linux')
     import importlib.metadata
 
     import numpy as np

@@ -4,10 +4,12 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.inference import system
+from tests._helpers.simulated_host import simulate_host
 
 
 @pytest.mark.parametrize('response,expected', [('16384', '16 GiB'), ('unavailable', 'memory unavailable')])
 def test_nvidia_memory_query_is_bound_to_the_named_adapter(monkeypatch, response, expected):
+    simulate_host(monkeypatch, 'linux')
     calls = []
     monkeypatch.setattr(system, 'find_executable', lambda _: 'nvidia-smi')
     monkeypatch.setattr(system.subprocess, 'run', lambda command, **kw:
@@ -20,6 +22,7 @@ def test_nvidia_memory_query_is_bound_to_the_named_adapter(monkeypatch, response
 
 
 def test_missing_device_probe_stays_unknown_and_does_not_query_another_gpu(monkeypatch):
+    simulate_host(monkeypatch, 'linux')
     monkeypatch.setattr(system.subprocess, 'run', lambda *a, **kw: pytest.fail('no device identity to query'))
     assert 'GPU: AMD Radeon detected' in system.system_details(SimpleNamespace(gpu_detail='AMD Radeon detected'))
     assert 'GPU: No supported GPU detected' in system.system_details(SimpleNamespace(gpu_detail=None))

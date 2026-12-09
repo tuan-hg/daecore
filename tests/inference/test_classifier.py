@@ -20,6 +20,7 @@ from daecore.inference.roles.classifier import (
 )
 from daecore.inference.roles.classifier_artifacts import GLICLASS_LABEL_PROMPTS
 from tests._helpers.classifier_artifacts import write_artifact_metadata, write_gliclass_artifact
+from tests._helpers.simulated_host import simulate_host
 
 
 class InstrumentContractTests:
@@ -51,7 +52,8 @@ class StampThresholdingTests:
 
 
 class OnnxConstructionBoundaryTests:
-    def test_vulkan_classifier_uses_the_isolated_session_constructor(self):
+    def test_vulkan_classifier_uses_the_isolated_session_constructor(self, monkeypatch):
+        simulate_host(monkeypatch, 'linux')
         captured = {}
 
         class _Tokenizer:

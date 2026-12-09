@@ -19,6 +19,7 @@ from daecore.cli.commands.retrieval import refresh as retrieval
 from daecore.cli.commands.retrieval import refresh_targets
 from daecore.cli.commands.retrieval.refresh_reporting import build_receipt, preflight
 from daecore.retrieval.rebuild import RebuildPreflightState
+from tests._helpers.simulated_host import simulate_host
 from tests.term.shape import closing_verdicts
 
 
@@ -85,6 +86,7 @@ def test_refresh_parser_refuses_the_retired_reembed_mode(capsys):
 def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
     monkeypatch, capsys,
 ):
+    simulate_host(monkeypatch, 'linux')
     from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
     from daecore.retrieval import embedders
 

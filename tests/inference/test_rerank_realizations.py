@@ -18,6 +18,7 @@ from daecore.inference.model.assets import ArtifactFile
 from daecore.inference.roles import lora_reranker as reranker
 from daecore.inference.sequence_budget import tokenizer_identity_fingerprints
 from tests._helpers.rerank_staging import build_pair_tokenizer
+from tests._helpers.simulated_host import simulate_host
 
 
 @pytest.fixture
@@ -51,6 +52,7 @@ def shared_bundle(tmp_path, monkeypatch):
 
 
 def test_provider_change_reuses_one_download_and_ownership_bundle(shared_bundle, monkeypatch):
+    simulate_host(monkeypatch, 'linux')
     import threading
 
     from daecore.inference.model import assets
@@ -109,7 +111,8 @@ def test_provider_change_reuses_one_download_and_ownership_bundle(shared_bundle,
     assert progress_paths and set(progress_paths) == {spec.managed_bundle().dir()}
 
 
-def test_selection_follows_provider_order_and_refuses_cpu(shared_bundle):
+def test_selection_follows_provider_order_and_refuses_cpu(shared_bundle, monkeypatch):
+    simulate_host(monkeypatch, 'linux')
     spec, _ = shared_bundle
     for ordered in (spec.realizations, tuple(reversed(spec.realizations))):
         providers = [item.required_provider for item in ordered]
@@ -119,6 +122,7 @@ def test_selection_follows_provider_order_and_refuses_cpu(shared_bundle):
 
 
 def test_ambiguous_or_unbound_realizations_are_refused_before_staging(shared_bundle, monkeypatch):
+    simulate_host(monkeypatch, 'linux')
     spec, _ = shared_bundle
     with pytest.raises(ValueError, match="one realization per supported provider"):
         dataclasses.replace(spec, realizations=(spec.realizations[0], spec.realizations[0]))

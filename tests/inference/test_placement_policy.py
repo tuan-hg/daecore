@@ -14,6 +14,7 @@ from daecore.inference import assurance_provider, placement
 from daecore.inference.accelerator import accelerator_label
 from daecore.inference.placement import inspect_placement as placement_failure
 from tests._helpers.placement import _FakeSession, fake_ort
+from tests._helpers.simulated_host import simulate_host
 
 VULKAN = 'WebGpuExecutionProvider'
 CUDA = 'CUDAExecutionProvider'
@@ -361,6 +362,10 @@ def test_constructor_failure_releases_native_handle_before_scratch_cleanup(monke
 def test_a_chain_with_a_cpu_allowance_keeps_fallback_enabled(
     monkeypatch, tmp_path,
 ):
+    from daecore.inference import webgpu
+
+    # The plugin names its native backend from the platform it runs on.
+    simulate_host(monkeypatch, 'linux', modules=(webgpu,))
     ort, np, options, constructed = fake_ort(
         monkeypatch, tmp_path, realized=[VULKAN, CPU],
         events=[_event(VULKAN, 'MatMul'), _shape_event('Concat')],
@@ -513,6 +518,7 @@ def test_prepare_reranker_skips_the_proof_for_a_cpu_only_realization(monkeypatch
 def test_prepare_reranker_refuses_with_the_probe_reason(
     monkeypatch, required, label,
 ):
+    simulate_host(monkeypatch, 'linux')
     from daecore.inference import model_preparation as prepare
 
     _serve(monkeypatch, required, failure='Softmax ran on CPU over model tensors')

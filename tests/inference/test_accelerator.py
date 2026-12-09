@@ -7,11 +7,13 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.inference.hardware import ONNX_RUNTIME_VERSION
+from tests._helpers.simulated_host import simulate_host
 
 
-def test_windows_nvidia_hardware_with_cpu_runtime_recommends_cuda():
+def test_windows_nvidia_hardware_with_cpu_runtime_recommends_cuda(monkeypatch):
     """Resolution is vendor-based: NVIDIA hardware selects the CUDA profile
     on Windows as on Linux; Vulkan stays an explicit choice there."""
+    simulate_host(monkeypatch, 'win32')
     from daecore.inference.accelerator import (
         AcceleratorStatus,
         choose_runtime_install,
@@ -33,7 +35,8 @@ def test_windows_nvidia_hardware_with_cpu_runtime_recommends_cuda():
     assert "CUDA" in plan.label
 
 
-def test_linux_nvidia_cpu_runtime_recommends_cuda():
+def test_linux_nvidia_cpu_runtime_recommends_cuda(monkeypatch):
+    simulate_host(monkeypatch, 'linux')
     from daecore.inference.accelerator import (
         AcceleratorStatus,
         choose_runtime_install,
@@ -53,7 +56,8 @@ def test_linux_nvidia_cpu_runtime_recommends_cuda():
     assert plan.provider_mode == "cuda"
 
 
-def test_vulkan_on_nvidia_is_preserved():
+def test_vulkan_on_nvidia_is_preserved(monkeypatch):
+    simulate_host(monkeypatch, 'win32')
     from daecore.inference.accelerator import (
         AcceleratorStatus,
         choose_runtime_install,
@@ -69,7 +73,8 @@ def test_vulkan_on_nvidia_is_preserved():
     assert choose_runtime_install(status) is None
 
 
-def test_vulkan_on_non_nvidia_accelerated_machine_plans_nothing():
+def test_vulkan_on_non_nvidia_accelerated_machine_plans_nothing(monkeypatch):
+    simulate_host(monkeypatch, 'win32')
     # A non-NVIDIA machine with an accelerated provider is already on its
     # best runtime — no switch is offered.
     from daecore.inference.accelerator import (
@@ -87,7 +92,8 @@ def test_vulkan_on_non_nvidia_accelerated_machine_plans_nothing():
     assert choose_runtime_install(status) is None
 
 
-def test_install_hint_names_only_the_managed_provider_switch():
+def test_install_hint_names_only_the_managed_provider_switch(monkeypatch):
+    simulate_host(monkeypatch, 'win32')
     from daecore.inference.accelerator import (
         AcceleratorStatus,
         choose_runtime_install,
@@ -107,7 +113,8 @@ def test_install_hint_names_only_the_managed_provider_switch():
     assert hint == 'run `daecore setup --accelerator cuda`'
 
 
-def test_azure_stub_provider_is_not_counted_as_acceleration():
+def test_azure_stub_provider_is_not_counted_as_acceleration(monkeypatch):
+    simulate_host(monkeypatch, 'win32')
     # ONNX Runtime >=1.20 ships AzureExecutionProvider in the default list; it
     # is a cloud-endpoint stub, not local GPU compute. It must NOT register as
     # acceleration, else the real Vulkan install is silently skipped.
@@ -137,7 +144,8 @@ def test_real_accelerator_still_counts():
     assert status.accelerated_providers == ("WebGpuExecutionProvider",)
 
 
-def test_vulkan_plan_names_the_managed_recovery_command():
+def test_vulkan_plan_names_the_managed_recovery_command(monkeypatch):
+    simulate_host(monkeypatch, 'win32')
     from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
 
     notice = accelerator_notice(AcceleratorStatus(
@@ -156,7 +164,8 @@ def test_vulkan_plan_names_the_managed_recovery_command():
     assert "is off" not in notice
 
 
-def test_vulkan_on_nvidia_reports_placements_and_recommends_cuda():
+def test_vulkan_on_nvidia_reports_placements_and_recommends_cuda(monkeypatch):
+    simulate_host(monkeypatch, 'win32')
     from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
 
     notice = accelerator_notice(AcceleratorStatus(
@@ -180,7 +189,8 @@ def test_vulkan_on_nvidia_reports_placements_and_recommends_cuda():
     (('CUDAExecutionProvider', 'DmlExecutionProvider', 'CPUExecutionProvider'), 'NVIDIA GeForce RTX 3060 Ti', 'cuda'),
     (('DmlExecutionProvider', 'CPUExecutionProvider', 'WebGpuExecutionProvider'), 'AMD Radeon RX 6800', 'vulkan'),
 ])
-def test_a_directml_runtime_gets_the_repair_on_any_hardware(providers, gpu_detail, mode):
+def test_a_directml_runtime_gets_the_repair_on_any_hardware(monkeypatch, providers, gpu_detail, mode):
+    simulate_host(monkeypatch, 'win32')
     from daecore.inference.accelerator import (
         AcceleratorStatus,
         accelerator_notice,
@@ -202,7 +212,8 @@ def test_a_directml_runtime_gets_the_repair_on_any_hardware(providers, gpu_detai
 
 
 @pytest.mark.parametrize('gpu_detail, mode', [(None, 'cpu'), ('NVIDIA GeForce RTX 3060 Ti', 'cuda')])
-def test_a_runtime_that_cannot_import_says_refresh_will_fail(gpu_detail, mode):
+def test_a_runtime_that_cannot_import_says_refresh_will_fail(monkeypatch, gpu_detail, mode):
+    simulate_host(monkeypatch, 'linux')
     from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
 
     notice = accelerator_notice(AcceleratorStatus(
@@ -257,7 +268,8 @@ def test_windows_hardware_probe_does_not_allocate_a_console(monkeypatch):
     assert calls[0][1]["creationflags"] == subprocess.CREATE_NO_WINDOW
 
 
-def test_gpu_ready_notice_reports_cuda_embedding():
+def test_gpu_ready_notice_reports_cuda_embedding(monkeypatch):
+    simulate_host(monkeypatch, 'win32')
     # The registered Gemma graph is qualified on CUDA.
     from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
 
