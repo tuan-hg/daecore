@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import os
 import re
 import sys
 import time
@@ -183,6 +184,7 @@ class TestLifecycleFlow:
         assert "\x1b[" not in out.getvalue()
         assert "\r" not in out.getvalue()
 
+    @pytest.mark.skipif(os.name != 'nt', reason='only a Windows console can vanish under a completed command; elsewhere the error is real')
     def test_lifecycle_final_flush_cannot_replace_the_command_result(self, monkeypatch):
         """A broken terminal at close must not turn completed work into a crash."""
 
@@ -207,6 +209,7 @@ class TestLifecycleFlow:
         assert flow.finished is True
         assert out.getvalue().endswith("+ Complete - 0.0s\n  Daecore is updated\n")
 
+    @pytest.mark.skipif(os.name != 'nt', reason='only a Windows console can vanish under a completed command; elsewhere the error is real')
     def test_static_render_final_flush_cannot_replace_the_command_result(self, monkeypatch):
         class FlushFails(io.StringIO):
             def flush(self):

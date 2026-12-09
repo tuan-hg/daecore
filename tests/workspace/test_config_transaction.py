@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 
@@ -371,6 +372,7 @@ def test_registered_phase_journal_is_released():
     assert load_registry().get('ws-new') is not None
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='a backslash is a path separator only on Windows')
 @pytest.mark.parametrize('phase', ['stanza_appended', 'registered'])
 def test_recovery_treats_registry_path_serialization_as_the_same_entry(phase):
     _seed_installation()

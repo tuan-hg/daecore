@@ -53,6 +53,7 @@ def test_spawn_request_creation_prunes_only_stale_owned_residue(
     assert next_path.name.startswith(".daemon-spawn-")
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='the spawn broker for a process inside a job exists only on Windows')
 def test_job_hosted_spawn_uses_the_wmi_broker(monkeypatch, tmp_path):
     relay = load_relay("daecore_mcp_relay_job_route")
     boot_log = tmp_path / "daemon-boot.log"
@@ -321,6 +322,7 @@ def test_broker_refuses_invalid_reservation_requests(monkeypatch, tmp_path, inva
     assert not request.exists()
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='the spawn broker exists only on Windows, and its process numbers exceed the POSIX range')
 @pytest.mark.parametrize('reservation', ['current', 'removed', 'replaced'])
 def test_broker_uses_requesters_control_namespace(monkeypatch, tmp_path, reservation):
     relay = load_relay('daecore_mcp_relay_broker_namespace')

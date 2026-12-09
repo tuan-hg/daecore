@@ -256,7 +256,12 @@ class TestHelpers:
         ))
         assert reg.get("ws-aaa").root_path == "C:/projects/repo-a"
         assert reg.get("missing") is None
-        # by_root is path-normalized (case + slash insensitive).
+
+    @pytest.mark.skipif(os.name != 'nt', reason='a drive path and its letter case are Windows path rules')
+    def test_by_root_ignores_case_and_a_trailing_slash(self):
+        reg = Registry(workspaces=(
+            _entry(pid="ws-aaa", root=_REPO_A),
+        ))
         assert workspace_at_root(reg, "c:/projects/repo-a/").workspace_id == "ws-aaa"
 
     def test_roots_returns_paths(self):

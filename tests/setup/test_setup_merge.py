@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import tomllib
 
 import pytest
@@ -514,6 +515,7 @@ class JsonPatchLegacyEncodingTests:
         assert len(entries) == 1
         assert entries[0]['_daecore_owned'] == 'claude.hooks.daemon@1'
 
+    @pytest.mark.skipif(os.name != 'nt', reason='backslash and letter-case spellings name one file only on Windows')
     def test_forward_backslash_and_case_variants_removed(self):
         # timeout matches _patch()'s hardcoded 5 — this test is about path
         # encoding (forward/backslash/case), not metadata, so timeout is

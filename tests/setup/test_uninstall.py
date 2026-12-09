@@ -756,6 +756,7 @@ def test_cmd_uninstall_purge_dry_run_needs_no_confirmation(
     assert 'purged — store, keys, and manifest removed' not in rendered
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='only Windows refuses to delete the interpreter of a running process')
 def test_cmd_uninstall_self_delete_failure_degrades_to_warning(
     fake_home, monkeypatch, capsys,
 ):

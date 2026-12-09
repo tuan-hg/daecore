@@ -7,6 +7,7 @@ Starlette plumbing is a thin layer over JSONResponse.
 """
 from __future__ import annotations
 
+import os
 import sys
 import types
 from pathlib import Path
@@ -75,6 +76,7 @@ class TestHealthTiers:
         assert 'trusted_principals' in seen
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='host sandboxes exist only on Windows, and elsewhere the planner returns none')
 class TestHostSandboxCache:
     """Planning the host inventory parses every host file, seconds on a large
     Codex config, so a health read never plans: the daemon plans at start,

@@ -1,6 +1,7 @@
 """Stable CLI executable resolution across pipx and managed runtimes."""
 
 import json
+import os
 
 import pytest
 
@@ -11,6 +12,7 @@ pytestmark = pytest.mark.usefixtures('host_configuration_authority', 'relay_rend
 
 
 class DaecoreCliPathResolutionTests:
+    @pytest.mark.skipif(os.name != 'nt', reason='the Windows pipx layout: the command path of a seed follows the running system')
     def test_daecore_cli_canonicalises_a_path_shim_to_the_seed_script(
         self, monkeypatch, tmp_path,
     ):
@@ -51,6 +53,7 @@ class DaecoreCliPathResolutionTests:
 
         assert render_mod.build_render_params(daecore_version='test').daecore_command == str(shim)
 
+    @pytest.mark.skipif(os.name != 'nt', reason='the Windows pipx layout: the command path of a seed follows the running system')
     def test_daecore_cli_agrees_across_contexts_on_a_split_pipx_layout(
         self, monkeypatch, tmp_path,
     ):
