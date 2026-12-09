@@ -368,7 +368,7 @@ def test_approval_discloses_retired_removal_and_relay_publication(monkeypatch, t
         setup=SimpleNamespace(advisories=(), host_plans=[SimpleNamespace(
             host='shared', enabled=True, planning_error=None, items=items)],
             relay=SimpleNamespace(needs_write=True, destination=tmp_path / 'relay.py')),
-        native_memory=SimpleNamespace(selected=(), error=None), refresh=None,
+        native_memory=SimpleNamespace(selected=(), undecided=(), error=None), refresh=None,
         fs=SimpleNamespace(finding=None), orphan_manifest=None,
     )
     assert wizard.approve(plan) == (True, 0)

@@ -164,7 +164,7 @@ def test_a_host_the_inventory_dropped_is_cleaned_only_when_every_host_is_selecte
         runtime_config=SimpleNamespace(config=SimpleNamespace(embedder_model='fixture', reranker_model='fixture')),
         accelerator=SimpleNamespace(label='CPU', notice=None),
         setup=SimpleNamespace(advisories=(), host_plans=plans, relay=SimpleNamespace(needs_write=False)),
-        native_memory=SimpleNamespace(selected=(), error=None), refresh=None,
+        native_memory=SimpleNamespace(selected=(), undecided=(), error=None), refresh=None,
         fs=SimpleNamespace(finding=None), orphan_manifest=None,
     )
     assert wizard.approve(plan) == (True, 0)

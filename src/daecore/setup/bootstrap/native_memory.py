@@ -180,34 +180,27 @@ def _resolve_native_memory_plan(
         # Nothing to connect is no problem; the review's Agent memory row says so.
         return NativeMemoryPlan()
 
-    _print_native_memory_sources(sources)
-    for source in selected:
-        if not source.readable:
-            term.step('warn', 'Connected memory source unavailable', detail=str(source.path), stream=sys.stdout)
+    # The review names what is connected, what cannot be read now, and what an unattended run left undecided.
     new_sources = [source for source in sources if source.consent_key not in state]
     newly_selected: list[Any] = []
     declined: list[Any] = []
+    undecided: list[Any] = []
     if new_sources:
         if select_sources is not None and not opts.yes and not opts.confirm_detected:
             newly_selected = select_sources(new_sources)
             refused = _left_out(new_sources, newly_selected)
         else:
             newly_selected, refused = _confirm_native_memory_sources(opts, new_sources)
+            if not (newly_selected or refused):
+                undecided = new_sources
         selected.extend(newly_selected)
         declined = [source for source in refused if source.workspace_id]
-
-    if not selected:
-        term.step(
-            'skip',
-            'Agent memory',
-            detail='detected sources were not connected',
-            stream=sys.stdout,
-        )
     return NativeMemoryPlan(
         discovered=tuple(sources),
         selected=tuple(selected),
         newly_selected=tuple(newly_selected),
         declined=tuple(declined),
+        undecided=tuple(undecided),
     )
 
 
@@ -295,21 +288,6 @@ def _apply_native_memory_plan(
     )
 
 
-def _print_native_memory_sources(sources) -> None:
-    rows: list[tuple[str, str, str]] = []
-    for source in sources:
-        label = provider_for_kind(source.kind).display_name
-        counts = ', '.join(
-            f'{name}={count}' for name, count in sorted(source.prefix_counts.items())
-        )
-        detail = f'{term.count(len(source.files), "file")} at {source.path}'
-        if counts:
-            detail += f'; {counts}'
-        rows.append(('info', label, detail))
-    term.step('info', 'Agent memory detected', stream=sys.stdout)
-    term.report(rows, stream=sys.stdout)
-
-
 def _left_out(sources, chosen) -> list:
     keys = {source.consent_key for source in chosen}
     return [source for source in sources if source.consent_key not in keys]
@@ -322,27 +300,7 @@ def _confirm_native_memory_sources(
     """The sources chosen and those a person said no to: an unattended run says neither."""
     if opts.confirm_detected:
         return list(sources), []
-    if opts.yes:
-        term.step(
-            'warn',
-            'Agent memory',
-            detail=(
-                '--yes does not select among detected sources; pass '
-                '--confirm-detected to connect every newly detected source'
-            ),
-            stream=sys.stdout,
-        )
-        return [], []
-    if not sys.stdin.isatty():
-        term.step(
-            'warn',
-            'Agent memory',
-            detail=(
-                'non-interactive terminal; pass --confirm-detected to connect '
-                'newly detected agent memory sources'
-            ),
-            stream=sys.stdout,
-        )
+    if opts.yes or not sys.stdin.isatty():
         return [], []
     return _prompt_native_memory_sources(sources)
 

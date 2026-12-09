@@ -702,6 +702,31 @@ def test_agent_memory_that_stops_setup_names_its_cause_once(corpus, install_comm
     assert applied.count(cause) == 1 and "continuing" not in applied, applied
 
 
+@pytest.mark.parametrize("unattended_by", ["--yes", "no terminal"])
+def test_agent_memory_an_unattended_setup_finds_is_told_once_in_its_review(
+    corpus, install_commands, capsys, monkeypatch, unattended_by
+):
+    from pathlib import Path
+
+    for encoded in ("C--work-one", "D--work-two"):
+        folder = Path.home() / ".claude/projects" / encoded / "memory"
+        folder.mkdir(parents=True)
+        (folder / "user_preferences.md").write_text("Prefer concise documentation.")
+    monkeypatch.setenv("NO_COLOR", "1")
+    install.run_install(intent(corpus, install_commands["commands"], yes=unattended_by == "--yes"))
+    out, err = capsys.readouterr()
+    rows = [" ".join(line.split()) for line in (out + err).splitlines()]
+    why = ("--yes connects only agent memory chosen before" if unattended_by == "--yes"
+           else "Setup asks only in a terminal")
+    notice = rows.index("Agent memory not connected")
+    assert rows[notice + 1] == f"Found 2 Claude Code folders. {why}; add --confirm-detected to connect them.", out
+    # Only the review speaks of it: no rows before it, none listing each folder, and no second hint. The step list's
+    # own quiet row comes after approval.
+    told = [row for row in rows if "Agent memory" in row and row != "Agent memory"]
+    assert told == ["Agent memory None selected", "Agent memory not connected"], out + err
+    assert (out + err).count("--confirm-detected") == 1 and "C--work-one" not in out + err
+
+
 def _network_drive(monkeypatch):
     from pathlib import Path
 

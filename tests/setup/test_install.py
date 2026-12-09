@@ -338,8 +338,8 @@ class OrchestratorTests:
         ).list_records(include_inactive=True)
         assert rc == 4
         assert records == []
-        assert "--yes does not select among detected sources" in out
-        assert "--confirm-detected" in out
+        assert "Found 1 Codex folder. --yes connects only agent memory chosen before" in out
+        assert "add --confirm-detected" in out
 
     def test_default_install_setup_wires_claude_on_fresh_project(
         self,

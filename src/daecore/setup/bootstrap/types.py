@@ -173,6 +173,8 @@ class NativeMemoryPlan:
     newly_selected: tuple[Any, ...] = ()
     # Workspace sources a person saw and left unticked: a no that must outlast this run.
     declined: tuple[Any, ...] = ()
+    # New sources an unattended run left for a person to decide; the review says how to connect them.
+    undecided: tuple[Any, ...] = ()
     error: str | None = None
 
 
