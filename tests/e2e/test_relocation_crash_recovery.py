@@ -20,6 +20,7 @@ _DRIVER = textwrap.dedent('''
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
     from daecore.relay_support import home_location, identity
     from daecore.security import key_material
+    from tests._helpers.renames import lands_at
 
     source = Path(sys.argv[1])
     target = source.parent / 'target'
@@ -148,11 +149,11 @@ _DRIVER = textwrap.dedent('''
             # Killed with the folder renamed, its staged location record not yet in place.
             real_replace = os.replace
 
-            def crash_before_recording(staged, destination):
-                if Path(destination) == home_location.home_pointer_path():
+            def crash_before_recording(staged, destination, **directories):
+                if lands_at(destination, home_location.home_pointer_path(), **directories):
                     assert target.is_dir() and not source.exists()
                     os._exit(97)
-                return real_replace(staged, destination)
+                return real_replace(staged, destination, **directories)
 
             os.replace = crash_before_recording
         else:

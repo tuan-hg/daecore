@@ -24,6 +24,7 @@ from daecore.setup.merge.markdown_section import MarkdownSectionEngine
 from daecore.setup.merge.toml_block import TomlBlockEngine
 from daecore.setup.merge.types import MergeAction, MergePlan
 from daecore.setup.merge.whole_file_sentinel import WholeFileSentinelEngine
+from tests._helpers.renames import lands_at
 from tests._helpers.setup_targets import on_disk
 
 VERSION = '9.9.9'
@@ -241,10 +242,10 @@ def test_a_failed_publication_leaves_the_predecessor_byte_identical(
 
     replace = os.replace
 
-    def _boom(source, destination):
-        if Path(destination) == target:
+    def _boom(source, destination, **directories):
+        if lands_at(destination, target, **directories):
             raise OSError(13, 'permission denied')
-        return replace(source, destination)
+        return replace(source, destination, **directories)
 
     monkeypatch.setattr(
         'os.replace', _boom,
@@ -273,10 +274,10 @@ def test_a_failed_publication_is_reported_as_failed_not_written(
     plan.target_path = target
 
     def _refusing(publish):
-        def _boom(source, destination, *args, **kwargs):
-            if Path(destination) == target:
+        def _boom(source, destination, **directories):
+            if lands_at(destination, target, **directories):
                 raise OSError(13, 'permission denied')
-            return publish(source, destination, *args, **kwargs)
+            return publish(source, destination, **directories)
         return _boom
 
     # A new file is created without overwriting: a rename on Windows, a hard

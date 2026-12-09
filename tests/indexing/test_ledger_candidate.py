@@ -939,7 +939,9 @@ def test_an_owner_that_rests_on_an_earlier_declaration_the_look_could_not_list_i
     real = filesystem_walk.os.scandir
 
     def scandir(path):
-        if os.path.basename(os.fspath(path).rstrip('\\/')) == 'docs':
+        # The patch reaches every caller of `os.scandir`. Removing the test's folders scans by
+        # descriptor on POSIX, and only the walk, which passes a path, is refused.
+        if not isinstance(path, int) and os.path.basename(os.fspath(path).rstrip('\\/')) == 'docs':
             raise PermissionError(13, 'denied', os.fspath(path))
         return real(path)
 

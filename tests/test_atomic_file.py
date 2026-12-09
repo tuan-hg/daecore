@@ -60,13 +60,14 @@ def test_process_death_before_replace_preserves_old_bytes_and_scheduled_cleanup_
 import os, sys, tempfile
 from pathlib import Path
 from daecore import _atomic_file
+from tests._helpers.renames import lands_at
 tempfile.tempdir = sys.argv[1]
 dest = Path(sys.argv[2])
 replace = os.replace
-def interrupt(source, target):
-    if Path(target) == dest:
+def interrupt(source, target, **directories):
+    if lands_at(target, dest, **directories):
         os._exit(79)
-    return replace(source, target)
+    return replace(source, target, **directories)
 os.replace = interrupt
 _atomic_file.atomic_write_bytes(dest, b'new unpublished value')
 '''

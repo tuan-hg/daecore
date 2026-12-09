@@ -122,11 +122,11 @@ class TestHomeIdentity:
         path = home_id_path()
         monkeypatch.setattr(
             os, 'link',
-            lambda _s, _d: (_ for _ in ()).throw(OSError('hard links unsupported')),
+            lambda *_names, **_directories: (_ for _ in ()).throw(OSError('hard links unsupported')),
         )
         monkeypatch.setattr(
             os, 'rename',
-            lambda _s, _d: (_ for _ in ()).throw(OSError('simulated publish failure')),
+            lambda *_names, **_directories: (_ for _ in ()).throw(OSError('simulated publish failure')),
         )
 
         # The message is platform-specific -- POSIX refuses the filesystem
@@ -233,11 +233,11 @@ class TestProviderRecord:
         home_id = load_home_id(create=True)
         monkeypatch.setattr(
             os, 'link',
-            lambda _s, _d: (_ for _ in ()).throw(OSError('hard links unsupported')),
+            lambda *_names, **_directories: (_ for _ in ()).throw(OSError('hard links unsupported')),
         )
         monkeypatch.setattr(
             os, 'rename',
-            lambda _s, _d: (_ for _ in ()).throw(OSError('simulated publish failure')),
+            lambda *_names, **_directories: (_ for _ in ()).throw(OSError('simulated publish failure')),
         )
 
         with pytest.raises(RecordPublicationError):

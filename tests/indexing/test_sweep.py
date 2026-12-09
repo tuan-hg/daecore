@@ -374,7 +374,9 @@ def test_a_loss_resting_on_a_declaration_that_cannot_be_listed_is_held_even_by_s
     real = filesystem_walk.os.scandir
 
     def scandir(path):
-        if os.fspath(path).rstrip('\\/').endswith('records'):
+        # The patch reaches every caller of `os.scandir`. Removing the test's folders scans by
+        # descriptor on POSIX, and only the walk, which passes a path, is refused.
+        if not isinstance(path, int) and os.fspath(path).rstrip('\\/').endswith('records'):
             raise PermissionError(13, 'denied', os.fspath(path))
         return real(path)
 
@@ -521,7 +523,9 @@ def test_an_owner_seen_while_an_earlier_declaration_cannot_be_listed_is_not_take
     real = filesystem_walk.os.scandir
 
     def scandir(path):
-        if os.path.basename(os.fspath(path).rstrip('\\/')) == 'docs':
+        # The patch reaches every caller of `os.scandir`. Removing the test's folders scans by
+        # descriptor on POSIX, and only the walk, which passes a path, is refused.
+        if not isinstance(path, int) and os.path.basename(os.fspath(path).rstrip('\\/')) == 'docs':
             raise PermissionError(13, 'denied', os.fspath(path))
         return real(path)
 
@@ -584,7 +588,9 @@ def test_a_loss_a_later_look_cannot_prove_again_waits_for_one_that_can(tmp_path,
     real = filesystem_walk.os.scandir
 
     def scandir(path):
-        if os.path.basename(os.fspath(path).rstrip('\\/')) == 'notes':
+        # The patch reaches every caller of `os.scandir`. Removing the test's folders scans by
+        # descriptor on POSIX, and only the walk, which passes a path, is refused.
+        if not isinstance(path, int) and os.path.basename(os.fspath(path).rstrip('\\/')) == 'notes':
             raise PermissionError(13, 'denied', os.fspath(path))
         return real(path)
 

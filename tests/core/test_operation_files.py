@@ -16,6 +16,7 @@ import pytest
 
 from daecore.filesystem_walk import logical_path
 from daecore.operation_files import PreimageChanged, WorkArea, WorkError, replace_file
+from tests._helpers import renames
 
 
 def _child(home: Path, body: str, *, wait: bool = True):
@@ -578,11 +579,12 @@ def test_publication_recovers_when_retirement_registry_write_fails(tmp_path, mon
     replace = os.replace
     failed = []
 
-    def interrupt_retirement(source, destination):
-        if Path(destination).name == '.publication-roots.json' and not json.loads(Path(source).read_bytes())['roots'] and not failed:
+    def interrupt_retirement(source, destination, **directories):
+        registry = Path(destination).name == '.publication-roots.json'
+        if registry and not json.loads(renames.source_bytes(source, **directories))['roots'] and not failed:
             failed.append(True)
             raise OSError('publication registry write failed')
-        return replace(source, destination)
+        return replace(source, destination, **directories)
 
     monkeypatch.setattr(os, 'replace', interrupt_retirement)
     assert area.publish_bytes(destination, b'first')
@@ -645,14 +647,15 @@ with WorkArea(home, root=root).allocate('checkpoint', reason='unpublished export
 def test_external_registration_recovers_after_ownership_precedes_the_final_registry_write(tmp_path):
     result = _child(tmp_path / 'home', '''
 import json
+from tests._helpers.renames import source_bytes
 root = home.parent / 'exports' / WorkArea._publication_name(home)
 replace = os.replace
-def interrupt_identity(source, destination):
+def interrupt_identity(source, destination, **directories):
     if Path(destination).name == '.publication-roots.json':
-        roots = json.loads(Path(source).read_bytes())['roots']
+        roots = json.loads(source_bytes(source, **directories))['roots']
         if any(identity is not None for identity in roots.values()):
             os._exit(78)
-    return replace(source, destination)
+    return replace(source, destination, **directories)
 os.replace = interrupt_identity
 with WorkArea(home, root=root).allocate('checkpoint', reason='unpublished export'):
     raise AssertionError('registration interruption did not occur')

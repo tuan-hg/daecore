@@ -13,6 +13,7 @@ from daecore.daemon.relocation import coordinator
 from daecore.daemon.relocation import retirement as relocation_retirement
 from daecore.daemon.relocation.copy import read_relocation_record, relocation_record_path
 from daecore.relay_support import home_location, identity
+from tests._helpers.renames import lands_at
 
 
 def _home(tmp_path, monkeypatch):
@@ -173,13 +174,13 @@ def test_a_location_that_cannot_be_recorded_renames_the_folder_back_and_copies(t
     real_replace = os.replace
     seen = []
 
-    def refuse_first_record(staged, destination):
+    def refuse_first_record(staged, destination, **directories):
         # The rename commits by putting its staged location record in place; the copy writes its own.
-        if Path(destination) == home_location.home_pointer_path():
+        if lands_at(destination, home_location.home_pointer_path(), **directories):
             seen.append((target.exists(), source.exists()))
             if len(seen) == 1:
                 raise PermissionError(13, 'injected: the control folder refused the write')
-        return real_replace(staged, destination)
+        return real_replace(staged, destination, **directories)
 
     monkeypatch.setattr(os, 'replace', refuse_first_record)
     result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
