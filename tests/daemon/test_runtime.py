@@ -39,6 +39,7 @@ from daecore.daemon.runtime import (
     health,
 )
 from tests._helpers.runtime_targets import make_runtime_target as _make_target
+from tests._helpers.runtime_targets import site_packages
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
@@ -363,11 +364,7 @@ class FindRepairTargetTests:
             py_dir = target / ("Scripts" if sys.platform == "win32" else "bin")
             py_dir.mkdir(parents=True)
             (py_dir / ("python.exe" if sys.platform == "win32" else "python")).write_text("")
-            site = (
-                target / "Lib" / "site-packages"
-                if sys.platform == "win32"
-                else target / "lib" / "python3.12" / "site-packages"
-            )
+            site = site_packages(target)
             package = site / "daecore"
             package.mkdir(parents=True)
             (package / "__init__.py").write_text("")
@@ -377,11 +374,7 @@ class FindRepairTargetTests:
     def test_rejects_multiple_distribution_evidence_directories(self):
         with _Sandbox() as home_dir:
             target = _make_target(home_dir)
-            site = (
-                target / "Lib" / "site-packages"
-                if sys.platform == "win32"
-                else target / "lib" / "python3.12" / "site-packages"
-            )
+            site = site_packages(target)
             duplicate = site / "daecore-2.0.0.dist-info"
             duplicate.mkdir()
             (duplicate / "METADATA").write_text("Name: daecore\nVersion: 2.0.0\n")
@@ -392,11 +385,7 @@ class FindRepairTargetTests:
     def test_rejects_empty_distribution_record(self):
         with _Sandbox() as home_dir:
             target = _make_target(home_dir)
-            site = (
-                target / "Lib" / "site-packages"
-                if sys.platform == "win32"
-                else target / "lib" / "python3.12" / "site-packages"
-            )
+            site = site_packages(target)
             (site / "daecore-1.0.0.dist-info" / "RECORD").write_text("")
 
             assert find_repair_target() is None

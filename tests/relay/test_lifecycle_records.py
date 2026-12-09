@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 import pytest
 
@@ -209,7 +208,9 @@ def test_runtime_pointer_marker_semantics(relay, tmp_path):
     marker.write_text("", encoding="utf-8")
     assert relay.read_runtime_pointer(marker) is None
 
-    marker.write_text(" C:/x/runtime \n", encoding="utf-8")
-    assert relay.read_runtime_pointer(marker) == Path("C:/x/runtime")
+    # A pointer names an absolute folder, in the running system's own form.
+    target = tmp_path / "x" / "runtime"
+    marker.write_text(f" {target} \n", encoding="utf-8")
+    assert relay.read_runtime_pointer(marker) == target
 
     assert relay.read_runtime_pointer(tmp_path / "missing") is None

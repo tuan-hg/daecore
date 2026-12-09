@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -20,6 +21,7 @@ from daecore.daemon import activation, runtime_switch
 from daecore.daemon.pidfile import PIDFILE_SCHEMA
 from daecore.daemon.update import state as update_state
 from daecore.relay_support import processes
+from tests._helpers.runtime_targets import entry_python
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
@@ -185,7 +187,7 @@ def test_daemon_verification_reads_the_candidate_internal_snapshot(
     tmp_path, monkeypatch,
 ):
     candidate = tmp_path / 'runtime' / 'daecore-1.2.3'
-    exe = candidate / 'Scripts' / 'daecore.exe'
+    exe = Path(entry_python(candidate)).with_name('daecore.exe' if os.name == 'nt' else 'daecore')
     monkeypatch.setenv('PYTHONPATH', 'C:/wrong/source')
     monkeypatch.setenv('PYTHONHOME', 'C:/wrong/python')
     monkeypatch.setattr(
@@ -207,7 +209,7 @@ def test_daemon_verification_reads_the_candidate_internal_snapshot(
     assert runtime_switch.verify_activated_daemon(str(exe), 'cpu.r4') is True
 
     command = run.call_args.args[0]
-    assert command == [str(candidate / 'Scripts' / 'python.exe'), '-I', '-m', 'daecore.entry', 'status-snapshot']
+    assert command == [entry_python(candidate), '-I', '-m', 'daecore.entry', 'status-snapshot']
     child_env = run.call_args.kwargs['env']
     assert 'PYTHONPATH' not in child_env
     assert 'PYTHONHOME' not in child_env

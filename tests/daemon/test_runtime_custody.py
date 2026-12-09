@@ -56,6 +56,11 @@ def _console_wrapper(path: Path, seed: Path, *, target: bytes = b'_daecore_entry
     return path
 
 
+def _seed_command(seed: Path) -> Path:
+    """The `daecore` command an installer puts in a seed environment on this system."""
+    return seed / ('Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore')
+
+
 def _point_at(home: Path, target: Path) -> None:
     """Select ``target`` through the home's runtime pointer."""
     pointer = home / 'runtime' / 'current'
@@ -488,7 +493,7 @@ class SeedLauncherTests:
         protocol = _stub_protocol()
         seed_entry = _entry_module(_site(seed), protocol)
         target_entry = _entry_module(_site(target), protocol + 1)
-        _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
+        _console_wrapper(_seed_command(seed), seed)
         monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
         capture_handoffs(monkeypatch)
         seed.mkdir(parents=True, exist_ok=True)
@@ -514,7 +519,7 @@ class SeedLauncherTests:
     def test_publish_reports_a_seed_it_cannot_refresh(self, tmp_path, monkeypatch):
         seed = tmp_path / 'seed'
         _entry_module(_site(seed), 1)
-        _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed, target=b'daecore.cli')
+        _console_wrapper(_seed_command(seed), seed, target=b'daecore.cli')
         monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
         capture_handoffs(monkeypatch)
         seed.mkdir(parents=True, exist_ok=True)
@@ -531,7 +536,7 @@ class SeedLauncherTests:
         the ambient PATH is consulted."""
         seed = tmp_path / 'seed'
         _entry_module(_site(seed), _stub_protocol())
-        launcher = _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
+        launcher = _console_wrapper(_seed_command(seed), seed)
         monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
         capture_handoffs(monkeypatch)
         seed.mkdir(parents=True, exist_ok=True)
@@ -609,7 +614,7 @@ class SeedLauncherTests:
     def test_first_managed_update_recognizes_its_own_pipx_seed(self, tmp_path, monkeypatch):
         seed = tmp_path / 'seed'
         _entry_module(_site(seed), _stub_protocol())
-        launcher = _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
+        launcher = _console_wrapper(_seed_command(seed), seed)
         (seed / 'pipx_metadata.json').write_text(json.dumps({
             'main_package': {'apps': ['daecore.exe']},
         }), encoding='utf-8')
@@ -785,7 +790,7 @@ class ArtifactCurrencyTests:
         stable.write_bytes(b'# relay\n')
         seed = tmp_path / 'seed'
         _entry_module(_site(seed), 7)
-        _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
+        _console_wrapper(_seed_command(seed), seed)
         monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
         capture_handoffs(monkeypatch)
         seed.mkdir(parents=True, exist_ok=True)
@@ -811,7 +816,7 @@ class ArtifactCurrencyTests:
         stable.write_bytes(b'# relay\n')
         seed = tmp_path / 'seed'
         _entry_module(_site(seed), 7)
-        _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
+        _console_wrapper(_seed_command(seed), seed)
         monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
         capture_handoffs(monkeypatch)
         seed.mkdir(parents=True, exist_ok=True)
@@ -839,7 +844,7 @@ class ArtifactCurrencyTests:
         _entry_module(_site(root), 7)
         seed = tmp_path / 'seed'
         _site(seed)  # site-packages exists, the entry module does not
-        _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
+        _console_wrapper(_seed_command(seed), seed)
         monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
         capture_handoffs(monkeypatch)
         seed.mkdir(parents=True, exist_ok=True)

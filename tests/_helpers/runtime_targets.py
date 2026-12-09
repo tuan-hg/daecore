@@ -6,13 +6,16 @@ from pathlib import Path
 from unittest import mock
 
 
+def site_packages(target: Path) -> Path:
+    """The folder this system's installer gives a runtime's packages, for the running Python."""
+    if sys.platform == "win32":
+        return target / "Lib" / "site-packages"
+    return target / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+
+
 def write_installed_package(target: Path) -> None:
     """Lay out the files a runtime's installed release holds."""
-    site = (
-        target / "Lib" / "site-packages"
-        if sys.platform == "win32"
-        else target / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
-    )
+    site = site_packages(target)
     package = site / "daecore"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("")
