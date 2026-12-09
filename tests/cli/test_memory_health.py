@@ -111,8 +111,11 @@ def test_missing_names_are_distinct_from_citation_repairs():
 def test_code_references_say_which_published_check_they_come_from():
     names = {**REPORT['code_references'], 'flagged_memories': 3, 'published_at': '2026-11-20T09:00:00-06:00'}
     lines = _screen(_changed(code_references=names))
-    assert any('Code references as of the published check' in line and '2026-11-20T09:00:00-06:00' in line
-               for line in lines)
+    # Shown as every time on the screen is, and among the notes on the checks, not the warnings.
+    from daecore import term
+
+    shown = '  · Code references as of the published check — ' + term.format_when('2026-11-20T09:00:00-06:00')
+    assert shown in lines and lines.index('Checks') < lines.index(shown)
     assert not any('as of the published check' in line for line in _screen(REPORT))
 
 
@@ -120,7 +123,11 @@ def test_unknown_name_coverage_is_not_displayed_as_zero():
     lines = _screen(_changed(code_references={'state': 'available', 'flagged_memories': None, 'recently_missing': None,
                                     'awaiting_check': None, 'inconclusive': None, 'not_tracked': None},
         citations={'state': 'available', 'memories': [], 'counts': dict.fromkeys(REPORT['citations']['counts'], 0)}))
-    assert any('Code reference count unknown' in line for line in lines)
+    # An unreadable count could hide flagged memories: a warning under Needs attention, not a quiet note.
+    assert lines.index('Needs attention') < lines.index(
+        '  ▲ Code reference count unknown — Daecore checks code references in the background, and those checks '
+        'could not be read')
+    assert 'Checks' not in lines
     assert not any('0 memories with missing code references' in line for line in lines)
     assert 'code reference count unknown' in lines[-1]
     assert 'nothing to recheck' not in lines[-1] and not lines[-1].startswith('✓')
@@ -175,13 +182,14 @@ def test_zero_counts_are_never_mentioned():
 
 def test_composition_reads_as_plain_counts():
     lines = _screen()
-    assert '               saved  40' in lines
-    assert '        agent memory  12 · Claude Code 12' in lines
+    assert '           saved  40' in lines
+    assert '    agent memory  12 · Claude Code 12' in lines
     assert not any(line.strip().startswith('in use') for line in lines)
-    assert '       cite a source  6 of 40 saved (15%)' in lines
-    assert '      recall returns  12 saved memories in the last 30 days' in lines
-    assert '        between apps  3 of 8 saved by and returned by recall to agent apps' in lines
-    assert '  saving app unknown  4 saved memories' in lines
+    assert '   cite a source  6 of 40 saved (15%)' in lines
+    assert '  recall returns  12 saved memories in the last 30 days' in lines
+    assert '    between apps  3 of 8 returned to another agent app' in lines
+    # Memories with no recorded saving app are counted once, under Saved from.
+    assert not any('saving app unknown' in line for line in lines)
 
 
 def test_unreadable_return_counts_leave_the_totals_shown():
@@ -273,3 +281,22 @@ def test_before_setup_nothing_is_read(monkeypatch, capsys):
     monkeypatch.setattr(health, 'build_memory_health', lambda: pytest.fail('read before setup'))
     assert health.cmd_health(SimpleNamespace(json=False, verbose=False)) == exit_codes.FAILED
     assert NOT_SET_UP in capsys.readouterr().out
+
+
+def test_warnings_need_attention_and_notes_on_the_checks_stand_apart():
+    """Each warning sits under Needs attention and closes with its fix after its list; the notes on the
+    background checks need no action, so they have a group of their own, even with nothing to recheck."""
+    names = {**REPORT['code_references'], 'flagged_memories': 2, 'recently_missing': 1}
+    lines = _screen(_changed(code_references=names))
+    warning = next(i for i, line in enumerate(lines) if '2 memories with missing code references' in line)
+    fix = lines.index('    fix: ask your agent to inspect the flagged code references and check their claims')
+    assert lines.index('Needs attention') < warning < fix < lines.index('Checks')
+    listed = lines[warning + 1:fix]
+    assert listed[0].startswith('    mem_') and all(line.startswith('    ') for line in listed)
+    assert lines[lines.index('Checks') + 1].startswith('  · 1 code reference missing for under a day')
+
+    quiet = {'state': 'available', 'memories': [], 'counts': {**dict.fromkeys(REPORT['citations']['counts'], 0),
+                                                              'pending': 3}}
+    lines = _screen(_changed(citations=quiet))
+    assert 'Needs attention' not in lines
+    assert lines[lines.index('Checks') + 1] == '  · 3 citations not checked yet'

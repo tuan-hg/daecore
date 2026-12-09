@@ -88,26 +88,30 @@ def _work_list(items, total, *, verbose, stream, dot):
                        indent=4, stream=stream, copy=True)
 
 
-def _render_attention(citations, *, verbose: bool, stream, dot: str) -> int:
+def _citation_rows(citations, *, verbose: bool, stream, dot: str, problems: list, notes: list) -> int:
+    """The citation warning, with its work list and fix, and the note on citations not checked yet."""
     if citations['state'] == 'unavailable':
-        term.step('warn', 'Citations could not be checked', detail=citations['error'], stream=stream)
+        problems.append(lambda: term.step('warn', 'Citations could not be checked', detail=citations['error'],
+                                          stream=stream))
         return 0
     if citations['state'] != 'available':
         return 0
     counts = citations['counts']
     attention = counts['needs_rechecking']
     if attention:
-        term.section('Needs attention', stream=stream)
-        term.step('warn', f"{term.count(attention, 'citation')} to recheck",
-                  detail=_nonzero(((counts['changed'], 'with a changed source'),
-                                   (counts['gone'], 'with a removed source'),
-                                   (counts['unresolved'], 'with an unresolved source'),
-                                   (counts['moved'], 'with a moved source')), dot), stream=stream)
-        memories = citations['memories']
-        _work_list(memories, len(memories) + citations.get('more', 0), verbose=verbose, stream=stream, dot=dot)
-        term.fix_hint('ask your agent to recheck the citations Daecore flagged', stream=stream)
+        def citation_problem():
+            term.step('warn', f"{term.count(attention, 'citation')} to recheck",
+                      detail=_nonzero(((counts['changed'], 'with a changed source'),
+                                       (counts['gone'], 'with a removed source'),
+                                       (counts['unresolved'], 'with an unresolved source'),
+                                       (counts['moved'], 'with a moved source')), dot), stream=stream)
+            memories = citations['memories']
+            _work_list(memories, len(memories) + citations.get('more', 0), verbose=verbose, stream=stream, dot=dot)
+            term.fix_hint('ask your agent to recheck the citations Daecore flagged', stream=stream)
+        problems.append(citation_problem)
     if counts['pending']:
-        term.step('info', f"{term.count(counts['pending'], 'citation')} not checked yet", stream=stream)
+        notes.append(lambda: term.step('info', f"{term.count(counts['pending'], 'citation')} not checked yet",
+                                       stream=stream))
     return attention
 
 
@@ -141,55 +145,79 @@ def _render_creators(section, title: str, noun: str, label, *, stream, dot: str)
         term.step('info', f"{section['unknown']:,} saved without a recorded {noun}", stream=stream)
 
 
+def _code_reference_rows(names, *, verbose: bool, stream, dot: str, problems: list, notes: list) -> None:
+    """The missing-code-reference warning, with its work list and fix, and the notes on the checks behind it.
+
+    Only a flagged memory or an unreadable count needs attention; a code reference awaiting a check, one the
+    last check was inconclusive for, one out of view or one missing for under a day leaves its memory as good
+    as it was."""
+    def note(label, detail=None):
+        notes.append(lambda: term.step('info', label, detail=detail, stream=stream))
+
+    flagged = names.get('flagged_memories')
+    if names.get('published_at'):
+        note('Code references as of the published check', term.format_when(names['published_at']))
+    if names['state'] == 'unavailable':
+        problems.append(lambda: term.step('warn', 'Code reference count unavailable', detail=names['error'],
+                                          stream=stream))
+    elif flagged is None:
+        # An unreadable count could hide flagged memories, so it needs attention.
+        problems.append(lambda: term.step(
+            'warn', 'Code reference count unknown',
+            detail='Daecore checks code references in the background, and those checks could not be read',
+            stream=stream))
+    elif flagged:
+        def code_reference_problem():
+            term.step('warn', f"{term.count(flagged, 'memory', 'memories')} with missing code references",
+                      detail='Daecore saw these names after each memory was written, and no check of your projects '
+                             'has found them since; review whether each memory still holds', stream=stream)
+            _work_list(names['memories'], flagged, verbose=verbose, stream=stream, dot=dot)
+            term.fix_hint('ask your agent to inspect the flagged code references and check their claims',
+                          stream=stream)
+        problems.append(code_reference_problem)
+    elif names.get('complete') is False:
+        note('The first code reference check has yet to publish')
+    if names.get('recently_missing'):
+        note(f"{term.count(names['recently_missing'], 'code reference')} missing for under a day",
+             'a code reference flags its memory once it has been missing from every workspace for 24 hours')
+        if verbose:
+            notes.append(lambda: _render_countdowns(names.get('recently_missing_references') or (),
+                                                    stream=stream, dot=dot))
+    if names.get('awaiting_check'):
+        note(f"{term.count(names['awaiting_check'], 'code reference')} awaiting a check",
+             'no published check has reached them yet, as after the memory was saved or its text changed')
+    if names.get('inconclusive'):
+        note(f"{term.count(names['inconclusive'], 'code reference')} the last check was inconclusive for",
+             'a file being saved could hold them')
+    if names.get('out_of_view'):
+        note(f"{term.count(names['out_of_view'], 'code reference')} out of view",
+             'what the checks can see changed in a way that could hide them since they were last found')
+    if verbose and names.get('not_tracked'):
+        note(f"{term.count(names['not_tracked'], 'code reference')} not tracked",
+             'no registered workspace has ever held them')
+
+
 def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
     from daecore.cli.client_names import client_label, explain_same_app
 
     stream = stream or sys.stdout
     dot = term.glyph('·', stream)
     term.header('Memory health', stream=stream)
-    attention = _render_attention(report['citations'], verbose=verbose, stream=stream, dot=dot)
+    # Rows that need attention come first, each with its work list and fix; the notes on the background
+    # checks follow in their own group, since they need no action.
+    problems: list = []
+    notes: list = []
+    attention = _citation_rows(report['citations'], verbose=verbose, stream=stream, dot=dot, problems=problems,
+                               notes=notes)
     names = report['code_references']
     flagged = names.get('flagged_memories')
-    # Only a flagged memory or an unreadable count needs attention; a code
-    # reference awaiting a check, one the last check was inconclusive for, one out
-    # of view or one missing for under a day leaves its memory as good as it was.
     names_unknown = names['state'] == 'available' and flagged is None
-    if names.get('published_at'):
-        term.step('info', 'Code references as of the published check', detail=names['published_at'], stream=stream)
-    if names['state'] == 'unavailable':
-        term.step('warn', 'Code reference count unavailable', detail=names['error'], stream=stream)
-    elif flagged is None:
-        term.step('info', 'Code reference count unknown',
-                  detail='Daecore checks code references in the background, and those checks could not be read',
-                  stream=stream)
-    elif flagged:
-        term.step('warn', f"{term.count(flagged, 'memory', 'memories')} with missing code references",
-                  detail='Daecore saw these names after each memory was written, and no check of your projects '
-                         'has found them since; review whether each memory still holds',
-                  fix='ask your agent to inspect the flagged code references and check their claims', stream=stream)
-        _work_list(names['memories'], flagged, verbose=verbose, stream=stream, dot=dot)
-    elif names.get('complete') is False:
-        term.step('info', 'The first code reference check has yet to publish', stream=stream)
-    if names.get('recently_missing'):
-        term.step('info', f"{term.count(names['recently_missing'], 'code reference')} missing for under a day",
-                  detail='a code reference flags its memory once it has been missing from every workspace for 24 hours',
-                  stream=stream)
-        if verbose:
-            _render_countdowns(names.get('recently_missing_references') or (), stream=stream, dot=dot)
-    if names.get('awaiting_check'):
-        term.step('info', f"{term.count(names['awaiting_check'], 'code reference')} awaiting a check",
-                  detail='no published check has reached them yet, as after the memory was saved or its text '
-                         'changed', stream=stream)
-    if names.get('inconclusive'):
-        term.step('info', f"{term.count(names['inconclusive'], 'code reference')} the last check was inconclusive for",
-                  detail='a file being saved could hold them', stream=stream)
-    if names.get('out_of_view'):
-        term.step('info', f"{term.count(names['out_of_view'], 'code reference')} out of view",
-                  detail='what the checks can see changed in a way that could hide them since they were last found',
-                  stream=stream)
-    if verbose and names.get('not_tracked'):
-        term.step('info', f"{term.count(names['not_tracked'], 'code reference')} not tracked",
-                  detail='no registered workspace has ever held them', stream=stream)
+    _code_reference_rows(names, verbose=verbose, stream=stream, dot=dot, problems=problems, notes=notes)
+    for title, rows in (('Needs attention', problems), ('Checks', notes)):
+        if rows:
+            term.section(title, stream=stream)
+            for row in rows:
+                row()
 
     composition, returns = report['composition'], report['recall_returns']
     rows = []
@@ -205,14 +233,14 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
             rows.append(('cite a source', f"{composition['cited']:,} of {saved['current']:,} saved ({share}%)"))
     else:
         term.step('warn', 'Memory totals unavailable', detail=composition['error'], stream=stream)
-    if returns['state'] == 'available':
+    nothing_saved = composition['state'] == 'available' and not composition['saved']['current']
+    if returns['state'] == 'available' and not nothing_saved:
+        # Memories with no recorded saving app are counted once, under Saved from.
         shared = returns['shared']
-        rows.extend((
-            recent_returns_row(returns['returned_in_last_30_days']),
-            ('between apps', f"{shared['returned_to_another_app']:,} of {shared['saved_and_returned_to_agent_apps']:,} "
-             "saved by and returned by recall to agent apps"),
-            ('saving app unknown', term.count(shared['saving_app_unknown'], 'saved memory', 'saved memories')),
-        ))
+        rows.append(recent_returns_row(returns['returned_in_last_30_days']))
+        if shared['saved_and_returned_to_agent_apps']:
+            rows.append(('between apps', f"{shared['returned_to_another_app']:,} of "
+                         f"{shared['saved_and_returned_to_agent_apps']:,} returned to another agent app"))
     if rows:
         term.panel('Composition', rows, stream=stream)
     if returns['state'] != 'available':

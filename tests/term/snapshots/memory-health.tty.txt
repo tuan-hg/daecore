@@ -11,13 +11,17 @@ Needs attention
     … 1 more · daecore memory health -v for details
     fix: ask your agent to recheck the citations Daecore flagged
 
+Checks
+  · 2 code references missing for under a day
+    a code reference flags its memory once it has been missing from every
+    workspace for 24 hours
+
 Composition
-               saved  982
-        agent memory  266 · Claude Code 200 · Codex 66
-       cite a source  64 of 982 saved (7%)
-      recall returns  84 saved memories in the last 30 days
-        between apps  38 of 120 saved by and returned by recall to agent apps
-  saving app unknown  402 saved memories
+           saved  982
+    agent memory  266 · Claude Code 200 · Codex 66
+   cite a source  64 of 982 saved (7%)
+  recall returns  84 saved memories in the last 30 days
+    between apps  38 of 120 returned to another agent app
 
 Age of saved memories
    past week  ▮▯▯▯▯▯▯▯▯▯▯▯   12%  120
