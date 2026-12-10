@@ -330,7 +330,8 @@ def test_recent_activity_and_operational_state_are_read_only_views(world):
         state = await call('health', include=['citations'])
         assert state['content']['current_memories'] == 1
         assert 'archive' not in state
-        assert set(state['citations']) == {'needs_rechecking', 'gone', 'changed', 'unresolved', 'moved', 'pending', 'current', 'checked'}
+        # Nothing to recheck: the total shows, and no problem count does.
+        assert state['citations'] == {'needs_rechecking': 0}
         # Both reads left memory exactly as it was.
         assert len(world.store.list_events()) == before
 
