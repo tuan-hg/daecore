@@ -67,10 +67,29 @@ def reconcile_absence(config):
     return removed, cache
 
 
+def _labeling_service_snapshot():
+    """Give the newly restarted daemon time to prove its identity while it is busy."""
+    from daecore.daemon.status import build_snapshot
+    from daecore.daemon.trust import IDENTITY_PROOF_TIMEOUT_SEC
+
+    deadline = time.monotonic() + IDENTITY_PROOF_TIMEOUT_SEC
+    snapshot = build_snapshot()
+    while not snapshot.get('alive'):
+        reason = snapshot.get('health_error')
+        awaiting_proof = reason == 'daemon_credential_unproven' or (not reason and snapshot.get('starting'))
+        if not awaiting_proof:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(1, remaining))
+        snapshot = build_snapshot()
+    return snapshot
+
+
 def wait_for_labels(config) -> int:
     """Observe the daemon's committed progress; interrupting this observer leaves labeling running."""
     from daecore.daemon.labeler import Labeler, LabelingDeferred, LabelingUnavailable
-    from daecore.daemon.status import build_snapshot
     from daecore.memory.store import MemoryStore
 
     try:
@@ -108,7 +127,7 @@ def wait_for_labels(config) -> int:
                         term.step('warn', 'Labeling paused', detail='Daecore is not running',
                                   fix='daecore restart', stream=sys.stderr)
                     return exit_codes.PARTIAL
-                snapshot = build_snapshot()
+                snapshot = _labeling_service_snapshot()
                 if snapshot.get('alive'):
                     time.sleep(1)
     except KeyboardInterrupt:

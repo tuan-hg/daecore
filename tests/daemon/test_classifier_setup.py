@@ -162,12 +162,16 @@ def test_a_disabled_install_defers_the_daemon_restart(transition, monkeypatch):
 def _observing(monkeypatch, config, alive):
     """The real observer over one owed memory, with each status probe answered from `alive`."""
     with closing(MemoryStore(config)) as store:
-        store.remember('Waiting for the installed worker.')
+        record = store.remember('Waiting for the installed worker.').record
     choice.publish_installation(True)
     monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
     probes = iter(alive)
     monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {'alive': next(probes)})
-    monkeypatch.setattr(setup.time, 'sleep', lambda _seconds: None)
+    clock = [0.0]
+    def advance(seconds):
+        clock[0] += seconds
+    monkeypatch.setattr(setup, 'time', SimpleNamespace(monotonic=lambda: clock[0], sleep=advance))
+    return record
 
 
 def test_daecore_stopping_ends_the_observer_with_a_partial_result(transition, monkeypatch, capsys):
@@ -194,17 +198,43 @@ def test_final_labels_committed_during_the_health_probe_count_as_complete(transi
     assert 'all current text is labeled' in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(('snapshot', 'expected'), [
-    ({'pid': 123, 'health_error': 'daemon_credential_unproven'}, 'daemon_credential_unproven'),
-    ({'starting': True}, 'Daecore is starting'),
+@pytest.mark.parametrize(('snapshot', 'expected', 'retry'), [
+    ({'pid': 123, 'health_error': 'daemon_credential_unproven'}, 'daemon_credential_unproven', True),
+    ({'starting': True}, 'Daecore is starting', True),
+    ({'starting': True, 'health_error': 'daemon_identity_mismatch'}, 'daemon_identity_mismatch', False),
 ])
-def test_an_unverified_daemon_is_reported_as_unverified(transition, monkeypatch, capsys, snapshot, expected):
+def test_an_unverified_daemon_is_reported_as_unverified(transition, monkeypatch, capsys, snapshot, expected, retry):
+    from daecore.daemon.trust import IDENTITY_PROOF_TIMEOUT_SEC
+
     config, _ = transition
     _observing(monkeypatch, config, [])
-    monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {'alive': False, **snapshot})
+    attempts = []
+    def unavailable():
+        attempts.append(setup.time.monotonic())
+        assert len(attempts) == 1 or attempts[-2] < IDENTITY_PROOF_TIMEOUT_SEC
+        return {'alive': False, **snapshot}
+    monkeypatch.setattr('daecore.daemon.status.build_snapshot', unavailable)
     assert _observe_labels(config) == exit_codes.PARTIAL
+    assert attempts[-1] == (IDENTITY_PROOF_TIMEOUT_SEC if retry else 0)
     message = capsys.readouterr().err
     assert expected in message and 'not running' not in message
+
+
+def test_labeling_can_finish_after_an_inconclusive_health_probe(transition, monkeypatch, capsys):
+    config, _ = transition
+    record = _observing(monkeypatch, config, [])
+    with closing(MemoryStore(config, create=False)) as writer:
+        probes = iter([False, True])
+
+        def probe():
+            if next(probes):
+                put_label(writer, record, label())
+                return {'alive': True}
+            return {'alive': False, 'health_error': 'daemon_credential_unproven'}
+
+        monkeypatch.setattr('daecore.daemon.status.build_snapshot', probe)
+        assert _observe_labels(config) == exit_codes.OK
+    assert 'all current text is labeled' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('readable_after_wait', [True, False])

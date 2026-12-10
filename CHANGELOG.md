@@ -43,7 +43,7 @@ a breaking change can ship in any of them and is listed first, under Breaking.
 - On macOS, two Daecore processes creating the same lock file at once no longer fail one of them with a missing-file error.
 - Setup and update now try a model download again when the network drops for a moment, instead of failing at once.
 - Setup now repeats its final checks once if the memory store changes or a check detects that its inputs changed.
-- Classifier installation now counts labels saved during its final health check and reports why progress stopped if work remains.
+- Classifier installation now gives a busy service time to answer its health check and counts labels saved while it waits.
 - Setup's model check now waits for free memory and tries again, instead of failing setup.
 - The service now starts on Windows without a minutes-long stall, or fails within seconds with the reason when Windows does not answer.
 - The service now waits for free memory when it starts, instead of failing until it is restarted.
