@@ -201,6 +201,11 @@ discovering it. CI runs it again on every push.
   phase is split by test file across four machines
   (`--phases main --shard K/4`), and the `perf` phase runs on a fifth. A system
   joins once its whole suite has passed twice in a row on a hosted runner.
+- The one-line installers, `install.sh` on Linux and macOS and `install.ps1` on
+  Windows, each run for a new account with no uv: the installer installs uv,
+  then Daecore, and a new terminal finds the `daecore` command. GitHub serves
+  the scripts from `main`, and they install the newest Daecore on PyPI, so this
+  check proves what a user's run does rather than this commit's build.
 
 **Which compiled core the jobs install** depends on whether the commit's core
 is a released one. `python scripts/lock_runtime.py --core-state` prints the

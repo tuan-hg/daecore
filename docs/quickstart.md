@@ -24,8 +24,23 @@ Retrieval and model inference run on your machine. Connected agents receive the 
 
 ## 1. Choose an installer
 
-Use uv unless pipx is already part of your setup; uv works even on a machine
-without Python. On Windows, install it in PowerShell with
+The one-line installer installs uv if it is missing, installs Daecore with uv
+and puts the `daecore` command on your PATH. On macOS or Linux:
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/tuan-hg/daecore/main/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/tuan-hg/daecore/main/install.ps1 | iex"
+```
+
+Then open a new terminal and continue with `daecore setup` in step 2.
+
+To install it yourself, use uv unless pipx is already part of your setup; uv
+works even on a machine without Python. On Windows, install it in PowerShell with
 [WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
 
 ```powershell
@@ -70,7 +85,8 @@ methods and PATH problems.
 
 ## 2. Install the release and run setup
 
-Setup works from any directory. With uv:
+Setup works from any directory. If you used the one-line installer, Daecore is
+installed already; run only `daecore setup`. With uv:
 
 ```bash
 uv tool install daecore

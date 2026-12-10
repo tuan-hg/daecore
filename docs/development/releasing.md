@@ -195,9 +195,12 @@ uninstall. Then it rehearses on TestPyPI. Continue when it succeeds.
 - **The rehearsed build expired.** A release must follow its rehearsal within 90
   days; after that, rehearse a new version.
 - **A published version is broken.** Nothing published is deleted: yank the
-  version on PyPI and fix forward with the next number. A published core may
-  stand alone without a Daecore release that uses it. Restoring data uses
-  checkpoints, never a package downgrade.
+  version on PyPI and fix forward with the next number. Yank first: every push
+  runs the one-line installers, which install the newest Daecore on PyPI, so a
+  version that cannot be installed or started fails `ci-gate` until it is
+  yanked, and the fix cannot pass the release gate before then. A published
+  core may stand alone without a Daecore release that uses it. Restoring data
+  uses checkpoints, never a package downgrade.
 
 ## Related pages
 

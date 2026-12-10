@@ -91,46 +91,53 @@ English-focused.
 
 ## Get started
 
-Daecore is tested on Windows, macOS and Linux. Install it with **uv**, which
-fetches a suitable Python if you have none, then run setup:
-
-<details open>
-<summary><strong>Install uv on Windows</strong></summary>
-
-Open PowerShell and install uv with
-[WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
-
-```powershell
-winget install --exact --id astral-sh.uv
-```
-
-Open a new terminal and check that `uv --version` prints a version. The
-[uv installation guide](https://docs.astral.sh/uv/getting-started/installation/)
-has alternatives when WinGet is unavailable.
-
-</details>
-
-<details open>
-<summary><strong>Install uv on macOS or Linux</strong></summary>
-
-Install uv with its standalone installer, or with `brew install uv` if you use
-Homebrew:
+Daecore is tested on Windows, macOS and Linux. Install it with one command, then
+run setup. On macOS or Linux:
 
 ```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
+curl -LsSf https://raw.githubusercontent.com/tuan-hg/daecore/main/install.sh | sh
 ```
 
-Open a new terminal and check that `uv --version` prints a version.
+On Windows, in PowerShell:
 
-</details>
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/tuan-hg/daecore/main/install.ps1 | iex"
+```
+
+The installer installs [uv](https://docs.astral.sh/uv/) if it is missing,
+installs Daecore with uv and puts the `daecore` command on your PATH. Then open
+a new terminal and run setup:
+
+```bash
+daecore setup
+```
+
+<details open>
+<summary><strong>Install it yourself instead</strong></summary>
+
+No uv yet? Get it with your package manager or its own installer:
+
+```bash
+brew install uv   # macOS or Linux, with Homebrew
+```
+
+```powershell
+winget install --exact --id astral-sh.uv   # Windows
+```
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh   # macOS or Linux
+```
+
+Then install Daecore with uv; if `daecore` is not found afterwards, run
+`uv tool update-shell`:
 
 ```bash
 uv tool install daecore
 daecore setup
 ```
 
-<details open>
-<summary><strong>Use pipx instead</strong></summary>
+Or with pipx; if `daecore` is not found afterwards, run `pipx ensurepath`:
 
 ```bash
 pipx install daecore

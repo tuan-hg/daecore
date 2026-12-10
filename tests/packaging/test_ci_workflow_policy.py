@@ -395,7 +395,10 @@ def test_every_push_tests_every_platform_and_the_whole_suite(test_workflow) -> N
     assert test_workflow['on']['schedule'] == [{'cron': '0 6 * * 1'}]
     assert not (WORKFLOWS / 'full-suite.yml').exists(), 'the whole suite runs in the per-push workflow'
     jobs = test_workflow['jobs']
-    assert set(jobs) == {'core-build', 'locked-core', 'preflight', 'suite', 'package', 'release-checks', 'ci-gate'}
+    assert set(jobs) == {
+        'core-build', 'locked-core', 'preflight', 'suite', 'package', 'release-checks', 'install-script', 'ci-gate',
+    }
+    assert jobs['install-script']['strategy']['matrix']['os'] == SUITE_PLATFORMS
     suite = jobs['suite']
     assert suite['runs-on'] == '${{ matrix.os }}'
     assert suite['strategy']['fail-fast'] is False
@@ -405,7 +408,7 @@ def test_every_push_tests_every_platform_and_the_whole_suite(test_workflow) -> N
     ]
     assert '--workers "$WORKERS" ${{ matrix.arguments }}' in _runs(test_workflow, 'suite')
     for name, job in jobs.items():
-        if 'uses' in job or name == 'suite':
+        if 'uses' in job or name in {'suite', 'install-script'}:
             continue
         assert job['runs-on'] == 'ubuntu-latest', name
         assert 'strategy' not in job, name
@@ -434,8 +437,8 @@ def test_ci_proves_the_python_every_installation_runs_on(test_workflow, release_
     assert f'--managed-python --python {DEFAULT_PYTHON}' in _runs(test_workflow, 'suite')
     pinned = (REPO / 'src/daecore/_release/python-version').read_text(encoding='utf-8').strip()
     assert pinned.rpartition('.')[0] == DEFAULT_PYTHON
-    for guide in ('README.md', 'docs/quickstart.md'):
-        assert f'--python {DEFAULT_PYTHON}' in (REPO / guide).read_text(encoding='utf-8')
+    for guide in ('README.md', 'docs/quickstart.md', 'install.sh', 'install.ps1'):
+        assert f'--python {DEFAULT_PYTHON}' in (REPO / guide).read_text(encoding='utf-8'), guide
 
 
 def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_workflow) -> None:
@@ -450,6 +453,7 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
         'locked-core': {'preflight'},
         'suite': {'preflight', 'core-build', 'locked-core'},
         'release-checks': {'preflight', 'package', 'core-build', 'locked-core'},
+        'install-script': {'preflight'},
     }
     coupled = {
         name: set([job['needs']] if isinstance(job['needs'], str) else job['needs'])
@@ -458,7 +462,7 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
     }
     assert coupled == allowed, coupled
     selected = "!cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full'"
-    for name in ('core-build', 'package', 'suite'):
+    for name in ('core-build', 'package', 'suite', 'install-script'):
         assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + ' }}'
     # Each condition holds a status function, so the job that gathers the locked
     # core may be skipped without skipping the jobs that name it.

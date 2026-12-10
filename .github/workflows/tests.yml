@@ -27,6 +27,9 @@ name: tests
 #               everywhere, and on the runtime's Python the locked list, the
 #               compiled core and the document decoders. A release candidate
 #               calls the same file.
+#   install-script  the one-line installers, install.sh on Linux and macOS and
+#               install.ps1 on Windows, run for a new account with no uv. They
+#               install the newest Daecore on PyPI, as a user's run does.
 #
 # The compiled core the test and install jobs use follows the core's state,
 # which scripts/lock_runtime.py decides and preflight reports. When core.lock
@@ -366,13 +369,83 @@ jobs:
       core: ${{ needs.preflight.outputs.core }}
       clean-setup: ${{ inputs.clean_setup == true }}
 
+  install-script:
+    name: install script (${{ matrix.os }})
+    # The one-line installers the README gives, run as a new account runs them:
+    # no uv and no Daecore, so each installs both from the internet. GitHub
+    # serves the scripts from main, and they install the newest Daecore on PyPI,
+    # not this commit's build.
+    needs: preflight
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: The macOS and Linux installer works for a new account
+        if: runner.os != 'Windows'
+        run: |
+          home="$RUNNER_TEMP/home"
+          mkdir "$home"
+          # The shell a new terminal starts reads the file the installer edits:
+          # ~/.bashrc for bash on Linux, ~/.zshenv for zsh on macOS.
+          if [ "$RUNNER_OS" = macOS ]; then login=/bin/zsh; else login=/bin/bash; fi
+          account() { env -i HOME="$home" PATH=/usr/bin:/bin SHELL="$login" "$@"; }
+          if account sh -c 'command -v uv'; then
+            echo 'This runner has uv on its system PATH, so the installer would not install it.'
+            exit 1
+          fi
+          # From standard input, as `curl ... | sh` runs it.
+          account sh < install.sh
+          "$home/.local/bin/daecore" --version
+          if ! again=$(account "$login" -ic 'command -v daecore && sh < install.sh' 2>&1); then
+            printf '%s\n' "$again"
+            echo 'A new terminal does not find the daecore command.'
+            exit 1
+          fi
+          printf '%s\n' "$again"
+          case "$again" in
+            *'Daecore is already installed'*) ;;
+            *) echo 'The installer did not stop for the Daecore it installed.'; exit 1 ;;
+          esac
+      - name: The Windows installer works for a new account
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Windows' own folders only: no uv, pipx or Daecore on PATH.
+          $system = @("$env:SystemRoot\System32", $env:SystemRoot, "$env:SystemRoot\System32\Wbem",
+                      "$env:SystemRoot\System32\WindowsPowerShell\v1.0") -join ';'
+          $bin = Join-Path $env:USERPROFILE '.local\bin'
+          if (Test-Path -LiteralPath (Join-Path $bin 'uv.exe')) { throw "This runner already has uv in $bin." }
+          # As `irm ... | iex` runs it: the script's text, in Windows PowerShell.
+          $run = 'Get-Content -Raw install.ps1 | Invoke-Expression'
+          $env:PATH = $system
+          powershell -NoProfile -ExecutionPolicy ByPass -Command $run
+          if ($LASTEXITCODE -ne 0) { throw "The installer exited with $LASTEXITCODE." }
+          & (Join-Path $bin 'daecore.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'The installed daecore command does not start.' }
+          # A new terminal reads the user PATH that the installer saved.
+          $saved = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
+          if (-not ($saved | Where-Object { $_.TrimEnd('\') -ieq $bin.TrimEnd('\') })) {
+            throw "The user PATH does not name $bin."
+          }
+          $env:PATH = "$system;$bin"
+          $again = powershell -NoProfile -ExecutionPolicy ByPass -Command $run | Out-String
+          $again
+          if ($LASTEXITCODE -ne 0 -or $again -notmatch 'Daecore is already installed') {
+            throw 'The installer did not stop for the Daecore it installed.'
+          }
+
   ci-gate:
     name: ci-gate
     # The one stable required check. `always()` so it still runs when an
     # upstream job fails. Only jobs deliberately omitted by the selected tier
     # or core may report skipped; every required job must succeed.
     if: always()
-    needs: [core-build, locked-core, preflight, suite, package, release-checks]
+    needs: [core-build, locked-core, preflight, suite, package, release-checks, install-script]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
