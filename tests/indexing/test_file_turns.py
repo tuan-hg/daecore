@@ -90,6 +90,58 @@ def test_folder_moves_before_one_tick_request_one_whole_workspace_comparison(tmp
         assert work.workspace().membership_epoch == after.membership_epoch
 
 
+def test_only_folders_a_walk_can_enter_request_a_comparison(tmp_path, monkeypatch):
+    import json
+
+    from watchdog.events import DirCreatedEvent, DirDeletedEvent, DirMovedEvent
+    from watchdog.observers.api import BaseObserver, EventEmitter
+
+    from daecore import file_watch
+    from daecore.observability import query_log
+
+    class ManualEmitter(EventEmitter):
+        def queue_events(self, timeout):
+            self.stopped_event.wait()
+
+    observer = BaseObserver(ManualEmitter)
+    schedule = mock.Mock(wraps=observer.schedule)
+    monkeypatch.setattr(observer, 'schedule', schedule)
+    monkeypatch.setattr(file_watch, 'create_observer', lambda on_lost=None: observer)
+    monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
+    reports = '[[workspace."ws-a".sources]]\nname = "reports"\npath = "build/reports"\nfiles = ["*"]\n'
+    work = _Workspace(tmp_path, {'anchor.md': _NOTE, '.gitignore': b'/build/\n'}, git=True,
+                      stanza=_DISCOVERY + reports)
+    build = work.root / 'build'
+    with ServingContext(work.config) as serving:
+        watchers = serving.watchers
+        watchers.start_corpus()
+        handler = schedule.call_args.args[0]
+        assert watchers.reconcile_documents('startup') == {'ws-a': 'complete'}
+        first = work.workspace().sweep_requested
+        # Build output the ignore file excludes, and the repository's own folder: nothing below them is taken.
+        for event in (DirCreatedEvent(str(build / 'out')), DirDeletedEvent(str(build / 'out')),
+                      DirMovedEvent(str(build / 'a'), str(build / 'b')),
+                      DirCreatedEvent(str(work.root / '.git' / 'objects' / 'ab'))):
+            handler.dispatch(event)
+        assert work.workspace().sweep_requested == first
+        # A declaration selects below `build` and inside `build/reports`, and a move can leave the ignored folder.
+        for event in (DirCreatedEvent(str(build / 'reports' / 'q1')), DirCreatedEvent(str(build)),
+                      DirMovedEvent(str(build / 'c'), str(work.root / 'docs')),
+                      DirDeletedEvent(str(work.root / 'notes'))):
+            handler.dispatch(event)
+        assert work.workspace().sweep_requested == first + 4
+        # A rescan the index cannot record yet names what asked for it.
+        monkeypatch.setattr(serving.file_turns, 'request', lambda _config, _reason: 'deferred')
+        handler.dispatch(DirDeletedEvent(str(work.root / 'notes')))
+        handed = []
+        watchers.reconcile_corpus(on_available=handed.append)
+        assert handed == ['ws-a']
+        events = query_log.reindex_log_path()
+        queued = [row for line in events.read_text(encoding='utf-8').splitlines()
+                  if (row := json.loads(line))['kind'] == 'config_rebuild_queued']
+        assert queued[-1]['trigger'] == 'folder-changed'
+
+
 @pytest.mark.parametrize('route', ['watcher', 'delete-create', 'sync', 'marked-then-sync'])
 @pytest.mark.parametrize('lane', ['declared', 'discovered'])
 @pytest.mark.parametrize(('old_name', 'new_name'), [('guide.md', 'Guide.md'), ('Guide.md', 'guide.md')])

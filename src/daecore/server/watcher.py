@@ -37,6 +37,14 @@ _SKIPPED_SHOWN = 20
 _NATIVE_RETIRE_RETRY_SECONDS = 30.0
 # Retries of a newly watched root's failed catch-up sweep before the next start.
 _NEW_ROOT_SWEEP_RETRIES = 3
+# What asks for a workspace rescan, as its log line names it; the key is the
+# `config_rebuild_queued` event's trigger.
+_RESCAN_CAUSES = {
+    'ignore-files': 'ignore files of workspace {scope} changed',
+    'folder-changed': 'a folder in workspace {scope} changed',
+    'events-lost': 'the system dropped file events in workspace {scope}',
+    'queue-overflow': 'workspace {scope} had more changes than its queue holds',
+}
 
 
 class WatcherService:
@@ -75,10 +83,10 @@ class WatcherService:
         self._registry_memo = None
         self._native_routes_memo = None
         self._workspace_lifecycle = None
-        # Workspaces whose repository ignore files changed: each is re-checked by
-        # an ordinary rebuild, as after a configuration edit, once the
-        # maintenance tick hands it to the configuration observer.
-        self._ignore_rescans: set[str] = set()
+        # Workspaces owed a rescan, each with what asked for it (see _RESCAN_CAUSES):
+        # each is re-checked by an ordinary rebuild, as after a configuration edit,
+        # once the maintenance tick hands it to the configuration observer.
+        self._rescans: dict[str, str] = {}
         self._rescan_lock = threading.Lock()
 
 
@@ -175,16 +183,16 @@ class WatcherService:
         # made before then waits here for it.
         if on_available is not None:
             with self._rescan_lock:
-                rescans = sorted(self._ignore_rescans)
-            for scope in rescans:
+                rescans = sorted(self._rescans.items())
+            for scope, trigger in rescans:
                 try:
                     on_available(scope)
                 except Exception:  # noqa: BLE001 - the request stays pending; the next tick retries
                     return
                 with self._rescan_lock:
-                    self._ignore_rescans.discard(scope)
+                    self._rescans.pop(scope, None)
                 watch_events.append_reindex_event({
-                    'kind': 'config_rebuild_queued', 'scope': scope, 'trigger': 'ignore-files',
+                    'kind': 'config_rebuild_queued', 'scope': scope, 'trigger': trigger,
                 })
 
     def _deliver_replays(self, owed) -> None:
@@ -490,16 +498,16 @@ class WatcherService:
             with background_mutation_unit('live-reindex-watcher', trace_routine_lifecycle=False) as admitted:
                 if admitted:
                     self._serving.file_turns.request(match_cfg, 'ignore files changed')
-            self._request_ignore_rescan(match_cfg, str(path))
+            self._request_rescan(match_cfg, 'ignore-files', str(path))
 
-    def _request_ignore_rescan(self, config: Config, detail: str) -> None:
+    def _request_rescan(self, config: Config, trigger: str, detail: str) -> None:
         scope = str(config.workspace_id)
         with self._rescan_lock:
-            new = scope not in self._ignore_rescans
-            self._ignore_rescans.add(scope)
+            new = scope not in self._rescans
+            self._rescans[scope] = trigger
         if new:
             stderr_note(
-                f'daecore live-reindex: ignore files of workspace {scope} changed; '
+                f'daecore live-reindex: {_RESCAN_CAUSES[trigger].format(scope=scope)}; '
                 f'rescanning it in the background ({detail})'
             )
 
@@ -537,7 +545,7 @@ class WatcherService:
     def _make_watcher_handler(self):
         return watch_events.make_handler(
             accept=self._accept_corpus_event, accept_deleted=self._accept_corpus_deletion,
-            enqueue=self._enqueue_event, folder_changed=self._files_lost,
+            enqueue=self._enqueue_event, folder_changed=self._folder_changed,
         )
 
 
@@ -690,8 +698,19 @@ class WatcherService:
                     watch_events._queue_error('corpus-sweep', scope, exc)
         return outcomes
 
-    def _files_lost(self, path):
-        """Record the lost coverage even when there is no following file event."""
+    def _folder_changed(self, path):
+        """A folder was created, deleted or moved: files below it came or went without events."""
+        self._files_lost(path, 'folder-changed')
+
+    def _events_lost(self, path):
+        """The system dropped events under a watched root."""
+        self._files_lost(path, 'events-lost')
+
+    def _files_lost(self, path, trigger: str):
+        """Record the lost coverage even when there is no following file event.
+
+        A folder no walk enters, such as build output the ignore files exclude, loses nothing.
+        """
         from daecore.daemon.quiescence import background_mutation_unit
 
         if not watch_routing._automatic_sync_enabled() or self._lifecycle_stopping.is_set():
@@ -700,10 +719,12 @@ class WatcherService:
             if not (watch_routing._lexically_within_or_equal(path, config.repo_root)
                     or watch_routing._lexically_within_or_equal(config.repo_root, path)):
                 continue
+            if not watch_routing.folder_event_matters(config, path):
+                continue
             with background_mutation_unit('live-reindex-watcher', trace_routine_lifecycle=False) as admitted:
                 if admitted and self._serving.file_turns.request(config, 'watch coverage lost') == 'owed':
                     continue
-            self._request_ignore_rescan(config, 'watch coverage lost')
+            self._request_rescan(config, trigger, str(path))
 
     def start_native(self) -> None:
         """Boot native-memory reconciliation: one startup pass, then a daily loop.
@@ -807,7 +828,7 @@ class WatcherService:
             )
             return
         return ObserverPlan(config, specs, self._make_watcher_handler,
-                            lambda: self._empty_corpus_start(entries), on_lost=self._files_lost)
+                            lambda: self._empty_corpus_start(entries), on_lost=self._events_lost)
 
     def _empty_corpus_start(self, entries):
         wait = self._corpus_wait

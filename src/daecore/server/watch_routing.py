@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import threading
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from daecore import exception_text
 from daecore.config import Config
@@ -108,6 +108,22 @@ def is_ignore_file_event(path: Path) -> bool:
     )
 
 
+def discovery_enters(config: Config, folder: str) -> bool:
+    """Whether the discovery walk enters ``folder``, given relative to the workspace root.
+
+    The walk enters every folder from the root down except an intrinsic one such as `.git`
+    and one the ignore layers exclude, and none while discovery is switched off.
+    """
+    from daecore.eligibility import enters_intrinsic
+
+    if not config.discovery.enabled:
+        return False
+    if folder in ('', '.'):
+        return True
+    return not (enters_intrinsic(PurePosixPath(folder).parts)
+                or _config_ignore_rules(config).is_ignored(folder, is_dir=True))
+
+
 def ignore_file_matters(config: Config, path: Path) -> bool:
     """Whether a changed ignore file can change what discovery offers.
 
@@ -116,10 +132,38 @@ def ignore_file_matters(config: Config, path: Path) -> bool:
     """
     if os.path.normcase(path.name) != '.gitignore':
         return True
-    folder = logical_relative_path(path.parent, config.repo_root)
-    if folder in ('', '.'):
+    return discovery_enters(config, logical_relative_path(path.parent, config.repo_root))
+
+
+def folder_event_matters(config: Config, folder: str | Path) -> bool:
+    """Whether a change to ``folder`` can change which files the workspace takes.
+
+    Only a folder strictly inside the workspace that no walk enters cannot: an intrinsic
+    folder, or one discovery does not enter where no declaration selects anything at or
+    below it. A declaration ignores the ignore layers, so both directions count. A folder
+    that cannot be judged counts, so the workspace is compared rather than a change missed.
+    """
+    from daecore.eligibility import enters_intrinsic, within_declaration
+
+    root, path = Path(config.repo_root), Path(folder)
+    if not _lexically_within_or_equal(path, root) or _lexically_within_or_equal(root, path):
         return True
-    return not _config_ignore_rules(config).is_ignored(folder, is_dir=True)
+    try:
+        relative = logical_relative_path(path, root)
+        if enters_intrinsic(PurePosixPath(relative).parts):
+            return False
+        if discovery_enters(config, relative):
+            return True
+        for source in getattr(config, 'sources', ()):
+            if getattr(source, 'origin', 'declared') == 'discovered':
+                continue
+            anchor = Path(source.path).expanduser()
+            if within_declaration(source.path, root, path) or within_declaration(
+                    str(path), root, anchor if anchor.is_absolute() else root / anchor):
+                return True
+        return False
+    except Exception:  # noqa: BLE001 - a folder that cannot be judged is compared, never skipped
+        return True
 
 
 def _root_key(root) -> str:

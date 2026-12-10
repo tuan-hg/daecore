@@ -45,7 +45,8 @@ from daecore.ignore_policy import IgnoreRules, PatternList, WorkspaceIgnore, wor
 _INTRINSIC_KEYS = frozenset(os.path.normcase(name) for name in INTRINSIC_SKIP_DIRS)
 
 
-def _enters_intrinsic(parts: Iterable[str]) -> bool:
+def enters_intrinsic(parts: Iterable[str]) -> bool:
+    """Whether a path through these folder names enters one no walk enters, such as `.git`."""
     return any(os.path.normcase(part) in _INTRINSIC_KEYS for part in parts)
 
 
@@ -414,7 +415,7 @@ class DeclaredWalk:
             raise InterruptedError('declared source visit cancelled')
         contained = _ensure_within_repo(path, self.repo_root)
         rel_parts = PurePosixPath(logical_relative_path(contained, self.repo_root)).parts
-        if not _enters_intrinsic(rel_parts[:-1]):
+        if not enters_intrinsic(rel_parts[:-1]):
             self.take(path)
 
     def finish(self, outcome: WalkOutcome | None, *, allow_partial: bool = False) -> TraversalReport | None:
@@ -488,7 +489,7 @@ def selected_by(source_path: str, files: Sequence[str], repo_root: Path, spellin
         rel_parts = PurePosixPath(logical_relative_path(contained, repo_root)).parts
     except (OSError, ValueError):
         return False
-    if _enters_intrinsic(rel_parts[:-1]):
+    if enters_intrinsic(rel_parts[:-1]):
         return False
     if not files:
         return spelling == ''
@@ -634,7 +635,7 @@ def _member_paths(visited: Iterable[Path], root: Path, resolve: Callable[[Path],
     """All safe spellings visited by this declaration, including two links to the same member."""
     for path in visited:
         target = _contained(path, resolve(path), root)
-        if not _enters_intrinsic(target.relative_to(root).parts[:-1]):
+        if not enters_intrinsic(target.relative_to(root).parts[:-1]):
             yield usable_path(target), path
 
 
@@ -1007,7 +1008,7 @@ class SurveyWalk:
                                 _contained(path, seen.target, self.root)
                             if walk.kind == 'file':
                                 _reject_intrinsic_source_anchor(PurePosixPath(key))
-                            elif _enters_intrinsic(PurePosixPath(key).parts[:-1]):
+                            elif enters_intrinsic(PurePosixPath(key).parts[:-1]):
                                 continue
                         except ValueError as exc:
                             if strict:
@@ -1133,7 +1134,8 @@ def survey_workspace(
 __all__ = [
     'DeclaredWalk', 'DiscoveredFile', 'ExcludedPath', 'Observed', 'Ownership', 'PathVerdict', 'Survey', 'SurveyWalk',
     'UnresolvedClaim',
-    'below_failed_listing', 'consider_discovered', 'decide_path', 'discovery_suffix', 'expand_paths',
+    'below_failed_listing', 'consider_discovered', 'decide_path', 'discovery_suffix', 'enters_intrinsic',
+    'expand_paths',
     'file_exclusion', 'selected_by',
     'survey_workspace', 'visit_source_files', 'walk_discovered', 'within_declaration',
 ]

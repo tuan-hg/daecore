@@ -231,7 +231,7 @@ class WatchQueues:
         watch_events._on_corpus_queue_overflow(scope, dropped)
         config = self._watcher._workspace_config_map().get(scope)
         if config is not None:
-            self._watcher._files_lost(config.repo_root)
+            self._watcher._files_lost(config.repo_root, 'queue-overflow')
 
     def native_queue(self, config: Config):
         from daecore.server.change_queue import CoalescingChangeQueue
