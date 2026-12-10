@@ -318,7 +318,7 @@ def _service(packet: dict, notices: list, *, offer_cleanup: bool):
         readiness['index'] = ('building' if get_context().index_build_in_progress()
                               else 'ready' if profile.exists else 'missing')
         if index_fault is None and profile.exists and (
-                profile.schema_version != str(schema.SCHEMA_VERSION) or profile.corpus_chunk_count is None):
+                profile.schema_version != str(schema.SCHEMA_VERSION) or not profile.corpus_columns):
             readiness['index'] = 'unavailable'
             notices.append({'code': 'index_schema_mismatch', 'message': 'The index needs rebuilding for the current runtime.',
                             'action': 'Run daecore refresh --all.'})

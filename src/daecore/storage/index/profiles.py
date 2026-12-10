@@ -201,10 +201,9 @@ class IndexProfile:
     schema_version: str | None
     indexed_at: str | None
     last_index_duration_ms: str | None
-    source_counts: dict[str, int]
-    # Current source passages: no projected memories or retired passages; unknown on
-    # unsupported layouts.
-    corpus_chunk_count: int | None
+    # Whether the passages table has the columns that set source passages apart from
+    # projected memories and retired passages; an older layout lacks them.
+    corpus_columns: bool
     # When the pointer that published this generation was installed — i.e. the
     # last atomic flip, not when the generation FILE was written. ``None`` for
     # an unactivated base database that has never been published as a generation.
@@ -488,27 +487,6 @@ def get_workspace_chunk_counts(conn: sqlite3.Connection) -> dict[str, int]:
     )}
 
 
-def get_chunk_counts_by_source(conn: sqlite3.Connection) -> dict[str, int]:
-    """Return ``{source_name: chunk_count}`` for every source in the index.
-
-    Consolidates the inline ``SELECT source, COUNT(*) FROM chunks
-    GROUP BY source`` pattern that appeared across CLI ``stats``,
-    doctor source-quality, and server inventory. Callers sort the result
-    themselves; this helper does not impose an order.
-    """
-    rows = conn.execute(
-        'SELECT source, COUNT(*) AS n FROM chunks GROUP BY source'
-    ).fetchall()
-    out: dict[str, int] = {}
-    for row in rows:
-        # Tolerate both Row and tuple result shapes — some callers wrap
-        # connections with row_factory, others do not.
-        name = row[0] if not hasattr(row, 'keys') else row['source']
-        count = row[1] if not hasattr(row, 'keys') else row['n']
-        out[str(name)] = int(count)
-    return out
-
-
 def read_index_profile(
     index_path: str | Path,
     *,
@@ -541,8 +519,7 @@ def read_index_profile(
             schema_version=None,
             indexed_at=None,
             last_index_duration_ms=None,
-            source_counts={},
-            corpus_chunk_count=0,
+            corpus_columns=False,
             pointer_created_at=pointer_created_at,
         )
     # Metadata needs the current committed WAL snapshot, but no payload
@@ -553,11 +530,6 @@ def read_index_profile(
     try:
         conn.execute('BEGIN')
         columns = {row[1] for row in conn.execute('PRAGMA table_info(chunks)')}
-        # Current source passages, retired ones left out;
-        # health narrows them to the workspaces recall serves.
-        corpus_count = (int(conn.execute(
-            "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL AND invalid_at IS NULL AND corpus_state = 'live'"
-        ).fetchone()[0]) if {'memory_id', 'invalid_at', 'corpus_state'} <= columns else None)
         return IndexProfile(
             index_path=base,
             resolved_index_path=resolved,
@@ -570,8 +542,7 @@ def read_index_profile(
             schema_version=get_meta(conn, 'schema_version'),
             indexed_at=get_meta(conn, 'indexed_at'),
             last_index_duration_ms=get_meta(conn, 'last_index_duration_ms'),
-            source_counts=get_chunk_counts_by_source(conn),
-            corpus_chunk_count=corpus_count,
+            corpus_columns={'memory_id', 'invalid_at', 'corpus_state'} <= columns,
             pointer_created_at=pointer_created_at,
         )
     finally:

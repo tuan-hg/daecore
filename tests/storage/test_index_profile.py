@@ -30,7 +30,7 @@ def test_profile_reads_during_a_payload_catalog_write(tmp_path):
         writer.close()
 
 
-def test_profile_can_diagnose_an_old_layout_without_claiming_corpus_counts(tmp_path):
+def test_profile_can_diagnose_an_old_layout_without_claiming_corpus_columns(tmp_path):
     from daecore.storage.index import connections, metadata, profiles
 
     base = tmp_path / 'old.enc'
@@ -42,8 +42,7 @@ def test_profile_can_diagnose_an_old_layout_without_claiming_corpus_counts(tmp_p
         conn.commit()
         profile = profiles.read_index_profile(base)
         assert profile.exists and profile.schema_version == '1'
-        assert profile.chunk_count == 1 and profile.corpus_chunk_count is None
-        assert profile.source_counts == {'docs': 1}
+        assert profile.chunk_count == 1 and profile.corpus_columns is False
         assert [row[1] for row in conn.execute('PRAGMA table_info(chunks)')] == ['id', 'source']
     finally:
         conn.close()
@@ -87,7 +86,7 @@ def test_index_profile_reads_identity_and_metadata_from_one_generation(tmp_path)
     assert profile.schema_version == str(schema.SCHEMA_VERSION)
     assert profile.indexed_at == '123.5'
     assert profile.last_index_duration_ms == '456.0'
-    assert profile.source_counts == {}
+    assert profile.corpus_columns is True
 
 
 def test_index_profile_carries_the_pointer_flip_timestamp(tmp_path):
