@@ -137,15 +137,14 @@ winget install --exact --id astral-sh.uv   # Windows
 curl -LsSf https://astral.sh/uv/install.sh | sh   # macOS or Linux
 ```
 
-Then install Daecore with uv; if `daecore` is not found afterwards, run
-`uv tool update-shell`:
+Then install Daecore with uv:
 
 ```bash
 uv tool install daecore
 daecore setup
 ```
 
-Or with pipx; if `daecore` is not found afterwards, run `pipx ensurepath`:
+Or with pipx:
 
 ```bash
 pipx install daecore
