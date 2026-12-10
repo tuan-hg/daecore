@@ -50,7 +50,7 @@ ignored, even when they resemble a current key.
 ## Installation-wide tables
 
 <!-- Generated from the settings catalogue by scripts/gen_settings_doc.py. -->
-Unset settings use their defaults. An invalid value keeps the last accepted settings; `daecore status` and `daecore doctor` name the setting and reason. Without a valid copy, commands that need settings fail. Setup, update and corpus builds require a valid file.
+Unset settings use their defaults. An invalid value keeps the last accepted settings; `daecore status` and `daecore doctor` name the setting and reason. Without a valid copy, commands that need settings fail. Setup, update and document builds require a valid file.
 
 | Setting | Type | Allowed values | Default | Takes effect | What it does |
 |---|---|---|---|---|---|

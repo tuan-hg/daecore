@@ -15,7 +15,7 @@ SETTINGS_APPLIES = {
 SETTINGS_INVALID_VALUE = (
     'An invalid value keeps the last accepted settings; `daecore status` and '
     '`daecore doctor` name the setting and reason. Without a valid copy, '
-    'commands that need settings fail. Setup, update and corpus builds '
+    'commands that need settings fail. Setup, update and document builds '
     'require a valid file.'
 )
 _TYPE_NAMES = {bool: 'a boolean', int: 'an integer', str: 'a string', list: 'a list'}
