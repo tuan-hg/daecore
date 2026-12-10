@@ -12,7 +12,7 @@ change before it is applied, the command refuses and needs a new plan.
 - choose hosts or memory sources;
 - skip validation;
 - enlarge a removal;
-- replace a typed confirmation for a destructive command.
+- replace the typed confirmation that purge asks for.
 
 Preview commands need no approval.
 
@@ -235,6 +235,10 @@ Check the process exit code as well as the output.
 
 - Invalid arguments still give a usage error: `--json` does not make an invalid
   command valid.
+- A command that needs approval and has no terminal to ask on, such as one a
+  script runs without `--yes`, changes nothing and fails with a message that
+  names `--yes`, such as
+  `no terminal to ask on; pass --yes to approve without asking`.
 - An operation interrupted after it starts can report `outcome_unknown: true`
   with an error, instead of claiming nothing changed. Inspect the operation
   before retrying.
