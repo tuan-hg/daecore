@@ -8,8 +8,10 @@ through the real relay, because any one of them could agree while the others do 
 """
 from __future__ import annotations
 
-from installation_verifier import memory_readback, runner
-from installation_verifier.receipt import STATUS_NOT_RUN
+from contextlib import closing
+
+from installation_verifier import memory_readback, relay_session, runner
+from installation_verifier.receipt import STATUS_FAILED, STATUS_NOT_RUN
 
 # Installing downloads the model, then labels everything the installation holds.
 _INSTALL_TIMEOUT_SEC = 3600.0
@@ -66,7 +68,20 @@ def exercise_classifier_switch(drive: runner.Runner, *, index_published: bool) -
     if not default:
         return False
 
-    installing = drive.run('update', '--models', '--classifier', 'install', timeout=_INSTALL_TIMEOUT_SEC)
+    # The command restarts the daemon, then waits for its background labeler.
+    # Keep a host connected so the replacement can finish even on a slow machine.
+    relay = relay_session.open_relay(
+        (str(drive.box.mcp_exe),), drive.child_environment(),
+        cwd=drive.box.workspace, timeout=runner.PROBE_TIMEOUT_SEC,
+    )
+    if relay is None:
+        drive.record('classifier_opt_in', status=STATUS_FAILED, detail='the host connection did not initialize')
+        return False
+    with closing(relay):
+        if not relay.answers(timeout=runner.PROBE_TIMEOUT_SEC):
+            drive.record('classifier_opt_in', status=STATUS_FAILED, detail='the daemon did not answer the host')
+            return False
+        installing = drive.run('update', '--models', '--classifier', 'install', timeout=_INSTALL_TIMEOUT_SEC)
     if not installing.ok:
         drive.retain_for_diagnosis(installing)
     adopted, evidence = _agrees(drive, installed=True)

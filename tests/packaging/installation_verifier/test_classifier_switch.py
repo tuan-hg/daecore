@@ -13,7 +13,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from installation_verifier import classifier_switch, mcp_probe, memory_readback, profiles
+from installation_verifier import (
+    classifier_switch,
+    mcp_probe,
+    memory_readback,
+    profiles,
+    relay_session,
+)
 from installation_verifier.receipt import STATUS_FAILED, STATUS_NOT_RUN, STATUS_PASSED
 
 INSTALL = ('update', '--models', '--classifier', 'install')
@@ -38,6 +44,10 @@ class Installation:
         self.commands, self.steps, self.claims, self.retained = [], {}, [], []
         self.interpreters = []
         self.receipt = SimpleNamespace(open_claim=lambda **claim: self.claims.append(claim))
+        self.box = SimpleNamespace(mcp_exe=Path('sandbox-mcp'), workspace=Path('sandbox-workspace'))
+
+    def child_environment(self):
+        return {'DAECORE_HOME': 'sandbox-home'}
 
     def active_runtime_python(self):
         return Path('active-runtime')
@@ -58,7 +68,7 @@ class Installation:
         assert timeout > 0
         self.commands.append(args)
         if args == INSTALL:
-            self.installed = self.install_exit == 0
+            self.installed = self.install_exit in {0, 4}
             self.labels = self.labels_written if self.installed else 0
             return _outcome(returncode=self.install_exit)
         assert args == REMOVE
@@ -84,8 +94,30 @@ def readback(monkeypatch):
     monkeypatch.setattr(memory_readback, 'record_memory_readback', record)
 
 
-def test_a_two_model_install_proves_the_default_the_way_in_and_the_way_back():
+@pytest.fixture(autouse=True)
+def host(monkeypatch):
+    session = SimpleNamespace(connected=False, responding=True)
+
+    def connect(server, environment, *, cwd, timeout):
+        assert server == ('sandbox-mcp',) and environment == {'DAECORE_HOME': 'sandbox-home'}
+        assert cwd == Path('sandbox-workspace')
+        session.connected = True
+        return SimpleNamespace(answers=lambda **_: session.responding,
+                               close=lambda: setattr(session, 'connected', False))
+
+    monkeypatch.setattr(relay_session, 'open_relay', connect)
+    return session
+
+
+def test_a_two_model_install_proves_the_default_the_way_in_and_the_way_back(host):
     drive = Installation()
+    run = drive.run
+
+    def command(*args, timeout):
+        assert host.connected is (args == INSTALL)
+        return run(*args, timeout=timeout)
+
+    drive.run = command
     assert classifier_switch.exercise_classifier_switch(drive, index_published=True)
     assert drive.commands == [INSTALL, REMOVE]
     assert set(drive.interpreters) == {Path('active-runtime')}
@@ -93,6 +125,14 @@ def test_a_two_model_install_proves_the_default_the_way_in_and_the_way_back():
         'two_model_default': STATUS_PASSED, 'classifier_opt_in': STATUS_PASSED,
         'classifier_removal': STATUS_PASSED, 'classifier_removal_keeps_memory': STATUS_PASSED,
     }
+
+
+def test_classifier_install_requires_a_responsive_host(host):
+    host.responding = False
+    drive = Installation()
+    assert not classifier_switch.exercise_classifier_switch(drive, index_published=True)
+    assert not host.connected and not drive.commands
+    assert drive.steps['classifier_opt_in'] == STATUS_FAILED
 
 
 def test_every_step_it_records_is_owed_by_the_release_profile():
@@ -125,6 +165,7 @@ def test_a_default_that_disagrees_anywhere_stops_before_the_opt_in(broken):
 
 @pytest.mark.parametrize('broken, retained', [
     ({'install_exit': 1}, True),
+    ({'install_exit': 4}, True),
     ({'offers_focus': False}, False),
     ({'labels_written': 0}, False),
 ])
