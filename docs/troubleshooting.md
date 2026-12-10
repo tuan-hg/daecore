@@ -12,7 +12,7 @@ line the failing command printed, or with Doctor. To install, see the
 |---|---|
 | **Install and setup** | [`daecore` is not found after installing](#daecore-is-not-found-after-installation) · [Setup waits for memory or stops at the model check](#setup-waits-for-memory-at-the-model-check) · [Setup refuses a source checkout or per-user install](#setup-refuses-an-editable-runtime) · [Setup refuses a cloud-synced or network folder](#setup-refuses-a-cloud-synced-or-network-home) · [Doctor reports access by another Windows account](#doctor-reports-access-by-another-account) |
 | **Updates and settings** | [An update or model download fails, or stopped mid-run](#an-update-or-model-preparation-fails) · [A setting or stored format is refused](#configuration-or-a-stored-format-is-refused) · [An unattended `uninstall --purge` is refused](#purge-refuses-an-unattended-request) |
-| **Indexing** | [Unsure whether to run `sync`, `refresh` or `--cold`](#when-to-use-daecore-sync-refresh-and---cold) · [A file is missing from search or marked left out](#a-file-is-missing-or-refresh-finds-no-passages) |
+| **Indexing** | [Unsure whether to run `sync`, `refresh` or `--cold`](#when-to-use-daecore-sync-refresh-and---cold) · [A file is missing from search or marked left out](#a-file-is-missing-or-refresh-finds-no-passages) · [PDF, Word, PowerPoint and HTML files are not read](#pdf-word-powerpoint-and-html-files-are-not-read) |
 | **Search** | [Search results look wrong or incomplete](#results-look-wrong-or-incomplete) · [Search reports `unconfirmed_no_reranker`, or times out on the CPU](#a-search-reports-unconfirmed_no_reranker-or-times-out-on-the-cpu) · [A question is refused as too long](#a-question-is-refused-as-too-long) · [An exact-word search misses a saved memory](#an-exact-word-search-misses-a-memory) |
 | **Agent connection** | [Daecore's tools do not appear in your agent, or identity fails](#tools-do-not-appear-or-the-connection-has-the-wrong-identity) · [The service cannot bind its port](#the-daemon-cannot-bind-its-port) · [A tool call or CLI search hangs or times out](#tool-call-or-cli-search-hangs-or-times-out) |
 | **Maintenance and disk** | [Commands refuse because maintenance or recovery is active](#commands-refuse-because-maintenance-is-active) · [Daecore uses more disk space than expected](#understanding-disk-use) · [Status warns that retained files need attention](#status-warns-that-retained-files-need-attention) |
@@ -205,7 +205,8 @@ again tries the GPU once more.
 If setup stops with **Models — not enough free memory**, close programs that use
 a lot of memory, such as browsers, virtual machines or other model servers, then
 run `daecore setup` again. Finished steps are kept, and a first setup connects
-your agents only after the models pass.
+your agents only after the models pass. Until then, `daecore status` reports
+`needs attention · setup not finished`.
 
 Before it downloads anything, setup compares what the models need with the
 device:
@@ -327,6 +328,22 @@ A successful file scan does not prove that its replacement index was published.
 Read publication and pending-work notices. Fix an invalid settings file before
 requesting document work; ordinary reads can retain the accepted settings while
 strict setup and rebuild operations refuse the invalid file.
+
+### PDF, Word, PowerPoint and HTML files are not read
+
+Daecore reads these formats in a sandboxed process of its own, and pauses them
+when it cannot confirm that the sandbox holds. `daecore doctor` then reports
+that reading them is paused. Passages read earlier stay searchable, and Markdown
+and plain-text files are still read.
+
+1. Run `daecore restart`. Daecore checks the sandbox again when it starts.
+2. Run `daecore doctor` again. The finding should be gone. The files that waited
+   stay queued, and Daecore reads them once the sandbox holds.
+3. If the finding stays, report it with the output of `daecore doctor`.
+
+When Daecore runs from a package without its own runtime, the sandbox cannot be
+set up, so Doctor reports the pause without a fix.
+[Document formats](reference/document-formats.md) lists the reader's limits.
 
 ## Search results
 
