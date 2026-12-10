@@ -1,4 +1,4 @@
-"""The limits the architecture guides state match the code that enforces them."""
+"""The limits the architecture guides and the reply-contract reference state match the code that enforces them."""
 from pathlib import Path
 
 import pytest
@@ -8,6 +8,7 @@ from daecore.document_extraction.limits import DOCUMENTS_PER_WORKER, WORKER_BYTE
 from daecore.filesystem_walk import MAX_TRAVERSAL_DIRECTORIES, MAX_TRAVERSAL_FILES
 from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS
 from daecore.model_ids import EMBEDDING_DIMENSION
+from daecore.name_presence import MAX_CODE_BYTES
 from daecore.retrieval.channel_fusion import RERANK_MAX
 from daecore.retrieval.dense import coarse_head
 from daecore.retrieval.file_ingest import CRASHES_TO_LEAVE_OUT, FIRST_RETRY, LONGEST_RETRY
@@ -65,6 +66,7 @@ def _minutes(interval) -> str:
     ('search.md', f'The minimum of {_spelled(FALLBACK_RESULTS)} keeps a reply'),
     ('search.md', f'the ceiling of {MAX_SELECTED} limits context size'),
     ('search.md', f'The {THRESHOLD} figure is a selection threshold'),
+    ('../reference/mcp-results.md', f'configuration files of at most {MAX_CODE_BYTES // 2**20} MiB'),
 ])
 def test_guide_states_the_limit_in_force(guide, statement):
     assert statement in ' '.join((GUIDES / guide).read_text(encoding='utf-8').split())
