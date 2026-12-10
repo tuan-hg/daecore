@@ -186,7 +186,8 @@ uninstall. Then it rehearses on TestPyPI. Continue when it succeeds.
   `gh run rerun <run-id> --failed`; they reuse the same build. If the build
   itself is wrong, fix it and release the next version number.
 - **The release profile failed.** Nothing was uploaded. Its receipt is kept as
-  the run's `release-profile-receipt-<release id>` artifact. A failure outside
+  the run's `release-profile-receipt-<release id>-<attempt>` artifact, with the
+  full text of each failed command in its `diagnostics` folder. A failure outside
   Daecore, such as a model download that did not finish, needs only a re-run of
   the failed jobs; a fault in Daecore needs a fix and the next version number.
 - **A publication stopped partway.** Re-run it. Files PyPI already holds are

@@ -890,6 +890,11 @@ def test_a_release_candidate_runs_the_release_profile_before_its_upload(publish_
     assert '--start-budget' not in body and '--keep-sandbox' not in body, "the product's own start budget"
     steps = job['steps']
     assert _index(steps, run='--verify-manifest') < _index(steps, run='verify_installation.py')
+    # The receipt holds a digest of each failed command's output, and the
+    # runner is gone after the job: the text must leave with the receipt.
+    keep = _index(steps, run='installation-verifier/tooling/diagnostics')
+    assert steps[keep].get('if') == 'failure()', 'a step without it is skipped exactly when the job fails'
+    assert _index(steps, run='verify_installation.py') < keep < _index(steps, uses='upload-artifact')
 
 
 @pytest.mark.parametrize(('workflow_path', 'job_name'), [
@@ -938,7 +943,7 @@ def test_release_builds_are_kept_until_the_release_can_use_them(publish_workflow
     uploads = {step['with']['name']: step['with']['retention-days'] for _, step in _steps(publish_workflow)
                if 'upload-artifact' in step.get('uses', '')}
     assert set(uploads) == {'release-custody', 'locked-core-wheels', 'rehearsal-receipt-${{ github.event.release.id }}',
-                            'release-profile-receipt-${{ github.event.release.id }}'}
+                            'release-profile-receipt-${{ github.event.release.id }}-${{ github.run_attempt }}'}
     assert set(uploads.values()) == {90}, 'a failed job re-run, or the release itself, needs every one of them'
     build = core_publish_workflow['jobs']['core-build']
     assert build['uses'] == './.github/workflows/core-build.yml'

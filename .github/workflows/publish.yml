@@ -221,11 +221,24 @@ jobs:
           python scripts/verify_installation.py --profile release --manifest dist/release-custody.json
           --dependency-wheel "$(ls locked-core/*win_amd64.whl)"
           --receipt "$RUNNER_TEMP/release-profile/release-receipt.json"
+      - name: Keep the verifier's transcripts of what failed
+        # The receipt holds only a digest of each failed command's output; the
+        # text is in the transcripts the verifier keeps beside its tools, on a
+        # machine that is gone once the job ends.
+        if: failure()
+        run: |
+          diagnostics="$LOCALAPPDATA/Daecore/installation-verifier/tooling/diagnostics"
+          if [ -d "$diagnostics" ]; then
+            mkdir -p "$RUNNER_TEMP/release-profile"
+            cp -r "$diagnostics" "$RUNNER_TEMP/release-profile/diagnostics"
+          fi
       - name: Upload the release profile's receipt
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: release-profile-receipt-${{ github.event.release.id }}
+          # One artifact per attempt: a re-run of the failed job keeps the first
+          # attempt's evidence, and the upload refuses a name already taken.
+          name: release-profile-receipt-${{ github.event.release.id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-profile/
           if-no-files-found: ignore
           retention-days: 90
