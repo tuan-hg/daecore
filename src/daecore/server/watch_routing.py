@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -22,6 +23,24 @@ _STAGED_ACTION: str | None = None
 _IGNORE_RULES_LIMIT = 64
 _ignore_rules_lock = threading.Lock()
 _ignore_rules: dict[tuple[str, tuple[str, ...]], WorkspaceIgnore] = {}
+
+
+@dataclass
+class _IndexAnswer:
+    """The index's last answer for one workspace: whether it walked under ``rules`` as they had consulted
+    ``consulted``, when it was asked, and whether a comparison was asked for while it disagreed."""
+
+    rules: WorkspaceIgnore
+    consulted: tuple
+    agrees: bool
+    asked_at: float
+    compared: bool = False
+
+
+# An answer is trusted this long, so a walk under other rules is noticed within it; the watcher's own
+# comparison of a workspace makes the next decision ask again at once.
+_ANSWER_SECONDS = 5.0
+_answers: dict[str, _IndexAnswer] = {}
 
 
 def _pause_retains_corpus_work(pause) -> bool:
@@ -96,6 +115,63 @@ def forget_ignore_rules(root: Path) -> None:
             del _ignore_rules[cached]
 
 
+def forget_index_answer(root: Path) -> None:
+    """Ask the index again at the next decision for the workspace at ``root``, as after a comparison of it."""
+    with _ignore_rules_lock:
+        _answers.pop(_root_key(root), None)
+
+
+def _index_agrees(config: Config) -> bool:
+    """Whether the index last walked the workspace under the ignore rules held here for it.
+
+    Only then does a path those rules exclude hold no passages, so a change there needs no turn and no
+    comparison. Until a walk applies changed rules, such a path goes on: its turn withdraws what it held
+    without reading it. An agreement is reused only for the same rules that have consulted no other ignore
+    file since. A disagreement is reused for its whole time, even across new rules, and reads the rules
+    again, so a walk under newer rules is agreed with next time. An index that cannot answer agrees with
+    nothing.
+    """
+    from daecore.retrieval import sweep
+
+    rules = _config_ignore_rules(config)
+    consulted = rules.ignore_files()
+    key = _root_key(config.repo_root)
+    now = time.monotonic()
+    with _ignore_rules_lock:
+        held = _answers.get(key)
+    if held is not None and now - held.asked_at < _ANSWER_SECONDS and (
+            not held.agrees or (held.rules is rules and held.consulted == consulted)):
+        return held.agrees
+    try:
+        agrees = sweep.index_walked_under(config, consulted)
+    except Exception:  # noqa: BLE001 - an index that cannot answer agrees with nothing
+        agrees = False
+    if not agrees:
+        forget_ignore_rules(Path(config.repo_root))
+    with _ignore_rules_lock:
+        if len(_answers) >= _IGNORE_RULES_LIMIT:
+            _answers.clear()
+        _answers[key] = _IndexAnswer(rules, consulted, agrees, now)
+    return agrees
+
+
+def _comparison_owed(config: Config) -> bool:
+    """Whether a change to a folder the rules exclude asks for a comparison of the workspace.
+
+    Only while the index disagrees, and once per disagreement: the comparison that applies the rules covers
+    every folder, so later changes add nothing to it.
+    """
+    if _index_agrees(config):
+        return False
+    with _ignore_rules_lock:
+        held = _answers.get(_root_key(config.repo_root))
+        if held is not None:
+            if held.compared:
+                return False
+            held.compared = True
+    return True
+
+
 def is_ignore_file_event(path: Path) -> bool:
     """Whether ``path`` is a `.gitignore` or a repository's `.git/info/exclude`."""
     if os.path.normcase(path.name) == '.gitignore':
@@ -135,13 +211,41 @@ def ignore_file_matters(config: Config, path: Path) -> bool:
     return discovery_enters(config, logical_relative_path(path.parent, config.repo_root))
 
 
+def file_event_matters(config: Config, file: str | Path) -> bool:
+    """Whether a change to ``file``, inside the workspace, can change what the workspace holds.
+
+    A declaration may select it, or discovery enters its folder and the ignore layers leave the
+    file itself. A file inside an intrinsic folder such as `.git` never counts. Any other file
+    counts unless the index agrees it last walked the workspace under these rules, because until
+    then it may still hold passages. A file that cannot be judged counts.
+    """
+    from daecore.eligibility import enters_intrinsic
+
+    path = Path(file)
+    try:
+        if declared_source_may_hold(config, path):
+            return True
+        relative = logical_relative_path(path, config.repo_root)
+        folder = PurePosixPath(relative).parent
+        if enters_intrinsic(folder.parts):
+            return False
+        if (discovery_enters(config, folder.as_posix())
+                and not _config_ignore_rules(config).is_ignored(relative, is_dir=False)):
+            return True
+        return not _index_agrees(config)
+    except Exception:  # noqa: BLE001 - a file that cannot be judged reaches its turn
+        return True
+
+
 def folder_event_matters(config: Config, folder: str | Path) -> bool:
     """Whether a change to ``folder`` can change which files the workspace takes.
 
     Only a folder strictly inside the workspace that no walk enters cannot: an intrinsic
     folder, or one discovery does not enter where no declaration selects anything at or
-    below it. A declaration ignores the ignore layers, so both directions count. A folder
-    that cannot be judged counts, so the workspace is compared rather than a change missed.
+    below it. While the index disagrees that it last walked the workspace under these
+    rules, the first such folder still counts, once, so a comparison applies them. A
+    declaration ignores the ignore layers, so both directions count. A folder that cannot
+    be judged counts, so the workspace is compared rather than a change missed.
     """
     from daecore.eligibility import enters_intrinsic, within_declaration
 
@@ -161,7 +265,7 @@ def folder_event_matters(config: Config, folder: str | Path) -> bool:
             if within_declaration(source.path, root, path) or within_declaration(
                     str(path), root, anchor if anchor.is_absolute() else root / anchor):
                 return True
-        return False
+        return _comparison_owed(config)
     except Exception:  # noqa: BLE001 - a folder that cannot be judged is compared, never skipped
         return True
 

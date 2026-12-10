@@ -20,6 +20,7 @@ changes no row.
 from __future__ import annotations
 
 import json
+import os
 import stat
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping
@@ -607,6 +608,40 @@ def needs_policy_pass(conn, workspace_id: str, policy_sha256: str, *, survey=Non
                for path, in_tree, digest in json.loads(current.ignore_files))
 
 
+def walked_under(conn, workspace_id: str, policy_sha256: str, ignore_files) -> bool:
+    """Whether the workspace's last walk was made under this policy and read these ignore files as given, and it
+    owes neither a policy pass nor any loss. A guard can hold the removal of files a new rule excludes while the
+    walk records that rule, so only a workspace that owes no loss holds nothing its rules exclude.
+    ``ignore_files`` holds the path, in-tree flag and digest of each file a set of rules consulted; a file the
+    walk did not record was absent to it."""
+    current = file_ledger.read_workspace(conn, workspace_id)
+    if current is None or current.policy_owed is not None or current.policy_sha256 != policy_sha256:
+        return False
+    recorded = {os.path.normcase(path): digest for path, _in_tree, digest in json.loads(current.ignore_files)}
+    if any(recorded.get(os.path.normcase(path)) != digest for path, _in_tree, digest in ignore_files):
+        return False
+    losses = sorted(file_ledger.LOSS_PENDING)
+    return conn.execute(
+        f"SELECT 1 FROM ledger_files WHERE workspace_id = ? AND pending IN ({', '.join('?' * len(losses))}) LIMIT 1",
+        (workspace_id, *losses),
+    ).fetchone() is None
+
+
+def index_walked_under(config, ignore_files) -> bool:
+    """Whether the served index's last walk of ``config``'s workspace was made under its current policy and these
+    ignore files. Reads only that workspace's record; a workspace or index that cannot answer has not."""
+    from contextlib import closing
+
+    from daecore.retrieval import workspace_resolution
+    from daecore.storage.index import connections, generations
+
+    policy = workspace_resolution.available_workspace_policy(config)
+    if policy is None or not generations.index_exists(config.index_path):
+        return False
+    with closing(connections.open_db_readonly(config.index_path, allow_wal=True, metadata_only=True)) as conn:
+        return walked_under(conn, config.workspace_id, policy.policy_hash, ignore_files)
+
+
 def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], object], *, policy_sha256: str,
                  sources: Mapping, now: datetime, release_held: bool = False, predecessor: Predecessor | None = None,
                  publish=None, checkpoint=None, watch: SettleWatch = _UNWATCHED) -> PolicyResult:
@@ -1070,6 +1105,6 @@ def _time(text: str) -> datetime:
 
 __all__ = ['MASS_LOSS_FILES', 'SETTLE_ROUNDS', 'SWEEP_INTERVAL', 'PolicyResult', 'SettleResult', 'SettleWatch',
            'SweepResult',
-           'apply_policy', 'drain', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep', 'record_sweep_owed',
-           'settle_approved', 'settle_candidate', 'sweep_workspace', 'unproven_losses', 'within', 'workspace_sources',
-           'workspace_turns']
+           'apply_policy', 'drain', 'index_walked_under', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep',
+           'record_sweep_owed', 'settle_approved', 'settle_candidate', 'sweep_workspace', 'unproven_losses',
+           'walked_under', 'within', 'workspace_sources', 'workspace_turns']

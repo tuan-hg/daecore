@@ -26,7 +26,9 @@ class _FakeEmbedder:
         """No native model allocation to release."""
 
 
-def test_an_edit_to_a_discovered_file_an_ignore_line_now_names_never_opens_it(monkeypatch):
+# The new line names the file itself, or the folder that holds it.
+@pytest.mark.parametrize('line', ['notes/guide.md', 'notes/'], ids=['file', 'folder'])
+def test_an_edit_to_a_discovered_file_an_ignore_line_now_names_never_opens_it(monkeypatch, line):
     import watchdog.observers
     from watchdog.observers.polling import PollingObserver
 
@@ -84,7 +86,7 @@ def test_an_edit_to_a_discovered_file_an_ignore_line_now_names_never_opens_it(mo
     try:
         serving.watchers.start_corpus()
         harness = CorpusHarness(serving, root, observers)
-        (root / '.gitignore').write_text('notes/guide.md\n', encoding='utf-8')
+        (root / '.gitignore').write_text(f'{line}\n', encoding='utf-8')
         guide.write_text(_NOTE.format(title='edited guide'), encoding='utf-8')
         assert stored()[1] == 1
         with counted_opens(guide) as opens:

@@ -531,7 +531,9 @@ class WatcherService:
             return document
         if match_cfg is None:
             return False
-        return True  # A stored key may now be ignored, empty, or gone. Its turn decides.
+        # A stored key may now be ignored, empty, or gone, and its turn decides. A file the rules
+        # exclude is skipped only while the index agrees it walked under them, so it holds nothing.
+        return watch_routing.file_event_matters(match_cfg, candidate)
 
     def _declared_source_may_hold(self, candidate: Path) -> bool:
         match_cfg = self._config_for_event_path(candidate)
@@ -696,6 +698,8 @@ class WatcherService:
                 except Exception as exc:  # noqa: BLE001 - a workspace cannot prevent its neighbors running
                     outcomes[scope] = 'failed'
                     watch_events._queue_error('corpus-sweep', scope, exc)
+                # The comparison may have applied other rules: the next skip asks the index again.
+                watch_routing.forget_index_answer(Path(config.repo_root))
         return outcomes
 
     def _folder_changed(self, path):
@@ -721,6 +725,8 @@ class WatcherService:
                 continue
             if not watch_routing.folder_event_matters(config, path):
                 continue
+            # Ignore files may have come or gone unseen too: later events read the rules again.
+            watch_routing.forget_ignore_rules(Path(config.repo_root))
             with background_mutation_unit('live-reindex-watcher', trace_routine_lifecycle=False) as admitted:
                 if admitted and self._serving.file_turns.request(config, 'watch coverage lost') == 'owed':
                     continue
