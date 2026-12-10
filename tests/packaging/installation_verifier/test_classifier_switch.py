@@ -44,7 +44,9 @@ class Installation:
         self.commands, self.steps, self.claims, self.retained = [], {}, [], []
         self.interpreters = []
         self.receipt = SimpleNamespace(open_claim=lambda **claim: self.claims.append(claim))
-        self.box = SimpleNamespace(mcp_exe=Path('sandbox-mcp'), workspace=Path('sandbox-workspace'))
+        self.box = SimpleNamespace(mcp_exe=Path('sandbox-mcp'), workspace=Path('sandbox-workspace'),
+                                   home=Path('sandbox-home'))
+        self.diagnostics = []
 
     def child_environment(self):
         return {'DAECORE_HOME': 'sandbox-home'}
@@ -81,6 +83,9 @@ class Installation:
 
     def retain_for_diagnosis(self, outcome):
         self.retained.append(outcome)
+
+    def attach_diagnosis(self, label, source):
+        self.diagnostics.append((label, source))
 
 
 @pytest.fixture(autouse=True)
@@ -178,6 +183,8 @@ def test_an_opt_in_that_did_not_widen_the_contract_fails_and_removes_nothing(bro
     assert drive.steps['classifier_opt_in'] == STATUS_FAILED
     assert drive.commands == [INSTALL]
     assert bool(drive.retained) is retained
+    assert drive.diagnostics == ([('classifier install daemon events', drive.box.home / 'daemon_events.jsonl')]
+                                  if retained else [])
 
 
 @pytest.mark.parametrize('broken', [{'remove_exit': 1}, {'labels_left': 2}])

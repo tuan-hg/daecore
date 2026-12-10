@@ -95,9 +95,16 @@ def wait_for_labels(config) -> int:
                         term.step('info', 'Labeling in the background',
                                   detail=f'{owed.inputs} texts remain', stream=sys.stdout)
                         previous = owed.inputs
-                if not build_snapshot().get('alive'):
-                    term.step('warn', 'Labeling paused', detail='Daecore is not running',
-                              fix='daecore restart', stream=sys.stderr)
+                snapshot = build_snapshot()
+                if not snapshot.get('alive'):
+                    reason = snapshot.get('health_error')
+                    if reason or snapshot.get('starting'):
+                        detail = f'Daecore health check failed ({reason})' if reason else 'Daecore is starting'
+                        term.step('warn', 'Labeling progress could not be verified', detail=detail,
+                                  fix='daecore status', stream=sys.stderr)
+                    else:
+                        term.step('warn', 'Labeling paused', detail='Daecore is not running',
+                                  fix='daecore restart', stream=sys.stderr)
                     return exit_codes.PARTIAL
                 time.sleep(1)
     except KeyboardInterrupt:

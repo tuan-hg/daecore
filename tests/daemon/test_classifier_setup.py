@@ -177,6 +177,19 @@ def test_daecore_stopping_ends_the_observer_with_a_partial_result(transition, mo
     assert 'Labeling paused' in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(('snapshot', 'expected'), [
+    ({'pid': 123, 'health_error': 'daemon_credential_unproven'}, 'daemon_credential_unproven'),
+    ({'starting': True}, 'Daecore is starting'),
+])
+def test_an_unverified_daemon_is_reported_as_unverified(transition, monkeypatch, capsys, snapshot, expected):
+    config, _ = transition
+    _observing(monkeypatch, config, [])
+    monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {'alive': False, **snapshot})
+    assert _observe_labels(config) == exit_codes.PARTIAL
+    message = capsys.readouterr().err
+    assert expected in message and 'not running' not in message
+
+
 @pytest.mark.parametrize('readable_after_wait', [True, False])
 def test_install_observer_retries_a_busy_generation_before_judging_it(
     transition, monkeypatch, capsys, readable_after_wait,

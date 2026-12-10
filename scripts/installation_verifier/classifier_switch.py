@@ -82,6 +82,9 @@ def exercise_classifier_switch(drive: runner.Runner, *, index_published: bool) -
             drive.record('classifier_opt_in', status=STATUS_FAILED, detail='the daemon did not answer the host')
             return False
         installing = drive.run('update', '--models', '--classifier', 'install', timeout=_INSTALL_TIMEOUT_SEC)
+        if not installing.ok:
+            # Capture this installation's starts and stops before closing the host changes demand.
+            drive.attach_diagnosis('classifier install daemon events', drive.box.home / 'daemon_events.jsonl')
     if not installing.ok:
         drive.retain_for_diagnosis(installing)
     adopted, evidence = _agrees(drive, installed=True)
