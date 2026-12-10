@@ -12,7 +12,7 @@ arguments.
 
 ## Save information worth retaining
 
-`remember` saves information useful in future conversations: user facts and
+`remember` saves information useful in future sessions: user facts and
 preferences, events and plans, decisions and verified findings. A good memory:
 
 - holds one fact or decision, so it can be corrected without retiring unrelated

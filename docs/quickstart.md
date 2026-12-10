@@ -166,7 +166,7 @@ daecore setup --guide
 
 > [!IMPORTANT]
 > The check succeeds only when the agent finds the saved note through Daecore
-> and answers from it. An answer from the current conversation alone does not
+> and answers from it. An answer from the current session alone does not
 > count.
 
 If the agent skips the tool, ask it to use Daecore explicitly; that proves tool
