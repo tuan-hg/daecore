@@ -86,10 +86,10 @@ def inspect(
     connections with `explore_link`.
 
     Effective use: request ["lineage", "bodies"] to see how a memory changed:
-    correction reasons, dates and branches, and every other retained wording;
+    correction reasons, dates, branches and every other retained wording;
     ["provenance", "events"] for authorship; ["occurrence"] for passage
     location. Follow `cursor`
-    until absent; every paged section shares it, and bodies page up to 32 whole records toward 24,000 bytes,
+    until absent; paged sections share it, and bodies page up to 32 whole records toward 24,000 bytes,
     dated in `body_dates`. links=true lists its citations and written links both ways, followed or
     not; `explore_link` also walks
     replacements and outlines, up to 3 hops.
@@ -107,13 +107,13 @@ def inspect(
       `current_id`, and its events carry each correction's id and reason.
     - A citation shows `status` unless it is current, the file it cites
       (`target_path`) and `moved_to` when that file probably moved.
-      `support` names known citation problems and their repair route, or
+      `support` names citation problems and their repair route, or
       says the lookup was unavailable.
     - `support.code_references.missing` counts written code names no check
       has found since `since`; ["code_references"] lists them with
       spellings, workspaces, dates and exact-move hints. `workspace_offset`
-      and `workspaces_total` describe split groups; `total` counts distinct
-      references. Check current code before correcting.
+      and `workspaces_total` mark split groups; `total` counts distinct
+      references. Check current code and any Git history before correcting.
     - `watched_files`: up to 32 files the name watch tracks.
     - `more` lists omitted sections.
     - A `corp_` shows its indexed text and document date; a native file's
@@ -129,7 +129,7 @@ def inspect(
       `retired` with their state now; its `replacement` (created, reused or
       reopened); `citations_added` to the replacement; `notes_left` on the
       retired memories; and `undo`: `possible`, `blocked` with up to five
-      `blockers` (saved work relying on the replacement among them), or
+      `blockers` (such as saved work relying on the replacement), or
       `unchecked` with a `note` when that work cannot be read now. One that
       was undone shows `undone` and `undone_at`, without its reason.
 
