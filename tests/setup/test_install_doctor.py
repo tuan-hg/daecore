@@ -97,12 +97,16 @@ def test_in_process_diagnostics_record_the_actual_exit_status(switched, monkeypa
 @pytest.mark.parametrize('changed, second, expected', [
     (('storage.integrity-signals.health',), 'healthy', 'ok'),
     (('project_stores',), 'healthy', 'ok'),
+    (('background.live-updates.health',), 'healthy', 'ok'),
+    (('background.tasks.health',), 'healthy', 'ok'),
     (('storage.integrity-signals.health',), 'changed_again', 'failed'),
     (('storage.integrity-signals.health',), 'unhealthy', 'failed'),
     (('configuration', 'project_stores'), None, 'failed'),
+    (('background.live-updates.health', 'assurance_record'), None, 'failed'),
+    (('unrecognized.health',), None, 'failed'),
     ((), None, 'failed'),
 ])
-def test_setup_rechecks_only_a_moving_store_once(switched, monkeypatch, changed, second, expected):
+def test_setup_rechecks_changing_observations_once(switched, monkeypatch, changed, second, expected):
     config, _target = switched
     monkeypatch.setattr('daecore.relay_support.runtime_selection.select_runtime',
                         lambda _: SimpleNamespace(require_target=lambda: None))

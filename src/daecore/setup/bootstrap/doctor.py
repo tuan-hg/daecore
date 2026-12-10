@@ -33,12 +33,13 @@ def _inspect(config):
                          on_wait=lambda: term.step('info', WAITING,
                                                    detail='Ctrl-C stops only verification', stream=sys.stderr)) as context:
         result = run_doctor(config_override=config)
-        # A store write during setup can invalidate either the whole scan's
-        # project-store snapshot or the storage check's own snapshot.
-        if result.scan.completeness is ScanCompleteness.INVALIDATED and result.scan.changed in (
-            ('project_stores',), ('storage.integrity-signals.health',),
-        ):
-            term.step('info', 'Storage changed during verification', detail='running Doctor again', stream=sys.stdout)
+        # A background write can change the memory store or the inputs to one
+        # of the checks Doctor actually ran. A change of installation identity
+        # or an unidentifiable change still ends verification immediately.
+        changed = result.scan.changed
+        observations = {'project_stores', *(record.health_id for record in result.scan.providers)}
+        if result.scan.completeness is ScanCompleteness.INVALIDATED and changed and observations.issuperset(changed):
+            term.step('info', 'Data changed during verification', detail='running Doctor again', stream=sys.stdout)
             result = run_doctor(config_override=config)
         # Setup's own flow and receipt carry the verdict; Doctor adds a row for each area with a problem.
         with term.child_flow(stream=sys.stdout) as flow:
