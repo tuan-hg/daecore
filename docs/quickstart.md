@@ -281,23 +281,26 @@ An agent that can run local commands can help with installation. Paste:
 
 ```text
 Install and set up Daecore (https://github.com/tuan-hg/daecore) on this
-machine, following its quickstart:
+machine. Daecore is a local memory that all my AI agents share. Follow its
+quickstart, and these steps where they say more:
 https://raw.githubusercontent.com/tuan-hg/daecore/main/docs/quickstart.md
 
-1. Install the daecore command as the quickstart describes, with uv unless I
-   already use pipx.
-2. Ask me which agents to connect, and which Claude Code and Codex memory to
-   sync.
-3. Tell me what setup will change for those choices, and wait for my approval.
-4. Run `daecore setup --yes` with one `--host NAME` per chosen agent that has
-   a built-in helper. For any other agent, follow `daecore setup --guide`.
-5. Add `--confirm-detected` only if I want every detected memory source
-   synced; otherwise connect the ones I chose after setup, as the guide
-   explains.
-6. Add a workspace only if I ask.
-7. Report whether setup ended with "Ready on this device", and any check that
-   did not pass. Then tell me to start a new session in each connected agent
-   and ask it to call Daecore's `health` tool.
+1. Skip this step if `daecore --version` works. Otherwise install the
+   `daecore` command as the quickstart describes, with uv unless I already
+   use pipx. If your shell then cannot find `daecore`, its PATH is stale:
+   run the command by its full path, and do not install it again.
+2. Ask me which agents to connect (`daecore setup --help` lists them),
+   tell me what setup will change, and wait for my approval.
+3. Run setup with one `--host` per agent, such as
+   `daecore setup --host claude --host codex --yes`. For an agent that is
+   not listed, follow `daecore setup --guide` afterwards. Leave memory
+   sync and workspaces for me to decide later.
+4. Setup downloads large models, so give it a long timeout. If it is cut
+   off or does not finish, do what any `fix:` line says and run the same
+   command again; it continues from the steps that finished.
+5. Report whether setup ended with "Ready on this device", and any check
+   that did not pass. Then tell me to start a new session in each connected
+   agent and ask it to call Daecore's `health` tool.
 ```
 
 Your agent's approval and sandbox rules still apply. For a script or an agent
