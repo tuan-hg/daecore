@@ -48,8 +48,8 @@ the current schema.
   `source_document` describes the reader and locations. A document inspection
   can give each omission's reason, measure, extent and position in the file.
 - In `health`, `content.workspace_files` lists a serving workspace only when it
-  has out-of-date, not-indexed-yet or left-out files, with each count that is
-  not zero. Before its first survey, those counts are null. When
+  has out-of-date, not-indexed-yet or left-out files, or a cleanup offer, with
+  each count that is not zero. Before its first survey, those counts are null. When
   `offer_cleanup` appears, offer to review that workspace's files with the
   management skill; `flagged_files` says how many it flagged. The memory
   citation and code reference queues have their own counts.

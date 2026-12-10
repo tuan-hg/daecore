@@ -72,6 +72,8 @@ memory waiting to become searchable, and each model's routes, current failure
 and recovery. Its outcome is `healthy`, `degraded` or `unavailable`; a healthy
 report does not show that particular evidence exists.
 
+- A problem count, such as pending search updates, appears only when it is not
+  zero, so a missing count means none. A count that could not be read is null.
 - On a readable index, `content.corpus_chunks` counts the passages recall can
   return; an unknown count is null. With no workspace registered, memory alone
   is a normal setup and the count is 0.

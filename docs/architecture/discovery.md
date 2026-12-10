@@ -119,8 +119,10 @@ You can act on the list in three ways:
 - **By hand.** The list prints its lines as one block to paste into
   `daecore.toml`.
 
-`daecore status` and `health` show the flagged count beside each workspace's
-out-of-date, not-indexed-yet and left-out files. With the service stopped,
+`daecore status` shows the flagged count beside each workspace's out-of-date,
+not-indexed-yet and left-out files. `health` lists a workspace only when one of
+those counts is not zero, and shows its flagged count only beside the cleanup
+offer. With the service stopped,
 status counts from the local index within its read deadline. A count that could
 not be measured shows as unknown, never as zero.
 

@@ -244,9 +244,9 @@ touches only processes inside the sandbox. Then:
 - The next search, with no retry, uses text no earlier step searched, so no
   cached query vector or rerank score can answer it. It must be fully ranked
   and find the seeded content.
-- `health` must show the query embedder and the reranker serving again on the
-  configured provider, from a newer worker generation, with no standing
-  failure.
+- `daecore status --json` must show the query embedder and the reranker serving
+  again on the configured provider, from a newer worker generation, with no
+  standing failure.
 - Repeating the search from before the kill must return the same results in
   the same order.
 
