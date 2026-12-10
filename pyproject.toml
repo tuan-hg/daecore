@@ -65,7 +65,7 @@ daecore-mcp = "_daecore_entry:main"
 # fresh lock: run scripts/lock_runtime.py.
 runtime = [
     # One matching companion supplies encrypted storage and both retrieval lanes.
-    "daecore-core==0.3.0",
+    "daecore-core==0.3.1",
     # Runtime/update replacement compares release and prerelease identities
     # with PEP 440 semantics before allowing a daemon drain.
     "packaging>=24",
