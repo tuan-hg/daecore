@@ -34,7 +34,7 @@ curl -LsSf https://raw.githubusercontent.com/tuan-hg/daecore/main/install.sh | s
 On Windows, in PowerShell:
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/tuan-hg/daecore/main/install.ps1 | iex"
+irm https://raw.githubusercontent.com/tuan-hg/daecore/main/install.ps1 | iex
 ```
 
 Then open a new terminal and continue with `daecore setup` in step 2.

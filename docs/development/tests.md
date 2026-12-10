@@ -203,7 +203,9 @@ discovering it. CI runs it again on every push.
   joins once its whole suite has passed twice in a row on a hosted runner.
 - The one-line installers, `install.sh` on Linux and macOS and `install.ps1` on
   Windows, each run for a new account with no uv: the installer installs uv,
-  then Daecore, and a new terminal finds the `daecore` command. GitHub serves
+  then Daecore, and a new terminal finds the `daecore` command. `install.ps1`
+  runs in Windows PowerShell and in PowerShell 7, under Windows 11's default
+  execution policy (`Restricted`), as the README's command runs it. GitHub serves
   the scripts from `main`, and they install the newest Daecore on PyPI, so this
   check proves what a user's run does rather than this commit's build.
 

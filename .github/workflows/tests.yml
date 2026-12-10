@@ -28,8 +28,10 @@ name: tests
 #               compiled core and the document decoders. A release candidate
 #               calls the same file.
 #   install-script  the one-line installers, install.sh on Linux and macOS and
-#               install.ps1 on Windows, run for a new account with no uv. They
-#               install the newest Daecore on PyPI, as a user's run does.
+#               install.ps1 on Windows, run for a new account with no uv;
+#               install.ps1 in Windows PowerShell and PowerShell 7, under
+#               Windows 11's default execution policy. They install the newest
+#               Daecore on PyPI, as a user's run does.
 #
 # The compiled core the test and install jobs use follows the core's state,
 # which scripts/lock_runtime.py decides and preflight reports. When core.lock
@@ -370,7 +372,7 @@ jobs:
       clean-setup: ${{ inputs.clean_setup == true }}
 
   install-script:
-    name: install script (${{ matrix.os }})
+    name: install script (${{ matrix.os }}${{ matrix.powershell == 'pwsh' && ', PowerShell 7' || '' }})
     # The one-line installers the README gives, run as a new account runs them:
     # no uv and no Daecore, so each installs both from the internet. GitHub
     # serves the scripts from main, and they install the newest Daecore on PyPI,
@@ -381,6 +383,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
+        # The PowerShell the Windows command is pasted into: Windows
+        # PowerShell, and PowerShell 7 in one more job. Other systems ignore it.
+        powershell: [powershell]
+        include:
+          - os: windows-latest
+            powershell: pwsh
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -420,10 +428,15 @@ jobs:
                       "$env:SystemRoot\System32\WindowsPowerShell\v1.0") -join ';'
           $bin = Join-Path $env:USERPROFILE '.local\bin'
           if (Test-Path -LiteralPath (Join-Path $bin 'uv.exe')) { throw "This runner already has uv in $bin." }
-          # As `irm ... | iex` runs it: the script's text, in Windows PowerShell.
+          $shell = (Get-Command '${{ matrix.powershell }}' -CommandType Application | Select-Object -First 1).Source
+          # Restricted, Windows 11's default execution policy, which the README's
+          # command does not ease. The runner's own policy is looser.
+          $policy = & $shell -NoProfile -ExecutionPolicy Restricted -Command Get-ExecutionPolicy
+          if ("$policy".Trim() -ne 'Restricted') { throw "$shell does not run under the Restricted policy: $policy" }
+          # As `irm ... | iex` runs it: the script's text, in that PowerShell.
           $run = 'Get-Content -Raw install.ps1 | Invoke-Expression'
           $env:PATH = $system
-          powershell -NoProfile -ExecutionPolicy ByPass -Command $run
+          & $shell -NoProfile -ExecutionPolicy Restricted -Command $run
           if ($LASTEXITCODE -ne 0) { throw "The installer exited with $LASTEXITCODE." }
           & (Join-Path $bin 'daecore.exe') --version
           if ($LASTEXITCODE -ne 0) { throw 'The installed daecore command does not start.' }
@@ -433,7 +446,7 @@ jobs:
             throw "The user PATH does not name $bin."
           }
           $env:PATH = "$system;$bin"
-          $again = powershell -NoProfile -ExecutionPolicy ByPass -Command $run | Out-String
+          $again = & $shell -NoProfile -ExecutionPolicy Restricted -Command $run | Out-String
           $again
           if ($LASTEXITCODE -ne 0 -or $again -notmatch 'Daecore is already installed') {
             throw 'The installer did not stop for the Daecore it installed.'

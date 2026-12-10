@@ -399,6 +399,11 @@ def test_every_push_tests_every_platform_and_the_whole_suite(test_workflow) -> N
         'core-build', 'locked-core', 'preflight', 'suite', 'package', 'release-checks', 'install-script', 'ci-gate',
     }
     assert jobs['install-script']['strategy']['matrix']['os'] == SUITE_PLATFORMS
+    # The README's Windows command eases no execution policy, and it can be
+    # pasted into either PowerShell, so CI runs it in both under Restricted.
+    assert jobs['install-script']['strategy']['matrix']['include'] == [{'os': 'windows-latest', 'powershell': 'pwsh'}]
+    installer = _runs(test_workflow, 'install-script')
+    assert '-ExecutionPolicy Restricted -Command $run' in installer and 'ByPass' not in installer
     suite = jobs['suite']
     assert suite['runs-on'] == '${{ matrix.os }}'
     assert suite['strategy']['fail-fast'] is False

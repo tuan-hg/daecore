@@ -1,6 +1,11 @@
 # Install the `daecore` command on Windows, from PowerShell:
 #
-#   powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/tuan-hg/daecore/main/install.ps1 | iex"
+#   irm https://raw.githubusercontent.com/tuan-hg/daecore/main/install.ps1 | iex
+#
+# PowerShell's execution policy does not apply to text run through `iex`, so
+# this works under the default policy. uv documents its own installer with the
+# policy eased, so it runs below in a separate PowerShell that eases it for
+# that run only.
 #
 # It installs uv when it is missing, installs Daecore with uv and puts the
 # command on PATH. Setup is the next step: open a new terminal and run
