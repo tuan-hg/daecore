@@ -153,9 +153,9 @@ def test_health_counts_saved_memories_once_at_the_report_instant(served, monkeyp
     deliver(served.store, [retired.id], name='retired', at=format_time(now), client='other')
     assert _call(served.tools['correct_memory'], operation='retire', correction_reason='The setting was removed.',
                  model=None, **correction_arguments(retired.id))['outcome'] == 'retired'
+    # Sharing counts the same 30 days: the memory returned a microsecond before them stays out.
     expected = {'returned_in_last_30_days': 8,
-                'shared': {'returned_to_another_app': 2, 'saved_and_returned_to_agent_apps': 4,
-                           'saving_app_unknown': 2}}
+                'shared': {'returned_to_another_app': 2, 'saved_and_returned_to_agent_apps': 3}}
     assert _call(served.tools['health'], include=['telemetry'])['recall_returns'] == expected
     assert build_memory_health(store=served.store)['recall_returns'] == {'state': 'available', **expected}
     cmd_status(Namespace(json=True, verbose=True))

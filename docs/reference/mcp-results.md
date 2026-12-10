@@ -422,8 +422,8 @@ known count of zero. The `telemetry` section and the CLI Composition panel
 also show current saved memories returned by recall in the last 30 days and
 how many were returned to an agent app other than the one that saved them.
 The latter is out of memories with both a recorded saving app and a return
-to an agent app. Command-line saves and returns are outside this fraction.
-The number with an unknown saving app is shown separately.
+to an agent app in the same 30 days. Command-line saves and returns are
+outside this fraction.
 
 ## Follow corrections without treating old wording as current
 

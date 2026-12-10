@@ -25,9 +25,10 @@ class RecallReturnFacts(RecallReturnCounts, total=False):
 
 
 class SharedMemoryCounts(TypedDict):
+    # Over the same 30 days: memories with a known saving app returned to an agent app, and how many of
+    # them went to an app other than the one that saved them.
     returned_to_another_app: int
     saved_and_returned_to_agent_apps: int
-    saving_app_unknown: int
 
 
 class RecallReturnSummary(TypedDict):
@@ -94,8 +95,7 @@ def summary(conn, now: datetime, *, sharing: bool) -> RecallReturnSummary:
     from daecore.request_deadline import check_read_budget
 
     result: RecallReturnSummary = {'returned_in_last_30_days': 0}
-    shared: SharedMemoryCounts = {'returned_to_another_app': 0, 'saved_and_returned_to_agent_apps': 0,
-                                  'saving_app_unknown': 0}
+    shared: SharedMemoryCounts = {'returned_to_another_app': 0, 'saved_and_returned_to_agent_apps': 0}
     if sharing:
         result['shared'] = shared
     if conn is None:
@@ -113,24 +113,24 @@ def summary(conn, now: datetime, *, sharing: bool) -> RecallReturnSummary:
         return result
     from daecore.memory.filter_sql import same_client
 
-    # Aggregate deliveries before joining creation history. The first created event owns the
-    # attribution, as in the creator_client group. No body or individual delivery leaves SQL.
+    # One row per memory returned in the 30 days, with the agent apps those returns went to. Aggregate
+    # deliveries before joining creation history; the first created event owns the attribution, as in the
+    # creator_client group. No body or individual delivery leaves SQL.
     rows = conn.execute(population + """
         , per_memory AS (
-            SELECT memory_id, MAX(returned_at >= ?) AS recent,
-                   json_group_array(DISTINCT requester) FILTER (WHERE requester IS NOT NULL
+            SELECT memory_id, json_group_array(DISTINCT requester) FILTER (WHERE requester IS NOT NULL
                        AND requester NOT IN (?, ?, '')) AS clients
-            FROM deliveries WHERE returned_at <= ? GROUP BY memory_id)
+            FROM deliveries WHERE returned_at BETWEEN ? AND ? GROUP BY memory_id)
         SELECT (SELECT json_extract(e.payload, '$.metadata.client') FROM events e
-                WHERE e.record_id = s.id AND e.event_type = 'created' ORDER BY e.rowid LIMIT 1),
-               d.recent, d.clients FROM saved s LEFT JOIN per_memory d ON d.memory_id = s.id""",
-                        (*params, start, *_COMMAND_LINE, end))
-    for creator, recent, clients in rows:
+                WHERE e.record_id = d.memory_id AND e.event_type = 'created' ORDER BY e.rowid LIMIT 1),
+               d.clients FROM per_memory d""",
+                        (*params, *_COMMAND_LINE, start, end))
+    for creator, clients in rows:
         check_read_budget()
-        result['returned_in_last_30_days'] += recent or 0
-        if not isinstance(creator, str) or creator in ('', 'unknown'):
-            shared['saving_app_unknown'] += 1
-        elif creator not in _COMMAND_LINE and clients and (recipients := json.loads(clients)):
+        result['returned_in_last_30_days'] += 1
+        # An unknown or command-line saving app, or no return to an agent app, stays outside the fraction.
+        if (isinstance(creator, str) and creator not in ('', 'unknown', *_COMMAND_LINE) and clients
+                and (recipients := json.loads(clients))):
             shared['saved_and_returned_to_agent_apps'] += 1
             shared['returned_to_another_app'] += any(not same_client(creator, app) for app in recipients)
     return result
