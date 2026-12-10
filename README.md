@@ -32,7 +32,7 @@ because they are buried in earlier sessions, often in a different tool.
 
 Daecore puts one shared, local memory on disk behind Claude Code, Codex, and
 other MCP-compatible agents. Agents save facts, preferences, plans, decisions,
-and lessons, then search them alongside your indexed docs. Any agent can pull
+and insights, then search them alongside your indexed docs. Any agent can pull
 up what another saved, check it against the current source, and correct
 outdated entries with a reason.
 
@@ -75,7 +75,7 @@ Every tool, by the job it does:
 
 | Area | What to know |
 |---|---|
-| **Platforms** | Tested on Windows 11 x64, macOS on Apple silicon and Linux x64: every change runs the full test suite on all three. Setup installs a compiled core built for these three systems only, and on Linux it needs a desktop keyring; see [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#supported-operating-conditions). |
+| **Platforms** | Tested on Windows 11 x64, macOS on Apple Silicon and Linux x64: every change runs the full test suite on all three. Setup installs a compiled core built for these three systems only, and on Linux it needs a desktop keyring; see [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#tested-systems-and-operating-conditions). |
 | **Hardware** | A GPU is optional. Setup runs the models with CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, or Metal on Apple Silicon, and otherwise on the CPU. On the CPU, search reranks its results much more slowly and can time out on a busy machine, so a supported GPU is recommended. |
 | **Memory** | Measured on Windows 11 x64. Without a GPU, the two models hold about 1.8 GiB of memory and the service adds its own. With CUDA, the service and its model processes hold about 0.7 GiB of memory at rest; at their measured peaks the service reached about 1.2 GiB and the model processes about 1.3 GiB, and they hold 1.8 GiB of GPU memory. Setup checks memory before it downloads the models, and waits at the model check while other programs hold the memory it needs. |
 | **Downloads and disk** | Daecore and its packages come from PyPI, uv fetches the Python it runs on, and its models come from [Hugging Face](https://huggingface.co/Daecore). Measured on Windows 11 x64 for an empty installation (excluding the managed Python download): about 1.6 GiB downloaded and 1.8 GiB on disk for CPU or Vulkan (about 1.5 GiB is the two models), or about 3.3 GiB downloaded and 4.4 GiB on disk for CUDA, which brings its own CUDA libraries and does not use an installed CUDA toolkit. |

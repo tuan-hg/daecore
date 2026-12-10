@@ -5,7 +5,7 @@ Daecore provides local memory and document search for one installation; it is
 not a hosted knowledge service, a multi-user permission system or a replacement
 for your source files.
 
-**On this page:** [Retrieval and models](#retrieval-and-models) · [Documents](#documents-and-synchronization) · [Memory scope](#workspace-and-memory-scope) · [Recovery and transfer](#recovery-and-transfer) · [Operating conditions](#supported-operating-conditions)
+**On this page:** [Retrieval and models](#retrieval-and-models) · [Documents](#documents-and-synchronization) · [Memory scope](#workspace-and-memory-scope) · [Recovery and transfer](#recovery-and-transfer) · [Operating conditions](#tested-systems-and-operating-conditions)
 
 ## Retrieval and models
 
@@ -138,13 +138,13 @@ external backups or kept damaged-store copies, and neither encryption nor purge
 promises to sanitize the physical disk. The full boundaries are on
 [the privacy page](privacy-and-security.md#erasure-and-retained-copies).
 
-## Supported operating conditions
+## Tested systems and operating conditions
 
 Daecore is tested on Windows 11 x64, macOS on Apple silicon and Linux x64 with
 glibc: every change runs the full test suite on all three, and every release is
 installed, set up, updated and removed on Windows before it is published. Setup installs a compiled core built for those three systems only,
 so an Intel Mac, ARM Linux or a musl-based Linux such as Alpine cannot complete
-setup yet. Apple Silicon can use a Metal execution profile; Intel Macs cannot.
+setup yet. Apple silicon can use a Metal execution profile; Intel Macs cannot.
 
 The encrypted stores need a verified local filesystem and usable key storage:
 

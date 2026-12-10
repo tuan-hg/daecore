@@ -8,7 +8,7 @@ them.
 
 | You need | Details |
 |---|---|
-| Windows 11 x64, macOS on Apple silicon, or Linux x64 | The tested systems. Setup on Linux needs a desktop keyring; [platform limits](limitations.md#supported-operating-conditions) has the details. |
+| Windows 11 x64, macOS on Apple silicon, or Linux x64 | The tested systems. Setup on Linux needs a desktop keyring; [platform limits](limitations.md#tested-systems-and-operating-conditions) has the details. |
 | Python `>=3.12` | Only for the `daecore` command, and uv can fetch it. Setup then fetches the Python Daecore runs on, `>=3.14,<3.15`, into a private folder and changes nothing else. |
 | uv, or pipx 1.12 or later | One tool installer. Step 1 installs uv if you have neither. |
 | Local storage | Daecore's folder must sit outside cloud-sync folders and network drives, with room for runtime packages, models, indexes and backups; see [measured download and disk sizes](../README.md#what-to-expect). |
@@ -16,7 +16,7 @@ them.
 | An MCP-compatible agent | Such as Claude Code or Codex; see the [supported agents](integrations/README.md#hosts). The command line also works on its own. |
 
 A GPU is optional. Setup picks how the models run and checks that choice: CUDA
-on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, Metal on Apple Silicon, otherwise
+on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, Metal on Apple silicon, otherwise
 the CPU. Search on the CPU is much slower and can time out on a busy machine;
 see [limitations](limitations.md#retrieval-and-models).
 

@@ -47,7 +47,7 @@ reports a problem, it names the next step, usually on a line that starts with
   Daecore apart, and the tradeoff each one makes.
 - [Privacy and security](privacy-and-security.md): what stays local, agent access,
   keys, logs and retained copies.
-- [Limitations](limitations.md): supported platforms and what Daecore does not do.
+- [Limitations](limitations.md): tested systems and what Daecore does not do.
 - [Evaluation and evidence](evaluation.md): what the published model measurements
   cover and how to read them.
 - [Architecture](architecture/README.md)
