@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.assurance.access import AssuranceAuthorityError, AuthorityState
+from daecore.doctor.contracts import DoctorVerdict, ScanCompleteness
 from daecore.setup.bootstrap import doctor
 from daecore.setup.bootstrap.types import RuntimeConfigPlan, StepResult
 from tests._helpers.doctor import doctor_result
@@ -91,6 +92,30 @@ def test_in_process_diagnostics_record_the_actual_exit_status(switched, monkeypa
     completed = [event for event in events if event['kind'] == 'operation.completed'
                  and event['operation_type'] == 'daecore.cli.doctor']
     assert len(completed) == 1 and completed[0]['exit_code'] == result.rc
+
+
+@pytest.mark.parametrize('changed, second, expected', [
+    (('storage.integrity-signals.health',), 'healthy', 'ok'),
+    (('project_stores',), 'healthy', 'ok'),
+    (('storage.integrity-signals.health',), 'changed_again', 'failed'),
+    (('storage.integrity-signals.health',), 'unhealthy', 'failed'),
+    (('configuration', 'project_stores'), None, 'failed'),
+    ((), None, 'failed'),
+])
+def test_setup_rechecks_only_a_moving_store_once(switched, monkeypatch, changed, second, expected):
+    config, _target = switched
+    monkeypatch.setattr('daecore.relay_support.runtime_selection.select_runtime',
+                        lambda _: SimpleNamespace(require_target=lambda: None))
+    voided = doctor_result(completeness=ScanCompleteness.INVALIDATED, evidence_persisted=False)
+    voided = replace(voided, scan=replace(voided.scan, changed=changed))
+    scans = [voided]
+    if second is not None:
+        scans.append({'healthy': doctor_result(), 'unhealthy': doctor_result(DoctorVerdict.FAILED),
+                      'changed_again': voided}[second])
+    monkeypatch.setattr('daecore.doctor.session.run_doctor', lambda **_: scans.pop(0))
+
+    assert doctor.verify(config).status == expected
+    assert not scans
 
 
 @pytest.mark.parametrize('managed', [False, True])
