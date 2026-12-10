@@ -126,6 +126,75 @@ def test_reinstall_passes_only_the_completed_transaction_to_spawn_and_clears_it_
         assert remaining.transaction_id == record.transaction_id
 
 
+@pytest.mark.parametrize("fault", ["none", "health", "doctor", "record", "earlier-record"])
+def test_reinstall_with_unfinished_acceleration_lifts_the_block_only_after_the_core_is_proven(
+    apply_install_plan,
+    install_commands,
+    monkeypatch,
+    fault,
+):
+    """A GPU step that does not finish leaves a verified CPU installation, which must start again later.
+
+    The block that a keep-memory uninstall leaves stops every later start, so keeping it after a reinstall
+    whose service, MCP and Doctor checks passed leaves an installation that cannot start after a reboot.
+    A failed service or Doctor check still keeps it, and so does an execution-profile record that could
+    not be saved, even beside one an earlier setup left: that is required state, not optional acceleration.
+    """
+    from daecore.daemon.uninstall_transaction import (
+        commit_uninstall_transaction,
+        complete_uninstall_transaction,
+        read_uninstall_transaction,
+    )
+    from daecore.inference import profile
+
+    selected = profile.get_profile("vulkan.r1")
+    monkeypatch.setattr(
+        "daecore.inference.profile.resolve_requested",
+        lambda *_a, **_kw: profile.Resolution(selected, "release rule matched"),
+    )
+    monkeypatch.setattr("daecore.inference.accelerator.verify_runtime_provider",
+                        lambda *_a, **_kw: (False, "missing provider"))
+    monkeypatch.setattr("daecore.daemon.profile_setup.configure_accelerator", lambda *_a, **_kw: 1)
+    record = staged_uninstall()
+    commit_uninstall_transaction(record)
+    complete_uninstall_transaction(record.transaction_id, disposition="uninstalled")
+    monkeypatch.setattr("daecore.daemon.trust.daemon_trusted", lambda *_a, **_kw: False)
+    monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a: False)
+    monkeypatch.setattr("daecore.daemon.spawning.spawn_and_wait", lambda *_a, **_kw: True)
+    if fault == "health":
+        install_commands["health"] = OSError("health did not finish")
+    elif fault == "doctor":
+        install_commands["doctor"] = 1
+    elif fault in {"record", "earlier-record"}:
+        if fault == "earlier-record":
+            profile.write_activation(
+                requested_mode="auto", requested_source="auto", profile=profile.FLOOR_PROFILE, runtime_target=None,
+                onnx_runtime_version="earlier", selection_reason="an earlier setup",
+                verification_detail="accelerated setup did not complete; safe profile retained",
+                acceleration_unfinished={"profile": "vulkan.r1", "reason": "an earlier setup",
+                                         "repair": "daecore setup --accelerator vulkan",
+                                         "recorded_at": "2026-01-01T00:00:00+00:00"},
+            )
+            assert profile.active_profile().provenance == "record"
+
+        def unwritable(**_kwargs):
+            raise OSError("disk full")
+
+        monkeypatch.setattr("daecore.inference.profile.write_activation", unwritable)
+    _, result = apply_install_plan()
+    assert result.exit_code == {"none": 4, "health": 1, "doctor": 1, "record": 4, "earlier-record": 4}[fault], (
+        result.readiness)
+    remaining = read_uninstall_transaction()
+    if fault == "none":
+        assert result.readiness.status == "partial"
+        assert remaining is None
+    else:
+        assert remaining.transaction_id == record.transaction_id
+    # Set up in part with the block kept, setup says Daecore stays off after a restart.
+    assert ("keeps Daecore from starting after a restart" in result.readiness.detail) is (
+        fault in {"record", "earlier-record"})
+
+
 def test_cli_reports_recovery_of_an_earlier_uncommitted_uninstall_before_new_install(
     install_project,
     install_commands,

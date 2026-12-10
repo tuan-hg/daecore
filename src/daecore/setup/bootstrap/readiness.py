@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime
 
 from daecore import envconf, term
 from daecore.paths import home
@@ -252,8 +253,9 @@ def _verify_install_readiness(
     corpus_applicable: bool | None = False,
     runtime_config: RuntimeConfigPlan | None = None,
     install_transaction_id: str | None = None,
+    started_at: datetime | None = None,
 ) -> InstallReadiness:
-    """Prove daemon + MCP readiness, preserving failure versus partial."""
+    """Prove daemon + MCP readiness, preserving failure versus partial; ``started_at`` is when this setup began."""
     from daecore import exit_codes
 
     failed = [result.name for result in results if result.status == 'failed']
@@ -372,12 +374,14 @@ def _verify_install_readiness(
                 f'Daecore, MCP, and the index verified ({term.count(chunk_count, "passage")}); '
                 f'{unfinished_note}',
                 acceleration_repair,
+                core_proven=_profile_recorded(started_at),
             )
         return InstallReadiness(
             'ready',
             True,
             0,
             f'Daecore, MCP, and the index verified ({term.count(chunk_count, "passage")})',
+            core_proven=True,
         )
     if corpus_applicable is not False:
         detail = (
@@ -395,13 +399,30 @@ def _verify_install_readiness(
             'Daecore, MCP, and memory verified; '
             f'{unfinished_note}',
             acceleration_repair,
+            core_proven=_profile_recorded(started_at),
         )
     return InstallReadiness(
         'memory-ready',
         True,
         0,
         'Daecore, MCP, and memory verified; no workspace index is available',
+        core_proven=True,
     )
+
+
+def _profile_recorded(since: datetime | None) -> bool:
+    """Whether the execution-profile record this setup wrote, ``since`` it began, reads back. An unfinished
+    step is optional acceleration only when it did; a profile that could not be saved is required state that
+    failed, even beside a record an earlier setup left."""
+    from daecore.inference import profile as execution_profile
+
+    try:
+        if execution_profile.active_profile().provenance != 'record':
+            return False
+        written = datetime.fromisoformat(execution_profile.load_state().record.acceleration_unfinished['recorded_at'])
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return False
+    return since is not None and written >= since
 
 
 def _not_proven(detail: str, opts) -> InstallReadiness:

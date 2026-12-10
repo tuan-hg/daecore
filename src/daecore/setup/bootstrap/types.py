@@ -118,13 +118,20 @@ class McpReadinessProbe:
 
 @dataclass(frozen=True)
 class InstallReadiness:
-    """Honest completion state for the one-shot install workflow."""
+    """Honest completion state for the one-shot install workflow.
+
+    ``core_proven`` says the service, MCP and stored fingerprints passed their live checks, so the
+    installation may start again later. Only readiness sets it, and only on a verified result that
+    nothing but optional acceleration kept from finishing; every later failure builds a new state
+    without it.
+    """
 
     status: str
     verified: bool
     exit_code: int
     detail: str
     retry_command: str | None = None
+    core_proven: bool = False
 
 
 @dataclass(frozen=True)

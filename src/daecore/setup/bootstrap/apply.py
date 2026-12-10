@@ -21,6 +21,7 @@ from daecore.setup.bootstrap.types import (
     StepResult,
 )
 from daecore.setup.review import joined
+from daecore.time_utils import utc_now
 
 from . import _acceleration as acceleration
 from . import _plan_actions as plan_actions
@@ -54,6 +55,8 @@ class _InstallApplication:
         self.on_step = on_step
 
     def run(self) -> InstallResult:
+        # A profile record written before this time is an earlier setup's.
+        self.started_at = utc_now()
         refused = self._prepare()
         if refused is not None:
             return refused
@@ -449,6 +452,7 @@ class _InstallApplication:
                 corpus_applicable=planning._install_corpus_applicability(self.plan),
                 runtime_config=self.plan.runtime_config,
                 install_transaction_id=install_transaction_id,
+                started_at=self.started_at,
             )
         )
         if self.failure_remedy and readiness.retry_command and readiness.status == 'failed':
@@ -538,11 +542,9 @@ class _InstallApplication:
                 f'live readiness verified, but {finalization.detail}',
                 readiness_steps._install_retry_command(self.plan.options),
             )
-        if (
-            install_transaction_id is not None
-            and readiness.status in {'ready', 'memory-ready'}
-            and readiness.exit_code == 0
-        ):
+        # A verified installation that only optional acceleration kept from finishing
+        # may start again; the block stays after any failed proof or skipped step.
+        if install_transaction_id is not None and readiness.core_proven:
             tombstone_error = readiness_steps._release_uninstall_tombstone_after_readiness(
                 install_transaction_id,
             )
@@ -554,6 +556,10 @@ class _InstallApplication:
                     tombstone_error,
                     readiness_steps._install_retry_command(self.plan.options),
                 )
+        elif install_transaction_id is not None and readiness.status == 'partial':
+            # Set up in part, the block stays: a restart would find Daecore off with nothing having said so.
+            readiness = replace(readiness, detail=f'{readiness.detail} The earlier uninstall keeps Daecore '
+                                                  'from starting after a restart until setup finishes.')
         return readiness
 
     def _finish(self, readiness):

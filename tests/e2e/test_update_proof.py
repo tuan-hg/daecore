@@ -35,6 +35,23 @@ from daecore.operations.runtime import operation_scope
 home = Path(sys.argv[1])
 home.mkdir(parents=True)
 (home / 'daecore.toml').write_text('schema_version = 2\n', encoding='utf-8')
+if sys.argv[2:] == ['behind-uninstall']:
+    # The block a keep-memory uninstall leaves; an update must still prove the release that lifts it.
+    from daecore.daemon.uninstall_transaction import (
+        begin_uninstall_transaction,
+        build_uninstall_intent,
+        commit_uninstall_transaction,
+        complete_uninstall_transaction,
+    )
+
+    root = home.resolve()
+    record = begin_uninstall_transaction(build_uninstall_intent(
+        items=[], purge=False, system_home=root, home_id=None, manifest_version='test',
+        manifest_created_at='2026-09-13T00:00:00+00:00', record_count=0,
+        bundle_proof={'home': str(root), 'home_id': None, 'provider': None, 'stores': [],
+                      'erasure_present': False, 'erasure_marker_count': 0, 'record_count': 0}))
+    commit_uninstall_transaction(record)
+    complete_uninstall_transaction(record.transaction_id, disposition='uninstalled')
 directory = home / 'recovery' / 'updates' / 'proof-drill'
 directory.mkdir(parents=True)
 
@@ -78,15 +95,22 @@ with operation_scope('daecore.internal.runtime.update', initiator=Initiator.INTE
         events = map(json.loads, (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines())
         steps = [row['step'] for row in events
                  if row['kind'] == 'update.step_duration' and row['update_id'] == 'proof-drill']
+        from daecore.daemon.uninstall_transaction import inspect_uninstall_transaction
+
         print('RESULT ' + json.dumps({**seen, 'state': Journal.state, 'steps': steps,
-                                      'left_behind': sorted(p.name for p in directory.iterdir())}))
+                                      'left_behind': sorted(p.name for p in directory.iterdir()),
+                                      'startup': inspect_uninstall_transaction().status.value}))
     finally:
         owner.defer_to_recovery()
 '''
 
 
-def test_a_real_process_serves_under_the_fence_and_leaves_nothing(tmp_path):
-    evidence = result(run_driver(_DRIVER, tmp_path / 'home', timeout=120))
+@pytest.mark.parametrize('before', ['installed', 'behind-uninstall'])
+def test_a_real_process_serves_under_the_fence_and_leaves_nothing(tmp_path, before):
+    """Behind a keep-memory uninstall the proof still serves, so an update can deliver the setup that lifts
+    the block, and the update leaves the block for that setup."""
+    evidence = result(run_driver(_DRIVER, tmp_path / 'home', before, timeout=120))
+    assert evidence.pop('startup') == {'installed': 'none', 'behind-uninstall': 'uninstalled'}[before]
     assert evidence == {
         'credential_is_private_to_the_update': True,
         'no_published_pidfile': True,

@@ -96,6 +96,31 @@ def test_the_daemon_reader_finds_no_barrier_in_a_fresh_home(isolated_control: Pa
     assert reader.maintenance_status().active is False
 
 
+def test_update_is_still_admitted_behind_a_finished_uninstall(isolated_control: Path):
+    """An installation that a keep-memory uninstall blocks can still update, so a release that lifts the
+    block can reach it; only an interrupted uninstall stops an update."""
+    from daecore.daemon.uninstall_transaction import (
+        RecoveryStatus,
+        commit_uninstall_transaction,
+        complete_uninstall_transaction,
+        inspect_uninstall_transaction,
+    )
+    from daecore.operations.registry import UPDATE_OPERATION_TYPE
+    from tests.setup.test_install_liveness import staged_uninstall
+
+    operation_hooks.install()
+    record = staged_uninstall()
+    commit_uninstall_transaction(record)
+    complete_uninstall_transaction(record.transaction_id, disposition='uninstalled')
+    assert inspect_uninstall_transaction().status is RecoveryStatus.UNINSTALLED
+
+    context = admit_operation(UPDATE_OPERATION_TYPE, initiator=Initiator.CLI)
+    try:
+        assert context.active
+    finally:
+        context.close()
+
+
 def test_recovery_finds_an_adapter_only_through_the_installed_finder(request):
     asked = []
     owner = SimpleNamespace(completion_work_home=lambda: 'where the owner keeps its work',
