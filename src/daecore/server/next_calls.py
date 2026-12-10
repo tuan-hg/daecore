@@ -32,8 +32,9 @@ _FULLER_READS: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
      'For a result marked shortened, or whose notes or metadata were left out, add its id: all of it.',
      'All of this item.'),
     ('code_references', ('code_references',),
-     'For an item whose support lists missing code references, add its id: each one and where it went.',
-     'Each missing code reference and where it went.'),
+     'For an item whose support lists missing code references, add its id: each one, with its dates and any '
+     'exact-move hint.',
+     'Each missing code reference, with its dates and any exact-move hint.'),
     ('provenance', ('provenance',),
      'For an item naming more origin workspaces than it shows, add its id: all of them.',
      'Every workspace that saved this text.'),
