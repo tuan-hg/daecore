@@ -177,6 +177,23 @@ def test_daecore_stopping_ends_the_observer_with_a_partial_result(transition, mo
     assert 'Labeling paused' in capsys.readouterr().err
 
 
+def test_final_labels_committed_during_the_health_probe_count_as_complete(transition, monkeypatch, capsys):
+    config, _ = transition
+    with closing(MemoryStore(config)) as writer:
+        record = writer.remember('The worker finishes while its health is being checked.').record
+        choice.publish_installation(True)
+        monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
+
+        def finish():
+            put_label(writer, record, label())
+            return {'alive': False}
+
+        monkeypatch.setattr('daecore.daemon.status.build_snapshot', finish)
+        assert _observe_labels(config) == exit_codes.OK
+
+    assert 'all current text is labeled' in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(('snapshot', 'expected'), [
     ({'pid': 123, 'health_error': 'daemon_credential_unproven'}, 'daemon_credential_unproven'),
     ({'starting': True}, 'Daecore is starting'),

@@ -77,6 +77,7 @@ def wait_for_labels(config) -> int:
         with closing(MemoryStore(config, create=False, recovery_ro=True)) as store:
             counter = Labeler(config, None, store.database)
             previous = None
+            snapshot = None
             while True:
                 try:
                     owed = counter.owed(defer_on_index_contention=True)
@@ -95,8 +96,9 @@ def wait_for_labels(config) -> int:
                         term.step('info', 'Labeling in the background',
                                   detail=f'{owed.inputs} texts remain', stream=sys.stdout)
                         previous = owed.inputs
-                snapshot = build_snapshot()
-                if not snapshot.get('alive'):
+                # The final labels may have been committed during the health
+                # probe. Count them before deciding that work remains.
+                if snapshot is not None and not snapshot.get('alive'):
                     reason = snapshot.get('health_error')
                     if reason or snapshot.get('starting'):
                         detail = f'Daecore health check failed ({reason})' if reason else 'Daecore is starting'
@@ -106,7 +108,9 @@ def wait_for_labels(config) -> int:
                         term.step('warn', 'Labeling paused', detail='Daecore is not running',
                                   fix='daecore restart', stream=sys.stderr)
                     return exit_codes.PARTIAL
-                time.sleep(1)
+                snapshot = build_snapshot()
+                if snapshot.get('alive'):
+                    time.sleep(1)
     except KeyboardInterrupt:
         term.cancelled('labeling continues in the background', stream=sys.stderr)
         return exit_codes.INTERRUPTED
