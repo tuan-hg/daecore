@@ -34,7 +34,8 @@ def test_update_records_the_fenced_checkpoint_cutover_and_reopen_intervals(reque
     assert result['phase_durations_ms'] == {row['phase']: row['duration_ms'] for row in rows}
     steps = [row for line in (item.home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines()
              if (row := json.loads(line))['kind'] == 'update.step_duration']
-    assert {'checkpoint', 'preimage', 'preimage_digest', 'hardware', 'data', 'activation',
+    # Cutover stops the paused old daemon and the reader is enrolled before data work: both are timed.
+    assert {'checkpoint', 'preimage', 'preimage_digest', 'cutover', 'hardware', 'reader', 'data', 'activation',
             'verification'} <= {row['step'] for row in steps}
     for row in steps:
         assert row['update_id'] == item.payload['id'] and row['duration_ms'] >= 0

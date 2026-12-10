@@ -27,6 +27,7 @@ from pathlib import Path
 
 import daecore
 from daecore import paths, term
+from daecore.daemon.maintenance.events import measure_update_step
 from daecore.relay_support import protocol
 from daecore.relay_support.environment import child_environment
 from daecore.relay_support.processes import process_start_token, stop_process
@@ -84,7 +85,9 @@ def prove(config, journal) -> None:
         term.step('skip', 'Real search', detail=f'{reason}, so no real search ran', stream=sys.stdout)
         journal.record(proof={'searched': False, 'reason': reason})
         return
-    before = _fingerprint(config)
+    # Each identity reads the whole store and index; the steps show what that costs beside the search.
+    with measure_update_step('proof_identity_before', update_id=journal.id):
+        before = _fingerprint(config)
     with tempfile.TemporaryFile() as errors:
         child = _start(journal.directory, errors)
         try:
@@ -94,14 +97,18 @@ def prove(config, journal) -> None:
             with contextlib.suppress(OSError):  # A process that died first is reported by the wait below.
                 child.stdin.write(b'go\n')
                 child.stdin.flush()
-            port = _await_serving(child, errors)
+            with measure_update_step('proof_serving', update_id=journal.id):
+                port = _await_serving(child, errors)
             crashpoint('update-proof-recalling')
-            _recall(port, journal.directory / CREDENTIAL)
+            with measure_update_step('proof_recall', update_id=journal.id):
+                _recall(port, journal.directory / CREDENTIAL)
         finally:
             _stop(child)
             _forget_credential(journal.directory)
     crashpoint('update-proof-finished')
-    if _fingerprint(config) != before:
+    with measure_update_step('proof_identity_after', update_id=journal.id):
+        after = _fingerprint(config)
+    if after != before:
         raise ProofFailed('the real search changed stored data')
     journal.record(proof={'searched': True}, proof_process=None)
 

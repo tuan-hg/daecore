@@ -6,6 +6,7 @@ search, selects the candidate, and checks what it left selected.
 from __future__ import annotations
 
 import sys
+from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
 
@@ -244,17 +245,20 @@ def converge(config, journal: update_journal.Journal, fence, *, next_phase) -> N
 
     update_preimage.capture(config, journal, fence, next_phase=next_phase)
     if fence.manifest.phase is MaintenancePhase.FENCED:
-        fence.mark_cutover()
+        # Cutover closes the paused old daemon's read window, which stops that daemon.
+        with measure_update_step('cutover', update_id=journal.id):
+            fence.mark_cutover()
     next_phase('cutover_to_reopen')
     record, selected = _prepare_profile(journal)
     _prepare_models(config, journal, record, selected)
     from daecore.decoder_activation import enroll_reader
 
     # A cold candidate can need documents before the runtime pointer flips. Use its own packages and pin.
-    with enroll_reader(journal.candidate), measure_update_step(
-        'data', update_id=journal.id,
-    ):
-        journal.state["projection"] = _converge_data(config, fence)
+    with ExitStack() as reader:
+        with measure_update_step('reader', update_id=journal.id):
+            reader.enter_context(enroll_reader(journal.candidate))
+        with measure_update_step('data', update_id=journal.id):
+            journal.state["projection"] = _converge_data(config, fence)
     crashpoint("update-projection-converged")
     update_progress.progress_stage("Trying a real search on the new version")
     with measure_update_step('proof', update_id=journal.id):

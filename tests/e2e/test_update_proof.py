@@ -40,6 +40,7 @@ directory.mkdir(parents=True)
 
 
 class Journal:
+    id = 'proof-drill'
     directory = directory
     state = {}
 
@@ -74,7 +75,10 @@ with operation_scope('daecore.internal.runtime.update', initiator=Initiator.INTE
             update_proof.prove(config, Journal())
         except update_proof.ProofFailed as exc:
             seen['failed'] = str(exc)
-        print('RESULT ' + json.dumps({**seen, 'state': Journal.state,
+        events = map(json.loads, (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines())
+        steps = [row['step'] for row in events
+                 if row['kind'] == 'update.step_duration' and row['update_id'] == 'proof-drill']
+        print('RESULT ' + json.dumps({**seen, 'state': Journal.state, 'steps': steps,
                                       'left_behind': sorted(p.name for p in directory.iterdir())}))
     finally:
         owner.defer_to_recovery()
@@ -89,6 +93,7 @@ def test_a_real_process_serves_under_the_fence_and_leaves_nothing(tmp_path):
         'served': True,
         'write_refused': True,
         'state': {'proof_process': None, 'proof': {'searched': True}},
+        'steps': ['proof_identity_before', 'proof_serving', 'proof_recall', 'proof_identity_after'],
         'left_behind': ['state.json'],
     }
 
