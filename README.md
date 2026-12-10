@@ -75,19 +75,27 @@ Every tool, by the job it does:
 
 | Area | What to know |
 |---|---|
-| **Platforms** | Tested on Windows 11 x64, macOS on Apple Silicon and Linux x64: every change runs the full test suite on all three. Setup installs a compiled core built for these three systems only, and on Linux it needs a desktop keyring; see [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#tested-systems-and-operating-conditions). |
-| **Hardware** | A GPU is optional. Setup runs the models with CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, or Metal on Apple Silicon, and otherwise on the CPU. On the CPU, search reranks its results much more slowly and can time out on a busy machine, so a supported GPU is recommended. |
-| **Memory** | Measured on Windows 11 x64. Without a GPU, the two models hold about 1.8 GiB of memory and the service adds its own. With CUDA, the service and its model processes hold about 0.7 GiB of memory at rest; at their measured peaks the service reached about 1.2 GiB and the model processes about 1.3 GiB, and they hold 1.8 GiB of GPU memory. Setup checks memory before it downloads the models, and waits at the model check while other programs hold the memory it needs. |
-| **Downloads and disk** | Daecore and its packages come from PyPI, uv fetches the Python it runs on, and its models come from [Hugging Face](https://huggingface.co/Daecore). Measured on Windows 11 x64 for an empty installation (excluding the managed Python download): about 1.6 GiB downloaded and 1.8 GiB on disk for CPU or Vulkan (about 1.5 GiB is the two models), or about 3.3 GiB downloaded and 4.4 GiB on disk for CUDA, which brings its own CUDA libraries and does not use an installed CUDA toolkit. |
-| **Network** | Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies. Daecore itself goes online to install, update and prepare models, and for a release check against PyPI that you can [turn off](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#local-processing-and-network-access). |
-| **Your data** | Saved memory and indexes are stored encrypted in Daecore's folder, normally `~/.daecore`. Your original files stay where they are, unencrypted by Daecore. |
-| **Capture** | Agents decide what to save and what to look up. Daecore does not record every conversation. |
+| **Platforms** | Tested on Windows 11 x64, macOS on Apple silicon and Linux x64: every change runs the full test suite on all three. Intel Macs and ARM or musl Linux, such as Alpine, cannot complete setup yet, and setup on Linux needs a desktop keyring; see [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#tested-systems-and-operating-conditions). |
+| **Hardware** | A supported GPU is recommended: setup runs the models with CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, or Metal on Apple silicon. Without one, the models run on the CPU: search still works, but much more slowly, and can time out on a busy machine. |
+| **Memory** | On the CPU, the two models hold about 1.8 GiB, and the service adds its own. With CUDA, Daecore holds about 0.7 GiB at rest, plus 1.8 GiB of GPU memory. |
+| **Downloads and disk** | For CPU or Vulkan, about 1.6 GiB to download and 1.8 GiB on disk, most of it the two models. For CUDA, about 3.3 GiB and 4.4 GiB, because it brings its own CUDA libraries. |
+| **Network** | Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies. Daecore itself goes online to install, update and download models, and to check PyPI for new releases, a check you can [turn off](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#local-processing-and-network-access). |
+| **Your data** | Memory and indexes are stored encrypted in Daecore's folder, normally `~/.daecore`. Your original files stay where they are, and Daecore does not encrypt them. |
+| **Capture** | Agents know when to use memory: the instructions setup installs tell them to check it before a new question, save settled decisions, reasons and lessons as they work, and correct what no longer holds. Memory holds only what your agents choose to keep. |
+| **Language** | The models are English-focused. |
+
+These figures were measured on Windows 11 x64, the download and disk sizes for
+an empty installation. Packages come from PyPI and the models from
+[Hugging Face](https://huggingface.co/Daecore); the download sizes leave out the
+Python that uv fetches for Daecore, and CUDA does not use an installed CUDA
+toolkit. With CUDA, the service peaked at about
+1.2 GiB and its model processes at about 1.3 GiB. Setup checks memory before it
+downloads the models, and waits while other programs hold the memory it needs.
 
 [Privacy and security](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md)
 covers the query log, keys, retention and erasure, and the
 [limitations guide](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md)
-covers what search can miss, formats and operating conditions. The models are
-English-focused.
+covers what search can miss, formats and operating conditions.
 
 ## Get started
 
