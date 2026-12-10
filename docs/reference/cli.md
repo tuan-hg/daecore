@@ -142,7 +142,7 @@ Use --guide to connect any other app that supports MCP.
 | `--confirm-detected` | Connect every newly detected agent memory source |
 | `--force-virtualized-fs` | Accept the cloud-folder advisory; unsafe filesystems stay blocked |
 | `--refresh-templates` | Update Daecore's instructions and settings in your agent apps where they are out of date |
-| `--check` | Check whether Daecore's instructions and settings in your agent apps are current: exit 0 if they are, 1 if not |
+| `--check` | Check whether Daecore's instructions and settings in your agent apps are current: exit 0 if they are, 1 if not or if an uninstall keeps Daecore from starting |
 | `--yes` | Approve the resolved changes without prompting; does not select hosts |
 
 ```bash

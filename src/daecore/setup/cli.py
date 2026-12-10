@@ -79,7 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     focused.add_argument('--check', action='store_true',
                          help="Check whether Daecore's instructions and settings in your agent apps are "
-                              'current: exit 0 if they are, 1 if not')
+                              'current: exit 0 if they are, 1 if not or if an uninstall keeps Daecore from starting')
     p.add_argument(
         '--yes',
         action='store_true',
@@ -174,7 +174,15 @@ def _run(opts: CliOptions, *, flow=None) -> int:
         recovery = inspect_uninstall_transaction()
     else:
         recovery = recover_uninstall_transaction()
-    if recovery.status in {
+    # The check only reads, so a finished uninstall's block does not stop it; the check names the block
+    # first, so a planning failure below still leaves it on screen.
+    blocked = opts.check and recovery.status is RecoveryStatus.UNINSTALLED
+    if blocked:
+        from daecore.relay_support.startup import refusal_sentence
+
+        term.step('warn', 'Daecore cannot start', detail=refusal_sentence(recovery.as_dict()),
+                  persistent=True, stream=sys.stdout)
+    if not blocked and recovery.status in {
         RecoveryStatus.FAILED,
         RecoveryStatus.PENDING,
         RecoveryStatus.UNINSTALLED,
@@ -207,7 +215,7 @@ def _run(opts: CliOptions, *, flow=None) -> int:
     if isinstance(resolved, int):
         return resolved
     if opts.check:
-        return report_check(list(resolved.host_plans), flow=flow)
+        return report_check(list(resolved.host_plans), flow=flow, blocked=blocked)
     print_connection_review(resolved)
     if not resolved.has_actions:
         # A NOOP is still a claimed postcondition. Validate it through the

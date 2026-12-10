@@ -141,6 +141,11 @@ def _maintenance_manifest_path() -> Path:
 def refusal_note(refusal: dict) -> str:
     """A refusal record for the agent app's log: one plain sentence, then the
     record itself as one JSON line. One note keeps the pair together."""
+    return f'daecore relay: {refusal_sentence(refusal)}\n{json.dumps(refusal, sort_keys=True)}'
+
+
+def refusal_sentence(refusal: dict) -> str:
+    """One plain sentence for a refusal record: what stops Daecore from starting and the step that clears it."""
     if refusal.get('kind') == protocol.UNINSTALL_RECOVERY_KIND:
         sentence = {
             'uninstalled': 'Daecore is uninstalled; run `daecore setup` to install it again.',
@@ -159,7 +164,7 @@ def refusal_note(refusal: dict) -> str:
         sentence = 'Daecore is busy with maintenance, such as an update or a restore; retry when it finishes.'
     else:
         sentence = 'Daecore cannot confirm it is safe to start; run `daecore status`.'
-    return f'daecore relay: {sentence}\n{json.dumps(refusal, sort_keys=True)}'
+    return sentence
 
 
 def _native_maintenance_failure(reason: str) -> dict:

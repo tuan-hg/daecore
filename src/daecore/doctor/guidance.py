@@ -209,6 +209,7 @@ _REASON_ACTIONS = {
     "service_not_checked": "Run `daecore doctor` again once the Background service check passes.",
     "service_probe_failed": "Run `daecore restart`.",
     "service_runtime_stale": "Run `daecore restart`.",
+    "service_start_blocked": "Run `daecore setup`.",
     "service_unresponsive": "Run `daecore restart`.",
     "storage_breach_detected": _BREACH_ACTION,
     "storage_driver_missing": "Run `daecore update`.",

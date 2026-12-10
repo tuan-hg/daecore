@@ -274,9 +274,12 @@ def show_failed_writes(report) -> None:
 
 
 
-def report_check(plans: list[HostPlan], *, flow) -> int:
+def report_check(plans: list[HostPlan], *, flow, blocked: bool = False) -> int:
     """``setup --check``: each agent file that is not current, in plain words, then what makes it current.
-    Exits 1 when a file needs updating and 0 when every file is current."""
+    Exits 1 when a file needs updating and 0 when every file is current.
+
+    ``blocked`` says an uninstall keeps Daecore from starting, which the caller has named. Only full setup
+    lifts it, and a refresh is refused until then, so full setup is the one fix and the check exits 1."""
     from .review import start_once
 
     rows, fixes = [], []
@@ -295,12 +298,16 @@ def report_check(plans: list[HostPlan], *, flow) -> int:
                    if action is MergeAction.ORPHAN_FILE_NO_MARKER else _REFRESH)
             if fix not in fixes:
                 fixes.append(fix)
-    if not rows:
+    if not rows and not blocked:
         flow.finish('complete', title='Agent connection files are current')
         return 0
     for target, state in rows:
         term.step('warn', target, detail=state, persistent=True, stream=sys.stdout)
-    flow.finish('failed', title=f'{term.count(len(rows), "file")} {"needs" if len(rows) == 1 else "need"} updating')
+    if blocked:
+        flow.finish('failed', title='Daecore cannot start until setup finishes')
+        fixes = ['daecore setup']
+    else:
+        flow.finish('failed', title=f'{term.count(len(rows), "file")} {"needs" if len(rows) == 1 else "need"} updating')
     for fix in fixes:
         term.fix_hint(fix, stream=sys.stdout)
     return 1

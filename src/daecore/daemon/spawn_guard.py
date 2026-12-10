@@ -458,6 +458,18 @@ def uninstall_spawn_refusal(
     return recovery if not recovery.spawn_allowed else None
 
 
+def _refusal_payload(decision: MaintenanceDecision | RecoveryResult) -> dict:
+    payload = decision.as_dict()
+    return maintenance_refusal(**payload) if isinstance(decision, MaintenanceDecision) else payload
+
+
+def describe_spawn_refusal(decision: MaintenanceDecision | RecoveryResult) -> str:
+    """The plain sentence a person reads for a refusal: its cause and the step that clears it."""
+    from daecore.relay_support.startup import refusal_sentence
+
+    return refusal_sentence(_refusal_payload(decision))
+
+
 def render_daemon_spawn_refusal(
     decision: MaintenanceDecision | RecoveryResult,
     *,
@@ -468,9 +480,8 @@ def render_daemon_spawn_refusal(
     target = sys.stderr if stream is None else stream
     if target is None:
         return
-    payload = decision.as_dict()
+    payload = _refusal_payload(decision)
     if isinstance(decision, MaintenanceDecision):
-        payload = maintenance_refusal(**payload)
         if decision.mode is LifecycleMode.MAINTENANCE:
             try:
                 from daecore.daemon.maintenance.status import read_maintenance_status

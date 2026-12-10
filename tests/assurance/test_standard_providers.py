@@ -313,6 +313,43 @@ def _probe(**fields):
     return ServiceProbe(**{'listening': True, 'health_valid': True, 'pidfile_valid': True, **fields})
 
 
+@pytest.mark.parametrize("uninstalled", [False, True])
+def test_background_provider_reads_the_uninstall_block_itself(tmp_path, uninstalled) -> None:
+    from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe
+    from daecore.daemon.uninstall_transaction import (
+        commit_uninstall_transaction,
+        complete_uninstall_transaction,
+    )
+    from tests.setup.test_install_liveness import staged_uninstall
+
+    if uninstalled:
+        record = staged_uninstall()
+        commit_uninstall_transaction(record)
+        complete_uninstall_transaction(record.transaction_id, disposition="uninstalled")
+
+    result = BackgroundServicesProvider(tmp_path, reading=lambda: ServiceProbe(listening=False)).observe(
+        _health("background.services.health"))
+
+    assert result.reason_code == ("service_start_blocked" if uninstalled else "service_on_demand")
+
+
+def test_background_provider_reports_a_stopped_service_that_an_uninstall_keeps_from_starting(tmp_path) -> None:
+    """A stopped service starts on demand only when nothing blocks its start; an uninstall's block does."""
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe
+    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.render import message_for_reason
+
+    result = BackgroundServicesProvider(
+        tmp_path, reading=lambda: ServiceProbe(listening=False), startup_blocked=lambda: True,
+    ).observe(_health("background.services.health"))
+
+    # Attention, never a failure: a reinstall runs Doctor while the block still stands.
+    assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, "service_start_blocked")
+    assert "uninstall" in message_for_reason(result.reason_code)
+    assert action_for_reason(result.reason_code) == "Run `daecore setup`."
+
+
 def test_background_provider_treats_cold_on_demand_service_as_passing(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe

@@ -85,6 +85,8 @@ def _warming_rows(snapshot):
 
 def _installation_state(snapshot):
     daemon, scope = snapshot.daemon, snapshot.workspace
+    if snapshot.startup_block:
+        return 'needs attention · startup blocked by an uninstall'
     if scope.user_disabled:
         return 'disabled'
     if scope.user_sentinel_state != 'enabled':
@@ -544,6 +546,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
     rebuild = corpus.get('index_rebuild')
     term.panel('Installation', [
         ('state', _installation_state(snapshot).replace('·', dot)),
+        *((('', snapshot.startup_block['detail']),) if snapshot.startup_block else ()),
         *_warming_rows(snapshot),
         ('last update', _last_outcome(snapshot, _LAST_UPDATE, never='none recorded', dot=dot)),
         *_update_problem_rows(snapshot.last_update),

@@ -270,7 +270,10 @@ class RestartFlowTests:
         mocks['_spawn_and_wait_with_backoff'].assert_called_once()
 
     def test_lifecycle_maintenance_refuses_restart_without_deferred_claim(self):
-        refusal = object()
+        from daecore.lifecycle_gate import LifecycleMode, MaintenanceDecision
+
+        refusal = MaintenanceDecision(active=True, mode=LifecycleMode.MAINTENANCE, operation='update',
+                                      reason='an update owns the lease')
         output = io.StringIO()
         with mock.patch(
             'daecore.daemon.trust.resolve_endpoint',
@@ -286,9 +289,26 @@ class RestartFlowTests:
         assert code == 1
         render.assert_called_once_with(refusal)
         rendered = output.getvalue()
-        assert ('restart refused while lifecycle maintenance is active') in rendered
+        assert 'Daecore is busy with maintenance' in rendered
         assert 'deferred' not in rendered
         assert 'apply:' not in rendered
+
+    def test_restart_behind_an_uninstall_names_setup_as_the_fix(self):
+        """The block a keep-memory uninstall leaves is lifted by setup, never by a retried restart."""
+        from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
+
+        refusal = RecoveryResult(RecoveryStatus.UNINSTALLED, False, 'uninstalled', disposition='uninstalled')
+        output = io.StringIO()
+        with mock.patch(
+            'daecore.daemon.trust.resolve_endpoint',
+            return_value=('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
+        ), mock.patch(
+            'daecore.daemon.spawn_guard.daemon_spawn_refusal', return_value=refusal,
+        ), mock.patch('daecore.daemon.spawn_guard.render_daemon_spawn_refusal'), redirect_stdout(output):
+            code = rc.cmd_restart(Namespace())
+
+        assert code == 1
+        assert 'run `daecore setup` to install it again' in output.getvalue()
 
     def test_unconfirmed_termination_still_restarts_once_the_port_frees(self):
         # Rebinding needs the port free, not a witnessed process exit. A

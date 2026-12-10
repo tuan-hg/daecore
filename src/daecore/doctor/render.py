@@ -371,6 +371,9 @@ _REASON_MESSAGES = {
     "service_not_checked": "Not checked, because Daecore did not answer in full; the Background service check says why.",
     "service_probe_failed": "Daecore's health check could not finish.",
     "service_runtime_stale": "Daecore is still running an older installed program.",
+    "service_start_blocked": (
+        "Daecore is stopped and cannot start: an uninstall left a block that only a finished setup lifts."
+    ),
     "service_unresponsive": "Daecore is running but did not answer its health check.",
     "storage_authority_invalid": "Daecore's metadata store (meta.enc) is empty or not a file.",
     "storage_authority_unreadable": "Daecore's metadata store (meta.enc) could not be read.",

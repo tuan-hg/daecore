@@ -359,20 +359,28 @@ def _result(provider_id: str, clock, verdict: ObservationVerdict, reason: str,
     )
 
 
+def _uninstall_blocks_startup() -> bool:
+    from daecore.daemon.uninstall_transaction import RecoveryStatus, inspect_uninstall_transaction
+
+    return inspect_uninstall_transaction().status is RecoveryStatus.UNINSTALLED
+
+
 class BackgroundServicesProvider:
     """Whether the running Daecore answers as this installation's current service."""
 
     provider_id = "background.services.provider"
-    provider_version = "4"
+    provider_version = "5"
 
     def __init__(
         self,
         home: Path,
         *,
         reading: Callable[[], ServiceProbe] | None = None,
+        startup_blocked: Callable[[], bool] | None = None,
         clock=utc_now,
     ) -> None:
         self._reading = reading or ServiceReading(home)
+        self._startup_blocked = startup_blocked or _uninstall_blocks_startup
         self._clock = clock
 
     def observe(self, health: HealthContract) -> ProviderResult:
@@ -382,6 +390,9 @@ class BackgroundServicesProvider:
             probe = self._reading()
         except Exception:  # noqa: BLE001 - service transport is health evidence
             return self._result(ObservationVerdict.WARN, "service_probe_failed", ServiceProbe(listening=False))
+        if not probe.listening and self._startup_blocked():
+            # Attention, never a failure: a reinstall runs Doctor while its block still stands.
+            return self._result(ObservationVerdict.WARN, "service_start_blocked", probe)
         return self._result(*self._judge(probe), probe)
 
     def observe_campaign(self, health: HealthContract, _plan: Any) -> ProviderResult:

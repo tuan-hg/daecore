@@ -54,6 +54,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     from daecore.daemon import replacement, spawning, trust
     from daecore.daemon.spawn_guard import (
         daemon_spawn_refusal,
+        describe_spawn_refusal,
         is_peer_startup,
         render_daemon_spawn_refusal,
     )
@@ -63,11 +64,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     refusal = daemon_spawn_refusal()
     peer_starting = is_peer_startup(refusal)
     if refusal is not None and not peer_starting:
-        flow.stage(
-            'failed',
-            'Restart refused',
-            detail='restart refused while lifecycle maintenance is active',
-        )
+        flow.stage('failed', 'Restart refused', detail=describe_spawn_refusal(refusal))
         render_daemon_spawn_refusal(refusal)
         return exit_codes.FAILED
     flow.stage(

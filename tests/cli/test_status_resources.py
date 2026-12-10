@@ -464,6 +464,20 @@ def test_compact_state_preserves_exceptional_states(scope, runtime, daemon, expe
     assert 'runtime  up' not in rendered and 'scope  enabled' not in rendered
 
 
+def test_status_names_the_uninstall_block_before_a_leftover_process_record(capsys):
+    """After a reboot the block leaves a stale process record behind; the block is the cause to name."""
+    snapshot = status_snapshot()
+    render_status(replace(
+        snapshot, runtime=replace(snapshot.runtime, state='orphan'), daemon=replace(snapshot.daemon, state='stopped'),
+        startup_block={'status': 'uninstalled',
+                       'detail': 'Daecore is uninstalled; run `daecore setup` to install it again.'},
+    ))
+    rendered = capsys.readouterr().out
+    assert 'startup blocked by an uninstall' in rendered
+    assert 'runtime ownership unresolved' not in rendered
+    assert 'run `daecore setup` to install it again' in rendered
+
+
 @pytest.mark.parametrize('waiting', [True, False])
 def test_status_says_what_a_warming_service_waits_for(waiting, capsys):
     snapshot = status_snapshot()

@@ -87,6 +87,32 @@ def test_status_uses_the_deepest_registered_workspace_and_writes_nothing(
     assert _tree_digest(home) == before
 
 
+@pytest.mark.parametrize('uninstalled', [False, True])
+def test_status_reads_the_uninstall_block_without_changing_it(tmp_path, monkeypatch, uninstalled) -> None:
+    from daecore.daemon.uninstall_transaction import (
+        commit_uninstall_transaction,
+        complete_uninstall_transaction,
+        read_uninstall_transaction,
+    )
+    from tests.setup.test_install_liveness import staged_uninstall
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    _bound_owners(monkeypatch)
+    if uninstalled:
+        record = staged_uninstall()
+        commit_uninstall_transaction(record)
+        complete_uninstall_transaction(record.transaction_id, disposition="uninstalled")
+    before = read_uninstall_transaction()
+
+    snapshot = build_status_snapshot(requested_root=tmp_path)
+
+    assert snapshot.startup_block == ({
+        "status": "uninstalled",
+        "detail": "Daecore is uninstalled; run `daecore setup` to install it again.",
+    } if uninstalled else None)
+    assert read_uninstall_transaction() == before
+
+
 def test_status_names_registry_failure_without_inventing_a_workspace(
     tmp_path,
     monkeypatch,

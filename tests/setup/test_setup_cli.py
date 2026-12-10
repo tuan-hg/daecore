@@ -256,6 +256,67 @@ def test_owned_check_ignores_unwired_hosts_then_reports_drift_once_owned(
     assert wired.claude_rule.read_bytes() == edited
 
 
+def test_check_behind_an_uninstall_names_the_block_and_full_setup_as_the_fix(wired, capsys):
+    """After a keep-memory uninstall the read-only check still lists the agent files, says Daecore cannot
+    start, and gives full setup as the one fix: a refresh would be refused while the block stands."""
+    from daecore.daemon.uninstall_transaction import (
+        commit_uninstall_transaction,
+        complete_uninstall_transaction,
+        read_uninstall_transaction,
+    )
+    from tests.setup.test_install_liveness import staged_uninstall
+
+    record = staged_uninstall()
+    commit_uninstall_transaction(record)
+    complete_uninstall_transaction(record.transaction_id, disposition='uninstalled')
+
+    assert run_host_setup(['--check']) == 1
+
+    out = capsys.readouterr().out
+    assert 'missing' in out
+    assert 'run `daecore setup` to install it again' in out
+    assert 'fix: daecore setup\n' in out and '--refresh-templates' not in out
+    assert read_uninstall_transaction().transaction_id == record.transaction_id
+    assert not wired.claude_rule.exists()
+
+
+def test_check_behind_an_uninstall_still_names_the_block_when_files_are_current(wired, capsys):
+    from daecore.daemon.uninstall_transaction import (
+        commit_uninstall_transaction,
+        complete_uninstall_transaction,
+    )
+    from tests.setup.test_install_liveness import staged_uninstall
+
+    assert run_host_setup(['--host', 'claude', '--yes']) == 0
+    record = staged_uninstall()
+    commit_uninstall_transaction(record)
+    complete_uninstall_transaction(record.transaction_id, disposition='uninstalled')
+    capsys.readouterr()
+
+    assert run_host_setup(['--check']) == 1
+
+    out = capsys.readouterr().out
+    assert 'run `daecore setup` to install it again' in out
+    assert 'Daecore cannot start until setup finishes' in out and 'fix: daecore setup\n' in out
+
+
+def test_check_behind_an_uninstall_names_the_block_when_planning_fails(wired, monkeypatch, capsys):
+    from daecore.daemon.uninstall_transaction import (
+        commit_uninstall_transaction,
+        complete_uninstall_transaction,
+    )
+    from tests.setup.test_install_liveness import staged_uninstall
+
+    record = staged_uninstall()
+    commit_uninstall_transaction(record)
+    complete_uninstall_transaction(record.transaction_id, disposition='uninstalled')
+    monkeypatch.setattr(cli, 'resolve_setup_plan', lambda _opts, **_kwargs: 1)
+
+    assert run_host_setup(['--check']) == 1
+
+    assert 'run `daecore setup` to install it again' in capsys.readouterr().out
+
+
 def test_owned_refresh_does_not_onboard_an_unwired_host(wired):
     assert run_host_setup(['--host', 'codex', '--yes']) == 0
     assert not wired.claude_mcp.exists()

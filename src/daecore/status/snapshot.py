@@ -9,7 +9,7 @@ from typing import Any
 from daecore import exception_text, file_probe
 from daecore.artifact_observation import ARTIFACT_TIMES
 
-STATUS_SCHEMA_VERSION = 25
+STATUS_SCHEMA_VERSION = 26
 
 # The instants in the daemon's watcher snapshot, as key paths for ``time_utils.shown_times``: status
 # carries the snapshot as ``live_updates``, and sources and sync as ``watcher``.
@@ -129,6 +129,8 @@ class SystemStatusSnapshot:
     """The folder the last move left, while it is still being removed or still holds other files."""
     last_update: dict[str, Any] | None = None
     """How the newest update ended when it did not commit (outcome, cause and fix); a later success clears it."""
+    startup_block: dict[str, Any] | None = None
+    """The uninstall record that stops Daecore from starting, with the sentence that names its fix."""
 
     schema_version = STATUS_SCHEMA_VERSION
 
@@ -160,6 +162,7 @@ class SystemStatusSnapshot:
             "settings": self.settings,
             "old_folder": self.old_folder,
             "last_update": self.last_update,
+            "startup_block": self.startup_block,
         }
 
 
@@ -203,6 +206,19 @@ def _old_folder() -> dict[str, Any] | None:
 
     folder = old_folder()
     return folder.as_dict() if folder is not None and folder.visible else None
+
+
+def _startup_block() -> dict[str, Any] | None:
+    """Read, never recover: status must not change the uninstall record it reports."""
+    from daecore.daemon.uninstall_transaction import RecoveryStatus, inspect_uninstall_transaction
+    from daecore.relay_support.startup import refusal_sentence
+
+    recovery = inspect_uninstall_transaction()
+    if recovery.spawn_allowed:
+        return None
+    detail = (f'the uninstall record could not be read: {recovery.reason}'
+              if recovery.status is RecoveryStatus.FAILED else refusal_sentence(recovery.as_dict()))
+    return {'status': recovery.status.value, 'detail': detail}
 
 
 def _last_update() -> dict[str, Any] | None:
@@ -443,6 +459,7 @@ def build_status_snapshot(
         live_updates=dict(daemon_raw.get('live_updates') or {}),
         settings=settings,
         old_folder=_old_folder(),
+        startup_block=_startup_block(),
         last_update=_last_update(),
         workspaces=workspace_rows,
         daemon=daemon,

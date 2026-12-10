@@ -484,6 +484,14 @@ safely admit it.
 > The barrier is not a stale lock. Deleting it, or the journal, to make a command
 > run can lose the state recovery needs.
 
+After an uninstall that keeps your memory, Daecore does not start again until
+`daecore setup` finishes rebuilding it. `daecore status` then shows
+`startup blocked by an uninstall`, and `daecore setup --check` says so too. Run
+`daecore setup`: the block lifts once the service, its agent connection and
+Doctor's checks pass, even if GPU acceleration did not finish. With Daecore
+0.3.1, a setup that did not finish GPU acceleration left the block in place; run
+`daecore update`, then `daecore setup`.
+
 At an admitted recovery opportunity, Daecore continues or rolls back only when
 the operation's journal and validation establish a safe result. Corrupt,
 ambiguous, incompatible or consent-requiring state stays blocked for the named
