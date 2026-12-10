@@ -181,8 +181,8 @@ def health(
     - A model is `warming` until its recall route first serves. A `degraded`
       model may name its `failure`, which only a later real inference on
       that route clears, or its `recovery`: the worker's or the model's
-      recovery phase, failed attempts and the seconds until the next use
-      retries it. The embedder's
+      recovery phase, failed attempts and the milliseconds until the next
+      use retries it. The embedder's
       `semantic_retrieval` and the reranker's `calibrated_reranking` say
       whether recall gets that complete result now, null before it has
       served.
@@ -303,7 +303,7 @@ def _service(packet: dict, notices: list, *, offer_cleanup: bool):
     pending, failed = counts.get('pending_updates'), counts.get('failed_updates')
     memory_search = packet['memory_search'] = {'pending_updates': pending, 'failed_updates': failed}
     if pending:
-        memory_search['oldest_pending_seconds'] = counts.get('oldest_pending_seconds')
+        memory_search['oldest_pending_ms'] = counts.get('oldest_pending_ms')
     if failed:
         notices.append({'code': 'projection_failed', 'message': 'Some saved memory changes exhausted search-publication retries.',
                         'action': 'Run daecore doctor.'})

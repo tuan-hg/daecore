@@ -505,7 +505,7 @@ class StoreConnections(RecordReads, HistoryReads):
                 ).fetchone()
                 return {'current_memories': int(current), 'held_records': int(held),
                         'pending_updates': int(pending), 'failed_updates': int(failed),
-                        'oldest_pending_seconds': None if oldest is None else round(float(oldest), 1)}
+                        'oldest_pending_ms': None if oldest is None else round(float(oldest) * 1000)}
             finally:
                 conn.rollback()
 

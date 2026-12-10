@@ -46,7 +46,7 @@ def _recovery(state: dict[str, Any], scope: str, provider: str) -> dict[str, Any
             'phase': 'recovering' if state['owner_active'] else 'waiting' if wait > 0 else 'next_use',
             'failure_code': state['failure']['code'],
             'failed_recoveries': state['failed_recoveries'],
-            'retry_after_seconds': round(wait, 3)}
+            'retry_after_ms': round(wait * 1000)}
 
 
 def _session(identity) -> dict[str, Any] | None:

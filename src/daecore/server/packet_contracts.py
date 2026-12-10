@@ -353,7 +353,7 @@ class ContentCounts(TypedDict):
 class MemorySearchHealth(TypedDict):
     pending_updates: int | None
     failed_updates: int | None
-    oldest_pending_seconds: NotRequired[float | None]
+    oldest_pending_ms: NotRequired[int | None]
     held_records: NotRequired[int]
 
 
@@ -379,7 +379,7 @@ class ModelRecovery(TypedDict):
     phase: Literal['recovering', 'waiting', 'next_use']
     failure_code: str
     failed_recoveries: int
-    retry_after_seconds: float
+    retry_after_ms: int
 
 
 class ModelSession(TypedDict):

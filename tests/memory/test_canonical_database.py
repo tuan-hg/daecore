@@ -113,14 +113,14 @@ class CanonicalDatabaseTests:
             assert counts['held_records'] == 1
             assert counts['pending_updates'] == 3
             assert counts['failed_updates'] == 1
-            assert counts['oldest_pending_seconds'] > 0
+            assert counts['oldest_pending_ms'] > 0
             assert conn.total_changes == before
             conn.execute('DELETE FROM projection_outbox')
             conn.commit()
             empty = database.health_counts()
             assert empty['pending_updates'] == 0
             assert empty['failed_updates'] == 0
-            assert empty['oldest_pending_seconds'] is None
+            assert empty['oldest_pending_ms'] is None
         finally:
             database.close()
 

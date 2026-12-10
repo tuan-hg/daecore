@@ -197,7 +197,7 @@ def test_an_unresolved_worker_fault_degrades_every_model_routed_to_that_worker(i
         assert model['state'] == 'degraded'
         assert model['recovery'] == {'worker': 'gpu', 'scope': 'worker', 'phase': 'next_use',
                                      'failure_code': 'gpu_context_failed', 'failed_recoveries': 0,
-                                     'retry_after_seconds': 0.}
+                                     'retry_after_ms': 0}
     assert packet['outcome'] == 'degraded'
 
 
@@ -236,7 +236,7 @@ def test_a_model_waiting_out_its_own_fault_reports_that_wait_alone(indexed, monk
                                    'provider': 'CUDAExecutionProvider'}
     assert reranker['recovery'] == {'worker': 'gpu', 'scope': 'model', 'phase': 'waiting',
                                     'failure_code': 'gpu_provider_failed', 'failed_recoveries': 1,
-                                    'retry_after_seconds': 2.}
+                                    'retry_after_ms': 2000}
     assert packet['models']['embedder']['state'] == 'ready' and 'recovery' not in packet['models']['embedder']
 
 
