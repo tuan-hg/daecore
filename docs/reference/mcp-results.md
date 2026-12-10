@@ -423,7 +423,9 @@ also show current saved memories returned by recall in the last 30 days and
 how many were returned to an agent app other than the one that saved them.
 The latter is out of memories with both a recorded saving app and a return
 to an agent app in the same 30 days. Command-line saves and returns are
-outside this fraction.
+outside this fraction. Its `capacity` compares what the searcher holds with
+its cache budget: `within_budget`, `blocked` by the budget, or `unmeasured`
+before the first measurement.
 
 ## Follow corrections without treating old wording as current
 
