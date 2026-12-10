@@ -38,7 +38,7 @@ _DIALECT = 'https://json-schema.org/draft/2020-12/schema'
 # Packet declarations also admit failures and intermediate projections. These
 # final read guarantees apply only to a successful public reply.
 _READ_REQUIREMENTS = {
-    'health': {(): ('readiness', 'content', 'memory_search', 'models')},
+    'health': {(): ('readiness', 'content', 'models')},
     'browse': {(): ('count',), ('items', '[]'): ('id', 'recorded_at', 'time_basis', 'current', 'roles'),
                ('full_text', '[]'): ('id', 'content'), ('record_facts', '[]'): ('id',)},
     'explore_link': {(): ('root', 'levels', 'counts', 'complete')},

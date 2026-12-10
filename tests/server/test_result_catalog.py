@@ -30,8 +30,10 @@ def test_document_reply_contracts_describe_workspace_counts_other_files_and_read
                                                  AgentFeatures(classifier_installed=False))
                for fn in (health, recall, inspect)}
     definitions = schemas['health']['anyOf'][0]['$defs']
-    assert set(definitions['WorkspaceFiles']['required']) == {
-        'workspace', 'out_of_date', 'not_indexed_yet', 'left_out', 'flagged_files'}
+    # A workspace row names its workspace; each count appears only when it reports something.
+    assert set(definitions['WorkspaceFiles']['required']) == {'workspace'}
+    assert set(definitions['WorkspaceFiles']['properties']) == {
+        'workspace', 'out_of_date', 'not_indexed_yet', 'left_out', 'flagged_files', 'offer_cleanup'}
     assert definitions['WorkspaceFiles']['properties']['offer_cleanup']['const'] is True
     locations = schemas['recall']['anyOf'][0]['$defs']['FileLocation']
     assert set(locations['required']) == {'workspace', 'source_path'}

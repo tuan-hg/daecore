@@ -55,6 +55,8 @@ def _page(reader, flags, *, offset, limit):
                 row.update(last_returned_by_recall=zone.show(time_utils.parse_time(latest)) if latest else None,
                            times_returned_by_recall=times or 0, distinct_returns=distinct or 0)
             if notes := note_preview_block(annotation_previews(observation.record)):
+                # A review row shows no note text, so its block only counts them.
+                notes.pop('items')
                 row['annotations'] = notes
             yield observation, row
 

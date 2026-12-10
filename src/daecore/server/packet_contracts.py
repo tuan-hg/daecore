@@ -11,7 +11,7 @@ from daecore.link_contract import (
     LinkSide,
 )
 from daecore.memory.canonical.recall_returns import RecallReturnFacts, RecallReturnSummary
-from daecore.memory.citation_upkeep import CitationBacklog, CitationFacts, CitationRepair
+from daecore.memory.citation_upkeep import CitationFacts, CitationRepair
 from daecore.memory.name_state import FileNameMatch
 from daecore.memory.name_support import NamesDetails
 from daecore.memory.read_facts import MemoryReadFacts
@@ -336,11 +336,14 @@ class Readiness(TypedDict):
 
 
 class WorkspaceFiles(TypedDict):
+    # A workspace is listed only with something to report. Each count appears only when nonzero, and is
+    # null when it could not be counted.
     workspace: str
-    out_of_date: int | None
-    not_indexed_yet: int | None
-    left_out: int | None
-    flagged_files: int | None
+    out_of_date: NotRequired[int | None]
+    not_indexed_yet: NotRequired[int | None]
+    left_out: NotRequired[int | None]
+    # With an offer only: the flagged files the offer is about.
+    flagged_files: NotRequired[int]
     offer_cleanup: NotRequired[Literal[True]]
 
 
@@ -350,25 +353,27 @@ class ContentCounts(TypedDict):
     current_memories: int | None
 
 
-class MemorySearchHealth(TypedDict):
+class MemorySearchHealth(TypedDict, total=False):
+    # Present only while an update is pending, failed or held; a count that could not be read is null.
     pending_updates: int | None
     failed_updates: int | None
-    oldest_pending_ms: NotRequired[int | None]
-    held_records: NotRequired[int]
+    oldest_pending_ms: int
+    held_records: int
 
 
 class IndexHealth(TypedDict):
-    generation: int | None
-    schema_version: int | None
     # When the index last finished, as the request's calendar shows it.
     indexed_at: str | None
-    last_index_duration_ms: float | None
+    last_index_duration_ms: NotRequired[int]
 
 
 class ModelFailure(TypedDict):
     route: str
     code: str
     provider: str
+    # When the failure happened, and when the route last served before or since it.
+    at: NotRequired[str]
+    last_success_at: NotRequired[str]
 
 
 class ModelRecovery(TypedDict):
@@ -379,54 +384,22 @@ class ModelRecovery(TypedDict):
     phase: Literal['recovering', 'waiting', 'next_use']
     failure_code: str
     failed_recoveries: int
-    retry_after_ms: int
-
-
-class ModelSession(TypedDict):
-    # The worker session the inference ran in, and the worker process generation that held it.
-    id: str
-    worker_generation: int
-
-
-class RouteSuccess(TypedDict):
-    provider: str
-    # The realization the session was built as; null when unknown.
-    realization: str | None
-    at: str | None
-    # Null for a session no model worker holds.
-    session: ModelSession | None
-
-
-class RouteFailure(TypedDict):
-    provider: str
-    code: str
-    at: str | None
-    # Null when the failure named no worker session.
-    session: ModelSession | None
-
-
-class RouteOutcomes(TypedDict):
-    # The latest real inference that completed; null before any in this process.
-    success: RouteSuccess | None
-    # The latest failure on any provider that no later inference there has cleared.
-    failure: RouteFailure | None
+    # Left out once the next use may retry.
+    retry_after_ms: NotRequired[int]
 
 
 class ModelHealth(TypedDict):
     model: str | None
     # Warming until the model's recall route serves its first inference.
     state: Literal['ready', 'warming', 'recovering', 'degraded', 'recent_degradation']
-    configured_routes: dict[str, str | None]
-    # The provider each route last served real inference on in this process; null before any.
-    serving_routes: dict[str, str | None]
-    configured_realizations: dict[str, str | None]
-    # The realization each route last served real inference as; null before any, or when unknown.
-    serving_realizations: dict[str, str | None]
-    outcomes: dict[str, RouteOutcomes]
-    # The embedder's: whether a recall can embed its query on an approved model now; null before any has served.
-    semantic_retrieval: NotRequired[bool | None]
-    # The reranker's: whether recall can rerank with the configured, calibrated model now; null before it has served.
-    calibrated_reranking: NotRequired[bool | None]
+    # Each route's configured provider, then its realization when one is set.
+    routes: dict[str, str]
+    # Only a route whose latest real inference in this process ran on another provider or realization.
+    serving: NotRequired[dict[str, str]]
+    # The embedder's, only while a recall cannot embed its query on an approved model.
+    semantic_retrieval: NotRequired[Literal[False]]
+    # The reranker's, only while recall cannot rerank with the configured, calibrated model.
+    calibrated_reranking: NotRequired[Literal[False]]
     # The latest failure on a configured route that no later inference there has cleared.
     failure: NotRequired[ModelFailure]
     # The open recovery of the worker serving this model, or of the model alone.
@@ -444,112 +417,88 @@ class StorageHealth(TypedDict):
 
 
 class Capacity(TypedDict):
-    state: str
-    strategy: str
-    verified_max_chunks: int | None
-    design_max_chunks: int | None
-    working_set_bytes: int | None
+    # What the searcher measured against its search cache budget.
+    state: Literal['within_budget', 'blocked', 'unmeasured']
     capacity_bytes: int
-    peak_working_set_bytes: int | None
-    budget_misses: int | None
-    notice: str | None
+    working_set_bytes: NotRequired[int]
+    peak_working_set_bytes: NotRequired[int]
+    budget_misses: NotRequired[int]
 
 
-class StagePercentiles(TypedDict):
-    p50_ms: float | None
-    p95_ms: float | None
+# Every duration below is in whole milliseconds and left out when it rounds to 0 ms; a window is
+# left out while it holds nothing.
+class StagePercentiles(TypedDict, total=False):
+    p50_ms: int
+    p95_ms: int
 
 
 class CallWindow(TypedDict):
-    window: int
     count: int
-    p50_ms: float | None
-    p95_ms: float | None
+    p50_ms: NotRequired[int]
+    p95_ms: NotRequired[int]
     by_tool: dict[str, int]
-    by_outcome: dict[str, int]
-    stages_by_tool: dict[str, dict[str, StagePercentiles]]
+    # Outcomes other than completed.
+    by_outcome: NotRequired[dict[str, int]]
+    stages_by_tool: NotRequired[dict[str, dict[str, StagePercentiles]]]
 
 
 class RecallWindow(TypedDict):
-    window: int
     count: int
-    p50_ms: float | None
-    p95_ms: float | None
-    by_state: dict[str, int]
-    by_selection: dict[str, int]
-    stages: dict[str, StagePercentiles]
-
-
-class RerankObjective(TypedDict):
-    max_degraded_per_window: int
-    breached: bool
+    p50_ms: NotRequired[int]
+    p95_ms: NotRequired[int]
+    # States other than served, and selections other than confident.
+    by_state: NotRequired[dict[str, int]]
+    by_selection: NotRequired[dict[str, int]]
+    stages: NotRequired[dict[str, StagePercentiles]]
 
 
 class RerankWindow(TypedDict):
-    window: int
-    count: int
-    p50_ms: float | None
-    p95_ms: float | None
-    by_outcome: dict[str, int]
+    # Present only once a reranker attempt degraded: how many, and their outcomes.
     degraded: int
-    objective: RerankObjective
+    by_outcome: dict[str, int]
 
 
 class AttributionWindow(TypedDict):
-    window: int
     count: int
     # Host runtime -> where each recent write's model came from -> count.
     by_client: dict[str, dict[str, int]]
 
 
 class ModelHoldGroup(TypedDict):
-    window: int
     count: int
-    p50_ms: float | None
-    p95_ms: float | None
-    by_outcome: dict[str, int]
-    max_ms: float | None
-    unmeasured: int
-
-
-class ModelHoldWindow(TypedDict):
-    window: int
-    count: int
-    p50_ms: float | None
-    p95_ms: float | None
-    by_provider: dict[str, int]
-    by_operation: dict[str, int]
-    by_outcome: dict[str, int]
-    unmeasured: int
-    by_execution: dict[str, dict[str, ModelHoldGroup]]
+    p50_ms: NotRequired[int]
+    p95_ms: NotRequired[int]
+    max_ms: NotRequired[int]
+    # Holds whose duration could not be measured, and outcomes other than completed.
+    unmeasured: NotRequired[int]
+    by_outcome: NotRequired[dict[str, int]]
 
 
 class LeaseHoldWindow(TypedDict):
-    window: int
     count: int
-    p50_ms: float | None
-    p95_ms: float | None
+    p50_ms: NotRequired[int]
+    p95_ms: NotRequired[int]
     by_operation: dict[str, int]
-    longest_ms: dict[str, float]
+    longest_ms: dict[str, int]
 
 
-class HealthWindows(TypedDict):
+class HealthWindows(TypedDict, total=False):
     mcp_calls: CallWindow
     recalls: RecallWindow
     rerank_attempts: RerankWindow
     write_attribution: AttributionWindow
-    background_model_holds: ModelHoldWindow
+    # Provider -> operation -> its background model holds.
+    background_model_holds: dict[str, dict[str, ModelHoldGroup]]
     store_lease_holds: LeaseHoldWindow
 
 
 class FaultWindowSnapshot(TypedDict):
-    window_seconds: int
-    count: int
+    # Present only when a fault happened in the last 24 hours.
     by_kind: dict[str, int]
     # The latest fault in the window, as the request's calendar shows it.
     last_at: str | None
-    capacity: int
-    complete: bool
+    # Present only while more faults happened than the window keeps.
+    complete: NotRequired[Literal[False]]
 
 
 class CitationRecheck(CitationRepair, RecallReturnFacts, total=False):
@@ -557,7 +506,14 @@ class CitationRecheck(CitationRepair, RecallReturnFacts, total=False):
     annotations: NoteDisclosure
 
 
-class HealthCitations(CitationBacklog):
+class HealthCitations(TypedDict):
+    needs_rechecking: int
+    # Each problem count appears only when nonzero.
+    gone: NotRequired[int]
+    changed: NotRequired[int]
+    moved: NotRequired[int]
+    unresolved: NotRequired[int]
+    pending: NotRequired[int]
     # Each a memory holding a citation to recheck, as the repair of its worst one,
     # in the shape recall's `support` gives it, with the memory's note count.
     recheck: NotRequired[list[CitationRecheck]]
@@ -576,21 +532,19 @@ class NamesReview(RecallReturnFacts):
 
 class HealthNames(TypedDict, total=False):
     # The review queue, when asked for: owned memories a code reference gone from every workspace for
-    # 24 hours flags, references gone for less, and whether a check has published a result yet.
+    # 24 hours flags, and references gone for less, only when nonzero.
     flagged_memories: int
     recently_missing: int
-    complete: bool
+    # Present only until a check has published a result.
+    complete: Literal[False]
     # When the published check behind these figures was published; absent before any has.
     published_at: str
     # The requested page of flagged memories in review order.
     review: list[NamesReview]
-    # With the queue or telemetry: references no published check has reached since the memory's text was
-    # saved, and references the last check of some workspace was inconclusive for. With telemetry only:
-    # references no workspace ever held, and references a lasting change in what a check sees may hide.
+    # Each only when nonzero, with the queue or telemetry: references no published check has reached since
+    # the memory's text was saved, and references the last check of some workspace was inconclusive for.
     awaiting_check: int | None
     inconclusive: int | None
-    not_tracked: int | None
-    out_of_view: int | None
 
 
 class HealthPacket(ToolPacket):

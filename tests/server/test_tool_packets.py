@@ -1253,36 +1253,39 @@ def _health_server(index_present: bool):
 @pytest.mark.parametrize('index_present', [True, False])
 def test_health_packets_report_state_without_failing_the_call(index_present, monkeypatch):
     from daecore.health_readiness import HEALTH_READINESS_META_KEY, parse_health_readiness
+    from daecore.observability import rolling
 
     server, toml_path = _health_server(index_present)
     try:
         monkeypatch.setattr(serving_context(), 'run_background', lambda name, task: task() is None)
+        # A process that has served nothing and seen no fault yet.
+        for window in ('MCP_CALLS', 'RECALLS', 'RERANK_ATTEMPTS', 'WRITE_ATTRIBUTIONS', 'BACKGROUND_MODEL_HOLDS',
+                       'STORE_LEASE_HOLDS'):
+            monkeypatch.setattr(rolling, window, rolling.RollingWindow())
+        monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
         result = server_tools_admin.health(include=['telemetry'])
         packet = _checked(server_tools_admin.health, result, tool='health')
         readiness = parse_health_readiness(result.meta[HEALTH_READINESS_META_KEY])
         assert packet['ok'] is True and result.is_error is False
         assert packet['readiness'] == {'memory': 'ready', 'index': readiness.index}
-        assert set(packet['performance']) == {'mcp_calls', 'recalls', 'rerank_attempts', 'write_attribution',
-                                              'background_model_holds', 'store_lease_holds'}
-        assert packet['faults']['window_seconds'] == 24 * 3600
+        # Empty windows, no fault and nothing pending leave their blocks out.
+        assert not {'performance', 'faults', 'memory_search'} & packet.keys()
         if index_present:
             assert packet['outcome'] in {'healthy', 'degraded'} and readiness.index == 'ready'
             # The optional classifier is reported only once installed.
             assert set(packet['models']) == {'embedder', 'reranker'}
             # Stored as epoch seconds, shown as the request calendar shows times.
-            assert packet['index']['indexed_at'] == '2023-11-14T22:13:20+00:00'
+            assert packet['index'] == {'indexed_at': '2023-11-14T22:13:20+00:00'}
             # No build has walked the workspace yet, so its file states are unknown rather than zero.
             assert packet['content'] == {
                 'corpus_chunks': 0, 'current_memories': 0,
                 'workspace_files': [{'workspace': 'test', 'out_of_date': None, 'not_indexed_yet': None,
-                                     'left_out': None, 'flagged_files': 0}],
+                                     'left_out': None}],
             }
-            assert packet['memory_search'] == {'pending_updates': 0, 'failed_updates': 0}
             assert not {'identity', 'components', 'caches', 'population'} & packet.keys()
-            assert packet['capacity']['working_set_bytes'] is None
-            assert packet['capacity']['peak_working_set_bytes'] is None
-            assert packet['capacity']['budget_misses'] is None
-            assert 'not been measured' in packet['capacity']['notice']
+            # Nothing has searched yet, so only the configured budget is known.
+            assert packet['capacity'].keys() == {'state', 'capacity_bytes'}
+            assert packet['capacity']['state'] == 'unmeasured'
         else:
             assert packet['outcome'] == 'degraded' and readiness.index == 'missing'
             assert 'index_missing' in [notice['code'] for notice in packet['notices']]

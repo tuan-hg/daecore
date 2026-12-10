@@ -23,9 +23,9 @@ from tests.server.test_recall_support import served as served
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
 
 
-# Health's code reference block from a published check, with nothing flagged, awaiting a check or inconclusive.
-QUIET = {'flagged_memories': 0, 'recently_missing': 0, 'complete': True, 'awaiting_check': 0, 'inconclusive': 0,
-         'published_at': ANY}
+# Health's code reference block from a published check, with nothing flagged, awaiting a check or inconclusive:
+# the flagged count always, and each other count only when it is not zero.
+QUIET = {'flagged_memories': 0, 'published_at': ANY}
 
 
 NEVER_RETURNED = {'last_returned_by_recall': None, 'times_returned_by_recall': 0, 'distinct_returns': 0}
@@ -226,7 +226,7 @@ def test_health_shows_the_first_flagged_memories_and_browse_lists_them_all(serve
     assert {item['id'] for item in listed['items']} == {shown(record.id) for record in records}
     # Each review item counts its memory's notes, which inspect shows; no count means none.
     for item in names['review']:
-        expected = {'total': 1, 'items': [], 'hint': MORE_NOTES_HINT} if item['id'] in noted else None
+        expected = {'total': 1, 'hint': MORE_NOTES_HINT} if item['id'] in noted else None
         assert item.get('annotations') == expected, item
 
 
@@ -291,8 +291,8 @@ def test_a_project_the_next_round_could_not_check_keeps_the_published_flag(serve
     health = rendered(tools['health'](include=['code_references']))
     assert health['code_references'] == {**QUIET, 'flagged_memories': 1,
                                          'review': [{**NEVER_RETURNED, 'id': shown(record.id), 'missing': 1, 'since': ANY}]}
-    assert rendered(tools['health'](include=['telemetry']))['code_references'] == {
-        'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0, 'out_of_view': 0, 'published_at': ANY}
+    # Nothing awaits a check and no check was inconclusive, so telemetry shows no names figures.
+    assert 'code_references' not in rendered(tools['health'](include=['telemetry']))
 
 
 def test_exact_names_continue_without_duplicates_and_expire_with_a_later_check(served, monkeypatch):
@@ -814,14 +814,13 @@ def test_health_explains_its_review_once_and_reads_every_figure_with_its_queue(s
         return [notice['code'] for notice in reply.get('notices', ())].count('missing_code_references')
 
     both = rendered(tools['health'](include=['code_references', 'telemetry']))
-    assert both['code_references'] == {**QUIET, 'flagged_memories': 1, 'not_tracked': 0, 'out_of_view': 0,
+    assert both['code_references'] == {**QUIET, 'flagged_memories': 1,
                                        'review': [{**NEVER_RETURNED, 'id': shown(record.id), 'missing': 1, 'since': ANY}]}
     assert explained(both) == 1
     # The explanation describes the review; it never changes how the service itself is doing.
     assert both['outcome'] == rendered(tools['health']())['outcome']
     figures = rendered(tools['health'](include=['telemetry']))
-    assert figures['code_references'] == {'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0,
-                                          'out_of_view': 0, 'published_at': ANY}
+    assert 'code_references' not in figures
     assert explained(figures) == 0
 
 

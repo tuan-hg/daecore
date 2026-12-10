@@ -47,12 +47,12 @@ the current schema.
   gives its original character count. For PDF, Word, PowerPoint and HTML,
   `source_document` describes the reader and locations. A document inspection
   can give each omission's reason, measure, extent and position in the file.
-- In `health`, `content.workspace_files` gives the out-of-date, not-indexed-yet,
-  left-out and flagged file counts for each serving workspace. Before its first
-  survey, the three ledger counts are null. An unknown review count is also
-  null. When `offer_cleanup` appears, offer to review that
-  workspace's files with the management skill. The memory citation and code
-  reference queues have their own counts.
+- In `health`, `content.workspace_files` lists a serving workspace only when it
+  has out-of-date, not-indexed-yet or left-out files, with each count that is
+  not zero. Before its first survey, those counts are null. When
+  `offer_cleanup` appears, offer to review that workspace's files with the
+  management skill; `flagged_files` says how many it flagged. The memory
+  citation and code reference queues have their own counts.
 
 ## Read the result before choosing another action
 
@@ -398,15 +398,15 @@ the first three in each order, and `-v` shows all. Each saved item carries
   - references the last check found inconclusive (`inconclusive`), because a
     file being saved could hold them.
 
+  Each count after the flagged memories appears only when it is not zero.
   Memories sort by latest recall return, then most recently missing reference,
   then ID. `complete: false` means scan coverage is incomplete, as before the first check publishes.
   `daecore memory health` also counts the references out of view: what the
   checks can see changed in a way that could hide them.
-  `daecore memory health -v` and `health` with `telemetry` count the references
-  no registered workspace ever held (`not_tracked`), which are never a problem;
-  `telemetry` also counts those out of view (`out_of_view`).
+  `daecore memory health -v` counts the references no registered workspace
+  ever held, which are never a problem.
 - **`citations`** counts visible current citations whose support is changed,
-  gone, probably moved or unresolved. Unresolved means the cited target is
+  gone, probably moved or unresolved, each only when it is not zero. Unresolved means the cited target is
   missing or hidden from this reader, as when its source or workspace is
   disconnected, so check access before removing the citation. Pending
   evaluation is separate. Each item gives a repair for its worst citation.

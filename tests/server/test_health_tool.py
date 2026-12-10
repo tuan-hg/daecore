@@ -95,6 +95,14 @@ def test_reranker_distinguishes_live_faults_from_recent_failures(indexed, monkey
         assert 'rerank_circuit_open' in {notice['code'] for notice in packet['notices']}
 
 
+def _failure(model):
+    """A model's standing failure without its times, once it says when the failure happened."""
+    failure = dict(model['failure'])
+    assert failure.pop('at')
+    failure.pop('last_success_at', None)
+    return failure
+
+
 def _worker_fault(code='gpu_worker_suspect', generation=1):
     from daecore.inference.failures import AcceleratorError, FailureEvidence
 
@@ -121,8 +129,8 @@ def test_a_query_embedder_failing_now_is_not_reported_ready(indexed, monkeypatch
     packet, _ = surfaces()
     embedder = packet['models']['embedder']
     assert embedder['state'] == 'degraded' and packet['outcome'] == 'degraded'
-    assert embedder['failure'] == {'route': 'query_embedding', 'code': 'gpu_worker_suspect',
-                                   'provider': 'CUDAExecutionProvider'}
+    assert _failure(embedder) == {'route': 'query_embedding', 'code': 'gpu_worker_suspect',
+                                  'provider': 'CUDAExecutionProvider'}
     assert 'gpu_worker_suspect' in {notice['code'] for notice in packet['notices']}
 
 
@@ -154,12 +162,14 @@ def test_only_real_inference_on_the_failed_route_clears_its_failure(indexed, mon
     packet, _ = surfaces()
     embedder = packet['models']['embedder']
     assert embedder['state'] == 'degraded'
-    assert embedder['serving_routes']['query_embedding'] == 'CPUExecutionProvider'
+    assert embedder['serving'] == {'query_embedding': 'CPUExecutionProvider'}
+    # Beside the failure: when the route last served, here on the CPU.
+    assert embedder['failure']['last_success_at']
     ROLE_HEALTH.succeeded(ModelRole.QUERY_EMBEDDING, 'CUDAExecutionProvider')
     packet, _ = surfaces()
     embedder = packet['models']['embedder']
-    assert embedder['state'] == 'ready' and 'failure' not in embedder
-    assert embedder['serving_routes']['query_embedding'] == 'CUDAExecutionProvider'
+    # Serving on its configured route again, the model shows no departure from it.
+    assert embedder['state'] == 'ready' and not {'failure', 'serving'} & embedder.keys()
 
 
 @pytest.mark.parametrize('code', ['gpu_queue_timeout', 'gpu_request_deadline', 'gpu_availability_timeout'])
@@ -195,9 +205,9 @@ def test_an_unresolved_worker_fault_degrades_every_model_routed_to_that_worker(i
     for name in ('embedder', 'reranker'):
         model = packet['models'][name]
         assert model['state'] == 'degraded'
+        # The next use may retry, which its phase says without a wait of 0 ms.
         assert model['recovery'] == {'worker': 'gpu', 'scope': 'worker', 'phase': 'next_use',
-                                     'failure_code': 'gpu_context_failed', 'failed_recoveries': 0,
-                                     'retry_after_ms': 0}
+                                     'failure_code': 'gpu_context_failed', 'failed_recoveries': 0}
     assert packet['outcome'] == 'degraded'
 
 
@@ -232,8 +242,10 @@ def test_a_model_waiting_out_its_own_fault_reports_that_wait_alone(indexed, monk
     packet, _ = surfaces()
     reranker = packet['models']['reranker']
     assert reranker['state'] == 'degraded'
-    assert reranker['failure'] == {'route': 'reranking', 'code': 'gpu_provider_failed',
-                                   'provider': 'CUDAExecutionProvider'}
+    assert _failure(reranker) == {'route': 'reranking', 'code': 'gpu_provider_failed',
+                                  'provider': 'CUDAExecutionProvider'}
+    # The route's latest success, here the CPU fallback's, shows beside the failure.
+    assert ('last_success_at' in reranker['failure']) is fallback_ranked
     assert reranker['recovery'] == {'worker': 'gpu', 'scope': 'model', 'phase': 'waiting',
                                     'failure_code': 'gpu_provider_failed', 'failed_recoveries': 1,
                                     'retry_after_ms': 2000}
@@ -280,21 +292,89 @@ def measured(indexed, monkeypatch):
 
 def test_the_operator_figures_appear_only_on_request_while_their_notices_always_do(measured, monkeypatch):
     from daecore.observability.rolling import health_windows
-    from daecore.server.tools.admin import TELEMETRY
+    from daecore.server.tools import admin
 
     windows = health_windows()
     windows['rerank_attempts']['objective']['breached'] = True
     monkeypatch.setattr('daecore.observability.rolling.health_windows', lambda: windows)
+    from daecore.memory import name_support
+
+    reads, upkeep = [], name_support.read_names_upkeep
+    monkeypatch.setattr(name_support, 'read_names_upkeep',
+                        lambda *args, **kwargs: reads.append('names') or upkeep(*args, **kwargs))
     default, _ = surfaces()
     full, _ = surfaces(include=['telemetry'])
-    assert not set(TELEMETRY) & default.keys() and set(TELEMETRY) <= full.keys()
-    # The names figures come from a pass over every memory, so only a request for them reads it.
-    assert 'code_references' not in default
-    assert full.pop('code_references') == {'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0, 'out_of_view': 0}
-    assert {key: value for key, value in full.items() if key not in (*TELEMETRY, 'duration_ms')} == {
+    assert not set(admin.TELEMETRY) & default.keys()
+    assert {'storage', 'capacity', 'index', 'recall_returns'} <= full.keys() <= {*default, *admin.TELEMETRY}
+    # The names figures come from a pass over every memory, so only a request for them reads it. Nothing
+    # awaits a check and no check was inconclusive, so they leave the reply.
+    assert reads == ['names'] and 'code_references' not in full
+    assert {key: value for key, value in full.items() if key not in (*admin.TELEMETRY, 'duration_ms')} == {
         key: value for key, value in default.items() if key != 'duration_ms'}
     # A problem the figures reveal is still named without them.
     assert 'rerank_degradation_objective_breached' in {notice['code'] for notice in default['notices']}
+
+
+def test_telemetry_shows_whole_milliseconds_and_leaves_out_what_rounds_to_zero(indexed, monkeypatch):
+    from daecore.observability import rolling
+
+    monkeypatch.setattr(get_context(), 'run_background', lambda name, task: task() is None)
+    for window in ('MCP_CALLS', 'RECALLS', 'RERANK_ATTEMPTS', 'WRITE_ATTRIBUTIONS', 'BACKGROUND_MODEL_HOLDS',
+                   'STORE_LEASE_HOLDS'):
+        monkeypatch.setattr(rolling, window, rolling.RollingWindow())
+    monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
+    idle = dict.fromkeys(('worker_wait_ms', 'reader_wait_ms', 'model_queue_wait_ms', 'query_embedding_ms',
+                          'search_ms', 'reranking_ms', 'reply_ms', 'other_ms'), 0.)
+    # A recall that ran its stages, one of them under half a millisecond, and a refused note that ran none.
+    rolling.record_mcp_call('recall', 'completed', 120., stages={
+        **idle, 'worker_wait_ms': .2, 'query_embedding_ms': 40.4, 'search_ms': 30.6, 'reranking_ms': 45.6,
+        'reply_ms': 1.2, 'other_ms': 2.1})
+    rolling.record_mcp_call('annotate_memory', 'refused:invalid_request', 9., stages={
+        **idle, 'reply_ms': .4, 'other_ms': 8.6})
+    rolling.record_recall(state='degraded', selection='unconfirmed', depth=20, duration_ms=110.,
+                          stages={'dense_ms': 50.2, 'lexical_ms': .3, 'rerank_ms': 45.})
+    rolling.record_rerank_attempt('served', 40.)
+    rolling.record_rerank_attempt('timeout', 2000.)
+    rolling.record_write_attribution('claude-code', 'caller_declared')
+    rolling.record_background_model_hold('CUDAExecutionProvider', 'run_session', .0723, outcome='completed')
+    rolling.record_background_model_hold('CUDAExecutionProvider', 'run_session', None, outcome='completed')
+    rolling.record_store_lease_hold('canonical checkpoint', .0004)
+    rolling.record_store_lease_hold('mcp remember', .0714)
+    packet, _ = surfaces(include=['telemetry'])
+    assert packet['performance'] == {
+        'mcp_calls': {
+            'count': 2, 'p50_ms': 9, 'p95_ms': 120, 'by_tool': {'annotate_memory': 1, 'recall': 1},
+            'by_outcome': {'refused:invalid_request': 1},
+            'stages_by_tool': {
+                'annotate_memory': {'other': {'p50_ms': 9, 'p95_ms': 9}},
+                'recall': {'query_embedding': {'p50_ms': 40, 'p95_ms': 40}, 'search': {'p50_ms': 31, 'p95_ms': 31},
+                           'reranking': {'p50_ms': 46, 'p95_ms': 46}, 'reply': {'p50_ms': 1, 'p95_ms': 1},
+                           'other': {'p50_ms': 2, 'p95_ms': 2}}}},
+        'recalls': {'count': 1, 'p50_ms': 110, 'p95_ms': 110, 'by_state': {'degraded': 1},
+                    'by_selection': {'unconfirmed': 1},
+                    'stages': {'dense': {'p50_ms': 50, 'p95_ms': 50}, 'rerank': {'p50_ms': 45, 'p95_ms': 45}}},
+        'rerank_attempts': {'degraded': 1, 'by_outcome': {'timeout': 1}},
+        'write_attribution': {'count': 1, 'by_client': {'claude-code': {'caller_declared': 1}}},
+        'background_model_holds': {'CUDAExecutionProvider': {
+            'run_session': {'count': 2, 'p50_ms': 72, 'p95_ms': 72, 'max_ms': 72, 'unmeasured': 1}}},
+        'store_lease_holds': {'count': 2, 'p95_ms': 71, 'by_operation': {'canonical checkpoint': 1, 'mcp remember': 1},
+                              'longest_ms': {'mcp remember': 71}},
+    }
+    # The reranker attempt that timed out is the window's one fault.
+    assert packet['faults'].keys() == {'by_kind', 'last_at'} and packet['faults']['by_kind'] == {'rerank:timeout': 1}
+
+
+@pytest.mark.parametrize('blocked', [False, True])
+def test_capacity_reports_what_the_searcher_measured(indexed, monkeypatch, blocked):
+    observation = {'working_set_bytes': 1000, 'peak_working_set_bytes': 1200, 'capacity_bytes': 5000,
+                   'budget_misses': 2 if blocked else 0, 'blocked': blocked}
+    monkeypatch.setattr(get_context(), 'search_capacity', lambda: observation)
+    packet, _ = surfaces(include=['telemetry'])
+    assert packet['capacity'] == {'state': 'blocked' if blocked else 'within_budget', 'capacity_bytes': 5000,
+                                  'working_set_bytes': 1000, 'peak_working_set_bytes': 1200,
+                                  **({'budget_misses': 2} if blocked else {})}
+    # A blocked search is a problem, so it is named without telemetry too.
+    assert ('capacity_blocked' in {notice['code'] for notice in surfaces()[0].get('notices', ())}) is blocked
 
 
 def test_health_names_a_breach_that_is_refusing_reads(indexed):
@@ -351,7 +431,9 @@ def test_health_keeps_old_schema_diagnostics_but_refuses_install_readiness(index
         metadata.set_meta(conn, 'schema_version', '1')
         conn.commit()
     packet, readiness = surfaces(include=['telemetry'])
-    assert packet['index']['schema_version'] == 1
+    # The old layout still reads, and the reply says it must be rebuilt.
+    assert 'indexed_at' in packet['index']
+    assert 'index_schema_mismatch' in {notice['code'] for notice in packet['notices']}
     assert readiness['index'] == 'unavailable' and readiness['chunk_count'] == 0
     # An index recall cannot read gives no count of what recall can return.
     assert packet['content']['corpus_chunks'] is None
@@ -404,16 +486,16 @@ def test_agent_health_counts_files_and_offers_cleanup_only_once(measured):
         file_ledger.write_files(conn, [file_ledger.LedgerFile('ws-test', 'waiting.md', 'discovered', pending='read',
                                                               queued_at='2026-12-01T00:00:00Z')])
         conn.commit()
-    # Setup's readiness check and the installation verifier send the SDK's default name.
+    # Setup's readiness check and the installation verifier send the SDK's default name. A zero count is left
+    # out, and the flagged count shows only beside the offer it supports.
     for ctx in (None, request_context(DEFAULT_CLIENT_INFO.name)[0]):
         observed, = surfaces(ctx=ctx)[0]['content']['workspace_files']
-        assert observed['flagged_files'] == 1 and 'offer_cleanup' not in observed
+        assert observed == {'workspace': 'test', 'not_indexed_yet': 1}
     # An agent app setup does not know by name still gets the offer.
     first, = surfaces(ctx=request_context('openai-mcp')[0])[0]['content']['workspace_files']
-    assert first == {'workspace': 'test', 'out_of_date': 0, 'not_indexed_yet': 1, 'left_out': 0,
-                     'flagged_files': 1, 'offer_cleanup': True}
+    assert first == {'workspace': 'test', 'not_indexed_yet': 1, 'flagged_files': 1, 'offer_cleanup': True}
     again, = surfaces(ctx=request_context('codex-mcp-client')[0])[0]['content']['workspace_files']
-    assert again == {key: value for key, value in first.items() if key != 'offer_cleanup'}
+    assert again == {'workspace': 'test', 'not_indexed_yet': 1}
 
 
 def test_an_unreadable_index_is_named_and_leaves_memory_readiness(configured, monkeypatch):
@@ -445,8 +527,11 @@ def test_health_names_models_as_status_does_and_leaves_out_settled_internals(ind
     # Nothing reveals the optional classifier unless it is installed.
     assert 'classifier' not in models
     assert models['embedder']['state'] == 'ready'
-    # A loaded selector and an unchecked consistency say nothing an agent acts on.
-    assert 'selector' not in packet and 'consistency' not in packet['memory_search']
+    # A model serving on its configured routes shows only its name, state and those routes.
+    assert models['embedder'].keys() == {'model', 'state', 'routes'}
+    assert set(models['embedder']['routes']) == {'corpus_embedding', 'query_embedding'}
+    # A loaded selector and an empty search backlog say nothing an agent acts on.
+    assert not {'selector', 'memory_search'} & packet.keys()
 
 
 def test_health_names_the_classifier_once_it_is_installed(indexed, monkeypatch):
@@ -499,40 +584,59 @@ def test_health_reports_last_index_duration(indexed):
     from daecore.retrieval.build.global_build import LAST_INDEX_DURATION_MS_META
 
     with closing(connections.open_db(indexed.index_path)) as conn:
-        metadata.set_meta(conn, LAST_INDEX_DURATION_MS_META, '1234.500')
+        metadata.set_meta(conn, LAST_INDEX_DURATION_MS_META, '1234.700')
         conn.commit()
     packet, _ = surfaces(include=['telemetry'])
-    assert packet['index']['last_index_duration_ms'] == 1234.5
+    # Stored with a fraction, shown in whole milliseconds.
+    assert packet['index']['last_index_duration_ms'] == 1235
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
-def test_health_pins_the_resolved_generation(configured, monkeypatch):
-    from daecore.retrieval import capacity
+def test_health_pins_the_resolved_generation(configured):
     from daecore.storage.index.generations import begin_generation, commit_generation
 
     generation = begin_generation(configured.index_path)
     with closing(connections.open_db(generation)) as conn:
         chunk_projection.init_schema(conn, embed_dim=3)
         metadata.set_meta(conn, 'config_hash', 'build-config-abc123')
+        metadata.set_meta(conn, 'indexed_at', '1700000000')
         conn.commit()
     commit_generation(configured.index_path, generation)
-    monkeypatch.setattr(capacity, 'VERIFIED_MAX_CHUNKS', None)
     packet, _ = surfaces(include=['telemetry'])
     assert str(generation) not in json.dumps(packet)
-    assert packet['index']['generation'] == 1
+    # Read from the generation the pointer names: its build time, never its path or configuration.
+    assert packet['index'] == {'indexed_at': '2023-11-14T22:13:20+00:00'}
     assert 'index_config_hash' not in packet
-    assert packet['capacity']['state'] == 'capacity_unverified'
-    assert packet['capacity']['strategy'] == 'sign-code-coarse-rescore'
+    # No search has measured its working set in this process yet.
+    assert packet['capacity']['state'] == 'unmeasured'
 
 
-def _backlog(*, current=0, gone=0, changed=0, moved=0, unresolved=0, pending=0, recheck=()):
-    counts = {'needs_rechecking': gone + changed + unresolved + moved, 'gone': gone, 'changed': changed,
-              'moved': moved, 'unresolved': unresolved, 'current': current, 'pending': pending,
-              'checked': current + gone + changed + unresolved + moved}
+def _counts(*, current=0, gone=0, changed=0, moved=0, unresolved=0, pending=0):
+    """Every count the shared citation upkeep keeps, as the command line shows them."""
+    return {'needs_rechecking': gone + changed + unresolved + moved, 'gone': gone, 'changed': changed,
+            'moved': moved, 'unresolved': unresolved, 'current': current, 'pending': pending,
+            'checked': current + gone + changed + unresolved + moved}
+
+
+def _backlog(*, gone=0, changed=0, moved=0, unresolved=0, pending=0, recheck=()):
+    """Health's citation block: how many need rechecking, then each problem count that is not zero."""
+    counts = {key: value for key, value in _counts(gone=gone, changed=changed, moved=moved, unresolved=unresolved,
+                                                   pending=pending).items()
+              if key == 'needs_rechecking' or value and key not in ('current', 'checked')}
     if recheck:
         # Replies show the 16-character short id that inspect takes.
         counts['recheck'] = [{'memory_id': memory_id[:20], 'status': status} for memory_id, status in recheck]
     return counts
+
+
+def _current_citations() -> int:
+    """The citations the shared upkeep judged current, a count health leaves out."""
+    from daecore.memory.review_queues import citation_queue
+
+    context = get_context()
+    profile = profiles.read_index_profile(context.config().index_path)
+    with context.inspection_store() as store:
+        return citation_queue(store, profile.resolved_index_path, config=context.config(), limit=0).counts['current']
 
 
 # What an agent needs to repair the citation without reading the memory first.
@@ -581,7 +685,7 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
         assert roots['ws-test'] == (indexed.repo_root / 'workspace').as_posix()
         assert 'ws-test' in scopes and 'src_' + '0' * 32 not in scopes
         observed.append((store_conn, index_conn))
-        return _backlog(gone=4, changed=4, moved=4, pending=3, current=3), flags
+        return _counts(gone=4, changed=4, moved=4, pending=3, current=3), flags
 
     with closing(MemoryStore(indexed)) as store:
         commit_test_records(store.database, records)
@@ -592,7 +696,7 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
         tied = sorted((0, 6), key=lambda n: records[n].id)
         expected = [*tied, 9, 1, 10, 4, 8, 5, 2, 3, 7, 11]
         assert _citations(packet) == {
-            **_backlog(gone=4, changed=4, moved=4, pending=3, current=3),
+            **_backlog(gone=4, changed=4, moved=4, pending=3),
             'recheck': [{'memory_id': shown(records[n].id), 'status': flags[n]['status']} for n in expected[:5]],
             'recheck_more': 7,
         }
@@ -692,12 +796,13 @@ def test_a_recheck_entry_is_enough_to_repair_its_citation(indexed):
     assert listed['citations']['recheck'] == [entry]
     counted = _served(fetch_stats(query={'where': {'id_prefix': ['mem_', 'imp_']}, 'reports': ['links']},
                                   workspaces='all'))['links']['citations']
-    assert {status: counted.get(status, 0) for status in ('current', 'gone', 'changed', 'moved', 'unresolved',
-                                                           'pending')} == {
-        status: packet['citations'][status] for status in ('current', 'gone', 'changed', 'moved', 'unresolved',
-                                                            'pending')}
+    # Health leaves out a zero count and the current citations, which need nothing done.
+    problems = ('gone', 'changed', 'moved', 'unresolved', 'pending')
+    assert {status: counted.get(status, 0) for status in problems} == {
+        status: packet['citations'].get(status, 0) for status in problems}
+    assert counted.get('current', 0) == _current_citations()
     # The memory's note count travels with its repair; inspect shows the note.
-    assert entry['annotations'] == {'total': 1, 'items': [], 'hint': MORE_NOTES_HINT}
+    assert entry['annotations'] == {'total': 1, 'hint': MORE_NOTES_HINT}
     result = update_citations(id=entry['memory_id'], memory_revision=entry['memory_revision'],
                               remove=[entry['edge_id']],
                               model='claude-test')
@@ -845,7 +950,7 @@ def test_health_marks_citations_into_a_disconnected_source_unresolved_until_reco
         with closing(connections.open_db(indexed.index_path)) as conn:
             index_projection.project_record(conn, record, [0.25] * EMBED_DIM)
             conn.commit()
-    assert _citations() == _backlog(current=1)
+    assert _citations() == _backlog() and _current_citations() == 1
     with (patch('daecore.memory.native_import.native_mirror_record_ids', return_value=()),
           patch('daecore.memory.native_import.remove_native_mirror')):
         assert apply_disconnect(plan_disconnect('codex')).reconciled
@@ -858,7 +963,7 @@ def test_health_marks_citations_into_a_disconnected_source_unresolved_until_reco
     # the memory it cites.
     assert _citations() == _backlog(pending=1)
     mirror(True)
-    assert _citations() == _backlog(current=1)
+    assert _citations() == _backlog() and _current_citations() == 1
 
 
 @pytest.mark.parametrize('access', ['disabled', 'unregistered'])
@@ -892,7 +997,7 @@ def test_health_reports_inaccessible_citation_targets_as_unresolved_and_recovers
             ))
             index_projection.project_record(conn, record, [0.25] * EMBED_DIM)
             conn.commit()
-        assert _citations() == _backlog(current=1)
+        assert _citations() == _backlog() and _current_citations() == 1
         registry = load_registry()
         hidden = (tuple(replace(entry, disabled=True) for entry in registry.workspaces)
                   if access == 'disabled' else ())
@@ -951,13 +1056,15 @@ def test_a_model_warms_until_its_recall_route_first_serves_and_warming_is_no_fau
     create_index(configured.index_path)
     packet, _ = surfaces()
     embedder = packet['models']['embedder']
-    assert (embedder['state'], embedder['semantic_retrieval']) == ('warming', None)
+    assert embedder['state'] == 'warming' and 'semantic_retrieval' not in embedder
+    assert _models()['embedder']['semantic_retrieval'] is None
     # Doctor and status name a model only while it fails or recovers.
-    assert not_serving_models(packet['models']) == ()
+    assert not_serving_models(_models()) == ()
     monkeypatch.setattr(get_context()._model_residency, 'query_serving', lambda: (True, None))
     ROLE_HEALTH.succeeded(ModelRole.QUERY_EMBEDDING, 'CUDAExecutionProvider', realization='fp32-cuda')
     embedder = surfaces()[0]['models']['embedder']
-    assert (embedder['state'], embedder['semantic_retrieval']) == ('ready', True)
+    assert embedder['state'] == 'ready' and 'semantic_retrieval' not in embedder
+    assert _models()['embedder']['semantic_retrieval'] is True
 
 
 @pytest.mark.parametrize('fallback', ['refused', 'serving', 'failing', 'worker-fenced'])
@@ -980,8 +1087,10 @@ def test_semantic_retrieval_is_available_only_on_a_view_that_serves_now(indexed,
             provider='CPUExecutionProvider')
     if fallback == 'worker-fenced':
         _fenced_cpu_worker(monkeypatch)
+    assert _models()['embedder']['semantic_retrieval'] is (fallback == 'serving')
     embedder = surfaces()[0]['models']['embedder']
-    assert embedder['semantic_retrieval'] is (fallback == 'serving')
+    # Health names lost semantic retrieval only while it is lost.
+    assert embedder.get('semantic_retrieval') is (None if fallback == 'serving' else False)
     # The configured route's failure stays visible either way.
     assert embedder['state'] == 'degraded' and embedder['failure']['provider'] == 'CUDAExecutionProvider'
 
@@ -998,7 +1107,14 @@ def test_a_primed_query_view_whose_worker_another_model_fenced_cannot_embed_now(
     assert (embedder['state'], embedder['semantic_retrieval']) == ('degraded', False)
 
 
-def test_each_route_names_its_realizations_and_latest_outcomes_with_their_sessions(indexed, monkeypatch):
+def _models():
+    """Every model's full entry, as `daecore status` shows it, from the producer health shares."""
+    from daecore.server.model_health import model_states
+
+    return model_states(get_context().model_serving())[0]
+
+
+def test_status_keeps_each_routes_outcomes_while_health_shows_only_departures(indexed, monkeypatch):
     from datetime import UTC
 
     from daecore import time_utils
@@ -1015,7 +1131,18 @@ def test_each_route_names_its_realizations_and_latest_outcomes_with_their_sessio
         'gpu_worker_failed', provider='CUDAExecutionProvider', operation='run_session',
         evidence=FailureEvidence(scope='worker', worker_generation=2, session_id='gpu-session')),
         provider='CUDAExecutionProvider')
-    embedder = surfaces()[0]['models']['embedder']
+    shown = surfaces()[0]['models']['embedder']
+    # Health: the configured routes once, the route that served elsewhere, and the failure with its times.
+    assert shown == {
+        'model': shown['model'], 'state': 'degraded',
+        'routes': {'corpus_embedding': 'CUDAExecutionProvider fp32-cuda',
+                   'query_embedding': 'CUDAExecutionProvider fp32-cuda'},
+        'serving': {'query_embedding': 'CPUExecutionProvider fp32-cpu'},
+        'semantic_retrieval': False,
+        'failure': {'route': 'query_embedding', 'code': 'gpu_worker_failed', 'provider': 'CUDAExecutionProvider',
+                    'at': '2023-11-14T22:13:20+00:00', 'last_success_at': '2023-11-14T22:13:20+00:00'},
+    }
+    embedder = _models()['embedder']
     assert embedder['configured_realizations'] == {'corpus_embedding': 'fp32-cuda', 'query_embedding': 'fp32-cuda'}
     assert embedder['serving_realizations'] == {'corpus_embedding': None, 'query_embedding': 'fp32-cpu'}
     assert embedder['outcomes'] == {
@@ -1071,8 +1198,11 @@ def test_calibrated_reranking_is_available_only_after_the_configured_reranker_se
     if case == 'fallback-worker-fenced':
         # The fallback ranked, then another model's fault fenced the CPU worker it runs in.
         _fenced_cpu_worker(monkeypatch)
-    model = surfaces()[0]['models']['reranker']
-    assert (model['state'], model['calibrated_reranking']) == {
+    state, calibrated = {
         'warming': ('warming', None), 'served': ('ready', True), 'degraded': ('degraded', False),
         'fallback': ('degraded', True), 'fallback-failed': ('degraded', False),
         'fallback-worker-fenced': ('degraded', False)}[case]
+    assert (_models()['reranker']['state'], _models()['reranker']['calibrated_reranking']) == (state, calibrated)
+    # Health names reduced ranking only while it is reduced.
+    model = surfaces()[0]['models']['reranker']
+    assert (model['state'], model.get('calibrated_reranking')) == (state, False if calibrated is False else None)

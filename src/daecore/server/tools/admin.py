@@ -4,7 +4,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from copy import deepcopy
-from dataclasses import asdict
 from typing import Annotated, Literal
 
 from mcp.server.mcpserver import Context
@@ -37,7 +36,27 @@ def _number(value, convert):
         return None
 
 
-def _queue_block(queue, path, *, offset, telemetry):
+# The reply shows only what can change what its reader does next. A duration is in whole milliseconds and is
+# left out when it rounds to 0 ms. A problem count appears only when it is nonzero, and a count that could not
+# be read stays null. Totals, such as current memories, always appear, because a zero there is a diagnosis.
+def _ms(value) -> int | None:
+    return None if value is None else round(value)
+
+
+def _percentiles(figures: dict) -> dict:
+    return {key: ms for key in ('p50_ms', 'p95_ms') if (ms := _ms(figures.get(key)))}
+
+
+def _nonzero(counts: dict, keys) -> dict:
+    return {key: counts[key] for key in keys if key in counts and counts[key] != 0}
+
+
+def _besides(counts: dict, usual) -> dict:
+    """The counts other than the usual outcome, which the total already covers."""
+    return {key: value for key, value in counts.items() if key not in usual}
+
+
+def _queue_block(queue, path, *, offset):
     from daecore.memory.review_queues import citation_queue, code_reference_queue
 
     context = get_context()
@@ -45,7 +64,9 @@ def _queue_block(queue, path, *, offset, telemetry):
     with context.inspection_store() as store:
         if queue == 'citations':
             page = citation_queue(store, path, **options)
-            block = dict(page.counts)
+            counts = page.counts
+            block = {'needs_rechecking': counts['needs_rechecking'],
+                     **_nonzero(counts, ('gone', 'changed', 'moved', 'unresolved', 'pending'))}
             if page.rows:
                 block['recheck'] = [{**row['repair'], **{k: v for k, v in row.items()
                                                         if k not in ('id', 'repair', 'content')}} for row in page.rows]
@@ -53,30 +74,33 @@ def _queue_block(queue, path, *, offset, telemetry):
                 block['recheck_more'] = more
         else:
             page = code_reference_queue(store, **options)
-            if page.counts['flagged_memories'] is None:
+            counts = page.counts
+            if counts['flagged_memories'] is None:
                 raise ValueError('the project registry could not be read')
-            block = {k: v for k, v in page.counts.items() if telemetry or k not in ('not_tracked', 'out_of_view')}
+            block = {'flagged_memories': counts['flagged_memories'],
+                     **_nonzero(counts, ('recently_missing', 'awaiting_check', 'inconclusive')),
+                     **({} if counts['complete'] else {'complete': False}),
+                     **{key: counts[key] for key in ('published_at',) if key in counts}}
             if page.rows:
                 block['review'] = page.rows
     return page, block
 
 
 def _names_coverage() -> dict:
-    """The operator's names figures without the review queue, from a pass over every memory: references
-    awaiting a check, references the last check of some project was inconclusive for, references no project
-    ever held, and references out of view."""
+    """References awaiting a check, and references the last check of some project was inconclusive for,
+    from a pass over every memory; empty when there are none."""
     from daecore.memory.name_support import read_names_upkeep
     from daecore.time_utils import calendar, shown_epoch
 
-    figures = ('awaiting_check', 'inconclusive', 'not_tracked', 'out_of_view')
     context = get_context()
     with context.inspection_store() as store:
         if store is None:
-            return dict.fromkeys(figures, 0)
+            return {}
         totals = read_names_upkeep(store, config=context.config())
-    published = {} if totals['published_at'] is None else {
-        'published_at': shown_epoch(totals['published_at'], calendar())}
-    return {**{key: totals[key] for key in figures}, **published}
+    shown = _nonzero(totals, ('awaiting_check', 'inconclusive'))
+    if shown and totals['published_at'] is not None:
+        shown['published_at'] = shown_epoch(totals['published_at'], calendar())
+    return shown
 
 
 def _workspace_content(resolved_index_path, *, offer_cleanup: bool) -> dict:
@@ -106,11 +130,17 @@ def _workspace_content(resolved_index_path, *, offer_cleanup: bool) -> dict:
     review = document_review.observe(get_context()) if labels and not read_posture.active() else None
     counts = (review or {}).get('flagged_files') or {}
     offers = document_review.cleanup_offers(review, labels) if review and offer_cleanup else set()
-    rows = [{'workspace': label,
-             **{state: (states[ws] or {}).get(state) for state in ('out_of_date', 'not_indexed_yet', 'left_out')},
-             'flagged_files': counts.get(ws), **({'offer_cleanup': True} if ws in offers else {})}
-            for ws, label in sorted(labels.items(), key=lambda item: item[1])]
-    return {**content, 'workspace_files': rows}
+    file_states = ('out_of_date', 'not_indexed_yet', 'left_out')
+    rows = []
+    for ws, label in sorted(labels.items(), key=lambda item: item[1]):
+        row = {'workspace': label, **_nonzero({state: (states[ws] or {}).get(state) for state in file_states},
+                                              file_states)}
+        if ws in offers:
+            # The flagged count matters only beside the offer it supports.
+            row.update(flagged_files=counts[ws], offer_cleanup=True)
+        if len(row) > 1:
+            rows.append(row)
+    return {**content, **({'workspace_files': rows} if rows else {})}
 
 
 def _breach_notice() -> dict | None:
@@ -165,27 +195,35 @@ def health(
     These are indexed support judgments, within this reader's visibility.
 
     Reading the reply:
+    - Only what can change your next step appears. A problem count shows
+      only when it is not zero; totals always show; a count that could not
+      be read is null. Durations inside the blocks are whole milliseconds,
+      and one that rounds to 0 is left out.
     - `outcome` is `healthy`, `degraded`, or `unavailable` when neither
       memory nor the document index can serve, with `notices` naming each
       problem; it describes the service, not the review queues.
     - `readiness` says whether memory and the index can serve; `content`
       counts current memories and the passages recall can return;
-      `memory_search` shows search updates still pending or failed.
-    - `content.workspace_files` counts each serving workspace's out-of-date,
-      not-indexed-yet, left-out and flagged files, flagged ones as of the
-      latest background count. Offer the management skill's document cleanup
-      only on `offer_cleanup`.
-    - `models` names each model's configured routes and realizations, what
-      each route last served on in this process, and its latest success and
-      standing failure; it is not a fresh inference test.
+      `memory_search` appears while search updates are pending, failed or
+      held.
+    - `content.workspace_files` lists a serving workspace only with
+      out-of-date, not-indexed-yet or left-out files, or with
+      `offer_cleanup` and its `flagged_files`. Offer the management skill's
+      document cleanup only on `offer_cleanup`.
+    - `models` names each model, its state and its configured `routes`
+      (provider, then realization); it is not a fresh inference test. A
+      route whose latest inference ran elsewhere shows under `serving`.
     - A model is `warming` until its recall route first serves. A `degraded`
-      model may name its `failure`, which only a later real inference on
-      that route clears, or its `recovery`: the worker's or the model's
-      recovery phase, failed attempts and the milliseconds until the next
-      use retries it. The embedder's
-      `semantic_retrieval` and the reranker's `calibrated_reranking` say
-      whether recall gets that complete result now, null before it has
-      served.
+      model may name its `failure`, with when it happened and when the
+      route last served, which only a later real inference on that route
+      clears, or its `recovery`: the worker's or the model's recovery
+      phase, failed attempts and the milliseconds until the next use
+      retries it. The embedder's `semantic_retrieval` and the reranker's
+      `calibrated_reranking` appear, as false, only while recall lacks
+      that complete result.
+    - Telemetry's `capacity` is `within_budget`, `blocked` or `unmeasured`;
+      `faults` appears only after a fault in the last 24 hours, and each
+      `performance` window only once it holds something.
     - `citations` counts current memory citations needing rechecking
       (`gone`, `changed`, probably `moved`, or `unresolved`: missing or
       hidden here, so check before removing; `pending` is not yet judged),
@@ -196,8 +234,8 @@ def health(
       written code names no check has found for 24 hours,
       `recently_missing` names gone for less, names `awaiting_check` and
       names the last check was inconclusive for (`inconclusive`); `complete`
-      is false until the first check publishes, when nothing can be flagged
-      yet, and `published_at` dates the counted results. `review` gives the
+      appears, as false, until the first check publishes, when nothing can
+      be flagged yet, and `published_at` dates the counted results. `review` gives the
       first five flagged memories with how many names each is `missing` and
       `since` when; one notice then explains the flag.
     - Saved items show the three recall return facts defined by `browse`. Follow `next` to list a queue from its first memory.
@@ -301,15 +339,21 @@ def _service(packet: dict, notices: list, *, offer_cleanup: bool):
         notices.append({**tool_notice('memory_store_unavailable', reason=memory.error), 'action': 'Run daecore doctor.'})
     packet['content']['current_memories'] = counts.get('current_memories')
     pending, failed = counts.get('pending_updates'), counts.get('failed_updates')
-    memory_search = packet['memory_search'] = {'pending_updates': pending, 'failed_updates': failed}
-    if pending:
-        memory_search['oldest_pending_ms'] = counts.get('oldest_pending_ms')
+    memory_search = _nonzero({'pending_updates': pending, 'failed_updates': failed},
+                             ('pending_updates', 'failed_updates'))
+    if pending and (oldest := counts.get('oldest_pending_ms')):
+        memory_search['oldest_pending_ms'] = oldest
     if failed:
         notices.append({'code': 'projection_failed', 'message': 'Some saved memory changes exhausted search-publication retries.',
                         'action': 'Run daecore doctor.'})
     if counts.get('held_records'):
         memory_search['held_records'] = counts['held_records']
         notices.append(tool_notice('memory_record_unreadable'))
+    # With nothing pending, failed or held the block is left out.
+    if memory_search:
+        packet['memory_search'] = memory_search
+    else:
+        del packet['memory_search']
 
     profile = None
     index_fault = get_context().index_fault()
@@ -354,14 +398,10 @@ def _figures(packet: dict, notices: list, profile, *, telemetry: bool) -> None:
             notices.append({'code': 'capacity_blocked', 'message': capacity.notice,
                             'action': 'Reduce the served population or increase the search cache budget.'})
         if telemetry:
-            calendar = process_calendar()
-            packet['capacity'] = {key: value for key, value in asdict(capacity).items() if key != 'chunk_count'}
-            packet['index'] = {
-                'generation': profile.generation,
-                'schema_version': _number(profile.schema_version, int),
-                'indexed_at': shown_epoch(profile.indexed_at, calendar),
-                'last_index_duration_ms': _number(profile.last_index_duration_ms, float),
-            }
+            packet['capacity'] = _capacity(capacity)
+            duration = _ms(_number(profile.last_index_duration_ms, float))
+            packet['index'] = {'indexed_at': shown_epoch(profile.indexed_at, process_calendar()),
+                               **({'last_index_duration_ms': duration} if duration else {})}
     reranker = packet['models'].get('reranker')
     if windows['rerank_attempts']['objective']['breached']:
         if reranker and reranker['state'] == 'ready':
@@ -369,10 +409,73 @@ def _figures(packet: dict, notices: list, profile, *, telemetry: bool) -> None:
         notices.append({'code': 'rerank_degradation_objective_breached',
                         'message': 'Repeated recent reranker attempts degraded.', 'action': 'Run daecore doctor.'})
     if telemetry:
-        packet['performance'] = windows
-        packet['faults'] = FAULTS.snapshot()
-        packet['faults']['last_at'] = shown_epoch(packet['faults']['last_at'], process_calendar())
+        if performance := _performance(windows):
+            packet['performance'] = performance
+        faults = FAULTS.snapshot()
+        if faults['count']:
+            packet['faults'] = {'by_kind': faults['by_kind'], 'last_at': shown_epoch(faults['last_at'], process_calendar()),
+                                **({} if faults['complete'] else {'complete': False})}
         packet['storage'] = _disk(profile)
+
+
+def _capacity(capacity) -> dict:
+    """What the searcher measured against its cache budget: within it, blocked by it, or not measured yet."""
+    from daecore.retrieval.capacity import CAPACITY_BLOCKED
+
+    state = ('blocked' if capacity.state == CAPACITY_BLOCKED
+             else 'unmeasured' if capacity.working_set_bytes is None else 'within_budget')
+    return {'state': state, 'capacity_bytes': capacity.capacity_bytes,
+            **{key: value for key in ('working_set_bytes', 'peak_working_set_bytes')
+               if (value := getattr(capacity, key)) is not None},
+            **({'budget_misses': capacity.budget_misses} if capacity.budget_misses else {})}
+
+
+def _stages(stages: dict) -> dict:
+    return {name: shown for name, figures in stages.items() if (shown := _percentiles(figures))}
+
+
+def _hold_group(group: dict) -> dict:
+    return {'count': group['count'], **_percentiles(group),
+            **({'max_ms': most} if (most := _ms(group['max_ms'])) else {}),
+            **({'unmeasured': group['unmeasured']} if group['unmeasured'] else {}),
+            **({'by_outcome': other} if (other := _besides(group['by_outcome'], ('completed',))) else {})}
+
+
+def _performance(windows: dict) -> dict:
+    """This process's call windows, each left out while empty: whole milliseconds, without the window size every
+    group repeats, outcomes besides the usual one, and a reranker block only after an attempt degraded."""
+    shown = {}
+    calls = windows['mcp_calls']
+    if calls['count']:
+        by_tool = {tool: stages for tool, timings in calls['stages_by_tool'].items() if (stages := _stages(timings))}
+        shown['mcp_calls'] = {
+            'count': calls['count'], **_percentiles(calls), 'by_tool': calls['by_tool'],
+            **({'by_outcome': other} if (other := _besides(calls['by_outcome'], ('completed',))) else {}),
+            **({'stages_by_tool': by_tool} if by_tool else {})}
+    recalls = windows['recalls']
+    if recalls['count']:
+        shown['recalls'] = {
+            'count': recalls['count'], **_percentiles(recalls),
+            **({'by_state': other} if (other := _besides(recalls['by_state'], ('served',))) else {}),
+            **({'by_selection': other} if (other := _besides(recalls['by_selection'], ('confident',))) else {}),
+            **({'stages': stages} if (stages := _stages(recalls['stages'])) else {})}
+    reranks = windows['rerank_attempts']
+    if reranks['degraded']:
+        shown['rerank_attempts'] = {'degraded': reranks['degraded'],
+                                    'by_outcome': _besides(reranks['by_outcome'], ('served', 'cached'))}
+    writes = windows['write_attribution']
+    if writes['count']:
+        shown['write_attribution'] = {'count': writes['count'], 'by_client': writes['by_client']}
+    holds = windows['background_model_holds']
+    if holds['count']:
+        shown['background_model_holds'] = {provider: {operation: _hold_group(group) for operation, group in groups.items()}
+                                           for provider, groups in holds['by_execution'].items()}
+    leases = windows['store_lease_holds']
+    if leases['count']:
+        shown['store_lease_holds'] = {
+            'count': leases['count'], **_percentiles(leases), 'by_operation': leases['by_operation'],
+            'longest_ms': {operation: ms for operation, longest in leases['longest_ms'].items() if (ms := _ms(longest))}}
+    return shown
 
 
 def _recall_returns(notices):
@@ -402,13 +505,53 @@ def _disk(profile) -> dict:
     return {'free_bytes': disk.free, 'total_bytes': disk.total}
 
 
+def _route(provider: str | None, realization: str | None) -> str | None:
+    """A route as one text: its provider, then its realization when one is set."""
+    if provider is None:
+        return None
+    return provider if realization is None else f'{provider} {realization}'
+
+
+def _model_view(entry: dict) -> dict:
+    """One model as health shows it: name, state and configured routes, then only what departs from them: a route
+    that served elsewhere, reduced recall, the standing failure with when it began and when the route last
+    worked, and the recovery. `daecore status` keeps every route's latest outcomes and sessions."""
+    routes, realizations = entry['configured_routes'], entry['configured_realizations']
+    view = {'model': entry['model'], 'state': entry['state'],
+            'routes': {role: _route(provider, realizations.get(role)) for role, provider in routes.items()}}
+    serving = {}
+    for role, provider in entry['serving_routes'].items():
+        realization = entry['serving_realizations'].get(role)
+        # An unknown realization on the configured provider is no departure.
+        if provider is not None and (provider != routes[role] or None not in (realization, realizations.get(role))
+                                     and realization != realizations.get(role)):
+            serving[role] = _route(provider, realization)
+    if serving:
+        view['serving'] = serving
+    for flag in ('semantic_retrieval', 'calibrated_reranking'):
+        if entry.get(flag) is False:
+            view[flag] = False
+    if failure := entry.get('failure'):
+        outcome = entry['outcomes'].get(failure['route']) or {}
+        latest, success = outcome.get('failure'), outcome.get('success')
+        view['failure'] = dict(failure)
+        if latest and (latest['provider'], latest['code']) == (failure['provider'], failure['code']) and latest['at']:
+            view['failure']['at'] = latest['at']
+        if success and success['at']:
+            view['failure']['last_success_at'] = success['at']
+    if recovery := entry.get('recovery'):
+        # A retry already due shows as its `next_use` phase, not as a wait of 0 ms.
+        view['recovery'] = {key: value for key, value in recovery.items() if key != 'retry_after_ms' or value}
+    return view
+
+
 def _models(packet: dict, notices: list) -> None:
     """Each model's live state from the shared producer, and the selector when it is not loaded."""
     from daecore.retrieval.prefix_selection import calibration_status
     from daecore.server.model_health import model_states
 
     models, model_notices = model_states(get_context().model_serving())
-    packet['models'].update(models)
+    packet['models'].update({group: _model_view(entry) for group, entry in models.items()})
     notices.extend(model_notices)
     calibration = calibration_status()
     if calibration['status'] != 'loaded':
@@ -439,7 +582,7 @@ def _queues(packet: dict, blocks: frozenset[str], index_path, notices: list, *, 
             unread(unavailable, unreadable)
             continue
         try:
-            page, packet[block] = _queue_block(block, index_path, offset=offset, telemetry='telemetry' in blocks)
+            page, packet[block] = _queue_block(block, index_path, offset=offset)
         except (ReadBudgetExceeded, Exception) as exc:  # noqa: BLE001 - one queue never hides the rest of health
             if not read_posture.active():
                 logger.warning('the %s queue could not be read', block, exc_info=True)
@@ -460,7 +603,8 @@ def _queues(packet: dict, blocks: frozenset[str], index_path, notices: list, *, 
             unread('code_reference_queue_unavailable', unreadable)
         else:
             try:
-                packet['code_references'] = _names_coverage()
+                if coverage := _names_coverage():
+                    packet['code_references'] = coverage
             except (ReadBudgetExceeded, Exception) as exc:  # noqa: BLE001 - an operator figure never hides the rest
                 if not read_posture.active():
                     logger.warning('code reference coverage could not be read', exc_info=True)

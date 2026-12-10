@@ -208,9 +208,6 @@ from .packet_contracts import (
     RememberPacket as RememberPacket,
 )
 from .packet_contracts import (
-    RerankObjective as RerankObjective,
-)
-from .packet_contracts import (
     RerankWindow as RerankWindow,
 )
 from .packet_contracts import (
