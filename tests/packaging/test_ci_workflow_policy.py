@@ -35,6 +35,7 @@ PUBLISH_WORKFLOW = WORKFLOWS / 'publish.yml'
 CORE_PUBLISH_WORKFLOW = WORKFLOWS / 'core-publish.yml'
 CORE_BUILD_WORKFLOW = WORKFLOWS / 'core-build.yml'
 RELEASE_CHECKS_WORKFLOW = WORKFLOWS / 'release-checks.yml'
+RELEASE_PROFILE_WORKFLOW = WORKFLOWS / 'release-profile.yml'
 DEPENDABOT = REPO / '.github' / 'dependabot.yml'
 PYTEST_CLASS_PATTERNS = tomllib.loads((REPO / 'pyproject.toml').read_text(encoding='utf-8'))[
     'tool'
@@ -889,11 +890,14 @@ def test_a_release_candidate_runs_the_release_profile_before_its_upload(publish_
     """The final proof on the exact files: a failed install, setup, update, restore or uninstall stops
     the rehearsal before anything reaches TestPyPI, where it would use up the version number."""
     jobs = publish_workflow['jobs']
-    job = jobs['release-profile']
-    assert job['runs-on'] == 'windows-latest'
-    assert set(job['needs']) == {'package', 'locked-core'}
+    caller = jobs['release-profile']
+    assert caller['uses'] == './.github/workflows/release-profile.yml'
+    assert set(caller['needs']) == {'package', 'locked-core'}
     assert 'release-profile' in jobs['rehearse']['needs']
-    body = _runs(publish_workflow, 'release-profile')
+    workflow = _load(RELEASE_PROFILE_WORKFLOW)
+    job = workflow['jobs']['release-profile']
+    assert job['runs-on'] == 'windows-latest'
+    body = _runs(workflow, 'release-profile')
     assert 'install_ci_tests.py --core locked' in body, 'a release proves the released core that core.lock names'
     assert 'verify_installation.py --profile release --manifest dist/release-custody.json' in body
     assert '--start-budget' not in body and '--keep-sandbox' not in body, "the product's own start budget"
@@ -904,6 +908,21 @@ def test_a_release_candidate_runs_the_release_profile_before_its_upload(publish_
     keep = _index(steps, run='installation-verifier/tooling/diagnostics')
     assert steps[keep].get('if') == 'failure()', 'a step without it is skipped exactly when the job fails'
     assert _index(steps, run='verify_installation.py') < keep < _index(steps, uses='upload-artifact')
+
+
+def test_manual_release_verification_uses_the_exact_main_push_build() -> None:
+    workflow = _load(RELEASE_PROFILE_WORKFLOW)
+    assert set(workflow['on']) == {'workflow_call', 'workflow_dispatch'}
+    job = workflow['jobs']['release-profile']
+    assert job['permissions'] == {'contents': 'read', 'actions': 'read'}
+    assert job['if'] == "github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'"
+    source = next(step for step in job['steps'] if step.get('id') == 'source')
+    assert source['if'] == "github.event_name == 'workflow_dispatch'"
+    assert '--workflow tests.yml --event push' in source['run'] and '--branch main --commit "$GITHUB_SHA"' in source['run']
+    assert 'exit 1' in source['run']
+    downloads = [step['with'] for step in job['steps'] if 'download-artifact' in step.get('uses', '')]
+    assert {step['name'] for step in downloads} == {'release-custody', 'locked-core-wheels'}
+    assert all(step['run-id'] == '${{ steps.source.outputs.run_id || github.run_id }}' for step in downloads)
 
 
 @pytest.mark.parametrize(('workflow_path', 'job_name'), [
@@ -949,10 +968,11 @@ def test_the_jobs_the_release_script_asks_about_keep_their_names(test_workflow) 
 
 def test_release_builds_are_kept_until_the_release_can_use_them(publish_workflow, core_publish_workflow) -> None:
     """A release may follow its rehearsal by up to 90 days."""
-    uploads = {step['with']['name']: step['with']['retention-days'] for _, step in _steps(publish_workflow)
+    uploads = {step['with']['name']: step['with']['retention-days']
+               for workflow in (publish_workflow, _load(RELEASE_PROFILE_WORKFLOW)) for _, step in _steps(workflow)
                if 'upload-artifact' in step.get('uses', '')}
     assert set(uploads) == {'release-custody', 'locked-core-wheels', 'rehearsal-receipt-${{ github.event.release.id }}',
-                            'release-profile-receipt-${{ github.event.release.id }}-${{ github.run_attempt }}'}
+                            'release-profile-receipt-${{ github.event.release.id || github.run_id }}-${{ github.run_attempt }}'}
     assert set(uploads.values()) == {90}, 'a failed job re-run, or the release itself, needs every one of them'
     build = core_publish_workflow['jobs']['core-build']
     assert build['uses'] == './.github/workflows/core-build.yml'

@@ -1,0 +1,114 @@
+name: installed release verifier
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-profile:
+    name: release profile (windows-latest)
+    # The final proof on the exact files, before anything is uploaded: a clean
+    # Windows machine installs them with the released core, then sets Daecore
+    # up, uses it, updates it, backs it up and restores it, recovers a torn
+    # restore and uninstalls it (docs/development/installed-verification.md).
+    # Windows only: the profile refuses weak key storage, and hosted Linux and
+    # macOS machines have no desktop keyring.
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Find the build from this push to main
+        id: source
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow tests.yml --event push \
+            --branch main --commit "$GITHUB_SHA" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$id" ]; then
+            echo "::error::No tests push run built $GITHUB_SHA on main"
+            exit 1
+          fi
+          echo "run_id=$id" >> "$GITHUB_OUTPUT"
+      - name: Keep the antivirus scanner out of the test folders
+        # As the suite does: log whether real-time scanning is on, then exclude
+        # this run's checkout, temporary folders, interpreters and the
+        # verifier's install and tool folders.
+        shell: pwsh
+        run: |
+          $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
+          if ($null -eq $status) { 'Microsoft Defender status is unavailable'; exit 0 }
+          "Real-time protection enabled: $($status.RealTimeProtectionEnabled)"
+          try {
+            $verifier = "$env:SystemDrive\daecore-sandbox", "$env:LOCALAPPDATA\Daecore\installation-verifier"
+            Add-MpPreference -ExclusionPath (@($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE) + $verifier)
+            'Excluded: ' + ((Get-MpPreference).ExclusionPath -join ', ')
+          } catch {
+            # Exclusion only speeds the run; a refusal must not stop it.
+            "Exclusion refused: $_"
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Download the custody bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-custody
+          path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run_id || github.run_id }}
+      - name: The custody bundle matches its manifest
+        run: python scripts/build_release.py --verify-manifest dist/release-custody.json
+      - name: Download the gathered core wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: locked-core-wheels
+          path: locked-core
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run_id || github.run_id }}
+      - name: Create the test environment
+        # The verifier runs from the checkout, as tests do, in an environment
+        # like an installed Daecore runtime.
+        run: |
+          python -m pip install --require-hashes -r src/daecore/_release/tools.lock
+          uv venv --seed --python "$(python -c 'import sys; print(sys.executable)')" "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/Scripts" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+      - name: Install the released core and the test dependencies
+        run: python scripts/install_ci_tests.py --core locked
+      - name: Run the release profile
+        run: >-
+          python scripts/verify_installation.py --profile release --manifest dist/release-custody.json
+          --dependency-wheel "$(ls locked-core/*win_amd64.whl)"
+          --receipt "$RUNNER_TEMP/release-profile/release-receipt.json"
+      - name: Keep the verifier's transcripts of what failed
+        # The receipt holds only a digest of each failed command's output; the
+        # text is in the transcripts the verifier keeps beside its tools, on a
+        # machine that is gone once the job ends.
+        if: failure()
+        run: |
+          diagnostics="$LOCALAPPDATA/Daecore/installation-verifier/tooling/diagnostics"
+          if [ -d "$diagnostics" ]; then
+            mkdir -p "$RUNNER_TEMP/release-profile"
+            cp -r "$diagnostics" "$RUNNER_TEMP/release-profile/diagnostics"
+          fi
+      - name: Upload the release profile's receipt
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          # One artifact per attempt: a re-run of the failed job keeps the first
+          # attempt's evidence, and the upload refuses a name already taken.
+          name: release-profile-receipt-${{ github.event.release.id || github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-profile/
+          if-no-files-found: ignore
+          retention-days: 90

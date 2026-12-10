@@ -142,6 +142,12 @@ version already on PyPI.
 
 ### 3. Rehearse Daecore
 
+To check the Windows installation before creating a tag, wait until the
+`tests` run for the current `main` commit has uploaded its package and locked
+core wheels. Run `gh workflow run release-profile.yml --ref main`. It runs the
+same installed checks on those files and saves the receipt with the workflow
+run. Only the tagged rehearsal can publish to TestPyPI.
+
 Use the version's section of `CHANGELOG.md` as the notes:
 
 ```text
