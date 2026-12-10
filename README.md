@@ -212,19 +212,19 @@ https://raw.githubusercontent.com/tuan-hg/daecore/main/docs/quickstart.md
 Setup's helpers write each agent's MCP connection and the instructions it loads
 at the start of a session. `daecore setup --check`, `daecore update` and
 `daecore uninstall` keep that content current or remove it, leaving the rest of
-your configuration alone.
+your configuration alone. Each agent's name links to its guide.
 
-| Agent | Setup command | Guide |
-|---|---|---|
-| Claude Code | `daecore setup --host claude` | [Claude Code](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/claude-code.md) |
-| Codex | `daecore setup --host codex` | [Codex](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/codex.md) |
-| Grok Build (Cursor) | `daecore setup --host cursor` | [Grok Build](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/cursor.md) |
-| GitHub Copilot | `daecore setup --host copilot` | [Copilot CLI and VS Code](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/copilot.md) |
-| OpenCode | `daecore setup --host opencode` | [OpenCode](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/opencode.md) |
-| Antigravity CLI | `daecore setup --host antigravity` | [Antigravity CLI](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/antigravity.md) |
-| Devin CLI | `daecore setup --host devin` | [Devin CLI](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/devin.md) |
-| Hermes Agent | `daecore setup --host hermes` | [Hermes Agent](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/hermes.md) |
-| Other MCP agents | `daecore setup --guide` | [Manual connection](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/README.md#setup-skill-and-other-mcp-hosts) |
+| Agent | Setup command |
+|---|---|
+| [Claude Code](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/claude-code.md) | `daecore setup --host claude` |
+| [Codex](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/codex.md) | `daecore setup --host codex` |
+| [Grok Build (Cursor)](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/cursor.md) | `daecore setup --host cursor` |
+| [GitHub Copilot](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/copilot.md) | `daecore setup --host copilot` |
+| [OpenCode](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/opencode.md) | `daecore setup --host opencode` |
+| [Antigravity CLI](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/antigravity.md) | `daecore setup --host antigravity` |
+| [Devin CLI](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/devin.md) | `daecore setup --host devin` |
+| [Hermes Agent](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/hermes.md) | `daecore setup --host hermes` |
+| [Other MCP agents](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/README.md#setup-skill-and-other-mcp-hosts) | `daecore setup --guide` |
 
 The helpers configure apps that are already installed. Other MCP clients can use
 the same tools; whether they load Daecore's instructions depends on the agent.
