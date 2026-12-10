@@ -223,27 +223,31 @@ memory sync supports Claude Code and Codex.
 
 ## Add project documents
 
-Saved memories and connected agent memory are shared across your installation; workspaces scope documents, not memory.
+`daecore add` registers a project folder with Daecore as a workspace. Daecore
+then finds its documents, indexes them and follows their changes, so your agents
+can search them alongside memory. Saved memories and connected agent memory are
+shared across your installation; workspaces scope documents, not memory.
 
-To make a project's documents searchable too, preview from its folder what
-Daecore would index:
-
-```bash
-daecore add --dry-run
-```
-
-Then add it:
+Add the folder you are in:
 
 ```bash
+cd <workspace>
 daecore add
 ```
+
+Or name the folder from anywhere:
+
+```bash
+daecore add <path>
+```
+
+Before indexing, `add` shows the files it found and asks you to approve.
 
 Markdown, reStructuredText, AsciiDoc, Org, PDF, Word (`.docx`) and PowerPoint
 (`.pptx`) files are found automatically, within the
 [extraction limits](https://github.com/tuan-hg/daecore/blob/main/docs/reference/document-formats.md).
 Plain `.txt` files, logs, local HTML and records such as CSV and JSON need a
 [declared source](https://github.com/tuan-hg/daecore/blob/main/docs/configuring.md#workspace-sources-and-discovery).
-Sync then follows changes to the workspace's files.
 
 > [!NOTE]
 > Adding a workspace also connects that project's Claude Code memory at the next
