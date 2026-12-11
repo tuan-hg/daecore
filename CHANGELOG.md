@@ -5,6 +5,25 @@ a breaking change can ship in any of them and is listed first, under Breaking.
 
 <!-- towncrier release notes start -->
 
+## 0.3.3 — 2026-12-11
+
+### Changed
+
+- Search now tries to rerank 25 results when all 50 would take too long, then returns the initial order if time is still short.
+- `daecore status` now reports slower searches without prompting for a new GPU timing run on slowdown alone.
+- `daecore update` now says “Repaired” after rebuilding the same version and shows the old and new versions after an upgrade.
+- `daecore update` now shows which version the package index offered, including when Daecore keeps a newer installed version.
+
+### Fixed
+
+- An update that cannot clean up a failed installation now names the folder left on disk alongside the original error.
+- Daecore now leaves quarantined search indexes closed and automatically cleans up the harmless files earlier releases left beside them.
+- Disk measurements now resume in the background on large installs, and status keeps the last complete total and date while the next scan runs.
+- Setup and updates now retry when Windows briefly locks the document reader, so a short lock no longer pauses document reading.
+- `daecore restart` now gives a busy service more time to answer its health check and retries a missed identity challenge before stopping it.
+- `daecore update` now exits with code 4 and asks you to run `daecore setup` when a previous uninstall still blocks startup.
+
+
 ## 0.3.2 — 2026-12-11
 
 ### Added
