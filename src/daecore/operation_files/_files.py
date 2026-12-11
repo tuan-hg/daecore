@@ -52,7 +52,7 @@ def sync_parent(path: Path) -> None:
         os.close(fd)
 
 
-def _is_transient_replace_error(exc: OSError) -> bool:
+def windows_sharing_error(exc: OSError) -> bool:
     """Return whether a Windows file observer may have briefly blocked a replace or removal."""
     if os.name != 'nt':
         return False
@@ -70,7 +70,7 @@ def remove_file(path: Path, *, timeout: float) -> None:
             path.unlink()
             return
         except OSError as exc:
-            if time.monotonic() >= deadline or not _is_transient_replace_error(exc):
+            if time.monotonic() >= deadline or not windows_sharing_error(exc):
                 raise
             time.sleep(0.05)
 
@@ -154,7 +154,7 @@ def replace_file(source: Path, destination: Path, *, replaces: str | None = None
                     os.replace(source.name, destination.name, src_dir_fd=source_parent, dst_dir_fd=destination_parent)
                 return
             except OSError as exc:
-                if attempt >= len(delays) or not _is_transient_replace_error(exc):
+                if attempt >= len(delays) or not windows_sharing_error(exc):
                     raise
                 time.sleep(delays[attempt])
 

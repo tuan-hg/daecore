@@ -46,6 +46,7 @@ from ._files import (
     sync_parent,
 )
 from ._files import require_preimage as require_preimage
+from ._files import windows_sharing_error as windows_sharing_error
 from ._records import (
     _ATOMIC,
     _CONTROL,

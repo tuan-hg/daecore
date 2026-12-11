@@ -321,6 +321,60 @@ def test_interrupted_tree_publication_rebuilds_from_the_receipt(installs, monkey
         assert tree.entry.read_bytes() == (site / DecoderTree.ENTRY).read_bytes()
 
 
+@pytest.mark.parametrize('permanent', [False, True])
+def test_tree_swap_survives_windows_sharing_errors(installs, monkeypatch, permanent):
+    with installs() as (owner, _, _):
+        root, _, site = runtime(owner.home, 'first')
+        owner.select(root, first=True)
+        tree = DecoderTree(root)
+        original = tree.entry.read_bytes()
+        (site / DecoderTree.ENTRY).write_bytes(b'changed')
+        rename = Path.rename
+        blocked = set()
+
+        def observed(source, dest):
+            if source == tree.root or source.name == 'new':
+                if source.name not in blocked or (permanent and source.name == 'new'):
+                    blocked.add(source.name)
+                    raise PermissionError(13, 'temporarily held')
+            return rename(source, dest)
+
+        monkeypatch.setattr(Path, 'rename', observed)
+        if permanent:
+            with pytest.raises(PermissionError):
+                owner.select(root)
+            assert tree.entry.read_bytes() == original
+            assert state(owner)['runtimes'][root.name]['tree'] == provision.access.identity(tree.root)
+        else:
+            assert owner.select(root)
+            assert tree.entry.read_bytes() == b'changed'
+        assert blocked == {'decoder', 'new'}
+
+
+def test_failed_reader_rollback_survives_until_the_next_repair(installs, monkeypatch):
+    with installs() as (owner, _, _):
+        root, _, site = runtime(owner.home, 'first')
+        owner.select(root, first=True)
+        tree = DecoderTree(root)
+        original = tree.entry.read_bytes()
+        (site / tree.ENTRY).write_bytes(b'new reader')
+        rename = Path.rename
+
+        def block_publication(path, destination):
+            if destination == tree.root:
+                raise InterruptedError('move interrupted')
+            return rename(path, destination)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, 'rename', block_publication)
+            with pytest.raises(InterruptedError):
+                owner.select(root)
+        assert (root / 'decoder.previous' / tree.ENTRY).read_bytes() == original
+        assert owner.select(root) is not None
+        assert tree.entry.read_bytes() == b'new reader'
+        assert not (root / 'decoder.previous').exists()
+
+
 def test_refused_replacement_rename_leaves_the_published_grant(installs, monkeypatch):
     from tests._helpers.windows_decoder_profile import has_entry
 

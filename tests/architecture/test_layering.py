@@ -84,7 +84,7 @@ ALLOWED: dict[str, set[str]] = {
     # Serving and installation both activate the selected runtime's measured document reader.
     "(root):decoder_activation": {"document_extraction"},
     # Runtime access enrollment journals its grants and operates the native decoder profile.
-    "(root):decoder_installation": {"_atomic_file", "decoder_tree", "document_extraction"},
+    "(root):decoder_installation": {"_atomic_file", "decoder_tree", "document_extraction", "operation_files"},
     "(root):decoder_tree": {"operation_files"},
     # Shared root helpers that reach managed work are not leaves. Every
     # module-level caller declares the dependency below.

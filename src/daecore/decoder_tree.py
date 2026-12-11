@@ -90,15 +90,16 @@ class DecoderTree:
         self.root = runtime / 'decoder'
         self.entry = self.root / self.ENTRY
 
-    def present(self, expected):
+    def present(self, expected, *, path=None):
         """A missing copy is repairable. An unknown object at this name is never ours to replace."""
+        path = self.root if path is None else path
         try:
-            info = self.root.lstat()
+            info = path.lstat()
         except FileNotFoundError:
             return False
         if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
                 or [info.st_dev, info.st_ino] != expected):
-            raise OSError(f'decoder tree was rebound or not enrolled: {self.root}')
+            raise OSError(f'decoder tree was rebound or not enrolled: {path}')
         return True
 
     @contextmanager

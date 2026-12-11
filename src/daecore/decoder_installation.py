@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from daecore import runtime_use
+from daecore import file_probe, runtime_use
 from daecore._atomic_file import publish_bytes
 from daecore.decoder_tree import DecoderTree
 from daecore.document_extraction import windows_access as access
 from daecore.document_extraction import windows_launcher as profiles
 from daecore.held_lock import acquire_held_lock
+from daecore.operation_files import windows_sharing_error
 from daecore.private_files import control_directory, read_control_bytes
 from daecore.relay_support.runtime_selection import (
     installed_package_root,
@@ -22,6 +24,21 @@ from daecore.relay_support.runtime_selection import (
 _RECEIPT = 'decoder-access.json'
 _RECEIPT_BYTES = 1 << 20
 _MANIFEST_BYTES = 8 << 20
+
+
+def _move_tree(source, destination, expected):
+    """Retry a Windows sharing conflict on the same enrolled tree. Path.rename refuses an occupied destination."""
+    delays = iter((0.05, 0.1, 0.2, 0.4, 0.8, 1.5, 2.0))
+    while True:
+        if access.identity(source) != expected:
+            raise OSError(f'decoder tree changed before its move: {source}')
+        try:
+            return source.rename(destination)
+        except OSError as exc:
+            delay = next(delays, None)
+            if delay is None or not windows_sharing_error(exc):
+                raise
+            time.sleep(delay)
 
 
 def _sid(name):
@@ -120,7 +137,7 @@ class Installation:
                     raise OSError('invalid decoder retirement destination')
             if record['identity'] is None:
                 raise OSError('missing decoder runtime identity')
-            for identity in (record['identity'], record['tree']):
+            for identity in (record['identity'], record['tree'], record.get('previous_tree')):
                 if identity is not None and (not isinstance(identity, list) or len(identity) != 2
                                              or not all(type(n) is int for n in identity)):
                     raise OSError('invalid decoder directory identity')
@@ -182,6 +199,50 @@ class Installation:
         return ProbeProgram(base, tree.entry, (tree.root,), self._profile_name(state['installation']),
                             Path(state['storage']['path']), enrollment)
 
+    def _finish_tree_swap(self, tree, record, state):
+        """Finish or restore an interrupted swap before reusing or retiring this runtime."""
+        if 'previous_tree' not in record:
+            return
+        previous = tree.root.with_name('decoder.previous')
+        prior_id = record['previous_tree']
+        with control_directory(tree.runtime):
+            if access.identity(tree.runtime) != record['identity']:
+                raise OSError('decoder runtime was rebound during publication')
+            try:
+                current = access.identity(tree.root)
+            except FileNotFoundError:
+                current = None
+            if current == record['tree']:
+                if tree.present(prior_id, path=previous):
+                    access.apply_entry(previous, prior_id, state['sid'], remove=True)
+                    with tree.work() as payload:
+                        _move_tree(previous, payload / 'previous', prior_id)
+            else:
+                if current is None:
+                    _move_tree(previous, tree.root, prior_id)
+                elif current != prior_id:
+                    raise OSError('decoder publication target was rebound')
+                record['tree'] = prior_id
+            del record['previous_tree']
+            self._save(state)
+
+    def _publish_tree(self, tree, staged, record, state):
+        prior_id = record['tree']
+        previous = tree.root.with_name('decoder.previous')
+        if tree.present(prior_id):
+            # This fixed backup stays outside disposable staging until the new tree is published.
+            if file_probe.path_exists(previous, follow_symlinks=False):
+                raise OSError(f'decoder rollback folder is occupied: {previous}')
+            record['previous_tree'] = prior_id
+        record['tree'] = access.identity(staged)
+        self._save(state)
+        try:
+            if 'previous_tree' in record:
+                _move_tree(tree.root, previous, prior_id)
+            _move_tree(staged, tree.root, record['tree'])
+        finally:
+            self._finish_tree_swap(tree, record, state)
+
     def select(self, runtime, *, first=False, full=True):
         """Return the enrolled reader's launcher after repairing its private copy and access."""
         with self._locked(create=first) as state:
@@ -220,6 +281,7 @@ class Installation:
                 raise OSError('decoder runtime enrollment was rebound')
             tree = DecoderTree(runtime)
             record = prior or dict(enrollment=enrollment, identity=runtime_id, base=str(base), tree=None)
+            self._finish_tree_swap(tree, record, state)
             tree.present(record['tree'])
             record.pop('retiring', None)
             state['runtimes'][runtime.name] = record
@@ -240,13 +302,7 @@ class Installation:
                     pass  # Publication stopped before the verified manifest became durable.
             with tree.replacement(runtime_id, record['tree'], manifest=manifest) as staged:
                 if staged is not None:
-                    if tree.present(record['tree']):
-                        previous = tree.root.rename(staged.parent / 'previous')
-                        access.apply_entry(previous, record['tree'], sid, remove=True)
-                    record['tree'] = access.identity(staged)
-                    # A crash on either side of the rename leaves a missing or identifiable complete copy.
-                    self._save(state)
-                    staged.rename(tree.root)
+                    self._publish_tree(tree, staged, record, state)
                 if staged is not None or manifest is None:
                     metadata = tree.manifest()
                     if len(metadata) > _MANIFEST_BYTES:
@@ -278,6 +334,7 @@ class Installation:
             prior = state['runtimes'][runtime.name]
             if runtime.parent != self.home / 'runtime' or access.identity(runtime) != prior['identity']:
                 raise OSError('decoder retirement target changed')
+            self._finish_tree_swap(DecoderTree(runtime), prior, state)
             prior['retiring'] = str(destination)
             self._save(state)
 
@@ -328,6 +385,7 @@ class Installation:
                     pass  # The runtime-prune rename never happened.
                 else:
                     runtime = destination
+            self._finish_tree_swap(DecoderTree(runtime), record, state)
             self._revoke_runtime(runtime, record, state['sid'])
             if state['phase'] == 'relocating' and runtime.parent == self.home / 'runtime':
                 # Copies get different file identities. The selected home will build and measure its own tree.
