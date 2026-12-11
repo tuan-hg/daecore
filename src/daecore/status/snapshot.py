@@ -23,6 +23,7 @@ LIVE_UPDATE_TIMES = (
 STATUS_TIMES = (
     ('observed_at',), ('daemon', 'started_at'),
     ('daemon', 'document_review', 'observed_at'), ('daemon', 'document_review', 'retry_at'),
+    ('daemon', 'search_timeouts', 'last_at'),
     ('daemon', 'execution_profile', 'verification', 'verified_at'),
     ('daemon', 'execution_profile', 'acceleration_unfinished', 'recorded_at'),
     ('daemon', 'execution_profile', 'pending', 'recorded_at'),
@@ -64,6 +65,8 @@ class DaemonStatus:
     # Each model's live state in the running daemon; None while it is not running.
     models: dict[str, Any] | None = None
     document_review: dict[str, Any] | None = None
+    # Searches that ran out of time in a row; None while the service is not running.
+    search_timeouts: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -308,6 +311,7 @@ def build_status_snapshot(
     from daecore.daemon.status import build_snapshot as build_daemon_snapshot
     from daecore.enablement import status as lifecycle_status
     from daecore.observability.operation_status import read_operation_status
+    from daecore.observability.rolling import search_timeouts_block
     from daecore.observability.usage import read_usage
     from daecore.resources import read_resources
     from daecore.status.inventory import read_inventory
@@ -389,6 +393,7 @@ def build_status_snapshot(
         labeling=daemon_raw.get('labeling') if alive else None,
         models=dict(daemon_raw['models']) if alive and isinstance(daemon_raw.get('models'), dict) else None,
         document_review=daemon_raw.get('document_review') if alive else None,
+        search_timeouts=search_timeouts_block(daemon_raw.get('search_timeouts')) if alive else None,
     )
 
     from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy

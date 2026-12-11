@@ -589,6 +589,27 @@ def test_agent_memory_imports_warns_when_files_are_too_large_to_import(tmp_path)
     assert observe({'native_memory': {'skipped_count': True}}).verdict is ObservationVerdict.PASS
 
 
+def test_searches_that_keep_running_out_of_time_are_a_warning_with_the_step_they_spend_it_on(tmp_path) -> None:
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import SearchTimeoutsProvider
+    from daecore.doctor.render import detail_for_counts
+
+    def observe(report):
+        return SearchTimeoutsProvider(tmp_path, reading=lambda: _probe(report=report)).observe(
+            _health("background.search-timeouts.health"))
+
+    result = observe({'search_timeouts': {'count': 3, 'repeating': True, 'last_at': 1.0, 'stage': 'reranking'}})
+    assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, "search_timeouts_repeating")
+    assert detail_for_counts(result.reason_code, result.counts) == "3 searches timed out in a row"
+    assert result.details == ('3 searches in a row ran out of time in the last 30 minutes, the last spending most of '
+                              'its time reranking',)
+    assert observe({'search_timeouts': {'count': 1, 'repeating': False}}).verdict is ObservationVerdict.PASS
+    # A service that cannot say, or says it in a shape this cannot read, is not a pass.
+    for unreadable in (None, {}, {'count': 2, 'repeating': True, 'stage': ['reranking']}, {'repeating': True}):
+        assert observe({'search_timeouts': unreadable}).reason_code == "service_not_checked"
+    assert observe({}).reason_code == "service_not_checked"
+
+
 @pytest.mark.parametrize(('blocked', 'faults'), [(0, 0), (2, 1)])
 def test_blocked_workspace_work_is_a_live_update_fault(tmp_path, monkeypatch, blocked, faults):
     from daecore.daemon.assurance_provider import LiveUpdatesProvider

@@ -149,6 +149,9 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
     "native_memory_items_skipped": (
         ("native_items_skipped", "file too large to import", "files too large to import", False),
     ),
+    "search_timeouts_repeating": (
+        ("search_timeouts", "search timed out in a row", "searches timed out in a row", False),
+    ),
     "recovery_checkpoint_attempt_failed": (
         ("failed_attempts", "failed attempt", "failed attempts", False),
         ("verified_checkpoints", "verified automatic backup", "verified automatic backups", False),
@@ -231,6 +234,7 @@ _REASON_MESSAGES = {
     "labeling_not_installed": "The labeling model is not installed, so nothing is labeled.",
     "live_updates_degraded": "Some file changes are not reaching search.",
     "live_updates_state_invalid": "The saved record of paused live updates is damaged.",
+    "search_timeouts_repeating": "Searches keep running out of time, so agents and `daecore search` get no results.",
     "code_reference_files_unstable": (
         "In a project, a file that keeps changing left a code name unresolved in each of the last 24 code "
         "reference checks."

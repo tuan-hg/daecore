@@ -315,6 +315,21 @@ def test_the_operator_figures_appear_only_on_request_while_their_notices_always_
     assert 'rerank_degradation_objective_breached' in {notice['code'] for notice in default['notices']}
 
 
+def test_searches_that_keep_running_out_of_time_make_health_degraded(measured):
+    from daecore.observability import rolling
+
+    rolling.record_search_timeout({'reranking_ms': 29_000.0})
+    packet, _ = surfaces()
+    assert 'search_timeouts_repeating' not in {notice['code'] for notice in packet.get('notices', ())}
+    rolling.record_search_timeout({'reranking_ms': 29_000.0})
+    packet, _ = surfaces()
+    notice = next(notice for notice in packet['notices'] if notice['code'] == 'search_timeouts_repeating')
+    assert notice == {'code': 'search_timeouts_repeating', 'action': 'Run daecore doctor.',
+                      'message': '2 searches in a row ran out of time in the last 30 minutes, the last spending '
+                                 'most of its time reranking.'}
+    assert packet['outcome'] == 'degraded'
+
+
 def test_telemetry_shows_whole_milliseconds_and_leaves_out_what_rounds_to_zero(indexed, monkeypatch):
     from daecore.observability import rolling
 

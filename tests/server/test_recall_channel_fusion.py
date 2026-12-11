@@ -1161,6 +1161,29 @@ def test_native_query_accounting_logs_passages_left_out_of_the_reply(fused_recal
     assert (status['memory']['delivered_rows'], status['memory']['computed_only_rows']) == (6, 0)
 
 
+@pytest.mark.parametrize('outcome', ['replies', 'cannot-compose', 'refused'])
+def test_only_a_recall_whose_reply_reaches_the_agent_ends_a_run_of_search_timeouts(fused_recall, monkeypatch, outcome):
+    """A refused request, or a reply that could not be composed, says nothing about whether searches answer in
+    time, so the timeouts before it still repeat."""
+    from daecore.observability.rolling import record_search_timeout, search_timeouts
+    from daecore.retrieval.context_composer import CompositionBudgetExceeded
+
+    fused_recall()
+    if outcome == 'cannot-compose':
+        def too_large(**_kwargs):
+            raise CompositionBudgetExceeded('required notices exceed the budget')
+
+        monkeypatch.setattr(server_tools_recall, 'recall_packet', too_large)
+    record_search_timeout(None)
+    record_search_timeout(None)
+
+    body = json.loads(_text(server_tools_recall.recall(
+        'memory and corpus evidence', focus='nonsense' if outcome == 'refused' else 'general')))
+
+    assert ('error' not in body) is (outcome == 'replies'), body
+    assert search_timeouts()['count'] == (0 if outcome == 'replies' else 2)
+
+
 def test_composer_budget_refusal_is_a_typed_service_failure(fused_recall, monkeypatch):
     from daecore.retrieval.contracts import RetrievalRequest
     from daecore.server.reads.execution import execute_search

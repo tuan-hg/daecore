@@ -465,9 +465,15 @@ MCP tools and CLI search share a fixed time limit. CLI startup and connection
 get a separate preparation budget, then a fresh allowance for the response. An
 agent app can impose its own shorter timeout.
 
-- A search that runs out of time returns `deadline_exceeded`, which can be
-  retried; a full worker pool returns `operation_refused`. The CLI says
-  `Search failed` and exits `1`, and JSON output keeps the error envelope.
+- A search that runs out of time returns `deadline_exceeded`; a full worker
+  pool returns `operation_refused`. The CLI says `Search failed` and exits `1`,
+  and JSON output keeps the error envelope.
+- After one timeout, the reply suggests one retry. When two searches in a row
+  run out of time within 30 minutes, the reply says retrying will not help, and
+  `daecore status`, `daecore doctor` and the agent's health tool report it,
+  naming the step that used most of the last search's time when Daecore measured
+  one. `daecore restart` clears
+  work stuck in that step; the next search that answers in time ends the report.
 - A failed tool result has `outcome` `refused` when the request must change, or
   `error` when Daecore failed. Its `error.code`, `message`, `retryable`, `action`
   and `action_by` say whether the agent can retry or you need to act.

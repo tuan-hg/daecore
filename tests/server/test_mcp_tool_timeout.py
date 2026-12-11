@@ -638,6 +638,79 @@ def test_only_a_late_read_gets_the_long_grace_before_an_exit(tool, grace, monkey
     _await_released_slots()
 
 
+def _timed_out_recall(monkeypatch):
+    """One recall that runs past its deadline while reranking; returns its error's data."""
+    from daecore.stage_timings import stage
+
+    entered, release = threading.Event(), threading.Event()
+    _wait_for_worker_entry(monkeypatch, entered)
+
+    def reranks_too_long(ctx=None):
+        entered.set()
+        with stage('reranking'):
+            release.wait(5.0)
+
+    try:
+        with pytest.raises(MCPError) as raised:
+            tool_runtime.mcp_tool_guard('recall')(reranks_too_long)()
+    finally:
+        release.set()
+        _await_released_slots()
+    return raised.value.data
+
+
+def _short_recalls(monkeypatch, tmp_path):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 1.0)
+    monkeypatch.setattr(os, '_exit', lambda code: pytest.fail('a released worker never reaches the exit'))
+
+
+def test_searches_that_keep_running_out_of_time_stop_asking_for_a_retry(monkeypatch, tmp_path):
+    """The second recall in a row past its deadline names the step that used the time and sends the operator to
+    Doctor; only a recall whose search replied in time ends the run, never one that was refused."""
+    from daecore.request_deadline import note_answered
+
+    _short_recalls(monkeypatch, tmp_path)
+    first = _timed_out_recall(monkeypatch)
+    assert (first['retryable'], first['action_by']) == (True, 'agent')
+    assert first['action'] == ('Retry the identical call once. If it times out again, the operator runs '
+                               '`daecore doctor`.')
+    second = _timed_out_recall(monkeypatch)
+    assert (second['retryable'], second['action_by']) == (False, 'operator')
+    assert second['action'] == ('2 searches in a row ran out of time in the last 30 minutes, the last spending most '
+                                'of its time reranking, so retrying will not help; the operator runs '
+                                '`daecore doctor`.')
+    # A refused question returns in time without searching, so it says nothing about whether searches answer.
+    assert tool_runtime.mcp_tool_guard('recall')(lambda ctx=None: 'refused')() == 'refused'
+    assert _timed_out_recall(monkeypatch)['action'].startswith('3 searches in a row ran out of time')
+
+    def replies(ctx=None):
+        note_answered()
+        return 'in time'
+
+    assert tool_runtime.mcp_tool_guard('recall')(replies)() == 'in time'
+    assert _timed_out_recall(monkeypatch)['retryable'] is True
+
+
+def test_a_timeout_reply_describes_the_run_its_own_record_left(monkeypatch, tmp_path):
+    """A search that answers between this timeout's record and its reply does not turn the reply into a retry."""
+    from daecore.observability import rolling
+
+    _short_recalls(monkeypatch, tmp_path)
+    record = rolling.record_search_timeout
+    record(None)
+
+    def then_another_search_answers(stages):
+        run = record(stages)
+        rolling.record_search_answered()
+        return run
+
+    monkeypatch.setattr(rolling, 'record_search_timeout', then_another_search_answers)
+    data = _timed_out_recall(monkeypatch)
+    assert (data['retryable'], data['action_by']) == (False, 'operator')
+    assert data['action'].startswith('2 searches in a row ran out of time')
+
+
 def test_a_call_past_its_deadline_records_the_step_it_is_stuck_on(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .1)

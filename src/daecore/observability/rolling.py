@@ -4,14 +4,15 @@ Bounded process windows: the last 1,000 MCP calls by tool and outcome,
 the last 1,000 recall calls by served state and stage timing, the last 1,000
 reranker attempts for the degradation objective, the last 1,000 memory writes
 by host runtime and where their model came from, 1,000 background native hold
-durations by provider and operation, 1,000 store lease holds by operation, and
-faults from the last 24 hours by kind. Entries carry codes, counts, durations and host runtime names
+durations by provider and operation, 1,000 store lease holds by operation,
+faults from the last 24 hours by kind, and the searches that ran out of time in a row. Entries carry codes, counts, durations and host runtime names
 only; no query, result text, record identity or path enters a window.
 """
 from __future__ import annotations
 
 import time
 from collections import Counter, deque
+from collections.abc import Mapping
 from math import ceil
 from threading import Lock
 
@@ -88,6 +89,48 @@ class FaultWindow:
                 'capacity': self._entries.maxlen, 'complete': complete}
 
 
+class TimeoutStreak:
+    """The searches that ran out of time since the last one that answered in time, each with when it did and the
+    step that used most of its time; only the last half hour counts."""
+
+    seconds = 30 * 60
+
+    def __init__(self):
+        self._lock = Lock()
+        self._entries = deque(maxlen=WINDOW)
+
+    def record(self, stage: str | None):
+        """Add one timeout and return the run it ends, read together so no other call's change comes between."""
+        with self._lock:
+            self._entries.append((time.time(), stage))
+            return self._recent()
+
+    def clear(self):
+        with self._lock:
+            self._entries.clear()
+
+    def recent(self):
+        with self._lock:
+            return self._recent()
+
+    def _recent(self):
+        cutoff = time.time() - self.seconds
+        return [(at, stage) for at, stage in self._entries if at >= cutoff]
+
+
+# Agent recall, its cursor pages included, and the search command's searches alike. Two in a row make a repeating
+# timeout, which retrying does not fix.
+SEARCH_TIMEOUTS = TimeoutStreak()
+# Each measured step of a search, as the people who read a timeout are told it.
+_SEARCH_STEPS = {
+    'worker_wait': 'waiting for a free search worker',
+    'reader_wait': 'waiting to read the memory store',
+    'model_queue_wait': 'waiting for a model',
+    'query_embedding': 'embedding the query',
+    'search': 'searching the index',
+    'reranking': 'reranking',
+    'reply': 'preparing the reply',
+}
 MCP_CALLS = RollingWindow()
 BACKGROUND_MODEL_HOLDS = RollingWindow()
 RECALLS = RollingWindow()
@@ -103,6 +146,52 @@ def record_mcp_call(tool: str, outcome: str, duration_ms: float, *, stages: dict
     MCP_CALLS.record(tool=tool, outcome=outcome, duration_ms=round(duration_ms, 1),
                      **{'stage_' + name + '_ms': round(stages[name + '_ms'], 1)
                         for name in STAGES if stages is not None and name + '_ms' in stages})
+
+
+def record_search_timeout(stages: dict | None) -> dict:
+    """One search that ran out of time, by the measured step that used most of its time (none when unmeasured
+    work took longer than every measured step); returns the run as this record left it."""
+    timed = {name: stage_times(stages).get(name + '_ms', 0.0) for name in _SEARCH_STEPS}
+    slowest = max(timed, key=timed.get)
+    unmeasured = stage_times(stages).get('other_ms', 0.0)
+    return _timeout_run(SEARCH_TIMEOUTS.record(slowest if timed[slowest] > max(unmeasured, 0.0) else None))
+
+
+def record_search_answered() -> None:
+    """A search answered in time, so the timeouts before it no longer repeat."""
+    SEARCH_TIMEOUTS.clear()
+
+
+def search_timeouts() -> dict:
+    """The searches that ran out of time in a row in the last half hour: how many, whether they repeat, and for
+    the last one when it ended and the step that used most of its time (``None`` when unmeasured)."""
+    return _timeout_run(SEARCH_TIMEOUTS.recent())
+
+
+def _timeout_run(recent) -> dict:
+    if not recent:
+        return {'count': 0, 'repeating': False}
+    at, stage = recent[-1]
+    return {'count': len(recent), 'repeating': len(recent) >= 2, 'last_at': at, 'stage': stage}
+
+
+def search_timeouts_block(block) -> dict | None:
+    """A search-timeouts block a service reported, or ``None`` when it does not have the shape this reads."""
+    if not isinstance(block, Mapping):
+        return None
+    count, repeating, stage, at = (block.get(key) for key in ('count', 'repeating', 'stage', 'last_at'))
+    if (type(count) is not int or count < 0 or type(repeating) is not bool
+            or not (stage is None or isinstance(stage, str))
+            or not (at is None or (isinstance(at, int | float) and not isinstance(at, bool)))):
+        return None
+    return dict(block)
+
+
+def describe_search_timeouts(window: dict) -> str:
+    """Repeating search timeouts in plain words, for each place that reports them."""
+    step = _SEARCH_STEPS.get(window.get('stage'))
+    return (f"{window['count']} searches in a row ran out of time in the last 30 minutes"
+            + (f", the last spending most of its time {step}" if step else ''))
 
 
 def record_background_model_hold(provider: str, operation: str, seconds: float | None, *, outcome: str) -> None:
@@ -226,6 +315,8 @@ def health_windows() -> dict:
     }
 
 
-__all__ = ['FAULTS', 'MCP_CALLS', 'RECALLS', 'RERANK_ATTEMPTS', 'SPEED_LIMITED_RERANKS', 'WRITE_ATTRIBUTIONS',
-           'FaultWindow', 'RollingWindow', 'health_windows', 'record_mcp_call', 'record_recall',
-           'record_rerank_attempt', 'record_write_attribution', 'rerank_degraded_count', 'stage_times']
+__all__ = ['FAULTS', 'MCP_CALLS', 'RECALLS', 'RERANK_ATTEMPTS', 'SEARCH_TIMEOUTS', 'SPEED_LIMITED_RERANKS',
+           'WRITE_ATTRIBUTIONS', 'FaultWindow', 'RollingWindow', 'TimeoutStreak', 'describe_search_timeouts',
+           'health_windows', 'record_mcp_call', 'record_recall', 'record_rerank_attempt', 'record_search_answered',
+           'record_search_timeout', 'record_write_attribution', 'rerank_degraded_count', 'search_timeouts',
+           'stage_times']

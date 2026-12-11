@@ -615,6 +615,7 @@ ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
     'daecore.retrieval-assurance-subject.v2': 'assurance-maintenance',
     'daecore.running-models-assurance-subject.v1': 'assurance-maintenance',
     'daecore.runtime-assurance-subject.v2': 'assurance-maintenance',
+    'daecore.search-timeouts-assurance-subject.v1': 'assurance-maintenance',
     'daecore.service-assurance-subject.v2': 'assurance-maintenance',
     'daecore.settings-assurance-subject.v1': 'assurance-maintenance',
     'daecore.storage-assurance-subject.v4': 'assurance-maintenance',
@@ -683,7 +684,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     **_literal_group(disposition='assurance-maintenance', rows={
         "src/daecore/assurance/control_provider.py:default:provider_version='1'": 1,
         "src/daecore/backup/checkpoint/provider.py:default:provider_version='2'": 1,
-        "src/daecore/daemon/assurance_provider.py:default:provider_version='1'": 8,
+        "src/daecore/daemon/assurance_provider.py:default:provider_version='1'": 9,
         "src/daecore/daemon/assurance_provider.py:default:provider_version='2'": 2,
         "src/daecore/daemon/assurance_provider.py:default:provider_version='5'": 1,
         'src/daecore/daemon/maintenance/adjudication.py:writer:schema_version=1': 3,

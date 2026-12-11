@@ -36,6 +36,7 @@ _SERVICE_CHECKS = (
     ("background.tasks", "Background tasks", AssuranceArea.BACKGROUND_SERVICES, 300.0),
     ("background.labeling", "Labeling", AssuranceArea.BACKGROUND_SERVICES, 300.0),
     ("background.memory-imports", "Agent memory sync", AssuranceArea.BACKGROUND_SERVICES, 900.0),
+    ("background.search-timeouts", "Search timeouts", AssuranceArea.INDEX_RETRIEVAL, 60.0),
 )
 # The optional classifier's own check. The monitor always observes it; Doctor runs
 # it only once the classifier is installed, so no Doctor view reveals the feature.

@@ -34,7 +34,7 @@ def test_full_result_keeps_health_separate_from_completion(monkeypatch, capsys, 
     assert 'tier' not in payload
     assert payload['completed'] and payload['evidence_persisted']
     assert len(payload['areas']) == 9
-    assert len(payload['scan']['providers']) == 27
+    assert len(payload['scan']['providers']) == 28
     assert calls == [{'config_override': None, 'progress_factory': None}]
 
 
@@ -87,7 +87,7 @@ def test_compact_checklist_and_verbose_use_the_same_complete_result(monkeypatch,
     compact = capsys.readouterr().out
     assert 'Checking Daecore' in compact
     assert 'could not run' in compact
-    assert '26 passed' in compact and '1 could not run' in compact
+    assert '27 passed' in compact and '1 could not run' in compact
     assert '1 failed' not in compact and 'PASS' not in compact and '....' not in compact
     assert 'checked ' not in compact
     assert '0.0s' in compact

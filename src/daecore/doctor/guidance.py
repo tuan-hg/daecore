@@ -92,6 +92,10 @@ _REASON_ACTIONS = {
     "native_memory_items_skipped": (
         "Run `daecore sources` to see which files were skipped; each imports once it is smaller."
     ),
+    "search_timeouts_repeating": (
+        "The details name the step that used most of each search's time. Run `daecore restart` to clear work "
+        "stuck in that step; a search that answers in time ends this warning."
+    ),
     "code_reference_files_unstable": (
         "If a file in that project changes all the time, such as a log, add it to the project's ignore rules; "
         "then run `daecore doctor` again after the next hourly check."

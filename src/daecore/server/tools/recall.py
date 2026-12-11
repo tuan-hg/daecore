@@ -14,6 +14,7 @@ from daecore.classifier.labels import DEFAULT_FOCUS, FOCUS_VALUES
 
 # mcp is bound before tools is imported
 from daecore.read_vocabulary import ACTIVITY, RECORDS
+from daecore.request_deadline import note_answered
 from daecore.server.attribution import extract_agent_attribution
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
@@ -380,6 +381,9 @@ def recall(
         retrieval_identity=(execution.response.ranking or {}).get('identity'),
         eligible=bool(delivered),
     )
+    # Only a reply that reaches the agent ends a run of search timeouts; a refusal says nothing about time. A
+    # cursor page counts as recall does, for its timeouts and its replies.
+    note_answered()
     return result
 
 

@@ -166,6 +166,7 @@ def build_assurance_provider_set(
         MemoryImportsProvider,
         RunningModelsProvider,
         RuntimeConfigurationProvider,
+        SearchTimeoutsProvider,
         ServiceReading,
         SettingsFileProvider,
     )
@@ -287,6 +288,7 @@ def build_assurance_provider_set(
         (LabelingProvider(resolved_home, reading=service), "daecore.labeling-assurance-subject.v1",
          (resolved_home / "classifier-installation.json",)),
         (MemoryImportsProvider(resolved_home, reading=service), "daecore.memory-imports-assurance-subject.v1", ()),
+        (SearchTimeoutsProvider(resolved_home, reading=service), "daecore.search-timeouts-assurance-subject.v1", ()),
     ):
         paths = (*service_files, *extra)
         add(provider, estimate=lambda _health, schema=schema, paths=paths: _path_estimate(

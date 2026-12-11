@@ -67,11 +67,23 @@ def _recall_state(daemon):
     phase = (daemon.readiness or {}).get('phase')
     if phase == 'failed':
         return 'unavailable'
+    if (daemon.search_timeouts or {}).get('repeating') is True:
+        return 'timing out'
     if daemon.recall_ready is True:
         return 'ready'
     if phase in {'pending', 'warming'} or daemon.recall_ready is False:
         return 'warming'
     return 'unknown'
+
+
+def _search_timeout_rows(snapshot):
+    """Why recall reads as timing out: the searches that ran out of time, and the step that used most of it."""
+    from daecore.observability.rolling import describe_search_timeouts
+
+    timeouts = snapshot.daemon.search_timeouts or {}
+    if snapshot.daemon.state == 'running' and timeouts.get('repeating') is True:
+        return (('', describe_search_timeouts(timeouts)), ('', 'fix: daecore doctor'))
+    return ()
 
 
 def _warming_rows(snapshot):
@@ -567,6 +579,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
         ('state', _installation_state(snapshot).replace('·', dot)),
         *((('', snapshot.startup_block['detail']),) if snapshot.startup_block else ()),
         *_warming_rows(snapshot),
+        *_search_timeout_rows(snapshot),
         ('last update', _last_outcome(snapshot, _LAST_UPDATE, never='none recorded', dot=dot)),
         *_update_problem_rows(snapshot.last_update),
         ('automatic backup', _automatic_backup(snapshot)),

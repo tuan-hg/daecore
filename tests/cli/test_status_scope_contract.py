@@ -715,6 +715,34 @@ def test_status_shows_the_saved_sync_setting_and_whether_it_is_in_effect(
     assert ('starts with Daecore' in out) is (saved and not running)
 
 
+@pytest.mark.parametrize('repeating', [False, True])
+def test_status_never_calls_recall_ready_while_searches_keep_running_out_of_time(
+        tmp_path, monkeypatch, capsys, repeating) -> None:
+    from dataclasses import replace
+
+    from daecore.cli.commands.status import render_status
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    monkeypatch.setenv('COLUMNS', '200')
+    _bound_owners(monkeypatch)
+    (tmp_path / 'home').mkdir(exist_ok=True)
+    timeouts = {'count': 2 if repeating else 1, 'repeating': repeating, 'last_at': 1.0, 'stage': 'reranking'}
+    monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {
+        'alive': True, 'readiness': {'phase': 'ready'}, 'search_timeouts': timeouts,
+        'maintenance': {'active': False, 'integrity': 'ok', 'operation': None, 'phase': 'open',
+                        'recovery_required': False, 'action': None}})
+
+    snapshot = build_status_snapshot(requested_root=tmp_path)
+    assert snapshot.daemon.search_timeouts == timeouts
+    render_status(replace(snapshot, runtime=replace(snapshot.runtime, state='up')))
+
+    out = ' '.join(capsys.readouterr().out.split()) + ' '
+    assert ('recall timing out' in out) is repeating
+    assert ('recall ready' in out) is not repeating
+    assert ('2 searches in a row ran out of time in the last 30 minutes, the last spending most of its time '
+            'reranking fix: daecore doctor' in out) is repeating
+
+
 def test_status_says_nothing_of_gpu_timing_for_a_route_the_user_chose(tmp_path, monkeypatch) -> None:
     from daecore.inference import profile
     from tests._helpers.gpu_timing import gpu_timing

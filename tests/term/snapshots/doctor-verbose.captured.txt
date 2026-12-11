@@ -30,6 +30,8 @@ Checking Daecore
   Search index · <t>
     ✓ Index integrity
       checked 11 Oct 00:00 · <t>
+    ✓ Search timeouts
+      checked 11 Oct 00:00 · <t>
     ✓ Workspace files
       checked 11 Oct 00:00 · <t>
     ✓ Workspace folders
@@ -64,7 +66,7 @@ Checking Daecore
       checked 11 Oct 00:00 · <t>
   · Time — preparing <t> · checks <t> · saving <t>
 
-✓ 27 passed · <t>
+✓ 28 passed · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
@@ -100,6 +102,8 @@ Checking Daecore
   Search index · <t>
     ✓ Index integrity
       checked 11 Oct 00:00 · <t>
+    ✓ Search timeouts
+      checked 11 Oct 00:00 · <t>
     ✓ Workspace files
       checked 11 Oct 00:00 · <t>
     ✓ Workspace folders
@@ -134,7 +138,7 @@ Checking Daecore
       checked 11 Oct 00:00 · <t>
   · Time — preparing <t> · checks <t> · saving <t>
 
-▲ 26 passed · 1 could not run · <t>
+▲ 27 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
@@ -166,6 +170,8 @@ Checking Daecore
       checked 11 Oct 00:00 · <t>
   Search index · <t>
     ✓ Index integrity
+      checked 11 Oct 00:00 · <t>
+    ✓ Search timeouts
       checked 11 Oct 00:00 · <t>
     ✓ Workspace files
       checked 11 Oct 00:00 · <t>
@@ -206,4 +212,4 @@ Checking Daecore
       checked 11 Oct 00:00 · <t>
   · Time — preparing <t> · checks <t> · saving <t>
 
-✗ 26 passed · 1 failed · <t>
+✗ 27 passed · 1 failed · <t>

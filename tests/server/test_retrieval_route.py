@@ -177,6 +177,35 @@ def test_http_readiness_gate_precedes_model_work_and_allows_inspection(monkeypat
         release.set()
 
 
+def _empty_search_reply(parsed):
+    """A search that answered with nothing to show."""
+    return RetrievalResponse.success_search(
+        parsed,
+        items=[], pending=[],
+        selection={'policy': 'relevance-threshold', 'status': 'calibration_unavailable',
+                   'depth': 0, 'calibration_id': None, 'estimated_precision': None},
+        ranking={
+            'pipeline': 'hybrid_rerank',
+            'fusion': 'rrf',
+            'embedder': 'embedder',
+            'reranker': 'reranker',
+            'reranker_state': 'not_run_no_candidates',
+            'generation': 1,
+            'index_signature': 'a' * 16,
+            'memory_pipeline': None,
+            'identity': 'f' * 64,
+        },
+        channels={
+            'corpus': {
+                'attempted': True, 'delivered': 0, 'degraded': False, 'reason': None,
+            },
+            'memory': {
+                'attempted': True, 'delivered': 0, 'degraded': False, 'reason': None,
+            },
+        },
+    )
+
+
 def test_route_runs_one_typed_request_inside_the_public_request_span(
     tmp_path,
     monkeypatch,
@@ -189,32 +218,7 @@ def test_route_runs_one_typed_request_inside_the_public_request_span(
 
     def execute(parsed):
         observed.append(registry.snapshot()['active_requests'])
-        response = RetrievalResponse.success_search(
-            parsed,
-            items=[], pending=[],
-            selection={'policy': 'relevance-threshold', 'status': 'calibration_unavailable',
-                       'depth': 0, 'calibration_id': None, 'estimated_precision': None},
-            ranking={
-                'pipeline': 'hybrid_rerank',
-                'fusion': 'rrf',
-                'embedder': 'embedder',
-                'reranker': 'reranker',
-                'reranker_state': 'not_run_no_candidates',
-                'generation': 1,
-                'index_signature': 'a' * 16,
-                'memory_pipeline': None,
-                'identity': 'f' * 64,
-            },
-            channels={
-                'corpus': {
-                    'attempted': True, 'delivered': 0, 'degraded': False, 'reason': None,
-                },
-                'memory': {
-                    'attempted': True, 'delivered': 0, 'degraded': False, 'reason': None,
-                },
-            },
-        )
-        return read_execution.RetrievalExecution(request=parsed, response=response)
+        return read_execution.RetrievalExecution(request=parsed, response=_empty_search_reply(parsed))
 
     monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
     app = _build_app(monkeypatch)
@@ -751,7 +755,9 @@ def test_mcp_and_http_share_capacity_until_the_actual_http_body_ends(
         assert status == 200 and payload['pid'] == 123
         status, payload = await queued
         assert status == 503 and payload['code'] == 'deadline_exceeded'
-        assert payload['retryable'] is True and payload['request'] == request
+        # The second search in a row to run out of time is told retrying will not help.
+        assert payload['retryable'] is (end_wait != 'timeout') and payload['request'] == request
+        assert ('retrying will not help; run `daecore doctor`' in payload['error']) is (end_wait == 'timeout')
         assert runtime_probe.scopes.count('serving') == 4
 
     with ThreadPoolExecutor(max_workers=3) as callers:
@@ -770,6 +776,58 @@ def test_mcp_and_http_share_capacity_until_the_actual_http_body_ends(
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30)
     status, payload = _drive(app, request)
     assert status == 500 and payload['code'] == 'test_read'
+
+
+@pytest.mark.parametrize('mode', ['search', 'inspect'])
+def test_only_a_search_that_runs_out_of_time_counts_toward_repeating_timeouts(
+    monkeypatch, registry, runtime_probe, mode,
+):
+    """`daecore search --inspect` reads one item and searches nothing, so its timeouts never count as searches."""
+    import threading
+
+    from daecore.observability.rolling import search_timeouts
+    from daecore.relay_support import protocol
+    from daecore.server.reads import execution as read_execution
+    from tests._helpers.evidence_ids import mem_ref
+
+    release = threading.Event()
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', _DEADLINE_SEC)
+
+    def execute(parsed):
+        release.wait(4)
+        return read_execution.RetrievalExecution(parsed, RetrievalResponse.failure(
+            parsed, mode=parsed.mode, error='late', code='test_read',
+        ))
+
+    monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
+    request = RetrievalRequest.search('query') if mode == 'search' else RetrievalRequest.inspect(mem_ref('example'))
+    try:
+        status, payload = _drive(_build_app(monkeypatch), request.to_payload())
+    finally:
+        release.set()
+        assert runtime_probe.settled.wait(3)
+    assert status == 503 and payload['code'] == 'deadline_exceeded' and payload['retryable'] is True
+    assert search_timeouts()['count'] == (1 if mode == 'search' else 0)
+
+
+@pytest.mark.parametrize('replies', [True, False], ids=['replies', 'refused'])
+def test_only_a_search_command_that_replies_ends_a_run_of_search_timeouts(tmp_path, monkeypatch, registry, replies):
+    """A refused search returns in time without searching, so it says nothing about whether searches answer."""
+    from daecore.observability.rolling import record_search_timeout, search_timeouts
+    from daecore.server.reads import execution as read_execution
+
+    record_search_timeout(None)
+    record_search_timeout(None)
+
+    def execute(parsed):
+        return read_execution.RetrievalExecution(request=parsed, response=_empty_search_reply(parsed) if replies else (
+            RetrievalResponse.failure(parsed, mode='search', error='Shorten the question.', code='query_too_long')))
+
+    monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
+    status, _payload = _drive(_build_app(monkeypatch), RetrievalRequest.search('query', cwd=str(tmp_path)).to_payload())
+
+    assert status == (200 if replies else 500)
+    assert search_timeouts()['count'] == (0 if replies else 2)
 
 
 def test_stuck_http_body_exits_the_process_with_124(tmp_path):

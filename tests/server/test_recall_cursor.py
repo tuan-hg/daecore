@@ -375,3 +375,16 @@ def test_cursor_other_files_follow_current_scope_and_withdrawals(served):  # noq
         conn.execute('DELETE FROM chunks WHERE id=?', (chunks[1]['id'],))
         conn.commit()
     assert not read()
+
+
+def test_a_cursor_page_that_reaches_the_agent_ends_a_run_of_search_timeouts(ask, monkeypatch):
+    """A cursor page that replies answered in time, as a first page does, so earlier timeouts stop repeating."""
+    from daecore.observability.rolling import record_search_timeout, search_timeouts
+
+    _ranked(monkeypatch, [2.] * 45)
+    first = ask()
+    record_search_timeout(None)
+    record_search_timeout(None)
+
+    assert ask(cursor=first['cursor'])['items']
+    assert search_timeouts()['count'] == 0

@@ -379,7 +379,12 @@ def _service(packet: dict, notices: list, *, offer_cleanup: bool):
 
 def _figures(packet: dict, notices: list, profile, *, telemetry: bool) -> None:
     """The problems this process's own figures show, and the operator's figures when asked for."""
-    from daecore.observability.rolling import FAULTS, health_windows
+    from daecore.observability.rolling import (
+        FAULTS,
+        describe_search_timeouts,
+        health_windows,
+        search_timeouts,
+    )
     from daecore.time_utils import calendar as process_calendar
     from daecore.time_utils import shown_epoch
 
@@ -396,6 +401,10 @@ def _figures(packet: dict, notices: list, profile, *, telemetry: bool) -> None:
             duration = _ms(_number(profile.last_index_duration_ms, float))
             packet['index'] = {'indexed_at': shown_epoch(profile.indexed_at, process_calendar()),
                                **({'last_index_duration_ms': duration} if duration else {})}
+    timeouts = search_timeouts()
+    if timeouts['repeating']:
+        notices.append({'code': 'search_timeouts_repeating', 'message': describe_search_timeouts(timeouts) + '.',
+                        'action': 'Run daecore doctor.'})
     reranker = packet['models'].get('reranker')
     if windows['rerank_attempts']['objective']['breached']:
         if reranker and reranker['state'] == 'ready':

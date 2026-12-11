@@ -193,3 +193,27 @@ def test_write_attributions_count_each_host_by_where_its_model_came_from(monkeyp
     # The window keeps the last three writes.
     assert window == {'window': 3, 'count': 3, 'by_client': {
         'codex-mcp-client': {'caller_declared': 1, 'host_reported': 2}}}
+
+
+def test_searches_that_run_out_of_time_in_a_row_repeat_until_one_answers_or_half_an_hour_passes(monkeypatch):
+    now = {'value': 1_000_000.0}
+    monkeypatch.setattr(rolling.time, 'time', lambda: now['value'])
+    assert rolling.search_timeouts() == {'count': 0, 'repeating': False}
+    rolling.record_search_timeout({'reranking_ms': 900.0, 'search_ms': 50.0, 'other_ms': 10.0})
+    assert rolling.search_timeouts() == {'count': 1, 'repeating': False, 'last_at': now['value'],
+                                         'stage': 'reranking'}
+    # Unmeasured work that took longer than every measured step names no step.
+    rolling.record_search_timeout({'model_queue_wait_ms': 20.0, 'other_ms': 800.0})
+    window = rolling.search_timeouts()
+    assert (window['count'], window['repeating'], window['stage']) == (2, True, None)
+    assert rolling.describe_search_timeouts(window) == '2 searches in a row ran out of time in the last 30 minutes'
+    rolling.record_search_timeout({'model_queue_wait_ms': 700.0})
+    assert rolling.describe_search_timeouts(rolling.search_timeouts()) == (
+        '3 searches in a row ran out of time in the last 30 minutes, the last spending most of its time waiting for '
+        'a model')
+    rolling.record_search_answered()
+    assert rolling.search_timeouts() == {'count': 0, 'repeating': False}
+    rolling.record_search_timeout(None)
+    now['value'] += rolling.TimeoutStreak.seconds + 1
+    rolling.record_search_timeout({'search_ms': 5.0})
+    assert rolling.search_timeouts()['count'] == 1, 'a timeout older than half an hour no longer counts'

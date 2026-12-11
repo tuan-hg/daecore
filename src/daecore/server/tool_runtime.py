@@ -58,7 +58,6 @@ _LONGEST_GRACE_SEC = 999_985.0
 _EXIT_RECORD_WAIT_SEC = 1.0
 # How much of a stalled worker's stack its timeout record keeps.
 _STUCK_FRAMES = 8
-
 _TOOL_REQUEST: ContextVar[tuple[float, float] | None] = ContextVar(
     'daecore_tool_request', default=None,
 )
@@ -250,7 +249,8 @@ def run_mcp_tool[T](
 
     features = current_features()
     client_id = tool_audit.client_id(ctx)
-    call = _TimedExecution(tool_name, client_id, deadline_started, timeout_sec, check_wait=serving.check_wait)
+    call = _TimedExecution(tool_name, client_id, deadline_started, timeout_sec, check_wait=serving.check_wait,
+                           search=tool_name == 'recall')
     work = _ToolWork(call, fn, finalize, serving, call_audit, presentation=functools.partial(bind_features, features),
                      breach_check=breach_check, content_readiness=content_readiness)
     return _settled(call, work.run if frozen is not None else work.admit_and_run, frozen=frozen, writes=writes)
@@ -354,16 +354,20 @@ def _settled[T](call: _TimedExecution, work: Callable[[], T], *, frozen: Any, wr
             raise
     except RequestDeadlineExceeded as exc:
         raise _timeout_error(call.name, call.client_id, exc.timeout_sec, exc.elapsed_ms,
-                             writes=writes and not call.execution_prevented) from None
+                             writes=writes and not call.execution_prevented,
+                             search=call.search, timeouts=exc.search_timeouts) from None
 
 
 class _TimedExecution(RequestDeadline):
     """Own one actual worker future through completion or process containment."""
 
-    def __init__(self, name: str, client_id: str, started: float, timeout_sec: float, *, check_wait=None) -> None:
+    def __init__(self, name: str, client_id: str, started: float, timeout_sec: float, *, check_wait=None,
+                 search: bool = False) -> None:
         super().__init__(started, timeout_sec, check_wait=check_wait)
         self.name = name
         self.client_id = client_id
+        # A search, by an agent's recall or the search command: its timeouts are counted together.
+        self.search = search
         # Resolved before any worker runs: a timed-out body may hold the import lock.
         self.grace = _resolve_timeout_hard_exit_seconds(name)
         self.worker: int | None = None
@@ -371,6 +375,7 @@ class _TimedExecution(RequestDeadline):
         self.execution_prevented = False
         self._execution_lock = threading.Lock()
         self.executor = None
+        self.timings = None
         self.future: Future
 
     def begin_execution(self):
@@ -387,6 +392,22 @@ class _TimedExecution(RequestDeadline):
                              elapsed_ms=error.elapsed_ms, hard_exit_after_sec=grace,
                              active_timed_workers=_active_worker_count() if active is None else active,
                              stuck_at=stuck_at)
+        if self.search:
+            try:
+                from daecore.observability.rolling import record_search_timeout
+
+                timings = self.timings
+                error.search_timeouts = record_search_timeout(
+                    timings.snapshot(min(time.perf_counter(), self.deadline)) if timings is not None else None)
+            except Exception:  # noqa: BLE001 - a diagnostic must never replace the timeout it describes
+                pass
+
+    def settled_in_time(self) -> None:
+        """A search whose body replied, finished in time, ends a run of search timeouts; a refusal does not."""
+        if self.search and self.answered:
+            from daecore.observability.rolling import record_search_answered
+
+            record_search_answered()
 
     def stuck_at(self) -> str | None:
         """The code a running worker has reached, innermost first; names and lines only, never values.
@@ -527,6 +548,7 @@ class _TimedExecution(RequestDeadline):
             raise self.expired()
         self.shutdown()
         _release_worker_slot()
+        self.settled_in_time()
         return result
 
     async def async_result(self):
@@ -546,15 +568,26 @@ class _TimedExecution(RequestDeadline):
             raise self.expired()
         self.shutdown()
         _release_worker_slot()
+        self.settled_in_time()
         return result
 
 
-async def run_http_tool[T](path: str, fn: Callable[[], T]) -> T:
-    """Run an authenticated, validated HTTP body under the shared tool deadline."""
+async def run_http_tool[T](path: str, fn: Callable[[], T], *, search: bool = False) -> T:
+    """Run an authenticated, validated HTTP body under the shared tool deadline; ``search`` counts its timeout
+    with an agent's recall."""
     started = time.perf_counter()
     serving = get_context()
     call = _TimedExecution(path, 'cli', started, protocol.TOOL_TIMEOUT_SEC,
-                           check_wait=serving.check_wait)
+                           check_wait=serving.check_wait, search=search)
+    if search:
+        # Measured as an agent's recall is, so a timeout names the step that used most of its time.
+        with bind_timings(CallTimings(started)):
+            return await _run_http_call(call, serving, fn)
+    return await _run_http_call(call, serving, fn)
+
+
+async def _run_http_call(call, serving, fn):
+    """Admit and run ``fn`` as ``call``'s worker, then wait for its result within the deadline."""
 
     def guarded():
         from daecore.inference.execution import inference_request
@@ -568,7 +601,7 @@ async def run_http_tool[T](path: str, fn: Callable[[], T]) -> T:
 
         with serving.request():
             try:
-                result = _run_http_operation(path, execute, timeout_sec=call.remaining())
+                result = _run_http_operation(call.name, execute, timeout_sec=call.remaining())
             except OperationRefusedError as exc:
                 call.check_admission_refusal(exc)
                 raise
@@ -844,7 +877,10 @@ def _timeout_error(
     elapsed_ms: float,
     *,
     writes: bool,
+    search: bool = False,
+    timeouts: dict | None = None,
 ) -> MCPError:
+    """``timeouts``: for a search, the run of search timeouts its record left, or None when none was recorded."""
     # Hosts show the message, so it says what happened and who does what next.
     after = f'{timeout_sec:g} second{"" if timeout_sec == 1 else "s"}'
     if writes:
@@ -853,8 +889,20 @@ def _timeout_error(
                     'writes twice.')
     else:
         happened = f'{tool_name} timed out after {after}; nothing was changed.'
-    action = ('Retry the identical call once. If timeouts repeat, the operator runs `daecore restart` and '
-              'checks ~/.daecore/mcp_events.jsonl for mcp_tool_timed_out records.')
+    retryable, action_by = True, 'agent'
+    if search:
+        from daecore.observability.rolling import describe_search_timeouts
+
+        if timeouts is not None and timeouts['repeating']:
+            # The same search keeps running out of time: only the operator can change why.
+            retryable, action_by = False, 'operator'
+            action = (f'{describe_search_timeouts(timeouts)}, so retrying will not help; the operator runs '
+                      '`daecore doctor`.')
+        else:
+            action = 'Retry the identical call once. If it times out again, the operator runs `daecore doctor`.'
+    else:
+        action = ('Retry the identical call once. If timeouts repeat, the operator runs `daecore restart` and '
+                  'checks ~/.daecore/mcp_events.jsonl for mcp_tool_timed_out records.')
     return MCPError(
             code=MCP_TOOL_TIMEOUT_ERROR_CODE,
             message=f'{happened} {action}',
@@ -863,9 +911,9 @@ def _timeout_error(
                 'client_id': client_id,
                 'timeout_sec': timeout_sec,
                 'duration_ms': round(elapsed_ms, 1),
-                'retryable': True,
+                'retryable': retryable,
                 'action': action,
-                'action_by': 'agent',
+                'action_by': action_by,
             },
         )
 

@@ -645,6 +645,26 @@ class LabelingProvider(_ServiceCheck):
         return self._result(ObservationVerdict.PASS, "labeling_current", counts)
 
 
+class SearchTimeoutsProvider(_ServiceCheck):
+    """Searches, by agents or the search command, that keep running out of time in the running service."""
+
+    provider_id = "background.search-timeouts.provider"
+    provider_version = "1"
+    block = "search_timeouts"
+
+    def _judge(self, block: Mapping[str, Any], *, campaign: bool) -> ProviderResult:
+        from daecore.observability.rolling import describe_search_timeouts, search_timeouts_block
+
+        window = search_timeouts_block(block)
+        if window is None:
+            return self._result(ObservationVerdict.WARN, "service_not_checked", {})
+        counts = {"search_timeouts": window["count"]}
+        if window["repeating"]:
+            return self._result(ObservationVerdict.WARN, "search_timeouts_repeating", counts,
+                                (describe_search_timeouts(window),))
+        return self._result(ObservationVerdict.PASS, "searches_answering", counts)
+
+
 class MemoryImportsProvider(_ServiceCheck):
     """Agent memory files the running service found too large to import."""
 
@@ -1161,6 +1181,7 @@ __all__ = [
     "MemoryImportsProvider",
     "RunningModelsProvider",
     "RuntimeConfigurationProvider",
+    "SearchTimeoutsProvider",
     "ServiceProbe",
     "ServiceReading",
     "SettingsFileProvider",

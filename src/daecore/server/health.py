@@ -10,6 +10,7 @@ from daecore import exception_text
 from daecore.daemon.identity import (
     runtime_fingerprint,
 )
+from daecore.observability.rolling import search_timeouts
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.protocol import RELAY_PROTOCOL_VERSION
 from daecore.runtime_contracts import provider_label
@@ -337,6 +338,8 @@ def build_health_snapshot(*, include_private: bool = True) -> dict:
         'execution_profile': _execution_profile_health(),
         # Each model's live state, from the producer MCP health reads.
         'models': _model_states(),
+        # Searches that ran out of time in a row, recall and the search command alike.
+        'search_timeouts': search_timeouts(),
         **({'labeling': serving.labeling} if serving.labeling is not None else {}),
         # Which index generation is served, and when its pointer was installed
         # (the last atomic flip). None before anything is published, and in the

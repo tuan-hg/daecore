@@ -13,7 +13,7 @@ from daecore.memory.evidence_inspection import (
     StaleEvidenceReference,
 )
 from daecore.operations.errors import OperationRefusedError
-from daecore.request_deadline import RequestDeadlineExceeded
+from daecore.request_deadline import RequestDeadlineExceeded, note_answered
 from daecore.server import attachments as server_attachments
 from daecore.server.auth_gate import SCOPE_CONTENT
 from daecore.server.reads.execution import InspectionUnavailable
@@ -129,13 +129,22 @@ async def retrieval(request):
             ticket = issue_ticket(response.body.decode('utf-8'), fallback.body.decode('utf-8'))
             if ticket is not None:
                 response.headers[PUBLICATION_HEADER.decode('ascii')] = ticket
+            if status == 200 and parsed.mode == 'search':
+                # Only a search that replied ends a run of search timeouts; a refusal says nothing about time.
+                note_answered()
             return response
 
     try:
-        return await run_http_tool('/retrieval', _execute_retrieval)
+        return await run_http_tool('/retrieval', _execute_retrieval, search=parsed.mode == 'search')
     except RequestDeadlineExceeded as exc:
+        from daecore.observability.rolling import describe_search_timeouts
+
+        timeouts = exc.search_timeouts
+        repeating = timeouts is not None and timeouts['repeating']
+        error = (f'Retrieval timed out after {exc.timeout_sec:g} seconds. {describe_search_timeouts(timeouts)}, '
+                 'so retrying will not help; run `daecore doctor`.' if repeating else str(exc))
         return JSONResponse(RetrievalResponse.failure(
-            parsed, mode=parsed.mode, error=str(exc), retryable=True,
+            parsed, mode=parsed.mode, error=error, retryable=not repeating,
             code='deadline_exceeded',
         ).to_payload(), status_code=503)
     except InvalidContinuation as exc:

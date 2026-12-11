@@ -82,6 +82,7 @@ def _isolated_rolling_windows(monkeypatch):
     for name in ('MCP_CALLS', 'RECALLS', 'RERANK_ATTEMPTS'):
         monkeypatch.setattr(rolling, name, rolling.RollingWindow())
     monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
+    monkeypatch.setattr(rolling, 'SEARCH_TIMEOUTS', rolling.TimeoutStreak())
 
 
 @pytest.fixture(autouse=True)

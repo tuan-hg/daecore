@@ -20,6 +20,8 @@ class RequestDeadlineExceeded(BaseException):
     def __init__(self, timeout_sec: float, elapsed_ms: float) -> None:
         self.timeout_sec = timeout_sec
         self.elapsed_ms = elapsed_ms
+        # For a search: the run of search timeouts as this one's record left it, so its reply describes that run.
+        self.search_timeouts: dict | None = None
         super().__init__(f'Retrieval timed out after {timeout_sec:g} seconds. '
                          'Retry once; if it repeats, run `daecore doctor`.')
 
@@ -30,6 +32,8 @@ class RequestDeadline:
         self.timeout_sec = timeout_sec
         self.deadline = started + timeout_sec
         self.check_wait = check_wait
+        # Set by a body that produced its reply (``note_answered``); the caller waiting on it decides whether in time.
+        self.answered = False
 
     def remaining(self) -> float:
         return max(0.0, self.deadline - time.perf_counter())
@@ -145,6 +149,13 @@ def bind_deadline(deadline: RequestDeadline | None):
 
 def current_deadline() -> RequestDeadline | None:
     return _CURRENT.get()
+
+
+def note_answered() -> None:
+    """Tell the bound request that its body produced a reply, such as a search that found its results."""
+    deadline = _CURRENT.get()
+    if deadline is not None:
+        deadline.answered = True
 
 
 def wait_allowance() -> float | None:
