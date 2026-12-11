@@ -1,4 +1,4 @@
-"""One update's proof that the new version really serves a recall.
+"""One update's proof that the prepared installation really serves a recall.
 
 After the data work and before the runtime switch, the updater starts a separate process from the
 candidate. It opens the index and models as a daemon does, listens on a private loopback port over
@@ -159,15 +159,15 @@ def recall_failure(reply: dict) -> str | None:
     """
     result = reply.get('result')
     if 'error' in reply or not isinstance(result, dict):
-        return f'the new version refused a recall: {reply.get("error", {}).get("message", "no reply")}'
+        return f'the prepared installation refused a recall: {reply.get("error", {}).get("message", "no reply")}'
     try:
         packet = json.loads(result['content'][0]['text'])
     except (KeyError, IndexError, TypeError, ValueError):
-        return 'the new version answered a recall with no packet'
+        return 'the prepared installation answered a recall with no packet'
     if result.get('isError') or not isinstance(packet, dict) or 'returned' not in packet:
-        return f'the new version refused a recall: {str(packet)[:200]}'
+        return f'the prepared installation refused a recall: {str(packet)[:200]}'
     lost = sorted({notice.get('code') for notice in packet.get('notices', ())} & _SEARCH_LOST)
-    return f'the new version could not search: {", ".join(lost)}' if lost else None
+    return f'the prepared installation could not search: {", ".join(lost)}' if lost else None
 
 
 def _fingerprint(config) -> tuple:
@@ -205,13 +205,13 @@ def _await_serving(child: subprocess.Popen, errors) -> int:
     try:
         line = answer.get(timeout=SERVING_SECONDS)
     except queue.Empty:
-        raise ProofFailed(f'the new version did not start serving within {SERVING_SECONDS:.0f} seconds') from None
+        raise ProofFailed(f'the prepared installation did not start serving within {SERVING_SECONDS:.0f} seconds') from None
     if not line:
-        raise ProofFailed(f'the new version stopped before serving (exit {child.wait(timeout=_EXIT_SECONDS)}): '
+        raise ProofFailed(f'the prepared installation stopped before serving (exit {child.wait(timeout=_EXIT_SECONDS)}): '
                           f'{_last_words(errors)}')
     reply = json.loads(line)
     if 'port' not in reply:
-        raise ProofFailed(f'the new version could not start serving: {reply.get("failed")}')
+        raise ProofFailed(f'the prepared installation could not start serving: {reply.get("failed")}')
     return reply['port']
 
 
@@ -219,8 +219,8 @@ def _recall(port: int, credential: Path) -> None:
     url = protocol.http_url(HOST, port, protocol.MCP_ROUTE)
     try:
         reply = ask(url, credential, 'recall', {'query': _QUERY, 'workspaces': 'all'}, timeout=CALL_SECONDS)
-    except Exception as exc:  # noqa: BLE001 - whatever stopped the call, the new version did not serve it
-        raise ProofFailed(f'the new version did not answer a recall: {term.reason(exc)}') from exc
+    except Exception as exc:  # noqa: BLE001 - whatever stopped the call, the prepared installation did not serve it
+        raise ProofFailed(f'the prepared installation did not answer a recall: {term.reason(exc)}') from exc
     failure = recall_failure(reply)
     if failure is not None:
         raise ProofFailed(failure)

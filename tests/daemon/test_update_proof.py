@@ -99,7 +99,7 @@ def test_a_refusal_keeps_the_server_reason():
     {'result': {}}, {'result': {'content': []}}, {'result': {'content': [{'type': 'text', 'text': 'not json'}]}},
 ], ids=['no-content', 'empty-content', 'not-json'])
 def test_a_reply_with_no_packet_fails(reply):
-    assert update_proof.recall_failure(reply) == 'the new version answered a recall with no packet'
+    assert update_proof.recall_failure(reply) == 'the prepared installation answered a recall with no packet'
 
 
 class _Journal:

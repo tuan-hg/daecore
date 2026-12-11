@@ -272,10 +272,10 @@ def converge(config, journal: update_journal.Journal, fence, *, next_phase) -> N
         with measure_update_step('data', update_id=journal.id):
             journal.state["projection"] = _converge_data(config, fence)
     crashpoint("update-projection-converged")
-    update_progress.progress_stage("Trying a real search on the new version")
+    update_progress.progress_stage("Trying a real search on the prepared installation")
     with measure_update_step('proof', update_id=journal.id):
         update_proof.prove(config, journal)
-    update_progress.progress_stage("Activating the new version")
+    update_progress.progress_stage("Activating the installation")
     with measure_update_step('activation', update_id=journal.id):
         runtime.publish_relay(journal.candidate)
         if runtime.current_target() != journal.candidate:
@@ -284,7 +284,7 @@ def converge(config, journal: update_journal.Journal, fence, *, next_phase) -> N
     profile.restore_record(record)
     update_state.write_update_state(update_state.update_state_from_payload(journal.request["new_update_state"]))
     update_state.clear_pending_update_state()
-    update_progress.progress_stage("Verifying the new version, models and stored data")
+    update_progress.progress_stage("Verifying the installation, models and stored data")
     with measure_update_step('verification', update_id=journal.id):
         verify_candidate(config, journal, plan_read_back=True)
     journal.record(data_verified=True)

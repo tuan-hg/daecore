@@ -324,8 +324,9 @@ def _inspect_update_currency(plan: update_currency.UpdatePlan, args) -> _UpdateR
 
     published_target_version: str | None = None
     code_current = update_currency.code_current(source_hash, current_rt)
+    pre_installed_version = update_currency.installed_version(pre_venv)
     if source_hash is None:
-        active_version = update_currency.installed_version(pre_venv) or plan.current_version
+        active_version = pre_installed_version or plan.current_version
         published_target_version = plan.version
         if not release_notices.version_is_newer(published_target_version, active_version):
             published_target_version = active_version
@@ -361,7 +362,6 @@ def _inspect_update_currency(plan: update_currency.UpdatePlan, args) -> _UpdateR
     except (OSError, ValueError, RuntimeError):
         intent_pending = True
     reconcile_rules: list[update_reconcile.ReconcileAction] | None = []
-    pre_installed_version = update_currency.installed_version(pre_venv)
     if code_current:
         templates_stale = not update_currency.templates_current(daecore_exe_pre)
         reconcile_rules = update_reconcile.remaining_reconcile_rules(
@@ -391,9 +391,10 @@ def _begin_update_flow(resolved: _UpdateResolution, activate_flow):
     if activate_flow is not None:
         local = file_probe.path_is_dir(resolved.plan.install_spec)
         mode = 'source tree' if local else 'published package'
-        flow = activate_flow(
-            f'Updating from {resolved.plan.install_spec}' if local else 'Updating from the published package',
-        )
+        title = f'Updating from {resolved.plan.install_spec}' if local else 'Updating from the published package'
+        if resolved.runtime_repair_pending:
+            title = f'Repairing {term.version(resolved.installed.version)}' if resolved.installed.version else 'Repairing Daecore'
+        flow = activate_flow(title)
         if not resolved.code_current:
             convergence_detail = 'code update required'
         elif resolved.runtime_repair_pending:
@@ -543,7 +544,7 @@ def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate 
         # The install screen above already settled the install. One work row stands for
         # checking the new version and switching to it: it settles once the receipt
         # confirms success, under the verdict's time.
-        flow.stage('preflight', 'Checking the new version', settled='New version verified')
+        flow.stage('preflight', 'Checking the installation', settled='Installation verified')
     plan = resolved.plan
     core: package_build.CompiledCore | None = None
     if resolved.source_hash is not None:
@@ -583,7 +584,7 @@ def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate 
                 current_runtime=resolved.installed.runtime,
             )
         except (OSError, RuntimeError) as exc:
-            term.step('fail', 'Could not prepare the new version', detail=str(exc), stream=sys.stderr)
+            term.step('fail', 'Could not prepare the installation', detail=str(exc), stream=sys.stderr)
             return exit_codes.FAILED
         for level, label, detail in naming_notes:
             term.step(level, label, detail=detail, stream=sys.stdout)
@@ -591,7 +592,7 @@ def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate 
 
     term.step(
         'info',
-        'Checking the new version',
+        'Checking the installation',
         stream=sys.stdout,
     )
 
@@ -705,23 +706,25 @@ def _finish_committed_update(resolved: _UpdateResolution, prepared: _PreparedUpd
     display_version = prepared.display_version if resolved.source_hash else version_after
     if final_rc == exit_codes.OK and (blocked := update_receipt.finish_blocked(display_version, flow)) is not None:
         return blocked
-    update_receipt.render_receipt(update_receipt.UpdateReceipt(
-        resolved.plan.current_version,
+    receipt = update_receipt.UpdateReceipt(
+        resolved.installed.version,
         display_version,
         total,
         host_rc=host_rc,
         restarted=outcome.daemon_restarted,
         ok=final_rc == exit_codes.OK,
+        repaired=resolved.runtime_repair_pending,
         release_notes_url=release_notices.CHANGELOG_URL if resolved.source_hash is None else None,
         remains_disabled=prepared.remains_disabled,
         source_refresh=resolved.source_hash is not None,
         index_rebuild=_index_rebuild_outlook()
                        if outcome.daemon_restarted and final_rc == exit_codes.OK else None,
-    ), flow=flow)
+    )
+    update_receipt.render_receipt(receipt, flow=flow)
     if flow is not None:
         flow.finish(
             'complete' if final_rc == exit_codes.OK else 'failed',
-            title='Updated' if final_rc == exit_codes.OK else 'Update applied; completion needs attention',
+            title=receipt.success_title if final_rc == exit_codes.OK else 'Update applied; completion needs attention',
             detail=None if final_rc == exit_codes.OK else issues.detail(),
         )
     return final_rc

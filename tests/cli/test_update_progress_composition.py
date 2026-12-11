@@ -264,9 +264,9 @@ def test_only_a_rebuild_automatic_sync_will_run_is_handed_off(snapshot, expected
 
 
 @pytest.mark.parametrize(('restarted', 'disabled', 'note'), [
-    (True, False, 'Previous version restored · Daecore is running it again'),
-    (False, True, 'Previous version restored · Daecore stays disabled until `daecore enable`'),
-    (False, False, 'Previous version restored · Daecore did not restart; `daecore restart` starts it'),
+    (True, False, 'Previous installation restored · Daecore is running it again'),
+    (False, True, 'Previous installation restored · Daecore stays disabled until `daecore enable`'),
+    (False, False, 'Previous installation restored · Daecore did not restart; `daecore restart` starts it'),
 ])
 def test_a_restored_update_says_how_daecore_was_left_without_a_second_fix(restarted, disabled, note) -> None:
     # The failing step already closed with the one fix; resuming Daecore is not part of it.

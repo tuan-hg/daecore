@@ -69,7 +69,7 @@ def roll_back(config, journal: update_journal.Journal, fence) -> None:
     from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.testing.crashpoints import crashpoint
 
-    update_progress.progress_stage("Restoring the previous version and data")
+    update_progress.progress_stage("Restoring the previous installation and data")
     if not journal.state.get("preimage_sha256"):
         _roll_back_before_mutation(config, journal, fence)
         journal.record(rolled_back=True)

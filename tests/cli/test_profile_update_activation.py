@@ -90,7 +90,7 @@ class RenderedTransitionOutcomeTests:
         assert result.rc == exit_codes.FAILED
         # The update worker showed the cause where it happened; the verdict
         # says what is running now.
-        assert 'Previous version restored' in result.stdout
+        assert 'Previous installation restored' in result.stdout
         assert 'never proved its profile' not in result.stdout + result.stderr
         # Cleanup notes are advisory next to a healthy predecessor, so they
         # ride the ordinary output stream, not the failure stream.
@@ -105,7 +105,7 @@ class RenderedTransitionOutcomeTests:
         ))
 
         assert result.rc == exit_codes.FAILED
-        assert 'previous version was not fully restored' in result.stderr
+        assert 'previous installation was not fully restored' in result.stderr
         assert 'the profile record still names the candidate' in result.stderr
         # The lifecycle flow must close on the preserved journal, because the
         # next `daecore update` resumes recovery instead of starting fresh.
@@ -118,9 +118,9 @@ class RenderedTransitionOutcomeTests:
         ))
 
         rendered = result.stderr
-        assert 'previous version was not fully restored' in rendered
+        assert 'previous installation was not fully restored' in rendered
         assert 'the previous version was restored' not in rendered
-        assert 'Could not switch to the new version' not in rendered
+        assert 'Could not switch installations' not in rendered
         assert 'fix: run `daecore update`; if it fails again, run `daecore doctor`' in rendered
 
     def test_unloadable_configuration_refuses_before_any_transition(self):

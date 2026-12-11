@@ -132,7 +132,7 @@ class CmdUpdateFlowTests:
                   current_runtime_name=None, occupied_target_name=None, occupied_target_tracked=False,
                   latest_version='9.9.9', active_version='9.9.8',
                   served_compat_contract='__active__', profile_record=True,
-                  status='committed', notes=(), reused_existing=False,
+                  status='committed', notes=(), reused_existing=False, repair=False,
                   maintenance_payload='__default__'):
         """Drive the adapter with its transaction owner mocked wholesale.
 
@@ -225,7 +225,7 @@ class CmdUpdateFlowTests:
                     'daecore.daemon.runtime.publish_seed_launcher', return_value=None,
                 ))
                 patches.enter_context(mock.patch.object(
-                    update_currency, 'published_code_current', return_value=False,
+                    update_currency, 'published_code_current', return_value=repair,
                 ))
                 patches.enter_context(mock.patch(
                     'daecore.daemon.runtime_install.default_runtime_root',
@@ -239,7 +239,7 @@ class CmdUpdateFlowTests:
                     side_effect=lambda: promoted_target[0],
                 ))
                 patches.enter_context(mock.patch.object(
-                    update_currency, 'build_plan', return_value=_plan(latest_version, current=active_version),
+                    update_currency, 'build_plan', return_value=_plan(latest_version, current=latest_version),
                 ))
                 patches.enter_context(mock.patch(
                     'daecore.inference.hardware.inspect_runtime_identity',
@@ -248,6 +248,7 @@ class CmdUpdateFlowTests:
                 ))
                 patches.enter_context(mock.patch(
                     'daecore.daemon.candidate_checks.validate_runtime_candidate',
+                    side_effect=RuntimeError('installed files need repair') if repair else None,
                 ))
                 patches.enter_context(mock.patch.object(
                     update_currency,
@@ -648,7 +649,7 @@ class CmdUpdateFlowTests:
 
         assert rc == exit_codes.FAILED
         rendered = stderr.getvalue()
-        assert 'Could not switch to the new version' in rendered
+        assert 'Could not switch installations' in rendered
         assert 'a staged candidate was left behind' in rendered
         assert self._marker_writes == 0
         assert calls == []
@@ -665,7 +666,7 @@ class CmdUpdateFlowTests:
         assert calls == []
         rendered = capsys.readouterr().out
         from tests.term.shape import closing_verdicts
-        assert any(row.startswith('Update failed \u2014 Previous version restored') for row in closing_verdicts(rendered))
+        assert any(row.startswith('Update failed \u2014 Previous installation restored') for row in closing_verdicts(rendered))
         assert 'Installation verified' not in rendered
 
     def test_restoration_failure_is_not_rendered_as_an_ordinary_failure(self):
@@ -677,11 +678,11 @@ class CmdUpdateFlowTests:
 
         assert rc == exit_codes.FAILED
         rendered = stderr.getvalue()
-        assert 'previous version was not fully restored' in rendered
+        assert 'previous installation was not fully restored' in rendered
         # One ordered fix: the next update resumes the recovery, and Doctor is the fallback.
         assert 'fix: run `daecore update`; if it fails again, run `daecore doctor`' in rendered
         assert rendered.count('fix:') == 1
-        assert 'Could not switch to the new version' not in rendered
+        assert 'Could not switch installations' not in rendered
         assert 'the previous version was restored' not in rendered
         assert self._marker_writes == 0
 
@@ -707,7 +708,7 @@ class CmdUpdateFlowTests:
             rc, _calls = self._run_full(status='refused-state')
 
         assert rc == exit_codes.FAILED
-        assert 'Could not switch to the new version' in stderr.getvalue()
+        assert 'Could not switch installations' in stderr.getvalue()
         assert 'downgrade' not in stderr.getvalue()
 
     def test_refused_maintenance_emits_the_owner_lifecycle_payload(self):
@@ -764,6 +765,13 @@ class CmdUpdateFlowTests:
     # --- Post-commit convergence: still the installation's, not the pair's. ---
 
 
+
+    def test_a_same_release_rebuild_explains_its_purpose_through_the_verdict(self, capsys):
+        rc, _ = self._run_full(active_version='9.9.9', current_runtime_name='daecore-9.9.9', repair=True)
+        assert rc == 0
+        shown = capsys.readouterr().out
+        assert 'Repairing v9.9.9' in shown and 'Repaired v9.9.9' in shown
+        assert 'new version' not in shown.lower()
 
     def test_interactive_update_closes_with_one_logo_and_the_new_version(self):
         from tests.cli.test_update_progress_composition import _InteractiveStream

@@ -26,6 +26,14 @@ class UpdateReceipt:
     remains_disabled: bool = False
     source_refresh: bool = False
     index_rebuild: tuple[str, dict | None] | None = None
+    repaired: bool = False
+
+    @property
+    def success_title(self) -> str:
+        if self.repaired:
+            version = display_version(self.version_after)
+            return f'Repaired {term.version(version)}' if version else 'Installation repaired'
+        return 'Updated'
 
 
 @dataclass(frozen=True)
@@ -135,14 +143,14 @@ def render_receipt(receipt: UpdateReceipt, *, flow=None) -> None:
         term.step('warn', 'Index rebuild paused', detail=pause.get('detail') or None,
                   fix=pause.get('required_action') or None, stream=sys.stdout)
     if flow is None:
-        term.summary('Updated', elapsed=receipt.elapsed, stream=sys.stdout)
+        term.summary(receipt.success_title, elapsed=receipt.elapsed, stream=sys.stdout)
 
 
 def render_not_applied(outcome, *, flow=None) -> None:
     """An update that changed nothing: its cause once, then an honest verdict."""
     for note in outcome.notes:
         term.step('warn', 'Cleanup', detail=note, stream=sys.stderr)
-    term.step('fail', 'Could not switch to the new version', detail=outcome.detail,
+    term.step('fail', 'Could not switch installations', detail=outcome.detail,
               fix=outcome.repair, stream=sys.stderr)
     if flow is not None:
         flow.finish('failed', title='Update not applied', detail='nothing changed')
@@ -156,7 +164,7 @@ def render_restored_failure(outcome, *, service: str, flow=None) -> None:
     """
     for note in outcome.notes:
         term.step('warn', 'Recovery', detail=note, stream=sys.stdout)
-    detail = f'Previous version restored {term.glyph("·", sys.stdout)} {service}'
+    detail = f'Previous installation restored {term.glyph("·", sys.stdout)} {service}'
     if flow is not None:
         flow.finish('failed', title='Update failed', detail=detail)
     else:
@@ -190,7 +198,7 @@ def _render_selection_refusal(outcome, flow) -> None:
         term.step('warn', 'Cleanup', detail=note, stream=sys.stderr)
     term.step(
         'fail',
-        'Could not switch to the new version'
+        'Could not switch installations'
         if outcome.status == 'refused-state'
         else 'Older version refused',
         detail=outcome.detail,
@@ -200,15 +208,15 @@ def _render_selection_refusal(outcome, flow) -> None:
         flow.finish(
             'failed',
             detail=(
-                'the new version is older than the running version'
+                'the selected release is older than the running version'
                 if outcome.status == 'refused-downgrade'
-                else 'the new version could not be selected safely'
+                else 'the prepared installation could not be selected safely'
             ),
         )
 
 
 def _render_committed_incomplete(outcome, flow) -> None:
-    term.step('fail', 'New version selected; update completion needs a retry', detail=outcome.detail, stream=sys.stderr)
+    term.step('fail', 'Installation selected; update completion needs a retry', detail=outcome.detail, stream=sys.stderr)
     term.fix_hint('daecore update', stream=sys.stderr)
     if flow is not None:
         flow.finish('failed', title='Update applied; completion needs attention', detail='Startup or cleanup remains incomplete')
@@ -219,7 +227,7 @@ def _render_restoration_failed(outcome, flow) -> None:
         term.step('warn', 'Recovery', detail=note, stream=sys.stderr)
     term.step(
         'fail',
-        'Update failed and the previous version was not fully restored',
+        'Update failed and the previous installation was not fully restored',
         detail=outcome.detail,
         stream=sys.stderr,
     )
