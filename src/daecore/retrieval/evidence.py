@@ -25,6 +25,12 @@ def _coordinate_vector(result: dict[str, Any]) -> dict[str, Any]:
     return vector
 
 
+def served_pipeline(*, embedded: bool, reranked: bool) -> str:
+    """The pipeline that ranked a reply: words alone without a query embedding, otherwise words and meaning,
+    reranked when the reranker scored any of it."""
+    return 'lexical_fallback' if not embedded else 'hybrid_rerank' if reranked else 'hybrid_fusion'
+
+
 def evidence_for_result(
     result: dict[str, Any],
     *,
@@ -79,4 +85,5 @@ __all__ = [
     'attach_evidence',
     'content_hash',
     'evidence_for_result',
+    'served_pipeline',
 ]

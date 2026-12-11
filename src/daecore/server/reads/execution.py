@@ -585,15 +585,10 @@ def _reranker_state(items: list[dict[str, Any]], ranked: _RankedChannels, faults
 def _ranking_identity(config, *, items: list[dict[str, Any]], ranked: _RankedChannels, faults: SearchFaults,
                       memory_context: dict[str, Any], query_embedding) -> dict[str, Any]:
     """Describe the ranking that actually served, then bind it by digest."""
-    pipeline = (
-        'lexical_fallback'
-        if query_embedding is None
-        else 'hybrid_rerank'
-        if ranked.rerank_served
-        else 'hybrid_fusion'
-    )
+    from daecore.retrieval.evidence import served_pipeline
+
     identity = {
-        'pipeline': pipeline,
+        'pipeline': served_pipeline(embedded=query_embedding is not None, reranked=ranked.rerank_served),
         'fusion': 'rrf',
         'embedder': getattr(config, 'embedder_model', None),
         'reranker': getattr(config, 'reranker_model', None),

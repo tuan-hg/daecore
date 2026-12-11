@@ -1,6 +1,8 @@
 """Recall channels share a delivery budget and retry changes during ranking."""
 from __future__ import annotations
 
+import pytest
+
 import daecore.server.reads.recall as server_search_recall
 from daecore.retrieval.selection import ChunkSelection
 from tests.server.test_recall_channel_fusion import (
@@ -85,3 +87,21 @@ def test_the_index_membership_gate_is_structural_only(channel_boundary):
         'anything', [('anything', [0.1])],
     )
     assert next(c for c in stub.fused_kwargs['channels'] if c.name == 'memory').selection == ChunkSelection.memory()
+
+
+@pytest.mark.parametrize(('embedding', 'fused_rank', 'pipeline'), [
+    ([0.1], 3, 'hybrid_rerank'), ([0.1], None, 'hybrid_fusion'), (None, None, 'lexical_fallback'),
+    # Words alone found the candidates, as the reply's ranking names it, even when the reranker ordered them.
+    (None, 3, 'lexical_fallback'),
+], ids=['reranked', 'fusion-only', 'words-only', 'words-then-reranked'])
+def test_each_passage_names_the_pipeline_that_ranked_the_reply(
+        channel_boundary, monkeypatch, embedding, fused_rank, pipeline):
+    channel_boundary(sources=[_source('docs')], memory_rowids=frozenset(),
+                     ranked={'corpus': [{'chunk_id': 'c1', 'text': 'a passage', 'fused_rank': fused_rank}]})
+    named = []
+    monkeypatch.setattr(server_search_recall, 'attach_evidence',
+                        lambda rows, _config, *, pipeline: named.append(pipeline) or rows)
+
+    server_search_recall.search_channels('anything', [('anything', embedding)])
+
+    assert named == [pipeline]

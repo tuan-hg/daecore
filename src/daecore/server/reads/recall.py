@@ -1,12 +1,10 @@
 """Rank corpus and memory in one snapshot and retain its canonical records."""
 from __future__ import annotations
 
-from daecore.retrieval.evidence import attach_evidence
+from daecore.retrieval.evidence import attach_evidence, served_pipeline
 from daecore.server.lifecycle import get_context
 from daecore.server.reads.degradation import optional_observation
 from daecore.server.scoping import resolve_workspace_selection
-
-_RECALL_CORPUS_PIPELINE = 'hybrid_rerank'
 
 
 class RecallCorpusResults(list):
@@ -116,13 +114,16 @@ def search_channels(
                 )
 
                 corpus_results = list(ranked.get('corpus', []))
+                # Each passage names the pipeline the reply's ranking names: reranked when any row was.
+                reranked = any(row.get('fused_rank') is not None
+                               for row in (*corpus_results, *ranked.get('memory', [])))
                 # The full channel headroom is handed to the Composer; the single shared
                 # budget cut happens there, on the combined relevance order.
                 corpus_results = RecallCorpusResults(
                     attach_evidence(
                         corpus_results,
                         config,
-                        pipeline=_RECALL_CORPUS_PIPELINE,
+                        pipeline=served_pipeline(embedded=query_embedding is not None, reranked=reranked),
                     ),
                     calibration_binding=getattr(ranked, 'calibration_binding', None),
                     memory_degradation=getattr(ranked, 'memory_degradation', None),
