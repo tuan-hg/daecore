@@ -279,6 +279,7 @@ def test_a_size_refusal_finishes_the_scope_without_a_retry(native_events, monkey
     native = harness.serving.watchers.snapshot()['native_memory']
     assert native['skipped'] == [str(item) for item in refused[:20]]
     assert native['skipped_count'] == 25
+    assert (native['failures'], native['failure_count']) == ([], 0), 'a size refusal is not a failure'
 
 
 def _two_refusable_notes(tmp_path):
@@ -333,6 +334,109 @@ def test_the_daemon_names_each_size_refusal_until_its_file_is_judged_again(tmp_p
     assert sync.skipped_items() == [str(refused[0])]
     assert sync.sync_sources(object(), []) is True
     assert sync.skipped_items() == []
+
+
+def test_the_daemon_names_what_agent_memory_sync_could_not_import_until_a_full_sync_judges_it_again(
+    tmp_path, monkeypatch,
+):
+    notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
+    mismatch = 'stored native records belong to a different source identity'
+    unreadable = f'{notes[0]}: could not be read into passages: invalid bytes'
+    outcomes = iter([
+        RuntimeError(mismatch),
+        native_import.NativeImportReport(errors=[unreadable]),
+        native_import.NativeImportReport(errors=[f'{notes[1]}: the file is locked']),
+        native_import.NativeImportReport(),
+    ])
+
+    def imported(*_args, **_kwargs):
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
+    assert sync.sync_sources(object(), sources) is False
+    assert sync.sync_failures() == ([f'agent memory sync: {mismatch}'], 1)
+    # Each full pass replaces what the one before it found.
+    assert sync.sync_sources(object(), sources) is False
+    assert sync.sync_failures() == ([unreadable], 1)
+    # A one-file import adds what it found, until the next full pass judges every file again.
+    assert sync.apply_event(notes[1], sources[1:]) is False
+    assert sync.sync_failures() == ([unreadable, f'{notes[1]}: the file is locked'], 2)
+    assert sync.sync_sources(object(), sources) is True
+    assert sync.sync_failures() == ([], 0)
+
+
+def test_a_file_that_keeps_failing_to_import_counts_once(tmp_path, monkeypatch):
+    """Each retry of a file that still cannot be read finds the same failure, which health counts once."""
+    notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
+    locked = f'{notes[0]}: the file is locked'
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
+                        lambda *_a, **_kw: native_import.NativeImportReport(errors=[locked]))
+
+    for _attempt in range(3):
+        assert sync.apply_event(notes[0], sources[:1]) is False
+
+    assert sync.sync_failures() == ([locked], 1)
+
+
+def test_health_counts_every_sync_failure_and_keeps_the_file_and_reason_of_each_it_shows(tmp_path, monkeypatch):
+    notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
+    deep = 'x' * 400
+    errors = [f'{notes[0]}{deep}{index}: could not be read into passages: invalid bytes' for index in range(7)]
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
+                        lambda *_a, **_kw: native_import.NativeImportReport(errors=errors))
+
+    assert sync.sync_sources(object(), sources) is False
+    shown, count = sync.sync_failures()
+    assert count == 7 and len(shown) == 5
+    assert all(len(text) <= 300 and text.startswith(str(notes[0])) and text.endswith('invalid bytes')
+               for text in shown)
+
+
+def test_a_disconnection_that_fails_is_named_with_the_pass_that_tried_it(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    _notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
+
+    @contextmanager
+    def admitted(*_args, **_kwargs):
+        yield True
+
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
+                        lambda *_a, **_kw: native_import.NativeImportReport(gone_sources=['imported:codex']))
+    monkeypatch.setattr('daecore.daemon.quiescence.background_mutation_unit', admitted)
+    monkeypatch.setattr('daecore.sync.consent.retire_gone_sources', lambda _gone: ['the consent file is locked'])
+
+    assert sync.sync_sources(object(), sources) is False
+    assert sync.sync_failures() == (['agent memory that is gone could not be disconnected: the consent file is locked'], 1)
+
+
+def test_a_full_sync_that_started_earlier_keeps_what_a_later_file_import_could_not_import(tmp_path, monkeypatch):
+    notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
+    entered, release = threading.Event(), threading.Event()
+    locked = f'{notes[0]}: the file is locked'
+
+    def imported(_config, group, **kwargs):
+        if 'mutation_scope' in kwargs:
+            # The full pass read its files first, then publishes a clean result after a file import failed.
+            entered.set()
+            assert release.wait(5)
+            return native_import.NativeImportReport()
+        return native_import.NativeImportReport(errors=[locked])
+
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
+    full = threading.Thread(target=sync.sync_sources, args=(object(), sources))
+    full.start()
+    try:
+        assert entered.wait(5)
+        assert sync.apply_event(notes[0], sources[:1]) is False
+    finally:
+        release.set()
+        full.join(5)
+    assert not full.is_alive()
+    assert sync.sync_failures() == ([locked], 1)
 
 
 @pytest.mark.parametrize('older_found_refusal', [True, False])

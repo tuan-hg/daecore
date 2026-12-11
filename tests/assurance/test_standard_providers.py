@@ -583,10 +583,22 @@ def test_agent_memory_imports_warns_when_files_are_too_large_to_import(tmp_path)
         return MemoryImportsProvider(tmp_path, reading=lambda: _probe(report={'live_updates': live_updates})).observe(
             _health("background.memory-imports.health"))
 
-    result = observe({'native_memory': {'skipped': ['a: too large'], 'skipped_count': 2}})
+    none_failed = {'failures': [], 'failure_count': 0}
+    result = observe({'native_memory': {'skipped': ['a: too large'], 'skipped_count': 2, **none_failed}})
     assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, "native_memory_items_skipped")
     assert detail_for_counts(result.reason_code, result.counts) == "2 files too large to import"
-    assert observe({'native_memory': {'skipped_count': True}}).verdict is ObservationVerdict.PASS
+    assert observe({'native_memory': {'skipped_count': True, **none_failed}}).verdict is ObservationVerdict.PASS
+    assert observe({}).verdict is ObservationVerdict.PASS
+    # What a sync could not import is named, whatever was also too large, and counted past the few shown.
+    failed = observe({'native_memory': {'skipped_count': 2, 'failure_count': 6, 'failures': [
+        'agent memory sync: stored native records belong to a different source identity']}})
+    assert (failed.verdict, failed.reason_code) == (ObservationVerdict.WARN, "native_memory_sync_failed")
+    assert failed.details == ('agent memory sync: stored native records belong to a different source identity',)
+    assert detail_for_counts(failed.reason_code, failed.counts) == "6 sync failures \u00b7 2 files too large to import"
+    # A sync the service reports without a readable list of what failed has not been checked, never passed.
+    for unreadable in ({}, {'failures': 'unavailable', 'failure_count': 0}, {'failures': ['a'], 'failure_count': 0}):
+        result = observe({'native_memory': {'skipped_count': 0, **unreadable}})
+        assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, "service_not_checked")
 
 
 def test_searches_that_keep_running_out_of_time_are_a_warning_with_the_step_they_spend_it_on(tmp_path) -> None:

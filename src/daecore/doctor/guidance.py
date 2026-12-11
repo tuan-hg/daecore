@@ -92,6 +92,10 @@ _REASON_ACTIONS = {
     "native_memory_items_skipped": (
         "Run `daecore sources` to see which files were skipped; each imports once it is smaller."
     ),
+    "native_memory_sync_failed": (
+        "Fix what each detail names, such as a file Daecore cannot read. Daecore tries again when the file changes "
+        "and at its next scheduled sync; `daecore sync` tries now and shows the full error."
+    ),
     "search_timeouts_repeating": (
         "The details name the step that used most of each search's time. Run `daecore restart` to clear work "
         "stuck in that step; a search that answers in time ends this warning."

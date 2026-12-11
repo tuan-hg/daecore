@@ -7,13 +7,16 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from daecore import file_probe
+from daecore import exception_text, file_probe
 from daecore.config import Config
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import watch_events, watch_routing
 from daecore.time_utils import utc_now
 
 NATIVE_DISCOVERY_RETRY_SECONDS = 5 * 60
+# How many sync failures health shows, and how much of each.
+_FAILURES_SHOWN = 5
+_FAILURE_CHARS = 300
 
 
 class NativeSync:
@@ -34,11 +37,33 @@ class NativeSync:
         # The order of the latest-started full sync that recorded. It judged
         # every file, so an import that started before it has nothing newer.
         self._full_sync_order = -1
+        # What sync could not import, each with the order of the import that
+        # found it. A full sync replaces what imports started before it found;
+        # one started after it, even one that finished first, keeps its own.
+        self._failures: tuple[tuple[int, str], ...] = ()
+        self._failures_full_order = -1
 
     def skipped_items(self) -> list[str]:
         """The size refusals that stand now, each naming its file, in file order."""
         with self._skipped_lock:
             return [item for _path, (_order, items) in sorted(self._skipped.items()) for item in items]
+
+    def sync_failures(self) -> tuple[list[str], int]:
+        """What the latest full sync, and the one-file imports started after it, could not import: the first
+        few, each naming its file or source and why, and how many there are."""
+        with self._skipped_lock:
+            failures = [text for _order, text in self._failures]
+        return [_shortened(text) for text in failures[:_FAILURES_SHOWN]], len(failures)
+
+    def _record_failures(self, errors, order: int, *, full: bool) -> None:
+        """A full sync replaces the failures that imports started before it found; any import adds its own."""
+        found = tuple((order, str(error)) for error in errors)
+        with self._skipped_lock:
+            if full and order >= self._failures_full_order:
+                self._failures_full_order = order
+                self._failures = _newest_each((*(item for item in self._failures if item[0] > order), *found))
+            elif not full and order > self._failures_full_order:
+                self._failures = _newest_each((*self._failures, *found))
 
     def _record_skips(self, skipped, judged: set[Path] | None, order: int) -> None:
         """Replace the refusals of the files an import judged; ``None`` means every file."""
@@ -105,6 +130,7 @@ class NativeSync:
             stderr_note(
                 f"daecore native-memory-sync: failed for {abs_path} ({e})"
             )
+            self._record_failures((f'{abs_path}: {exception_text.reason(e)}',), order, full=False)
             watch_events.append_reindex_event({
                 'kind': 'error',
                 'source_path': str(abs_path),
@@ -131,30 +157,32 @@ class NativeSync:
                 for path in (*(item.path for item in source.files), *source.blocked_files)
             ),
         }, order)
-        retired = self._retire_sources(report.gone_sources)
+        retired, not_disconnected = self._retire_sources(report.gone_sources)
+        self._record_failures((*report.errors, *not_disconnected), order, full=False)
         # A size refusal is permanent until the file changes; retrying cannot help.
         return retired and not (report.errors or report.transient_unavailable_sources)
 
 
-    def _retire_sources(self, gone) -> bool:
-        """Disconnect gone sources and finish any stopped disconnection; False means retry."""
+    def _retire_sources(self, gone) -> tuple[bool, tuple[str, ...]]:
+        """Disconnect gone sources and finish any stopped disconnection: False means retry, with each
+        disconnection that failed; one waiting for its turn has not failed."""
         try:
             from daecore.daemon.quiescence import background_mutation_unit
             from daecore.sync.consent import retire_gone_sources, unfinished_disconnections
 
             if not gone and not unfinished_disconnections():
-                return True
+                return True, ()
             with background_mutation_unit(
                 'native-memory-sync', trace_routine_lifecycle=False,
             ) as admitted:
                 if not admitted:
-                    return False
+                    return False, ()
                 errors = retire_gone_sources(gone)
         except Exception as exc:  # noqa: BLE001 - the next pass tries again
             errors = [str(exc)]
         for error in errors:
             stderr_note(f'daecore: native source not disconnected ({error})')
-        return not errors
+        return not errors, tuple(f'agent memory that is gone could not be disconnected: {error}' for error in errors)
 
 
     def _record_scan(self, sources) -> None:
@@ -200,7 +228,9 @@ class NativeSync:
         order = next(self._import_order)
         if not sources:
             self._record_skips((), None, order)
-            return self._retire_sources(())
+            retired, not_disconnected = self._retire_sources(())
+            self._record_failures(not_disconnected, order, full=True)
+            return retired
         t0 = time.perf_counter()
         try:
             from daecore.sync.reattach import import_native_sources
@@ -212,6 +242,7 @@ class NativeSync:
             )
         except Exception as e:  # noqa: BLE001 - a failed sync is reported and recorded, never fatal
             stderr_note(f"daecore: native memory startup sync skipped ({e})")
+            self._record_failures((f'agent memory sync: {exception_text.reason(e)}',), order, full=True)
             watch_events.append_reindex_event({
                 'kind': 'error',
                 'source_path': 'native-memory',
@@ -242,7 +273,9 @@ class NativeSync:
             )
         if report.pending_removal_sources and self._on_pending_removal is not None:
             self._on_pending_removal([item for item in sources if item.path in report.pending_removal_sources])
-        retired = self._retire_sources(report.gone_sources)
+        retired, not_disconnected = self._retire_sources(report.gone_sources)
+        # Published once the pass is over, so what it could not do lands together.
+        self._record_failures((*report.errors, *not_disconnected), order, full=True)
         synchronized = retired and not (report.errors or report.transient_unavailable_sources)
         if synchronized and self._on_reconciled is not None:
             self._on_reconciled()
@@ -280,6 +313,9 @@ class NativeSync:
                 stderr_note(
                     f'daecore: consented native memory scan skipped ({fallback_exc})'
                 )
+                self._record_failures(
+                    (f'the connected agent memory could not be read: {exception_text.reason(fallback_exc)}',),
+                    next(self._import_order), full=True)
                 # With no source inventory there is nothing to judge; the pass failed.
                 return False
         synchronized = self.sync_sources(config, sources, startup=startup)
@@ -330,3 +366,17 @@ class NativeSync:
                     return
 
 
+def _newest_each(failures) -> tuple[tuple[int, str], ...]:
+    """Each failure once, with the order of the latest import that found it, so retries do not pile up."""
+    newest: dict[str, int] = {}
+    for order, text in failures:
+        newest[text] = max(order, newest.get(text, order))
+    return tuple((order, text) for text, order in newest.items())
+
+
+def _shortened(text: str) -> str:
+    """A failure cut to fit health, from the middle, so it keeps the file it names and the reason it ends with."""
+    if len(text) <= _FAILURE_CHARS:
+        return text
+    half = (_FAILURE_CHARS - 1) // 2
+    return text[:half] + '…' + text[-half:]

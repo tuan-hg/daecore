@@ -149,6 +149,10 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
     "native_memory_items_skipped": (
         ("native_items_skipped", "file too large to import", "files too large to import", False),
     ),
+    "native_memory_sync_failed": (
+        ("native_sync_failures", "sync failure", "sync failures", False),
+        ("native_items_skipped", "file too large to import", "files too large to import", False),
+    ),
     "search_timeouts_repeating": (
         ("search_timeouts", "search timed out in a row", "searches timed out in a row", False),
     ),
@@ -292,6 +296,7 @@ _REASON_MESSAGES = {
     "native_memory_items_skipped": (
         "Some agent memory files are too large to import; the rest of each source is current."
     ),
+    "native_memory_sync_failed": "Agent memory sync could not import everything; the details name each failure.",
     "model_policy_invalid": "The configured model is not allowed by the active model policy.",
     "operation_lock_failed": "Daecore could not acquire its operation lock.",
     "operator_disabled": "You turned this off.",

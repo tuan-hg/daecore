@@ -356,6 +356,7 @@ class WatcherService:
         wildcard_pause = next((item for item in pauses if item.scope == '*'), None)
         queues = self._watch_queues.snapshot()
         skipped = self._native_sync.skipped_items()
+        failures, failure_count = self._native_sync.sync_failures()
         try:
             from daecore.config import inspect_config_application
 
@@ -416,6 +417,10 @@ class WatcherService:
                 # Local probes read the health document whole, within 64 KiB.
                 'skipped': skipped[:_SKIPPED_SHOWN],
                 'skipped_count': len(skipped),
+                # What the latest sync could not import, each with its file or source and why: the first few, and
+                # how many.
+                'failures': failures,
+                'failure_count': failure_count,
             },
             'configuration': configuration,
             'workspace_lifecycle': (

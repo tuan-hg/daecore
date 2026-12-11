@@ -684,8 +684,8 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     **_literal_group(disposition='assurance-maintenance', rows={
         "src/daecore/assurance/control_provider.py:default:provider_version='1'": 1,
         "src/daecore/backup/checkpoint/provider.py:default:provider_version='2'": 1,
-        "src/daecore/daemon/assurance_provider.py:default:provider_version='1'": 9,
-        "src/daecore/daemon/assurance_provider.py:default:provider_version='2'": 2,
+        "src/daecore/daemon/assurance_provider.py:default:provider_version='1'": 8,
+        "src/daecore/daemon/assurance_provider.py:default:provider_version='2'": 3,
         "src/daecore/daemon/assurance_provider.py:default:provider_version='5'": 1,
         'src/daecore/daemon/maintenance/adjudication.py:writer:schema_version=1': 3,
         'src/daecore/daemon/maintenance/decisions.py:writer:schema_version=1': 3,
