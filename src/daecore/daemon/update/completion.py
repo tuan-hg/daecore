@@ -102,6 +102,7 @@ def complete_service(journal: update_journal.Journal, timings, *, restart_servic
         verify_activated_daemon,
     )
     from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
+    from daecore.daemon.uninstall_transaction import uninstall_blocks_startup
 
     completion = Completion()
     selected_profile = journal.selected_profile
@@ -116,6 +117,8 @@ def complete_service(journal: update_journal.Journal, timings, *, restart_servic
         and (journal.request["restart_daemon"] or not journal.forward)
         and journal.state.get("daemon_was_running")
         and user_disabled_spawn_refusal() is None
+        # Behind a finished uninstall Daecore starts again only from full setup.
+        and not uninstall_blocks_startup()
     ):
         update_progress.progress_stage("Restarting Daecore and verifying readiness")
         exe = candidate_exe(journal.selected_runtime)

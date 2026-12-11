@@ -359,12 +359,6 @@ def _result(provider_id: str, clock, verdict: ObservationVerdict, reason: str,
     )
 
 
-def _uninstall_blocks_startup() -> bool:
-    from daecore.daemon.uninstall_transaction import RecoveryStatus, inspect_uninstall_transaction
-
-    return inspect_uninstall_transaction().status is RecoveryStatus.UNINSTALLED
-
-
 class BackgroundServicesProvider:
     """Whether the running Daecore answers as this installation's current service."""
 
@@ -380,7 +374,11 @@ class BackgroundServicesProvider:
         clock=utc_now,
     ) -> None:
         self._reading = reading or ServiceReading(home)
-        self._startup_blocked = startup_blocked or _uninstall_blocks_startup
+        if startup_blocked is None:
+            from daecore.daemon.uninstall_transaction import (
+                uninstall_blocks_startup as startup_blocked,
+            )
+        self._startup_blocked = startup_blocked
         self._clock = clock
 
     def observe(self, health: HealthContract) -> ProviderResult:

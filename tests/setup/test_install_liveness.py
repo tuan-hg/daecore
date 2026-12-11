@@ -37,6 +37,18 @@ def staged_uninstall():
     )
 
 
+def finished_uninstall():
+    """A keep-memory uninstall that finished: Daecore may start again only from full setup."""
+    from daecore.daemon.uninstall_transaction import (
+        commit_uninstall_transaction,
+        complete_uninstall_transaction,
+    )
+
+    record = staged_uninstall()
+    commit_uninstall_transaction(record)
+    complete_uninstall_transaction(record.transaction_id, disposition="uninstalled")
+
+
 @pytest.mark.parametrize("recover,spawn", [(True, True), (False, False), (True, False)])
 def test_stale_listener_is_replaced_before_spawn_and_failure_blocks_doctor(
     apply_install_plan,

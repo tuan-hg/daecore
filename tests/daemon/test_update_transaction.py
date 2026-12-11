@@ -827,6 +827,23 @@ def test_update_keeps_current_configuration_and_a_lagging_recovery_copy(installa
     assert recovery.read_bytes() == previous
 
 
+def test_an_update_behind_a_finished_uninstall_commits_and_leaves_daecore_stopped(installation):
+    """After a keep-memory uninstall, `daecore update` is the way to a release that can lift the block, so the
+    update commits; Daecore starts again only from full setup."""
+    from daecore.daemon import runtime_change
+    from daecore.daemon.uninstall_transaction import uninstall_blocks_startup
+    from tests.setup.test_install_liveness import finished_uninstall
+
+    finished_uninstall()
+
+    transaction._execute(installation.payload, installation.directory)
+
+    result = json.loads((installation.directory / 'result.json').read_text())
+    assert result['status'] == 'committed'
+    assert runtime_change.reconcile_assurance_intents() is None
+    assert uninstall_blocks_startup()
+
+
 def test_update_refuses_an_invalid_settings_file_before_maintenance(installation):
     # Commands may run on the last accepted copy; update certifies the file itself.
     item = installation

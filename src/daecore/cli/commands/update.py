@@ -130,7 +130,19 @@ def _refresh_host_configs(exe: str) -> int:
 
 
 def _refresh_update_connections(exe: str) -> int:
-    """Refresh owned host files and report the same repair on either update path."""
+    """Refresh owned host files and report the same repair on either update path.
+
+    Behind a finished uninstall only full setup may write agent files, and it rewrites them itself, so the
+    update leaves them to it and names that step instead of failing on a refused refresh.
+    """
+    from daecore.daemon.uninstall_transaction import RecoveryStatus, inspect_uninstall_transaction
+    from daecore.relay_support.startup import refusal_sentence
+
+    recovery = inspect_uninstall_transaction()
+    if recovery.status is RecoveryStatus.UNINSTALLED:
+        term.step('warn', 'Agent connections', detail=refusal_sentence(recovery.as_dict()),
+                  persistent=True, stream=sys.stdout)
+        return 0
     rc = _refresh_host_configs(exe)
     if rc != 0:
         term.step(

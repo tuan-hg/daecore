@@ -713,6 +713,11 @@ def _terminal_result(
     )
 
 
+def uninstall_blocks_startup() -> bool:
+    """Whether a finished uninstall stops Daecore from starting until full setup rebuilds it; read-only."""
+    return inspect_uninstall_transaction().status is RecoveryStatus.UNINSTALLED
+
+
 def inspect_uninstall_transaction() -> RecoveryResult:
     """Return journal state without acquiring leases or changing anything."""
     try:
@@ -996,5 +1001,6 @@ __all__ = [
     'recover_uninstall_transaction',
     'uninstall_journal_path',
     'verify_store_terminal_states',
+    'uninstall_blocks_startup',
     'verify_host_postimages',
 ]

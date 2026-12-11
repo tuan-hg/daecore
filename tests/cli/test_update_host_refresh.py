@@ -1,6 +1,7 @@
 """Managed update host-refresh scope regression coverage."""
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -44,6 +45,19 @@ def test_template_probe_runs_the_selected_runtime_without_temporary_work(
         current = update_currency.templates_current('C:/runtime/daecore.exe')
 
     assert current is True
+
+
+def test_behind_a_finished_uninstall_update_does_not_restart_daecore(monkeypatch) -> None:
+    from daecore.daemon.update import completion
+    from tests.setup.test_install_liveness import finished_uninstall
+
+    finished_uninstall()
+    monkeypatch.setattr('daecore.daemon.runtime_switch.restart_runtime_daemon',
+                        lambda *_a: pytest.fail('Daecore must not start behind the block'))
+    journal = SimpleNamespace(selected_profile=None, request={'restart_daemon': True}, forward=True,
+                              state={'daemon_was_running': True}, selected_runtime=Path('runtime'), id='update-1')
+
+    assert completion.complete_service(journal, {}, restart_service=True).restarted is False
 
 
 @pytest.mark.parametrize('proof', [{}, {'DAECORE_UPDATE_CONVERGENCE': 'validated-original-owner'}])

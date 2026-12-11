@@ -818,6 +818,20 @@ class CmdUpdateFlowTests:
         assert any(c[-3:] == ['setup', '--refresh-templates', '--yes'] for c in calls), calls
         assert not any(len(c) == 2 and c[1] == 'install' for c in calls), calls
 
+    def test_behind_a_finished_uninstall_update_leaves_agent_files_to_setup(self, capsys):
+        # Focused setup is refused behind the block, so a refresh would fail the update and name a
+        # command that is refused too. Full setup rewrites the agent files when it lifts the block.
+        from tests.setup.test_install_liveness import finished_uninstall
+
+        finished_uninstall()
+
+        rc, calls = self._run_full()
+
+        assert rc == 0
+        assert self._transition_calls == 1
+        assert not any('setup' in c for c in calls), calls
+        assert 'run `daecore setup` to install it again' in capsys.readouterr().out
+
     def test_host_refresh_failure_never_unwinds_the_committed_pair(self, capsys):
         # Host wiring can fail after the pair is committed. The update must
         # report failure while still recording the runtime that is now
