@@ -204,20 +204,41 @@ def test_final_labels_committed_during_the_health_probe_count_as_complete(transi
     ({'starting': True, 'health_error': 'daemon_identity_mismatch'}, 'daemon_identity_mismatch', False),
 ])
 def test_an_unverified_daemon_is_reported_as_unverified(transition, monkeypatch, capsys, snapshot, expected, retry):
-    from daecore.daemon.trust import IDENTITY_PROOF_TIMEOUT_SEC
-
     config, _ = transition
     _observing(monkeypatch, config, [])
+    monkeypatch.setenv('DAECORE_SPAWN_TIMEOUT', '8')
     attempts = []
     def unavailable():
         attempts.append(setup.time.monotonic())
-        assert len(attempts) == 1 or attempts[-2] < IDENTITY_PROOF_TIMEOUT_SEC
+        assert len(attempts) == 1 or attempts[-2] < 8
         return {'alive': False, **snapshot}
     monkeypatch.setattr('daecore.daemon.status.build_snapshot', unavailable)
     assert _observe_labels(config) == exit_codes.PARTIAL
-    assert attempts[-1] == (IDENTITY_PROOF_TIMEOUT_SEC if retry else 0)
+    assert attempts[-1] == (8 if retry else 0)
     message = capsys.readouterr().err
     assert expected in message and 'not running' not in message
+
+
+def test_committed_progress_keeps_the_install_waiting_through_missed_health_checks(transition, monkeypatch, capsys):
+    config, _ = transition
+    first = _observing(monkeypatch, config, [])
+    monkeypatch.setenv('DAECORE_SPAWN_TIMEOUT', '8')
+    with closing(MemoryStore(config, create=False)) as writer:
+        second = writer.remember('The next batch finishes later.').record
+        pending = {6: first, 12: second}
+
+        def unavailable():
+            assert pending, 'the observer must notice the final commit before probing again'
+            record = pending.pop(setup.time.monotonic(), None)
+            if record is not None:
+                put_label(writer, record, label())
+            return {'alive': False, 'health_error': 'daemon_credential_unproven'}
+
+        monkeypatch.setattr('daecore.daemon.status.build_snapshot', unavailable)
+        assert _observe_labels(config) == exit_codes.OK
+        assert not pending
+    out = capsys.readouterr().out
+    assert '2 texts remain' in out and 'all current text is labeled' in out
 
 
 def test_labeling_can_finish_after_an_inconclusive_health_probe(transition, monkeypatch, capsys):

@@ -67,29 +67,23 @@ def reconcile_absence(config):
     return removed, cache
 
 
-def _labeling_service_snapshot():
-    """Give the newly restarted daemon time to prove its identity while it is busy."""
-    from daecore.daemon.status import build_snapshot
-    from daecore.daemon.trust import IDENTITY_PROOF_TIMEOUT_SEC
-
-    deadline = time.monotonic() + IDENTITY_PROOF_TIMEOUT_SEC
-    snapshot = build_snapshot()
-    while not snapshot.get('alive'):
-        reason = snapshot.get('health_error')
-        awaiting_proof = reason == 'daemon_credential_unproven' or (not reason and snapshot.get('starting'))
-        if not awaiting_proof:
-            break
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        time.sleep(min(1, remaining))
-        snapshot = build_snapshot()
-    return snapshot
+def _report_labeling_pause(snapshot) -> int:
+    reason = snapshot.get('health_error')
+    if reason or snapshot.get('starting'):
+        detail = f'Daecore health check failed ({reason})' if reason else 'Daecore is starting'
+        term.step('warn', 'Labeling progress could not be verified', detail=detail,
+                  fix='daecore status', stream=sys.stderr)
+    else:
+        term.step('warn', 'Labeling paused', detail='Daecore is not running',
+                  fix='daecore restart', stream=sys.stderr)
+    return exit_codes.PARTIAL
 
 
 def wait_for_labels(config) -> int:
     """Observe the daemon's committed progress; interrupting this observer leaves labeling running."""
     from daecore.daemon.labeler import Labeler, LabelingDeferred, LabelingUnavailable
+    from daecore.daemon.spawning import spawn_timeout
+    from daecore.daemon.status import build_snapshot
     from daecore.memory.store import MemoryStore
 
     try:
@@ -97,6 +91,7 @@ def wait_for_labels(config) -> int:
             counter = Labeler(config, None, store.database)
             previous = None
             snapshot = None
+            deadline = None
             while True:
                 try:
                     owed = counter.owed(defer_on_index_contention=True)
@@ -114,22 +109,28 @@ def wait_for_labels(config) -> int:
                     if owed.inputs != previous:
                         term.step('info', 'Labeling in the background',
                                   detail=f'{owed.inputs} texts remain', stream=sys.stdout)
+                        if previous is not None and owed.inputs < previous:
+                            deadline = None
                         previous = owed.inputs
-                # The final labels may have been committed during the health
-                # probe. Count them before deciding that work remains.
-                if snapshot is not None and not snapshot.get('alive'):
-                    reason = snapshot.get('health_error')
-                    if reason or snapshot.get('starting'):
-                        detail = f'Daecore health check failed ({reason})' if reason else 'Daecore is starting'
-                        term.step('warn', 'Labeling progress could not be verified', detail=detail,
-                                  fix='daecore status', stream=sys.stderr)
+                # Count committed work after every probe. A cold daemon gets
+                # its startup window while neither health nor the count advances.
+                if snapshot is not None:
+                    delay = 1.0
+                    if snapshot.get('alive'):
+                        deadline = None
                     else:
-                        term.step('warn', 'Labeling paused', detail='Daecore is not running',
-                                  fix='daecore restart', stream=sys.stderr)
-                    return exit_codes.PARTIAL
-                snapshot = _labeling_service_snapshot()
-                if snapshot.get('alive'):
-                    time.sleep(1)
+                        reason = snapshot.get('health_error')
+                        awaiting_proof = reason == 'daemon_credential_unproven' or (not reason and snapshot.get('starting'))
+                        if not awaiting_proof:
+                            return _report_labeling_pause(snapshot)
+                        now = time.monotonic()
+                        if deadline is None:
+                            deadline = now + spawn_timeout()
+                        delay = min(delay, deadline - now)
+                        if delay <= 0:
+                            return _report_labeling_pause(snapshot)
+                    time.sleep(delay)
+                snapshot = build_snapshot()
     except KeyboardInterrupt:
         term.cancelled('labeling continues in the background', stream=sys.stderr)
         return exit_codes.INTERRUPTED
