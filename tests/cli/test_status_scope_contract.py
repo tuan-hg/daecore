@@ -686,6 +686,35 @@ def test_status_shows_why_auto_kept_the_cpu_and_when_to_time_again(tmp_path, mon
         assert f'GPU timing out of date: {expected_due}' in shown
 
 
+@pytest.mark.parametrize('saved, running, shown', [
+    # A stopped service applies the saved setting only once it starts; a running one within a tick.
+    (True, False, 'automatic sync on · starts with Daecore'),
+    (True, True, 'automatic sync on '),
+    (False, False, 'automatic sync off '),
+])
+def test_status_shows_the_saved_sync_setting_and_whether_it_is_in_effect(
+        tmp_path, monkeypatch, capsys, saved, running, shown) -> None:
+    from daecore.cli.commands.status import render_status
+    from daecore.daemon.sync_policy import replace_sync_policy
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    monkeypatch.setenv('COLUMNS', '200')
+    _bound_owners(monkeypatch)
+    (tmp_path / 'home').mkdir(exist_ok=True)
+    replace_sync_policy(automatic=saved)
+    if running:
+        monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {
+            'alive': True, 'maintenance': {'active': False, 'integrity': 'ok', 'operation': None, 'phase': 'open',
+                                           'recovery_required': False, 'action': None},
+            'live_updates': {'corpus': {'state': 'active'}}})
+
+    render_status(build_status_snapshot(requested_root=tmp_path))
+
+    out = ' '.join(capsys.readouterr().out.split()) + ' '
+    assert shown in out
+    assert ('starts with Daecore' in out) is (saved and not running)
+
+
 def test_status_says_nothing_of_gpu_timing_for_a_route_the_user_chose(tmp_path, monkeypatch) -> None:
     from daecore.inference import profile
     from tests._helpers.gpu_timing import gpu_timing

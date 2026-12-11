@@ -511,11 +511,14 @@ def _inventory_notes(section, totals: str, *, settings, stream) -> None:
 
 
 def _sync_label(snapshot, corpus, dot):
-    """Automatic sync, and why live sync is waiting when it is."""
+    """The saved automatic-sync setting, and whether it is in effect: the running service applies it within a
+    tick, and a stopped one when it starts. Also why live sync is waiting when it is."""
     if snapshot.sync.error:
         return 'unavailable'
     if not snapshot.sync.automatic:
         return 'off'
+    if snapshot.daemon.state != 'running':
+        return f'on {dot} starts with Daecore'
     if corpus.get('state') != 'waiting':
         return 'on'
     if corpus.get('waiting_for') == 'index_rebuild':
