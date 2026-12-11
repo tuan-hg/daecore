@@ -1037,6 +1037,18 @@ def test_measurement_identity_does_not_change_with_sample_count(
     assert measure(1, 'one-sample') == measure(5, 'five-samples')
 
 
+def test_a_later_success_keeps_the_failed_restart_evidence(box, tmp_path, monkeypatch):
+    book = _receipt(tmp_path, roles=box.roles())
+    drive = runner.Runner(box, book)
+    failed = runner.Outcome(('restart',), 1, '', 'identity unproven', 10.0)
+    outcomes = iter([failed, runner.Outcome(('restart',), 0, 'done', '', 12.0)])
+    monkeypatch.setattr(drive, 'run', lambda *args: next(outcomes))
+    row = drive.measure('daemon_restart', args=('restart',), repeats=2, cost_class='cold')
+    assert row['extra']['last_failure_output_sha256'] == failed.receipt_evidence()['output_sha256']
+    assert row['extra']['failed'] == 1
+    assert book.payload['steps'][-1]['status'] == receipt.STATUS_DEGRADED
+
+
 def test_payload_equivalence_reads_the_selected_candidate_source(
     box,
     tmp_path,

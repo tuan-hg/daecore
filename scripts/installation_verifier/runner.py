@@ -1064,18 +1064,19 @@ class Runner:
         """
         samples: list[float] = []
         failures = 0
-        last: Outcome | None = None
+        last_failure = ''
         commands: list[tuple[str, ...]] = []
         for index in range(repeats):
             command = args(index) if callable(args) else args
             if not command or not all(isinstance(part, str) for part in command):
                 raise ValueError("measurement command must be non-empty strings")
             commands.append(command)
-            last = self.run(*command)
-            if last.ok:
-                samples.append(last.duration_ms)
+            outcome = self.run(*command)
+            if outcome.ok:
+                samples.append(outcome.duration_ms)
             else:
                 failures += 1
+                last_failure = outcome.receipt_evidence()['output_sha256']
         threshold, source = APPROVED_THRESHOLDS_MS.get(
             name, (None, 'no approved limit; measurement is open')
         )
@@ -1099,11 +1100,7 @@ class Runner:
                 ).hexdigest(),
                 'attempted': repeats,
                 'failed': failures,
-                'last_failure_output_sha256': (
-                    ''
-                    if last is None or last.ok
-                    else last.receipt_evidence()['output_sha256']
-                ),
+                'last_failure_output_sha256': last_failure,
             },
         )
         if failures:
@@ -1115,7 +1112,7 @@ class Runner:
                 f'measurement:{name}',
                 status=STATUS_FAILED if not samples else STATUS_DEGRADED,
                 detail=(
-                    f'{failures}/{repeats} samples failed; last output '
+                    f'{failures}/{repeats} samples failed; last failed output '
                     f'{row["extra"]["last_failure_output_sha256"]}'
                 ),
             )

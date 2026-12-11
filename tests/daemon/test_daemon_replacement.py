@@ -5,12 +5,13 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
 
 import pytest
 
 from daecore.daemon import replacement, trust
-from daecore.relay_support import identity, processes
+from daecore.relay_support import identity, processes, protocol
 from tests._helpers.daemon_tls import fixture_certificate
 
 HOST, PORT = "127.0.0.1", 7424
@@ -53,7 +54,7 @@ class RecoverUntrustedDaemonTests:
     def test_public_health_cannot_authorize_a_signal_without_the_secret_proof(self, home, monkeypatch):
         pidfile = _recoverable_daemon(home, monkeypatch)
         monkeypatch.setattr(trust, "serving_version", lambda: "0.2.0")
-        monkeypatch.setattr(identity, "credential_header", lambda *_a, **_k: None)
+        monkeypatch.setattr(identity, "credential_header_detail", lambda *_a, **_k: (None, protocol.TICKET_UNPROVEN))
         signalled = []
         monkeypatch.setattr(replacement, "terminate", lambda pid, _start: signalled.append(pid) or False)
 
@@ -273,6 +274,74 @@ def _pin_replace_transport(monkeypatch, outcome):
 
 
 class ReplacementRequestTests:
+    @pytest.mark.parametrize("delay", ["health", "challenge"])
+    def test_a_busy_daemon_can_still_prove_itself_before_the_only_post(self, home, monkeypatch, delay):
+        _publish_recovery_pidfile(home)
+        now = [0.0]
+        calls = []
+
+        def spend(seconds):
+            now[0] += seconds
+
+        clock = SimpleNamespace(monotonic=lambda: now[0], sleep=spend)
+        monkeypatch.setattr(identity, "time", clock)
+        monkeypatch.setattr(replacement, "time", clock)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *a, **kw: True)
+
+        def health(host, port, *, timeout):
+            calls.append("health")
+            if delay == "health" and not now[0]:
+                spend(min(6.0, timeout))
+                if now[0] < 6.0:
+                    return None
+            return {"pid": 4321, "version": "0.1.0", "drain": {"state": "active"}}
+
+        def challenge(host, port, secret, *, timeout):
+            calls.append("challenge")
+            if delay == "challenge" and not now[0]:
+                spend(timeout)
+                return None, protocol.TICKET_TIMED_OUT
+            assert now[0] + timeout <= 2 * trust.IDENTITY_PROOF_TIMEOUT_SEC
+            return {"Authorization": "Bearer fixture"}, protocol.TICKET_OK
+
+        monkeypatch.setattr(identity, "read_daemon_health", health)
+        monkeypatch.setattr(identity, "credential_header_detail", challenge)
+        monkeypatch.setattr(identity, "urlopen", lambda *a, **kw: calls.append("post") or _FakeResponse(200))
+        assert replacement.request_replacement(HOST, PORT, expected_pid=4321) == "accepted"
+        expected = ["health", "challenge"] * (2 if delay == "challenge" else 1)
+        assert calls == [*expected, "post"]
+
+    def test_a_new_identity_after_a_late_challenge_cannot_authorize_the_drain(self, home, monkeypatch):
+        _recoverable_daemon(home, monkeypatch)
+        challenges = []
+
+        def late(*args, **kwargs):
+            challenges.append(True)
+            (home / 'daemon.pid').unlink()
+            return None, protocol.TICKET_TIMED_OUT
+
+        monkeypatch.setattr(identity, 'credential_header_detail', late)
+        monkeypatch.setattr(identity, 'urlopen', lambda *a, **kw: pytest.fail("unverified drain"))
+        assert replacement.request_replacement(HOST, PORT, expected_pid=4321) == "unproven"
+        assert challenges == [True]
+
+    @pytest.mark.parametrize("reason, attempts", [
+        (protocol.TICKET_UNPROVEN, 1), (protocol.TICKET_MALFORMED, 1),
+        (protocol.TICKET_NO_ROUTE, 1), (protocol.TICKET_UNREACHABLE, 2),
+    ])
+    def test_only_transport_failures_get_one_retry_and_no_unproved_post(self, home, monkeypatch, reason, attempts):
+        _recoverable_daemon(home, monkeypatch)
+        challenges = []
+
+        def fail_challenge(*args, **kwargs):
+            challenges.append(reason)
+            return None, reason
+
+        monkeypatch.setattr(identity, "credential_header_detail", fail_challenge)
+        monkeypatch.setattr(identity, "urlopen", lambda *a, **kw: pytest.fail("unverified drain"))
+        assert replacement.request_replacement(HOST, PORT, expected_pid=4321) == "unproven"
+        assert challenges == [reason] * attempts
+
     def test_accepts_a_success_status(self, monkeypatch):
         _pin_replace_transport(monkeypatch, 200)
 
@@ -315,7 +384,7 @@ class ReplacementRequestTests:
         )
 
         assert replacement.request_replacement(HOST, PORT, expected_pid=4321) == "accepted"
-        assert proofs == [{"expected_pid": 4321, "timeout": trust.IDENTITY_PROOF_TIMEOUT_SEC}]
+        assert proofs == [{"expected_pid": 4321, "timeout": 2 * trust.IDENTITY_PROOF_TIMEOUT_SEC}]
 
     def test_is_unproven_without_a_secret(self, monkeypatch):
         """No proved secret, no request: a squatter must never be asked to drain."""
@@ -338,7 +407,7 @@ class ReplacementRequestTests:
     def test_a_successor_cannot_prove_the_captured_pid(self, home, monkeypatch):
         _recoverable_daemon(home, monkeypatch)
         monkeypatch.setattr(
-            identity, "credential_header",
+            identity, "credential_header_detail",
             lambda *_a, **_k: pytest.fail("the successor must not be asked to drain"),
         )
 

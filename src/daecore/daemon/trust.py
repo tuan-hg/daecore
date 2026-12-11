@@ -16,8 +16,8 @@ from daecore.paths import home, paths_equal
 from daecore.relay_support import identity, processes, protocol, runtime_selection
 
 # Destructive control proves a daemon's identity before asking it to stop:
-# both health observations and the credential challenge get this short budget,
-# so a daemon busy with startup work is waited out rather than left unproven.
+# the initial health read gets one window. The second health read and
+# credential challenge share their two windows while startup is busy.
 IDENTITY_PROOF_TIMEOUT_SEC = 5.0
 _HEALTH_TIMEOUT_SEC = 2.0
 

@@ -69,6 +69,36 @@ def request_exit(
     return "unavailable" if outcome == "refused" else outcome
 
 
+def _admin_ticket(host: str, port: int, expected_pid: int, timeout: float) -> dict[str, str] | None:
+    """Share the two proof windows between health and the credential challenge.
+
+    A newly started daemon can spend most of the wait answering health. A
+    missed challenge can be repeated before sending anything administrative,
+    but only after proving the same process and secret again.
+    """
+    window = min(timeout, trust.IDENTITY_PROOF_TIMEOUT_SEC)
+    remaining = 2 * window
+    deadline = time.monotonic() + remaining
+    previous = None
+    while True:
+        secret = identity.daemon_secret_for(host, port, expected_pid=expected_pid, timeout=remaining)
+        if secret is None or (previous is not None and secret != previous):
+            stderr_note("daecore: the daemon identity record and live health could not be verified", bounded=True)
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            stderr_note("daecore: the daemon health check ran out of time", bounded=True)
+            return None
+        credential, reason = identity.credential_header_detail(host, port, secret, timeout=min(window, remaining))
+        if credential is not None:
+            return credential
+        remaining = deadline - time.monotonic()
+        if previous is not None or remaining <= 0 or reason not in (protocol.TICKET_TIMED_OUT, protocol.TICKET_UNREACHABLE):
+            stderr_note(f"daecore: the daemon identity challenge failed ({reason})", bounded=True)
+            return None
+        previous = secret
+
+
 def _post_admin(
     host: str, port: int, route: str, payload: dict, *, expected_pid: int, timeout: float,
 ) -> Literal["accepted", "refused", "unanswered", "unavailable", "unproven"]:
@@ -86,11 +116,7 @@ def _post_admin(
     # per-request ticket minted from the secret the daemon published, after
     # that daemon proved the secret through the challenge; a listener that
     # fails the proof is not one this owner may direct.
-    budget = min(timeout, trust.IDENTITY_PROOF_TIMEOUT_SEC)
-    secret = identity.daemon_secret_for(host, port, expected_pid=expected_pid, timeout=budget)
-    if secret is None:
-        return "unproven"
-    credential = identity.credential_header(host, port, secret, timeout=budget)
+    credential = _admin_ticket(host, port, expected_pid, timeout)
     if credential is None:
         return "unproven"
     request = Request(
