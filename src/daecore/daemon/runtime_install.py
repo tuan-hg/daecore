@@ -196,28 +196,24 @@ def install_side_by_side(
             next_phase('candidate_install')
             pip_fn(target_dir, requirement)
     except Exception as exc:  # noqa: BLE001 - every install failure is cleaned up and reported
-        # Best-effort cleanup: failed install must leave no half-built dir.
-        remove_runtime_tree(target_dir)
-        return InstallOutcome(
-            status='error',
-            target_dir=None,
-            detail=f'install failed: {exc}',
-        )
+        return _discard_failed_candidate(target_dir, f'install failed: {exc}')
 
     validation_error = _validation_error(target_dir, validate)
     if validation_error is not None:
-        remove_runtime_tree(target_dir)
-        return InstallOutcome(
-            status='error',
-            target_dir=None,
-            detail=validation_error.detail,
-        )
+        return _discard_failed_candidate(target_dir, validation_error.detail)
 
     return InstallOutcome(
         status='staged',
         target_dir=target_dir,
         detail=f'staged candidate: {target_dir}',
     )
+
+
+def _discard_failed_candidate(target_dir: Path, detail: str) -> InstallOutcome:
+    if remove_runtime_tree(target_dir):
+        return InstallOutcome(status='error', detail=detail)
+    return InstallOutcome(status='error', target_dir=target_dir,
+                          detail=f'{detail}. Could not remove the failed installation at {target_dir}')
 
 
 def _validation_error(

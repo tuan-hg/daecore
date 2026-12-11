@@ -88,10 +88,13 @@ def build_runtime(request: dict, name: str, version: str, *, install) -> Path:
         if reusable(target, root, version):
             return target
         ordinal += 1
-    package_install.create_runtime(
-        target, initialize=runtime_enrollment.enroll_runtime, python=request['python'], uv=request['uv'],
-    )
-    install(str(package_install.runtime_executable(target, 'python')))
+    try:
+        package_install.create_runtime(
+            target, initialize=runtime_enrollment.enroll_runtime, python=request['python'], uv=request['uv'],
+        )
+        install(str(package_install.runtime_executable(target, 'python')))
+    except (OSError, RuntimeError) as exc:
+        raise InstallFailed(f'{exc}. Installation folder: {target}') from exc
     return target
 
 

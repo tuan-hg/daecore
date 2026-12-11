@@ -221,6 +221,19 @@ def test_the_installed_files_must_match_what_was_staged(tmp_path, monkeypatch, s
             release_install.published_runtime({})
 
 
+def test_a_failed_package_install_names_its_candidate_folder(tmp_path, monkeypatch):
+    request = {'home': str(tmp_path), 'python': 'managed-python', 'uv': 'locked-uv'}
+    monkeypatch.setattr(package_install, 'create_runtime', lambda target, **options: target.mkdir())
+
+    def fail(_python):
+        raise RuntimeError('package install interrupted')
+
+    with pytest.raises(RuntimeError, match='package install interrupted') as failure:
+        release_install.build_runtime(request, '1.0', '1.0', install=fail)
+    target = tmp_path / 'runtime' / 'daecore-1.0'
+    assert target.is_dir() and str(target) in str(failure.value)
+
+
 def test_a_complete_runtime_is_reused_and_a_partial_one_is_left_alone(tmp_path, monkeypatch):
     version = release_install.__version__
     request = {'home': str(tmp_path), 'python': 'managed-python', 'uv': 'locked-uv'}

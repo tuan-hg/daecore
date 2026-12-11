@@ -748,6 +748,24 @@ class InstallPrimitiveTests:
         assert not (runtime_root / 'daecore-0.2.0').exists()
         assert not (runtime_root / 'current').exists()
 
+    @pytest.mark.parametrize('failure', ['install', 'validation'])
+    def test_failed_candidate_reports_the_directory_when_cleanup_is_refused(self, tmp_path, monkeypatch, failure):
+        from daecore.daemon import runtime_install
+
+        def fail(*args):
+            raise RuntimeError('injected failure')
+
+        monkeypatch.setattr(runtime_install, 'remove_runtime_tree', lambda path: False)
+        outcome = install_side_by_side(
+            target_version='1.0', runtime_root=tmp_path / 'runtime', create_venv=lambda path: path.mkdir(),
+            pip_install=fail if failure == 'install' else lambda *_: None,
+            validate=fail if failure == 'validation' else None,
+        )
+        target = tmp_path / 'runtime' / 'daecore-1.0'
+        assert target.is_dir() and outcome.status == 'error'
+        assert outcome.target_dir == target
+        assert 'injected failure' in outcome.detail and str(target) in outcome.detail
+
     def test_failed_validation_discards_a_fresh_candidate(self, tmp_path):
         """A fully installed but unloadable runtime is not eligible to stage.
         Fresh invalid candidates are removed so a later update cannot reuse
