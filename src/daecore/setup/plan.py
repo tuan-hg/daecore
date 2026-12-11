@@ -10,6 +10,7 @@ recorded with (:mod:`daecore.setup.record`). Nothing in here writes to disk.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,6 +36,7 @@ from .hosts import (
     MANAGED_INTEGRATIONS,
     ArtifactSpec,
     HostIntegration,
+    shares_file,
     validate_opencode_configuration,
 )
 from .record import RecordedTarget, read_record, retired_targets
@@ -69,6 +71,12 @@ class PlanItem:
     preimage_error: str | None = None
     retires: RecordedTarget | None = None
     """The recorded target this item removes Daecore's content from."""
+    replan: Callable[[str], tuple[MergePlan, str | None]] | None = None
+    """Plans the same change again on newer text of a file other programs also write, with the digest of
+    Daecore's entry in that text; ``None`` for a file Daecore owns outright, which must still hold the
+    bytes the review read."""
+    reviewed_entry: str | None = None
+    """The digest of Daecore's entry in the bytes the review read; a write needs it unchanged."""
 
 
 @dataclass(frozen=True)
@@ -242,6 +250,7 @@ def _plan_retired(targets) -> list[PlanItem]:
             raise SetupError(f'removing {target.rationale} resolved to an ambiguous outcome')
         existing = target.target_path.read_text(encoding='utf-8')
         payload = None if resolved.unlink else resolved.payload.decode('utf-8')
+        shared = shares_file(removal.kind)
         items.append(PlanItem(
             target_path=target.target_path,
             engine=_RetiredRemoval(skill_file='shared.skill.daecore-management@1' in removal.sentinels),
@@ -257,8 +266,29 @@ def _plan_retired(targets) -> list[PlanItem]:
             expected_exists=True,
             expected_content_hash=resolved.preimage_hash,
             retires=target,
+            replan=_retired_replan(target, resolved) if shared else None,
         ))
     return items
+
+
+def _retired_replan(target: RecordedTarget, reviewed) -> Callable[[str], tuple[MergePlan, str | None]]:
+    """Remove Daecore's content from newer text; nothing of Daecore's left is already the approved result.
+    A removal takes Daecore's content whatever it holds, so it binds no digest of it."""
+    from daecore.setup.uninstall import resolve_removal
+
+    def replan(text: str) -> tuple[MergePlan, str | None]:
+        resolved = resolve_removal(reviewed, text.encode('utf-8'))
+        if resolved.planned_status in ('noop', 'skip'):
+            return MergePlan(action=MergeAction.NOOP, target_path=target.target_path,
+                             rationale='Nothing of Daecore\'s is left in it.'), None
+        if resolved.planned_status != 'removed':
+            raise SetupError(f'cannot plan removing {target.rationale}: {resolved.planned_detail}')
+        return MergePlan(
+            action=MergeAction.STALE_REFRESH,
+            target_path=target.target_path,
+            payload=None if resolved.unlink else resolved.payload.decode('utf-8'),
+        ), None
+    return replan
 
 
 def _plan_artifact(
@@ -292,6 +322,7 @@ def _plan_artifact(
     template_hash = compute_content_hash(normalise_newlines(raw_template))
     engine = _engine_for(artifact)
     snapshot = _read_target_snapshot(target)
+    shared = shares_file(artifact.removal.kind)
     if artifact.host_creates and not snapshot.exists:
         merge_plan = MergePlan(
             action=MergeAction.AWAITS_HOST_FILE,
@@ -319,4 +350,15 @@ def _plan_artifact(
         expected_exists=snapshot.exists,
         expected_content_hash=snapshot.content_hash,
         preimage_error=configuration_error,
+        replan=_replan(engine, target, rendered, params.daecore_version, template_hash) if shared else None,
+        reviewed_entry=engine.entry_digest(snapshot.text, rendered) if shared else None,
     )
+
+
+def _replan(engine: MergeEngine, target: Path, rendered: str, version: str,
+            template_hash: str) -> Callable[[str], tuple[MergePlan, str | None]]:
+    def replan(text: str) -> tuple[MergePlan, str | None]:
+        plan = engine.plan(text, rendered, version, template_hash=template_hash)
+        plan.target_path = target
+        return plan, engine.entry_digest(text, rendered)
+    return replan

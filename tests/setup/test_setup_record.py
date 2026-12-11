@@ -239,17 +239,9 @@ def test_a_recorded_script_that_names_its_owner_is_removed_by_setup_and_uninstal
     assert not path.exists()
 
 
-@pytest.mark.parametrize('removal', ['unlink', 'rewrite'])
-def test_setup_keeps_a_recorded_file_saved_after_its_removal_was_checked(wired, monkeypatch, removal):
-    """A save landing between the executor's comparison and the removal survives,
-    the run fails, and the record keeps the target for the next run."""
+def _save_during_removal(monkeypatch, path, edited):
     from daecore.setup import plan
 
-    if removal == 'unlink':
-        path = _record_script(wired, _OWNED_SCRIPT)
-    else:
-        path = _record_settings(wired, {'hooks': {'PreToolUse': [_HOOK, _USER_HOOK]}, **_STAMPS}).target_path
-    edited = path.read_bytes() + b'\n'
     authorize = plan.require_setup_write_authority
 
     def save_then_authorize():
@@ -258,10 +250,31 @@ def test_setup_keeps_a_recorded_file_saved_after_its_removal_was_checked(wired, 
 
     monkeypatch.setattr(plan, 'require_setup_write_authority', save_then_authorize)
 
+
+def test_setup_keeps_a_recorded_script_saved_after_its_removal_was_checked(wired, monkeypatch):
+    """A file Daecore owns outright is removed only while it holds the bytes the review read: a save
+    landing between the comparison and the removal survives, the run fails, and the record keeps it."""
+    path = _record_script(wired, _OWNED_SCRIPT)
+    edited = path.read_bytes() + b'\n'
+    _save_during_removal(monkeypatch, path, edited)
+
     assert run_host_setup(['--refresh-templates', '--yes']) == 1
 
     assert path.read_bytes() == edited
     assert path in _recorded_paths()
+
+
+def test_setup_removes_daecores_entry_from_a_shared_file_saved_during_the_removal(wired, monkeypatch):
+    """In a file other programs also write, a save beside Daecore's entry is kept and the removal is
+    made again on what was saved."""
+    path = _record_settings(wired, {'hooks': {'PreToolUse': [_HOOK, _USER_HOOK]}, **_STAMPS}).target_path
+    _save_during_removal(monkeypatch, path, json.dumps(
+        {'hooks': {'PreToolUse': [_HOOK, _USER_HOOK]}, 'theme': 'light', **_STAMPS}).encode('utf-8'))
+
+    assert run_host_setup(['--refresh-templates', '--yes']) == 0
+
+    assert json.loads(path.read_text(encoding='utf-8')) == {'hooks': {'PreToolUse': [_USER_HOOK]}, 'theme': 'light'}
+    assert path not in _recorded_paths()
 
 
 def test_a_file_another_row_now_declares_is_never_removed_wholesale(wired):

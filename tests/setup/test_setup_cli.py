@@ -485,30 +485,218 @@ def test_plan_wide_preimage_failure_precedes_every_setup_mutation(wired):
     assert wired.codex_config.read_text(encoding='utf-8') == '# appeared after planning\n'
 
 
-def test_noop_target_preimage_change_refuses_the_entire_plan(wired):
+def _reviewed(host):
+    resolved = cli.resolve_setup_plan(_options(hosts=(host,)), connected=True)
+    assert not isinstance(resolved, int)
+    return resolved
+
+
+def _item(resolved, target):
+    return next(item for host_plan in resolved.host_plans for item in host_plan.items if item.target_path == target)
+
+
+@pytest.mark.parametrize('where', ['beside', 'inside'])
+def test_a_current_shared_file_edited_after_the_review_passes_unless_daecores_entry_changed(wired, where):
+    """An app may rewrite a file holding Daecore's entry while setup runs. The review approved only that
+    entry, so an edit beside it is kept and passes; an edit inside it is refused and kept."""
     from daecore.setup.merge.types import MergeAction
 
     assert run_host_setup(['--host', 'copilot', '--yes']) == 0
-    resolved = cli.resolve_setup_plan(
-        _options(hosts=('copilot',)), connected=True,
-    )
-    assert not isinstance(resolved, int)
+    resolved = _reviewed('copilot')
     instructions = wired.copilot / 'instructions' / 'daecore-continuity.instructions.md'
-    item = next(
-        item
-        for host_plan in resolved.host_plans
-        for item in host_plan.items
-        if item.target_path == instructions
-    )
-    assert item.merge_plan.action == MergeAction.NOOP
-    instructions.write_text(
-        instructions.read_text(encoding='utf-8') + '\n# operator edit\n',
-        encoding='utf-8',
-    )
+    assert _item(resolved, instructions).merge_plan.action == MergeAction.NOOP
+    text = instructions.read_text(encoding='utf-8')
+    if where == 'beside':
+        text += '\n# operator edit\n'
+    else:
+        begin = text.index('-->', text.index('daecore-setup:begin')) + len('-->')
+        text = text[:begin] + '\nedited inside\n' + text[begin:]
+    instructions.write_text(text, encoding='utf-8')
     edited = instructions.read_bytes()
 
-    assert cli.apply_setup_plan(resolved) == 1
+    assert cli.apply_setup_plan(resolved) == {'beside': 0, 'inside': 1}[where]
     assert instructions.read_bytes() == edited
+
+
+def test_an_edit_inside_daecores_section_after_a_refresh_was_reviewed_is_refused(wired, capsys):
+    """The review approved replacing Daecore's section as it stood then. An edit inside it since is not
+    what was reviewed, so it is kept and the run fails, even though the planned action is unchanged."""
+    import re
+
+    from daecore.setup.merge.types import MergeAction
+
+    wired.codex.mkdir(parents=True)
+    wired.codex_agents.write_text('# My rules\n', encoding='utf-8')
+    assert run_host_setup(['--host', 'codex', '--yes']) == 0
+    older = re.sub(r'sha:[0-9a-f]+', 'sha:' + '0' * 16, wired.codex_agents.read_text(encoding='utf-8'), count=1)
+    wired.codex_agents.write_text(older, encoding='utf-8')
+    resolved = _reviewed('codex')
+    assert _item(resolved, wired.codex_agents).merge_plan.action == MergeAction.STALE_REFRESH
+    begin = older.index('-->', older.index('daecore-setup:begin')) + len('-->')
+    wired.codex_agents.write_text(older[:begin] + '\nedited after the review\n' + older[begin:], encoding='utf-8')
+    edited = wired.codex_agents.read_bytes()
+    capsys.readouterr()
+
+    assert cli.apply_setup_plan(resolved) == 1
+
+    assert wired.codex_agents.read_bytes() == edited
+    assert "edited in Daecore's entry since the review" in capsys.readouterr().err
+
+
+def test_an_edit_inside_daecores_json_entry_after_a_refresh_was_reviewed_is_refused(wired, capsys):
+    import json
+
+    from daecore.setup.merge.types import MergeAction
+
+    wired.claude_mcp.write_text('{"numStartups": 1}', encoding='utf-8')
+    assert run_host_setup(['--host', 'claude', '--yes']) == 0
+    installed = json.loads(wired.claude_mcp.read_text(encoding='utf-8'))
+    installed['_daecore_setup_template_hash'] = '0' * 16
+    wired.claude_mcp.write_text(json.dumps(installed), encoding='utf-8')
+    resolved = _reviewed('claude')
+    assert _item(resolved, wired.claude_mcp).merge_plan.action == MergeAction.STALE_REFRESH
+    installed['mcpServers']['daecore']['args'] = ['edited after the review']
+    wired.claude_mcp.write_text(json.dumps(installed), encoding='utf-8')
+    edited = wired.claude_mcp.read_bytes()
+    capsys.readouterr()
+
+    assert cli.apply_setup_plan(resolved) == 1
+
+    assert wired.claude_mcp.read_bytes() == edited
+    assert "edited in Daecore's entry since the review" in capsys.readouterr().err
+
+
+def test_a_shared_file_that_cannot_be_read_again_fails_as_a_reported_target(wired, monkeypatch, capsys):
+    """On Windows another program can hold a file it is saving so that nothing else may read it."""
+    wired.claude_mcp.write_text('{"numStartups": 1}', encoding='utf-8')
+    resolved = _reviewed('claude')
+    wired.claude_mcp.write_text('{"numStartups": 2}', encoding='utf-8')
+    read_bytes, reads = Path.read_bytes, []
+
+    def locked_after_the_first_read(path):
+        if path == wired.claude_mcp:
+            reads.append(path)
+            if len(reads) > 1:
+                raise PermissionError(13, 'another process holds the file')
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, 'read_bytes', locked_after_the_first_read)
+    capsys.readouterr()
+
+    assert cli.apply_setup_plan(resolved) == 1
+
+    assert 'could not validate target preimage' in capsys.readouterr().err
+
+
+def test_an_edit_beside_daecores_entry_after_the_review_is_kept(wired):
+    """Claude Code rewrites `~/.claude.json` about twice a minute while it runs."""
+    import json
+
+    wired.claude_mcp.write_text('{"numStartups": 1}', encoding='utf-8')
+    resolved = _reviewed('claude')
+    wired.claude_mcp.write_text('{"numStartups": 2, "projects": {}}', encoding='utf-8')
+
+    assert cli.apply_setup_plan(resolved) == 0
+
+    written = json.loads(wired.claude_mcp.read_text(encoding='utf-8'))
+    assert (written['numStartups'], written['projects']) == (2, {})
+    assert 'daecore' in written['mcpServers']
+
+
+def test_an_edit_inside_daecores_toml_block_after_a_refresh_was_reviewed_is_refused(wired, capsys):
+    import re
+
+    from daecore.setup.merge.types import MergeAction
+
+    wired.codex.mkdir(parents=True)
+    wired.codex_config.write_text('model = "o3"\n', encoding='utf-8')
+    assert run_host_setup(['--host', 'codex', '--yes']) == 0
+    older = re.sub(r'sha:[0-9a-f]+', 'sha:' + '0' * 16, wired.codex_config.read_text(encoding='utf-8'), count=1)
+    wired.codex_config.write_text(older, encoding='utf-8')
+    resolved = _reviewed('codex')
+    assert _item(resolved, wired.codex_config).merge_plan.action == MergeAction.STALE_REFRESH
+    header = '[mcp_servers.daecore]\n'
+    wired.codex_config.write_text(older.replace(header, header + 'startup_timeout_sec = 99\n', 1), encoding='utf-8')
+    edited = wired.codex_config.read_bytes()
+    capsys.readouterr()
+
+    assert cli.apply_setup_plan(resolved) == 1
+
+    assert wired.codex_config.read_bytes() == edited
+    assert "edited in Daecore's entry since the review" in capsys.readouterr().err
+
+
+def test_a_table_added_beside_daecores_toml_blocks_after_a_refresh_was_reviewed_is_kept(wired):
+    import re
+
+    from daecore.setup.merge.types import MergeAction
+
+    wired.codex.mkdir(parents=True)
+    wired.codex_config.write_text('model = "o3"\n', encoding='utf-8')
+    assert run_host_setup(['--host', 'codex', '--yes']) == 0
+    older = re.sub(r'sha:[0-9a-f]+', 'sha:' + '0' * 16, wired.codex_config.read_text(encoding='utf-8'), count=1)
+    wired.codex_config.write_text(older, encoding='utf-8')
+    resolved = _reviewed('codex')
+    assert _item(resolved, wired.codex_config).merge_plan.action == MergeAction.STALE_REFRESH
+    wired.codex_config.write_text(wired.codex_config.read_text(encoding='utf-8') + '\n[profiles.fast]\nmodel = "mini"\n',
+                                  encoding='utf-8')
+
+    assert cli.apply_setup_plan(resolved) == 0
+
+    text = wired.codex_config.read_text(encoding='utf-8')
+    assert 'model = "o3"' in text and '[profiles.fast]' in text and '_daecore_owned' in text
+
+
+def test_a_daecore_entry_that_appeared_after_the_review_is_refused(wired, capsys):
+    wired.codex.mkdir(parents=True)
+    wired.codex_agents.write_text('# My rules\n', encoding='utf-8')
+    resolved = _reviewed('codex')
+    wired.codex_agents.write_text(
+        '# My rules\n\n<!-- daecore-setup:begin section=daecore-continuity -->\nnot the template\n'
+        '<!-- daecore-setup:end section=daecore-continuity -->\n',
+        encoding='utf-8',
+    )
+    edited = wired.codex_agents.read_bytes()
+
+    assert cli.apply_setup_plan(resolved) == 1
+
+    assert wired.codex_agents.read_bytes() == edited
+    assert not wired.codex_config.exists()
+    assert "edited in Daecore's entry since the review" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('losses', [1, 3])
+def test_a_write_that_loses_its_file_to_another_program_tries_again_on_the_newer_bytes(
+    wired, monkeypatch, capsys, losses,
+):
+    """Another program can save between Daecore's read and its swap. Daecore merges its entry into what
+    was saved and tries again, and stops with the file as that program left it when it never holds still."""
+    import json
+
+    from daecore.operation_files import WorkArea
+
+    wired.claude_mcp.write_text('{"numStartups": 0}', encoding='utf-8')
+    resolved = _reviewed('claude')
+    publish = WorkArea.publish_bytes
+    saves = []
+
+    def saved_first(self, destination, payload, **options):
+        if Path(destination).resolve() == wired.claude_mcp.resolve() and len(saves) < losses:
+            saves.append(destination)
+            wired.claude_mcp.write_text(json.dumps({'numStartups': len(saves)}), encoding='utf-8')
+        return publish(self, destination, payload, **options)
+
+    monkeypatch.setattr(WorkArea, 'publish_bytes', saved_first)
+
+    assert cli.apply_setup_plan(resolved) == (0 if losses == 1 else 1)
+
+    written = json.loads(wired.claude_mcp.read_text(encoding='utf-8'))
+    assert written['numStartups'] == losses
+    if losses == 1:
+        assert 'daecore' in written['mcpServers']
+    else:
+        assert 'mcpServers' not in written
+        assert 'changed by another program each time Daecore wrote it' in capsys.readouterr().out
 
 
 def test_invalid_utf8_in_a_selected_host_is_a_failed_preflight(wired, capsys):

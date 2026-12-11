@@ -91,7 +91,7 @@ def apply_plans(
             action = item.merge_plan.action
             if action == MergeAction.NOOP:
                 try:
-                    write_latest(_settle(item, None))
+                    _apply_item(item, None)
                 except SetupError as exc:
                     report.outcomes.append(ApplyOutcome(item=item, status='failed', error=str(exc)))
                     continue
@@ -142,8 +142,8 @@ def apply_plans(
                 else item.merge_plan
             )
             try:
-                write_latest(_settle(item, approved_plan))
-                report.outcomes.append(ApplyOutcome(item=item, status='written'))
+                written = _apply_item(item, approved_plan)
+                report.outcomes.append(ApplyOutcome(item=item, status='written' if written else 'noop'))
             except SetupError as exc:
                 report.outcomes.append(
                     ApplyOutcome(item=item, status='failed', error=str(exc))
@@ -184,26 +184,65 @@ def validate_plan_preimages(
                 continue
             if action == MergeAction.CUSTOMIZED and not include_customized:
                 continue
-            mismatch = _preimage_mismatch(item)
-            if mismatch:
-                return f'{item.target_path}: {mismatch}'
+            try:
+                _settle(item, None)()
+            except SetupError as exc:
+                return f'{item.target_path}: {exc}'
     return None
 
 
+# A file other programs also write can change while setup runs, as Claude Code's `~/.claude.json` does
+# about twice a minute. The review approved only Daecore's entry in it, so for these actions setup plans
+# the same change again on the latest bytes, keeps everything else, and refuses when Daecore's entry is
+# not as the review read it or the action changed. An approved replacement of a person's own edit
+# (CUSTOMIZED) and a file that appeared or vanished still need exactly the bytes the review read.
+_MERGED_AGAIN = frozenset({MergeAction.NOOP, MergeAction.MERGE_SECTION, MergeAction.MERGE_KEYS,
+                           MergeAction.STALE_REFRESH})
+_LOST_SWAPS = 3
+
+
 def _settle(item: PlanItem, plan: MergePlan | None):
-    """The target must still hold the bytes the review read; then ``plan``, if any, is written over them."""
+    """Check the target against the review; then return the write of ``plan``, or ``None`` with nothing to write.
+
+    A file Daecore owns outright must still hold the bytes the review read. In a file other programs also
+    write, only Daecore's entry is held to the review.
+    """
     def settle():
         stale = _preimage_mismatch(item)
-        if stale:
+        if not stale:
+            return None if plan is None else _write(item, plan, item.expected_content_hash)
+        if not _merges_again(item) or stale != SINCE_REVIEW['content']:
             raise SetupError(stale)
-        if plan is None:
-            return None
-
-        def write() -> None:
-            _ensure_writable(item.target_path)
-            item.engine.apply(item.target_path, plan, preimage=item.expected_content_hash)
-        return write
+        try:
+            current = item.target_path.read_bytes()
+            replanned, entry = item.replan(current.decode('utf-8'))
+        except FileNotFoundError:
+            raise SetupError(SINCE_REVIEW['existence']) from None
+        except OSError as exc:
+            raise SetupError(f'could not validate target preimage: {exc}') from exc
+        except UnicodeDecodeError as exc:
+            raise SetupError(f'it is no longer UTF-8 text: {exc.reason}') from exc
+        if replanned.action is MergeAction.NOOP:
+            return None  # It already holds what the review approved.
+        if replanned.action is not item.merge_plan.action or entry != item.reviewed_entry:
+            raise SetupError(SINCE_REVIEW['entry'])
+        return None if plan is None else _write(item, replanned, hashlib.sha256(current).hexdigest())
     return settle
+
+
+def _merges_again(item: PlanItem) -> bool:
+    return item.replan is not None and item.merge_plan.action in _MERGED_AGAIN
+
+
+def _write(item: PlanItem, plan: MergePlan, preimage: str | None):
+    def write() -> None:
+        _ensure_writable(item.target_path)
+        item.engine.apply(item.target_path, plan, preimage=preimage)
+    return write
+
+
+def _apply_item(item: PlanItem, plan: MergePlan | None) -> bool:
+    return write_latest(_settle(item, plan), attempts=_LOST_SWAPS if _merges_again(item) else 1)
 
 
 def _preimage_mismatch(item: PlanItem) -> str | None:

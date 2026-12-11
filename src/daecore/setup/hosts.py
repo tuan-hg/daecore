@@ -58,6 +58,12 @@ class RemovalSpec:
     md_section: str | None = None
 
 
+def shares_file(removal_kind: str) -> bool:
+    """Whether other programs also write a target. Only a file Daecore owns outright is deleted whole on
+    removal; every other target holds Daecore's entry beside content that is not Daecore's."""
+    return removal_kind != 'delete-file'
+
+
 @dataclass(frozen=True)
 class ArtifactSpec:
     """One managed target file under a host's user configuration root."""

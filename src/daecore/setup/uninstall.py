@@ -181,6 +181,12 @@ def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
             preimage_exists=True,
         )
 
+    return resolve_removal(item, existing_bytes)
+
+
+def resolve_removal(item: UninstallItem, existing_bytes: bytes) -> UninstallItem:
+    """Freeze the removal of Daecore's content from these bytes of the target, and their preimage."""
+    item = replace(item, payload=None, unlink=False)
     preimage_hash = hashlib.sha256(existing_bytes).hexdigest()
     try:
         existing = existing_bytes.decode('utf-8')

@@ -159,6 +159,18 @@ class MarkdownSectionEngine:
             ),
         )
 
+    def entry_digest(self, existing: str | None, template: str) -> str | None:
+        """A digest of Daecore's entry in ``existing`` as it stands, ``None`` when it holds none: what a
+        review approves in a file other programs also write."""
+        if existing is None:
+            return None
+        existing = normalise_newlines(existing)
+        span = _find_section_span(existing, self.section)
+        if span is None:
+            return None
+        marker = TEMPLATE_MARKER_RE.search(existing[: span[0]]) or TEMPLATE_MARKER_RE.search(existing)
+        return compute_content_hash((marker.group(0) if marker else '') + '\n' + existing[span[0]:span[3]])
+
     def apply(self, path: Path, plan: MergePlan, *, preimage: str | None) -> None:
         if not plan.is_writable or plan.payload is None:
             return

@@ -91,12 +91,9 @@ def test_application_passes_the_exact_approved_host_subplan_to_its_owner(project
     assert calls[0] is plan.setup
 
 
-@pytest.mark.parametrize(
-    "changed,existing_host", [("authority", False), ("host", False), ("host", True)]
-)
-def test_changed_approval_preimage_refuses_before_any_application(project, changed, existing_host):
-    if existing_host:
-        (Path.home() / ".codex" / "AGENTS.md").write_text("# Existing operator notes\n")
+@pytest.mark.parametrize("changed", ["authority", "host"])
+def test_changed_approval_preimage_refuses_before_any_application(project, changed):
+    """Daecore's own settings file, or an agent file that appeared after preparation, refuses the install."""
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
         plan = install.prepare_install(options(project), flow=flow)
         try:
@@ -117,6 +114,23 @@ def test_changed_approval_preimage_refuses_before_any_application(project, chang
         Path.home() / ".codex" / "AGENTS.md" if changed == "authority" else home() / "daecore.toml"
     )
     assert not other.exists()
+
+
+def test_an_edit_beside_daecores_section_after_preparation_is_kept(project, install_commands):
+    """Agent apps rewrite their own files while setup runs; preparation approved only Daecore's section."""
+    agents = Path.home() / ".codex" / "AGENTS.md"
+    agents.write_text("# Existing operator notes\n")
+    with term.lifecycle("install test", stream=io.StringIO()) as flow:
+        plan = install.prepare_install(replace(options(project), commands=install_commands['commands']), flow=flow)
+        try:
+            agents.write_text("# Existing operator notes\n\nAdded while setup ran.\n")
+            result = install.apply_install(plan, flow=flow)
+        finally:
+            plan.close()
+    assert result.exit_code == 4  # Explicitly skipped verification cannot be ready.
+    text = agents.read_text()
+    assert text.startswith("# Existing operator notes\n\nAdded while setup ran.\n")
+    assert "daecore-setup:begin section=daecore-continuity" in text
 
 
 def test_prepare_does_not_apply_recovery_for_an_earlier_operation(project, monkeypatch):

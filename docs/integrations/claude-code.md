@@ -25,6 +25,10 @@ Claude Code's own tool permissions still apply to Daecore's tools.
 | `~/.claude/rules/daecore-continuity.md` | The shared instructions, which Claude Code loads in every new session across your projects |
 | `~/.claude.json` | The `mcpServers.daecore` connection |
 
+Claude Code saves `~/.claude.json` often while it runs. Setup holds only the
+`mcpServers.daecore` entry to what you approved, so it can run while Claude Code
+is open and keeps what Claude Code saved.
+
 With `CLAUDE_CONFIG_DIR` set, setup writes `rules/daecore-continuity.md` and
 `.claude.json` inside that folder instead. Setup adds no section to your `CLAUDE.md`, does not change
 `settings.json` and installs no Claude hooks.

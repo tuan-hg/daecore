@@ -94,6 +94,24 @@ class JsonPatchEngine:
             existing, template, version, template_hash=template_hash, syntax=self.syntax,
         ).build()
 
+    def entry_digest(self, existing: str | None, template: str) -> str | None:
+        """A digest of Daecore's entry in ``existing`` as it stands, ``None`` when it holds none: what a
+        review approves in a file other programs also write."""
+        if existing is None:
+            return None
+        try:
+            base = self.syntax.loads(existing)
+        except ValueError as exc:
+            raise SetupError(f'Existing host file is not valid {self.syntax.label}: {getattr(exc, "msg", exc)}') from exc
+        if not isinstance(base, dict):
+            return None
+        owned = template_owned_projection(base, parse_patch_template(template))
+        stamps = {key: base[key] for key in (SETUP_VERSION_KEY, SETUP_TEMPLATE_HASH_KEY, SETUP_CONTENT_HASH_KEY,
+                                             SETUP_HASH_BASIS_KEY, SETUP_STRINGS_KEY) if key in base}
+        if not owned and not stamps:
+            return None
+        return compute_content_hash(canonical_json({'owned': owned, 'stamps': stamps}))
+
     def apply(self, path: Path, plan: MergePlan, *, preimage: str | None) -> None:
         if not plan.is_writable or plan.payload is None:
             return

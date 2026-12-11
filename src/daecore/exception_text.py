@@ -11,7 +11,13 @@ from __future__ import annotations
 
 # How a file a person reviewed no longer matches it, in the words every command uses after its review: the
 # reason a plan is refused once it changed under the question that approved it.
-SINCE_REVIEW = {'existence': 'created or deleted since the review', 'content': 'edited since the review'}
+SINCE_REVIEW = {
+    'existence': 'created or deleted since the review',
+    'content': 'edited since the review',
+    # A file other programs also write: what changed is Daecore's own entry, or the file never held still.
+    'entry': "edited in Daecore's entry since the review",
+    'busy': 'changed by another program each time Daecore wrote it',
+}
 
 
 def reason(exc: BaseException) -> str:

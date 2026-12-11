@@ -54,8 +54,9 @@ def write_latest(settle: Callable[[], Callable[[], None] | None], *, attempts: i
 
     ``settle`` reads the file, checks that the change still applies to what it read, and returns a
     write that publishes only over exactly those bytes, or ``None`` when nothing needs writing. A
-    write that loses the file to another program raises ``StaleTarget``; with ``attempts`` above one,
-    the change is settled again on the newer bytes, and the last loss is raised when none are left.
+    write that loses the file to another program raises ``StaleTarget``. With ``attempts`` above one,
+    the change is settled again on the newer bytes; when every attempt loses, the file never held
+    still long enough, which ``StaleTarget('busy')`` says.
     """
     for remaining in reversed(range(attempts)):
         write = settle()
@@ -65,6 +66,8 @@ def write_latest(settle: Callable[[], Callable[[], None] | None], *, attempts: i
             write()
         except StaleTarget:
             if not remaining:
+                if attempts > 1:
+                    raise StaleTarget('busy') from None
                 raise
         else:
             return True

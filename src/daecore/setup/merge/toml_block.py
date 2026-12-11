@@ -21,7 +21,7 @@ import tomllib
 from collections.abc import Iterable
 from pathlib import Path
 
-from daecore.sentinel.hashing import normalise_newlines
+from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 
 from . import _toml_edit as edit
 from . import _toml_structure as structure
@@ -156,6 +156,19 @@ class TomlBlockEngine:
             rationale=rationale,
             metadata={'installed_hash': new_owned_hash},
         )
+
+    def entry_digest(self, existing: str | None, template: str) -> str | None:
+        """A digest of Daecore's entry in ``existing`` as it stands, ``None`` when it holds none: what a
+        review approves in a file other programs also write."""
+        if existing is None:
+            return None
+        text = normalise_newlines(existing).rstrip('\n') + '\n'
+        blocks = structure.scan_sentinel_blocks(text)
+        lines = structure.physical_lines(text)
+        index = structure.find_template_marker_line(lines)
+        if not blocks and index is None:
+            return None
+        return compute_content_hash(edit.owned_hash(blocks) + '\n' + ('' if index is None else lines[index]))
 
     def apply(self, path: Path, plan: MergePlan, *, preimage: str | None) -> None:
         if not plan.is_writable or plan.payload is None:
