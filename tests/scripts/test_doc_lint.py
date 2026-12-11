@@ -59,11 +59,13 @@ def test_search_guide_matches_the_result_selection_policy() -> None:
         MIN_RESULT_USEFULNESS,
         UNCONFIRMED_RESULTS,
     )
+    from daecore.retrieval.reranking import PARTIAL_RERANK_CANDIDATES
     from daecore.server.reads.execution import CLI_RESULT_LIMIT
 
     text = ' '.join((ROOT / 'docs/architecture/search.md').read_text(encoding='utf-8').split())
     for statement in (
-        f'Reranking scores at most {RERANK_MAX} candidates.',
+        f'Reranking scores at most {RERANK_MAX} candidates, or {PARTIAL_RERANK_CANDIDATES} '
+        f'on a device too slow for all {RERANK_MAX} within the time limit.',
         f'at least {MIN_RESULT_USEFULNESS:.0%} estimated relevance',
         f'returning at most {MAX_SELECTED} ranked items.',
         f'fills a short selection to {FALLBACK_RESULTS} if that many candidates exist',

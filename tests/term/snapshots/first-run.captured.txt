@@ -4,7 +4,7 @@ Setting up C:\Users\person\.daecore
   v0.3.0
 
 ✓ Ready on this device · <t>
-  CUDA profile verified · full diagnostics passed
+  CUDA verified · full diagnostics passed
 
   Next
     Open a new session in your configured AI agent

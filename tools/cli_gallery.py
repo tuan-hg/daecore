@@ -611,16 +611,24 @@ def progress():
         bar.update(4)
 
 
-def setup():
+def _setup_receipt(*, existing):
+    from unittest.mock import patch
+
+    from daecore.inference import profile
     from daecore.setup.bootstrap.receipt import render_completion
     from daecore.setup.bootstrap.types import InstallReadiness, InstallResult, StepResult
 
     result = InstallResult(0, steps=(StepResult('doctor', 'ok'),),
                            readiness=InstallReadiness('memory-ready', True, 0, 'Memory tools verified'))
-    for existing in (False, True):
-        plan = SimpleNamespace(existing_setup=existing, accelerator=SimpleNamespace(label='CUDA profile'),
-                               native_memory=SimpleNamespace(selected=()), setup_hosts=('example',), refresh=None)
+    plan = SimpleNamespace(existing_setup=existing, setup_hosts=('example',), refresh=None)
+    active = SimpleNamespace(profile=profile.profile_for_mode('cuda'))
+    with patch.object(profile, 'active_profile', return_value=active):
         render_completion(plan, result, home=r'C:\Users\person\.daecore')
+
+
+def setup():
+    for existing in (False, True):
+        _setup_receipt(existing=existing)
 
 
 def live():
@@ -659,15 +667,8 @@ def live():
 def first_run():
     """`daecore setup` on a new machine: the install under setup's title, then setup's receipt
     once its full-screen pages close."""
-    from daecore.setup.bootstrap.receipt import render_completion
-    from daecore.setup.bootstrap.types import InstallReadiness, InstallResult, StepResult
-
     _installed(r'Setting up C:\Users\person\.daecore')
-    result = InstallResult(0, steps=(StepResult('doctor', 'ok'),),
-                           readiness=InstallReadiness('memory-ready', True, 0, 'Memory tools verified'))
-    plan = SimpleNamespace(existing_setup=False, accelerator=SimpleNamespace(label='CUDA profile'),
-                           native_memory=SimpleNamespace(selected=()), setup_hosts=('example',), refresh=None)
-    render_completion(plan, result, home=r'C:\Users\person\.daecore')
+    _setup_receipt(existing=False)
 
 
 def install_ends():

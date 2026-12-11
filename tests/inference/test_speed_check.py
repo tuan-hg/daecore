@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference import probe, speed_check
+from daecore.inference import probe, profile, speed_check
 from daecore.inference.failures import AcceleratorError
 from daecore.inference.profile import (
     FLOOR_PROFILE,
@@ -136,16 +136,19 @@ def test_an_explicit_mode_ignores_the_timing(laptop):
     assert (explicit.profile, explicit.needs_timing) == (profile_for_mode('vulkan'), False)
 
 
-def test_a_candidate_refuses_an_auto_gpu_route_its_setup_did_not_time(laptop, monkeypatch):
+@pytest.mark.parametrize('hardware,mode', [
+    (HardwareSnapshot('win32', 'AMD64', True, IRIS, 'intel'), 'vulkan'),
+    (HardwareSnapshot('darwin', 'arm64', True, 'Apple M2', 'apple'), 'metal'),
+])
+def test_a_candidate_refuses_an_auto_gpu_route_its_setup_did_not_time(monkeypatch, tmp_path, hardware, mode):
     # Setup times before the candidate starts; an untimed route here means the device changed in between.
-    from daecore.inference.hardware import GpuHardware
-
-    monkeypatch.setattr('daecore.inference.hardware.detect_gpu_hardware',
-                        lambda: GpuHardware(True, laptop.gpu_detail, laptop.gpu_driver))
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(profile, 'resolve_requested', lambda requested: resolve_requested(requested, hardware))
     with pytest.raises(ProfileError, match='was not timed against the CPU'):
         select_update_target('auto', None, 'python')
-    write_speed_check(timed(laptop, 'gpu', 'gpu'))
-    assert select_update_target('auto', None, 'python')[:3] == (profile_for_mode('vulkan'), 'auto', 'explicit')
+    expected = profile_for_mode(mode)
+    write_speed_check(gpu_timing('gpu', 'gpu', gpu=expected.profile_id, adapter=hardware.gpu_detail))
+    assert select_update_target('auto', None, 'python')[:3] == (expected, 'auto', 'explicit')
 
 
 def test_status_doctor_and_updates_ask_for_a_new_timing_only_when_the_last_one_no_longer_holds(laptop):
