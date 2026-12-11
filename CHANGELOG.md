@@ -5,6 +5,42 @@ a breaking change can ship in any of them and is listed first, under Breaking.
 
 <!-- towncrier release notes start -->
 
+## 0.3.2 — 2026-12-11
+
+### Added
+
+- `daecore status` shows why setup kept the GPU or the CPU and when to time it again, as `acceleration_check` in JSON.
+- `daecore update` says to run `daecore setup --accelerator auto` when setup's GPU timing no longer holds.
+
+### Changed
+
+- Automatic setup switches to a GPU when it ranks results clearly faster than the CPU. Inconclusive timing keeps the current route.
+- `daecore doctor` treats a CPU that setup timed faster as expected, and names a refused GPU driver or an old timing.
+- `daecore restart` says why it refused and what to run, such as `daecore setup` after an uninstall.
+- `daecore status` names an uninstall that blocks startup, with its fix, and as `startup_block` in JSON.
+- `daecore status` says automatic sync starts with Daecore while the service is not running.
+
+### Fixed
+
+- Agent memory kept by an uninstall syncs again with its notes when its folder is reconnected, instead of failing.
+- Model installation keeps checking saved labels while Daecore warms up, so it can report when labeling finishes.
+- Search on a slow device now answers in time, reranking the top 30 or keeping search order, instead of timing out.
+- Searches that keep timing out now show in `daecore status`, Doctor and agent health, without a retry hint.
+- Setup lets a keep-memory reinstall start again after a reboot when only GPU acceleration did not finish.
+- Setup now keeps what an agent app such as Claude Code saves to its settings file during setup, instead of failing.
+- Setup shows why a GPU failed its check, such as a refused driver, instead of garbled, cut-off text.
+- `daecore doctor` names what the background agent memory sync could not import, and why.
+- `daecore doctor` reports when an uninstall keeps Daecore from starting, instead of passing it.
+- `daecore doctor` tests search on an installation that holds saved memory but no workspace.
+- `daecore search --json` now shows which ranking method served the reply in each workspace passage's evidence.
+- `daecore setup --accelerator` and `--guide` say to drop `--yes`, which neither needs.
+- `daecore setup --check` works after a keep-memory uninstall and names `daecore setup` as the fix.
+- `daecore status` stops showing a failed update once a later setup or update succeeds.
+- `daecore sync` no longer suggests syncing again for agent memory only you can resolve.
+- `daecore uninstall` finishes and keeps the change when an agent app saves its settings file meanwhile.
+- `daecore update` works after a keep-memory uninstall and names `daecore setup` as the next step.
+
+
 ## 0.3.1 — 2026-12-10
 
 ### Added
