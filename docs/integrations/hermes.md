@@ -68,7 +68,8 @@ a Daecore service that Hermes starts.
 
 ## Profiles
 
-Each Hermes profile is a separate home with its own `config.yaml` and `SOUL.md`.
+Hermes calls each separate home an agent. Its `hermes profile` commands manage
+these homes, each with its own `config.yaml` and `SOUL.md`.
 Setup manages one home at a time: the default one, or the one `HERMES_HOME`
 names when you run setup. A profile you create afterwards with `--clone` copies
 both files and the skill, so it starts connected, but `daecore setup --check`
@@ -138,6 +139,6 @@ To remove Daecore itself, see [uninstalling](../usage.md#uninstalling).
 - [Connecting agents](README.md): what every agent shares, and how setup manages
   its files.
 - [Everyday use](../usage.md): saving, searching, documents and updates.
-- Hermes documentation: [context files](https://hermes-agent.nousresearch.com/docs/user-guide/features/context-files),
-  [MCP configuration](https://hermes-agent.nousresearch.com/docs/reference/mcp-config-reference)
-  and [profiles](https://hermes-agent.nousresearch.com/docs/user-guide/profiles).
+- Hermes documentation covers [context files](https://hermesagent.com/docs/user-guide/features/context-files),
+  [MCP configuration](https://hermesagent.com/docs/reference/mcp-config-reference)
+  and [running multiple agents](https://hermesagent.com/docs/user-guide/profiles).

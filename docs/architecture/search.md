@@ -18,7 +18,7 @@ The route a relevance search takes, which the sections below follow:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/search-dark.svg">
-  <img src="../../assets/diagrams/search-light.svg" alt="A question is scoped to the workspace documents and all memory, searched by meaning and by words, fused into one order of up to 50 candidates and reranked when a reranker is serving. With calibrated scores, the results at 75% or higher are kept, 3 to 20; without, up to 10 return marked unconfirmed." width="914">
+  <img src="../../assets/diagrams/search-light.svg" alt="A question is scoped to the workspace documents and all memory, searched by meaning and by words, fused into one order of up to 50 candidates. The reranker scores the full list or a shorter prefix when time allows. With calibrated scores, results at 75% or higher are kept, up to 20, with a minimum of 3 when available. Without usable scores, up to 10 return unconfirmed." width="914">
 </picture>
 
 ## Start with an evidence question
@@ -146,11 +146,10 @@ an unrelated passage or treat the retired memory as current.
 When enabled and available, a reranker scores the candidate passages against the
 question together. This is a single pass over the combined document and memory
 pool, so the two kinds of evidence compete in the same final ordering. The
-reranker changes that ordering; it does not rewrite the passages. If it cannot
-produce usable scores, search retains the fusion order and reports the
-degradation instead of discarding otherwise usable candidates.
+reranker changes the order of the passages. If it cannot score them, search
+returns candidates in fusion order and reports why.
 
-Reranking must finish within the request's time limit, 30 seconds for an agent
+Reranking shares the request's time limit, at most 30 seconds for an agent
 app's call. Before each batch the reranker estimates how long the remaining
 candidates will take at the speed this device has shown, and stops before a batch
 that would run past the limit. When all 50 candidates cannot finish in time, it
@@ -243,16 +242,16 @@ It applies no additional relevance cutoff. Unconfirmed replies can add a
 [recall return](memory.md#recall-returns). CLI search caps the selected list at 10.
 
 The MCP `recall` request has no result-count argument. A longer query does not
-request more results. Neither
-interface's returned list is an exhaustive count of everything in the store;
-use an exact search or count when completeness matters.
+request more results. When more ranked candidates met the threshold, the reply
+includes a cursor for the [next page](../reference/mcp-results.md#recall-pages).
+Use an exact listing or count when you need every matching record in the store.
 
 The composer then fits the selected passages into the response budget. For MCP,
-the first ten results arrive whole and each later one as an excerpt of about 500
-bytes. Beyond that budget it shortens lower ranks first, protecting the leading
-ranks up to a per-item cap while retaining a minimum excerpt for each selected
-item. Identities and order
-stay unchanged. Cuts prefer whole words near the bound, and a long unbroken run
+the first ten results arrive whole when space permits and each later one as an
+excerpt of about 500 bytes. Beyond that budget it shortens lower ranks first,
+protecting the leading ranks up to a per-item cap while retaining a minimum
+excerpt for each selected item. Identities and order stay unchanged. Cuts
+prefer whole words near the bound, and a long unbroken run
 such as a URL is shown in part rather than dropped; `shortened` and
 `original_chars` disclose missing text, and `inspect` reads the stored passage
 in full.

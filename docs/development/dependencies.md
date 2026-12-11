@@ -58,8 +58,8 @@ other updates of these three also need the model staging and download tests.
 ### Ruff
 
 Fix the new release's findings, or ignore a rule in `pyproject.toml` with its
-reason beside it. Continuous integration installs the range `pyproject.toml`
-declares.
+reason beside it. CI installs the version pinned in `.github/ci-dev.lock`,
+within the range declared in `pyproject.toml`.
 
 ### ONNX Runtime
 

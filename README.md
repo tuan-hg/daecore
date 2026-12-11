@@ -36,9 +36,9 @@ and insights, then search them alongside your indexed docs. Any agent can pull
 up what another saved, check it against the current source, and correct
 outdated entries with a reason.
 
-Indexing and retrieval run entirely on your machine with no LLM API keys, no
-background model calls, and no cloud dependencies. The agent you are already
-running does the reasoning, and Daecore keeps the record straight.
+Daecore indexes files in the background and runs its search models on your
+machine. It needs no LLM API key. Your connected agent receives the evidence
+and uses it to answer.
 
 ## Ask your agents
 
@@ -76,7 +76,7 @@ Every tool, by the job it does:
 | Area | What to know |
 |---|---|
 | **Platforms** | Tested on Windows 11 x64, macOS on Apple silicon and Linux x64: every change runs the full test suite on all three. Intel Macs and ARM or musl Linux, such as Alpine, cannot complete setup yet, and setup on Linux needs a desktop keyring; see [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#tested-systems-and-operating-conditions). |
-| **Hardware** | Setup can run the models with CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, or Metal on Apple silicon. It times the GPU against the CPU and keeps the GPU only when searches run clearly faster, because some GPUs, often integrated ones, are slower. On the CPU, search still works, and on a slow machine it reranks fewer results to answer in time. |
+| **Hardware** | Automatic setup compares GPU and CPU search speed before switching to CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, or Metal on Apple silicon. On a slow device, search can rerank fewer candidates or return the initial ranking. |
 | **Memory** | On the CPU, the two models hold about 1.8 GiB, and the service adds its own. With CUDA, Daecore holds about 0.7 GiB at rest, plus 1.8 GiB of GPU memory. |
 | **Downloads and disk** | For CPU or Vulkan, about 1.6 GiB to download and 1.8 GiB on disk, most of it the two models. For CUDA, about 3.3 GiB and 4.4 GiB, because it brings its own CUDA libraries. |
 | **Network** | Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies. Daecore itself goes online to install, update and download models, and to check PyPI for new releases, a check you can [turn off](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#local-processing-and-network-access). |

@@ -19,12 +19,12 @@ install the host applications.
 |---|---|---|
 | [Claude Code](claude-code.md) | `--host claude` | Yes |
 | [Codex CLI](codex.md) | `--host codex` | Yes, once Codex's memories are turned on |
-| [Grok Build (Cursor)](cursor.md) | `--host cursor` | No: only its terminal app keeps one, still experimental |
-| [GitHub Copilot](copilot.md) | `--host copilot` | No: kept on GitHub's servers |
-| [OpenCode](opencode.md) | `--host opencode` | No: OpenCode has no built-in memory |
-| [Antigravity CLI](antigravity.md) | `--host antigravity` | Not yet: an undocumented local format |
-| [Devin CLI](devin.md) | `--host devin` | No: kept in Devin's cloud agent |
-| [Hermes Agent](hermes.md) | `--host hermes` | Not yet |
+| [Grok Build (Cursor)](cursor.md) | `--host cursor` | No |
+| [GitHub Copilot](copilot.md) | `--host copilot` | No |
+| [OpenCode](opencode.md) | `--host opencode` | No |
+| [Antigravity CLI](antigravity.md) | `--host antigravity` | No |
+| [Devin CLI](devin.md) | `--host devin` | No |
+| [Hermes Agent](hermes.md) | `--host hermes` | No |
 
 You can select an undetected host to prepare its files. For scripted host
 selection and memory consent, use [setup approvals](../reference/approvals.md#setup-and-unattended-runs).
@@ -33,8 +33,9 @@ the host's own memory, troubleshooting and removal.
 
 ## What a built-in helper adds
 
-Any MCP-compatible host can use every Daecore tool. A built-in helper does the
-wiring for you and keeps it current:
+An MCP host that can start a local server over standard input and output
+(stdio) can use Daecore's tools. A built-in helper sets up that connection
+and keeps it current:
 
 | | Built-in helper | Other MCP host |
 |---|---|---|

@@ -1,1 +1,1 @@
-`daecore search --json` names the ranking that ordered each result, not reranking when none ran.
+`daecore search --json` now shows which ranking method served the reply in each workspace passage's evidence.

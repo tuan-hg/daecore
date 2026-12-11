@@ -66,6 +66,13 @@ daecore search --inspect REF
   `--include-bodies` adds related memory bodies, and `--cursor` continues its
   history.
 
+In `daecore search --json`, read `ranking.pipeline` to see how search ordered
+the reply. `hybrid_rerank` means the reranker scored at least some candidates.
+`hybrid_fusion` means search used the combined order from word and meaning
+search directly. `lexical_fallback` means search used words alone. Each
+workspace passage repeats the reply's pipeline in `evidence.retrieval_pipeline`.
+For a ranked memory, that field identifies the memory search as `memory_hybrid`.
+
 Saved memories and connected agent memory are shared across your installation; workspaces scope documents, not memory.
 Query logs are encrypted per entry and kept until deleted, and `forget` does not
 remove them. See [privacy and security](privacy-and-security.md) before
@@ -309,15 +316,15 @@ daecore update
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/updating-dark.svg">
-  <img src="../assets/diagrams/updating-light.svg" alt="daecore update prepares a new managed runtime from the newest release, verifies it and tries one real search on it. Only if that works do your agents switch to the new version; otherwise the old version keeps running with its data unchanged." width="886">
+  <img src="../assets/diagrams/updating-light.svg" alt="Daecore prepares and verifies the new runtime. It tests a real search when the installation can serve one and records the reason for a skip. A successful check allows the switch. A failed check keeps the previous version." width="886">
 </picture>
 
-Update fetches the newest release, prepares and verifies a new managed runtime,
-then tries one real search on it. It switches to the new runtime only if that
-works; otherwise the old version keeps running with its data unchanged. The
-search is skipped when Daecore is turned off, nothing is indexed yet, a security
-alert is blocking reads or a forget request is due, and the result says so.
-Read the reported result: a failed or interrupted update may need recovery.
+When a newer release is available, update prepares and verifies its runtime.
+If the installation can serve a search, the new runtime must answer one real
+search before your agents switch. If Daecore is turned off, nothing is indexed,
+a security alert blocks reads or a forget request is due, the update can finish
+without that search. The result names the reason. Follow the reported recovery
+action if the update fails or is interrupted.
 
 > [!IMPORTANT]
 > Upgrading the uv or pipx package alone does not update the runtime your agents

@@ -187,9 +187,15 @@ passage text remains to shorten. A note is shown whole or not at all.
 
 ### Recall pages
 
-Recall returns at most twenty results. When more ranked results met the
+Recall returns at most twenty results per page. When more ranked results met the
 relevance threshold, the reply carries `cursor`, and its `recall_limit_reached`
 notice counts them ("at least" when every ranked candidate qualified).
+
+When a device has time to rerank only part of the candidate list, the
+`ranking_partial` notice gives the number scored and the number available.
+Selection and paging use only the scored candidates in that case. If even
+the shorter pass cannot finish, `rerank_time_limited` means the results retain
+their first-stage order and their relevance is unconfirmed.
 
 - Sending the cursor back with the same arguments returns the next ones, ranked
   from 21 and each an excerpt. No search runs again.

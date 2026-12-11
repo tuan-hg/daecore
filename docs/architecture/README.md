@@ -174,8 +174,9 @@ and the model queue, and how long query embedding, search, reranking and its
 reply took. A recall also records how many forms of the question it searched.
 The times go into the call's record in `mcp_events.jsonl` and into a rolling
 window that `health` reports, with no query text. A file update records its own
-stages, from opening the index to writing the file's passages. Timings never
-change storage, ranking or which work is admitted.
+stages, from opening the index to writing the file's passages. These logs
+describe where the time went. During a search, the reranker separately measures
+its processing speed to [fit its work into the request](search.md#rerank-when-the-selected-profile-supports-it).
 
 **Dates.** Memory's origin rules choose its source-written or save time, and a
 file's and its passages' dates come from the bytes that were read. Readers carry

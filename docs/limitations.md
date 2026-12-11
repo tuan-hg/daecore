@@ -36,15 +36,16 @@ Search on the CPU can be much slower than on a fast GPU:
   speed, or keeps the first-stage (fusion) order when too little time remains.
 
 Not every GPU is faster than the CPU: some, often integrated ones, are slower.
-Setup times the GPU against the CPU and keeps the GPU only when searches run
-clearly faster; see
+Automatic setup switches to the GPU when it ranks passages clearly faster than
+the CPU. If a new timing cannot settle the comparison, setup keeps the same GPU
+profile if it was already serving, or uses the CPU. See
 [setup keeps the CPU](troubleshooting.md#setup-keeps-the-cpu-on-a-device-with-a-gpu).
 Daecore asks for a new timing when the GPU, its driver or its GPU runtime
 changes, but it cannot see every change that affects speed, such as a new Linux
 graphics stack or a laptop switching between two GPUs; after one, run
-`daecore setup --accelerator auto`. That command does not retry a GPU whose
-driver refused Daecore's models until it sees a new driver; to retry one
-sooner, choose it by name, such as `daecore setup --accelerator vulkan`.
+`daecore setup --accelerator auto`. After a driver refuses the models, automatic
+setup retries when it detects a different GPU, driver or GPU runtime. To retry
+sooner, choose the GPU mode by name, such as `daecore setup --accelerator vulkan`.
 Status sees a driver update only after Daecore restarts.
 
 Results can be unconfirmed:

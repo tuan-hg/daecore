@@ -75,8 +75,9 @@ earlier `rmcp` records. Another tool built on the same library also sends
 
 ## Devin's own memory
 
-Devin keeps memory only in its cloud agent, with no local copy or documented way
-to read it, so Daecore cannot sync it.
+Devin keeps Markdown notes in a memory drive. You can browse them under
+**Customize → Memory** in Devin. Daecore does not sync this drive. A connected
+Devin CLI agent can save directly to Daecore. See [Devin Memory and Dreaming](https://docs.devin.ai/product-guides/memory).
 
 ## Troubleshooting
 

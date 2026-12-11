@@ -2,8 +2,9 @@
 
 This reference covers what each command asks you to approve, and how to run it
 from a script. Daecore resolves the changes and checks that they can be applied
-before asking. Approval covers that resolved plan: if relevant files or choices
-change before it is applied, the command refuses and needs a new plan.
+before asking. Approval covers the changes shown. In a shared agent settings
+file, setup and uninstall preserve edits the agent saves to other entries
+after the review. A conflicting edit to Daecore's entry requires a fresh review.
 
 **On this page:** [Setup](#setup-and-unattended-runs) · [Edited host files](#edited-host-files) · [Workspaces](#workspace-changes-and-previews) · [Sources](#source-connections) · [Uninstall and purge](#uninstall-and-purge) · [Scripts](#scripts-and-results)
 
@@ -84,16 +85,18 @@ daecore setup --plan setup.yaml --yes
 - `--plan -` reads the plan from standard input. `--plan` and `--host` are
   alternative selectors.
 
-A plan file selects hosts; it does not authorize agent memory sync or change
-customized-file replacement rules. `--yes` approves the resolved changes from
-that selection, not later edits to the plan or host files.
+A plan file selects hosts. Agent memory sync needs separate consent, and the
+usual rules for customized files still apply. `--yes` approves the changes
+Daecore resolved from that selection.
 
 ### Inspection and completion
 
 `--check` and `--guide` apply no installation changes.
 `--check` reports current managed files with exit `0`, or drift with exit `1`.
 It and `--refresh-templates` can derive their targets from files Daecore already
-manages without a host selector. `--guide` prints setup guidance for any MCP host.
+manages without a host selector. `--guide` prints connection instructions for
+hosts that can run a local MCP server. Use `--guide` or `--accelerator MODE`
+without `--yes`.
 If the Windows installation cannot supply its connection command, the guide
 prints the cause and troubleshooting instructions and exits with code `1`.
 
@@ -226,8 +229,8 @@ installation data.
   progress.
 - After an interrupted removal, follow the recovery action `daecore status` or
   `daecore doctor` reports. Do not delete the journal or force-clear the block.
-- A completed purge keeps blocking automatic starts until a new approved setup
-  rebuilds and verifies Daecore.
+- Both ordinary uninstall and purge block automatic starts. Run `daecore setup`
+  to install again. Ordinary uninstall keeps memory for that setup.
 
 ## Scripts and results
 

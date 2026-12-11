@@ -9,17 +9,17 @@ them.
 | You need | Details |
 |---|---|
 | Windows 11 x64, macOS on Apple silicon, or Linux x64 | The tested systems. Setup on Linux needs a desktop keyring; [platform limits](limitations.md#tested-systems-and-operating-conditions) has the details. |
-| Python `>=3.12` | Only for the `daecore` command, and uv can fetch it. Setup then fetches the Python Daecore runs on, `>=3.14,<3.15`, into a private folder and changes nothing else. |
+| Python `>=3.12` | The `daecore` command needs Python 3.12 or newer, which uv can fetch. Setup manages its own Python for the compiled core, which requires `>=3.14,<3.15`. |
 | uv, or pipx 1.12 or later | One tool installer. Step 1 installs uv if you have neither. |
 | Local storage | Daecore's folder must sit outside cloud-sync folders and network drives, with room for runtime packages, models, indexes and backups; see [measured download and disk sizes](../README.md#what-to-expect). |
 | Internet access | For package and model downloads during setup and some updates. |
-| An MCP-compatible agent | Such as Claude Code or Codex; see the [supported agents](integrations/README.md#hosts). The command line also works on its own. |
+| An agent that can start a local MCP server | Needed to use the tools from an agent such as Claude Code or Codex. The command line also works on its own. See the [host guides](integrations/README.md#hosts). |
 
-Setup picks how the models run: CUDA on NVIDIA GPUs, Vulkan on AMD and Intel
-GPUs, Metal on Apple silicon, otherwise the CPU. With a GPU, setup times it
-against the CPU and keeps it only when searches run clearly faster. Search on
-the CPU still works, and on a slow machine reranks fewer results to answer in
-time; see [limitations](limitations.md#retrieval-and-models).
+Automatic setup times search ranking on the CPU and an eligible GPU. It can
+switch to CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, or Metal on Apple
+silicon when the GPU is clearly faster. Search also runs on the CPU.
+[Retrieval limits](limitations.md#retrieval-and-models) explain what happens
+when a search has too little time to rank every candidate.
 
 Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies.
 
@@ -122,8 +122,8 @@ that the service is ready. On the way it asks two separate questions:
 The first run includes the downloads and model checks; later starts reuse the
 prepared files.
 
-**You should see** **Ready on this device**, followed by the profile setup
-verified, such as `CUDA verified`. If it says **Set up in part** or **Setup
+**You should see** **Ready on this device**. Captured output also names the
+verified profile, such as `CUDA verified`. If it says **Set up in part** or **Setup
 did not finish**, follow the step it names, usually on a line that starts
 with `fix:`. Finished steps are kept, and the next setup continues from them;
 cancelling keeps them too.

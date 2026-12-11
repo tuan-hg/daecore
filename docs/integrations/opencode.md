@@ -51,7 +51,9 @@ documents `mcp.servers` instead and still reads the earlier layout.
 
 ## OpenCode's own memory
 
-OpenCode has no built-in memory, so there is nothing for Daecore to sync.
+OpenCode's optional home memory keeps files across local sessions. Daecore
+does not sync those files. A connected OpenCode agent can save memories
+directly to Daecore. See [OpenCode's home memory implementation](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/plugin/home-memory.ts).
 
 ## Troubleshooting
 

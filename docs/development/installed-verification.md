@@ -25,10 +25,10 @@ a receipt of what it proved. For source tests, see [tests](tests.md).
 2. On a development machine, run the verifier through pytest, so the run stays
    inside pytest's isolation. Set `DAECORE_QUALIFY_INSTALLED` to the verifier's
    arguments as a JSON list, including `--receipt`, and run the qualification
-   test alone. Until the core is published, name its wheel too:
+   test alone. This example uses Daecore's published core:
 
    ```text
-   DAECORE_QUALIFY_INSTALLED='["--profile", "quick", "--dependency-wheel", "<core wheel>", "--receipt", "dist/quick-receipt.json"]' python -m pytest -p no:xdist tests/packaging/test_installed_qualification.py
+   DAECORE_QUALIFY_INSTALLED='["--profile", "quick", "--receipt", "dist/quick-receipt.json"]' python -m pytest -p no:xdist tests/packaging/test_installed_qualification.py
    ```
 
    The test passes only when the verifier does. Without the variable it is
@@ -95,7 +95,7 @@ can reuse the verified files. Quick skips the document index build.
 The receipt records the installer and the actual tool interpreter, and refuses
 an interpreter that does not match `--python-version`. Use
 `--python-version 3.14` to exercise automatic Python selection and
-installation. For an unpublished build, pass the core wheel with
+installation. To check an unpublished core, pass its wheel with
 `--dependency-wheel`. Build that wheel for CPython 3.14 on the system under
 test: the managed runtime installs it, whatever version the tool interpreter is.
 

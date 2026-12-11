@@ -2,7 +2,7 @@
 
 Each diagram is a hand-placed set of boxes on a column grid and the arrows between
 them, so its layout stays as designed. Pages embed both files in a <picture> that
-follows the reader's theme, with the alt text defined here. Run with any Python 3:
+follows the reader's theme, with the alt text defined here. Run with the development Python:
 
     python tools/render_doc_diagrams.py          # write assets/diagrams/
     python tools/render_doc_diagrams.py --check  # fail if a file is out of date
@@ -201,14 +201,14 @@ def diagrams() -> list[Diagram]:
     search = Diagram(
         'search', 'docs/architecture/search.md',
         f'A question is scoped to the workspace documents and all memory, searched by meaning and by words, '
-        f'fused into one order of up to {pool} candidates and reranked when a reranker is serving. With calibrated '
-        f'scores, the results at {useful}% or higher are kept, {floor} to {ceiling}; without, up to {unconfirmed} '
-        f'return marked unconfirmed.')
+        f'fused into one order of up to {pool} candidates. The reranker scores the full list or a shorter prefix '
+        f'when time allows. With calibrated scores, results at {useful}% or higher are kept, up to {ceiling}, '
+        f'with a minimum of {floor} when available. Without usable scores, up to {unconfirmed} return unconfirmed.')
     search.node('q', 0, 1, ['Question', 'workspace files', '+ all memory'], 'end')
     search.node('meaning', 1, 0.25, ['Meaning search', 'query embedding'])
     search.node('words', 1, 1.75, ['Word search', 'keyword index'])
     search.node('fusion', 2, 1, ['Fusion', 'one shared order,', f'up to {pool} candidates'])
-    search.node('rerank', 3, 1, ['Rerank', 'when a reranker', 'is serving'])
+    search.node('rerank', 3, 1, ['Rerank', 'all or the top part', 'when time allows'])
     search.node('keep', 4, 0.25, [f'Keep if ≥ {useful}%', 'likely to be useful,', f'{floor} to {ceiling} results'],
                 'accent')
     search.node('fallback', 4, 1.75, [f'Return up to {unconfirmed}', 'no usable scores,', 'marked unconfirmed'],
@@ -421,16 +421,16 @@ def diagrams() -> list[Diagram]:
 
     updating = Diagram(
         'updating', 'docs/usage.md',
-        'daecore update prepares a new managed runtime from the newest release, verifies it and tries one real '
-        'search on it. Only if that works do your agents switch to the new version; otherwise the old version keeps '
-        'running with its data unchanged.')
+        'Daecore prepares and verifies the new runtime. It tests a real search when the installation can serve '
+        'one and records the reason for a skip. A successful check allows the switch. A failed check keeps '
+        'the previous version.')
     updating.box = 150
     updating.node('update', 0, 0.5, ['Update', '`daecore update`'], 'end')
     updating.node('prepare', 1, 0.5, ['Prepare', 'a new runtime from', 'the newest release'])
     updating.node('verify', 2, 0.5, ['Verify', 'the new runtime'])
-    updating.node('test', 3, 0.5, ['Test search', 'one real search', 'on the new version'], 'accent')
+    updating.node('test', 3, 0.5, ['Check search', 'run a search or', 'record why skipped'], 'accent')
     updating.node('switch', 4, 0.5, ['Switch', 'agents use the', 'new version'], 'end')
-    updating.node('keep', 3, 2, ['Keep the old one', 'still running,', 'data unchanged'], 'quiet')
+    updating.node('keep', 3, 2, ['Keep the old one', 'previous runtime', 'stays selected'], 'quiet')
     updating.edge('update', 'prepare').edge('prepare', 'verify').edge('verify', 'test').edge('test', 'switch')
     updating.edge('test', 'keep', 'if it fails', 'down')
 

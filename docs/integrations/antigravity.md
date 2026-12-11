@@ -38,8 +38,9 @@ servers, comments and unrelated settings are kept.
 
 ## Antigravity's own memory
 
-Antigravity keeps Knowledge Items in a local format it does not document, so
-Daecore cannot sync them yet.
+Antigravity's `/context` command lists the Knowledge files loaded for the
+session. Daecore does not sync those files. A connected agent can save to
+Daecore directly. See [Antigravity's context command](https://www.antigravity.google/docs/cli/commands/context).
 
 ## Troubleshooting
 

@@ -62,10 +62,10 @@ behind.
 
 ## Guards that keep the suite lean
 
-`tests/architecture/test_hygiene_ratchets.py` fails when:
+`tests/architecture/test_hygiene_ratchets.py` warns when a test module exceeds
+1,200 lines or grows beyond a recorded larger size. Review whether the tests
+still belong together. The following conditions fail the check:
 
-- an ordinary test module grows past the size limit that guard sets. Older
-  oversized modules may only hold or shrink until their subsystem splits them;
 - a test directory maps to neither a production package nor a named
   infrastructure role;
 - tests that read source text spread to new files;
@@ -142,8 +142,8 @@ lists. While you work, each of these should finish without a failure:
    environment variable or MCP tool, regenerate its reference with the matching
    `scripts/gen_*_doc.py` and confirm it with `--check`.
 
-Then, once before every push to `main`, run the check that matches the hosted
-run, on the commit you will push:
+Each push to `main` runs the full suite in CI. To reproduce preflight and the
+full suite locally for a particular commit, run:
 
 ```text
 python scripts/prepush.py --basetemp <dir>
@@ -157,9 +157,8 @@ lock check, and the policy and release-structure tests. `actionlint` and
 `gitleaks` must be installed at the releases CI uses (see [dependency updates](dependencies.md)),
 and so must ShellCheck, which `actionlint` needs to check the workflows' shell
 steps as the hosted runner does. When every preflight check passes, it runs the whole
-suite, about half an hour. It stops with its own exit status when a test fails
-in the suite and passes alone: a hosted run would stay green and only warn about
-that flaky test.
+suite. Exit status `3` means a test failed in the suite and passed alone.
+The hosted run reports that flaky test as a warning.
 
 ### Full-suite runs
 
@@ -178,9 +177,9 @@ redirected logs.
 
 ## Continuous integration
 
-Hosted runners prove what a developer machine cannot. The full suite is the
-developer's check before a push, so a hosted run confirms a result rather than
-discovering it. CI runs it again on every push.
+The hosted `tests` workflow runs the full suite on Windows, Linux and macOS
+for every push to `main`. The local checks above give contributors earlier
+feedback on the paths their change affects.
 
 **Every push to `main`, ordinary pull request, Monday and manual run:**
 
@@ -199,15 +198,14 @@ discovering it. CI runs it again on every push.
 - The whole suite on Windows, Linux and macOS with Python 3.14, the Python the
   runtime uses, through `scripts/run_full_suite.py`. On each system its main
   phase is split by test file across four machines
-  (`--phases main --shard K/4`), and the `perf` phase runs on a fifth. A system
-  joins once its whole suite has passed twice in a row on a hosted runner.
+  (`--phases main --shard K/4`), and the `perf` phase runs on a fifth.
 - The one-line installers, `install.sh` on Linux and macOS and `install.ps1` on
   Windows, each run for a new account with no uv: the installer installs uv,
   then Daecore, and a new terminal finds the `daecore` command. `install.ps1`
   runs in Windows PowerShell and in PowerShell 7, under Windows 11's default
-  execution policy (`Restricted`), as the README's command runs it. GitHub serves
-  the scripts from `main`, and they install the newest Daecore on PyPI, so this
-  check proves what a user's run does rather than this commit's build.
+  execution policy (`Restricted`), as the README's command runs it. CI runs the
+  scripts from the checkout. They install the newest Daecore on PyPI. The wheel
+  install checks above exercise the package built from this commit.
 
 **Which compiled core the jobs install** depends on whether the commit's core
 is a released one. `python scripts/lock_runtime.py --core-state` prints the
@@ -242,17 +240,19 @@ verification before merge:
 - workflow changes, mixed changes and unknown packages;
 - a change whose evidence is missing or ambiguous.
 
-**A release candidate**, when a `v<version>` or `core-v<version>` GitHub release
-is published as a pre-release: once its commit has passed `ci-gate`, the build
-is made once and kept for 90 days, and the install checks that every push runs
-exercise that build. A Windows machine then runs the release profile of
-[installed verification](installed-verification.md#full-release-lifecycle) on
-those exact files. Every file is uploaded to TestPyPI and read back by
-digest. Converting the pre-release into a release publishes exactly those files
-to PyPI and reads them back; that conversion is the human step before anything
-is public. Each upload runs in an environment that accepts only its own release
-tags, and the compiled core is published before the package that requires it.
-[Releasing](releasing.md) has the steps.
+**A GitHub pre-release** requires a passing `ci-gate` for its commit. The
+workflow builds the tagged files once and keeps them for 90 days.
+
+- A Daecore tag (`v<version>`) runs the wheel install matrix and the Windows
+  [installed release checks](installed-verification.md#full-release-lifecycle)
+  on the tagged build.
+- A core tag (`core-v<version>`) checks its three platform wheels and source
+  archive, then installs and exercises the tagged Linux wheel.
+
+Both workflows upload the checked files to TestPyPI and read them back by
+digest. For a stable version, converting the pre-release into a release
+publishes those same files to PyPI and verifies them there. Publish the core
+before the Daecore version that requires it. [Releasing](releasing.md) has the steps.
 
 **A test that fails in a hosted run** is run once more, alone, in its own
 process, by the entry point every hosted pytest job uses

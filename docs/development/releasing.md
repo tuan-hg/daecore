@@ -69,8 +69,7 @@ environment from [CONTRIBUTING.md](../../CONTRIBUTING.md) active.
 ### 1. Prepare the commit
 
 1. Set the version in `src/daecore/_version.py`.
-2. Build the changelog entry from the notes in `changelog.d/`. 0.3.0 has a
-   hand-written entry, so skip this step for it.
+2. Build the changelog entry from the notes in `changelog.d/`.
 
    ```text
    towncrier build --yes --version "$(python -m hatchling version)"
@@ -156,7 +155,7 @@ gh release create v<version> --target <commit> --prerelease --title "Daecore <ve
 
 The `publish` run checks the gate again, then runs the install checks that
 every push runs, on the tagged build and with the core `core.lock` names, on
-every supported system and Python version. On a Windows machine it also runs
+each tested system and launcher Python version. On a Windows machine it also runs
 the release profile of [installed verification](installed-verification.md#full-release-lifecycle)
 on those exact files: setup, use, update, backup and restore, recovery and
 uninstall. Then it rehearses on TestPyPI. Continue when it succeeds.

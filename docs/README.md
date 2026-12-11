@@ -4,6 +4,11 @@ New to Daecore? Start with the [quickstart](quickstart.md). When a command
 reports a problem, it names the next step, usually on a line that starts with
 `fix:`; [troubleshooting](troubleshooting.md) covers the rest.
 
+These pages on `main` can describe changes ahead of the published package.
+For a particular installation, choose its version tag in GitHub's branch menu
+and open `docs/` at that tag. The [release notes](https://github.com/tuan-hg/daecore/releases)
+list the published versions.
+
 ## Get started
 
 - [Quickstart](quickstart.md): install, connect an agent and check a first memory.

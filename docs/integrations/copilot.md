@@ -56,10 +56,11 @@ adds two more:
 
 ## Copilot's own memory
 
-Copilot keeps its memory on GitHub's servers, plus local files in VS Code.
-Daecore cannot sync either: GitHub offers no way to read the server copy, and
-VS Code's files have no documented location. Agents in Copilot can still save
-to Daecore directly.
+Copilot can store repository facts and personal preferences on GitHub. VS Code
+also offers local memory, including an experimental option to store repository
+facts in the working tree. Daecore does not sync these stores. A connected
+Copilot agent can save to Daecore directly. See [Copilot Memory](https://docs.github.com/en/copilot/concepts/prompting-and-context/copilot-memory)
+and [memory in VS Code](https://code.visualstudio.com/docs/agents/run/memory).
 
 ## Troubleshooting
 

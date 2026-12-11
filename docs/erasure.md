@@ -97,17 +97,24 @@ Run the same command without `--dry-run` to review its current impact and answer
 unattended use requires `--yes`; JSON never implies approval. Scheduling fixes the exact memories it will erase; it does
 not add new filter matches or newer replacements during the wait.
 
+The scheduling confirmation shows the request ID, when erasure can begin and
+the command to undo it.
+
 ## 3. Check or cancel a pending request
 
 ```text
 daecore forget status
-daecore forget status REQUEST_ID
+```
+
+To check one request, run `daecore forget status REQUEST_ID`. To cancel it while
+it is still pending, use its ID from the status screen:
+
+```text
 daecore forget undo REQUEST_ID
 ```
 
-The screen ends with the request's ID, its scheduled execution time and the undo
-command. Screens show the start of each ID, and any start that only one request has
-works in place of the full ID.
+You can use the short ID shown on screen or any prefix that identifies one
+request.
 
 - Execution can start later than scheduled if Daecore is unavailable.
 - Undo works only while the request is pending; once execution starts, retries
