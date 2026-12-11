@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,23 @@ from daecore.subprocesses import no_window_kwargs, python_command
 
 PROBE_TIMEOUT_SECONDS = 120.0
 _OUTPUT_LIMIT = 64 * 1024
+_TERMINAL_ESCAPE = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]')
+_UTF16_RUN = re.compile(rb'(?:[^\x00]\x00){2,}')
+
+
+def _readable(raw: bytes) -> str:
+    """A probe stream as plain text.
+
+    On Windows ONNX Runtime writes its log as UTF-16LE in terminal colours, between Python's own UTF-8
+    lines: each run of NUL-interleaved bytes reads as UTF-16LE, the rest as UTF-8, and colour codes go.
+    """
+    parts, end = [], 0
+    for run in _UTF16_RUN.finditer(raw):
+        parts += [raw[end:run.start()].decode('utf-8', errors='replace'),
+                  run.group().decode('utf-16-le', errors='replace')]
+        end = run.end()
+    parts.append(raw[end:].decode('utf-8', errors='replace'))
+    return _TERMINAL_ESCAPE.sub('', ''.join(parts).replace('\x00', ''))
 
 
 def run_python_probe(script: str, *, arguments=(), python: str | None = None):
@@ -90,11 +108,12 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
             raise failure from cleanup_fault
         output = []
         for stream in (stdout, stderr):
-            stream.seek(0)
-            raw = stream.read(_OUTPUT_LIMIT + 1)
-            if len(raw) > _OUTPUT_LIMIT:
+            size = stream.seek(0, os.SEEK_END)
+            if size > _OUTPUT_LIMIT and stream is stdout:
                 raise RuntimeError('native probe output exceeded its diagnostic limit')
-            output.append(raw.decode('utf-8', errors='replace'))
+            # A long log keeps its end, where a failure names its cause.
+            stream.seek(max(0, size - _OUTPUT_LIMIT))
+            output.append(_readable(stream.read(_OUTPUT_LIMIT)))
         if process.returncode == 1:
             try:
                 payload = json.loads(output[0])

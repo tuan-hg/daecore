@@ -330,7 +330,9 @@ def verify_runtime_provider(
         "    with contextlib.redirect_stdout(sys.stderr):",
         "        preload(directory='')",
         "options = ort.SessionOptions()",
-        "if target_provider != 'CPUExecutionProvider':",
+        # The runtime's session_arguments turns CPU fallback off for a WebGPU route itself; ONNX Runtime
+        # warns when a key is set twice.
+        "if target_provider == 'CUDAExecutionProvider':",
         "    options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')",
         "session_kwargs = arguments([target_provider], options=options)",
         "with MODEL_SCHEDULER.hold(provider=target_provider, operation='runtime verification'):",
@@ -358,7 +360,27 @@ def verify_runtime_provider(
         return False, str(exc)
     if verified.returncode == 0:
         return True, ""
-    return False, (verified.stderr or verified.stdout).strip()[:500]
+    return False, _failure_cause(verified.stderr or verified.stdout)
+
+
+# Words that mark the lines saying why a native check failed, among a runtime's ordinary log lines.
+_CAUSE_MARKERS = ('error', 'fail', 'disable', 'not supported', 'unsupported', 'refuse', 'no supported')
+_CAUSE_LIMIT = 500
+
+
+def _failure_cause(output: str) -> str:
+    """The lines of a failed check's output that say why, ending with its last, within the detail limit.
+
+    A native failure names its cause at the end of the output, after the runtime's own log lines.
+    """
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    causes = [line for line in lines if any(marker in line.casefold() for marker in _CAUSE_MARKERS)] or lines
+    kept: list[str] = []
+    for line in reversed(causes):
+        if kept and len('; '.join([line, *kept])) > _CAUSE_LIMIT:
+            break
+        kept.insert(0, line)
+    return '; '.join(kept)[-_CAUSE_LIMIT:]
 
 
 def ensure_runtime_provider(

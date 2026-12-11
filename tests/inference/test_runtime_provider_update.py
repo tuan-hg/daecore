@@ -124,6 +124,26 @@ def test_provider_verifier_checks_version_and_disables_cpu_fallback():
     assert "assert selected == target_provider" in script
 
 
+# How ONNX Runtime refused an Intel GPU on an old driver, below a run of its ordinary log lines.
+_DAWN_REFUSAL = ('[W:onnxruntime:Default, webgpu_context.cc:1 Init] Warning: Disable Intel Vulkan adapter on Windows '
+                 'driver version 101.1340. See https://crbug.com/1338622.')
+_NO_ADAPTER = ('onnxruntime.capi.onnxruntime_pybind11_state.Fail: [ONNXRuntimeError] : 1 : FAIL : '
+               'Failed to get a WebGPU adapter: No supported adapters')
+
+
+def test_a_failed_provider_check_reports_the_cause_its_output_ends_with():
+    log = '\n'.join(f'[I:onnxruntime:Default, env.cc:{n}] Creating and using per session threadpools' for n in range(20))
+    stderr = (f'{log}\n{_DAWN_REFUSAL}\nTraceback (most recent call last):\n'
+              f'  File "<string>", line 40, in <module>\n{_NO_ADAPTER}\n')
+    failed = SimpleNamespace(returncode=1, stdout='', stderr=stderr)
+    with mock.patch.object(probe, 'run_python_probe', return_value=failed):
+        verified, detail = accelerator.verify_runtime_provider(accelerator.runtime_install_plan('vulkan'))
+    assert verified is False
+    assert 'Disable Intel Vulkan adapter on Windows driver version 101.1340' in detail
+    assert detail.endswith('Failed to get a WebGPU adapter: No supported adapters')
+    assert 'threadpools' not in detail and len(detail) <= 500
+
+
 HELPERS = ('available_provider_names', 'session_arguments')
 
 
@@ -174,9 +194,15 @@ def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, m
     monkeypatch.setitem(sys.modules, 'onnxruntime.datasets', SimpleNamespace(get_example=lambda _: 'sigmoid.onnx'))
     monkeypatch.setattr(importlib.metadata, 'version', lambda name: hardware.WEBGPU_PLUGIN_VERSION
                         if name == 'onnxruntime-ep-webgpu' else hardware.ONNX_RUNTIME_VERSION)
+    def session_arguments(providers, *, options=None):
+        # As the runtime's own helper does (test_vulkan): a WebGPU-only route turns CPU fallback off itself.
+        if providers == [hardware.WEBGPU_PROVIDER]:
+            options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')
+        return {'sess_options': options, 'route': providers}
+
     helpers = {
         'available_provider_names': lambda: (plan.provider, *offered, 'CPUExecutionProvider'),
-        'session_arguments': lambda providers, *, options=None: {'sess_options': options, 'route': providers},
+        'session_arguments': session_arguments,
     }
     for name, export in zip(('accelerator', 'providers'), HELPERS, strict=True):
         module = ModuleType(f'daecore.inference.{name}')
@@ -192,6 +218,8 @@ def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, m
         exec(script, {})
         assert native_calls == [{'sess_options': options, 'route': [plan.provider]}]
         # CUDA loads the NVIDIA wheels' libraries first; an accelerated session may not fall back to CPU.
+        # The option is set exactly once: ONNX Runtime warns when a key is set twice, and that warning
+        # once filled the whole failure detail.
         assert preloaded == ([{'directory': ''}] if mode == 'cuda' else [])
         assert config == ([] if mode == 'cpu' else [('session.disable_cpu_ep_fallback', '1')])
 

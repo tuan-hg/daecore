@@ -32,6 +32,31 @@ def test_probe_runs_in_the_selected_python_environment(monkeypatch):
     assert result.stdout.splitlines() == [sys.prefix, 'verified · café']
 
 
+def test_probe_reads_onnx_runtimes_wide_coloured_log_as_plain_text():
+    # On Windows ONNX Runtime logs in UTF-16LE with terminal colours, between Python's own UTF-8 lines.
+    result = probe.run_python_probe(
+        'import sys\n'
+        'sys.stderr.write("python line\\n")\n'
+        'sys.stderr.flush()\n'
+        'sys.stderr.buffer.write("\\x1b[0;93mWarning: Disable Intel Vulkan adapter\\x1b[m\\n".encode("utf-16-le"))\n'
+        'sys.stderr.flush()\n'
+    )
+    assert result.returncode == 0
+    assert result.stderr.splitlines() == ['python line', 'Warning: Disable Intel Vulkan adapter']
+
+
+def test_probe_reads_a_localized_wide_log_and_keeps_the_end_of_a_long_one():
+    # A log past the diagnostic limit keeps its end, where a failure names its cause.
+    result = probe.run_python_probe(
+        'import sys\n'
+        'sys.stderr.buffer.write(("runtime log line " * 5000 + "\\n").encode())\n'
+        'sys.stderr.buffer.write("pilote refus\u00e9\\n".encode("utf-16-le"))\n'
+        'sys.stderr.flush()\n'
+    )
+    assert result.returncode == 0
+    assert result.stderr.splitlines()[-1] == 'pilote refus\u00e9'
+
+
 @pytest.mark.parametrize('reserve', [0, 2])
 def test_probe_inherits_gpu_reserve_for_capacity_and_admission(monkeypatch, reserve):
     import json
