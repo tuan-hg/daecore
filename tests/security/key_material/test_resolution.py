@@ -291,6 +291,23 @@ class TestValidateMaster:
         with pytest.raises(km.KeyMaterialUnavailableError, match='rejected'):
             km.validate_master(b'\x77' * 32)
 
+    @pytest.mark.parametrize('external', [False, True])
+    def test_frozen_index_is_never_opened_as_key_evidence(self, isolated_home, tmp_path, external):
+        from daecore.storage.database import open_encrypted_db
+
+        folder = tmp_path / 'external' if external else isolated_home
+        folder.mkdir(exist_ok=True)
+        base = folder / 'index.db'
+        frozen = folder / ('index.db.gen-0002.quarantined-' + 'a' * 32)
+        master = bytes(range(32))
+        db = open_encrypted_db(frozen, km.derive_index_key(master))
+        db.execute('CREATE TABLE probe (value INTEGER)')
+        db.commit()
+        db.close()
+        before = set(folder.iterdir())
+        km.validate_master(master, config=SimpleNamespace(index_path=base), home=isolated_home)
+        assert set(folder.iterdir()) == before
+
     def test_validation_creates_no_files(self, isolated_home):
         before = sorted(p.name for p in isolated_home.iterdir())
 

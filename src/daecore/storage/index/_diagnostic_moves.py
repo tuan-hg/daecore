@@ -1,6 +1,7 @@
 """Move owned failed-index families and retain their compact failure evidence."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from daecore.operation_files import WorkError
@@ -120,16 +121,41 @@ def source_blocker(base: Path, source: Path) -> str | None:
     return 'An unfinished diagnostic move still owns this generation family.'
 
 
+def _empty_wal_index(path: Path, size: int) -> bool:
+    """Recognize SQLite's initialized shared-memory index for an empty log without opening the database."""
+    from daecore.file_read import read_bounded_regular
+
+    if size != 32768:
+        return False
+    data = read_bounded_regular(path, max_bytes=32768)
+    # sqlite.org/walformat.html: duplicated 48-byte headers, no committed frames or page mappings.
+    return (len(data) == 32768 and data[:48] == data[48:96]
+            and int.from_bytes(data[:4], sys.byteorder) == 3007000 and data[12] == 1
+            and data[16:20] == bytes(4) and not any(data[136:]))
+
+
 def owned_members(record: Diagnostic):
     present = []
     expected_members = dict(record.members)
-    for suffix in _SUFFIXES:
-        path = Path(str(record.primary) + suffix)
+    current = {Path(str(record.primary) + suffix): file_identity(Path(str(record.primary) + suffix))
+               for suffix in _SUFFIXES}
+    primary_matches = current[record.primary] == expected_members[record.primary]
+    wal = Path(str(record.primary) + '-wal')
+    original_wal = expected_members.get(wal)
+    current_wal = current[wal]
+    empty_log = (original_wal is None or original_wal[2] == 0) and (current_wal is None or current_wal[2] == 0)
+    has_bookkeeping = False
+    for path, identity in current.items():
         expected = expected_members.get(path)
-        identity = file_identity(path)
         if identity is None:
             continue
         if identity != expected:
-            raise WorkError(f'diagnostic member changed; preserve the whole family for review: {path}')
-        present.append((path, expected[2]))
+            bookkeeping = primary_matches and empty_log and (
+                path == wal or path == Path(str(record.primary) + '-shm') and _empty_wal_index(path, identity[2]))
+            if not bookkeeping:
+                raise WorkError(f'diagnostic member changed; preserve the whole family for review: {path}')
+            has_bookkeeping = True
+        present.append((path, identity[2]))
+    if has_bookkeeping and any(file_identity(path) != observed for path, observed in current.items()):
+        raise WorkError('diagnostic family changed during inspection; preserve it for review')
     return tuple(present)

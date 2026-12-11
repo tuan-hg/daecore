@@ -540,8 +540,7 @@ def observe(base: Path, budget):
             cleanup='retained' if removed or blocker else 'eligible',
             blockers=(blocker,) if blocker and attention else (),
             next_action=next_action,
-            members=() if removed else (*tuple(str(member) for member, _identity in record.members if member != path),
-                                        str(record.path)),
+            members=() if removed else (str(path) + '-wal', str(path) + '-shm', str(record.path)),
         )
 
 

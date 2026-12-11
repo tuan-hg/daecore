@@ -313,50 +313,30 @@ def _ciphertext_witnesses(
             add(state, _TRANSFER_DOMAIN)
     except OSError as exc:
         raise KeyMaterialUnavailableError(f'cannot inspect transfer ciphertext under {home}: {exc}') from exc
+    from daecore.storage.index.diagnostics import source_blocker
+    from daecore.storage.index.pointer import catalog_paths, logical_index_base
+
+    def add_generations(folder: Path, pattern: str) -> None:
+        for path in sorted(file_probe.path_glob(folder, pattern), reverse=True):
+            base = logical_index_base(path)
+            if base != path and source_blocker(base, path) is None:
+                add(path, _INDEX_DOMAIN)
+
     try:
-        generations = sorted(file_probe.path_glob(home, '*.gen-*'), reverse=True)
-    except OSError as exc:
-        raise KeyMaterialUnavailableError(
-            f'cannot enumerate encrypted index generations under {home}: {exc}'
-        ) from exc
-    for generation in generations:
-        # The glob also catches a generation's journal sidecars, which sort
-        # ahead of the database itself. They are another connection's working
-        # state, not something to open.
-        if generation.name.endswith(('-wal', '-shm')):
-            continue
-        add(generation, _INDEX_DOMAIN)
-
-    from daecore.storage.index.pointer import catalog_paths
-
-    # Payload catalogs remain ciphertext witnesses even when recovery has
-    # removed a rejected descriptor before rebuilding its generation pointer.
-    for catalog in catalog_paths(home / 'index.db'):
-        add(catalog, _INDEX_DOMAIN)
-
-    index_path = getattr(config, 'index_path', None)
-    if index_path is not None:
-        base = Path(index_path)
-        try:
-            for catalog in catalog_paths(base):
-                add(catalog, _INDEX_DOMAIN)
-            # Key proof is below serving-topology validation. A missing or
-            # damaged generation pointer is exactly what a cold rebuild must
-            # be able to repair; making key resolution traverse that pointer
-            # wedges the repair before it can start. Inspect the encrypted
-            # database files themselves and let the index owner validate the
-            # pointer separately.
+        add_generations(home, '*.gen-*')
+        for catalog in catalog_paths(home / 'index.db'):
+            add(catalog, _INDEX_DOMAIN)
+        index_path = getattr(config, 'index_path', None)
+        if index_path is not None:
+            base = Path(index_path)
+            # A broken pointer must not prevent proving the key for a cold rebuild.
             add(base, _INDEX_DOMAIN)
-            for generation in sorted(
-                file_probe.path_glob(base.parent, base.name + '.gen-*'), reverse=True,
-            ):
-                if generation.name.endswith(('-wal', '-shm')):
-                    continue
-                add(generation, _INDEX_DOMAIN)
-        except OSError as exc:
-            raise KeyMaterialUnavailableError(
-                f'cannot inspect configured encrypted index {base}: {exc}'
-            ) from exc
+            if base != home / 'index.db':
+                add_generations(base.parent, base.name + '.gen-*')
+                for catalog in catalog_paths(base):
+                    add(catalog, _INDEX_DOMAIN)
+    except OSError as exc:
+        raise KeyMaterialUnavailableError(f'cannot inspect encrypted index files: {exc}') from exc
     return found
 
 
@@ -652,7 +632,6 @@ def _current_provider_candidates(
     root: Path, home_id: str, config=None,
 ) -> list[tuple[ProviderId, bytes]]:
     """Durable material from an interrupted run of the current bootstrap."""
-    witnesses = _ciphertext_witnesses(root, config)
     candidates: list[tuple[ProviderId, bytes]] = []
     for provider in provisioning_order():
         module = adapter(provider)
@@ -662,7 +641,7 @@ def _current_provider_candidates(
         if candidate is None or len(candidate) != MASTER_KEY_BYTES:
             continue
         material = bytes(candidate)
-        if not witnesses or _proves_ciphertext(root, material, config):
+        if _proves_ciphertext(root, material, config):
             candidates.append((provider, material))
     return candidates
 

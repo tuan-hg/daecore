@@ -287,7 +287,7 @@ def test_failed_sidecar_removal_retains_primary_and_other_families_progress(tmp_
     assert diagnostics.record_for_primary(base, blocked.primary).value['state'] == 'removed'
 
 
-@pytest.mark.parametrize('fault', ['unsupported', 'malformed', 'changed-member', 'unexpected-sidecar'])
+@pytest.mark.parametrize('fault', ['unsupported', 'malformed', 'changed-member', 'unexpected-sidecar', 'unknown-shm'])
 def test_uncertain_ownership_preserves_family_but_not_unrelated_cleanup(tmp_path, fault):
     base = tmp_path / 'index.db'
     protected = write_diagnostic(base)
@@ -299,11 +299,51 @@ def test_uncertain_ownership_preserves_family_but_not_unrelated_cleanup(tmp_path
         protected.path.write_bytes(b'{')
     elif fault == 'changed-member':
         protected.primary.write_bytes(b'unknown changed bytes')
+    elif fault == 'unknown-shm':
+        Path(str(protected.primary) + '-shm').write_bytes(bytes(32768))
     else:
         Path(str(protected.primary) + '-wal').write_bytes(b'unknown journal')
     report = _cleanup(tmp_path)
     assert protected.primary.exists() and not independent.primary.exists()
     assert report['retained'] > 0
+
+
+def test_a_quarantine_log_that_grows_during_inspection_is_preserved(tmp_path, monkeypatch):
+    from daecore.operation_files import WorkError
+
+    record = write_diagnostic(tmp_path / 'index.db')
+    wal = Path(str(record.primary) + '-wal')
+    wal.touch()
+    lstat = Path.lstat
+
+    def stat_then_append(path):
+        value = lstat(path)
+        if path == wal and value.st_size == 0:
+            wal.write_bytes(b'new log data')
+        return value
+
+    monkeypatch.setattr(Path, 'lstat', stat_then_append)
+    with pytest.raises(WorkError, match='changed'):
+        diagnostics.eligible_members(record)
+    assert record.primary.exists() and wal.read_bytes() == b'new log data'
+
+
+def test_old_read_only_sqlite_companions_retire_with_the_verified_family(tmp_path):
+    import sqlite3
+
+    base = tmp_path / 'index.db'
+    record = write_diagnostic(base)
+    sample = tmp_path / 'sample.db'
+    with closing(sqlite3.connect(sample)) as conn:
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('CREATE TABLE probe (value INTEGER)')
+        conn.commit()
+    with closing(sqlite3.connect(sample.as_uri() + '?mode=ro', uri=True)) as reader:
+        reader.execute('SELECT * FROM probe').fetchall()
+        for suffix in ('-wal', '-shm'):
+            Path(str(record.primary) + suffix).write_bytes(Path(str(sample) + suffix).read_bytes())
+    assert _cleanup(tmp_path)['deleted'] == 3
+    assert diagnostics.record_for_primary(base, record.primary).value['state'] == 'removed'
 
 
 def test_another_versions_enrollment_is_replaced_and_retention_restarts(tmp_path):

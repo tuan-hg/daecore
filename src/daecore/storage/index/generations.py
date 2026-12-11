@@ -57,7 +57,7 @@ def observe_generation_artifacts(base: Path, budget):
     import re
 
     from daecore.artifact_observation import ArtifactObservation, ArtifactVerification
-    from daecore.storage.index.diagnostics import observe, record_directory
+    from daecore.storage.index.diagnostics import observe, record_directory, source_blocker
 
     base = base.absolute()
     diagnostic_paths = set()
@@ -106,16 +106,17 @@ def observe_generation_artifacts(base: Path, budget):
         shared = '.objects-' in path.name
         quarantined = '.quarantined-' in path.name
         active = path == selected
-        role = ('active_index' if active else 'quarantined_index' if quarantined else
+        pending_move = source_blocker(base, path) if path != base and _pointer.logical_index_base(path) == base else None
+        role = ('quarantined_index' if quarantined or pending_move else 'active_index' if active else
                 'shared_payloads' if shared else 'retained_generation')
         yield ArtifactObservation(
             path=str(path), owner='indexes', purpose='Derived index database family', role=role,
             identity=str(path), compatibility_reason='Database schemas and payloads were not opened or verified.',
             verification=ArtifactVerification.metadata('Index family names and recorded generation selection only.'),
-            retention_reason='Selected generation and its readers require these files.' if active else
+            retention_reason=pending_move or ('Selected generation and its readers require these files.' if active else
             'Unowned rejected generation requires local review; filename age does not authorize deletion.' if quarantined else
-            'Retained generations, readers and rollback snapshots may require these files.',
-            cleanup='protected' if active or quarantined else 'retained',
+            'Retained generations, readers and rollback snapshots may require these files.'),
+            cleanup='protected' if active or quarantined or pending_move else 'retained',
             blockers=('No current diagnostic ownership and verified replacement evidence.',) if quarantined else (),
             next_action='The index owner checks publication, readers and shared roots before retirement.',
             members=tuple(str(path) + suffix for suffix in ('-wal', '-shm', *(('.roots',) if shared else ()))),
