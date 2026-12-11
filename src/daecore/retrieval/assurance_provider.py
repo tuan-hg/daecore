@@ -137,23 +137,35 @@ def _source_coverage_faults(connection: Any) -> int:
 _PROBE_TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 
 
+# The populations dense discovery serves, probed in this order: live corpus occurrences, then current
+# memory, so an installation with saved memory and no workspace is searched too. Neither includes an
+# invalidated row; sealed copies have no sign-code partition row and must not be scored.
+_PROBE_POPULATIONS = (
+    "c.memory_id IS NULL AND c.corpus_state='live' AND c.invalid_at IS NULL",
+    "c.memory_id IS NOT NULL AND c.invalid_at IS NULL",
+)
+
+
+def _probe_rows(connection: Any) -> tuple[str, list]:
+    """The first population that holds rows, and up to 64 of its atoms with the workspace of their first row."""
+    for population in _PROBE_POPULATIONS:
+        rows = connection.execute(
+            "SELECT a.atom_id, a.text_sha256, v.embedding_ref, "
+            "(SELECT c.workspace_id FROM chunk_search_atoms r "
+            f"JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id AND {population} ORDER BY c.id LIMIT 1) "
+            "FROM search_atoms a JOIN vec_chunks v ON v.rowid=a.atom_id "
+            "WHERE EXISTS (SELECT 1 FROM chunk_search_atoms r "
+            f"JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id AND {population}) "
+            "ORDER BY a.atom_id LIMIT 64"
+        ).fetchall()
+        if rows:
+            return population, rows
+    return _PROBE_POPULATIONS[0], []
+
+
 def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
     """Exercise lexical and uncached dense retrieval without serving or telemetry."""
-    # Sample the population dense discovery serves: live corpus occurrences
-    # that are not invalidated. Sealed copies have no sign-code partition row
-    # and must not be scored.
-    rows = connection.execute(
-        "SELECT a.atom_id, a.text_sha256, v.embedding_ref, "
-        "(SELECT c.workspace_id FROM chunk_search_atoms r "
-        "JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id "
-        "AND c.memory_id IS NULL AND c.corpus_state='live' "
-        "AND c.invalid_at IS NULL ORDER BY c.id LIMIT 1) "
-        "FROM search_atoms a JOIN vec_chunks v ON v.rowid=a.atom_id "
-        "WHERE EXISTS (SELECT 1 FROM chunk_search_atoms r "
-        "JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id "
-        "AND c.memory_id IS NULL AND c.corpus_state='live' "
-        "AND c.invalid_at IS NULL) ORDER BY a.atom_id LIMIT 64"
-    ).fetchall()
+    population, rows = _probe_rows(connection)
     if not rows:
         return 0, 0
     from daecore.storage.index.errors import SchemaMismatchError
@@ -193,18 +205,21 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
         lexical_ok = False
 
     from daecore.retrieval.dense import retrieve
-    from daecore.retrieval.selection import ChunkSelection
+    from daecore.retrieval.selection import MEMORY_SCOPE, ChunkSelection
     from daecore.storage.index.vector_encoding import unpack_embedding
 
     try:
         query = unpack_embedding(bytes(selected[2]))
         # The probe verifies the lane, not the population: dense discovery
-        # reads only the atom's own workspace partitions, uncached.
-        selection = (
-            ChunkSelection.corpus()
-            & ChunkSelection('c.atom_id=? AND c.workspace_id IS ?', (rowid, selected[3]),
-                             frozenset({'corpus:' + (selected[3] or '')}))
-        )
+        # reads only the atom's own partitions, uncached.
+        if population == _PROBE_POPULATIONS[0]:
+            selection = (
+                ChunkSelection.corpus()
+                & ChunkSelection('c.atom_id=? AND c.workspace_id IS ?', (rowid, selected[3]),
+                                 frozenset({'corpus:' + (selected[3] or '')}))
+            )
+        else:
+            selection = ChunkSelection.memory() & ChunkSelection('c.atom_id=?', (rowid,), frozenset({MEMORY_SCOPE}))
         hits = retrieve(connection, None, [query], 1, selection)[0]
         dense_ok = bool(hits and hits[0][0] == rowid and abs(hits[0][1] - 1.) <= 1e-6)
     except (TypeError, ValueError, SchemaMismatchError):

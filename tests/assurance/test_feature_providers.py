@@ -715,6 +715,28 @@ def test_retrieval_functional_probe_executes_keyword_and_uncached_dense_lanes(na
     assert _functional_retrieval_probe(connection) == (2, 2)
 
 
+def test_retrieval_functional_probe_searches_saved_memory_when_no_workspace_is_indexed(native_text_searcher) -> None:
+    """A memory-only installation has no passages to sample; the probe searches a saved memory instead of none."""
+    import struct
+
+    from daecore.memory.index_projection import record_to_chunk
+    from daecore.memory.records.contracts import memory_id
+    from daecore.memory.records.schema import MemoryRecord
+    from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+    from daecore.storage.index import chunk_projection
+
+    connection = native_text_searcher.conn
+    assert _functional_retrieval_probe(connection) == (0, 0)
+    record = MemoryRecord(id=memory_id('a saved memory the probe searches'), content='a saved memory the probe searches')
+    chunk_projection.upsert_memory_chunk(connection, chunk=record_to_chunk(record), embedding=[1., 0., 0.], now_epoch=1)
+    connection.commit()
+    assert _functional_retrieval_probe(connection) == (2, 0)
+    connection.execute('UPDATE vec_chunks SET embedding_ref=?',
+                       (connection.payloads.stage(struct.pack('<f', float('nan')) + bytes(3)),))
+    connection.commit()
+    assert _functional_retrieval_probe(connection) == (2, 1)
+
+
 @pytest.mark.parametrize('workspace', [None, 'a'])
 def test_probe_uses_the_stored_quantized_vector_and_nullable_workspace(native_text_searcher, workspace):
     from daecore.retrieval.assurance_provider import _functional_retrieval_probe
