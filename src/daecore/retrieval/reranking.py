@@ -23,7 +23,7 @@ from daecore.storage.index import model_policy
 _RERANK_MODES = frozenset({'replace', 'off'})
 # A device too slow to rerank the whole head within a call's time reranks only this many first-pass candidates:
 # above the 20 a reply can hold, so the relevance threshold still chooses among them.
-PARTIAL_RERANK_CANDIDATES = 30
+PARTIAL_RERANK_CANDIDATES = 25
 # Not even those fit: results keep fusion order, unconfirmed. The device's speed, not a fault.
 RERANK_TIME_LIMITED = 'rerank_time_limited'
 

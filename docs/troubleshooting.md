@@ -400,7 +400,7 @@ calibration is borrowed from another runtime. Follow the stated retry or action
 rather than treating an unconfirmed result as confident.
 
 A search whose reranking cannot finish all 50 candidates within the 30-second
-limit reranks only the top 30 and says so (`ranking_partial`), or keeps the
+limit reranks only the top 25 and says so (`ranking_partial`), or keeps the
 first-stage order when even those do not fit (`rerank_time_limited`, an
 `unconfirmed` selection). Neither is a fault: asking again helps only when other
 work was slowing the machine, and otherwise the same search ranks the same way.

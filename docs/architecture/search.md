@@ -153,9 +153,9 @@ Reranking shares the request's time limit, at most 30 seconds for an agent
 app's call. Before each batch the reranker estimates how long the remaining
 candidates will take at the speed this device has shown, and stops before a batch
 that would run past the limit. When all 50 candidates cannot finish in time, it
-reranks only the top 30 of the first-pass order, keeping any scores it already
+reranks only the top 25 of the first-pass order, keeping any scores it already
 has, and the reply says how many it read: the selection below then chooses only
-among those 30, so candidates 31 to 50 are never shown. When even 30 cannot
+among those 25, so candidates 26 to 50 are never shown. When even 25 cannot
 finish, results keep the fusion order, unconfirmed, and the reply says the device
 was too slow rather than that a model failed. Neither case counts against the
 reranker's health, since the same device ranks the same way the next time.
@@ -231,7 +231,7 @@ Each mapping belongs to one exact model, runtime and search pipeline, so it is n
 a generic conversion that can be carried over to unrelated scores. A different
 model or provider cannot borrow it.
 
-Reranking scores at most 50 candidates, or 30 on a device too slow for all 50
+Reranking scores at most 50 candidates, or 25 on a device too slow for all 50
 within the time limit. With valid calibration, recall keeps the
 leading candidates with at least 75% estimated relevance, returning at most 20
 ranked items. It fills a short selection to 3 if that many candidates exist.

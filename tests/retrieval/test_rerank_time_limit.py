@@ -1,4 +1,4 @@
-"""A device too slow to rerank the whole head within a call reranks its first-pass top 30, or none.
+"""A device too slow to rerank the whole head within a call reranks its first-pass top 25, or none.
 
 A real searcher and reranker lifetime run with a fake session that stops, as the reranker's own time
 check would, whenever it is handed more than it can finish: the depth decision is under test, not
@@ -84,21 +84,21 @@ def test_a_device_that_finishes_every_candidate_reranks_the_whole_head_in_one_pa
     assert _numbers(result) == sorted(_numbers(result), reverse=True) and len(result) == CANDIDATES
 
 
-def test_a_device_too_slow_for_the_whole_head_reranks_its_first_pass_top_30(slow):
+def test_a_device_too_slow_for_the_whole_head_reranks_its_first_pass_top_25(slow):
     session = _SlowSession(fits=PARTIAL_RERANK_CANDIDATES)
     result = slow(session)
     (head, first_pace), (top, top_pace) = session.passes
     # The top of the first-pass order, priced at the pace the stopped pass showed. The documented limit is
     # written out here: the constant alone cannot prove what the public pages promise.
-    assert top == head[:PARTIAL_RERANK_CANDIDATES] and len(top) == 30 and (first_pace, top_pace) == (None, 2.5)
+    assert top == head[:PARTIAL_RERANK_CANDIDATES] and len(top) == 25 and (first_pace, top_pace) == (None, 2.5)
     assert result.ranking_read == (PARTIAL_RERANK_CANDIDATES, CANDIDATES) and result.rerank_degradation is None
-    # Only the scored candidates are ranked; first-pass candidates 31 to 40 never appear.
+    # Only the scored candidates are ranked; first-pass candidates 26 to 40 never appear.
     assert sorted(_numbers(result)) == sorted(_score(passage) for passage in top)
     assert _numbers(result) == sorted(_numbers(result), reverse=True)
     assert all(row['score_kind'] == 'rerank' for row in result)
 
 
-def test_a_pass_that_stopped_partway_scores_only_the_rest_of_the_top_30(slow):
+def test_a_pass_that_stopped_partway_scores_only_the_rest_of_the_top_25(slow):
     """Rows the stopped pass already scored are kept; one beyond the top is never used."""
     session = _SlowSession(fits=PARTIAL_RERANK_CANDIDATES - 3, done=(0, 1, 2, CANDIDATES - 1))
     result = slow(session)
@@ -108,7 +108,7 @@ def test_a_pass_that_stopped_partway_scores_only_the_rest_of_the_top_30(slow):
     assert result.ranking_read == (PARTIAL_RERANK_CANDIDATES, CANDIDATES)
 
 
-def test_a_stopped_pass_that_scored_the_whole_top_30_counts_as_the_sessions_success(slow):
+def test_a_stopped_pass_that_scored_the_whole_top_25_counts_as_the_sessions_success(slow):
     """Nothing of the top is left to score after the stopped pass, but its scores were this session's work:
     the reranker records the success, as a recovering one must to serve again."""
     session = _SlowSession(fits=0, done=tuple(range(PARTIAL_RERANK_CANDIDATES)))
@@ -143,7 +143,7 @@ def test_a_reranker_that_cannot_load_in_the_calls_time_is_time_limited_and_no_fa
     assert rolling.FAULTS.snapshot()['count'] == 0
 
 
-def test_a_device_too_slow_for_the_top_30_keeps_fusion_order_and_blames_no_model(slow):
+def test_a_device_too_slow_for_the_top_25_keeps_fusion_order_and_blames_no_model(slow):
     before = execution_profile.breaker_snapshot(ModelRole.RERANKING)
     session = _SlowSession(fits=0)
     result = slow(session)
