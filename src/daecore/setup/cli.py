@@ -98,8 +98,10 @@ def parse_args(argv: list[str] | None = None):
     args.bootstrap = not any((args.accelerator, args.guide, args.check, args.refresh_templates))
     if not args.bootstrap and any((args.skip, args.confirm_detected, args.force_virtualized_fs)):
         parser.error('--skip, --confirm-detected and --force-virtualized-fs apply only to full setup')
-    if (args.accelerator or args.guide) and any((args.refresh_templates, args.check, args.yes)):
-        parser.error('--accelerator and --guide cannot be combined with host setup options')
+    if (args.accelerator or args.guide) and (args.refresh_templates or args.check):
+        parser.error('--accelerator and --guide cannot be combined with --refresh-templates or --check')
+    if (args.accelerator or args.guide) and args.yes:
+        parser.error('--yes approves the changes of a full setup; omit it with --accelerator and --guide')
     return args
 
 

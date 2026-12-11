@@ -122,6 +122,22 @@ def test_host_and_plan_selectors_are_mutually_exclusive(tmp_path):
     assert exc.value.code == 2
 
 
+@pytest.mark.parametrize(('argv', 'message'), [
+    (['--accelerator', 'vulkan', '--yes'],
+     '--yes approves the changes of a full setup; omit it with --accelerator and --guide'),
+    (['--guide', '--yes'], '--yes approves the changes of a full setup; omit it with --accelerator and --guide'),
+    (['--accelerator', 'cpu', '--check'],
+     '--accelerator and --guide cannot be combined with --refresh-templates or --check'),
+])
+def test_a_focused_mode_names_the_option_it_cannot_take(argv, message, capsys):
+    """`--yes` approves a full setup's changes, not a host option, so the refusal says to drop it."""
+    with pytest.raises(SystemExit) as exc:
+        cli.parse_args(argv)
+
+    assert exc.value.code == 2
+    assert message in ' '.join(capsys.readouterr().err.split())
+
+
 def test_setup_help_names_every_supported_host(capsys):
     cli.build_parser().print_help()
     help_text = capsys.readouterr().out
