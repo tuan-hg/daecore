@@ -82,7 +82,7 @@ def test_failed_consent_never_imports_a_new_source(
 
     monkeypatch.setattr("daecore.sync.consent.grant_install_sources", fail_grant)
     monkeypatch.setattr(
-        "daecore.memory.native_import.import_native_memory_sources",
+        'daecore.sync.reattach.import_native_sources',
         lambda *_a, **_kw: pytest.fail("unconsented source was imported"),
     )
     _, result = apply_install_plan(confirm_detected=True)
@@ -196,7 +196,7 @@ def test_native_refresh_uses_the_complete_reviewed_account_census(
         calls.append((root, sources, kwargs))
         return NativeImportReport()
 
-    monkeypatch.setattr("daecore.memory.native_import.import_native_memory_sources", import_sources)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', import_sources)
     plan, result = apply_install_plan(confirm_detected=True)
     assert result.exit_code == 0, result.readiness
     assert calls == [
@@ -213,7 +213,7 @@ def test_an_item_too_large_to_mirror_warns_without_failing_installation(
 ):
     skipped = SkippedItem(native_source.path / "MEMORY.md", "over the 16777216-byte limit for one file")
     monkeypatch.setattr(
-        "daecore.memory.native_import.import_native_memory_sources",
+        'daecore.sync.reattach.import_native_sources',
         lambda *_a, **_kw: NativeImportReport(skipped=[skipped]),
     )
     _, result = apply_install_plan(confirm_detected=True)

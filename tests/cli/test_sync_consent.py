@@ -366,9 +366,9 @@ def test_connect_completes_a_real_import_under_the_nested_source_lock(
     offline_passage_geometry,
     rediscovered_before_write,
 ):
-    from daecore.memory.native_import import import_native_memory_sources
     from daecore.memory.store import MemoryStore
     from daecore.sync.discovery import persist_native_discovery, read_native_discovery
+    from daecore.sync.reattach import import_native_sources
     from tests._helpers.native_import import _config
 
     _wire_home(tmp_path, monkeypatch)
@@ -385,13 +385,13 @@ def test_connect_completes_a_real_import_under_the_nested_source_lock(
     config = _config(tmp_path)
 
     def import_real(_config, sources):
-        return import_native_memory_sources(
+        return import_native_sources(
             config,
             sources,
         )
 
     with patch(
-        'daecore.memory.native_import.import_native_memory_sources',
+        'daecore.sync.reattach.import_native_sources',
         side_effect=import_real,
     ):
         if rediscovered_before_write:
@@ -440,8 +440,9 @@ def test_connect_names_an_item_too_large_to_mirror_and_still_completes(
     canonical_store_authority,
     offline_passage_geometry,
 ):
-    from daecore.memory.native_import import SkippedItem, import_native_memory_sources
+    from daecore.memory.native_import import SkippedItem
     from daecore.sync.discovery import persist_native_discovery
+    from daecore.sync.reattach import import_native_sources
     from tests._helpers.native_import import _config
 
     _wire_home(tmp_path, monkeypatch)
@@ -452,12 +453,12 @@ def test_connect_names_an_item_too_large_to_mirror_and_still_completes(
     config = _config(tmp_path)
 
     def import_with_a_skip(_config, sources):
-        report = import_native_memory_sources(config, sources)
+        report = import_native_sources(config, sources)
         report.skipped.append(skipped)
         return report
 
     with patch(
-        'daecore.memory.native_import.import_native_memory_sources',
+        'daecore.sync.reattach.import_native_sources',
         side_effect=import_with_a_skip,
     ):
         outcome = apply_connect(plan_connect('codex'))
@@ -569,9 +570,9 @@ def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
     from daecore.daemon.sync_policy import SyncPolicy
     from daecore.memory.consent import LIFECYCLE_PENDING
     from daecore.sync.discovery import (
-        NativeDiscoveryError,
         discovery_path,
         persist_native_discovery,
+        read_native_discovery,
     )
     from daecore.sync.snapshot import LIFECYCLE_INVALID, load_source_snapshot
     from daecore.workspace.identity import mint_workspace_source_ref
@@ -629,7 +630,9 @@ def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
     assert native.source_id == consent_state()[source.consent_key]['source_id']
     assert plan_connect(old_ref).source_id == native.source_id
 
-    # A real disagreement is refused instead of adopting the other identity.
+    # A real disagreement is never resolved by adopting the scan's identity: consent's stands, and the next scan
+    # names it again.
+    consented = consent_state()[source.consent_key]['source_id']
     payload = json.loads(discovery_path().read_text(encoding='utf-8'))
     payload['sources'][0]['source_id'] = 'src_' + '0' * 32
     discovery_path().write_text(json.dumps(payload), encoding='utf-8')
@@ -638,8 +641,9 @@ def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
     assert native.repair == 'daecore doctor'
     with pytest.raises(SourceConsentError, match='conflicting persisted identities'):
         plan_connect(old_ref)
-    with pytest.raises(NativeDiscoveryError, match='conflicting persisted identities'):
-        persist_native_discovery([source], complete_scan=True)
+    persist_native_discovery([source], complete_scan=True)
+    assert read_native_discovery()[0].source_id == consented
+    assert plan_connect(old_ref).source_id == consented
 
 
 def test_incomplete_source_scan_is_not_reported_as_already_current(

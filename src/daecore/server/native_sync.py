@@ -72,10 +72,10 @@ class NativeSync:
 
             from daecore.memory.native_import import (
                 NativeReconciliation,
-                import_native_memory_sources,
                 native_file_event,
                 refresh_native_memory_source,
             )
+            from daecore.sync.reattach import import_native_sources
             # Read each route's files now: a list captured when the event was
             # routed goes stale, and a file deleted since would fail every retry.
             source_group = tuple(refresh_native_memory_source(source) for source in sources)
@@ -93,7 +93,7 @@ class NativeSync:
                 ),
                 positive_removed_paths=positive_paths,
             )
-            report = import_native_memory_sources(
+            report = import_native_sources(
                 config,
                 list(source_group),
                 store=self._serving.memory_store(),
@@ -203,8 +203,8 @@ class NativeSync:
             return self._retire_sources(())
         t0 = time.perf_counter()
         try:
-            from daecore.memory.native_import import import_native_memory_sources
-            report = import_native_memory_sources(
+            from daecore.sync.reattach import import_native_sources
+            report = import_native_sources(
                 config,
                 sources,
                 store=self._serving.memory_store(),

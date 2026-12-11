@@ -96,7 +96,7 @@ def _disconnect_before_cleanup(mirror, monkeypatch):
 def _start_pending_reconnect(mirror, monkeypatch):
     _disconnect_before_cleanup(mirror, monkeypatch)
     with monkeypatch.context() as failed:
-        failed.setattr(ni, 'import_native_memory_sources', Mock(side_effect=OSError('import interrupted')))
+        failed.setattr('daecore.sync.reattach.import_native_sources', Mock(side_effect=OSError('import interrupted')))
         result = sc.apply_connect(sc.plan_connect(mirror.source_ref))
     assert not result.reconciled and result.lifecycle == 'pending'
 
@@ -131,7 +131,7 @@ def test_reconnect_restores_unchanged_imports_through_outbox(mirror, monkeypatch
         reports.append(report)
         return report
 
-    monkeypatch.setattr(ni, 'import_native_memory_sources', import_into_mirror)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', import_into_mirror)
     result = sc.apply_connect(sc.plan_connect(mirror.source_ref))
     assert result.reconciled and result.lifecycle == 'current'
     assert reports[0].skipped_unchanged == 2 and reports[0].changed_records == 0
@@ -201,7 +201,7 @@ def test_enqueue_failure_keeps_pending_intent_for_retry(mirror, monkeypatch):
     assert memory_consent.consent_state()[mirror.key]['lifecycle'] == 'pending'
     assert not mirror.store.database.pending_projection()
     assert _canonical(mirror) == before
-    monkeypatch.setattr(ni, 'import_native_memory_sources', lambda _config, sources: mirror.sync(sources))
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', lambda _config, sources: mirror.sync(sources))
     assert sc.apply_connect(sc.plan_connect(mirror.source_ref)).reconciled
     assert memory_consent.consent_state()[mirror.key]['lifecycle'] == 'current'
     assert mirror.drainer.drain_once() == 2

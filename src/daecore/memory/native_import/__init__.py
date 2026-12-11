@@ -22,7 +22,8 @@ files in a store are memory, and `folder_scan` reads one folder as it is now.
 `consented_routes` turns the folders consent already names into sources.
 `import_pass` runs one import over them, or refreshes one file; `mapping` owns
 file parsing, identity matching and the write of each file with its version,
-and `reconcile` owns mirror convergence.
+including the move of a source's mirrors to another source identity, and
+`reconcile` owns mirror convergence.
 Consent lives in `daecore.memory.consent`.
 This initializer is the package's whole interface: code outside it, tests
 included, imports only this.
@@ -53,6 +54,11 @@ from daecore.memory.native_import.folder_scan import (
 from daecore.memory.native_import.import_pass import (
     import_native_memory_sources,
     native_file_event,
+)
+from daecore.memory.native_import.mapping import (
+    move_native_source,
+    native_paths_outside,
+    native_source_identities,
 )
 from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 
@@ -128,8 +134,11 @@ __all__ = [
     'discover_native_memory_sources',
     'import_native_memory_sources',
     'is_importable_native_memory_file',
+    'move_native_source',
     'native_file_event',
     'native_mirror_record_ids',
+    'native_paths_outside',
+    'native_source_identities',
     'remove_native_mirror',
     'refresh_consented_native_memory_sources',
     'refresh_native_memory_source',

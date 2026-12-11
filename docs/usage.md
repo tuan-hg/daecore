@@ -362,7 +362,9 @@ Uninstall stops Daecore and removes its connections from your agent apps. It
 removes the managed runtime, indexes, model caches, settings and backups in
 Daecore's folder, and keeps an encrypted memory bundle with its key material for
 a later `daecore setup`, along with the keychain entries that read it. Your agent
-apps and their memory files stay.
+apps and their memory files stay. After that setup, connecting an agent's memory
+folder again brings back the memory Daecore kept for it, with its notes and
+citations.
 
 Once everything else is removed, uninstall removes the `daecore` command too,
 through the installer that installed it: uv or pipx, found on your `PATH`. On

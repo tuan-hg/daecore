@@ -214,11 +214,9 @@ def _apply_native_memory_plan(
     if plan.error:
         return PlanApplyOutcome(False, plan.error)
 
-    from daecore.memory.native_import import (
-        import_native_memory_sources,
-    )
     from daecore.sync.consent import decline_install_sources, grant_install_sources
     from daecore.sync.discovery import persist_native_discovery
+    from daecore.sync.reattach import import_native_sources
     from daecore.workspace.registry import load_registry
 
     consent_errors: list[str] = []
@@ -257,7 +255,7 @@ def _apply_native_memory_plan(
         return PlanApplyOutcome(False, '; '.join(consent_errors))
 
     try:
-        report = import_native_memory_sources(
+        report = import_native_sources(
             config,
             selected,
             touch_unchanged=False,

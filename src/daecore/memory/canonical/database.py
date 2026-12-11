@@ -253,6 +253,29 @@ class CanonicalDatabase(StoreConnections):
                                        members=members, awaiting=awaiting)
             _mirrors.clear_absence(conn, (member.record_id for member in members))
 
+    def native_source_identities(self, consent_key: str, *, held: bool = False) -> frozenset[str]:
+        """The source identities one consent unit's readable mirrors carry, or with ``held`` its held ones."""
+        holds = 'IN' if held else 'NOT IN'
+        return frozenset(row[0] for row in self._connection().execute(
+            "SELECT DISTINCT source_id FROM record_queries WHERE origin = 'imported' AND source_consent_key = ? "
+            f'AND source_id IS NOT NULL AND id {holds} (SELECT record_id FROM record_holds)', (consent_key,)))
+
+    @_requires_store_effect(Effect.MUTATE)
+    def commit_native_source_move(
+        self,
+        records: list[MemoryRecord],
+        events: list[MemoryEvent],
+        *,
+        from_id: str,
+        to_id: str,
+    ) -> None:
+        """Persist one source's mirrors under ``to_id`` and give it the file records of ``from_id``, or none of it."""
+        with mutation_transaction(self, records, events) as conn:
+            for record in records:
+                _rows.upsert_record(conn, record)
+            _rows.insert_events(conn, events)
+            _imported_files.move_source(conn, from_id, to_id, moving={record.id for record in records})
+
     @_requires_store_effect(Effect.MUTATE)
     def clear_native_absence(self, record_ids: list[str]) -> None:
         """Forget the absence evidence of passages a refresh found unchanged in their file, writing only when some

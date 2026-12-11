@@ -223,7 +223,7 @@ def test_an_import_leaving_a_record_pending_removal_asks_for_its_second_look(mon
             skipped_unchanged=0, errors=[], stage_ms={}, unchanged_replays=0,
         )
 
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', import_sources)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', import_sources)
     monkeypatch.setattr(native_import, 'refresh_native_memory_source', lambda source: source)
     serving = SimpleNamespace(
         memory_store=lambda: None,
@@ -307,8 +307,7 @@ class NativeSyncEventShapeTests:
         from daecore.server.native_sync import NativeSync
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setattr(
-            native_import, 'import_native_memory_sources',
+        monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
             lambda *args, **kwargs: self._report(),
         )
         sync = NativeSync(SimpleNamespace(memory_store=lambda: None), threading.Event())

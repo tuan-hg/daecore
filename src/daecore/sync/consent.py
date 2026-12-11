@@ -206,12 +206,14 @@ def apply_connect(plan: ConnectPlan) -> ConsentOutcome:
             report = _import_sources(sources)
         except Exception as exc:  # noqa: BLE001 - consent already committed
             return ConsentOutcome(
-                plan=plan,
+                plan=_named_now(plan),
                 reconciled=False,
                 lifecycle=LIFECYCLE_PENDING,
                 detail=f'consent committed; initial reconciliation failed: {exc}',
                 errors=[str(exc)],
             )
+        # A source that took back the identity its kept memory carries can have a new name.
+        plan = _named_now(plan)
         errors = [str(error) for error in getattr(report, 'errors', ()) or ()]
         if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
             errors.append('some memory folders could not be fully read')
@@ -246,6 +248,19 @@ def apply_connect(plan: ConnectPlan) -> ConsentOutcome:
             lifecycle=LIFECYCLE_CURRENT,
             detail='consented and mirrored' + skipped,
         )
+
+
+def _named_now(plan: ConnectPlan) -> ConnectPlan:
+    """The plan under the identity its consent names now, which reattaching kept memory can change."""
+    from daecore.memory.consent import consent_state
+
+    try:
+        entry = consent_state().get(plan.consent_key) or {}
+    except Exception:  # noqa: BLE001 - the outcome keeps the name it planned; its own error says why
+        return plan
+    if entry.get('source_id') and entry.get('source_ref'):
+        return replace(plan, source_id=entry['source_id'], source_ref=entry['source_ref'])
+    return plan
 
 
 def apply_disconnect(plan: DisconnectPlan) -> ConsentOutcome:
@@ -811,9 +826,9 @@ def _next_consent_entry(
 
 def _import_sources(sources: list[Any]):
     from daecore.config import load_config
-    from daecore.memory.native_import import import_native_memory_sources
+    from daecore.sync.reattach import import_native_sources
 
-    return import_native_memory_sources(load_config(), sources)
+    return import_native_sources(load_config(), sources)
 
 
 def _delete_mirror(plan: DisconnectPlan) -> None:

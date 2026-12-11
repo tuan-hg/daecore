@@ -24,7 +24,7 @@ def test_a_partial_sync_does_not_deny_the_work_it_already_did(
             return_value=exit_codes.OK,
         ),
         patch(
-            'daecore.memory.native_import.import_native_memory_sources',
+            'daecore.sync.reattach.import_native_sources',
             side_effect=RuntimeError('mirror failed'),
         ),
     ):
@@ -52,7 +52,7 @@ def test_a_failed_mirror_with_no_corpus_does_not_claim_corpus_success(
     with (
         _catchup_home(tmp_path, monkeypatch, entries=(), native=(native,)),
         patch(
-            'daecore.memory.native_import.import_native_memory_sources',
+            'daecore.sync.reattach.import_native_sources',
             side_effect=RuntimeError('mirror failed'),
         ),
     ):

@@ -132,6 +132,27 @@ def forget_records(conn, record_ids: Iterable[str]) -> None:
                      'imported_file_members AS m WHERE m.source_id=? AND m.path=?)', (source_id, path, source_id, path))
 
 
+def move_source(conn, from_id: str, to_id: str, *, moving: set[str]) -> None:
+    """Give every file record of ``from_id`` to ``to_id``. A file both hold keeps the later accepted version, and
+    the other version's memories leave it to await withdrawal. Search drops each file under ``from_id`` and takes it
+    under ``to_id``. Runs in the transaction that rewrites the memories' source identity, after them; refuses when
+    a memory of a moving file, such as a held one, is not among the ``moving`` record ids, so none moves."""
+    paths = [path for (path,) in conn.execute('SELECT path FROM imported_files WHERE source_id=?', (from_id,))]
+    files = {path: read_file(conn, from_id, path) for path in paths}
+    left = {member.record_id for moved in files.values() if moved for member in moved.members} - moving
+    if left:
+        raise ValueError(f'{len(left)} of its memories could not move with their files, such as a held one')
+    forget_source(conn, from_id)
+    for path, moved in files.items():
+        if moved is None:
+            continue  # A file with no memory keeps no record.
+        kept = read_file(conn, to_id, path)
+        newer, older = (moved, kept) if kept is None or moved.imported_at > kept.imported_at else (kept, moved)
+        departed = () if older is None else (*older.awaiting, *(member.record_id for member in older.members))
+        write_file(conn, to_id, path, digest=newer.digest, imported_at=newer.imported_at, members=newer.members,
+                   awaiting=sorted({*newer.awaiting, *departed}))
+
+
 def forget_source(conn, source_id: str) -> None:
     """Drop every file record of one source, each owing the publication that takes its document out of search."""
     for (path,) in conn.execute('SELECT path FROM imported_files WHERE source_id=?', (source_id,)).fetchall():

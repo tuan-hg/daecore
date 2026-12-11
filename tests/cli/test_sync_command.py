@@ -241,7 +241,7 @@ def test_native_only_sync_imports_under_the_accepted_gpu_reserve(tmp_path, monke
             return_value=SimpleNamespace(raw={'resources': {'gpu_reserve_mb': 96}}),
         ),
         patch('daecore.cli.commands.retrieval.refresh.cmd_refresh') as refresh,
-        patch('daecore.memory.native_import.import_native_memory_sources', side_effect=imported),
+        patch('daecore.sync.reattach.import_native_sources', side_effect=imported),
     ):
         rc = cmd_sync(_args())
 
@@ -265,7 +265,7 @@ def test_sync_refuses_model_work_when_its_settings_cannot_be_read(tmp_path, monk
     with (
         _catchup_home(tmp_path, monkeypatch, entries=(), native=(native,)),
         patch('daecore.config.load_authority', side_effect=AuthorityConfigError('settings unreadable')),
-        patch('daecore.memory.native_import.import_native_memory_sources') as imported,
+        patch('daecore.sync.reattach.import_native_sources') as imported,
     ):
         # A repair that lands later in the run must not let an import start unpinned.
         rc = cmd_sync(_args(mode, action=action, source_ref='codex', json_mode=True, yes=True))
@@ -325,7 +325,7 @@ def test_sync_connects_a_registered_workspace_before_choosing_what_to_import(tmp
 
     with (
         patch('daecore.memory.native_import.discover_native_memory_sources', return_value=[source]),
-        patch('daecore.memory.native_import.import_native_memory_sources', record),
+        patch('daecore.sync.reattach.import_native_sources', record),
         patch('daecore.workspace.registry.load_registry', return_value=registry),
         patch('daecore.config.load_config', return_value=SimpleNamespace()),
     ):
@@ -353,7 +353,7 @@ def test_sync_auto_enables_only_after_every_lane_succeeds(
             return_value=exit_codes.FAILED,
         ),
         patch(
-            'daecore.memory.native_import.import_native_memory_sources',
+            'daecore.sync.reattach.import_native_sources',
             return_value=NativeImportReport(records_imported=1),
         ),
         patch('daecore.daemon.sync_policy.replace_sync_policy') as write_policy,
@@ -389,7 +389,7 @@ def test_a_native_item_too_large_to_mirror_warns_without_failing_the_sync(
             return_value=exit_codes.OK,
         ),
         patch(
-            'daecore.memory.native_import.import_native_memory_sources',
+            'daecore.sync.reattach.import_native_sources',
             return_value=NativeImportReport(skipped=[skipped]),
         ),
     ):

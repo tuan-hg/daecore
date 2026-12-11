@@ -164,9 +164,10 @@ def _finished_disconnections() -> list[LaneResult]:
 
 def _catch_up_native() -> list[LaneResult]:
     from daecore.config import load_config
-    from daecore.memory.native_import import import_native_memory_sources
+    from daecore.memory.consent import consent_state
     from daecore.sync.consent import retire_gone_sources
     from daecore.sync.full_scan import FullScan
+    from daecore.sync.reattach import import_native_sources
     from daecore.sync.recorded_sources import found_but_unconnected, pair_recorded_sources
     from daecore.workspace.scope import command_argument
 
@@ -216,7 +217,9 @@ def _catch_up_native() -> list[LaneResult]:
     for consent_key, source_group in grouped.items():
         identity = consent[consent_key]['source_ref']
         try:
-            report = import_native_memory_sources(config, source_group)
+            report = import_native_sources(config, source_group)
+            # A source that took back its kept memory's identity can have a new name.
+            identity = consent_state().get(consent_key, {}).get('source_ref', identity)
             retirement_errors = retire_gone_sources(report.gone_sources)
         except Exception as exc:  # noqa: BLE001 - remaining native lanes still run
             lanes.append(LaneResult(

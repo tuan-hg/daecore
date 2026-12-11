@@ -20,7 +20,6 @@ from daecore.memory.native_folders import waiting_folders
 from daecore.memory.native_providers import validate_provider_identity
 from daecore.paths import home
 from daecore.sync.identity import consent_identity_fields
-from daecore.sync.recorded_sources import RecordedSource
 from daecore.time_utils import parse_time, utc_now
 
 DISCOVERY_SCHEMA_VERSION = 3
@@ -204,13 +203,43 @@ def _persist_native_discovery_locked(
         not complete_scan or not touch_unchanged and existing_state.last_complete_scan_at is not None
     ):
         return rows
+    _write_discovery(rows, now=now,
+                     last_complete_scan_at=now if complete_scan else existing_state.last_complete_scan_at)
+    return rows
+
+
+def rename_discovered_source(consent_key: str, *, source_id: str, source_ref: str) -> None:
+    """Name one discovered source by the identity its consent records; the caller holds the consent lock."""
+    from daecore.memory.consent import state_write_guard
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION,
+        effect=Effect.MUTATE,
+    ):
+        require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
+        with state_write_guard(discovery_path(), _DISCOVERY_WRITE_LOCK):
+            state = read_native_discovery_state()
+            rows = tuple(
+                replace(row, source_id=source_id, source_ref=source_ref) if row.consent_key == consent_key else row
+                for row in state.sources
+            )
+            if rows != state.sources:
+                _write_discovery(rows, now=utc_now().isoformat(), last_complete_scan_at=state.last_complete_scan_at)
+
+
+def _write_discovery(
+    rows: tuple[DiscoveredNativeSource, ...], *, now: str, last_complete_scan_at: str | None,
+) -> None:
     path = discovery_path()
     payload = {
         'schema_version': DISCOVERY_SCHEMA_VERSION,
         'updated_at': now,
-        'last_complete_scan_at': (
-            now if complete_scan else existing_state.last_complete_scan_at
-        ),
+        'last_complete_scan_at': last_complete_scan_at,
         'sources': [
             {
                 'source_id': row.source_id,
@@ -234,7 +263,6 @@ def _persist_native_discovery_locked(
     ).encode('utf-8')
     if not atomic_write_bytes(path, encoded):
         raise NativeDiscoveryError(f'could not persist native discovery at {path}')
-    return rows
 
 
 def _project_discovery_rows(
@@ -293,9 +321,8 @@ def _scanned_row(
         raise NativeDiscoveryError(
             f'native source {consent_key!r} spans incompatible source identities'
         )
-    if RecordedSource(consent_key, entry=entry or None, scan=prior).identities_conflict:
-        raise NativeDiscoveryError(f'native source {consent_key!r} has conflicting persisted identities')
-    # Consent keeps a source's identity once granted; before that the earlier scan does.
+    # Consent keeps a source's identity once granted, and the row follows it, as after a reconnected source took
+    # back the identity its kept memory carries; before a grant the earlier scan keeps it.
     identity = consent_identity_fields(
         kind=source.kind,
         consent_key=consent_key,
@@ -305,6 +332,13 @@ def _scanned_row(
             {'source_id': prior.source_id, 'source_ref': prior.source_ref} if prior is not None else {}
         ),
     )
+    if not validate_provider_identity(source.kind, consent_key).valid_source_ref(
+            identity['source_ref'], source_id=identity['source_id'], workspace_id=source.workspace_id):
+        # Published, the row would make the whole file unreadable.
+        raise NativeDiscoveryError(
+            f"native source {consent_key!r} is named {identity['source_ref']!r}, which its scanned workspace "
+            'cannot carry'
+        )
     file_count = sum(len(item.files) for item in source_group)
     segments = _folder_segments(source_group)
     unseen = complete_scan and _connected_folder_unseen(entry.get('source_segments'), segments)

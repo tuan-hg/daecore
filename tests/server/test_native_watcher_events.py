@@ -76,7 +76,7 @@ def test_both_observers_route_native_content_only_to_its_consented_store_owner(n
         corpus_calls.append((_args, _kwargs))
         raise AssertionError('native content entered corpus indexing')
 
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     monkeypatch.setattr(harness.serving.file_turns, 'mark_edit', forbidden)
     monkeypatch.setattr(harness.serving.file_turns, 'observe', forbidden)
     for observer in harness.observers:
@@ -107,7 +107,7 @@ def test_native_overflow_retries_only_its_root_without_false_removal_or_recovery
             return native_import.NativeImportReport(**{failure: ['source temporarily unreadable'] if failure == 'errors' else 1})
         return native_import.NativeImportReport(records_updated=2)
 
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     harness.emit(*(FileCreatedEvent(str(path)) for path in paths), observer=harness.observers[1])
     if permanent:
         rows = wait_for(lambda: [row for row in harness.receipts('error')
@@ -143,7 +143,7 @@ def test_a_blocked_native_scope_resumes_without_a_restart(native_events, monkeyp
             return native_import.NativeImportReport(errors=['source temporarily unreadable'])
         return native_import.NativeImportReport(records_updated=1)
 
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     harness.emit(*(FileCreatedEvent(str(path)) for path in paths), observer=harness.observers[1])
     wait_for(lambda: [row for row in harness.receipts('error') if 'scope blocked' in row.get('error', '')])
     assert harness.serving.watchers.snapshot()['native_memory']['blocked_scopes'] == 1
@@ -247,7 +247,7 @@ def test_each_native_attempt_reads_its_source_files_again(native_events, monkeyp
             return native_import.NativeImportReport(errors=['a file vanished while it was read'])
         return native_import.NativeImportReport(records_updated=1)
 
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     harness.emit(FileCreatedEvent(str(kept)), observer=harness.observers[1])
     wait_for(lambda: len(seen) == 2)
     # The retry sees the file deleted since the event was routed.
@@ -267,7 +267,7 @@ def test_a_size_refusal_finishes_the_scope_without_a_retry(native_events, monkey
         attempts.append(group)
         return native_import.NativeImportReport(skipped=list(refused))
 
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     harness.emit(*(FileCreatedEvent(str(path)) for path in paths), observer=harness.observers[1])
     wait_for(lambda: harness.receipts('native_watcher_recovered'))
     # Retrying cannot shrink the file, so the scope finishes on its first pass.
@@ -313,7 +313,7 @@ def test_the_daemon_names_each_size_refusal_until_its_file_is_judged_again(tmp_p
         native_import.NativeImportReport(),
         native_import.NativeImportReport(skipped=[refused[0]]),
     ])
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', lambda *_a, **_kw: next(reports))
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', lambda *_a, **_kw: next(reports))
 
     assert sync.sync_sources(object(), sources) is True
     assert sync.skipped_items() == [str(item) for item in refused]
@@ -350,7 +350,7 @@ def test_a_full_sync_that_started_earlier_never_overrides_a_later_file_import(tm
             )
         return native_import.NativeImportReport(skipped=[] if older_found_refusal else [refused[0]])
 
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     full = threading.Thread(target=sync.sync_sources, args=(object(), sources))
     full.start()
     try:
@@ -377,7 +377,7 @@ def test_an_import_that_started_before_a_full_sync_never_overrides_it(tmp_path, 
             return native_import.NativeImportReport(skipped=[refused[0]])
         return native_import.NativeImportReport()
 
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     run = {'file': lambda: sync.apply_event(notes[0], sources[:1]),
            'full': lambda: sync.sync_sources(object(), sources)}[older]
     thread = threading.Thread(target=run, name='older-import')
@@ -397,7 +397,7 @@ def test_a_sync_that_cannot_list_any_source_fails_and_judges_nothing(tmp_path, m
     from daecore.daemon import sync_policy
 
     notes, sources, refused, sync = _two_refusable_notes(tmp_path)
-    monkeypatch.setattr(native_import, 'import_native_memory_sources',
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
                         lambda *_a, **_kw: native_import.NativeImportReport(skipped=list(refused)))
     assert sync.sync_sources(object(), sources) is True
 
@@ -443,7 +443,7 @@ def test_the_daily_pass_connects_a_registered_workspace_and_imports_it_in_one_go
 def test_a_full_sync_that_could_not_read_a_source_keeps_that_source_s_refusals(tmp_path, monkeypatch, incomplete):
     notes, sources, refused, sync = _two_refusable_notes(tmp_path)
     reports = iter([native_import.NativeImportReport(skipped=list(refused)), native_import.NativeImportReport()])
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', lambda *_a, **_kw: next(reports))
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', lambda *_a, **_kw: next(reports))
     assert sync.sync_sources(object(), sources) is True
     unread = dataclasses.replace(sources[1], files=(), **incomplete)
 
@@ -455,7 +455,7 @@ def test_a_full_sync_that_could_not_read_a_source_keeps_that_source_s_refusals(t
 
 def test_a_refusal_found_for_a_file_deleted_before_the_import_records_is_dropped(tmp_path, monkeypatch):
     notes, sources, refused, sync = _two_refusable_notes(tmp_path)
-    monkeypatch.setattr(native_import, 'import_native_memory_sources',
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
                         lambda *_a, **_kw: native_import.NativeImportReport(skipped=list(refused)))
     # The import read both files; one is deleted before it records.
     notes[1].unlink()
@@ -479,7 +479,7 @@ def test_a_deletion_outranks_an_older_full_sync_that_reports_after_the_file_retu
             return native_import.NativeImportReport(skipped=[refused[0]])
         return next(reports)
 
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     if previous_refusal:
         assert sync.apply_event(notes[0], sources[:1]) is True
         assert sync.skipped_items() == [str(refused[0])]
@@ -502,7 +502,7 @@ def test_a_deletion_outranks_an_older_full_sync_that_reports_after_the_file_retu
 
 def test_a_slow_file_check_never_holds_up_the_refusal_status(tmp_path, monkeypatch):
     notes, sources, refused, sync = _two_refusable_notes(tmp_path)
-    monkeypatch.setattr(native_import, 'import_native_memory_sources',
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
                         lambda *_a, **_kw: native_import.NativeImportReport(skipped=[refused[0]]))
     entered, release = threading.Event(), threading.Event()
     stat = os.stat
@@ -538,7 +538,7 @@ def test_a_pass_that_reads_a_whole_source_saves_what_it_found(tmp_path, monkeypa
     source = sources[0]
     # An earlier runtime judged this source incomplete; this one reads it whole.
     discovery.persist_native_discovery([dataclasses.replace(source, scan_complete=False)], complete_scan=True)
-    monkeypatch.setattr(native_import, 'import_native_memory_sources',
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
                         lambda *_a, **_kw: native_import.NativeImportReport())
     monkeypatch.setattr(native_import, 'refresh_consented_native_memory_sources',
                         lambda: [native_import.refresh_native_memory_source(source)])
@@ -560,7 +560,7 @@ def test_a_change_to_a_listed_file_refreshes_it_alone_and_a_folder_look_reads_ev
         files.append(kwargs['file'])
         return native_import.NativeImportReport()
 
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     # A file the folder does not list as memory is no single file's change; a deleted path is that path's.
     unlisted = tmp_path / 'a' / 'memories' / 'unlisted.txt'
     unlisted.write_text('Not memory.', encoding='utf-8')
@@ -583,7 +583,7 @@ def test_a_readable_source_deletion_carries_only_the_observed_removed_path(nativ
         removals.append((kwargs['reconciliation'].positive_removed_paths, kwargs['file']))
         return native_import.NativeImportReport(records_withdrawn=1)
 
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     harness.emit(FileDeletedEvent(str(path)), observer=harness.observers[1])
     wait_for(lambda: harness.receipts('native_memory_sync'))
     # The deleted file alone is judged, and its deletion is the only evidence.
@@ -599,7 +599,7 @@ def test_native_store_sync_does_not_wait_for_corpus_index_work(native_events, mo
         imported.set()
         return native_import.NativeImportReport()
 
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', sync)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', sync)
     with harness.serving.index_updates():
         harness.emit(FileModifiedEvent(str(path)), observer=harness.observers[1])
         assert imported.wait(30), 'canonical memory import waited behind corpus indexing'
@@ -626,7 +626,7 @@ def test_startup_import_honors_each_file_checkpoint_and_can_stop_while_deferred(
         finally:
             completed.set()
 
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     monkeypatch.setattr(discovery, 'seconds_until_native_discovery', lambda: 86400)
     controller = get_quiescence_controller()
     controller.request_quiescence('foreground observation')
@@ -686,7 +686,7 @@ def test_daily_discovery_retries_an_incomplete_import_before_reading_its_waterma
         return 86400
 
     monkeypatch.setattr(native_import, 'discover_native_memory_sources', scan)
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     monkeypatch.setattr(discovery, 'seconds_until_native_discovery', schedule)
     monkeypatch.setattr(native_sync, 'NATIVE_DISCOVERY_RETRY_SECONDS', 0.01)
     harness.serving.watchers.start_native()
@@ -717,7 +717,7 @@ def test_a_lost_failure_note_never_stops_daily_discovery(watched_corpus, monkeyp
         return 86400
 
     monkeypatch.setattr(native_import, 'discover_native_memory_sources', lambda **_kwargs: [])
-    monkeypatch.setattr(native_import, 'import_native_memory_sources',
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
                         lambda *_a, **_kw: native_import.NativeImportReport())
     monkeypatch.setattr(discovery, 'seconds_until_native_discovery', schedule)
     monkeypatch.setattr(sys, 'stderr', BrokenStream(stream_error))
@@ -783,7 +783,7 @@ def test_buffered_native_work_defers_for_observation_and_drops_only_on_disable(n
         calls.append(True)
         return native_import.NativeImportReport()
 
-    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     controller = get_quiescence_controller()
     controller.request_quiescence('foreground observation')
     try:
