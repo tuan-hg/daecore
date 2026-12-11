@@ -41,7 +41,7 @@ effects, write two notes. Write one plain sentence, about 120 characters at
 most, that leads with what the user now sees or can do, not how it works. A
 breaking change adds a second sentence saying what to do. Explanation belongs
 in the documentation, which the note can link. A short note must still name a
-concrete effect: "Improved setup" tells the reader nothing. The tests refuse a
+concrete effect. Say when it happens and what someone upgrading will see or can do. The tests refuse a
 note longer than 150 characters, or 300 for a breaking change.
 
 Start the sentence with the area it concerns, such as `Setup`,
