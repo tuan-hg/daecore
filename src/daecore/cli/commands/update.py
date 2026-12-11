@@ -278,6 +278,10 @@ class _UpdateResolution:
         return self.runtime_repair_detail is not None
 
     @property
+    def index_offer(self) -> str:
+        return f'Package index offered {term.version(self.plan.version)}' if self.published_version else ''
+
+    @property
     def activation_required(self) -> bool:
         return any((
             not self.code_current, self.execution.accelerator_pending,
@@ -395,6 +399,9 @@ def _begin_update_flow(resolved: _UpdateResolution, activate_flow):
         if resolved.runtime_repair_pending:
             title = f'Repairing {term.version(resolved.installed.version)}' if resolved.installed.version else 'Repairing Daecore'
         flow = activate_flow(title)
+        if resolved.index_offer:
+            term.step('info', resolved.index_offer, detail=f'selected {term.version(resolved.published_version)}',
+                      persistent=True, stream=sys.stdout)
         if not resolved.code_current:
             convergence_detail = 'code update required'
         elif resolved.runtime_repair_pending:
@@ -810,7 +817,8 @@ def _cmd_update(args, *, activate_flow=None, update_lock, finish_checking) -> in
             return blocked
         version = update_receipt.display_version(resolved.installed.version)
         term.summary(
-            'Daecore is already up to date' + (f' ({term.version(version)})' if version else ''),
+            'Daecore is already up to date' + (f' ({term.version(version)})' if version else '')
+            + (f' · {resolved.index_offer}' if resolved.index_offer else ''),
             stream=sys.stdout,
         )
         return exit_codes.OK

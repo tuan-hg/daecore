@@ -770,6 +770,7 @@ class CmdUpdateFlowTests:
         rc, _ = self._run_full(active_version='9.9.9', current_runtime_name='daecore-9.9.9', repair=True)
         assert rc == 0
         shown = capsys.readouterr().out
+        assert 'index offered v9.9.9' in shown and 'selected v9.9.9' in shown
         assert 'Repairing v9.9.9' in shown and 'Repaired v9.9.9' in shown
         assert 'new version' not in shown.lower()
 
@@ -927,7 +928,9 @@ class CmdUpdateFlowTests:
         run.assert_not_called()         # ...nor any convergence child
 
     def test_bare_published_same_version_is_a_true_noop(self):
-        self._assert_bare_published_same_version(io.StringIO())
+        out = io.StringIO()
+        self._assert_bare_published_same_version(out, offered='1.2.2')
+        assert 'index offered v1.2.2' in out.getvalue() and '(v1.2.3)' in out.getvalue()
 
     def test_a_current_installation_still_names_a_gpu_timing_that_no_longer_holds(self):
         from daecore.inference import profile as execution_profile
@@ -961,12 +964,12 @@ class CmdUpdateFlowTests:
         assert 'D A E C' not in rendered
         assert 'Checking the installed version' not in '\n'.join(visible)
 
-    def _assert_bare_published_same_version(self, out):
+    def _assert_bare_published_same_version(self, out, offered='1.2.3'):
         from daecore import decoder_activation
         from daecore.daemon import candidate_checks
         from daecore.daemon.update import ownership as update_ownership
 
-        plan = _plan('1.2.3', current='1.2.3')
+        plan = _plan(offered, current='1.2.3')
         active = Path('C:/u/.daecore/runtime/daecore-1.2.3')
         # A recorded profile matching the active runtime: without one, the
         # first update legitimately adopts and records the profile — that is

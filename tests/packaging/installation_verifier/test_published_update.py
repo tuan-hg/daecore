@@ -56,6 +56,31 @@ def test_the_local_index_gives_uv_the_newest_wheel_ahead_of_its_default_index(tm
     assert _install(tmp_path, index, default_index=elsewhere) == "VERSION = '2.0.0'\n"
 
 
+def test_launcher_refreshes_the_same_index_when_a_new_release_appears(tmp_path, monkeypatch):
+    import shutil
+
+    import _daecore_entry as launcher
+
+    uv = launcher.seed_uv()
+    assert uv
+    index = tmp_path / 'index'
+    versions = ['1.0.0', '2.0.0']
+    wheels = [_wheel(tmp_path / 'wheels', 'daecore', version) for version in versions]
+    monkeypatch.setenv('UV_INDEX', local_index.write_index(index, wheels[:1]))
+    monkeypatch.setenv('UV_DEFAULT_INDEX', index.as_uri())
+    monkeypatch.setenv('UV_CACHE_DIR', str(tmp_path / 'cache'))
+
+    for number, version in enumerate(versions):
+        if number:
+            updated = tmp_path / 'updated'
+            local_index.write_index(updated, wheels)
+            shutil.copytree(updated, index, dirs_exist_ok=True)
+        staging = tmp_path / f'staging-{number}'
+        staging.mkdir()
+        assert launcher.stage_release(uv, None, staging) is None
+        assert (staging / 'release' / f'daecore-{version}.dist-info' / 'METADATA').is_file()
+
+
 def test_an_index_folder_that_exists_is_refused_rather_than_merged(tmp_path) -> None:
     (tmp_path / 'index').mkdir()
     with pytest.raises(FileExistsError):
