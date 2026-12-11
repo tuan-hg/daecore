@@ -406,6 +406,28 @@ def test_a_native_item_too_large_to_mirror_warns_without_failing_the_sync(
         assert 'skipped' in out and 'MEMORY.md' in out
 
 
+@pytest.mark.parametrize('needs_user', [False, True], ids=['transient', 'the-users-choice'])
+def test_a_native_lane_offers_another_sync_only_for_an_error_it_can_clear(tmp_path, monkeypatch, capsys, needs_user):
+    from daecore.memory.native_import import NativeImportReport
+
+    native = SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None, path=tmp_path / 'codex',
+                             readable=True)
+    error = ('codex: the agent memory kept from earlier installs carries 2 source identities, so it stays hidden; '
+             '`daecore sync disconnect codex` removes it' if needs_user else 'codex: the file is locked')
+    report = NativeImportReport(errors=[error], needs_user=[error] if needs_user else [])
+    with (
+        _catchup_home(tmp_path, monkeypatch, native=(native,)),
+        patch('daecore.cli.commands.retrieval.refresh.cmd_refresh', return_value=exit_codes.OK),
+        patch('daecore.sync.reattach.import_native_sources', return_value=report),
+    ):
+        assert cmd_sync(_args(json_mode=True)) == exit_codes.PARTIAL
+
+    payload = json.loads(capsys.readouterr().out)
+    [lane] = [lane for lane in payload['lanes'] if lane['lane_id'] == 'imported:codex']
+    assert (lane['ok'], lane['detail']) == (False, error)
+    assert lane['repair'] == (None if needs_user else 'daecore sync')
+
+
 def test_hard_refresh_is_one_failed_corpus_lane(tmp_path, monkeypatch, capsys):
     with (
         _catchup_home(tmp_path, monkeypatch),
@@ -657,6 +679,33 @@ def test_connect_rejects_paths_and_internal_keys(tmp_path, monkeypatch):
     for source_ref in (r'C:\users\me\.codex', 'imported:codex', 'src_deadbeef'):
         rc = cmd_sync(_args(action='connect', source_ref=source_ref, yes=True))
         assert rc == exit_codes.FAILED
+
+
+@pytest.mark.parametrize('retry_helps', [True, False], ids=['transient', 'the-users-choice'])
+def test_a_connect_names_itself_as_the_repair_only_when_connecting_again_can_help(
+    tmp_path, monkeypatch, capsys, retry_helps,
+):
+    from daecore.sync.consent import ConnectPlan, ConsentOutcome
+
+    plan = ConnectPlan(
+        source_ref='codex', source_id='src_test', consent_key='imported:codex', kind='codex',
+        paths=(str(tmp_path / 'codex'),), segments=((str(tmp_path / 'codex'), ''),), workspace_id=None,
+        display_attribution='codex', already_current=False, mirror_path='native-import/codex',
+        consent_revision='missing', fingerprint='fp',
+    )
+    error = 'codex: the agent memory kept from earlier installs carries 2 source identities, so it stays hidden'
+    outcome = ConsentOutcome(plan=plan, reconciled=False, lifecycle='pending',
+                             detail='consent committed; initial reconciliation is incomplete', errors=[error],
+                             retry_helps=retry_helps)
+    with (
+        patch('daecore.sync.consent.plan_connect', return_value=plan),
+        patch('daecore.sync.consent.apply_connect', return_value=outcome),
+    ):
+        rc = cmd_sync(_args(action='connect', source_ref='codex', json_mode=True, yes=True))
+
+    assert rc == exit_codes.PARTIAL
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['repair'] == ('daecore sync connect codex' if retry_helps else None)
 
 
 def test_json_connect_without_yes_does_not_write(tmp_path, monkeypatch, capsys):

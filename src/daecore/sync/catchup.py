@@ -235,15 +235,15 @@ def _catch_up_native() -> list[LaneResult]:
         errors = [*(str(error) for error in report.errors), *retirement_errors]
         if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
             errors.append('some memory folders could not be fully read')
+        # Syncing again helps only with an error it can clear; the others name what the user does.
+        retryable = [error for error in errors if error not in report.needs_user]
         lanes.append(LaneResult(
             lane_id=consent_key,
             family='native',
             source_ref=identity,
             ok=not errors,
             detail='; '.join(errors) if errors else disconnected if report.gone_sources else 'current',
-            repair=(
-                None if not errors else 'daecore sync'
-            ),
+            repair='daecore sync' if retryable else None,
             # None fails the lane: syncing again repairs neither a size refusal
             # nor a folder that is gone.
             warnings=(

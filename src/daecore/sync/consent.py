@@ -73,6 +73,8 @@ class ConsentOutcome:
     lifecycle: str
     detail: str
     errors: list[str] = field(default_factory=list)
+    # False when only the user can clear the errors, so connecting again would meet them again.
+    retry_helps: bool = True
 
 
 def plan_connect(source_ref: str) -> ConnectPlan:
@@ -224,6 +226,7 @@ def apply_connect(plan: ConnectPlan) -> ConsentOutcome:
                 lifecycle=LIFECYCLE_PENDING,
                 detail='consent committed; initial reconciliation is incomplete',
                 errors=errors,
+                retry_helps=any(error not in report.needs_user for error in errors),
             )
         try:
             current = _consent_entry(plan.consent_key)

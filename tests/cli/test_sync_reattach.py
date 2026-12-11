@@ -186,12 +186,29 @@ def test_kept_memory_with_several_earlier_identities_stays_hidden_while_other_so
     [error] = report.errors
     assert error.startswith(f'{ref}: the agent memory kept from earlier installs carries 2 source identities')
     assert f'`daecore sync disconnect {command_argument(ref)}`' in error
+    # Importing again finds the same memory: only the user's choice clears it.
+    assert report.needs_user == [error]
     records = _records(cfg)
     claude = [record for record in records if record.metadata['_daecore_source_consent_key'] == KEY]
     assert {record.id: record.metadata['_daecore_source_id'] for record in claude} == held
     assert not any(imported_record_is_eligible(record) for record in claude)
     [codex_record] = [record for record in records if record.content == 'A Codex rule.']
     assert imported_record_is_eligible(codex_record)
+
+
+def test_connecting_again_offers_no_retry_for_kept_memory_only_the_user_can_sort_out(tmp_path, monkeypatch):
+    """Several earlier identities wait for the user's choice, so a connect that meets them says so and does
+    not name itself as the repair."""
+    from daecore.sync.consent import apply_connect, plan_connect
+
+    cfg, _sources = _two_earlier_identities(tmp_path, monkeypatch)
+    monkeypatch.setattr('daecore.config.load_config', lambda: cfg)
+
+    outcome = apply_connect(plan_connect(consent_state()[KEY]['source_ref']))
+
+    assert (outcome.reconciled, outcome.retry_helps) == (False, False)
+    [error] = outcome.errors
+    assert 'carries 2 source identities' in error and '`daecore sync disconnect' in error
 
 
 def test_the_repair_named_for_several_earlier_identities_mirrors_the_folder_afresh(tmp_path, monkeypatch):
@@ -244,6 +261,7 @@ def test_a_source_that_cannot_take_back_its_identity_leaves_the_others_to_sync(t
         report = import_native_sources(cfg, sources)
 
     assert report.errors == [f'{ref}: its kept agent memory could not take back its identity: disk full']
+    assert report.needs_user == []
     assert consent_state()[KEY]['source_id'] != kept
     records = _records(cfg)
     [codex_record] = [record for record in records if record.content == 'A Codex rule.']

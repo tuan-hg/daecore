@@ -120,6 +120,8 @@ class NativeImportReport:
     # caller to retire.
     gone_sources: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    # Of the errors, those importing again cannot clear: each names what the user does instead.
+    needs_user: list[str] = field(default_factory=list)
     # Telemetry only: files replayed with every chunk byte-unchanged, and the
     # milliseconds spent per stage (read, parse, compare, classify, write).
     # Neither value changes any import decision.

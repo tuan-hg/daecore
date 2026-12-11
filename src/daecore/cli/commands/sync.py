@@ -491,7 +491,8 @@ def _connect_result(args, flow=None) -> SyncResult:
         summary=outcome.detail,
         error='; '.join(outcome.errors) or outcome.detail,
         sources=[_connect_payload(outcome.plan, outcome.lifecycle)],
-        repair=_source_command('connect', outcome.plan.source_ref),
+        # An error only the user can clear names its own fix; connecting again would meet it again.
+        repair=_source_command('connect', outcome.plan.source_ref) if outcome.retry_helps else None,
         title=f'{name} connected in part',
         problem='Its files were not mirrored',
     )

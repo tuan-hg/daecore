@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
-from typing import Any
+from typing import Any, NamedTuple
 
 
 def import_native_sources(config: Any, sources: Sequence[Any], *, store: Any = None, **options: Any) -> Any:
@@ -26,16 +26,24 @@ def import_native_sources(config: Any, sources: Sequence[Any], *, store: Any = N
         report = import_native_memory_sources(
             config, [source for source in sources if source.consent_key not in refused], store=store, **options,
         )
-        report.errors.extend(refused.values())
+        report.errors.extend(refusal.reason for refusal in refused.values())
+        report.needs_user.extend(refusal.reason for refusal in refused.values() if not refusal.retry_helps)
         return report
     finally:
         if owned_store:
             store.close()
 
 
+class Refusal(NamedTuple):
+    """Why a source cannot take back its identity, and whether importing again could change that."""
+
+    reason: str
+    retry_helps: bool
+
+
 def reattach_sources(
     store: Any, sources: Sequence[Any], *, mutation_scope: Callable[[Any, Any], Any] | None = None,
-) -> dict[str, str]:
+) -> dict[str, Refusal]:
     """Give each connected source the identity its kept memory carries; return why, by consent key, for each
     source that cannot take one back."""
     from daecore import exception_text
@@ -51,9 +59,12 @@ def reattach_sources(
         except Exception as exc:  # noqa: BLE001 - one source's failure leaves the others to import
             # The move is one transaction and consent changes before discovery, so the next import tries again.
             ref = consent_state().get(consent_key, {}).get('source_ref', consent_key)
-            reason = f'{ref}: its kept agent memory could not take back its identity: {exception_text.reason(exc)}'
+            refused[consent_key] = Refusal(
+                f'{ref}: its kept agent memory could not take back its identity: {exception_text.reason(exc)}', True)
+            continue
         if reason is not None:
-            refused[consent_key] = reason
+            # Each refusal names what the user does; importing again finds the same memory.
+            refused[consent_key] = Refusal(reason, False)
     return refused
 
 
@@ -138,4 +149,4 @@ def _name_identity(consent_key: str, source_id: str) -> None:
         rename_discovered_source(consent_key, **identity)
 
 
-__all__ = ['import_native_sources', 'reattach_sources']
+__all__ = ['Refusal', 'import_native_sources', 'reattach_sources']
