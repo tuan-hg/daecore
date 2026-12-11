@@ -7,6 +7,9 @@ end flat. The horizontal logos set the name at 52% of the symbol's height,
 centered beside it. The social preview uses the same name and symbol.
 
 - `logo-light` and `logo-dark`: transparent horizontal logo, in SVG and PNG.
+- Standalone symbol on a transparent background, with a 512 × 512 PNG for each theme:
+  - Light backgrounds: [SVG](mark-light.svg) · [PNG](mark-light.png).
+  - Dark backgrounds: [SVG](mark-dark.svg) · [PNG](mark-dark.png).
 - `social-preview`: the 1280 × 640 repository preview, in SVG and PNG.
 
 SVGs are the editable artwork. The social tagline uses Arial with a sans-serif
