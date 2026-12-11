@@ -557,16 +557,20 @@ def _descriptor_item(value: dict[str, Any]) -> Any:
         raise TransactionIntegrityError('invalid host item in uninstall journal') from exc
 
 
-def _current_image(path: Path) -> tuple[bool, str | None]:
+def _current_bytes(path: Path) -> bytes | None:
     try:
-        payload = path.read_bytes()
+        return path.read_bytes()
     except FileNotFoundError:
-        return False, None
+        return None
     except OSError as exc:
         raise UninstallTransactionError(
             f'cannot read recovery target {path}: {exception_text.reason(exc)}',
         ) from exc
-    return True, hashlib.sha256(payload).hexdigest()
+
+
+def _current_image(path: Path) -> tuple[bool, str | None]:
+    payload = _current_bytes(path)
+    return payload is not None, None if payload is None else hashlib.sha256(payload).hexdigest()
 
 
 def _matches_image(
@@ -586,10 +590,13 @@ def reconstruct_host_plan(intent: dict[str, Any]) -> list[Any]:
 
     Preimage targets are deterministically replanned and their resulting
     postimage hash must equal the committed hash. Already-applied targets are
-    represented as no-ops. A target in any other state is an operator edit or
-    corruption and stops recovery without overwriting it.
+    represented as no-ops. A file other programs also write may hold anything
+    else besides: Daecore's entry is removed from what it holds now. Any other
+    target in another state is an operator edit or corruption and stops
+    recovery without overwriting it.
     """
-    from daecore.setup.uninstall import resolve_uninstall_plan
+    from daecore.setup.hosts import shares_file
+    from daecore.setup.uninstall import resolve_removal, resolve_uninstall_plan
 
     raw_items = intent.get('host_items')
     if not isinstance(raw_items, list):
@@ -599,7 +606,8 @@ def reconstruct_host_plan(intent: dict[str, Any]) -> list[Any]:
         if not isinstance(value, dict):
             raise TransactionIntegrityError('uninstall host descriptor is invalid')
         item = _descriptor_item(value)
-        exists, digest = _current_image(item.target_path)
+        current = _current_bytes(item.target_path)
+        exists, digest = current is not None, None if current is None else hashlib.sha256(current).hexdigest()
         if _matches_image(exists, digest, value, 'postimage'):
             plan.append(replace(
                 item,
@@ -610,10 +618,19 @@ def reconstruct_host_plan(intent: dict[str, Any]) -> list[Any]:
             ))
             continue
         if not _matches_image(exists, digest, value, 'preimage'):
-            raise UninstallTransactionError(
-                f'uninstall recovery target diverged: {item.target_path}',
-            )
-        resolved = resolve_uninstall_plan([item])[0]
+            # Another program saved a file that also holds Daecore's entry: recovery removes the
+            # entry from what it saved. Every other change stops recovery without overwriting it.
+            latest = _latest_shared_removal(item)
+            if latest is None:
+                raise UninstallTransactionError(
+                    f'uninstall recovery target diverged: {item.target_path}',
+                )
+            plan.append(latest)
+            continue
+        # An app can save a shared file again at any moment, so its removal is planned from the bytes just
+        # compared with the journal; a second read could see that save and look like a broken journal.
+        resolved = (resolve_removal(item, current) if current is not None and shares_file(item.kind)
+                    else resolve_uninstall_plan([item])[0])
         computed = _host_descriptor(resolved)
         if (
             computed['postimage_exists'] is not value.get('postimage_exists')
@@ -629,7 +646,8 @@ def reconstruct_host_plan(intent: dict[str, Any]) -> list[Any]:
 
 
 def verify_host_postimages(intent: dict[str, Any]) -> tuple[bool, str]:
-    """Verify every host target equals its frozen committed postimage."""
+    """Verify every host target equals its frozen committed postimage, or holds none of Daecore's entry
+    when other programs also write it."""
     raw_items = intent.get('host_items')
     if not isinstance(raw_items, list):
         return False, 'uninstall host intent is invalid'
@@ -641,9 +659,32 @@ def verify_host_postimages(intent: dict[str, Any]) -> tuple[bool, str]:
             exists, digest = _current_image(path)
         except UninstallTransactionError as exc:
             return False, str(exc)
-        if not _matches_image(exists, digest, value, 'postimage'):
+        if not _matches_image(exists, digest, value, 'postimage') and not _nothing_of_daecore_left(value):
             return False, f'uninstall host postcondition failed: {path}'
     return True, 'host postimages verified'
+
+
+def _latest_shared_removal(item: Any) -> Any | None:
+    """The removal of Daecore's entry from a shared file's current bytes, or ``None`` when that cannot be told."""
+    from daecore.setup.hosts import shares_file
+    from daecore.setup.uninstall import resolve_uninstall_plan
+
+    if not shares_file(item.kind):
+        return None
+    latest = resolve_uninstall_plan([item])[0]
+    if latest.planned_status == 'noop':
+        return replace(latest, planned_detail="nothing of Daecore's is left in it")
+    return latest if latest.planned_status == 'removed' else None
+
+
+def _nothing_of_daecore_left(value: dict[str, Any]) -> bool:
+    """A file other programs also write passes once none of Daecore's entry is left, whatever else it holds."""
+    try:
+        item = _descriptor_item(value)
+    except TransactionIntegrityError:
+        return False
+    latest = _latest_shared_removal(item)
+    return latest is not None and latest.planned_status == 'noop'
 
 
 def _terminal_result(

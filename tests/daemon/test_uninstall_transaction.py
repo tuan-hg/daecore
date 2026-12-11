@@ -21,6 +21,7 @@ from daecore.daemon.uninstall_transaction import (
     reconstruct_host_plan,
     recover_uninstall_transaction,
     uninstall_journal_path,
+    verify_host_postimages,
 )
 from daecore.setup.uninstall import UninstallItem, apply_uninstall, resolve_uninstall_plan
 from tests._helpers.processes import kill_process_tree
@@ -296,9 +297,10 @@ def test_failed_committed_recovery_remains_durable_and_fences_full_startup(
     assert record.last_error == 'host target diverged'
 
 
-def test_host_reconstruction_accepts_preimage_or_postimage_and_refuses_divergence(
+def test_host_reconstruction_accepts_preimage_or_postimage_then_any_save_without_daecores_entry(
     tmp_path: Path,
 ) -> None:
+    """A file other programs also write passes once none of Daecore's entry is left, whatever it holds."""
     target = tmp_path / 'AGENTS.md'
     intent = _intent(tmp_path)
     host = intent['host_items'][0]
@@ -313,8 +315,9 @@ def test_host_reconstruction_accepts_preimage_or_postimage_and_refuses_divergenc
     assert post_plan[0].planned_status == 'noop'
 
     target.write_text('operator changed this concurrently\n', encoding='utf-8')
-    with pytest.raises(RuntimeError, match='diverged'):
-        reconstruct_host_plan(intent)
+    assert reconstruct_host_plan(intent)[0].planned_status == 'noop'
+    assert verify_host_postimages(intent) == (True, 'host postimages verified')
+    assert target.read_text(encoding='utf-8') == 'operator changed this concurrently\n'
 
 
 def test_plan_hash_tampering_fails_closed(
@@ -659,12 +662,68 @@ def test_structured_removal_recipe_replays_both_outcomes_without_inventory(
     postimage = reconstruct_host_plan(record.intent)
     assert postimage[0].planned_status == 'noop'
     assert apply_uninstall(postimage)[0].status == 'noop'
-    target.write_bytes(original + b'\nchanged by user')
-    from daecore.daemon.uninstall_transaction import UninstallTransactionError
+    changed = original + b'\n# changed by user\n'
+    target.write_bytes(changed)
+    if recipe['kind'].startswith('json'):
+        from daecore.daemon.uninstall_transaction import UninstallTransactionError
 
-    with pytest.raises(UninstallTransactionError, match='diverged'):
-        reconstruct_host_plan(record.intent)
-    assert target.read_bytes() == original + b'\nchanged by user'
+        # A version Daecore cannot read stops recovery without overwriting it.
+        with pytest.raises(UninstallTransactionError, match='diverged'):
+            reconstruct_host_plan(record.intent)
+        assert target.read_bytes() == changed
+    else:
+        # Daecore's entry is back beside a save: recovery removes the entry from what was saved.
+        assert apply_uninstall(reconstruct_host_plan(record.intent))[0].status == 'removed'
+        assert '# changed by user' in target.read_text(encoding='utf-8')
+        assert verify_host_postimages(record.intent) == (True, 'host postimages verified')
+
+
+def test_a_committed_uninstall_finishes_after_an_app_saves_its_shared_file(tmp_path: Path) -> None:
+    """An agent app can rewrite its settings between the commit and the write. The removal is made on what
+    it saved, and the final check passes once none of Daecore's entry is left."""
+    target = tmp_path / 'settings.json'
+    target.write_text(json.dumps({'mcpServers': {'daecore': {'_daecore_owned': 'example.mcp@1'}}, 'n': 1}),
+                      encoding='utf-8')
+    resolved = resolve_uninstall_plan([UninstallItem(
+        target, 'json-remove-by-key', sentinels=['example.mcp@1'], json_paths=['/mcpServers/daecore'],
+    )])[0]
+    transaction = begin_uninstall_transaction(_intent(tmp_path, items=[resolved]))
+    commit_uninstall_transaction(transaction)
+    target.write_text(json.dumps({'mcpServers': {'daecore': {'_daecore_owned': 'example.mcp@1'}}, 'n': 2}),
+                      encoding='utf-8')
+
+    assert apply_uninstall(reconstruct_host_plan(transaction.intent))[0].status == 'removed'
+
+    saved = json.loads(target.read_text(encoding='utf-8'))
+    assert (saved['n'], saved['mcpServers']) == (2, {})
+    assert verify_host_postimages(transaction.intent) == (True, 'host postimages verified')
+
+
+def test_a_save_while_recovery_reads_a_shared_file_is_kept(tmp_path: Path, monkeypatch) -> None:
+    """Recovery compares the file with the journal and plans the removal from that one read. An app's save
+    landing just after it is kept, never taken for a broken journal."""
+    target = tmp_path / 'settings.json'
+    owned = {'mcpServers': {'daecore': {'_daecore_owned': 'example.mcp@1'}}}
+    target.write_text(json.dumps({**owned, 'n': 1}), encoding='utf-8')
+    resolved = resolve_uninstall_plan([UninstallItem(
+        target, 'json-remove-by-key', sentinels=['example.mcp@1'], json_paths=['/mcpServers/daecore'],
+    )])[0]
+    transaction = begin_uninstall_transaction(_intent(tmp_path, items=[resolved]))
+    commit_uninstall_transaction(transaction)
+    read_bytes = Path.read_bytes
+
+    def save_after_the_first_read(path):
+        payload = read_bytes(path)
+        if path == target and b'"n": 1' in payload:
+            target.write_text(json.dumps({**owned, 'n': 2}), encoding='utf-8')
+        return payload
+
+    monkeypatch.setattr(Path, 'read_bytes', save_after_the_first_read)
+
+    assert apply_uninstall(reconstruct_host_plan(transaction.intent))[0].status == 'removed'
+
+    saved = json.loads(target.read_text(encoding='utf-8'))
+    assert (saved['n'], saved['mcpServers']) == (2, {})
 
 
 def test_whole_file_deletion_recipe_replays_without_inventory(tmp_path: Path) -> None:

@@ -303,9 +303,30 @@ def test_dry_run_reports_the_removals_without_touching_disk(fake_home):
     assert all('dry-run' in report.detail for report in removed)
 
 
-def test_stale_later_target_aborts_before_the_first_unlink(fake_home):
-    """Plan-wide compare-and-swap: a target edited after approval must stop
-    the run before an earlier target is already gone."""
+def test_a_stale_owned_file_aborts_before_any_target_changes(fake_home):
+    """Plan-wide compare-and-swap: a file Daecore owns outright, edited after
+    approval, stops the run before any other target changes."""
+    paths = _seed_install(fake_home)
+    items = resolve_uninstall_plan(build_uninstall_plan())
+    edited = paths['cursor_hook'].read_bytes() + b'// edited\n'
+    paths['cursor_hook'].write_bytes(edited)
+
+    reports = apply_uninstall(items, dry_run=False)
+
+    assert paths['cursor_hook'].read_bytes() == edited
+    assert 'daecore' in json.loads(
+        paths['claude_mcp'].read_text(encoding='utf-8')
+    )['mcpServers']
+    assert '_daecore_owned' in paths['codex_config'].read_text(encoding='utf-8')
+    assert any(
+        report.status == 'error' and report.detail == 'edited since the review'
+        for report in reports
+    )
+
+
+def test_a_save_beside_daecores_entry_after_approval_is_kept(fake_home):
+    """In a file other programs also write, only Daecore's entry is held to
+    the review: a save beside it is kept and the entry is still removed."""
     paths = _seed_install(fake_home)
     items = resolve_uninstall_plan(build_uninstall_plan())
     paths['codex_config'].write_text(
@@ -315,24 +336,58 @@ def test_stale_later_target_aborts_before_the_first_unlink(fake_home):
 
     reports = apply_uninstall(items, dry_run=False)
 
-    assert paths['cursor_hook'].exists()
-    assert 'daecore' in json.loads(
-        paths['claude_mcp'].read_text(encoding='utf-8')
-    )['mcpServers']
-    assert any(
-        report.status == 'error' and report.detail == 'edited since the review'
-        for report in reports
-    )
+    [report] = [report for report in reports if report.item.target_path == paths['codex_config']]
+    assert report.status == 'removed'
+    remaining = paths['codex_config'].read_text(encoding='utf-8')
+    assert '# edited' in remaining and '_daecore_owned' not in remaining
+    assert not paths['cursor_hook'].exists()
+
+
+@pytest.mark.parametrize(('name', 'inside', 'edit'), [
+    ('codex_agents', '## Daecore continuity\n', '## Daecore continuity\n\nA note the user added.\n'),
+    ('codex_config', "DAECORE_DAEMON_PORT = '7424'\n", "DAECORE_DAEMON_PORT = '7525'\n"),
+], ids=['markdown', 'toml'])
+def test_an_edit_inside_daecores_entry_after_approval_stops_its_removal(fake_home, name, inside, edit):
+    """Only Daecore's entry is held to the review in a file others also write: an edit made inside it since
+    the review is the user's, so uninstall stops there instead of deleting it."""
+    paths = _seed_install(fake_home)
+    items = resolve_uninstall_plan(build_uninstall_plan())
+    edited = paths[name].read_text(encoding='utf-8').replace(inside, edit)
+    paths[name].write_text(edited, encoding='utf-8')
+
+    reports = apply_uninstall(items, dry_run=False)
+
+    [report] = [report for report in reports if report.item.target_path == paths[name]]
+    assert report.status == 'error' and report.detail == "edited in Daecore's entry since the review"
+    assert paths[name].read_text(encoding='utf-8') == edited
+
+
+def test_an_entry_an_app_saves_back_after_the_review_found_none_is_removed(fake_home):
+    paths = _seed_install(fake_home)
+    paths['claude_mcp'].write_text('{"numStartups": 1}', encoding='utf-8')
+    items = resolve_uninstall_plan(build_uninstall_plan())
+    [item] = [item for item in items if item.target_path == paths['claude_mcp']]
+    assert item.planned_status == 'noop'
+    saved_back = json.loads(_mcp_document('claude.mcp.daecore@1'))
+    paths['claude_mcp'].write_text(json.dumps({**saved_back, 'numStartups': 2}), encoding='utf-8')
+
+    reports = apply_uninstall(items, dry_run=False)
+
+    [report] = [report for report in reports if report.item.target_path == paths['claude_mcp']]
+    assert report.status == 'removed'
+    remaining = json.loads(paths['claude_mcp'].read_text(encoding='utf-8'))
+    assert remaining['numStartups'] == 2 and 'daecore' not in remaining['mcpServers']
 
 
 @pytest.mark.parametrize(('name', 'note'), [
     ('cursor_hook', b'// saved after approval\n'),
     ('codex_config', b'# saved after approval\n'),
-], ids=['unlink', 'rewrite'])
-def test_an_edit_saved_after_validation_is_refused_and_kept(fake_home, monkeypatch, name, note):
+], ids=['owned', 'shared'])
+def test_an_edit_saved_after_validation_is_kept(fake_home, monkeypatch, name, note):
     """Validation covers the whole plan before the first target changes, so each
-    write compares its own target again: a save landing after validation is
-    refused, never deleted or overwritten."""
+    write compares its own target again. A save landing after validation is
+    never deleted or overwritten: a file Daecore owns outright is refused, and
+    in a file other programs also write the removal is made on what was saved."""
     from daecore.setup import uninstall
 
     paths = _seed_install(fake_home)
@@ -350,8 +405,13 @@ def test_an_edit_saved_after_validation_is_refused_and_kept(fake_home, monkeypat
     reports = apply_uninstall(build_uninstall_plan(), dry_run=False)
 
     [report] = [report for report in reports if report.item.target_path == target]
-    assert (report.status, report.detail) == ('error', 'edited since the review')
-    assert target.read_bytes() == edited
+    if name == 'cursor_hook':
+        assert (report.status, report.detail) == ('error', 'edited since the review')
+        assert target.read_bytes() == edited
+    else:
+        assert report.status == 'removed'
+        remaining = target.read_text(encoding='utf-8')
+        assert '# saved after approval' in remaining and '_daecore_owned' not in remaining
 
 
 def test_memory_store_is_never_a_host_wiring_target(fake_home):

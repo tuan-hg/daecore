@@ -48,6 +48,7 @@ from daecore.operation_files import PreimageChanged, require_preimage
 from daecore.paths import home
 from daecore.sentinel.header import parse_header_ownership
 from daecore.sentinel.types import SentinelKey
+from daecore.setup.hosts import shares_file
 from daecore.setup.merge._publish import StaleTarget, write_latest
 from daecore.setup.merge.json_patch import (
     SETUP_CONTENT_HASH_KEY,
@@ -105,6 +106,8 @@ class UninstallItem:
     planned_detail: str = ''
     preimage_exists: bool | None = None
     preimage_hash: str | None = None
+    # Daecore's entry as the review read it, for a file others also write; see ``_entry_digest``.
+    reviewed_entry: str | None = None
     # The removal recipe above survives resolution and journal replay. Its
     # outcome is separate: publish payload bytes or unlink the target.
     payload: bytes | None = None
@@ -181,7 +184,22 @@ def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
             preimage_exists=True,
         )
 
-    return resolve_removal(item, existing_bytes)
+    return replace(resolve_removal(item, existing_bytes), reviewed_entry=_entry_digest(item, existing_bytes))
+
+
+def _entry_digest(item: UninstallItem, existing_bytes: bytes) -> str | None:
+    """Daecore's entry in these bytes as setup's review reads it: a Markdown section or TOML blocks, which
+    need nothing but the file. ``None`` when the bytes hold none or are not text, and for JSON, whose entry
+    setup reads through the template an uninstall no longer has."""
+    try:
+        text = existing_bytes.decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+    if item.kind in ('markdown-remove-section', 'markdown-remove-section-keep-file'):
+        return MarkdownSectionEngine(section=item.md_section or 'daecore-continuity').entry_digest(text, '')
+    if item.kind == 'toml-remove-blocks':
+        return TomlBlockEngine().entry_digest(text, '')
+    return None
 
 
 def resolve_removal(item: UninstallItem, existing_bytes: bytes) -> UninstallItem:
@@ -461,12 +479,18 @@ def validate_uninstall_plan(items: list[UninstallItem]) -> list[UninstallReport]
             ))
             continue
         actual_hash = hashlib.sha256(current).hexdigest() if current is not None else None
-        if actual_hash != item.preimage_hash:
-            failures.append(UninstallReport(
-                item=item,
-                status='error',
-                detail=SINCE_REVIEW['content'],
-            ))
+        if actual_hash == item.preimage_hash:
+            continue
+        if current is not None and shares_file(item.kind):
+            # Another program saved a file that also holds Daecore's entry: the removal is made again on
+            # what it saved, so only a version Daecore cannot read stops the plan.
+            latest = resolve_removal(item, current)
+            if latest.planned_status != 'error':
+                continue
+            detail = f'uninstall target could not be planned: {latest.planned_detail}'
+        else:
+            detail = SINCE_REVIEW['content']
+        failures.append(UninstallReport(item=item, status='error', detail=detail))
     return failures
 
 
@@ -487,6 +511,9 @@ def _publish_removal(item: UninstallItem) -> None:
 
 
 def _apply_one(item: UninstallItem, *, dry_run: bool) -> UninstallReport:
+    if item.planned_status == 'noop' and shares_file(item.kind) and not dry_run:
+        # An app can save Daecore's entry back into its file after the review found none.
+        return _remove_on_latest(item)
     if item.planned_status != 'removed':
         return UninstallReport(
             item=item,
@@ -505,23 +532,61 @@ def _apply_one(item: UninstallItem, *, dry_run: bool) -> UninstallReport:
             status='error',
             detail='could not publish the approved uninstall payload',
         )
+    return _remove_on_latest(item)
+
+
+def _remove_on_latest(item: UninstallItem) -> UninstallReport:
     # Validation ran for the whole plan before the first write; each write
     # compares its own target again so a save made since then is kept.
     try:
-        write_latest(lambda: lambda: _publish_removal(item))
+        if shares_file(item.kind):
+            written = write_latest(_removal_on_latest(item), attempts=_LOST_SWAPS)
+        else:
+            written = write_latest(lambda: lambda: _publish_removal(item))
     except StaleTarget as exc:
         return UninstallReport(
             item=item,
             status='error',
             detail=SINCE_REVIEW[exc.subject],
         )
+    except SetupError as exc:
+        return UninstallReport(item=item, status='error', detail=str(exc))
     except OSError as exc:
         return UninstallReport(
             item=item,
             status='error',
             detail=exception_text.reason(exc),
         )
-    return UninstallReport(item=item, status='removed', detail=item.planned_detail)
+    if not written:
+        return UninstallReport(item=item, status='noop', detail=(
+            item.planned_detail if item.planned_status == 'noop' else "nothing of Daecore's was left"))
+    return UninstallReport(item=item, status='removed', detail=(
+        item.planned_detail if item.planned_status == 'removed' else "removed Daecore's entry saved back into it"))
+
+
+_LOST_SWAPS = 3
+
+
+def _removal_on_latest(item: UninstallItem):
+    """Remove Daecore's content from the latest bytes of a file other programs also write."""
+    def settle():
+        try:
+            current = item.target_path.read_bytes()
+        except FileNotFoundError:
+            return None  # Nothing of Daecore's is left.
+        if hashlib.sha256(current).hexdigest() == item.preimage_hash:
+            latest = item
+        elif item.reviewed_entry is not None and _entry_digest(item, current) != item.reviewed_entry:
+            # Only Daecore's entry was approved: an edit inside it since is the user's, never removed unseen.
+            raise StaleTarget('entry')
+        else:
+            latest = resolve_removal(item, current)
+        if latest.planned_status in ('noop', 'skip'):
+            return None
+        if latest.planned_status != 'removed':
+            raise SetupError(f'uninstall target could not be planned: {latest.planned_detail}')
+        return lambda: _publish_removal(latest)
+    return settle
 
 
 # === Orphaned memory bundle: reduce / count / manifest / purge ===
