@@ -178,9 +178,9 @@ def select_core(root: Path) -> tuple[str, str]:
         'be released as Daecore until the core is released and core.lock is written from it.')
 
 
-def gate_errors(needs: dict) -> list[str]:
+def gate_errors(needs: dict, *, ref: str) -> list[str]:
     """A skipped job passes only when the selected tier or core deliberately excludes it."""
-    if not isinstance(needs, dict) or set(needs) != FULL_JOBS | {'preflight', LOCKED_CORE_JOB}:
+    if not isinstance(needs, dict) or set(needs) != FULL_JOBS | {'preflight', LOCKED_CORE_JOB, 'release-profile'}:
         return ['The gate did not receive every verification job.']
     preflight = needs['preflight']
     if not isinstance(preflight, dict) or preflight.get('result') != 'success':
@@ -194,6 +194,7 @@ def gate_errors(needs: dict) -> list[str]:
         return ['Preflight did not say which core the jobs install.']
     expected = dict.fromkeys(FULL_JOBS, 'skipped' if coverage == 'light' else 'success')
     expected[LOCKED_CORE_JOB] = 'success' if coverage == 'full' and core == 'locked' else 'skipped'
+    expected['release-profile'] = expected[LOCKED_CORE_JOB] if ref == 'refs/heads/main' else 'skipped'
     return [
         f'{name} must report {result} for {coverage} coverage with the {core} core.'
         for name, result in sorted(expected.items())
@@ -223,7 +224,7 @@ def main() -> int:
         if notice:
             print(f'::notice title=This commit cannot be released as Daecore::{notice}')
     else:
-        errors = gate_errors(json.loads(os.environ['CI_NEEDS']))
+        errors = gate_errors(json.loads(os.environ['CI_NEEDS']), ref=os.environ['GITHUB_REF'])
         for error in errors:
             print(f'::error::{error}')
         if errors:

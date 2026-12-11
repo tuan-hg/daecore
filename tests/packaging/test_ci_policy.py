@@ -170,39 +170,44 @@ def test_identity_and_event_boundaries_cannot_silently_skip_verification(pr_chec
     assert ci_policy.select_coverage('pull_request', event, root)[0] == 'full'
 
 
-def _needs(coverage: str, core: str = 'locked') -> dict:
+MAIN = 'refs/heads/main'
+
+
+def _needs(coverage: str, core: str = 'locked', ref: str = MAIN) -> dict:
     gathered = coverage == 'full' and core == 'locked'
     return {
         'preflight': {'result': 'success', 'outputs': {'coverage': coverage, 'core': core}},
         **{name: {'result': 'skipped' if coverage == 'light' else 'success'} for name in ci_policy.FULL_JOBS},
         ci_policy.LOCKED_CORE_JOB: {'result': 'success' if gathered else 'skipped'},
+        'release-profile': {'result': 'success' if gathered and ref == MAIN else 'skipped'},
     }
 
 
 @pytest.mark.parametrize('core', ['locked', 'built'])
 @pytest.mark.parametrize('coverage', ['light', 'full'])
-def test_gate_accepts_only_the_complete_selected_verdict(coverage, core) -> None:
+@pytest.mark.parametrize('ref', [MAIN, 'refs/pull/1/merge'])
+def test_gate_accepts_only_the_complete_selected_verdict(coverage, core, ref) -> None:
     """Every job reports what the tier and the core select, the job that gathers the locked core too.
 
     That job is skipped when the tree's core is not the released one, and a
     skip is refused when it is: the test jobs would then have had no core.
     """
-    needs = _needs(coverage, core)
-    assert ci_policy.gate_errors(needs) == []
+    needs = _needs(coverage, core, ref)
+    assert ci_policy.gate_errors(needs, ref=ref) == []
     for name in needs:
         for result in ('success', 'skipped', 'failure', 'cancelled', 'unknown', None):
             if result == needs[name]['result']:
                 continue
             damaged = copy.deepcopy(needs)
             damaged[name]['result'] = result
-            assert ci_policy.gate_errors(damaged), (coverage, core, name, result)
-        assert ci_policy.gate_errors({key: value for key, value in needs.items() if key != name})
-    assert ci_policy.gate_errors({**needs, 'unexpected': {'result': 'success'}})
+            assert ci_policy.gate_errors(damaged, ref=ref), (coverage, core, name, result)
+        assert ci_policy.gate_errors({key: value for key, value in needs.items() if key != name}, ref=ref)
+    assert ci_policy.gate_errors({**needs, 'unexpected': {'result': 'success'}}, ref=ref)
 
 
 @pytest.mark.parametrize('coverage', [None, '', 'unknown', 'FULL'])
 def test_a_missing_or_unknown_plan_never_passes(coverage) -> None:
-    assert ci_policy.gate_errors(_needs(coverage))
+    assert ci_policy.gate_errors(_needs(coverage), ref=MAIN)
 
 
 @pytest.mark.parametrize('core', [None, '', 'changed', 'pin-only', 'LOCKED'])
@@ -210,7 +215,7 @@ def test_a_missing_or_unknown_plan_never_passes(coverage) -> None:
 def test_a_missing_or_unknown_core_never_passes(core, gathered) -> None:
     needs = _needs('full', core)
     needs[ci_policy.LOCKED_CORE_JOB]['result'] = gathered
-    assert ci_policy.gate_errors(needs) == ['Preflight did not say which core the jobs install.']
+    assert ci_policy.gate_errors(needs, ref=MAIN) == ['Preflight did not say which core the jobs install.']
 
 
 @pytest.mark.parametrize(('state', 'changed', 'core', 'notice'), [
@@ -246,7 +251,8 @@ def test_gate_cli_needs_only_the_standard_library() -> None:
     for needs, expected in ((_needs('light'), 0), (_needs('full'), 0), ({}, 1)):
         result = subprocess.run(
             [sys.executable, '-S', str(ROOT / 'scripts' / 'ci_policy.py'), 'gate'],
-            env={**os.environ, 'CI_NEEDS': json.dumps(needs)}, capture_output=True, text=True, timeout=30,
+            env={**os.environ, 'CI_NEEDS': json.dumps(needs), 'GITHUB_REF': MAIN},
+            capture_output=True, text=True, timeout=30,
         )
         assert result.returncode == expected, result.stdout + result.stderr
 

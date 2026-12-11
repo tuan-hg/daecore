@@ -45,8 +45,8 @@ name: tests
 # passes alone is flaky and does not fail it: it shows as a warning on the run
 # and a line in the job's summary (operator ruling, 2026-12-03).
 #
-# The installed-system scenarios are release work owned by
-# scripts/verify_installation.py.
+# On main, the Windows release profile exercises the installed lifecycle with
+# the locked core. A release checks its files against this run's receipt.
 #
 # Core wheels are cached by their exact core build inputs, so an unchanged core
 # costs no build; a core change rebuilds all three, and macOS runners bill at a
@@ -371,6 +371,12 @@ jobs:
       core: ${{ needs.preflight.outputs.core }}
       clean-setup: ${{ inputs.clean_setup == true }}
 
+  release-profile:
+    name: installed release verifier
+    needs: [package, locked-core]
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/release-profile.yml
+
   install-script:
     name: install script (${{ matrix.os }}${{ matrix.powershell == 'pwsh' && ', PowerShell 7' || '' }})
     # The one-line installers the README gives, run as a new account runs them:
@@ -458,7 +464,7 @@ jobs:
     # upstream job fails. Only jobs deliberately omitted by the selected tier
     # or core may report skipped; every required job must succeed.
     if: always()
-    needs: [core-build, locked-core, preflight, suite, package, release-checks, install-script]
+    needs: [core-build, locked-core, preflight, suite, package, release-checks, release-profile, install-script]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

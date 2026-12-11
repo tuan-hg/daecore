@@ -62,15 +62,17 @@ def _run(run_id, *, event='push', branch='main', status='completed', started='20
             'run_started_at': started, 'run_attempt': attempt, 'html_url': f'https://github.com/runs/{run_id}'}
 
 
-def _gate(net, runs, verdicts, *, locked_core=None):
+def _gate(net, runs, verdicts, *, locked_core=None, profile=None):
     net.json(_page(f'/repos/{REPO}/actions/workflows/tests.yml/runs?head_sha={SHA}'), {'workflow_runs': runs})
     for run in runs:
         jobs = [{'name': 'preflight', 'conclusion': 'success'}]
         if locked_core:
             jobs.append({'name': 'locked core wheels', 'conclusion': locked_core})
+        if profile:
+            jobs.append({'name': release_run.PROFILE_JOB, 'conclusion': profile})
         if run['id'] in verdicts:
             jobs.append({'name': 'ci-gate', 'conclusion': verdicts[run['id']]})
-        net.json(_page(f'/repos/{REPO}/actions/runs/{run["id"]}/attempts/{run["run_attempt"]}/jobs'), {'jobs': jobs})
+        net.json(_page(f'/repos/{REPO}/actions/runs/{run["id"]}/jobs?filter=latest'), {'jobs': jobs})
 
 
 def test_a_commit_whose_newest_run_on_main_passed_ci_gate_may_be_released(net):
@@ -118,11 +120,57 @@ def test_a_daecore_release_needs_a_run_that_used_the_locked_core(net, gathered):
         release_run.gate(REPO, SHA, None, locked_core=True)
 
 
+@pytest.mark.parametrize('profile', [None, 'skipped', 'failure'])
+def test_the_tag_requires_the_installed_verifier_even_on_an_older_green_run(net, profile):
+    _gate(net, [_run(1)], {1: 'success'}, locked_core='success', profile=profile)
+    with pytest.raises(ReleaseRunError, match='installed release verifier'):
+        release_run.gate(REPO, SHA, None, locked_core=True)
+
+
 def test_a_run_that_used_the_locked_core_may_release_daecore(net, capsys):
-    _gate(net, [_run(1)], {1: 'success'}, locked_core='success')
+    _gate(net, [_run(1)], {1: 'success'}, locked_core='success', profile='success')
     assert release_run.gate(REPO, SHA, None, locked_core=True)['id'] == 1
     assert release_run.main(['gate', '--repo', REPO, '--sha', SHA, '--locked-core']) == 0
-    assert 'gate_run=https://github.com/runs/1' in capsys.readouterr().out
+    assert capsys.readouterr().out.splitlines() == ['gate_run=https://github.com/runs/1', 'gate_run_id=1']
+
+
+def test_the_tag_requires_the_exact_files_the_installed_profile_passed(tmp_path):
+    dist, cores = tmp_path / 'dist', tmp_path / 'cores'
+    dist.mkdir()
+    cores.mkdir()
+    wheel, sdist, core = dist / 'daecore.whl', dist / 'daecore.tar.gz', cores / 'core-win_amd64.whl'
+    for path in (wheel, sdist, core):
+        path.write_bytes(path.name.encode())
+    artifact = {'candidate_source_revision': SHA, 'candidate_source_dirty': False,
+                'candidate_dependency_wheels': [{'name': 'daecore-core', 'wheel': core.name,
+                                                 'sha256': _sha(core.read_bytes())}]}
+    for kind, path in (('wheel', wheel), ('sdist', sdist)):
+        artifact[f'candidate_{kind}'] = path.name
+        artifact[f'candidate_{kind}_sha256'] = _sha(path.read_bytes())
+    receipt = {'schema': 'daecore.installation-verification.v1', 'profile': 'release', 'verdict': 'passed',
+               'artifact': artifact, 'host': {'system': 'Windows'}, 'scenario_coverage': {'complete': True}}
+    release_run.verify_profile(receipt, SHA, dist, cores)
+    path = tmp_path / 'release-receipt.json'
+    command = ['verify-profile', '--receipt', str(path), '--sha', SHA, '--dist', str(dist), '--core-dir', str(cores)]
+    assert release_run.main(command) == 1
+    path.write_bytes(b'{')
+    assert release_run.main(command) == 1
+    path.write_bytes(json.dumps(receipt).encode())
+    assert release_run.main(command) == 0
+    for path in (wheel, sdist, core):
+        path.write_bytes(b'different file under the same name')
+        with pytest.raises(ReleaseRunError, match='differs'):
+            release_run.verify_profile(receipt, SHA, dist, cores)
+        path.write_bytes(path.name.encode())
+    for change in ({'verdict': 'degraded'}, {'profile': 'quick'}, {'artifact': {}},
+                   {'host': {'system': 'Darwin'}}, {'scenario_coverage': {'complete': False}},
+                   {'artifact': dict(artifact, candidate_source_revision='b' * 40)},
+                   {'artifact': dict(artifact, candidate_source_dirty=True)}):
+        with pytest.raises(ReleaseRunError):
+            release_run.verify_profile({**receipt, **change}, SHA, dist, cores)
+    (dist / 'extra.whl').touch()
+    with pytest.raises(ReleaseRunError, match='distributions'):
+        release_run.verify_profile(receipt, SHA, dist, cores)
 
 
 # --- version ---------------------------------------------------------------

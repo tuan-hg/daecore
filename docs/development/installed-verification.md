@@ -47,7 +47,7 @@ scripts and the source package it runs from, as well as the build it tested.
 | `quick` (default) | A fresh install works, then removes cleanly | The normal development gate |
 | `update` | An update from a given earlier build keeps saved state, rolls back safely and recovers from interruptions | Required when an update, setup, schema, storage, migration or activation change depends on earlier installed state |
 | `published-update` | The update a user runs, from an older release to a newer one found on a package index | The public update path |
-| `release` | The full cold lifecycle, with measurements | A release; it is not a routine local gate |
+| `release` | The full cold lifecycle, with measurements | CI runs it on Windows when `main` uses the released core. The tagged build must match its receipt. |
 
 A `quick` receipt proves a fresh install only. It never authorizes promoting a
 build over an existing installation.
@@ -310,9 +310,10 @@ external migration into product code, or assume it happened.
 - `--accelerator` selects the runtime it expects. The Metal lane checks both
   automatic and explicit selection through public setup and status.
 
-Every Daecore release candidate runs this profile on a hosted Windows machine,
-on the exact files it will publish, before anything is uploaded;
-[Releasing](releasing.md) has the steps.
+On `main`, CI runs this profile on a hosted Windows machine when the commit
+uses the released core. Before uploading to TestPyPI, the release workflow
+checks that the tagged wheel, source archive and Windows core match the files
+that passed for that commit. [Releasing](releasing.md) has the steps.
 
 The `isolated_update_preserves_runtime_and_memory` receipt step runs plain
 `daecore update` against a local index containing only the candidate wheel. uv

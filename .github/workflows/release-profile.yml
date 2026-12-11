@@ -2,7 +2,6 @@ name: installed release verifier
 
 on:
   workflow_call:
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -10,35 +9,14 @@ permissions:
 jobs:
   release-profile:
     name: release profile (windows-latest)
-    # The final proof on the exact files, before anything is uploaded: a clean
-    # Windows machine installs them with the released core, then sets Daecore
-    # up, uses it, updates it, backs it up and restores it, recovers a torn
-    # restore and uninstalls it (docs/development/installed-verification.md).
-    # Windows only: the profile refuses weak key storage, and hosted Linux and
-    # macOS machines have no desktop keyring.
-    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
-    permissions:
-      contents: read
-      actions: read
+    # The full lifecycle needs strong key storage. Windows seals the
+    # installation key with DPAPI in the verifier's isolated home.
     runs-on: windows-latest
     timeout-minutes: 120
     defaults:
       run:
         shell: bash
     steps:
-      - name: Find the build from this push to main
-        id: source
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow tests.yml --event push \
-            --branch main --commit "$GITHUB_SHA" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-          if [ -z "$id" ]; then
-            echo "::error::No tests push run built $GITHUB_SHA on main"
-            exit 1
-          fi
-          echo "run_id=$id" >> "$GITHUB_OUTPUT"
       - name: Keep the antivirus scanner out of the test folders
         # As the suite does: log whether real-time scanning is on, then exclude
         # this run's checkout, temporary folders, interpreters and the
@@ -65,8 +43,6 @@ jobs:
         with:
           name: release-custody
           path: dist
-          github-token: ${{ github.token }}
-          run-id: ${{ steps.source.outputs.run_id || github.run_id }}
       - name: The custody bundle matches its manifest
         run: python scripts/build_release.py --verify-manifest dist/release-custody.json
       - name: Download the gathered core wheels
@@ -74,11 +50,7 @@ jobs:
         with:
           name: locked-core-wheels
           path: locked-core
-          github-token: ${{ github.token }}
-          run-id: ${{ steps.source.outputs.run_id || github.run_id }}
       - name: Create the test environment
-        # The verifier runs from the checkout, as tests do, in an environment
-        # like an installed Daecore runtime.
         run: |
           python -m pip install --require-hashes -r src/daecore/_release/tools.lock
           uv venv --seed --python "$(python -c 'import sys; print(sys.executable)')" "$RUNNER_TEMP/venv"
@@ -106,9 +78,10 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          # One artifact per attempt: a re-run of the failed job keeps the first
-          # attempt's evidence, and the upload refuses a name already taken.
-          name: release-profile-receipt-${{ github.event.release.id || github.run_id }}-${{ github.run_attempt }}
+          # Publication reads the passing receipt by name in the selected CI run.
+          # Keep each failed attempt's diagnostics even when a retry succeeds.
+          name: ${{ job.status == 'success' && 'release-profile-receipt' || format('release-profile-failure-{0}', github.run_attempt) }}
+          overwrite: true
           path: ${{ runner.temp }}/release-profile/
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 90

@@ -6,6 +6,7 @@ records a receipt; converting the pre-release into a release publishes exactly
 those files. The release workflows call this script between those events:
 
     gate             the commit passed ci-gate in a completed tests run on main
+    verify-profile   the tagged files match the installed verifier's passing CI receipt
     stable           a final release carries a plain X.Y.Z tag
     receipt          record what a rehearsal proved, once it has proved it
     fetch-rehearsal  download the one rehearsed build of this release and check it
@@ -51,6 +52,7 @@ RECEIPT_VERSION = 1
 GATE_EVENTS = frozenset({'push', 'schedule', 'workflow_dispatch'})
 # The tests job that gathers the wheels core.lock names, as GitHub reports it.
 LOCKED_CORE_JOB = 'locked core wheels'
+PROFILE_JOB = 'installed release verifier / release profile (windows-latest)'
 STABLE_TAG = re.compile(r'(?:core-)?v(\d+\.\d+\.\d+)')
 CORE_HASH = re.compile(r'--hash=sha256:([0-9a-f]{64})')
 
@@ -156,8 +158,9 @@ def gate(repo: str, sha: str, token: str | None, *, workflow: str = 'tests.yml',
             f'commit {sha} has no completed tests run on main. Push it, let its run finish, '
             'or run the tests workflow on it, then try again.')
     newest = max(runs, key=lambda run: (run['run_started_at'], run['id']))
+    # A failed-jobs rerun carries successful dependencies from earlier attempts.
     jobs = {job['name']: job['conclusion'] for job in _pages(
-        f'/repos/{repo}/actions/runs/{newest["id"]}/attempts/{newest["run_attempt"]}/jobs', 'jobs', token)}
+        f'/repos/{repo}/actions/runs/{newest["id"]}/jobs?filter=latest', 'jobs', token)}
     verdict = jobs.get('ci-gate')
     if verdict != 'success':
         raise ReleaseRunError(
@@ -167,7 +170,38 @@ def gate(repo: str, sha: str, token: str | None, *, workflow: str = 'tests.yml',
         raise ReleaseRunError(
             f'the tests run for {sha} did not use the core that core.lock names, so the core in that commit is '
             f'not a released one: {newest["html_url"]}. Release the core and write core.lock from it first.')
+    if locked_core and jobs.get(PROFILE_JOB) != 'success':
+        raise ReleaseRunError(f'the installed release verifier did not pass in {newest["html_url"]}')
     return newest
+
+
+def verify_profile(receipt: dict, sha: str, dist: Path, core_dir: Path) -> None:
+    """Bind the release to the wheel, source archive and Windows core exercised by CI."""
+    if (not isinstance(receipt, dict) or receipt.get('schema') != 'daecore.installation-verification.v1'
+            or receipt.get('profile') != 'release' or receipt.get('verdict') != 'passed'
+            or not isinstance(receipt.get('host'), dict) or receipt['host'].get('system') != 'Windows'
+            or not isinstance(receipt.get('scenario_coverage'), dict)
+            or receipt['scenario_coverage'].get('complete') is not True):
+        raise ReleaseRunError('CI did not record a passing installed release profile')
+    artifact = receipt.get('artifact')
+    if (not isinstance(artifact, dict) or artifact.get('candidate_source_revision') != sha
+            or artifact.get('candidate_source_dirty') is not False):
+        raise ReleaseRunError('the installed verifier receipt does not identify the clean tagged commit')
+    files = distributions(dist)
+    for kind, suffix in (('wheel', '.whl'), ('sdist', '.tar.gz')):
+        name = artifact.get(f'candidate_{kind}')
+        if (not isinstance(name, str) or not name.endswith(suffix) or name not in files
+                or files.pop(name) != artifact.get(f'candidate_{kind}_sha256')):
+            raise ReleaseRunError(f'the tagged {kind} differs from the file verified in CI')
+    if files:
+        raise ReleaseRunError('the tagged build contains distributions the installed verifier did not check')
+    dependencies = artifact.get('candidate_dependency_wheels')
+    windows = list(core_dir.glob('*win_amd64.whl'))
+    if (len(windows) != 1 or not isinstance(dependencies, list) or len(dependencies) != 1
+            or not isinstance(dependencies[0], dict) or dependencies[0].get('name') != 'daecore-core'
+            or dependencies[0].get('wheel') != windows[0].name
+            or dependencies[0].get('sha256') != _sha256(windows[0].read_bytes())):
+        raise ReleaseRunError('the Windows core differs from the wheel verified in CI')
 
 
 def stable(tag: str) -> str:
@@ -460,6 +494,11 @@ def main(argv: list[str] | None = None) -> int:
                          help='Also require that the run tested the released core core.lock names: '
                               'a Daecore release needs it, a core release does not.')
 
+    command = commands.add_parser('verify-profile', help='Check the tagged files against the CI verifier receipt.')
+    command.add_argument('--sha', required=True)
+    for name in ('--receipt', '--dist', '--core-dir'):
+        command.add_argument(name, type=Path, required=True)
+
     command = commands.add_parser('stable', help='A final release carries a plain X.Y.Z tag.')
     command.add_argument('--tag', required=True)
 
@@ -501,7 +540,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == 'gate':
             run = gate(args.repo, args.sha, token, locked_core=args.locked_core)
-            _output(gate_run=run['html_url'])
+            _output(gate_run=run['html_url'], gate_run_id=run['id'])
+        elif args.command == 'verify-profile':
+            try:
+                receipt = json.loads(args.receipt.read_text(encoding='utf-8'))
+            except (OSError, ValueError) as exc:
+                raise ReleaseRunError(f'cannot read the CI verifier receipt: {exc}') from exc
+            verify_profile(receipt, args.sha, args.dist, args.core_dir)
         elif args.command == 'stable':
             _output(version=stable(args.tag))
         elif args.command == 'receipt':

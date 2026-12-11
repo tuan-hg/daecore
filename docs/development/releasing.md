@@ -141,11 +141,10 @@ version already on PyPI.
 
 ### 3. Rehearse Daecore
 
-To check the Windows installation before creating a tag, wait until the
-`tests` run for the current `main` commit has uploaded its package and locked
-core wheels. Run `gh workflow run release-profile.yml --ref main`. It runs the
-same installed checks on those files and saves the receipt with the workflow
-run. Only the tagged rehearsal can publish to TestPyPI.
+Wait for the commit's `ci-gate` on `main`. For a Daecore release it includes
+the Windows [installed release checks](installed-verification.md#full-release-lifecycle).
+CI installs the package with the released core, exercises setup, use, update,
+backup, restore and uninstall, then keeps the passing receipt for 90 days.
 
 Use the version's section of `CHANGELOG.md` as the notes:
 
@@ -155,10 +154,9 @@ gh release create v<version> --target <commit> --prerelease --title "Daecore <ve
 
 The `publish` run checks the gate again, then runs the install checks that
 every push runs, on the tagged build and with the core `core.lock` names, on
-each tested system and launcher Python version. On a Windows machine it also runs
-the release profile of [installed verification](installed-verification.md#full-release-lifecycle)
-on those exact files: setup, use, update, backup and restore, recovery and
-uninstall. Then it rehearses on TestPyPI. Continue when it succeeds.
+each tested system and launcher Python version. It checks the wheel, source
+archive and Windows core against the hashes in that CI run's passing receipt
+before uploading to TestPyPI. Continue when the rehearsal succeeds.
 
 ### 4. Publish, core first
 
@@ -190,11 +188,12 @@ uninstall. Then it rehearses on TestPyPI. Continue when it succeeds.
 - **A rehearsal failed after its build.** Re-run the failed jobs with
   `gh run rerun <run-id> --failed`; they reuse the same build. If the build
   itself is wrong, fix it and release the next version number.
-- **The release profile failed.** Nothing was uploaded. Its receipt is kept as
-  the run's `release-profile-receipt-<release id>-<attempt>` artifact, with the
-  full text of each failed command in its `diagnostics` folder. A failure outside
-  Daecore, such as a model download that did not finish, needs only a re-run of
-  the failed jobs; a fault in Daecore needs a fix and the next version number.
+- **The Windows release profile failed on main.** Open the `tests` run's
+  `release-profile-failure-<attempt>` artifact. It holds the receipt and the
+  failed commands' transcripts. Re-run failed jobs for a temporary download
+  failure. For a Daecore defect, fix it and wait for the new commit to pass
+  before tagging. If the passing receipt expired, run the tests workflow
+  again on the release commit on `main` before rehearsing.
 - **A publication stopped partway.** Re-run it. Files PyPI already holds are
   checked against the rehearsed build and skipped, and the rest are uploaded.
 - **The rehearsed build expired.** A release must follow its rehearsal within 90

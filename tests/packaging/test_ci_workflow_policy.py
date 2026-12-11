@@ -397,7 +397,8 @@ def test_every_push_tests_every_platform_and_the_whole_suite(test_workflow) -> N
     assert not (WORKFLOWS / 'full-suite.yml').exists(), 'the whole suite runs in the per-push workflow'
     jobs = test_workflow['jobs']
     assert set(jobs) == {
-        'core-build', 'locked-core', 'preflight', 'suite', 'package', 'release-checks', 'install-script', 'ci-gate',
+        'core-build', 'locked-core', 'preflight', 'suite', 'package', 'release-checks', 'install-script',
+        'release-profile', 'ci-gate',
     }
     assert jobs['install-script']['strategy']['matrix']['os'] == SUITE_PLATFORMS
     # The README's Windows command eases no execution policy, and it can be
@@ -459,6 +460,7 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
         'locked-core': {'preflight'},
         'suite': {'preflight', 'core-build', 'locked-core'},
         'release-checks': {'preflight', 'package', 'core-build', 'locked-core'},
+        'release-profile': {'package', 'locked-core'},
         'install-script': {'preflight'},
     }
     coupled = {
@@ -486,7 +488,7 @@ def test_a_single_stable_aggregator_reports_the_verdict(test_workflow) -> None:
     )
     others = set(test_workflow['jobs']) - {'ci-gate'}
     assert set(gate['needs']) == others, f'the aggregator does not cover every job: missing {sorted(others - set(gate["needs"]))}'
-    assert others == ci_policy.FULL_JOBS | {'preflight', ci_policy.LOCKED_CORE_JOB}, (
+    assert others == ci_policy.FULL_JOBS | {'preflight', ci_policy.LOCKED_CORE_JOB, 'release-profile'}, (
         'the gate would refuse every run, but only on a hosted runner')
     verdict = next(step for step in gate['steps'] if 'ci_policy.py gate' in step.get('run', ''))
     assert verdict['env'] == {'CI_NEEDS': '${{ toJSON(needs) }}'}
@@ -819,7 +821,7 @@ def test_a_push_and_a_release_candidate_run_the_same_install_checks(
         'a release always installs the released core that core.lock names')
     assert set(publish_workflow['jobs']['release-checks']['needs']) == {'package', 'locked-core'}
     assert set(publish_workflow['jobs']['rehearse']['needs']) == {
-        'package', 'release-checks', 'release-profile', 'locked-core'}
+        'gate', 'package', 'release-checks', 'locked-core'}
     assert release_checks_workflow['on'] == {'workflow_call': {'inputs': {
         'core': {'description': release_checks_workflow['on']['workflow_call']['inputs']['core']['description'],
                  'type': 'string', 'required': True},
@@ -886,16 +888,17 @@ def test_the_wheel_and_its_uv_install_by_locked_hashes(release_checks_workflow) 
     assert all('--no-deps' in line or '--require-hashes' in line for line in installs)
 
 
-def test_a_release_candidate_runs_the_release_profile_before_its_upload(publish_workflow) -> None:
-    """The final proof on the exact files: a failed install, setup, update, restore or uninstall stops
-    the rehearsal before anything reaches TestPyPI, where it would use up the version number."""
-    jobs = publish_workflow['jobs']
-    caller = jobs['release-profile']
+def test_main_runs_the_release_profile_on_its_own_build(test_workflow) -> None:
+    caller = test_workflow['jobs']['release-profile']
     assert caller['uses'] == './.github/workflows/release-profile.yml'
     assert set(caller['needs']) == {'package', 'locked-core'}
-    assert 'release-profile' in jobs['rehearse']['needs']
+    assert caller['if'] == "github.ref == 'refs/heads/main'"
     workflow = _load(RELEASE_PROFILE_WORKFLOW)
     job = workflow['jobs']['release-profile']
+    assert set(workflow['on']) == {'workflow_call'}
+    assert release_run.PROFILE_JOB == f"{caller['name']} / {job['name']}"
+    downloads = [step['with'] for step in job['steps'] if 'download-artifact' in step.get('uses', '')]
+    assert downloads == [{'name': 'release-custody', 'path': 'dist'}, {'name': 'locked-core-wheels', 'path': 'locked-core'}]
     assert job['runs-on'] == 'windows-latest'
     body = _runs(workflow, 'release-profile')
     assert 'install_ci_tests.py --core locked' in body, 'a release proves the released core that core.lock names'
@@ -910,19 +913,19 @@ def test_a_release_candidate_runs_the_release_profile_before_its_upload(publish_
     assert _index(steps, run='verify_installation.py') < keep < _index(steps, uses='upload-artifact')
 
 
-def test_manual_release_verification_uses_the_exact_main_push_build() -> None:
-    workflow = _load(RELEASE_PROFILE_WORKFLOW)
-    assert set(workflow['on']) == {'workflow_call', 'workflow_dispatch'}
-    job = workflow['jobs']['release-profile']
-    assert job['permissions'] == {'contents': 'read', 'actions': 'read'}
-    assert job['if'] == "github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'"
-    source = next(step for step in job['steps'] if step.get('id') == 'source')
-    assert source['if'] == "github.event_name == 'workflow_dispatch'"
-    assert '--workflow tests.yml --event push' in source['run'] and '--branch main --commit "$GITHUB_SHA"' in source['run']
-    assert 'exit 1' in source['run']
-    downloads = [step['with'] for step in job['steps'] if 'download-artifact' in step.get('uses', '')]
-    assert {step['name'] for step in downloads} == {'release-custody', 'locked-core-wheels'}
-    assert all(step['run-id'] == '${{ steps.source.outputs.run_id || github.run_id }}' for step in downloads)
+def test_rehearsal_checks_files_against_the_passing_gate_run_before_upload(publish_workflow) -> None:
+    jobs = publish_workflow['jobs']
+    assert 'release-profile' not in jobs
+    gate = jobs['gate']
+    assert gate['outputs']['run-id'] == '${{ steps.ci.outputs.gate_run_id }}'
+    assert '--locked-core' in next(step['run'] for step in gate['steps'] if step.get('id') == 'ci')
+    steps = jobs['rehearse']['steps']
+    download = next(i for i, step in enumerate(steps) if step.get('with', {}).get('name') == 'release-profile-receipt')
+    assert steps[download]['with']['run-id'] == '${{ needs.gate.outputs.run-id }}'
+    check = _index(steps, run='verify-profile')
+    assert 'ci-verifier/release-receipt.json' in steps[check]['run']
+    assert '--sha "$GITHUB_SHA" --dist dist/packages --core-dir core-record' in steps[check]['run']
+    assert download < check < _index(steps, uses='pypi-publish')
 
 
 @pytest.mark.parametrize(('workflow_path', 'job_name'), [
@@ -972,7 +975,7 @@ def test_release_builds_are_kept_until_the_release_can_use_them(publish_workflow
                for workflow in (publish_workflow, _load(RELEASE_PROFILE_WORKFLOW)) for _, step in _steps(workflow)
                if 'upload-artifact' in step.get('uses', '')}
     assert set(uploads) == {'release-custody', 'locked-core-wheels', 'rehearsal-receipt-${{ github.event.release.id }}',
-                            'release-profile-receipt-${{ github.event.release.id || github.run_id }}-${{ github.run_attempt }}'}
+                            "${{ job.status == 'success' && 'release-profile-receipt' || format('release-profile-failure-{0}', github.run_attempt) }}"}
     assert set(uploads.values()) == {90}, 'a failed job re-run, or the release itself, needs every one of them'
     build = core_publish_workflow['jobs']['core-build']
     assert build['uses'] == './.github/workflows/core-build.yml'
