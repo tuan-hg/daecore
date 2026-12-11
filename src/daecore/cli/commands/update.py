@@ -136,13 +136,10 @@ def _refresh_update_connections(exe: str) -> int:
     update leaves them to it and names that step instead of failing on a refused refresh.
     """
     from daecore.daemon.uninstall_transaction import RecoveryStatus, inspect_uninstall_transaction
-    from daecore.relay_support.startup import refusal_sentence
 
     recovery = inspect_uninstall_transaction()
     if recovery.status is RecoveryStatus.UNINSTALLED:
-        term.step('warn', 'Agent connections', detail=refusal_sentence(recovery.as_dict()),
-                  persistent=True, stream=sys.stdout)
-        return 0
+        return 0  # Full setup owns the agent files. The final startup check reports the block.
     rc = _refresh_host_configs(exe)
     if rc != 0:
         term.step(
@@ -495,6 +492,8 @@ def _converge_current_update(args, installed: _InstalledUpdate, update_lock, flo
         else:
             flow.finish('failed', detail=detail)
         return exit_codes.FAILED
+    if (blocked := update_receipt.finish_blocked(installed.version, flow)) is not None:
+        return blocked
     shown = update_receipt.display_version(installed.version)
     release = term.version(shown) if shown else 'version unavailable'
     if flow is not None:
@@ -704,6 +703,8 @@ def _finish_committed_update(resolved: _UpdateResolution, prepared: _PreparedUpd
     # Content-addressed source identity stays in the update-state receipt
     # and runtime directory; normal CLI copy shows the package version.
     display_version = prepared.display_version if resolved.source_hash else version_after
+    if final_rc == exit_codes.OK and (blocked := update_receipt.finish_blocked(display_version, flow)) is not None:
+        return blocked
     update_receipt.render_receipt(update_receipt.UpdateReceipt(
         resolved.plan.current_version,
         display_version,
@@ -802,6 +803,8 @@ def _cmd_update(args, *, activate_flow=None, update_lock, finish_checking) -> in
     if not resolved.activation_required and resolved.installed.current:
         finish_checking()
         _show_gpu_timing_notice()
+        if (blocked := update_receipt.finish_blocked(resolved.installed.version, None)) is not None:
+            return blocked
         version = update_receipt.display_version(resolved.installed.version)
         term.summary(
             'Daecore is already up to date' + (f' ({term.version(version)})' if version else ''),

@@ -99,7 +99,15 @@ def offer_update(args, argv: list[str]) -> int | None:
     before = _selected_runtime()
     updated = _run([launcher, 'update'])
     if updated:
-        return updated
+        from daecore import exit_codes
+        from daecore.daemon.uninstall_transaction import (
+            RecoveryStatus,
+            inspect_uninstall_transaction,
+        )
+
+        if updated != exit_codes.PARTIAL or inspect_uninstall_transaction().status is not RecoveryStatus.UNINSTALLED:
+            return updated
+        # The release is installed and explicitly requires the full setup already in progress.
     if before is not None and _selected_runtime() == before:
         # Nothing newer was installed: the update takes the newest stable release, which a
         # pre-release Daecore command can be ahead of. Carry on here, so setup asks only once.

@@ -522,7 +522,8 @@ After an uninstall that keeps your memory, Daecore does not start again until
 `daecore setup`: the block lifts once the service, its agent connection and
 Doctor's checks pass, even if GPU acceleration did not finish. With Daecore
 0.3.1, a setup that did not finish GPU acceleration left the block in place; run
-`daecore update`, then `daecore setup`.
+`daecore update`, then `daecore setup`. An update that installs the version while
+startup is blocked reports that setup is required and exits with code 4.
 
 At an admitted recovery opportunity, Daecore continues or rolls back only when
 the operation's journal and validation establish a safe result. Corrupt,

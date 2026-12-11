@@ -136,6 +136,16 @@ def ahead(monkeypatch):
     monkeypatch.setattr(sys, 'stdin', _Tty())
 
 
+def test_setup_continues_after_update_installs_behind_a_completed_uninstall(ahead, monkeypatch, tmp_path):
+    from tests.setup.test_install_liveness import finished_uninstall
+
+    finished_uninstall()
+    launcher = Launcher(monkeypatch, tmp_path, codes=(4, 0))
+    monkeypatch.setattr(term, 'confirm', lambda *_args, **_kwargs: True)
+    assert version_notice.offer_update(_setup(), ['setup']) == 0
+    assert launcher.ran == [[launcher.command, 'update'], [launcher.command, 'setup']]
+
+
 def test_setup_asks_and_on_yes_updates_then_sets_up_again(ahead, monkeypatch, tmp_path, capsys):
     launcher = Launcher(monkeypatch, tmp_path, codes=(0, 7))
     asked = []

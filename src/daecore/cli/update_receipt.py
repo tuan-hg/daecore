@@ -65,6 +65,28 @@ def display_version(version: str | None) -> str | None:
     return version.partition('+src')[0]
 
 
+def finish_blocked(version: str | None, flow) -> int | None:
+    """Read startup permission at the verdict, after all required install work succeeded."""
+    from daecore import exit_codes
+    from daecore.daemon.uninstall_transaction import RecoveryStatus, inspect_uninstall_transaction
+    from daecore.relay_support.startup import refusal_sentence
+
+    recovery = inspect_uninstall_transaction()
+    if recovery.spawn_allowed:
+        return None
+    needs_setup = recovery.status is RecoveryStatus.UNINSTALLED
+    shown = display_version(version)
+    release = 'Version' if shown is None else term.version(shown)
+    title = f'{release} installed · ' + ('setup required' if needs_setup else 'startup blocked')
+    detail = ('Run `daecore setup` to clear the startup block left by the previous uninstall.'
+              if needs_setup else refusal_sentence(recovery.as_dict()))
+    if flow is not None:
+        flow.finish('partial' if needs_setup else 'failed', title=title, detail=detail)
+    else:
+        term.step('warn' if needs_setup else 'fail', title, detail=detail, stream=sys.stdout)
+    return exit_codes.PARTIAL if needs_setup else exit_codes.FAILED
+
+
 def _release(receipt: UpdateReceipt) -> tuple[str, str | None]:
     """The version change as screens show it, and a note when only local source changed."""
     before = display_version(receipt.version_before)

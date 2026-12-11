@@ -827,10 +827,13 @@ class CmdUpdateFlowTests:
 
         rc, calls = self._run_full()
 
-        assert rc == 0
+        assert rc == 4
         assert self._transition_calls == 1
         assert not any('setup' in c for c in calls), calls
-        assert 'run `daecore setup` to install it again' in capsys.readouterr().out
+        shown = capsys.readouterr().out
+        assert 'installed' in shown and 'daecore setup' in shown
+        assert 'previous uninstall' in shown and 'install it again' not in shown
+        assert 'starts on the next tool call' not in shown and '✓ Updated' not in shown
 
     def test_host_refresh_failure_never_unwinds_the_committed_pair(self, capsys):
         # Host wiring can fail after the pair is committed. The update must
