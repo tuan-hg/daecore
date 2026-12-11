@@ -5,6 +5,7 @@ import os
 import stat
 import time
 from collections import Counter
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
@@ -15,6 +16,7 @@ from daecore.artifact_observation import ArtifactObservation, ArtifactSize
 from daecore.sqlite_space import database_family_paths
 from daecore.time_utils import utc_now
 
+DISK_BUDGET_REASON = 'measurement budget exhausted in '
 _HOME_CATEGORIES = {'runtime': 'Runtimes', 'recovery': 'Recovery', 'projects': 'Memory',
                     'models': 'Models', 'work': 'Temporary work', 'backups': 'Other backups'}
 
@@ -161,31 +163,42 @@ class _Turn(NamedTuple):
 
 
 def measure(roots: tuple[tuple[str, Path], ...], *, index_family: tuple[Path, Pattern[str]] | None,
-            artifacts: tuple[ArtifactObservation, ...], seconds: float,
-            max_entries: int) -> tuple[dict, tuple[ArtifactObservation, ...]]:
-    """Measure ``roots`` in order, each on its own turn.
-
-    A directory that is itself another root waits for that root's turn, so a
-    caller lists small, decisive roots first and large environment trees last:
-    a budget then runs out where missing detail matters least, and the issue
-    names that root. Artifact ownership is carried down each walk. Single-link
-    files are counted as they are read; only files with several links keep a
-    per-identity record, so working memory follows the shared files rather
-    than every file."""
-    census = _Census(roots, index_family, artifacts, seconds=seconds, max_entries=max_entries)
-    census.walk()
-    sizes = census.artifact_sizes()
-    return census.disk(), sizes
+                   artifacts: tuple[ArtifactObservation, ...], seconds: float, max_entries: int):
+    """Yield successive bounded portions of one census, retaining file identities across roots and slices."""
+    census = _Census(roots, index_family, artifacts)
+    with closing(census.walk()) as steps:
+        started = time.monotonic()
+        turn = next(steps, None)
+        while True:
+            deadline = started + seconds
+            limit = census.entries + max_entries
+            while turn is not None and census.entries < limit and time.monotonic() < deadline:
+                turn = next(steps, None)
+            census.elapsed += time.monotonic() - started
+            census.allocation_known = census.single_allocation_known and all(
+                row.allocated is not None for row in census.linked.values())
+            if not census.allocation_known:
+                census.issues.add('some file allocations could not be measured')
+            if turn is not None:
+                budget_issue = DISK_BUDGET_REASON + turn.category
+                census.issues.add(budget_issue)
+                census.unfinished = [root for _, root in census.walk_roots[turn.position:]]
+            yield census.disk(), census.artifact_sizes()
+            if turn is None:
+                return
+            census.issues.remove(budget_issue)
+            census.unfinished.clear()
+            census.slice_number += 1
+            started = time.monotonic()
 
 
 class _Census:
     """One walk over the roots and the totals it gathers."""
 
     def __init__(self, roots: tuple[tuple[str, Path], ...], index_family: tuple[Path, Pattern[str]] | None,
-                 artifacts: tuple[ArtifactObservation, ...], *, seconds: float, max_entries: int):
-        self.started = time.monotonic()
-        self.deadline = self.started + seconds
-        self.max_entries = max_entries
+                 artifacts: tuple[ArtifactObservation, ...]):
+        self.elapsed = 0.0
+        self.slice_number = 0
         self.roots = roots
         self.artifacts = artifacts
         self.owners_at: dict[str, frozenset[int]] = {}
@@ -211,26 +224,35 @@ class _Census:
 
     # The walk.
 
-    def walk(self) -> None:
-        """Walk the roots in order until they are read or the budget runs out, then settle what is known."""
+    def walk(self):
+        """Pause before each entry. Keep at most one directory enumeration open between slices."""
         for position, (category, root) in enumerate(self.walk_roots):
-            if self._spent(position, category):
-                break
-            if self._reachable(root) and not self._walk_root(_Turn(position, category, root, _key(root))):
-                break
-        self.allocation_known = self.single_allocation_known and all(
-            row.allocated is not None for row in self.linked.values())
-        if not self.allocation_known:
-            self.issues.add('some file allocations could not be measured')
+            turn = _Turn(position, category, root, _key(root))
+            yield turn
+            if not self._reachable(root):
+                continue
+            owners = frozenset().union(*(self.owners_at.get(_key(path), ()) for path in (root, *root.absolute().parents)))
+            directories = []
+            self._visit(turn, root, owners, directories)
+            while directories:
+                yield turn  # Opening an empty directory still spends filesystem time.
+                directory, visited = directories.pop()
+                try:
+                    if visited != self.slice_number and not self._same_directory(directory):
+                        continue
+                    yield from self._children(turn, directory, directories)
+                except FileNotFoundError:
+                    self.issues.add('files changed during measurement')
+                except OSError:
+                    self.issues.add('some entries could not be read')
 
-    def _spent(self, position: int, category: str, *, waiting: int = 0) -> bool:
-        """Whether the budget has run out, which leaves every root from this one on unfinished.
-
-        ``waiting`` counts entries already found and not yet read."""
-        if self.entries + waiting >= self.max_entries or time.monotonic() >= self.deadline:
-            self.issues.add(f'measurement budget exhausted in {category}')
-            self.unfinished.extend(root for _, root in self.walk_roots[position:])
-            return True
+    def _same_directory(self, entry: _Entry) -> bool:
+        if self._reachable(entry.path):
+            info = entry.path.lstat()
+            if (stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400
+                    and (info.st_dev, info.st_ino) == entry.identity):
+                return True
+        self.issues.add('files changed during measurement')
         return False
 
     def _reachable(self, root: Path) -> bool:
@@ -248,26 +270,17 @@ class _Census:
             return False
         return True
 
-    def _walk_root(self, turn: _Turn) -> bool:
-        """Read every entry below this turn's root; False when the budget ran out first."""
-        root = turn.root
-        inherited = frozenset().union(*(self.owners_at.get(_key(path), ()) for path in (root, *root.absolute().parents)))
-        stack = [(root, inherited)]
-        while stack:
-            path, owners = stack.pop()
-            if self._spent(turn.position, turn.category):
-                return False
-            self.entries += 1
-            try:
-                self._read(turn, path, owners, stack)
-            except FileNotFoundError:
-                if path != root:
-                    self.issues.add('files changed during measurement')
-            except OSError:
-                self.issues.add('some entries could not be read')
-        return True
+    def _visit(self, turn, path, owners, directories) -> None:
+        self.entries += 1
+        try:
+            self._read(turn, path, owners, directories)
+        except FileNotFoundError:
+            if path != turn.root:
+                self.issues.add('files changed during measurement')
+        except OSError:
+            self.issues.add('some entries could not be read')
 
-    def _read(self, turn: _Turn, path: Path, owners: frozenset[int], stack: list) -> None:
+    def _read(self, turn: _Turn, path: Path, owners: frozenset[int], directories: list) -> None:
         info = path.lstat()
         is_link = stat.S_ISLNK(info.st_mode)
         reparse = getattr(info, 'st_file_attributes', 0) & 0x400
@@ -281,7 +294,9 @@ class _Census:
             return
         entry = _Entry(path, info, owners)
         if stat.S_ISDIR(info.st_mode):
-            self._list(turn, entry, stack)
+            if entry.identity not in self.directories or self._index_parent(turn, path):
+                self.directories.add(entry.identity)
+                directories.append((entry, self.slice_number))
             return
         # POSIX environments contain interpreter and runtime-selector
         # links. Account for the link object from lstat, never its
@@ -292,26 +307,28 @@ class _Census:
             return
         self._count(turn, entry)
 
-    def _list(self, turn: _Turn, entry: _Entry, stack: list) -> None:
-        """Queue a directory's children, each directory once; the folder of the index family is read name by name."""
-        path, owners = entry.path, entry.owners
-        index_parent = turn.category == 'Indexes' and self.index_base is not None and path == self.index_base.parent
-        if not index_parent:
-            if entry.identity in self.directories:
-                return
-            self.directories.add(entry.identity)
-        with os.scandir(path) as children:
+    def _index_parent(self, turn, path) -> bool:
+        return turn.category == 'Indexes' and self.index_base is not None and path == self.index_base.parent
+
+    def _children(self, turn, entry, directories):
+        index_parent = self._index_parent(turn, entry.path)
+        checked = self.slice_number
+        with os.scandir(entry.path) as children:
             for child in children:
-                if self._spent(turn.position, turn.category, waiting=len(stack)):
-                    break
                 if index_parent:
+                    yield turn
                     self.entries += 1
                     if not self._in_index_family(child.name):
                         continue
                 key = _key(child.path)
                 if key in self.root_keys and key != turn.root_key:
-                    continue  # measured on that root's own turn
-                stack.append((Path(child.path), owners | self.owners_at[key] if key in self.owners_at else owners))
+                    continue
+                yield turn
+                if checked != self.slice_number:
+                    if not self._same_directory(entry):
+                        return
+                    checked = self.slice_number
+                self._visit(turn, Path(child.path), entry.owners | self.owners_at.get(key, frozenset()), directories)
 
     def _in_index_family(self, name: str) -> bool:
         if self.index_pattern.fullmatch(name) is not None:
@@ -443,7 +460,7 @@ class _Census:
 
     def _complete(self, path: str, measured: bool) -> bool:
         """Whether the bytes under PATH were all read: nothing but the budget went wrong, and not below PATH."""
-        return (measured and all(issue.startswith('measurement budget exhausted') for issue in self.issues)
+        return (measured and all(issue.startswith(DISK_BUDGET_REASON) for issue in self.issues)
                 and not any(Path(path).is_relative_to(root) for root in self.unfinished))
 
     def disk(self) -> dict:
@@ -456,8 +473,8 @@ class _Census:
                                 if self.allocation_known else None),
             'shared_allocated_bytes': (sum(row.allocated for row in linked if row.links > len(row.paths))
                                        if self.allocation_known else None),
-            'categories': self.categories, 'files': self.single_files + len(self.linked), 'file_paths': self.file_paths,
-            'entries': self.entries, 'duration_ms': round((time.monotonic() - self.started) * 1000, 1),
+            'categories': self.categories.copy(), 'files': self.single_files + len(self.linked), 'file_paths': self.file_paths,
+            'entries': self.entries, 'duration_ms': round(self.elapsed * 1000, 1),
             'roots': [str(root) for _, root in self.roots]
                      + ([f'{self.index_base} (index family)'] if self.index_base is not None else []),
             'issues': sorted(self.issues)}

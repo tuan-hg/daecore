@@ -35,7 +35,7 @@ STATUS_TIMES = (
     ('maintenance', 'frozen_at'), ('inventory', '*', 'observed_at'),
     ('operations', 'recent', '[]', 'recorded_at'), ('operations', 'last', '*', 'recorded_at'),
     ('operations', 'last', '*', 'succeeded_at'),
-    ('resources', 'disk', 'observed_at'),
+    ('resources', 'disk', 'observed_at'), ('resources', 'disk', 'last_complete', 'observed_at'),
     *(('resources', 'artifacts', *path) for path in ARTIFACT_TIMES),
     ('tool_usage', 'started_at'), ('tool_usage', 'observed_at'), ('tool_usage', 'recent', 'last_call', 'at'),
     *(('live_updates', *path) for path in LIVE_UPDATE_TIMES),

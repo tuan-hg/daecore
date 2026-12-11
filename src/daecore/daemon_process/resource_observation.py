@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Generator, Iterable
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,20 +20,28 @@ class ArtifactCollection:
     measurement_roots: tuple[tuple[str, Path], ...]
 
 
-# A census that a time limit cut short is retried this soon, at most this many
-# times in a row, before the hourly refresh resumes. A busy daemon, such as one
-# just started, is the usual cause, and it clears within seconds.
+# Resume unfinished disk walks every 30 seconds. A time-limited artifact or
+# database inventory starts fresh and gets at most three early retries.
 CUT_SHORT_RETRY_SEC = 30.0
 CUT_SHORT_RETRIES = 3
+
+
+@dataclass
+class _Progress:
+    samples: Generator | None = None
 
 
 def resource_observation_task(config, *, checkpoint_observer) -> Callable[[], float | None]:
     """The scheduled census, asking the scheduler to run it again soon after a time-limited result."""
     retries = 0
+    progress = _Progress()
 
     def run() -> float | None:
         nonlocal retries
-        if refresh_resources(config, checkpoint_observer=checkpoint_observer) and retries < CUT_SHORT_RETRIES:
+        cut_short = refresh_resources(config, checkpoint_observer=checkpoint_observer, progress=progress)
+        if progress.samples is not None:
+            return CUT_SHORT_RETRY_SEC
+        if cut_short and retries < CUT_SHORT_RETRIES:
             retries += 1
             return CUT_SHORT_RETRY_SEC
         retries = 0
@@ -41,21 +50,37 @@ def resource_observation_task(config, *, checkpoint_observer) -> Callable[[], fl
     return run
 
 
-def refresh_resources(config, *, checkpoint_observer) -> bool:
-    """Reuse the daemon scheduler, model home and hardware display owners.
+def refresh_resources(config, *, checkpoint_observer, progress: _Progress | None = None) -> bool:
+    """Publish one bounded slice, retaining the iterator only in the scheduled task."""
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
 
-    Returns whether a time limit cut the published census short, so a retry
-    soon may complete it; an entry or size limit would only repeat.
-    """
+    require_operation_authority(Authority.CONTROL_PLANE, Effect.MUTATE)
+    samples = progress.samples if progress is not None else None
+    if samples is None:
+        samples = _resource_samples(config, checkpoint_observer=checkpoint_observer)
+    try:
+        pending, retry_inventory = next(samples)
+    except BaseException:
+        if progress is not None:
+            progress.samples = None
+        samples.close()
+        raise
+    if progress is not None:
+        progress.samples = samples if pending else None
+    if not pending or progress is None:
+        samples.close()
+    return retry_inventory
+
+
+def _resource_samples(config, *, checkpoint_observer):
+    """Collect one inventory and keep its artifact identities with the disk traversal that measures them."""
     from _daecore_entry import managed_python_root
     from daecore.daemon.runtime import inspect_seed_launcher
     from daecore.inference.profile import probe_hardware
     from daecore.inference.system import system_details
-    from daecore.operations.context import require_operation_authority
-    from daecore.operations.contract import Authority, Effect
     from daecore.paths import home, models_home
 
-    require_operation_authority(Authority.CONTROL_PLANE, Effect.MUTATE)
     # Collapse dot segments for containment without resolving linked entries.
     owner_home = Path(os.path.abspath(home()))
     pythons = Path(os.path.abspath(managed_python_root()))
@@ -69,7 +94,13 @@ def refresh_resources(config, *, checkpoint_observer) -> bool:
         roots.append(('Launcher', seed))
     from daecore._atomic_file import atomic_write_bytes
     from daecore.daemon_process.database_observation import database_budget, observe_databases
-    from daecore.resources import DISK_CENSUS_SECONDS, FILENAME, encode_resources, measure_resources
+    from daecore.resources import (
+        FILENAME,
+        disk_coverage,
+        encode_resources,
+        measure_resource_slices,
+        read_resources,
+    )
     from daecore.storage.index.pointer import index_file_family
 
     artifact_budget = ObservationBudget()
@@ -77,19 +108,27 @@ def refresh_resources(config, *, checkpoint_observer) -> bool:
     # Its time starts here, so a slow collection cannot spend the databases' budget.
     databases_budget = database_budget()
     artifacts = observe_databases(config, owner_home, collection.observation, budget=databases_budget)
-    disk, measured = measure_resources(
+    samples = measure_resource_slices(
         (*roots, *collection.measurement_roots, ('Runtimes', pythons), ('Runtimes', owner_home / 'runtime')),
         index_family=index_file_family(index) if not index.is_relative_to(owner_home) else None,
         artifacts=tuple(ArtifactObservation.from_dict(row) for row in artifacts['items']),
     )
-    artifacts['items'] = [item.as_dict() for item in measured]
-    hardware = system_details(probe_hardware())
-    encoded = encode_resources(disk=disk, hardware=list(hardware), artifacts=artifacts)
-    if not atomic_write_bytes(owner_home / FILENAME, encoded):
-        raise OSError('resource observation could not be published')
-    # A partial walk that used its whole time was cut by time, not by its entry cap.
-    walk_cut_short = disk['state'] == 'partial' and disk['duration_ms'] >= DISK_CENSUS_SECONDS * 1000
-    return artifact_budget.timed_out or databases_budget.timed_out or databases_budget.read_ran_late or walk_cut_short
+    previous = read_resources(owner_home)['disk']
+    hardware = list(system_details(probe_hardware()))
+    retry_inventory = artifact_budget.timed_out or databases_budget.timed_out or databases_budget.read_ran_late
+    with closing(samples):
+        for disk, measured in samples:
+            pending, _ = disk_coverage(disk)
+            if disk['state'] == 'partial' and previous.get('roots') == disk['roots']:
+                last = ({k: previous[k] for k in ('observed_at', 'unique_file_bytes')}
+                        if previous['state'] == 'available' else previous.get('last_complete'))
+                if last and last['observed_at'] <= disk['observed_at']:
+                    disk['last_complete'] = last
+            artifacts['items'] = [item.as_dict() for item in measured]
+            encoded = encode_resources(disk=disk, hardware=hardware, artifacts=artifacts)
+            if not atomic_write_bytes(owner_home / FILENAME, encoded):
+                raise OSError('resource observation could not be published')
+            yield pending, retry_inventory
 
 
 def _other_recovery(home: Path, budget: ObservationBudget):

@@ -101,6 +101,26 @@ def test_the_entry_budget_counts_entries_found_and_not_yet_read(tmp_path, monkey
     assert disk['unique_file_bytes'] == 1 + 10
 
 
+def test_opening_empty_directories_respects_the_time_budget(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    for i in range(12):
+        (tmp_path / str(i)).mkdir()
+    now = [0.0]
+    scandir = os.scandir
+    def open_directory(path):
+        if Path(path).parent == tmp_path:
+            now[0] += 1.0
+        return scandir(path)
+    monkeypatch.setattr(time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(os, 'scandir', open_directory)
+    with closing(resources.measure_resource_slices((('Models', tmp_path),), seconds=2)) as samples:
+        first, _ = next(samples)
+        assert first['state'] == 'partial' and first['duration_ms'] == 2000
+        last, _ = list(samples)[-1]
+        assert last['state'] == 'available' and last['entries'] == 13
+
+
 def test_a_time_budget_of_nothing_reads_nothing(tmp_path, monkeypatch):
     _write(tmp_path / 'a', 5)
     monkeypatch.setattr(time, 'monotonic', lambda: 100.0)

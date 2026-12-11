@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+from contextlib import closing
 from pathlib import Path
 from re import Pattern
 
@@ -12,8 +13,8 @@ from daecore.time_utils import utc_now
 
 FILENAME = 'resource-usage.json'
 MAX_RESOURCE_BYTES = 512 * 1024
-RESOURCE_SCHEMA_VERSION = 3
-# The disk walk's time limit; a partial walk that lasted this long was cut by time.
+RESOURCE_SCHEMA_VERSION = 4
+# Maximum active time in one disk measurement slice.
 DISK_CENSUS_SECONDS = 15.0
 
 
@@ -21,9 +22,26 @@ def measure_resources(roots: tuple[tuple[str, Path], ...], *, index_family: tupl
                       artifacts: tuple[ArtifactObservation, ...] = (), seconds: float = DISK_CENSUS_SECONDS,
                       max_entries: int = 200_000) -> tuple[dict, tuple[ArtifactObservation, ...]]:
     """One bounded read-only census for aggregate and artifact byte evidence."""
+    with closing(measure_resource_slices(roots, index_family=index_family, artifacts=artifacts,
+                                         seconds=seconds, max_entries=max_entries)) as samples:
+        return next(samples)
+
+
+def measure_resource_slices(roots, *, index_family=None, artifacts=(), seconds=DISK_CENSUS_SECONDS,
+                            max_entries=200_000):
+    """Each result advances the same disk walk by one time and entry budget."""
     from daecore.resources._disk import measure
 
     return measure(roots, index_family=index_family, artifacts=artifacts, seconds=seconds, max_entries=max_entries)
+
+
+def disk_coverage(disk: dict) -> tuple[bool, list[str]]:
+    """Whether another slice is pending and which coverage problems need attention."""
+    from daecore.resources._disk import DISK_BUDGET_REASON
+
+    issues = disk.get('issues', ())
+    problems = [issue for issue in issues if not issue.startswith(DISK_BUDGET_REASON)]
+    return len(issues) != len(problems), problems
 
 
 def encode_resources(*, disk: dict, hardware: list[str], artifacts: dict) -> bytes:
@@ -40,7 +58,7 @@ def _validate_disk(disk: dict) -> None:
     fields = {'state', 'observed_at', 'logical_file_bytes', 'unique_file_bytes', 'allocated_bytes',
               'shared_allocated_bytes', 'categories', 'files', 'file_paths', 'entries',
               'duration_ms', 'roots', 'issues'}
-    if not isinstance(disk, dict) or set(disk) != fields or disk['state'] not in {'available', 'partial'}:
+    if not isinstance(disk, dict) or set(disk) - {'last_complete'} != fields or disk['state'] not in {'available', 'partial'}:
         raise ValueError('invalid disk observation fields')
     for key in ('logical_file_bytes', 'unique_file_bytes', 'allocated_bytes', 'shared_allocated_bytes',
                 'files', 'file_paths', 'entries'):
@@ -68,6 +86,12 @@ def _validate_disk(disk: dict) -> None:
     observed = parse_time(disk['observed_at'])
     if observed is None or observed > utc_now():
         raise ValueError('resource observation time is invalid')
+    if 'last_complete' in disk:
+        last = disk['last_complete']
+        if (disk['state'] != 'partial' or not isinstance(last, dict) or set(last) != {'observed_at', 'unique_file_bytes'}
+                or type(last['unique_file_bytes']) is not int or not 0 <= last['unique_file_bytes'] <= 2**63 - 1
+                or (when := parse_time(last['observed_at'])) is None or when > observed):
+            raise ValueError('invalid last complete disk measurement')
 
 
 def _validate_record(value: dict) -> None:

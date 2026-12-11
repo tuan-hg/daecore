@@ -413,6 +413,16 @@ def test_verbose_disk_note_names_only_folders_counted_on_their_own(roots, expect
     assert f'{expected} — shared files counted once' in capsys.readouterr().out
 
 
+def test_status_keeps_the_last_disk_total_and_labels_the_partial_breakdown():
+    disk = {'state': 'partial', 'observed_at': '2026-10-14T12:00:00+00:00', 'unique_file_bytes': 5,
+            'last_complete': {'observed_at': '2026-10-13T12:00:00+00:00', 'unique_file_bytes': 2048},
+            'categories': {'Models': 5}, 'issues': ['measurement budget exhausted in Models']}
+    shown = _flat(replace(status_snapshot(), resources={'disk': disk}), verbose=True)
+    assert '2 KiB · last complete' in shown and 'measuring again' in shown
+    assert 'Disk use so far' in shown and 'Measuring disk use in the background' in shown
+    assert 'Disk measurement incomplete' not in shown
+
+
 @pytest.mark.parametrize(('state', 'stored'), [('available', 'disk 2 KiB · measured'),
                                                ('partial', 'disk at least 2 KiB (incomplete) · measured')])
 def test_verbose_tool_use_opens_with_a_bold_total_and_disk_use_lists_its_parts(monkeypatch, state, stored):

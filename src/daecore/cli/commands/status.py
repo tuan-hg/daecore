@@ -232,6 +232,14 @@ def _disk_label(disk, dot):
         return 'not yet measured' if 'Not yet' in disk.get('detail', '') else 'unavailable'
     from daecore.resources.artifacts import observed_ago
 
+    if last := disk.get('last_complete'):
+        from daecore.resources import disk_coverage
+        from daecore.time_utils import calendar, parse_time
+
+        date = calendar().wall(parse_time(last['observed_at'])).date()
+        pending, _ = disk_coverage(disk)
+        progress = 'measuring again' if pending else 'latest scan incomplete'
+        return f"{term.format_bytes(last['unique_file_bytes'])} {dot} last complete {date} {dot} {progress}"
     # The size of Daecore's files, each counted once; the categories in -v add up to it.
     label = term.format_bytes(disk['unique_file_bytes'])
     if disk['state'] == 'partial':
@@ -437,14 +445,21 @@ def _render_details(snapshot, stream):
     disk = snapshot.resources.get('disk', {})
     if disk.get('categories'):
         largest_first = sorted(disk['categories'].items(), key=lambda item: -item[1])
-        term.panel('Disk use', [(name, term.format_bytes(size)) for name, size in largest_first], stream=stream)
+        heading = 'Disk use so far' if disk.get('last_complete') else 'Disk use'
+        term.panel(heading, [(name, term.format_bytes(size)) for name, size in largest_first], stream=stream)
         roots = _measured_roots(disk.get('roots') or (), snapshot.daecore_home)
         if roots:
             term.step('info', 'Measured in ' + ' and '.join(roots), detail='shared files counted once', stream=stream)
         else:
             term.step('info', 'Shared files counted once', stream=stream)
     if disk.get('issues'):
-        term.step('warn', 'Disk measurement incomplete', detail='; '.join(disk['issues']), stream=stream)
+        from daecore.resources import disk_coverage
+
+        _, problems = disk_coverage(disk)
+        if problems:
+            term.step('warn', 'Disk measurement incomplete', detail='; '.join(problems), stream=stream)
+        else:
+            term.step('info', 'Measuring disk use in the background', stream=stream)
     elif disk.get('state') == 'unavailable' and 'Not yet' not in disk.get('detail', ''):
         term.step('warn', 'Disk use unavailable', detail=disk.get('detail'), stream=stream)
     usage = snapshot.tool_usage

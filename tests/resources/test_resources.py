@@ -176,6 +176,48 @@ def test_scheduler_publishes_one_small_observation_without_touching_source_files
     assert before.read_bytes() == b'original'
 
 
+def test_scheduled_measurement_finishes_across_slices_and_keeps_the_last_total(tmp_path, monkeypatch):
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    home = tmp_path / 'home'
+    runtime = home / 'runtime'
+    runtime.mkdir(parents=True)
+    for n in range(12):
+        (runtime / f'file{n}').write_bytes(b'12345')
+    os.link(runtime / 'file0', runtime / 'alias')
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    monkeypatch.setenv('DAECORE_MODELS_HOME', str(home / 'models'))
+    monkeypatch.setattr('_daecore_entry.managed_python_root', lambda: tmp_path / 'managed' / 'python')
+    monkeypatch.setattr('daecore.daemon.runtime.inspect_seed_launcher', lambda: SimpleNamespace(seed_venv=None))
+    monkeypatch.setattr('daecore.inference.system.system_details', lambda _: ())
+    monkeypatch.setattr('daecore.inference.profile.probe_hardware', lambda: None)
+    original = resources.measure_resource_slices
+    monkeypatch.setattr(resources, 'measure_resource_slices', lambda *a, **kw: original(*a, **kw, max_entries=2))
+    config = SimpleNamespace(index_path=home / 'index.db')
+    def task():
+        return resource_observation.resource_observation_task(config, checkpoint_observer=observe_managed)
+
+    run = task()
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['daemon-scheduler'], initiator=Initiator.SCHEDULER):
+        seen = []
+        for _ in range(100):
+            delay = run()
+            disk = resources.read_resources(home)['disk']
+            seen.append(disk['entries'])
+            if disk['state'] == 'available':
+                break
+            assert delay == resource_observation.CUT_SHORT_RETRY_SEC
+        assert len(seen) > 4 and seen == sorted(set(seen))
+        assert disk['state'] == 'available' and disk['categories']['Runtimes'] == 60
+        assert disk['logical_file_bytes'] - disk['unique_file_bytes'] == 5
+        assert task()() == resource_observation.CUT_SHORT_RETRY_SEC  # a new scheduler reads the previous total
+        partial = resources.read_resources(home)['disk']
+        assert partial['state'] == 'partial'
+        assert partial['last_complete'] == {key: disk[key] for key in ('observed_at', 'unique_file_bytes')}
+
+
 @pytest.mark.parametrize('absolute', [False, True])
 def test_resource_refresh_normalizes_external_index_paths(tmp_path, monkeypatch, absolute):
     from daecore.operations.contract import Initiator

@@ -535,8 +535,10 @@ force-clear recovery command.
 ### Understanding disk use
 
 `daecore status` shows the size of Daecore's files and `daecore status -v` splits
-it by category. The service refreshes these measurements in the background;
-status shows when they were taken and says when coverage is stale or incomplete.
+it by category. On a large installation the service resumes the scan in short
+background runs. Until the first scan finishes, status shows the bytes found so
+far. During later scans it shows the last complete total and its date. The detailed
+breakdown shows how much the current scan has measured.
 Its details for each retained file separate compatibility, verification,
 retention and cleanup blockers. Missing evidence stays unknown.
 
