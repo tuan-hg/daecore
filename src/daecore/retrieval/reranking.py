@@ -21,6 +21,11 @@ from daecore.relay_support.diagnostics import stderr_note
 from daecore.storage.index import model_policy
 
 _RERANK_MODES = frozenset({'replace', 'off'})
+# A device too slow to rerank the whole head within a call's time reranks only this many first-pass candidates:
+# above the 20 a reply can hold, so the relevance threshold still chooses among them.
+PARTIAL_RERANK_CANDIDATES = 30
+# Not even those fit: results keep fusion order, unconfirmed. The device's speed, not a fault.
+RERANK_TIME_LIMITED = 'rerank_time_limited'
 
 
 def resolve_rerank_mode() -> str:
@@ -62,6 +67,9 @@ class RerankDegradation:
     def message(self) -> str:
         from daecore.inference.failures import accelerator_message
 
+        if self.code == RERANK_TIME_LIMITED:
+            return ("This device could not rerank the candidates within the call's time limit, so results keep "
+                    'hybrid fusion order and their relevance is unconfirmed.')
         cause = accelerator_message(self.code, self.provider)
         if cause is not None:
             return f'{cause} Results keep hybrid fusion order.'
@@ -76,6 +84,9 @@ def _failure_degradation(error: BaseException, reason: str) -> RerankDegradation
     from daecore.inference.failures import accelerator_failure, primary_unavailable
 
     fault = accelerator_failure(error)
+    if fault is not None and fault.code == 'gpu_request_deadline':
+        # The call's time ran out before the reranker could serve it, as a pass that stops does.
+        return RerankDegradation(code=RERANK_TIME_LIMITED, reason=reason, provider=fault.provider)
     return RerankDegradation(code=fault.code if fault else 'rerank-failed', reason=reason,
                              route_unavailable=primary_unavailable(error),
                              provider=fault.provider if fault else 'GPU')
@@ -316,13 +327,14 @@ class RerankerLifetime:
     @contextmanager
     def session(self) -> Iterator[tuple[Any, RerankDegradation | None]]:
         """Retain one session for a call without locking native inference."""
-        from daecore.inference.execution import request_lock
+        from daecore.inference.execution import declining, request_lock
         from daecore.inference.failures import AcceleratorError
         from daecore.inference.profile import ModelRole, should_attempt
 
         session = None
         try:
-            with request_lock(self._lock, provider='GPU', availability_wait=False):
+            # Reranking is optional: a wait here, or a rebuild, that runs out of time leaves fusion order.
+            with declining(), request_lock(self._lock, provider='GPU', availability_wait=False):
                 callers_own = self.prepare() if not read_posture.active() else None
                 session = self._session
                 if session is not None and not should_attempt(ModelRole.RERANKING):
@@ -368,30 +380,33 @@ class RerankerLifetime:
         has no fallback, none is approved, a frozen read finds none built, the
         build failed (recorded on the fallback's provider), or the session
         could not count the query. A query it would read only in part is
-        refused, as the configured route refuses it. Its pass stops before any
-        batch it cannot finish in the request's remaining time, so a slow or
-        busy CPU keeps the configured route's failure for that request instead
-        of running into the deadline.
+        refused, as the configured route refuses it. Its pass stops, as the
+        configured route's does, before any batch it cannot finish in the
+        request's remaining time.
         """
         from daecore._exclusive_lock import ExecutionQueueLockError
+        from daecore.inference.execution import declining
+        from daecore.inference.failures import accelerator_failure
         from daecore.inference.model_fallback import NoFallback
         from daecore.inference.profile import ModelRole
-        from daecore.inference.roles.lora_reranker import stop_unless_finishing
 
         if self._fallback is None:
             yield None
             return
         with ExitStack() as borrowed:
             try:
-                session = borrowed.enter_context(self._fallback.borrowed(build=True))
+                with declining():
+                    session = borrowed.enter_context(self._fallback.borrowed(build=True))
             except NoFallback:
                 session = None
             except Exception as exc:  # noqa: BLE001 - a failed build leaves the configured route's failure standing
                 if isinstance(exc, ExecutionQueueLockError):
                     raise
-                if (route := rerank_fallback_route()) is not None:
-                    ROLE_HEALTH.failed(ModelRole.RERANKING, exc, provider=route[1][0])
-                stderr_note(f'daecore: reranker fallback could not be built ({exception_text.reason(exc)})')
+                # A call whose own time ran out waiting for the build leaves it to carry on for the next call.
+                if (fault := accelerator_failure(exc)) is None or fault.code != 'gpu_request_deadline':
+                    if (route := rerank_fallback_route()) is not None:
+                        ROLE_HEALTH.failed(ModelRole.RERANKING, exc, provider=route[1][0])
+                    stderr_note(f'daecore: reranker fallback could not be built ({exception_text.reason(exc)})')
                 session = None
             if session is not None:
                 try:
@@ -401,8 +416,7 @@ class RerankerLifetime:
                     session = None
                 else:
                     _refuse_partial_query(window)
-            with stop_unless_finishing():
-                yield session
+            yield session
 
     def failed(self, session, error: BaseException, *, context: str | None = None) -> RerankDegradation:
         """Count a failed session once, even when several active calls fail."""

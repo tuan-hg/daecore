@@ -13,7 +13,7 @@ line the failing command printed, or with Doctor. To install, see the
 | **Install and setup** | [`daecore` is not found after installing](#daecore-is-not-found-after-installation) · [Setup waits for memory or stops at the model check](#setup-waits-for-memory-at-the-model-check) · [Setup refuses a source checkout or per-user install](#setup-refuses-an-editable-runtime) · [Setup refuses a cloud-synced or network folder](#setup-refuses-a-cloud-synced-or-network-home) · [Doctor reports access by another Windows account](#doctor-reports-access-by-another-account) |
 | **Updates and settings** | [An update or model download fails, or stopped mid-run](#an-update-or-model-preparation-fails) · [A setting or stored format is refused](#configuration-or-a-stored-format-is-refused) · [An unattended `uninstall --purge` is refused](#purge-refuses-an-unattended-request) |
 | **Indexing** | [Unsure whether to run `sync`, `refresh` or `--cold`](#when-to-use-daecore-sync-refresh-and---cold) · [A file is missing from search or marked left out](#a-file-is-missing-or-refresh-finds-no-passages) · [PDF, Word, PowerPoint and HTML files are not read](#pdf-word-powerpoint-and-html-files-are-not-read) |
-| **Search** | [Search results look wrong or incomplete](#results-look-wrong-or-incomplete) · [Search reports `unconfirmed_no_reranker`, or times out on the CPU](#a-search-reports-unconfirmed_no_reranker-or-times-out-on-the-cpu) · [A question is refused as too long](#a-question-is-refused-as-too-long) · [An exact-word search misses a saved memory](#an-exact-word-search-misses-a-memory) |
+| **Search** | [Search results look wrong or incomplete](#results-look-wrong-or-incomplete) · [Search reports `unconfirmed_no_reranker`, or reranks only part of its results](#a-search-reports-unconfirmed_no_reranker-or-reranks-only-part-of-its-results) · [A question is refused as too long](#a-question-is-refused-as-too-long) · [An exact-word search misses a saved memory](#an-exact-word-search-misses-a-memory) |
 | **Agent connection** | [Daecore's tools do not appear in your agent, or identity fails](#tools-do-not-appear-or-the-connection-has-the-wrong-identity) · [The service cannot bind its port](#the-daemon-cannot-bind-its-port) · [A tool call or CLI search hangs or times out](#tool-call-or-cli-search-hangs-or-times-out) |
 | **Maintenance and disk** | [Commands refuse because maintenance or recovery is active](#commands-refuse-because-maintenance-is-active) · [Daecore uses more disk space than expected](#understanding-disk-use) · [Status warns that retained files need attention](#status-warns-that-retained-files-need-attention) |
 | **Moving and recovery** | [An export file does not open, or its code was not shown](#an-export-file-does-not-open) · [An import was interrupted](#an-import-was-interrupted) · [The old folder stays behind or the service stopped after a move](#the-old-folder-is-still-being-removed-after-a-move) · [You need to restore saved memory from a checkpoint](#restoring-from-a-checkpoint) |
@@ -366,7 +366,7 @@ For agents:
 - An unresolved-workspace notice names the workspaces the request can select.
   With no workspace registered, memory alone is normal and needs no such notice.
 
-### A search reports `unconfirmed_no_reranker` or times out on the CPU
+### A search reports `unconfirmed_no_reranker` or reranks only part of its results
 
 `unconfirmed_no_reranker` means reranking is turned off, not that the reranker is
 broken. A reranker failure or a missing relevance calibration returns an
@@ -375,9 +375,11 @@ order is kept, or results stay in the first-stage (fusion) order, and no
 calibration is borrowed from another runtime. Follow the stated retry or action
 rather than treating an unconfirmed result as confident.
 
-On the CPU profile, a search whose reranking needs longer than the 30-second
-limit times out. Asking again helps when other work was slowing the machine;
-otherwise the same search takes as long again.
+A search whose reranking cannot finish all 50 candidates within the 30-second
+limit reranks only the top 30 and says so (`ranking_partial`), or keeps the
+first-stage order when even those do not fit (`rerank_time_limited`, an
+`unconfirmed` selection). Neither is a fault: asking again helps only when other
+work was slowing the machine, and otherwise the same search ranks the same way.
 [Limitations](limitations.md#retrieval-and-models) describe search on the CPU, and
 the [evaluation page](evaluation.md) explains what ranking measurements show.
 

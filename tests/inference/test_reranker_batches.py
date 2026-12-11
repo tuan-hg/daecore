@@ -159,9 +159,143 @@ def test_a_pass_that_may_decline_stops_when_its_turn_comes_too_late(reranker, mo
 
 
 def test_a_pass_outside_that_scope_is_never_stopped_early(reranker, monkeypatch):
-    """A configured route keeps the request's ordinary deadline handling: nothing stops it early."""
+    """Outside the scope, as for work outside an agent's call, the request's ordinary deadline handling
+    applies: nothing stops the pass early."""
     assert _slow_pass(reranker, monkeypatch, stop_scope=False) == [100.0] * 8
     assert len(reranker.calls) == 2
+
+
+def _priced(reranker, monkeypatch, *, left: float):
+    """Each 128-token row costs a quarter second at the reference; a clock that moves only when a batch runs,
+    by a second, and ``left`` seconds of the call when the pass starts."""
+    reranker._geometry = SessionGeometry(RealizationGeometry(
+        max_tokens=128, floor_rows=1, max_rows=4, bytes_per_row_token=1024, reference_ms_per_row=250,
+    ), None)
+    reranker._geometry.session_started()
+    warm_background_holds(reranker._geometry)
+    now = [0.0]
+    run = reranker.session.run
+
+    def slow(names, feeds):
+        now[0] += 1.0
+        return run(names, feeds)
+
+    monkeypatch.setattr(reranker.session, 'run', slow)
+    monkeypatch.setattr(time, 'perf_counter', lambda: now[0])
+    monkeypatch.setattr(module, 'operation_seconds', lambda maximum=float('inf'): left - now[0])
+
+
+@pytest.mark.parametrize(('pace', 'scored'), [(2.0, True), (4.0, False)])
+def test_a_pass_is_priced_before_its_first_batch_at_the_pace_it_is_given(reranker, monkeypatch, pace, scored):
+    """Four rows cost a second at the reference and three seconds are left: at twice the reference the pass
+    runs, and at four times it stops before its first batch, having scored nothing."""
+    _priced(reranker, monkeypatch, left=3.0)
+    reranker.batch_size = 4
+    with module.stop_unless_finishing(pace):
+        if scored:
+            assert list(reranker.rerank('query', ['128'] * 4)) == [128.0] * 4
+            return
+        with pytest.raises(module.RerankStopped) as stopped:
+            list(reranker.rerank('query', ['128'] * 4))
+    assert (stopped.value.scores, stopped.value.pace, reranker.calls) == ([None] * 4, 4.0, [])
+    assert stopped.value.code == 'gpu_request_deadline' and stopped.value.caller_limit
+
+
+def test_a_pass_that_stops_partway_hands_back_what_it_scored_and_the_pace_it_kept(reranker, monkeypatch):
+    """One-row batches that each take a second, about four times the reference. With 2.5 seconds left the
+    first batch runs at the reference's price; at the pace it showed, the other three would overrun the call."""
+    _priced(reranker, monkeypatch, left=2.5)
+    with module.stop_unless_finishing(), pytest.raises(module.RerankStopped) as stopped:
+        list(reranker.rerank('query', ['128'] * 4, batch_size=1))
+    assert stopped.value.scores == [128.0, None, None, None] and len(reranker.calls) == 1
+    reference = reranker._geometry.geometry.expected_seconds(1, reranker.calls[0][1])
+    assert stopped.value.pace == pytest.approx(1.0 / reference)
+
+
+@pytest.mark.parametrize('measured', [True, False])
+def test_a_pass_first_prices_at_the_pace_its_session_measured(reranker, monkeypatch, measured):
+    """Four rows cost a second at the reference and 0.75 seconds are left. A session whose warm batches ran in
+    half the reference's time runs the pass a device that fast can finish; one that has measured nothing prices
+    at the reference and stops before its first batch."""
+    _priced(reranker, monkeypatch, left=0.75)
+    reranker.batch_size = 4
+    if measured:
+        for _ in range(2):  # The first run of a shape is never judged.
+            reranker._geometry.observe_completed(4, 128, 0.5)
+    with module.stop_unless_finishing():
+        if measured:
+            assert list(reranker.rerank('query', ['128'] * 4)) == [128.0] * 4
+            return
+        with pytest.raises(module.RerankStopped) as stopped:
+            list(reranker.rerank('query', ['128'] * 4))
+    assert stopped.value.scores == [None] * 4 and reranker.calls == []
+
+
+def _called(seconds: float, operation: float):
+    """A call with ``operation`` seconds of model time left and its own deadline ``seconds`` away."""
+    from daecore.inference.execution import inference_request
+    from daecore.request_deadline import RequestDeadline, bind_deadline
+
+    now = time.perf_counter()
+    stack = contextlib.ExitStack()
+    stack.enter_context(bind_deadline(RequestDeadline(now, seconds)))
+    stack.enter_context(inference_request(deadline=now + 0.5 + operation))
+    return stack
+
+
+def test_a_pass_that_may_decline_stops_when_another_calls_batch_holds_the_lock_too_long(reranker, monkeypatch):
+    """Another call's batch holds the session's batch lock past the time this pass's pricing leaves. The pass
+    stops, as a caller limit, instead of waiting out the call's time and ending the call."""
+    from daecore.inference.execution import inference_wait
+
+    reranker._geometry = SessionGeometry(RealizationGeometry(
+        max_tokens=128, floor_rows=1, max_rows=4, bytes_per_row_token=1024, reference_ms_per_row=250,
+    ), None)
+    reranker._geometry.session_started()
+    warm_background_holds(reranker._geometry)
+    holding, release = threading.Event(), threading.Event()
+    run = reranker.session.run
+
+    def held(names, feeds):
+        if threading.current_thread().name == 'other-call':
+            holding.set()
+            release.wait(timeout=60)
+        return run(names, feeds)
+
+    monkeypatch.setattr(reranker.session, 'run', held)
+    other = threading.Thread(target=lambda: list(reranker.rerank('query', ['128'] * 4)), name='other-call')
+    other.start()
+    try:
+        assert holding.wait(timeout=60)
+        with _called(30.0, 1.5), inference_wait('required'), module.stop_unless_finishing():
+            with pytest.raises(module.RerankStopped) as stopped:
+                list(reranker.rerank('query', ['128'] * 4))
+        assert stopped.value.scores == [None] * 4 and not release.is_set()
+    finally:
+        release.set()
+        other.join(timeout=60)
+    assert len(reranker.calls) == 1
+
+
+def test_a_batch_whose_reply_outlasts_the_call_hands_back_what_the_pass_scored(reranker, monkeypatch):
+    """A model worker's reply that has not come by the call's model deadline is a request expiry. Inside a
+    pass that may decline it stops the pass with the scores it finished, while the call still has time to
+    reply, instead of ending the call."""
+    from daecore.inference.execution import request_failure
+    from daecore.inference.failures import AcceleratorError
+
+    run = reranker.session.run
+
+    def late(names, feeds):
+        if reranker.calls:
+            raise request_failure(AcceleratorError('gpu_request_deadline', provider='CPUExecutionProvider',
+                                                   operation='run_session'))
+        return run(names, feeds)
+
+    monkeypatch.setattr(reranker.session, 'run', late)
+    with _called(30.0, 20.0), module.stop_unless_finishing(), pytest.raises(module.RerankStopped) as stopped:
+        list(reranker.rerank('query', ['8'] * 8, batch_size=4))
+    assert stopped.value.scores == [8.0] * 4 + [None] * 4
 
 
 def test_background_reranking_learns_completed_holds_without_reordering(reranker, monkeypatch):

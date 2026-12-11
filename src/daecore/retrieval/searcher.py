@@ -32,7 +32,13 @@ from daecore.retrieval.channel_fusion import (
     RERANK_MAX,
     FusedSearchResults,
 )
-from daecore.retrieval.reranking import RerankerLifetime, rerank_requested
+from daecore.retrieval.reranking import (
+    PARTIAL_RERANK_CANDIDATES,
+    RERANK_TIME_LIMITED,
+    RerankDegradation,
+    RerankerLifetime,
+    rerank_requested,
+)
 from daecore.retrieval.resource_budget import INDEX_PAGE_CACHE_KIB
 from daecore.retrieval.selection import ChunkSelection
 from daecore.stage_timings import stage
@@ -43,13 +49,16 @@ from daecore.storage.index import connections, errors, metadata, model_policy, p
 class SearchResults(list):
     """Ranked exact texts with their qualification and memory-read status."""
 
-    __slots__ = ("calibration_binding", "memory_degradation", "rerank_degradation", "memory_observations", "stages")
+    __slots__ = ("calibration_binding", "memory_degradation", "rerank_degradation", "ranking_read",
+                 "memory_observations", "stages")
 
     def __init__(self, *args: Any) -> None:
         super().__init__(*args)
         self.calibration_binding = None
         self.memory_degradation = None
         self.rerank_degradation = None
+        # (scored, candidates) when a slow device reranked only part of the head; None when it read it whole.
+        self.ranking_read = None
         self.memory_observations = {}
         # Content-free stage evidence for the recall packet and health windows.
         self.stages = {}
@@ -689,6 +698,7 @@ class SemanticSearcher:
         if not atom_ids:
             return {}, None
         from daecore.inference.execution import inference_wait
+        from daecore.inference.roles.lora_reranker import RerankStopped
         from daecore.inference.sequence_budget import QueryWindowExceeded, RerankQueryOverflow
         from daecore.retrieval.candidate_cache import RERANK_SCORES
 
@@ -701,6 +711,8 @@ class SemanticSearcher:
                     reranker, query_text, [(texts[atom][0].hex(), texts[atom][1]) for atom in atom_ids],
                     stats=score_stats,
                 )
+        except RerankStopped:
+            raise  # The caller decides what a stopped pass leaves it.
         except RerankQueryOverflow as exc:
             # Recall answers the whole question or refuses it. The registered
             # overflow action belongs to the ranking contract and stays as
@@ -712,6 +724,44 @@ class SemanticSearcher:
         if not score_stats.get('cached_pairs'):
             self.reranker.succeeded(reranker)
         return dict(zip(atom_ids, scores, strict=True)), None
+
+    def _score_within_time(self, query_text, fusion, *, texts, reranker, stats):
+        """Score the whole head when it can finish in the request's time, else only its first-pass top
+        `PARTIAL_RERANK_CANDIDATES`; when neither can, nothing, and fusion order serves.
+
+        Returns the scores by candidate, for the whole head or that top, or None with the degradation that
+        kept them out. A pass that stops partway keeps what it scored, and the top's other rows are priced at
+        the pace that pass showed.
+        """
+        from daecore.inference.roles.lora_reranker import RerankStopped, stop_unless_finishing
+
+        try:
+            with stop_unless_finishing():
+                return self._score_passages(query_text, fusion, texts=texts, reranker=reranker, stats=stats)
+        except RerankStopped as stop:
+            done = {atom: score for atom, score in zip(fusion, stop.scores, strict=True) if score is not None}
+            pace = stop.pace
+        top = fusion[:PARTIAL_RERANK_CANDIDATES]
+        if len(top) < len(fusion):
+            missing = [atom for atom in top if atom not in done]
+            try:
+                with stop_unless_finishing(pace):
+                    scores, degradation = self._score_passages(
+                        query_text, missing, texts=texts, reranker=reranker, stats=stats,
+                    )
+            except RerankStopped:
+                pass
+            else:
+                if scores is None:
+                    return None, degradation
+                if not missing:
+                    # The stopped pass scored the whole top itself: that was this session's work.
+                    self.reranker.succeeded(reranker)
+                return {**{atom: done[atom] for atom in top if atom in done}, **scores}, None
+        return None, RerankDegradation(
+            code=RERANK_TIME_LIMITED, reason='the candidates could not be reranked in the time the call had left',
+            provider=str(getattr(reranker, 'provider', 'GPU')),
+        )
 
 
 
@@ -939,21 +989,21 @@ class SemanticSearcher:
         if not (rerank and fusion and rerank_requested()):
             return scores, texts, reranker, degradation
         from daecore.inference.failures import TEMPORARY_ACCELERATOR_CODES
-        from daecore.observability.rolling import record_rerank_attempt
+        from daecore.observability.rolling import SPEED_LIMITED_RERANKS, record_rerank_attempt
 
         started = time.perf_counter()
         pair_stats = {}
         with self.reranker.session() as (reranker, degradation):
             if reranker is not None:
                 texts = self.result_rows.read_texts(fusion)
-                scores, degradation = self._score_passages(
+                scores, degradation = self._score_within_time(
                     query_text, fusion, texts=texts, reranker=reranker, stats=pair_stats,
                 )
         if scores is None and degradation is not None and degradation.route_unavailable:
             texts = texts if texts is not None else self.result_rows.read_texts(fusion)
             with self.reranker.fallback_session(query_text) as fallback:
                 if fallback is not None:
-                    fallback_scores, _failure = self._score_passages(
+                    fallback_scores, _failure = self._score_within_time(
                         query_text, fusion, texts=texts, reranker=fallback, stats=pair_stats,
                     )
                     if fallback_scores is not None:
@@ -961,21 +1011,23 @@ class SemanticSearcher:
                         scores, reranker, degradation = fallback_scores, fallback, None
         if reranker is not None:
             stages['rerank_ms'] = (time.perf_counter() - started) * 1000
-            stages['reranked'] = len(fusion)
+            stages['reranked'] = len(scores) if scores else 0
             stages['cached_pairs'] = int(pair_stats.get('cached_pairs', 0))
             _profile_recall('search_rerank', stages['rerank_ms'])
             if scores:
-                outcome = 'cached' if stages['cached_pairs'] else 'served'
+                outcome = ('partial' if len(scores) < len(fusion) else
+                           'cached' if stages['cached_pairs'] else 'served')
             else:
                 outcome = str(getattr(degradation, 'code', 'rerank-failed'))
             record_rerank_attempt(outcome, stages['rerank_ms'],
-                                  provider_fault=outcome not in TEMPORARY_ACCELERATOR_CODES)
+                                  provider_fault=outcome not in {*TEMPORARY_ACCELERATOR_CODES, *SPEED_LIMITED_RERANKS})
         elif degradation is not None:
             # A failed load or open circuit still deprived this
             # request of ranking; it cannot disappear from health.
             stages.update(rerank_ms=(time.perf_counter() - started) * 1000, reranked=0, cached_pairs=0)
             record_rerank_attempt(str(degradation.code), stages['rerank_ms'],
-                                  provider_fault=degradation.code not in TEMPORARY_ACCELERATOR_CODES)
+                                  provider_fault=degradation.code not in {*TEMPORARY_ACCELERATOR_CODES,
+                                                                          *SPEED_LIMITED_RERANKS})
         return scores, texts, reranker, degradation
 
     def _calibration_binding(self, reranker):
@@ -997,9 +1049,12 @@ class SemanticSearcher:
         scores, texts, reranker, degradation = self._rerank_head(
             query_text, fusion, stages, rerank=rerank,
         )
-        ranked = sorted(fusion, key=lambda atom_id: -scores[atom_id]) if scores else fusion
+        # A partial read ranks only the candidates it scored; the rest are never shown.
+        ranked = sorted((atom for atom in fusion if atom in scores), key=lambda atom_id: -scores[atom_id]) \
+            if scores else fusion
         results = SearchResults()
         results.rerank_degradation = degradation
+        results.ranking_read = (len(scores), len(fusion)) if scores and len(scores) < len(fusion) else None
         results.stages = stages
         if scores:
             results.calibration_binding = self._calibration_binding(reranker)
@@ -1040,6 +1095,7 @@ class SemanticSearcher:
         out.calibration_binding = results.calibration_binding
         out.memory_degradation = results.memory_degradation
         out.rerank_degradation = results.rerank_degradation
+        out.ranking_read = results.ranking_read
         out.memory_observations = results.memory_observations
         out.stages = results.stages
         for result in results:

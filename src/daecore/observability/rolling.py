@@ -147,6 +147,11 @@ def record_recall(*, state: str, selection: str, depth: int, duration_ms: float,
                    **{f'stage_{name}': value for name, value in stage_times(stages).items()})
 
 
+# Reranks a slow device cut short to answer in time: the model served what the
+# time allowed, so the window counts them, but never as degraded attempts.
+SPEED_LIMITED_RERANKS = frozenset({'partial', 'rerank_time_limited'})
+
+
 def record_rerank_attempt(outcome: str, duration_ms: float | None = None, *, provider_fault: bool = True) -> None:
     RERANK_ATTEMPTS.record(outcome=outcome, duration_ms=None if duration_ms is None else round(duration_ms, 1))
     if provider_fault and outcome not in {'served', 'cached'}:
@@ -154,9 +159,11 @@ def record_rerank_attempt(outcome: str, duration_ms: float | None = None, *, pro
 
 
 def rerank_degraded_count(snapshot: dict) -> int:
-    """Attempts the reranker failed to serve; an over-long query is refused before it counts."""
+    """Attempts the reranker failed to serve; an over-long query is refused before it counts, and a rerank a
+    slow device cut short to answer in time is reduced coverage, not a failure."""
     by_outcome = snapshot.get('by_outcome') or {}
-    excluded = sum(int(count) for outcome, count in by_outcome.items() if outcome in {'served', 'cached'})
+    excluded = sum(int(count) for outcome, count in by_outcome.items()
+                   if outcome in {'served', 'cached', *SPEED_LIMITED_RERANKS})
     return int(snapshot.get('count', 0)) - excluded
 
 
@@ -219,6 +226,6 @@ def health_windows() -> dict:
     }
 
 
-__all__ = ['FAULTS', 'MCP_CALLS', 'RECALLS', 'RERANK_ATTEMPTS', 'WRITE_ATTRIBUTIONS',
+__all__ = ['FAULTS', 'MCP_CALLS', 'RECALLS', 'RERANK_ATTEMPTS', 'SPEED_LIMITED_RERANKS', 'WRITE_ATTRIBUTIONS',
            'FaultWindow', 'RollingWindow', 'health_windows', 'record_mcp_call', 'record_recall',
            'record_rerank_attempt', 'record_write_attribution', 'rerank_degraded_count', 'stage_times']

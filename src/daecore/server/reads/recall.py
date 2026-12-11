@@ -17,6 +17,7 @@ class RecallCorpusResults(list):
         rows=(),
         *,
         rerank_degradation=None,
+        ranking_read=None,
         served_generation: int | None = None,
         served_index_signature: str | None = None,
         calibration_binding=None,
@@ -25,6 +26,7 @@ class RecallCorpusResults(list):
     ) -> None:
         super().__init__(rows)
         self.rerank_degradation = rerank_degradation
+        self.ranking_read = ranking_read
         self.served_generation = served_generation
         self.served_index_signature = served_index_signature
         self.calibration_binding = calibration_binding
@@ -126,6 +128,7 @@ def search_channels(
                     memory_degradation=getattr(ranked, 'memory_degradation', None),
                     stages=getattr(ranked, 'stages', None),
                     rerank_degradation=ranked.rerank_degradation,
+                    ranking_read=getattr(ranked, 'ranking_read', None),
                     served_generation=optional_observation(searcher, 'generation'),
                     served_index_signature=optional_observation(
                         searcher,

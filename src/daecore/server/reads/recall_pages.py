@@ -8,7 +8,8 @@ checking each again: a memory is read from the store as it is now, so its
 revision, notes and correction facts are current, and a source passage must
 still be indexed in a workspace the request reads. A result that fails the
 check is left out and counted. No search runs for a cursor page and nothing
-is ranked again.
+is ranked again, so each page repeats what the first reply said about how
+the results were found and ranked, such as a ranking cut short.
 
 What is kept never changes, so reading a page changes nothing: a cursor sent
 again reads its page again, and a reply lost or withdrawn on its way out
@@ -44,6 +45,8 @@ class RankedTail:
     selection: dict[str, Any]
     ranking: dict[str, Any] | None
     dates: DateSelection | None = None
+    # What the first reply said about how they were found and ranked, which each later page says again.
+    notices: tuple[dict[str, Any], ...] = ()
     used: float = 0.0
 
     def copy(self) -> RankedTail:
@@ -66,6 +69,7 @@ class TailPage:
     left_out: int = 0
     selection: dict[str, Any] = field(default_factory=dict)
     ranking: dict[str, Any] | None = None
+    notices: tuple[dict[str, Any], ...] = ()
     _tail: RankedTail | None = None
     _size: int = 0
     _cache: ContinuationCache | None = None
@@ -89,7 +93,8 @@ def _cursor(tail: RankedTail, position: int, rank: int, now: str) -> str:
 
 
 def first_page(request, tail: list[dict[str, Any]], *, selection: dict[str, Any], ranking: dict[str, Any] | None,
-               cache: ContinuationCache, dates: DateSelection | None = None) -> TailPage:
+               cache: ContinuationCache, dates: DateSelection | None = None,
+               notices: list[dict[str, Any]] = ()) -> TailPage:
     """The hold a first reply takes on the qualifying results past its limit.
 
     No cursor is promised for a tail that cannot be kept; the reply then says
@@ -100,7 +105,8 @@ def first_page(request, tail: list[dict[str, Any]], *, selection: dict[str, Any]
     if not tail:
         return TailPage(None)
     kept = RankedTail(id=secrets.token_hex(16), request=request_digest(request), candidates=list(tail),
-                      selection=dict(selection), ranking=ranking, dates=dates)
+                      selection=dict(selection), ranking=ranking, dates=dates,
+                      notices=tuple(dict(notice) for notice in notices))
     size = retained_size(kept)
     if not cache.can_retain(size):
         return TailPage(None)
@@ -128,7 +134,7 @@ def next_page(request, cursor: str, *, scope, cache: ContinuationCache) -> TailP
     return TailPage(
         _cursor(tail, following, rank + len(selected), payload['now']) if following < len(tail.candidates) else None,
         selected=selected, first_rank=rank, left_out=left_out,
-        selection=_page_selection(tail.selection, selected), ranking=tail.ranking,
+        selection=_page_selection(tail.selection, selected), ranking=tail.ranking, notices=tail.notices,
     )
 
 

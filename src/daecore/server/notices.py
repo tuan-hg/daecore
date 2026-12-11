@@ -119,6 +119,10 @@ def tool_notice(code: str, *, reason=None, count=None, display_name=None, limit=
                    'For every match of its words, browse them; to narrow, add a date range or kinds.')
     elif code == 'ranked_results_left_out':
         message = (f'{count} ranked result(s) are no longer current or readable and were left out.')
+    elif code == 'ranking_partial':
+        # A device's speed, so the same call ranks the same way again: no retry is offered.
+        message = (f"Reranked the top {count} of {limit} candidates: this device could not rerank them all within "
+                   "the call's time limit, so a relevant match beyond them may be missing.")
     else:
         from daecore.inference.failures import accelerator_message
 

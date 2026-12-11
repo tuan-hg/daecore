@@ -16,8 +16,10 @@ resident reranker.
 from __future__ import annotations
 
 import math
+import statistics
 import threading
 import time
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -34,6 +36,9 @@ _SPILL_FACTOR = 6.0
 # is tens of milliseconds, paging on the batches large enough to page is
 # seconds, and a mis-read halves a bucket for the session's life.
 _SPILL_FLOOR_SECONDS = 0.25
+# Warm batches whose pace a session keeps: enough that one slow batch, such as
+# one beside another model's work, does not set the price of the next search.
+_PACE_SAMPLES = 8
 # Regrowth of a lowered ceiling, chosen from measured jitter on the
 # qualification machine (see the execution record of the model-recovery plan):
 # judged completions at the ceiling before a trial, the quiet time after any
@@ -126,6 +131,8 @@ class SessionGeometry:
         # and a plan that drifted with every batch would compile forever.
         self._planned_rows: dict[int, int] = {}
         self._seen_shapes: set[tuple[int, int]] = set()
+        # How much slower than the reference recent warm batches ran, newest last.
+        self._paces: deque[float] = deque(maxlen=_PACE_SAMPLES)
         self._overflow_events = 0
         self._hold_costs: dict[int, float] = {}
         self._hold_rows: dict[int, int] = {}
@@ -348,8 +355,16 @@ class SessionGeometry:
             self.note_overflow(rows, tokens)
             return True
         with self._lock:
+            if expected > 0:
+                self._paces.append(seconds / expected)
             self._credit(rows, tokens)
         return False
+
+    def measured_pace(self) -> float | None:
+        """How much slower than the reference this session's recent warm batches ran, at the median; None
+        before any. A paged batch, which lowers its ceiling instead, never counts."""
+        with self._lock:
+            return statistics.median(self._paces) if self._paces else None
 
     def _credit(self, rows: int, tokens: int) -> None:
         ceiling = self._ceilings.get(tokens)

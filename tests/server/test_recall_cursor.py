@@ -68,6 +68,28 @@ def test_a_cursor_reads_every_result_that_cleared_the_bar_once_and_in_order(ask,
     assert ask(cursor=second['cursor'])['items'] == third['items']
 
 
+def test_each_page_of_a_partly_reranked_search_says_the_ranking_was_cut_short(ask, monkeypatch):
+    """A device too slow to rerank every candidate ranks only the top: the results a cursor reads on through
+    come from that ranking, so a later page says so as the first did."""
+    from daecore.server.reads import execution as read_execution
+
+    _ranked(monkeypatch, [2.] * 30)
+    stub = read_execution.search_channels
+
+    def partly_ranked(*args, **kwargs):
+        results, memory, stages = stub(*args, **kwargs)
+        results.ranking_read = (30, 50)
+        return results, memory, stages
+
+    monkeypatch.setattr(read_execution, 'search_channels', partly_ranked)
+    first = ask()
+    second = ask(cursor=first['cursor'])
+
+    assert [item['rank'] for item in second['items']] == list(range(21, 31))
+    assert _notice(second, 'ranking_partial') == _notice(first, 'ranking_partial') is not None
+    assert _notice(second, 'recall_limit_reached') is None
+
+
 def test_a_cursor_reads_its_page_again_until_15_minutes_after_its_last_page(ask, monkeypatch):
     now = [0.]
     monkeypatch.setattr(serving_context(), 'continuations', ContinuationCache(clock=lambda: now[0]))

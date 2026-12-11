@@ -34,6 +34,7 @@ from daecore.inference.batch_geometry import (
     padded_length,
 )
 from daecore.inference.execution import (
+    declining,
     inference_batch,
     operation_seconds,
     request_lock,
@@ -103,25 +104,50 @@ class RerankerProviderUnavailable(RuntimeError):
     degradation_code = "reranker-provider-unavailable"
 
 
-# Set only around a pass that may decline, such as a fallback's: declining keeps
-# the order recall already has, so stopping early is better than a timeout.
-_STOP_UNLESS_FINISHING: ContextVar[bool] = ContextVar('rerank_stop_unless_finishing', default=False)
+@dataclass(frozen=True)
+class _StopScope:
+    # The pace to price with before the pass has run a batch of its own; None
+    # takes the pace the session has measured, or the reference when it has none.
+    pace: float | None
+
+
+# Set around every recall's pass: stopping early keeps the order recall already
+# has, which is better than a timeout. None outside the scope.
+_STOP_UNLESS_FINISHING: ContextVar[_StopScope | None] = ContextVar('rerank_stop_unless_finishing', default=None)
 
 
 @contextmanager
-def stop_unless_finishing():
+def stop_unless_finishing(pace: float | None = None):
     """Within this scope a rerank stops before any batch its remaining work cannot finish behind.
 
     Before each batch the rows still pending are priced at the realization's
     reference time, scaled by the pace this pass has kept so far, waits for its
-    turn included. When that exceeds the request's remaining time the pass
-    raises a caller-limit ``gpu_request_deadline`` error and publishes nothing.
+    turn included. Before its first batch the scale is ``pace`` when given, else
+    the pace the session has measured on earlier warm batches, else 1. When the
+    price exceeds the request's remaining time, or the batch's turn, or the
+    batch lock, comes later than that leaves, the pass raises `RerankStopped`
+    with the scores it finished. Any other model wait in the scope that runs out
+    declines the same way, while the call still has time to reply.
     """
-    token = _STOP_UNLESS_FINISHING.set(True)
+    token = _STOP_UNLESS_FINISHING.set(_StopScope(None if pace is None else float(pace)))
     try:
-        yield
+        with declining():
+            yield
     finally:
         _STOP_UNLESS_FINISHING.reset(token)
+
+
+class RerankStopped(AcceleratorError):
+    """A pass that stopped before its remaining work would overrun the request: the caller's limit, never a fault.
+
+    ``scores`` holds one score per passage the pass finished and None for the rest, in the order given;
+    ``pace`` is how much slower than the reference it ran, for pricing what is left.
+    """
+
+    def __init__(self, provider: str, detail: str, *, scores: list[float | None], pace: float):
+        super().__init__('gpu_request_deadline', provider=provider, operation='reranking', detail=detail)
+        self.scores = scores
+        self.pace = pace
 
 
 class LoraOnnxReranker:
@@ -422,82 +448,122 @@ class LoraOnnxReranker:
         batch_size = self.batch_size if batch_size is None else int(batch_size)
         if batch_size < 1:
             raise ValueError("reranker batch size must be positive")
+        encodings, lengths, pending = self._encoded(query, passages)
+        restored: list[float | None] = [None] * len(passages)
+        # A bucket this call lowered stays lowered for the rest of the call,
+        # so no ceiling grows back within the call that lowered it.
+        lowered: dict[int, int] = {}
+        started, reference_done = _time.perf_counter(), 0.0
+        scope = _STOP_UNLESS_FINISHING.get()
+        start_pace = None if scope is None else self._start_pace(scope)
+        while pending:
+            plan = self._geometry
+            # A pass that may decline waits for the batch lock, which another
+            # call's batch may hold, no longer than its pricing leaves.
+            waiting = (start_within(self._stop_unless_finishing(plan, lengths, pending, batch_size, restored,
+                                                                self._pace(started, reference_done, start_pace)))
+                       if plan is not None and start_pace is not None else nullcontext())
+            try:
+                batch_size, reference_done = self._run_batch(
+                    waiting, encodings, lengths, pending, restored, lowered, batch_size,
+                    started=started, reference_done=reference_done, start_pace=start_pace,
+                )
+            except AcceleratorError as exc:
+                if start_pace is None or isinstance(exc, RerankStopped) or exc.code != 'gpu_request_deadline':
+                    raise
+                # A turn, the lock or another model wait ran out while the call still has time.
+                raise RerankStopped(self._provider, exc.detail or str(exc), scores=list(restored),
+                                    pace=self._pace(started, reference_done, start_pace)) from exc
+        # Nothing is published if a later batch failed.
+        yield from restored
+
+    def _run_batch(self, waiting, encodings, lengths, pending, restored, lowered, batch_size, *,
+                   started, reference_done, start_pace):
+        """Score the next batch of ``pending`` into ``restored``; returns the batch size and reference time
+        the pass carries on with."""
+        # Serialize one bounded GPU batch, not an entire rerank request.
+        # Concurrent requests cannot each spend the same session budget.
+        with waiting, request_lock(self._batch_lock, provider=self._provider):
+            plan = self._geometry
+            if plan is not None:
+                self._observe_budget()
+            if self.length_sort:
+                tokens = padded_length(self._padded_token_count(lengths[pending[0]]))
+                rows = (min(batch_size, plan.batch_rows(tokens), lowered.get(tokens, batch_size))
+                        if plan is not None else batch_size)
+                indices = pending[:rows]
+            else:
+                indices = pending[:batch_size]
+                if plan is not None:
+                    tokens = padded_length(self._padded_token_count(max(lengths[index] for index in indices)))
+                    indices = indices[:min(plan.batch_rows(tokens), lowered.get(tokens, batch_size))]
+            tokens = padded_length(self._padded_token_count(max(lengths[index] for index in indices)))
+            # A pass that may decline also bounds the wait for this batch's
+            # turn by the slack its pricing left.
+            turn = (start_within(self._stop_unless_finishing(plan, lengths, pending, batch_size, restored,
+                                                             self._pace(started, reference_done, start_pace)))
+                    if plan is not None and start_pace is not None else nullcontext())
+            tick = _time.perf_counter()
+            identity = self.session.execution_identity
+            try:
+                with turn, inference_batch(final=len(indices) == len(pending), plan=plan,
+                                           rows=len(indices), tokens=tokens):
+                    scores = self._score_encodings(self._pad_encodings([encodings[index] for index in indices]))
+            except Exception as exc:
+                if start_pace is not None and isinstance(exc, AcceleratorError) and exc.code == 'gpu_request_deadline':
+                    raise  # The pass declines, keeping what it scored.
+                if plan is None:
+                    raise
+                if (retry_rows := plan.retry_rows(exc, len(indices), tokens)) is not None:
+                    lowered[tokens] = min(lowered.get(tokens, retry_rows), retry_rows)
+                    if isinstance(exc, AcceleratorError) and exc.preflight_refusal:
+                        batch_size = min(batch_size, retry_rows)
+                else:
+                    raise
+                if self.session.execution_identity != identity:
+                    plan.session_started()
+                self._budget_observed_at = float('-inf')
+                return batch_size, reference_done
+            if plan is not None:
+                if self.session.execution_identity != identity:
+                    plan.session_started()
+                    self._budget_observed_at = float('-inf')
+                elapsed = getattr(self.session, 'last_run_seconds', None)
+                seconds = elapsed if isinstance(elapsed, float) else _time.perf_counter() - tick
+                plan.observe_completed(len(indices), tokens, seconds)
+                reference_done += plan.geometry.expected_seconds(len(indices), tokens)
+            for index, score in zip(indices, scores, strict=True):
+                restored[index] = score
+            del pending[:len(indices)]
+        return batch_size, reference_done
+
+    def _encoded(self, query: str, passages: list):
+        """Each pair's encoding and length, and the order the pass scores them in."""
         if self.sequence_profile is not None:
-            query_encoding = self._encode_query(query)
-            encodings = self._encode_pairs(query_encoding, passages)
+            encodings = self._encode_pairs(self._encode_query(query), passages)
         else:
             encodings = self.tokenizer.encode_batch([(query, passage) for passage in passages])
         lengths = [sum(encoding.attention_mask) for encoding in encodings]
         pending = list(range(len(passages)))
         if self.length_sort:
             pending.sort(key=lengths.__getitem__, reverse=True)
-        restored: list[float | None] = [None] * len(passages)
-        # A bucket this call lowered stays lowered for the rest of the call,
-        # so no ceiling grows back within the call that lowered it.
-        lowered: dict[int, int] = {}
-        started, reference_done = _time.perf_counter(), 0.0
-        while pending:
-            # Serialize one bounded GPU batch, not an entire rerank request.
-            # Concurrent requests cannot each spend the same session budget.
-            with request_lock(self._batch_lock, provider=self._provider):
-                plan = self._geometry
-                if plan is not None:
-                    self._observe_budget()
-                if self.length_sort:
-                    tokens = padded_length(self._padded_token_count(lengths[pending[0]]))
-                    rows = (min(batch_size, plan.batch_rows(tokens), lowered.get(tokens, batch_size))
-                            if plan is not None else batch_size)
-                    indices = pending[:rows]
-                else:
-                    indices = pending[:batch_size]
-                    if plan is not None:
-                        tokens = padded_length(self._padded_token_count(max(lengths[index] for index in indices)))
-                        indices = indices[:min(plan.batch_rows(tokens), lowered.get(tokens, batch_size))]
-                tokens = padded_length(self._padded_token_count(max(lengths[index] for index in indices)))
-                # A pass that may decline also bounds the wait for this batch's
-                # turn by the slack its pricing left.
-                turn = (start_within(self._stop_unless_finishing(plan, lengths, pending, started, reference_done,
-                                                                 batch_size))
-                        if plan is not None and _STOP_UNLESS_FINISHING.get() else nullcontext())
-                tick = _time.perf_counter()
-                identity = self.session.execution_identity
-                try:
-                    with turn, inference_batch(final=len(indices) == len(pending), plan=plan,
-                                               rows=len(indices), tokens=tokens):
-                        scores = self._score_encodings(self._pad_encodings([encodings[index] for index in indices]))
-                except Exception as exc:
-                    if plan is None:
-                        raise
-                    if (retry_rows := plan.retry_rows(exc, len(indices), tokens)) is not None:
-                        lowered[tokens] = min(lowered.get(tokens, retry_rows), retry_rows)
-                        if isinstance(exc, AcceleratorError) and exc.preflight_refusal:
-                            batch_size = min(batch_size, retry_rows)
-                    else:
-                        raise
-                    if self.session.execution_identity != identity:
-                        plan.session_started()
-                    self._budget_observed_at = float('-inf')
-                    continue
-                if plan is not None:
-                    if self.session.execution_identity != identity:
-                        plan.session_started()
-                        self._budget_observed_at = float('-inf')
-                    elapsed = getattr(self.session, 'last_run_seconds', None)
-                    seconds = elapsed if isinstance(elapsed, float) else _time.perf_counter() - tick
-                    plan.observe_completed(len(indices), tokens, seconds)
-                    reference_done += plan.geometry.expected_seconds(len(indices), tokens)
-                for index, score in zip(indices, scores, strict=True):
-                    restored[index] = score
-                del pending[:len(indices)]
-        # Nothing is published if a later batch failed.
-        yield from restored
+        return encodings, lengths, pending
 
-    def _stop_unless_finishing(self, plan, lengths, pending, started, reference_done, batch_size) -> float:
-        """Raise before the next batch when the pending rows cannot finish in the request's remaining time.
+    def _start_pace(self, scope: _StopScope) -> float:
+        """The pace a pass prices with before its first batch: the scope's, else the session's measured one."""
+        if scope.pace is not None:
+            return scope.pace
+        measured = self._geometry.measured_pace() if self._geometry is not None else None
+        return 1.0 if measured is None else measured
 
-        Returns the seconds this batch may still wait for its turn.
-        """
-        pace = (_time.perf_counter() - started) / reference_done if reference_done > 0 else 1.0
+    @staticmethod
+    def _pace(started: float, reference_done: float, start_pace: float | None) -> float:
+        """How much slower than the reference this pass has run, or the given pace before its first batch."""
+        if reference_done > 0:
+            return (_time.perf_counter() - started) / reference_done
+        return 1.0 if start_pace is None else start_pace
+
+    def _reference_seconds(self, plan, lengths, pending, batch_size) -> float:
         reference = 0.0
         position = 0
         while position < len(pending):
@@ -505,16 +571,24 @@ class LoraOnnxReranker:
             rows = max(1, min(batch_size, plan.batch_rows(tokens)))
             reference += plan.geometry.expected_seconds(len(pending[position:position + rows]), tokens)
             position += rows
-        needed, remaining = reference * pace, operation_seconds(float('inf'))
+        return reference
+
+    def _stop_unless_finishing(self, plan, lengths, pending, batch_size, restored, pace) -> float:
+        """Raise `RerankStopped` before the next batch when the pending rows cannot finish in the request's
+        remaining time at ``pace``.
+
+        Returns the seconds this batch may still wait for its turn.
+        """
+        needed = self._reference_seconds(plan, lengths, pending, batch_size) * pace
+        remaining = operation_seconds(float('inf'))
         if needed > remaining:
             # Bounded: this runs under the batch lock other borrowers wait on.
             stderr_note(f'daecore: reranking stopped before a batch it could not finish: about '
                         f'{needed:.1f}s of work remain and {remaining:.1f}s are left', bounded=True)
             # Not through the request's deadline result: the pass declines, and the
-            # caller keeps the order it already has.
-            raise AcceleratorError('gpu_request_deadline', provider=self._provider, operation='reranking',
-                                   detail=f'about {needed:.1f}s of ranking remain at this pass\'s pace, '
-                                          f'with {remaining:.1f}s left')
+            # caller keeps what it already has.
+            raise RerankStopped(self._provider, f'about {needed:.1f}s of ranking remain at this pass\'s pace, '
+                                                f'with {remaining:.1f}s left', scores=list(restored), pace=pace)
         return remaining - needed
 
 

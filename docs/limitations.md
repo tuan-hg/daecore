@@ -26,9 +26,10 @@ Component scores and provider checks have the limits described on
 
 A CPU-only installation searches much more slowly than one with a GPU:
 
-- A search can time out at the default 30-second tool limit, more often on a
-  slower or busier machine, and two overlapping searches on the CPU wait for
-  each other.
+- On a slower or busier machine, a search that cannot rerank all 50 candidates
+  within the default 30-second tool limit reranks only the top 30 of them, or
+  keeps the first-stage (fusion) order when even those do not fit; the reply
+  says which. Two overlapping searches on the CPU wait for each other.
 - The CPU profile reranks with the same model, with a relevance mapping
   measured on the CPU's own scores.
 - While a GPU's reranker cannot serve, search reranks on the CPU at the CPU's

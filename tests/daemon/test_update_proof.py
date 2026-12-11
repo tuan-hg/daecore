@@ -70,10 +70,11 @@ def _reply(*codes, is_error=False, **fields):
 
 
 @pytest.mark.parametrize('reply', [
-    _reply(), _reply('rerank_degraded'),
+    _reply(), _reply('rerank_degraded'), _reply('ranking_partial'), _reply('rerank_time_limited'),
     {'result': {'isError': False, 'content': [{'type': 'text', 'text': '{"outcome":"empty","returned":0}'}]}},
-], ids=['clean', 'without-the-reranker', 'found-nothing'])
+], ids=['clean', 'without-the-reranker', 'reranked-in-part', 'too-slow-to-rerank', 'found-nothing'])
 def test_a_reply_that_searched_passes(reply):
+    """A search on a device too slow to rerank everything in time still searched, so an update proves it."""
     assert update_proof.recall_failure(reply) is None
 
 

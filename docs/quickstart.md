@@ -17,8 +17,8 @@ them.
 
 A supported GPU is recommended. Setup picks how the models run and checks that
 choice: CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, Metal on Apple
-silicon, otherwise the CPU. Search on the CPU still works, but much more slowly,
-and can time out on a busy machine; see
+silicon, otherwise the CPU. Search on the CPU still works, but more slowly, and
+on a slow machine reranks fewer results to answer in time; see
 [limitations](limitations.md#retrieval-and-models).
 
 Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies.

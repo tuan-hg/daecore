@@ -81,3 +81,35 @@ def test_worker_report_and_waiter_expiry_are_translated_in_the_caller(operation)
             client.request(operation, {}, timeout_sec=5, start=False)
     finally:
         client.shutdown()
+
+
+@pytest.mark.parametrize('operation', ['expired', 'slow'])
+def test_a_declining_caller_gets_its_own_limit_back_from_the_worker_while_the_call_has_time(operation):
+    """The same worker report and waiter expiry inside a declining scope, with the call's own deadline still
+    ahead: the caller receives its caller-limit error, keeping the time to reply, and the worker carries on."""
+    client = worker._WorkerClient(worker_main=_deadline_worker)
+    try:
+        with pytest.raises(AcceleratorError):
+            client.request('warm', {}, timeout_sec=5, start=True)
+        now = time.perf_counter()
+        model_deadline = now + (.65 if operation == 'slow' else 5.)
+        with bind_deadline(RequestDeadline(now, 30.)), execution.inference_request(deadline=model_deadline), \
+                execution.inference_wait('required'), execution.declining(), \
+                pytest.raises(AcceleratorError) as declined:
+            client.request(operation, {}, timeout_sec=5, start=False)
+        assert declined.value.code == 'gpu_request_deadline' and declined.value.caller_limit
+    finally:
+        client.shutdown()
+
+
+def test_a_declining_scope_keeps_a_run_out_wait_the_callers_limit_until_the_call_itself_expires():
+    """Optional work, such as reranking, gives up when its model wait runs out and the call keeps what it has.
+    The call's own expiry still ends the call, inside the scope as outside it."""
+    error = AcceleratorError('gpu_request_deadline', provider='CPUExecutionProvider', operation='run_session')
+    now = time.perf_counter()
+    with bind_deadline(RequestDeadline(now, 30.0)):
+        assert isinstance(execution.request_failure(error), RequestDeadlineExceeded)
+        with execution.declining():
+            assert execution.request_failure(error) is error and error.caller_limit
+    with bind_deadline(RequestDeadline(now - 1.0, 0.5)), execution.declining():
+        assert isinstance(execution.request_failure(error), RequestDeadlineExceeded)

@@ -670,3 +670,18 @@ def test_regrowth_constants_are_the_measured_choice():
     qualification machine; changing one changes agreed behavior and needs review."""
     assert (REGROWTH_SUCCESSES, REGROWTH_INTERVAL_SECONDS) == (3, 60.)
     assert (FAILED_TRIAL_BACKOFF_SECONDS, FAILED_TRIAL_BACKOFF_CAP_SECONDS) == (240., 1800.)
+
+
+def test_a_session_measures_its_pace_on_warm_batches_and_never_on_a_paged_one():
+    """A shape's first run compiles kernels and a paged batch is lowered instead: neither prices the next pass."""
+    plan = SessionGeometry(RealizationGeometry(
+        max_tokens=128, floor_rows=1, max_rows=4, bytes_per_row_token=1024, reference_ms_per_row=250,
+    ), None)
+    assert plan.measured_pace() is None
+    plan.observe_completed(4, 128, 3.0)
+    assert plan.measured_pace() is None
+    plan.observe_completed(4, 128, 0.5)
+    plan.observe_completed(4, 128, 1.5)
+    assert plan.measured_pace() == pytest.approx(1.0)
+    assert plan.observe_completed(4, 128, 30.0)
+    assert plan.measured_pace() == pytest.approx(1.0)

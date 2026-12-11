@@ -150,6 +150,17 @@ reranker changes that ordering; it does not rewrite the passages. If it cannot
 produce usable scores, search retains the fusion order and reports the
 degradation instead of discarding otherwise usable candidates.
 
+Reranking must finish within the request's time limit, 30 seconds for an agent
+app's call. Before each batch the reranker estimates how long the remaining
+candidates will take at the speed this device has shown, and stops before a batch
+that would run past the limit. When all 50 candidates cannot finish in time, it
+reranks only the top 30 of the first-pass order, keeping any scores it already
+has, and the reply says how many it read: the selection below then chooses only
+among those 30, so candidates 31 to 50 are never shown. When even 30 cannot
+finish, results keep the fusion order, unconfirmed, and the reply says the device
+was too slow rather than that a model failed. Neither case counts against the
+reranker's health, since the same device ranks the same way the next time.
+
 CPU and GPU profiles determine which inference tasks run on which devices. The
 CPU profile reranks on the CPU too, with a relevance mapping measured on the
 CPU's own scores; it is much slower, as [operating limits](../limitations.md)
@@ -171,7 +182,8 @@ Each model also has its own boundary during a request:
   again once it serves.
 - **Reranking.** If the GPU reranker fails and cannot recover, the CPU copy of
   the same model scores the same candidates with its own relevance mapping, once
-  it has loaded and only when the request has time left for that slower pass.
+  it has loaded and only when the request has time left for that slower pass,
+  under the same time limit as any reranking pass.
   Otherwise the request keeps fusion order and reports the failure.
 
 Neither fusion order nor lexical search alone establishes that the surviving
@@ -220,7 +232,8 @@ Each mapping belongs to one exact model, runtime and search pipeline, so it is n
 a generic conversion that can be carried over to unrelated scores. A different
 model or provider cannot borrow it.
 
-Reranking scores at most 50 candidates. With valid calibration, recall keeps the
+Reranking scores at most 50 candidates, or 30 on a device too slow for all 50
+within the time limit. With valid calibration, recall keeps the
 leading candidates with at least 75% estimated relevance, returning at most 20
 ranked items. It fills a short selection to 3 if that many candidates exist.
 Unconfirmed selection returns up to 10 eligible candidates, retaining a valid

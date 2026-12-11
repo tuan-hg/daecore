@@ -49,6 +49,7 @@ class FusedSearchResults(dict[str, list[dict]]):
         self.calibration_binding = None
         self.memory_degradation = None
         self.rerank_degradation = None
+        self.ranking_read = None
         self.memory_observations = {}
         self.stages = {}
 

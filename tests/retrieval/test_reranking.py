@@ -102,6 +102,10 @@ def test_provider_failure_warns_and_keeps_fusion_order(profile, monkeypatch):
     assert lifetime.degradation.code == 'rerank-failed'
 
 
+# A call whose own time ran out is told as a reranker too slow for the call, as a stopped pass is.
+_CALLER_OUTCOME = {'gpu_request_deadline': 'rerank_time_limited'}
+
+
 @pytest.mark.parametrize('code', sorted(CALLER_LIMIT_CODES))
 def test_a_build_that_ran_out_of_its_callers_time_degrades_only_that_caller(monkeypatch, code):
     built = mock.Mock(provider='CUDAExecutionProvider', weights_path=None)
@@ -111,7 +115,7 @@ def test_a_build_that_ran_out_of_its_callers_time_degrades_only_that_caller(monk
     lifetime = RerankerLifetime(MODEL_ID)
     before = execution_profile.breaker_snapshot(ModelRole.RERANKING)
     with lifetime.session() as (session, degradation):
-        assert session is None and degradation.code == code
+        assert session is None and degradation.code == _CALLER_OUTCOME.get(code, code)
     # Nothing failed for anyone else: no published degradation, cooling or failed state.
     assert lifetime.degradation is None and lifetime.status == 'cold'
     assert execution_profile.breaker_snapshot(ModelRole.RERANKING) == before
@@ -234,7 +238,7 @@ def test_one_callers_spent_time_leaves_the_reranker_to_the_next_caller(code, mon
     lifetime = serving_reranker(monkeypatch, session)
     assert lifetime.succeeded(session)
     degradation = lifetime.failed(session, AcceleratorError(code, provider='CUDAExecutionProvider'))
-    assert degradation.code == code
+    assert degradation.code == _CALLER_OUTCOME.get(code, code)
     with lifetime.session() as (retained, next_degradation):
         assert retained is session and next_degradation is None
     assert lifetime.status == 'warm' and lifetime.degradation is None

@@ -15,7 +15,7 @@ from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.retrieval.prefix_selection import MAX_SELECTED
 from daecore.retrieval.presentation import evidence_kind, evidence_reference
-from daecore.retrieval.reranking import rerank_requested
+from daecore.retrieval.reranking import RERANK_TIME_LIMITED, rerank_requested
 from daecore.server.lifecycle import ServingWarming, get_context
 from daecore.server.reads.clamps import validate_query
 from daecore.server.reads.degradation import (
@@ -135,6 +135,11 @@ class _RankedChannels:
         return (any(row.get('fused_rank') is not None for row in self.corpus)
                 or any(rank.get('fused_rank') is not None for rank in self.memory_ranks.values()))
 
+    @property
+    def ranking_read(self) -> tuple[int, int] | None:
+        """(scored, candidates) when a slow device reranked only part of the head."""
+        return getattr(self.corpus, 'ranking_read', None)
+
     def rerank_fault(self):
         """A successful rerank is the strongest evidence about this request. A
         sticky breaker record from an earlier request must not overwrite it,
@@ -214,7 +219,7 @@ def continue_search(request: RetrievalRequest, cursor: str, *, continuations,
             request, items=items, ranking=page.ranking,
             channels=SearchFaults().channels(items, corpus_attempted=selection is not None and bool(
                 selection.workspace_ids), memory_context=memory_context),
-            selection=page.selection, pending=[], notices=[],
+            selection=page.selection, pending=[], notices=list(page.notices),
         )
         return RetrievalExecution(request=request, response=response, query=run.query,
                                   operation_now=run.operation_now, bundle=bundle, corpus_results=[],
@@ -242,12 +247,14 @@ def _search(run: _SearchRun) -> RetrievalExecution:
     items = _public_items(bundle)
     ranking = _ranking_identity(config, items=items, ranked=ranked, faults=faults, memory_context=memory_context,
                                 query_embedding=query_embedding)
+    ranking_notices = _ranking_notices(faults, memory_context, ranking_read=ranked.ranking_read,
+                                       calibration_error=calibration_error)
     page = None
     if run.continuations is not None:
         from daecore.server.reads.recall_pages import first_page
 
         page = first_page(run.request, tail, selection=prefix.metadata(), ranking=ranking, cache=run.continuations,
-                          dates=dates)
+                          dates=dates, notices=ranking_notices)
     response = RetrievalResponse.success_search(
         run.request,
         items=items,
@@ -255,8 +262,7 @@ def _search(run: _SearchRun) -> RetrievalExecution:
         channels=faults.channels(items, corpus_attempted=corpus_attempted, memory_context=memory_context),
         selection=prefix.metadata(),
         pending=_pending_items(bundle),
-        notices=_search_notices(run, faults, memory_context, prefix, calibration_error=calibration_error,
-                                selection=selection, at_least=pool_qualified,
+        notices=_search_notices(run, prefix, ranking_notices, selection=selection, at_least=pool_qualified,
                                 continued=page is not None and page.cursor is not None),
     )
     return RetrievalExecution(
@@ -523,15 +529,16 @@ def _pending_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
             for item in bundle['pending']]
 
 
-def _search_notices(run: _SearchRun, faults: SearchFaults, memory_context: dict[str, Any], prefix, *,
-                    calibration_error: str | None, selection, at_least: bool, continued: bool) -> list[dict[str, Any]]:
+def _ranking_notices(faults: SearchFaults, memory_context: dict[str, Any], *,
+                     ranking_read: tuple[int, int] | None, calibration_error: str | None) -> list[dict[str, Any]]:
+    """What a reply says about how its results were found and ranked; each later page of them says it again."""
     from daecore.inference.execution import request_budget
     from daecore.server.notices import tool_notice
 
     notices = faults.notices(memory_context)
-    if prefix.omitted_qualifying is not None:
-        notices.append(tool_notice('recall_limit_reached', count=prefix.omitted_qualifying, limit=run.result_limit,
-                                   at_least=at_least, continued=continued))
+    if ranking_read is not None:
+        scored, candidates = ranking_read
+        notices.append(tool_notice('ranking_partial', count=scored, limit=candidates))
     budget = request_budget()
     for failure in budget.failures if budget is not None else ():
         notice = tool_notice(failure.code, reason='Available evidence is returned with reduced retrieval quality.',
@@ -540,6 +547,17 @@ def _search_notices(run: _SearchRun, faults: SearchFaults, memory_context: dict[
             notices.append(notice)
     if calibration_error:
         notices.append(tool_notice('calibration_rejected', reason=calibration_error))
+    return notices
+
+
+def _search_notices(run: _SearchRun, prefix, ranking_notices: list[dict[str, Any]], *, selection, at_least: bool,
+                    continued: bool) -> list[dict[str, Any]]:
+    from daecore.server.notices import tool_notice
+
+    notices = list(ranking_notices)
+    if prefix.omitted_qualifying is not None:
+        notices.append(tool_notice('recall_limit_reached', count=prefix.omitted_qualifying, limit=run.result_limit,
+                                   at_least=at_least, continued=continued))
     if selection is not None and selection.state == 'unresolved':
         from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE
 
@@ -550,7 +568,11 @@ def _search_notices(run: _SearchRun, faults: SearchFaults, memory_context: dict[
 
 def _reranker_state(items: list[dict[str, Any]], ranked: _RankedChannels, faults: SearchFaults) -> str:
     if faults.rerank is not None:
-        return 'degraded'
+        # A device too slow for the call is not a failed reranker.
+        return 'time_limited' if getattr(faults.rerank, 'code', None) == RERANK_TIME_LIMITED else 'degraded'
+    if ranked.ranking_read:
+        # Part of the head was ranked, whichever of its candidates later failed to read.
+        return 'partial'
     if ranked.rerank_served:
         return 'served'
     if not items:

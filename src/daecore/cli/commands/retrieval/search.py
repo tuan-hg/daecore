@@ -170,6 +170,10 @@ _NOTICE_ROWS = {
                                      'daecore doctor', unestimated=True),
     # A rejected calibration only removes the estimates.
     'calibration_rejected': _Row(_NO_ESTIMATES, unestimated=True),
+    # This device's speed, not a failure: the same search ranks the same way again.
+    'ranking_partial': _Row('Reranked only the top candidates: this device could not rerank them all in time'),
+    'rerank_time_limited': _Row('Reranking did not fit in the time a search allows on this device: matches are '
+                                'in search order', unestimated=True),
 }
 # A memory channel that served less names its cause in the notice's reason.
 _UNREAD_MEMORY = _Row('Memories were not searched: they could not be read', 'daecore doctor')
@@ -186,7 +190,8 @@ _UNKNOWN = _Row('Results may be incomplete')
 
 _PIPELINES = {'hybrid_rerank': 'keywords and meaning, then reranked', 'hybrid_fusion': 'keywords and meaning',
               'lexical_fallback': 'keywords only'}
-_RERANKER_STATES = {'served': 'used', 'degraded': 'failed', 'operator_off': 'turned off',
+_RERANKER_STATES = {'served': 'used', 'partial': 'used on the top candidates', 'degraded': 'failed',
+                    'time_limited': 'not finished: too slow for the time limit', 'operator_off': 'turned off',
                     'unavailable': 'unavailable', 'not_run_no_candidates': 'not run: nothing to rerank'}
 
 
@@ -209,9 +214,9 @@ def _notice_row(notice: dict) -> _Row | None:
                      else 'More matching results may exist') + '; narrow or rephrase the query to see them')
     if code == 'memory_channel_degraded':
         return _MEMORY_ROWS.get(str(notice.get('reason')), _MEMORY_DEFAULT)
-    if _model_failure(code):
-        return _MODEL_FAILED
-    return _NOTICE_ROWS.get(code)
+    if code in _NOTICE_ROWS:
+        return _NOTICE_ROWS[code]
+    return _MODEL_FAILED if _model_failure(code) else None
 
 
 def _notice_rows(response) -> dict[_Row, list[str]]:

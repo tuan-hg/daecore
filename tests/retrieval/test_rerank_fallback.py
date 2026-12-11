@@ -7,6 +7,7 @@ inference.
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
 
@@ -54,7 +55,8 @@ class _Session:
         from daecore.inference.roles import lora_reranker
 
         self.ranked.append(list(passages))
-        self.stop_scopes.append(lora_reranker._STOP_UNLESS_FINISHING.get())
+        scope = lora_reranker._STOP_UNLESS_FINISHING.get()
+        self.stop_scopes.append('outside' if scope is None else scope.pace)
         if self.fault is not None:
             raise self.fault
         return [SCORES[_text(passage)] for passage in passages]
@@ -168,13 +170,14 @@ def test_a_breaker_refusal_keeps_the_route_judgement_of_the_failure_behind_it(se
 
 
 def test_a_cpu_pass_that_stops_short_keeps_the_gpu_failure_and_blames_no_model(served):
-    """The CPU pass runs under the rule that stops it before a batch it cannot finish. A stop is the
-    request's time running out: fusion order with the GPU cause, and nothing counted against the CPU."""
+    """Every pass runs under the rule that stops it before a batch it cannot finish, the GPU route's as well
+    as the CPU's. A stop is the request's time running out: fusion order with the GPU cause, and nothing
+    counted against the CPU."""
     served.gpu.fault = _worker_fault()
     served.cpu.fault = AcceleratorError('gpu_request_deadline', provider=CPU, operation='reranking')
     before = execution_profile.breaker_snapshot(ModelRole.RERANKING)
     result = served.search()
-    assert served.cpu.stop_scopes == [True] and served.gpu.stop_scopes == [False]
+    assert served.cpu.stop_scopes == [None] and served.gpu.stop_scopes == [None]
     assert result.rerank_degradation.code == 'gpu_worker_suspect'
     assert all(row['score_kind'] == 'rrf' for row in result)
     assert ROLE_HEALTH.evidence(ModelRole.RERANKING).failure_on(CPU) is None
@@ -200,6 +203,37 @@ def test_a_failing_fallback_reports_its_own_failure_and_keeps_the_gpu_cause(serv
     assert all(row['score_kind'] == 'rrf' for row in result)
     assert ROLE_HEALTH.evidence(ModelRole.RERANKING).failure_on(CPU) is not None
     assert execution_profile.breaker_snapshot(ModelRole.RERANKING) == before
+
+
+def test_a_fallback_still_building_when_the_call_runs_out_keeps_fusion_order_and_blames_no_model(
+        served, monkeypatch):
+    """The CPU fallback takes longer to build than the call has left. The call keeps fusion order and the
+    GPU's failure, instead of ending, records nothing against the CPU, and the build carries on."""
+    from daecore.inference.execution import inference_request
+    from daecore.inference.roles import lora_reranker
+    from daecore.request_deadline import RequestDeadline, bind_deadline
+
+    served.gpu.fault = _worker_fault()
+    building, release = threading.Event(), threading.Event()
+    build = lora_reranker.make_reranker
+
+    def slow_build(*, providers, **kwargs):
+        if providers[0] == CPU:
+            building.set()
+            release.wait(timeout=60)
+        return build(providers=providers, **kwargs)
+
+    monkeypatch.setattr('daecore.inference.roles.lora_reranker.make_reranker', slow_build)
+    now = time.perf_counter()
+    try:
+        with bind_deadline(RequestDeadline(now, 30.0)), inference_request(deadline=now + 0.5 + 1.0):
+            result = served.search()
+    finally:
+        release.set()
+    assert building.is_set()
+    assert result.rerank_degradation.code == 'gpu_worker_suspect'
+    assert all(row['score_kind'] == 'rrf' for row in result)
+    assert ROLE_HEALTH.evidence(ModelRole.RERANKING).failure_on(CPU) is None
 
 
 def test_a_fallback_that_did_not_build_as_approved_is_closed_and_never_ranks(served):

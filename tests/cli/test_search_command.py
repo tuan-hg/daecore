@@ -807,6 +807,49 @@ def test_a_failed_reranker_is_told_once(monkeypatch, capsys, verbose):
     assert ('reranker  failed' in captured.out) is verbose
 
 
+@pytest.mark.parametrize('verbose', [False, True])
+def test_a_device_too_slow_to_rerank_is_not_told_as_a_failure(monkeypatch, capsys, verbose):
+    """No model failed: the device could not rerank in the time a search has, and one row says that."""
+    from dataclasses import replace
+
+    from daecore.retrieval.reranking import RerankDegradation
+
+    slow = RerankDegradation(code='rerank_time_limited', reason='out of time', provider='CPUExecutionProvider')
+
+    def execute(request, **_waits):
+        response = _search_response(request)
+        return replace(response, selection={**response.selection, 'status': 'ranking_degraded'},
+                       ranking={**response.ranking, 'reranker_state': 'time_limited', 'pipeline': 'hybrid_fusion'},
+                       notices=({'code': slow.code, 'message': slow.message},))
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    assert cmd_search(_args(verbose=verbose)) == 0
+    captured = capsys.readouterr()
+    rows = [line for line in (captured.out + captured.err).splitlines() if line.startswith('  ▲')]
+    assert rows == ['  ▲ Reranking did not fit in the time a search allows on this device: matches are in search '
+                    'order' + (' — rerank_time_limited' if verbose else '')]
+    assert 'failed' not in captured.out + captured.err
+    assert ('reranker  not finished: too slow for the time limit' in captured.out) is verbose
+
+
+def test_a_search_reranked_from_its_top_candidates_says_so(monkeypatch, capsys):
+    from dataclasses import replace
+
+    from daecore.server.notices import tool_notice
+
+    def execute(request, **_waits):
+        response = _search_response(request)
+        return replace(response, ranking={**response.ranking, 'reranker_state': 'partial'},
+                       notices=(tool_notice('ranking_partial', count=30, limit=50),))
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    assert cmd_search(_args()) == 0
+    captured = capsys.readouterr()
+    rows = [line for line in (captured.out + captured.err).splitlines() if line.startswith('  ▲')]
+    assert '  ▲ Reranked only the top candidates: this device could not rerank them all in time' in rows
+    assert 'failed' not in captured.out + captured.err and 'may be incomplete' not in captured.err
+
+
 def test_an_unknown_notice_is_told_by_its_code(monkeypatch, capsys):
     from dataclasses import replace
 

@@ -281,16 +281,37 @@ def _spend_wait(started: float, allowance: float | None = None) -> None:
         budget.wait_remaining = max(0., budget.wait_remaining - spent)
 
 
+_DECLINING: ContextVar[bool] = ContextVar('inference_declining', default=False)
+
+
+@contextmanager
+def declining():
+    """Model work in this scope that runs out of time declines instead of ending the call.
+
+    For optional work, such as reranking, whose caller keeps the order it
+    already has: a wait that reaches the call's execution deadline raises the
+    caller-limit error, never the request's deadline result, while the reply
+    reserve is still ahead. Once the call's own deadline has passed, the call
+    ends as it would anywhere else.
+    """
+    token = _DECLINING.set(True)
+    try:
+        yield
+    finally:
+        _DECLINING.reset(token)
+
+
 def request_failure(error: BaseException) -> BaseException:
     """Keep caller expiry out of model-outage fallbacks, including worker replies.
 
     Isolated executors have an inference budget but no bound request deadline;
     they keep their serializable accelerator error. The caller translates it
-    after transport, under its own deadline and lifecycle ownership.
+    after transport, under its own deadline and lifecycle ownership. Inside
+    :func:`declining` it stays that error while the call still has time.
     """
     if isinstance(error, AcceleratorError) and error.code == 'gpu_request_deadline':
         deadline = current_deadline()
-        if deadline is not None:
+        if deadline is not None and not (_DECLINING.get() and deadline.remaining() > 0):
             return deadline.deadline_error()
     return error
 
@@ -437,11 +458,14 @@ def request_lock(lock, *, provider: str, availability_wait: bool = True):
         with lock:
             yield
         return
-    acquired = lock.acquire(blocking=False)
+    acquired, late = lock.acquire(blocking=False), False
     if not acquired:
         started, ran_out = time.perf_counter(), False
         try:
             seconds, deadline_limited = _wait_limit(availability=availability_wait)
+            if (latest := _LATEST_START.get()) is not None and latest - started < seconds:
+                # A pass that may decline waits for the lock no longer than its latest useful start.
+                seconds, late = max(0., latest - started), True
             with stage('model_queue_wait'):
                 acquired = lock.acquire() if seconds == float('inf') else lock.acquire(timeout=seconds)
             ran_out = not acquired
@@ -449,6 +473,9 @@ def request_lock(lock, *, provider: str, availability_wait: bool = True):
             if availability_wait:
                 _spend_wait(started, seconds if ran_out else None)
     if not acquired:
+        if late and operation_seconds() > 0:
+            raise AcceleratorError('gpu_request_deadline', provider=provider, operation='model admission',
+                                   detail='its turn came too late to finish in the time left')
         raise _wait_failure(provider=provider, operation='model admission', deadline_limited=deadline_limited)
     try:
         if operation_seconds() <= 0:

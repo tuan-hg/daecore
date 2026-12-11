@@ -168,6 +168,22 @@ def test_temporary_gpu_pressure_remains_degraded_without_becoming_a_provider_fau
     assert rolling.FAULTS.snapshot()['by_kind'] == {'rerank:gpu_execution_timeout': 1}
 
 
+def test_reranks_a_slow_device_cut_short_are_counted_but_never_degraded(monkeypatch):
+    """A laptop that reranks only its top candidates, or none, on every search would otherwise keep health
+    at recent degradation, advising Doctor for a model that is not failing."""
+    from daecore.retrieval.reranking import RERANK_TIME_LIMITED
+
+    monkeypatch.setattr(rolling, 'RERANK_ATTEMPTS', rolling.RollingWindow())
+    monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
+    for outcome in ('partial', RERANK_TIME_LIMITED, RERANK_TIME_LIMITED):
+        rolling.record_rerank_attempt(outcome, 29000., provider_fault=False)
+    snapshot = rolling.RERANK_ATTEMPTS.snapshot()
+    assert snapshot['by_outcome'] == {'partial': 1, RERANK_TIME_LIMITED: 2}
+    assert rolling.rerank_degraded_count(snapshot) == 0
+    assert rolling.health_windows()['rerank_attempts']['objective']['breached'] is False
+    assert rolling.FAULTS.snapshot()['count'] == 0
+
+
 def test_write_attributions_count_each_host_by_where_its_model_came_from(monkeypatch):
     monkeypatch.setattr(rolling, 'WRITE_ATTRIBUTIONS', rolling.RollingWindow(capacity=3))
     for client, source in (('claude-code', 'caller_declared'), ('codex-mcp-client', 'host_reported'),

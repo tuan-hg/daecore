@@ -62,6 +62,61 @@ def test_ranking_describes_the_operation_after_scored_memory_is_filtered(monkeyp
     assert len(ranking['identity']) == 64
 
 
+def _search_ranked(monkeypatch, results):
+    from daecore.server.reads import execution as read_execution
+
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
+    monkeypatch.setattr(get_context(), 'config', _config)
+    monkeypatch.setattr(get_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
+    monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
+    monkeypatch.setattr(read_execution, 'resolve_workspace_selection',
+                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    monkeypatch.setattr(read_execution, 'search_channels', lambda *_a, **_kw: (results, [], {}))
+    monkeypatch.setattr('daecore.retrieval.context_composer.prepare_memory_context',
+                        lambda *_a, **_kw: {'items': [], 'ranking_pipeline': 'memory_hybrid'})
+    return read_execution.execute_search(RetrievalRequest.search('query')).response
+
+
+def test_a_reply_ranked_from_part_of_the_head_says_how_much_was_read(monkeypatch):
+    from daecore.server.reads.recall import RecallCorpusResults
+
+    response = _search_ranked(monkeypatch, RecallCorpusResults(
+        [{'chunk_id': corp_ref('top'), 'text': 'reranked top', 'fused_rank': 0, 'rerank_score': 2.0}],
+        ranking_read=(30, 50),
+    ))
+
+    assert response.ranking['reranker_state'] == 'partial'
+    [notice] = [notice for notice in response.notices if notice['code'] == 'ranking_partial']
+    assert notice['count'] == 30 and 'top 30 of 50 candidates' in notice['message']
+    assert 'retry' not in notice['message'].lower()
+
+
+def test_a_partial_read_whose_scored_candidates_all_failed_to_read_still_says_ranking_ran(monkeypatch):
+    """No ranked candidate survived the read, but ranking ran on the top: the state agrees with the notice."""
+    from daecore.server.reads.recall import RecallCorpusResults
+
+    response = _search_ranked(monkeypatch, RecallCorpusResults([], ranking_read=(30, 50)))
+
+    assert response.ranking['reranker_state'] == 'partial'
+    assert [notice['code'] for notice in response.notices if notice['code'] == 'ranking_partial'] == ['ranking_partial']
+
+
+def test_a_reply_too_slow_to_rerank_is_told_apart_from_a_failed_reranker(monkeypatch):
+    from daecore.retrieval.reranking import RerankDegradation
+    from daecore.server.reads.recall import RecallCorpusResults
+
+    response = _search_ranked(monkeypatch, RecallCorpusResults(
+        [{'chunk_id': corp_ref('first'), 'text': 'search order', 'fused_rank': None}],
+        rerank_degradation=RerankDegradation(code='rerank_time_limited', reason='out of time',
+                                             provider='CPUExecutionProvider'),
+    ))
+
+    assert response.ranking['reranker_state'] == 'time_limited'
+    assert response.selection['status'] == 'ranking_degraded'
+    [notice] = [notice for notice in response.notices if notice['code'] == 'rerank_time_limited']
+    assert 'time limit' in notice['message'] and 'retry' not in notice['message'].lower()
+
+
 def test_corpus_inspection_never_constructs_the_active_searcher(monkeypatch) -> None:
     from daecore.server.reads import execution as read_execution
 
