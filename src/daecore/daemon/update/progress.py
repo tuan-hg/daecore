@@ -6,6 +6,8 @@ import sys
 
 from daecore._exclusive_lock import lock_fault
 
+VERIFICATION_STAGE = "Verifying the installation, models and stored data"
+
 # The stage a failure belongs to; this single-use worker reports one at a time.
 _STAGE = ["Updating Daecore"]
 
@@ -49,6 +51,7 @@ def show_failure(exc: BaseException) -> None:
 
 
 __all__ = [
+    'VERIFICATION_STAGE',
     'ShownFailure',
     'progress_stage',
     'show_failure',

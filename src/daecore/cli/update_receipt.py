@@ -14,6 +14,12 @@ if TYPE_CHECKING:
     from daecore.daemon.runtime_switch import ActivationOutcome
 
 
+def show_installation_check(flow) -> None:
+    """One progress row stays open until the update receipt confirms the selection."""
+    if flow is not None:
+        flow.stage('preflight', 'Checking the installation', settled='Installation verified')
+
+
 @dataclass(frozen=True)
 class UpdateReceipt:
     version_before: str | None

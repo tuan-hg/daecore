@@ -1,6 +1,6 @@
 Updating from C:\Users\person\daecore
   Installed · <t>
-  ✗ Verifying the new version, models and stored data · <t> — the new version did not answer its health check
+  ✗ Verifying the installation, models and stored data · <t> — the prepared installation refused a recall: service unavailable
 
 ✗ Update failed · <t>
-  Previous version restored · Daecore is running it again
+  Previous installation restored · Daecore is running it again

@@ -5,4 +5,4 @@ Updating from C:\Users\person\daecore
     fix: remove other accounts' write access to that folder, then run daecore update
 
 ✗ Update failed · <t>
-  Previous version restored · Daecore stays disabled until `daecore enable`
+  Previous installation restored · Daecore stays disabled until `daecore enable`

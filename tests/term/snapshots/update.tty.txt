@@ -1,6 +1,6 @@
 Updating from C:\Users\person\daecore
   Installed · <t>
-  New version verified
+  Installation verified
 
   ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
   ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀
@@ -14,7 +14,7 @@ Updating from C:\Users\person\daecore
 ✓ Updated · <t>
 Updating from C:\Users\person\daecore
   Installed · <t>
-  New version verified
+  Installation verified
 
   ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
   ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀
@@ -28,7 +28,7 @@ Updating from C:\Users\person\daecore
 ✓ Updated · <t>
 Updating from C:\Users\person\daecore
   Installed · <t>
-  New version verified
+  Installation verified
 
   ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
   ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀
@@ -44,7 +44,7 @@ Updating from C:\Users\person\daecore
 ✓ Updated · <t>
 Updating from C:\Users\person\daecore
   Installed · <t>
-  New version verified
+  Installation verified
 
   ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
   ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀

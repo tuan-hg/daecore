@@ -547,11 +547,7 @@ def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate 
     from daecore.daemon.update import state as update_state
 
     t_start = time.monotonic()
-    if flow is not None:
-        # The install screen above already settled the install. One work row stands for
-        # checking the new version and switching to it: it settles once the receipt
-        # confirms success, under the verdict's time.
-        flow.stage('preflight', 'Checking the installation', settled='Installation verified')
+    update_receipt.show_installation_check(flow)
     plan = resolved.plan
     core: package_build.CompiledCore | None = None
     if resolved.source_hash is not None:

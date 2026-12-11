@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 from daecore import term  # noqa: E402
 from daecore.cli.help_screens import render_front_door  # noqa: E402
 from daecore.cli.parser.builder import build_parser  # noqa: E402
+from daecore.cli.update_receipt import show_installation_check  # noqa: E402
 
 
 def _search_response():
@@ -518,7 +519,7 @@ def update():
     for disabled, rebuild in ((False, None), (True, None), (False, ('background', None)), (False, paused)):
         _installed(r'Updating from C:\Users\person\daecore')
         with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-            flow.stage('preflight', 'Checking the new version', settled='New version verified')
+            show_installation_check(flow)
             term.step('info', 'Verifying installation', stream=sys.stdout)
             render_receipt(UpdateReceipt('0.3.0', '0.3.0', '2m 40s', host_rc=0, restarted=not disabled,
                                          ok=True, source_refresh=True, remains_disabled=disabled,
@@ -527,14 +528,16 @@ def update():
 
 
 def recovery():
-    """A new version that failed its check: the worker's failing stage, then the restored verdict."""
+    """A prepared installation fails its recall check and the previous installation is restored."""
     from daecore.cli.update_receipt import render_activation_problem
+    from daecore.daemon.update.progress import VERIFICATION_STAGE
+    from daecore.daemon.update.proof import recall_failure
 
     _installed(r'Updating from C:\Users\person\daecore')
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-        flow.stage('preflight', 'Checking the new version', settled='New version verified')
-        term.step('fail', 'Verifying the new version, models and stored data',
-                  detail='the new version did not answer its health check', elapsed='12.4s')
+        show_installation_check(flow)
+        term.step('fail', VERIFICATION_STAGE,
+                  detail=recall_failure({'error': {'message': 'service unavailable'}}), elapsed='12.4s')
         render_activation_problem(SimpleNamespace(status='failed-restored', notes=(), daemon_restarted=True),
                                   flow=flow, remains_disabled=False)
 
@@ -560,7 +563,7 @@ def failure():
         problem, remedy = custody_refusal(refusal)
     _installed(r'Updating from C:\Users\person\daecore')
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-        flow.stage('preflight', 'Checking the new version', settled='New version verified')
+        show_installation_check(flow)
         observe = model_preparation_observer(SimpleNamespace(embedder_model='example'), rerun='daecore update')
         with observe('embedder', 'example') as report:
             report(RolePrepareOutcome('embedder', 'failed', problem, refusal.path, remedy))
@@ -574,7 +577,7 @@ def refused():
 
     _installed(r'Updating from C:\Users\person\daecore')
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-        flow.stage('preflight', 'Checking the new version', settled='New version verified')
+        show_installation_check(flow)
         render_not_applied(SimpleNamespace(
             notes=(), detail='Daecore could not be paused safely: it did not confirm the pause and is accepting work again',
             repair='daecore disable, then daecore update'), flow=flow)
@@ -648,7 +651,7 @@ def live():
     screen.done('Installed')
     term.continue_screen(json.dumps({'started': screen.started}))
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-        flow.stage('preflight', 'Checking the new version', settled='New version verified')
+        show_installation_check(flow)
         time.sleep(1.5)
         for label in ('Saving the previous index for recovery',
                       'Verifying hardware and preparing acceleration support',
