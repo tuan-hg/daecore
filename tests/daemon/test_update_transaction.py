@@ -1306,6 +1306,43 @@ def test_status_shows_a_closed_update_until_a_later_one_commits(installation, mo
     assert update_artifacts.last_update_problem(item.home) is None
 
 
+@pytest.mark.parametrize(('command', 'exit_codes', 'shown'), [
+    ('daecore.cli.setup.accelerator', (0,), False),
+    ('daecore.cli.install', (0,), False),
+    ('daecore.cli.update', (0,), False),
+    ('daecore.cli.install', (0, 4), False),
+    ('daecore.cli.setup.accelerator', (4,), True),
+    ('daecore.cli.sync.manual', (0,), True),
+])
+def test_a_later_success_that_checked_the_runtime_settles_an_update_that_did_not_commit(
+        installation, monkeypatch, command, exit_codes, shown):
+    """A setup that found nothing to change writes no update, yet proved the runtime that serves, and a
+    later failure of it does not undo that; an unrelated command, or one that did not succeed, leaves the
+    older failure and its fix in status."""
+    from daecore.observability.event_log import append_daemon_event
+    from daecore.observability.operation_status import read_operation_status, runtime_settled_at
+
+    item = installation
+    _die_while_entering(item)
+    _count_service_starts(monkeypatch)
+    with monkeypatch.context() as patch:
+        _never_paused_again(patch)
+        transaction._execute(item.payload, item.directory)
+    # The failure finished a minute before the later command.
+    failed_at = time.time() - 60
+    os.utime(item.directory / 'result.json', (failed_at, failed_at))
+    for index, exit_code in enumerate(exit_codes):
+        assert append_daemon_event('operation.completed', 'info', operation_type=command, operation_initiator='cli',
+                                   operation_posture='live', operation_correlation_id=f'later-{index}',
+                                   duration_ms=10, outcome='completed', exit_code=exit_code)
+
+    problem = update_artifacts.last_update_problem(item.home, settled_at=runtime_settled_at(read_operation_status()))
+
+    assert (problem is not None) is shown
+    if shown:
+        assert problem['repair'] == 'daecore update'
+
+
 @pytest.mark.parametrize('damage', ['unreadable result', 'empty folder', 'stray file'])
 def test_a_damaged_update_receipt_never_breaks_status(tmp_path, damage):
     """Status reads receipts on every call; one it cannot verify is skipped, never raised."""

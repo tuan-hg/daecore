@@ -33,6 +33,7 @@ STATUS_TIMES = (
     ('background_tasks', 'failed_tasks', '*', 'failed_at'), ('background_tasks', 'failed_tasks', '*', 'retry_at'),
     ('maintenance', 'frozen_at'), ('inventory', '*', 'observed_at'),
     ('operations', 'recent', '[]', 'recorded_at'), ('operations', 'last', '*', 'recorded_at'),
+    ('operations', 'last', '*', 'succeeded_at'),
     ('resources', 'disk', 'observed_at'),
     *(('resources', 'artifacts', *path) for path in ARTIFACT_TIMES),
     ('tool_usage', 'started_at'), ('tool_usage', 'observed_at'), ('tool_usage', 'recent', 'last_call', 'at'),
@@ -246,11 +247,12 @@ def _acceleration_check(daemon: DaemonStatus) -> dict[str, Any] | None:
             'fix': ACCELERATOR_RECHECK_COMMAND if due or (check and check.outcome == 'refused') else None}
 
 
-def _last_update() -> dict[str, Any] | None:
+def _last_update(operations: dict) -> dict[str, Any] | None:
     from daecore.daemon.update.artifacts import last_update_problem
+    from daecore.observability.operation_status import runtime_settled_at
     from daecore.paths import home
 
-    return last_update_problem(home())
+    return last_update_problem(home(), settled_at=runtime_settled_at(operations))
 
 
 def _home_location_degradation() -> list[str]:
@@ -475,19 +477,20 @@ def build_status_snapshot(
         counts = ((daemon.document_review or {}).get('flagged_files') or {})
         rows = [dict(row, flagged_files=counts.get(row['workspace_id'])) for row in corpus['workspaces']]
         inventory = {**inventory, 'corpus': {**inventory['corpus'], 'data': {**corpus, 'workspaces': rows}}}
+    operations = read_operation_status()
     return SystemStatusSnapshot(
         version=daemon_raw.get('version') or __version__,
         resources=read_resources(Path(lifecycle.daecore_home)),
         tool_usage=read_usage(Path(lifecycle.daecore_home)),
         inventory=inventory,
         observed_at=now.isoformat(),
-        operations=read_operation_status(),
+        operations=operations,
         live_updates=dict(daemon_raw.get('live_updates') or {}),
         settings=settings,
         old_folder=_old_folder(),
         startup_block=_startup_block(),
         acceleration_check=_acceleration_check(daemon),
-        last_update=_last_update(),
+        last_update=_last_update(operations),
         workspaces=workspace_rows,
         daemon=daemon,
         runtime=runtime,

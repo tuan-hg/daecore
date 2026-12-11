@@ -252,8 +252,9 @@ before selecting it, so a failed preparation does not mean the new runtime
 became active. Check `daecore status` and the reported recovery action before
 retrying.
 
-Until a later update succeeds, `daecore status` shows why the newest update did
-not finish under **last update**, with its fix. If an update stops before it
+Until a later update, full `daecore setup` or `daecore setup --accelerator`
+succeeds, `daecore status` shows why the newest update did not finish under
+**last update**, with its fix. If an update stops before it
 changes anything, Daecore closes it as undone. If it stops after its rollback
 copy, the next service start undoes it and serves the version already installed
 so agent apps are not kept waiting; run `daecore update` again to retry. An

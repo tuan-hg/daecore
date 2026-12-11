@@ -510,14 +510,22 @@ def _last_committed_result(home):
     return item.result
 
 
-def last_update_problem(home) -> dict | None:
+def last_update_problem(home, *, settled_at: float | None = None) -> dict | None:
     """How the newest finished update ended when it did not commit: its outcome, cause and fix.
 
-    A later successful update is newer, so it clears this.
+    A later successful update is newer, so it clears this. So does a command that verified the serving
+    runtime and succeeded after it (``settled_at``, epoch seconds), such as a setup that found nothing to
+    change; a problem whose finish time cannot be read stays shown.
     """
     completed, _observations = _completed_results(home)
     if not completed or completed[0].result['status'] == 'committed':
         return None
+    if settled_at is not None:
+        try:
+            if (completed[0].directory / 'result.json').stat().st_mtime < settled_at:
+                return None
+        except OSError:
+            pass
     result = completed[0].result
     return {'status': result['status'], 'detail': result['detail'], 'repair': result.get('repair')}
 

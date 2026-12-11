@@ -76,7 +76,11 @@ def read_operation_status() -> dict:
             latest.pop(correlation, None)
             latest[correlation] = event
             if event['kind'] in _TERMINAL:
-                last[operation] = {'outcome': _outcome(event), 'recorded_at': event.get('timestamp')}
+                outcome = _outcome(event)
+                # When the command last succeeded, which a later failure of it does not undo.
+                succeeded = (event.get('timestamp') if outcome == 'succeeded'
+                             else (last.get(operation) or {}).get('succeeded_at'))
+                last[operation] = {'outcome': outcome, 'recorded_at': event.get('timestamp'), 'succeeded_at': succeeded}
     recent = []
     for correlation, event in list(latest.items())[-RECENT_OPERATIONS:]:
         terminal = event['kind'] in _TERMINAL
@@ -99,3 +103,27 @@ def read_operation_status() -> dict:
             'active': {'operation': lifecycle.operation, 'correlation_id': lifecycle.correlation_id,
                        'verified': bool(lifecycle.operation and lifecycle.correlation_id)}
             if lifecycle.active else None}
+
+
+# Commands whose success proves the runtime that serves: a full setup, an accelerator switch and an update.
+_RUNTIME_SETTLING = ('daecore.cli.install', 'daecore.cli.setup.accelerator', 'daecore.cli.update')
+
+
+def runtime_settled_at(operations: dict) -> float | None:
+    """When a full setup, an accelerator switch or an update last succeeded, in epoch seconds, or None.
+
+    An update that did not commit before that success is settled: the command checked the runtime
+    that serves now. Other commands' successes say nothing about the runtime and settle nothing.
+    """
+    from datetime import datetime
+
+    settled = []
+    for operation in _RUNTIME_SETTLING:
+        succeeded = ((operations.get('last') or {}).get(operation) or {}).get('succeeded_at')
+        if not isinstance(succeeded, str):
+            continue
+        try:
+            settled.append(datetime.fromisoformat(succeeded).timestamp())
+        except ValueError:
+            continue
+    return max(settled, default=None)
