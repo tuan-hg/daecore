@@ -152,8 +152,9 @@ def test_fresh_cpu_requires_a_managed_runtime_without_probing_the_seed(install_p
 
 
 @pytest.mark.parametrize("profile_id", ["vulkan.r1", "cpu.r4"])
+@pytest.mark.parametrize("runtime_changed", [True, False], ids=["new-runtime", "runtime-kept"])
 def test_empty_install_prepares_models_only_in_the_selected_runtime(
-    apply_install_plan, install_project, install_commands, monkeypatch, profile_id,
+    apply_install_plan, install_project, install_commands, monkeypatch, profile_id, runtime_changed, tmp_path,
 ):
     from daecore.operations.context import current_operation_context
     from daecore.workspace.registry import load_registry
@@ -161,6 +162,10 @@ def test_empty_install_prepares_models_only_in_the_selected_runtime(
     selected = select(monkeypatch, profile_id)
     monkeypatch.setattr("daecore.inference.accelerator.verify_runtime_provider",
                         lambda *_a, **_kw: (False, "replacement required"))
+    # A committed change makes a new runtime current, and its transaction proves the models there.
+    # A GPU timing can instead keep the runtime as it was; then setup checks the models itself.
+    current = [None]
+    monkeypatch.setattr("daecore.daemon.runtime.current_target", lambda: current[0])
     parent = current_operation_context()
     calls = []
     def configure(mode, **kwargs):
@@ -177,6 +182,8 @@ def test_empty_install_prepares_models_only_in_the_selected_runtime(
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(runtime.running_relay_source().read_bytes())
         record(selected)
+        if runtime_changed:
+            current[0] = tmp_path / 'runtime' / 'daecore-1.0'
         return 0
     monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', configure)
     _, result = apply_install_plan()
@@ -184,7 +191,79 @@ def test_empty_install_prepares_models_only_in_the_selected_runtime(
     assert calls == [('auto', {'expected_profile': profile_id, 'requested_source': 'auto'})]
     assert profile.active_profile().profile == selected
     assert install_commands['calls'][-1][0] == 'doctor'
-    assert 'models' not in [call[0] for call in install_commands['calls']]
+    assert ('models' in [call[0] for call in install_commands['calls']]) is not runtime_changed
+
+
+@pytest.mark.parametrize('kept', ['vulkan.r1', 'cpu.r4'])
+def test_a_gpu_setup_still_has_to_time_finishes_on_whichever_route_the_timing_keeps(
+    apply_install_plan, install_commands, monkeypatch, tmp_path, kept,
+):
+    """The field report's laptop: an untimed GPU route may end on the CPU, which is a finished setup."""
+    gpu = profile.get_profile('vulkan.r1')
+    timed = []
+    # Until setup times the GPU the route waits on the timing; afterwards it is the route the timing kept.
+    monkeypatch.setattr('daecore.inference.profile.resolve_requested', lambda *_a, **_kw: (
+        profile.Resolution(profile.get_profile(kept), 'timed') if timed
+        else profile.Resolution(gpu, 'release rule matched', needs_timing=True)))
+    monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
+                        lambda *_a, **_kw: (False, 'replacement required'))
+    current = [None]
+    monkeypatch.setattr('daecore.daemon.runtime.current_target', lambda: current[0])
+
+    def configure(mode, **kwargs):
+        timed.append(kept)
+        record(profile.get_profile(kept))
+        current[0] = tmp_path / 'runtime' / 'daecore-1.0'
+        return 0
+
+    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', configure)
+    plan, result = apply_install_plan()
+    assert result.exit_code == 0, result.readiness
+    active = profile.active_profile()
+    assert active.profile.profile_id == kept
+    assert active.record.acceleration_unfinished is None
+    # The closing line names the route that serves, not the GPU the plan set out to time.
+    from daecore.setup.bootstrap.receipt import completion_verdict
+
+    assert completion_verdict(plan, result)[2].startswith(f'{profile.get_profile(kept).label} verified')
+
+
+def test_a_cpu_record_from_before_an_untimed_gpu_setup_does_not_finish_it(
+    apply_install_plan, install_commands, monkeypatch,
+):
+    """Only a timing that chose the CPU finishes the setup there; a failed attempt leaves acceleration unfinished."""
+    profile.write_activation(requested_mode='auto', requested_source='auto', profile=profile.get_profile('cpu.r4'),
+                             runtime_target=None, onnx_runtime_version='test-runtime',
+                             selection_reason='an earlier setup', verification_detail='controlled provider proof')
+    gpu = profile.get_profile('vulkan.r1')
+    monkeypatch.setattr('daecore.inference.profile.resolve_requested',
+                        lambda *_a, **_kw: profile.Resolution(gpu, 'release rule matched', needs_timing=True))
+    monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
+                        lambda *_a, **_kw: (False, 'replacement required'))
+    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', lambda mode, **kwargs: 1)
+    _, result = apply_install_plan()
+    assert result.exit_code == 4, result.readiness
+    assert profile.active_profile().record.acceleration_unfinished['reason'] == 'accelerated runtime configuration exited 1'
+
+
+def test_a_gpu_timing_that_stops_matching_before_setup_applies_its_plan_leaves_acceleration_unfinished(
+    apply_install_plan, install_commands, monkeypatch,
+):
+    gpu = select(monkeypatch, 'vulkan.r1')
+    monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
+                        lambda *_a, **_kw: (True, 'observed provider'))
+
+    def driver_updated(*_step):
+        # A driver update after the plan was approved: the stored timing no longer describes this device.
+        monkeypatch.setattr('daecore.inference.profile.resolve_requested',
+                            lambda *_a, **_kw: profile.Resolution(gpu, 'release rule matched', needs_timing=True))
+
+    plan, result = apply_install_plan(on_step=driver_updated)
+    assert (plan.accelerator.action, plan.accelerator.requested_mode) == ('record', 'auto')
+    assert result.exit_code == 4, result.readiness
+    active = profile.active_profile()
+    assert active.profile.profile_id != 'vulkan.r1'
+    assert active.record.acceleration_unfinished['reason'] == 'the GPU timing no longer matches this device'
 
 
 @pytest.mark.parametrize('weak_test_key', [False, True])

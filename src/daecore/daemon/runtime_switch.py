@@ -158,6 +158,8 @@ class ActivationOutcome:
     - ``refused-busy`` / ``refused-maintenance`` / ``refused-state`` — the
       transition could not begin (concurrent transition, lifecycle
       maintenance, or invalid current state); nothing changed.
+    - ``declined`` — the caller's check of the staged candidate chose not to
+      activate it: the candidate was removed and no update began.
     """
 
     status: str

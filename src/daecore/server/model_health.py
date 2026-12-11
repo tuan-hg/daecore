@@ -27,7 +27,8 @@ class ModelServing:
     serving in its place, or None; ``reranker_cold`` is whether the reranker
     has yet to serve, None with no index open; ``rerank_fallback`` is the
     (realization, provider) of an approved fallback ranking in the configured
-    reranker's place, or None.
+    reranker's place, or None; ``rerank_pace`` is the serving reranker's
+    recent pace against its reference time, or None before it has one.
     """
 
     query_primed: bool
@@ -35,6 +36,7 @@ class ModelServing:
     reranker_cold: bool | None
     rerank_degradation: Any
     rerank_fallback: tuple[str, str] | None
+    rerank_pace: float | None = None
 
 
 def _recovery(state: dict[str, Any], scope: str, provider: str) -> dict[str, Any]:
@@ -158,6 +160,8 @@ def model_states(serving: ModelServing) -> tuple[dict[str, dict], list[dict]]:
         elif group == 'reranker':
             entry['calibrated_reranking'] = _calibrated_reranking(serving, evidence['reranking'],
                                                                   placements[0].provider, state, held)
+            if serving.rerank_pace is not None:
+                entry['pace'] = round(serving.rerank_pace, 3)
         if failures:
             route, failure = max(failures, key=lambda pair: pair[1].at)
             entry['failure'] = {'route': route, 'code': failure.code, 'provider': failure.provider}

@@ -82,6 +82,17 @@ from daecore.inference.profile.resolve import (
     resolve_requested,
     supported_modes,
 )
+from daecore.inference.profile.speed_record import (
+    SpeedCheck,
+    cpu_kept_by_timing,
+    cpu_timed_faster,
+    gpu_recheck_due,
+    gpu_runtime_identity,
+    load_speed_check,
+    mark_speed_check_stale,
+    speed_check_path,
+    write_speed_check,
+)
 from daecore.inference.profile.state import (
     ActiveProfile,
     ProfileRecord,
@@ -110,8 +121,12 @@ def select_update_target(accelerator, profile_record, pre_python):
     """The profile an update activates, with the mode, source, and reason it records.
 
     An explicit override may select only a release-registered profile this
-    machine supports (``auto`` re-resolves from hardware). An ordinary update
-    preserves the recorded accelerator and selects this release's models.
+    machine supports (``auto`` re-resolves from hardware and the GPU timing
+    setup stored). Only setup's acceleration change sends an override, and it
+    times a GPU route before the candidate starts; an ``auto`` route still
+    untimed here means the device changed in between, so the candidate refuses
+    before maintenance. An ordinary update preserves the recorded accelerator
+    and selects this release's models.
     The persisted record is the authority, never a fresh hardware probe.
     Without a record the mode the active runtime realizes is adopted once,
     as an explicit migration, after which the record is authoritative.
@@ -120,6 +135,11 @@ def select_update_target(accelerator, profile_record, pre_python):
 
     if accelerator:
         resolution = resolve_requested(accelerator)
+        if resolution.needs_timing:
+            from daecore.runtime_contracts import ACCELERATOR_RECHECK_COMMAND
+
+            raise ProfileError(f'{resolution.profile.label} was not timed against the CPU on this device; '
+                               f'run `{ACCELERATOR_RECHECK_COMMAND}`')
         return resolution.profile, accelerator, 'explicit', resolution.reason
     if profile_record is not None:
         requested_mode = profile_record.requested_mode
@@ -317,6 +337,15 @@ def embed_compat_mismatch(conn, *, active: ActiveProfile | None = None) -> str |
 
 __all__ = [
     'select_update_target',
+    "SpeedCheck",
+    "cpu_kept_by_timing",
+    "cpu_timed_faster",
+    "gpu_recheck_due",
+    "gpu_runtime_identity",
+    "load_speed_check",
+    "mark_speed_check_stale",
+    "speed_check_path",
+    "write_speed_check",
     "CPU_PROVIDER",
     "CUDA_PROVIDER",
     "WEBGPU_PROVIDER",

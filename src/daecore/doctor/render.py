@@ -204,6 +204,10 @@ _REASON_MESSAGES = {
     'workspace_files_need_attention': 'Some files need attention.',
     'workspace_folders_overdue': 'Daecore has not listed some folders for more than 24 hours.',
     "acceleration_declined": "You chose the CPU profile, so no accelerator is used.",
+    "acceleration_device_refused": "The GPU cannot run Daecore's models on its current driver, so they run on the CPU.",
+    "acceleration_measured_cpu": "Setup timed the GPU against the CPU and kept the CPU, because the GPU was not "
+                                 "clearly faster.",
+    "acceleration_recheck_due": "The GPU should be timed against the CPU again to choose where models run.",
     "acceleration_hardware_unavailable": "No supported accelerator was found on this device.",
     "acceleration_not_active": "This device has an accelerator, but the models run on the CPU.",
     "assurance_integrity_failed": "Daecore's health records failed their integrity check.",

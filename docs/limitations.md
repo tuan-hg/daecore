@@ -24,7 +24,7 @@ measurements do not establish quality on other languages or unrelated documents.
 Component scores and provider checks have the limits described on
 [the evaluation page](evaluation.md).
 
-A CPU-only installation searches much more slowly than one with a GPU:
+Search on the CPU can be much slower than on a fast GPU:
 
 - On a slower or busier machine, a search that cannot rerank all 50 candidates
   within the default 30-second tool limit reranks only the top 30 of them, or
@@ -35,7 +35,17 @@ A CPU-only installation searches much more slowly than one with a GPU:
 - While a GPU's reranker cannot serve, search reranks on the CPU at the CPU's
   speed, or keeps the first-stage (fusion) order when too little time remains.
 
-A supported GPU is recommended.
+Not every GPU is faster than the CPU: some, often integrated ones, are slower.
+Setup times the GPU against the CPU and keeps the GPU only when searches run
+clearly faster; see
+[setup keeps the CPU](troubleshooting.md#setup-keeps-the-cpu-on-a-device-with-a-gpu).
+Daecore asks for a new timing when the GPU, its driver or its GPU runtime
+changes, but it cannot see every change that affects speed, such as a new Linux
+graphics stack or a laptop switching between two GPUs; after one, run
+`daecore setup --accelerator auto`. That command does not retry a GPU whose
+driver refused Daecore's models until it sees a new driver; to retry one
+sooner, choose it by name, such as `daecore setup --accelerator vulkan`.
+Status sees a driver update only after Daecore restarts.
 
 Results can be unconfirmed:
 

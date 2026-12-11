@@ -234,6 +234,8 @@ class AcceleratorInstallPlan:
     selection_reason: str = ''
     notice: str | None = None
     hardware: Any | None = None
+    # The CPU floor, when ``profile_id`` is a GPU route setup still has to time: it may keep the CPU instead.
+    alternate_profile_id: str | None = None
 
 
 @dataclass(frozen=True)

@@ -501,7 +501,8 @@ class TestHealthSnapshotVisibilityFields:
         first = server_health.accelerator_info_cached()
         second = server_health.build_health_snapshot()['accelerator']
         assert len(calls) == 1  # detected once, cached for the second call
-        assert first == second == {'providers': ['WebGpuExecutionProvider'], 'label': 'Vulkan', 'device': 'AMD Radeon'}
+        assert first == second == {'providers': ['WebGpuExecutionProvider'], 'label': 'Vulkan', 'device': 'AMD Radeon',
+                                   'driver': None}
 
     def test_accelerator_is_dict_with_label_and_providers_on_success(self, monkeypatch, tmp_path):
         self._reset(monkeypatch, tmp_path)

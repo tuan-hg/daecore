@@ -28,6 +28,7 @@ STATUS_TIMES = (
     ('daemon', 'execution_profile', 'pending', 'recorded_at'),
     ('daemon', 'execution_profile', 'suspect', '*', 'recorded_at'),
     ('daemon', 'execution_profile', 'provider_circuits', '*', 'degradation', 'recorded_at'),
+    ('acceleration_check', 'measured_at'),
     ('index', 'last_flip'), ('workspaces', '[]', 'missing_since'), ('workspaces', '[]', 'removal_eligible_after'),
     ('background_tasks', 'failed_tasks', '*', 'failed_at'), ('background_tasks', 'failed_tasks', '*', 'retry_at'),
     ('maintenance', 'frozen_at'), ('inventory', '*', 'observed_at'),
@@ -53,6 +54,8 @@ class DaemonStatus:
     pid: int | None = None
     started_at: float | None = None
     device: str | None = None
+    # The GPU driver version the running service read, when it could.
+    driver: str | None = None
     uptime_sec: float | None = None
     # RAM of the service, its workers and agent connections; see status.process_memory.
     process_memory: dict[str, Any] | None = None
@@ -131,6 +134,8 @@ class SystemStatusSnapshot:
     """How the newest update ended when it did not commit (outcome, cause and fix); a later success clears it."""
     startup_block: dict[str, Any] | None = None
     """The uninstall record that stops Daecore from starting, with the sentence that names its fix."""
+    acceleration_check: dict[str, Any] | None = None
+    """Under automatic acceleration: setup's timing of the GPU against the CPU, and why it is due again."""
 
     schema_version = STATUS_SCHEMA_VERSION
 
@@ -163,6 +168,7 @@ class SystemStatusSnapshot:
             "old_folder": self.old_folder,
             "last_update": self.last_update,
             "startup_block": self.startup_block,
+            "acceleration_check": self.acceleration_check,
         }
 
 
@@ -219,6 +225,25 @@ def _startup_block() -> dict[str, Any] | None:
     detail = (f'the uninstall record could not be read: {recovery.reason}'
               if recovery.status is RecoveryStatus.FAILED else refusal_sentence(recovery.as_dict()))
     return {'status': recovery.status.value, 'detail': detail}
+
+
+def _acceleration_check(daemon: DaemonStatus) -> dict[str, Any] | None:
+    """Setup's GPU timing under ``auto``, and why to run it again: the running service's adapter, driver and
+    search pace against what was timed. A stopped service leaves those unknown, not changed."""
+    from daecore.inference import profile
+    from daecore.runtime_contracts import ACCELERATOR_RECHECK_COMMAND
+
+    record = profile.load_state().record
+    if record is None or record.requested_mode != 'auto':
+        return None
+    check = profile.load_speed_check()
+    pace = ((daemon.models or {}).get('reranker') or {}).get('pace')
+    due = profile.gpu_recheck_due(record, check, adapter=daemon.device, driver=daemon.driver, live_pace=pace)
+    if check is None and due is None:
+        return None
+    return {'outcome': check and check.outcome, 'kept': check and check.kept, 'reason': check and check.reason,
+            'measured_at': check and check.measured_at, 'recheck_due': due,
+            'fix': ACCELERATOR_RECHECK_COMMAND if due or (check and check.outcome == 'refused') else None}
 
 
 def _last_update() -> dict[str, Any] | None:
@@ -356,6 +381,7 @@ def build_status_snapshot(
         pid=daemon_raw.get('pid'),
         started_at=daemon_raw.get('started_at'),
         device=accelerator_raw.get('device') if alive and isinstance(accelerator_raw, dict) else None,
+        driver=accelerator_raw.get('driver') if alive and isinstance(accelerator_raw, dict) else None,
         uptime_sec=daemon_raw.get('uptime_sec') if alive else None,
         process_memory=memory,
         labeling=daemon_raw.get('labeling') if alive else None,
@@ -460,6 +486,7 @@ def build_status_snapshot(
         settings=settings,
         old_folder=_old_folder(),
         startup_block=_startup_block(),
+        acceleration_check=_acceleration_check(daemon),
         last_update=_last_update(),
         workspaces=workspace_rows,
         daemon=daemon,

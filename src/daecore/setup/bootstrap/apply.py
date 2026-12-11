@@ -136,6 +136,7 @@ class _InstallApplication:
             and (self.plan.refresh is None or self.plan.refresh.action == 'no-work')
         )
         self.activated_during_models = False
+        self.runtime_changed = False
         # An activation that did not finish before the models, recorded once they pass.
         self.deferred_unfinished: list[str] = []
         # What clears a failed model check, when its cause names one.
@@ -248,8 +249,8 @@ class _InstallApplication:
         # models: activation cannot replace this running Python process.
         if self.prepare_in_candidate:
             self._activate_before_models(outcome)
-        if self.prepare_in_candidate and (
-            outcome.acceleration_note is None or acceleration.profile_settled(self.plan.accelerator.profile_id)
+        if self.prepare_in_candidate and self.runtime_changed and (
+            outcome.acceleration_note is None or acceleration.plan_settled(self.plan.accelerator)
         ):
             outcome.rc = 0
         else:
@@ -301,8 +302,11 @@ class _InstallApplication:
         from daecore.security.key_material import bootstrap_master
         bootstrap_master(config=self.plan.runtime_config.config)
         self.activated_during_models = True
+        # Only a runtime that changed in this run proved the models: a GPU timing can keep the runtime as it was.
+        before = acceleration.current_runtime()
         outcome.acceleration_note = acceleration.apply_plan(self.plan.accelerator,
                                                             defer_unfinished=self.deferred_unfinished)
+        self.runtime_changed = acceleration.current_runtime() != before
 
     def _run_host_setup(self):
         setup_plan = self.plan.setup

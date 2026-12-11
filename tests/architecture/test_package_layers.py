@@ -177,6 +177,7 @@ LAYERS = {
             'daecore.inference.placement',
             'daecore.inference.model_progress',
             'daecore.inference.model_status',
+            'daecore.inference.speed_check',
         ),
     },
     'daecore.storage': {

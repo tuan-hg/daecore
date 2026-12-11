@@ -147,15 +147,8 @@ def test_a_failed_provider_check_reports_the_cause_its_output_ends_with():
 HELPERS = ('available_provider_names', 'session_arguments')
 
 
-@pytest.mark.parametrize('mode,exports,offered,refusal', [
-    ('cuda', (), (), 'Incomplete provider helpers'),
-    ('cpu', HELPERS[:1], (), 'Incomplete provider helpers'),
-    ('vulkan', HELPERS, ('DmlExecutionProvider',), 'DirectML runtimes are not supported'),
-    ('cpu', HELPERS, (), None),
-    ('cuda', HELPERS, (), None),
-    ('vulkan', HELPERS, (), None),
-], ids=['no-helpers', 'partial-helpers', 'directml', 'complete-cpu', 'complete-cuda', 'complete-vulkan'])
-def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, mode, exports, offered, refusal):
+def _verifier_runtime(monkeypatch, mode, *, exports=HELPERS, offered=(), build_error=None, run_error=None):
+    """The provider check's script, with a fake runtime and helpers it runs against in this process."""
     simulate_host(monkeypatch, 'linux')
     import importlib.metadata
 
@@ -166,13 +159,16 @@ def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, m
     plan = accelerator.runtime_install_plan(mode)
     with mock.patch.object(probe, 'run_python_probe', return_value=SimpleNamespace(returncode=0)) as run:
         assert accelerator.verify_runtime_provider(plan)[0]
-    script = run.call_args.args[0]
-    config = []
-    options = SimpleNamespace(add_session_config_entry=lambda *entry: config.append(entry))
+    state = SimpleNamespace(script=run.call_args.args[0], plan=plan, config=[], native_calls=[], preloaded=[])
+    state.options = SimpleNamespace(add_session_config_entry=lambda *entry: state.config.append(entry))
+
+    def execute(*_):
+        if run_error is not None:
+            raise run_error
+        return [np.ones((3, 4, 5))]
+
     session = SimpleNamespace(get_providers=lambda: [plan.provider],
-                              get_inputs=lambda: [SimpleNamespace(name='input')],
-                              run=lambda *_: [np.ones((3, 4, 5))])
-    native_calls = []
+                              get_inputs=lambda: [SimpleNamespace(name='input')], run=execute)
 
     def construct(*args, **kwargs):
         import os
@@ -181,19 +177,21 @@ def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, m
 
         active = MODEL_SCHEDULER.snapshot()['active']
         assert active is not None and active['executor'][0] == os.getpid()
-        native_calls.append(kwargs)
+        state.native_calls.append(kwargs)
+        if build_error is not None:
+            raise build_error
         return session
 
     runtime = ModuleType('onnxruntime')
     runtime.__version__ = hardware.ONNX_RUNTIME_VERSION
-    runtime.SessionOptions = lambda: options
+    runtime.SessionOptions = lambda: state.options
     runtime.InferenceSession = construct
-    preloaded = []
-    runtime.preload_dlls = lambda **kwargs: preloaded.append(kwargs)
+    runtime.preload_dlls = lambda **kwargs: state.preloaded.append(kwargs)
     monkeypatch.setitem(sys.modules, 'onnxruntime', runtime)
     monkeypatch.setitem(sys.modules, 'onnxruntime.datasets', SimpleNamespace(get_example=lambda _: 'sigmoid.onnx'))
     monkeypatch.setattr(importlib.metadata, 'version', lambda name: hardware.WEBGPU_PLUGIN_VERSION
                         if name == 'onnxruntime-ep-webgpu' else hardware.ONNX_RUNTIME_VERSION)
+
     def session_arguments(providers, *, options=None):
         # As the runtime's own helper does (test_vulkan): a WebGPU-only route turns CPU fallback off itself.
         if providers == [hardware.WEBGPU_PROVIDER]:
@@ -210,18 +208,95 @@ def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, m
             setattr(module, export, helpers[export])
         monkeypatch.setitem(sys.modules, module.__name__, module)
         monkeypatch.setattr(inference, name, module)
+    return state
+
+
+@pytest.mark.parametrize('mode,exports,offered,refusal', [
+    ('cuda', (), (), 'Incomplete provider helpers'),
+    ('cpu', HELPERS[:1], (), 'Incomplete provider helpers'),
+    ('vulkan', HELPERS, ('DmlExecutionProvider',), 'DirectML runtimes are not supported'),
+    ('cpu', HELPERS, (), None),
+    ('cuda', HELPERS, (), None),
+    ('vulkan', HELPERS, (), None),
+], ids=['no-helpers', 'partial-helpers', 'directml', 'complete-cpu', 'complete-cuda', 'complete-vulkan'])
+def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, mode, exports, offered, refusal):
+    state = _verifier_runtime(monkeypatch, mode, exports=exports, offered=offered)
     if refusal:
         with pytest.raises(AssertionError, match=refusal):
-            exec(script, {})
-        assert not native_calls
+            exec(state.script, {})
+        assert not state.native_calls
     else:
-        exec(script, {})
-        assert native_calls == [{'sess_options': options, 'route': [plan.provider]}]
+        exec(state.script, {})
+        assert state.native_calls == [{'sess_options': state.options, 'route': [state.plan.provider]}]
         # CUDA loads the NVIDIA wheels' libraries first; an accelerated session may not fall back to CPU.
         # The option is set exactly once: ONNX Runtime warns when a key is set twice, and that warning
         # once filled the whole failure detail.
-        assert preloaded == ([{'directory': ''}] if mode == 'cuda' else [])
-        assert config == ([] if mode == 'cpu' else [('session.disable_cpu_ep_fallback', '1')])
+        assert state.preloaded == ([{'directory': ''}] if mode == 'cuda' else [])
+        assert state.config == ([] if mode == 'cpu' else [('session.disable_cpu_ep_fallback', '1')])
+
+
+@pytest.mark.parametrize('stage', ['build', 'run'])
+def test_a_device_that_refuses_the_graph_exits_apart_from_every_other_failure(monkeypatch, capsys, stage):
+    refusal = RuntimeError('Failed to get a WebGPU adapter: No supported adapters')
+    state = _verifier_runtime(monkeypatch, 'vulkan', **{f'{stage}_error': refusal})
+    with pytest.raises(SystemExit) as exited:
+        exec(state.script, {})
+    assert exited.value.code == accelerator._REFUSED_EXIT
+    assert 'No supported adapters' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('failure', ['device context', 'file'])
+def test_a_gpu_failure_that_is_not_the_providers_own_stays_an_ordinary_failure(monkeypatch, failure):
+    """Exit 3 keeps the CPU until the driver changes; a lost device context or a locked file must not."""
+    from daecore.inference.failures import AcceleratorError
+
+    error = (AcceleratorError('gpu_context_failed', operation='construction', fault_kind='context_fatal')
+             if failure == 'device context' else PermissionError('the model file is locked'))
+    state = _verifier_runtime(monkeypatch, 'vulkan', build_error=error)
+    # The model memory wrapper reports a native error as the provider's, raised from the original.
+    with pytest.raises(AcceleratorError) as raised:
+        exec(state.script, {})
+    assert error in (raised.value, raised.value.__cause__)
+
+
+def test_a_cpu_check_never_blames_a_gpu_driver(monkeypatch):
+    state = _verifier_runtime(monkeypatch, 'cpu', build_error=RuntimeError('the graph is invalid'))
+    with pytest.raises(RuntimeError, match='the graph is invalid'):
+        exec(state.script, {})
+
+
+def test_a_failed_check_keeps_its_last_line_even_when_it_names_no_failure():
+    detail = accelerator.failure_cause('Error while building graph\nAdapter unavailable (0x887A0005)\n')
+    assert detail == 'Error while building graph; Adapter unavailable (0x887A0005)'
+
+
+def test_a_device_short_of_memory_stays_an_ordinary_failure_worth_retrying(monkeypatch):
+    from daecore.inference.failures import AcceleratorError
+
+    state = _verifier_runtime(monkeypatch, 'vulkan', build_error=RuntimeError('Failed to allocate: out of memory'))
+    with pytest.raises(AcceleratorError) as caught:
+        exec(state.script, {})
+    assert caught.value.fault_kind == 'capacity'
+
+
+def test_a_refused_device_is_told_apart_from_a_failed_install(monkeypatch):
+    plan = accelerator.runtime_install_plan('vulkan')
+    refused = SimpleNamespace(returncode=accelerator._REFUSED_EXIT, stdout='',
+                              stderr=f'{_DAWN_REFUSAL}\nTraceback (most recent call last):\n{_NO_ADAPTER}\n')
+    with mock.patch.object(probe, 'run_python_probe', return_value=refused):
+        verified, cause = accelerator.verify_runtime_provider(plan)
+        assert verified is False and isinstance(cause, accelerator.ProviderRefusal)
+        installed = []
+        with pytest.raises(accelerator.ProviderRefused) as caught:
+            accelerator.ensure_runtime_provider(plan, python_executable='candidate', install=installed.append)
+    assert installed == list(plan.install_requirements)
+    assert caught.value.cause.endswith('Failed to get a WebGPU adapter: No supported adapters')
+    assert 'Update the GPU driver' in str(caught.value)
+    failed = SimpleNamespace(returncode=1, stdout='', stderr='AssertionError: wrong runtime version')
+    with mock.patch.object(probe, 'run_python_probe', return_value=failed):
+        with pytest.raises(RuntimeError) as plain:
+            accelerator.ensure_runtime_provider(plan, python_executable='candidate', install=lambda _r: None)
+    assert not isinstance(plain.value, accelerator.ProviderRefused)
 
 
 @pytest.mark.parametrize('healthy', [False, True])

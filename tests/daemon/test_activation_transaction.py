@@ -165,6 +165,69 @@ class TestCandidateStaging:
         assert calls == ['protocol', 'prepare', 'dispatch']
         assert runtime.current_target() == old
 
+    @pytest.mark.parametrize('candidate', ['fresh', 'reused', 'current'])
+    def test_a_declined_candidate_is_removed_before_any_update_begins(self, monkeypatch, candidate):
+        # Setup's GPU timing may decline the runtime it staged: no update record, and nothing live moves.
+        from daecore.daemon.update import dispatch as update_dispatch
+        from daecore.daemon.update import journal as update_journal
+
+        old = _make_runtime_dir('daecore-1.0.0')
+        _write_pointer_for_test(old)
+        _write_cpu_record(old)
+        monkeypatch.setattr(update_dispatch, 'verify_protocol', lambda _candidate: None)
+        monkeypatch.setattr(update_journal, 'prepare_request',
+                            lambda *a, **kw: pytest.fail('a declined candidate began an update'))
+        seams = _Seams()
+        staged = _runtime_root() / 'daecore-9.9.9'
+        if candidate != 'fresh':
+            # Staging enrolls each runtime it builds, which is what lets the retirement owner remove one.
+            runtime.enroll_runtime(_make_runtime_dir(staged.name))
+        if candidate == 'current':
+            # Staging never offers the live runtime as a candidate; the removal still refuses it.
+            _write_pointer_for_test(staged)
+        install = seams._install
+
+        def enrolled(**kwargs):
+            outcome = install(**kwargs)
+            runtime.enroll_runtime(outcome.target_dir)
+            return outcome
+
+        seams._install = enrolled
+        checked = []
+
+        def decline(staged):
+            checked.append(staged)
+            raise activation.CandidateDeclined('the GPU was not clearly faster than the CPU')
+
+        notices = []
+        outcome = _run(replace(_request(), before_journal=decline), seams, notify=lambda *notice: notices.append(notice))
+        assert (outcome.status, outcome.detail) == ('declined', 'the GPU was not clearly faster than the CPU')
+        assert checked == [staged]
+        assert staged.exists() is (candidate == 'current')
+        assert old.exists() and not update_journal.active_path().exists()
+        assert [notice for notice in notices if notice[0] == 'warn'] == []
+
+    def test_a_declined_candidate_still_in_use_is_named_for_later_removal(self, monkeypatch):
+        from daecore.daemon import runtime_retirement
+        from daecore.daemon.update import dispatch as update_dispatch
+
+        old = _make_runtime_dir('daecore-1.0.0')
+        _write_pointer_for_test(old)
+        _write_cpu_record(old)
+        monkeypatch.setattr(update_dispatch, 'verify_protocol', lambda _candidate: None)
+        # The retirement owner keeps a runtime it cannot prove unused.
+        monkeypatch.setattr(runtime_retirement, 'retire_candidate_runtime', lambda _path: False)
+
+        def decline(_staged):
+            raise activation.CandidateDeclined('the GPU was not clearly faster than the CPU')
+
+        notices = []
+        outcome = _run(replace(_request(), before_journal=decline), _Seams(),
+                       notify=lambda *notice: notices.append(notice))
+        assert outcome.status == 'declined'
+        assert ('warn', 'The timed runtime could not be removed yet',
+                str(_runtime_root() / 'daecore-9.9.9')) in notices
+
     @pytest.mark.parametrize('defect', ['version', 'provenance', 'protocol'])
     def test_invalid_candidate_cannot_publish_a_request(self, monkeypatch, defect):
         from daecore.daemon.update import dispatch as update_dispatch

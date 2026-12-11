@@ -8,9 +8,11 @@ Runtime identity runs its probe in the interpreter it inspects; that probe impor
 from __future__ import annotations
 
 import json
+import platform
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 from daecore.relay_support.environment import child_environment
 from daecore.runtime_contracts import (
@@ -50,15 +52,22 @@ print(json.dumps({'name': name}))
 '''
 
 
-def _nvidia_smi_gpu() -> str | None:
-    from daecore.relay_support.spawn_broker import find_executable
+class GpuHardware(NamedTuple):
+    """The GPU this machine offers: whether one was found, the adapter's name, and its driver version.
 
-    exe = find_executable("nvidia-smi")
-    if not exe:
-        return None
+    ``driver`` is ``None`` when the platform's probe could not read it; that is unknown, not a change.
+    """
+
+    detected: bool
+    detail: str | None
+    driver: str | None = None
+
+
+def _nvidia_smi(exe: str, *arguments: str) -> str | None:
+    """The first line ``nvidia-smi`` prints for ``arguments``, or ``None``."""
     try:
         out = subprocess.run(
-            [exe, "-L"],
+            [exe, *arguments],
             env=child_environment(), capture_output=True,
             text=True,
             timeout=3.0,
@@ -69,13 +78,22 @@ def _nvidia_smi_gpu() -> str | None:
         return None
     if out.returncode != 0:
         return None
-    first = next((line.strip() for line in out.stdout.splitlines() if line.strip()), "")
-    if not first:
+    return next((line.strip() for line in out.stdout.splitlines() if line.strip()), "") or None
+
+
+def _nvidia_smi_gpu() -> GpuHardware | None:
+    from daecore.relay_support.spawn_broker import find_executable
+
+    exe = find_executable("nvidia-smi")
+    if not exe:
         return None
-    return first
+    first = _nvidia_smi(exe, "-L")
+    if first is None:
+        return None
+    return GpuHardware(True, first, _nvidia_smi(exe, "--query-gpu=driver_version", "--format=csv,noheader"))
 
 
-def _windows_video_controller() -> str | None:
+def _windows_video_controller() -> GpuHardware | None:
     from daecore.relay_support.spawn_broker import find_executable
 
     if sys.platform != "win32":
@@ -92,7 +110,7 @@ def _windows_video_controller() -> str | None:
                 (
                     "Get-CimInstance Win32_VideoController | "
                     "Where-Object {$_.Name -notmatch 'Microsoft Basic'} | "
-                    "Select-Object -First 1 -ExpandProperty Name"
+                    "Select-Object -First 1 | ForEach-Object { $_.Name; $_.DriverVersion }"
                 ),
             ],
             env=child_environment(), capture_output=True,
@@ -103,11 +121,28 @@ def _windows_video_controller() -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    first = next((line.strip() for line in out.stdout.splitlines() if line.strip()), "")
-    return first or None
+    lines = [line.strip() for line in out.stdout.splitlines() if line.strip()]
+    if not lines:
+        return None
+    return GpuHardware(True, lines[0], lines[1] if len(lines) > 1 else None)
 
 
-def detect_gpu_hardware() -> tuple[bool, str | None]:
+def _macos_version() -> str | None:
+    # Metal ships with the operating system, so its version names the driver.
+    version = platform.mac_ver()[0]
+    return f'macOS {version}' if version else None
+
+
+def _linux_driver(node: Path) -> str | None:
+    # The kernel driver and kernel release; the user-space Vulkan driver's version is not readable here.
+    try:
+        name = Path(node / 'driver').resolve(strict=True).name
+    except OSError:
+        return None
+    return f'{name} on Linux {platform.release()}' if name else None
+
+
+def detect_gpu_hardware() -> GpuHardware:
     """Best-effort local GPU detection without importing heavy ML stacks."""
 
     if sys.platform == 'darwin':
@@ -123,16 +158,16 @@ def detect_gpu_hardware() -> tuple[bool, str | None]:
             if completed.returncode == 0:
                 name = json.loads(completed.stdout).get('name')
                 if isinstance(name, str) and name.strip():
-                    return True, name.strip()
+                    return GpuHardware(True, name.strip(), _macos_version())
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
             pass
-        return False, None
+        return GpuHardware(False, None)
     nvidia = _nvidia_smi_gpu()
     if nvidia:
-        return True, nvidia
+        return nvidia
     windows_gpu = _windows_video_controller()
     if windows_gpu:
-        return True, windows_gpu
+        return windows_gpu
     if sys.platform == 'linux':
         # DRM identifies render-capable adapters without an optional utility
         # or importing an inference runtime. Device creation still qualifies
@@ -140,16 +175,16 @@ def detect_gpu_hardware() -> tuple[bool, str | None]:
         # device id names the adapter model, so an update's model check runs
         # again when a different model replaces the adapter.
         try:
-            adapters = [(_sysfs_id(node / 'vendor'), _sysfs_id(node / 'device'))
+            adapters = [(_sysfs_id(node / 'vendor'), _sysfs_id(node / 'device'), node)
                         for node in sorted(Path('/sys/class/drm').glob('renderD*/device'))]
         except OSError:
             adapters = []
         for pci_id, vendor in (('0x10de', 'NVIDIA'), ('0x1002', 'AMD'), ('0x8086', 'Intel')):
-            for vendor_id, device_id in adapters:
+            for vendor_id, device_id, node in adapters:
                 if vendor_id == pci_id:
                     model = f':{device_id.removeprefix("0x")}' if device_id else ''
-                    return True, f'{vendor} GPU {pci_id[2:]}{model} (Linux DRM)'
-    return False, None
+                    return GpuHardware(True, f'{vendor} GPU {pci_id[2:]}{model} (Linux DRM)', _linux_driver(node))
+    return GpuHardware(False, None)
 
 
 def _sysfs_id(path: Path) -> str:
@@ -235,6 +270,7 @@ __all__ = [
     'WEBGPU_PLUGIN_VERSION',
     'WEBGPU_PROVIDER',
     'WEBGPU_RUNTIME_REQUIREMENT',
+    'GpuHardware',
     'detect_gpu_hardware',
     'detect_runtime_mode',
     'inspect_runtime_identity',

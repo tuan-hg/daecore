@@ -36,7 +36,8 @@ def _readable(raw: bytes) -> str:
     return _TERMINAL_ESCAPE.sub('', ''.join(parts).replace('\x00', ''))
 
 
-def run_python_probe(script: str, *, arguments=(), python: str | None = None):
+def run_python_probe(script: str, *, arguments=(), python: str | None = None,
+                     timeout: float | None = None):
     """Bound execution and output readback; retain custody until confirmed exit.
 
     Cleanup retries OS termination failures rather than returning a live child.
@@ -79,7 +80,7 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
         process = runtime_use.runtime_popen(command, stdin=subprocess.DEVNULL, stdout=stdout,
                                    stderr=stderr, env=env, **no_window_kwargs())
         try:
-            process.wait(timeout=PROBE_TIMEOUT_SECONDS)
+            process.wait(timeout=PROBE_TIMEOUT_SECONDS if timeout is None else timeout)
         except BaseException as failure:
             cleanup_fault = None
             cancellation = failure if isinstance(failure, KeyboardInterrupt | SystemExit) else None

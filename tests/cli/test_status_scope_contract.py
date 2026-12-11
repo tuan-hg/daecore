@@ -640,3 +640,62 @@ def test_status_reports_a_variable_that_contradicts_the_recorded_location(tmp_pa
     assert "home_location_override_disagrees" in build_status_snapshot(requested_root=tmp_path).degradation
     assert cmd_status(Namespace(json=False)) == 0
     assert 'DAECORE_HOME names a different folder than the recorded location' in capsys.readouterr().out
+
+
+IRIS, DRIVER = 'Intel(R) Iris(R) Xe Graphics', '32.0.101.7095'
+
+
+@pytest.mark.parametrize('seen, expected_due', [
+    # A stopped service cannot say which driver or pace serves now: unknown, not changed.
+    (None, None),
+    ({'driver': DRIVER, 'pace': 1.2}, None),
+    ({'driver': '33.0.101.1000', 'pace': 1.2}, "the GPU, its driver or Daecore's GPU runtime changed since the last timing"),
+    ({'driver': DRIVER, 'pace': 2.5}, 'searches run 2.3 times slower than the timing predicted'),
+])
+def test_status_shows_why_auto_kept_the_cpu_and_when_to_time_again(tmp_path, monkeypatch, capsys, seen, expected_due):
+    from daecore.cli.commands.status import render_status
+    from daecore.inference import profile
+    from tests._helpers.gpu_timing import gpu_timing
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    _bound_owners(monkeypatch)
+    profile.invalidate_cache()
+    profile.write_activation(requested_mode='auto', requested_source='auto', profile=profile.get_profile('cpu.r4'),
+                             runtime_target=None, onnx_runtime_version='1.24.4', selection_reason='test',
+                             verification_detail='test')
+    reason = f'the GPU ({IRIS}) was not clearly faster than the CPU (500 ms against 300 ms per passage)'
+    profile.write_speed_check(gpu_timing(adapter=IRIS, driver=DRIVER, reason=reason, reranker={
+        'gpu_ms': 500.0, 'cpu_ms': 300.0, 'gpu_pace': 1.4, 'cpu_pace': 1.1}))
+    if seen is not None:
+        monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {
+            'alive': True, 'maintenance': {'active': False, 'integrity': 'ok', 'operation': None, 'phase': 'open',
+                                           'recovery_required': False, 'action': None},
+            'accelerator': {'providers': [], 'label': 'CPU', 'device': IRIS, 'driver': seen['driver']},
+            'models': {'reranker': {'state': 'ready', 'pace': seen['pace']}}})
+
+    snapshot = build_status_snapshot(requested_root=tmp_path)
+
+    assert snapshot.acceleration_check == {
+        'outcome': 'cpu', 'kept': 'cpu', 'reason': reason, 'measured_at': '2026-12-10T09:00:00+00:00',
+        'recheck_due': expected_due, 'fix': 'daecore setup --accelerator auto' if expected_due else None}
+    render_status(snapshot)
+    shown = capsys.readouterr().out
+    assert f'CPU kept: {reason}' in shown
+    assert ('fix: daecore setup --accelerator auto' in shown) is bool(expected_due)
+    if expected_due:
+        assert f'GPU timing out of date: {expected_due}' in shown
+
+
+def test_status_says_nothing_of_gpu_timing_for_a_route_the_user_chose(tmp_path, monkeypatch) -> None:
+    from daecore.inference import profile
+    from tests._helpers.gpu_timing import gpu_timing
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    _bound_owners(monkeypatch)
+    profile.invalidate_cache()
+    profile.write_activation(requested_mode='cpu', requested_source='explicit', profile=profile.get_profile('cpu.r4'),
+                             runtime_target=None, onnx_runtime_version='1.24.4', selection_reason='test',
+                             verification_detail='test')
+    profile.write_speed_check(gpu_timing('refused', adapter=IRIS, driver=DRIVER, runtime=('onnxruntime==1.0',)))
+
+    assert build_status_snapshot(requested_root=tmp_path).acceleration_check is None

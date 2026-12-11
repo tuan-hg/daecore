@@ -1638,6 +1638,7 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     import importlib
 
     from daecore.inference import model_preparation
+    from daecore.inference.hardware import GpuHardware
     from daecore.inference.model_preparation import PrepareResult, RolePrepareOutcome
 
     item = installation
@@ -1645,7 +1646,7 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     request = SimpleNamespace(**{name: item.payload[name] for name in (
         'candidate_version', 'requested_mode', 'requested_source', 'restart_daemon', 'new_update_state',
     )}, predecessor_exe=str(item.candidate / 'Scripts' / 'daecore.exe'))
-    gpu, reranker, lease_holds, prepared, leased = ['GPU 0'], ['ready'], [True], [], []
+    gpu, driver, reranker, lease_holds, prepared, leased = ['GPU 0'], ['31.0.101.1340'], ['ready'], [True], [], []
 
     def prepare(config, **kwargs):
         prepared.append(gpu[0])
@@ -1659,7 +1660,7 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
 
     monkeypatch.setattr(model_preparation, 'prepare_models', prepare)
     monkeypatch.setattr(model_preparation, 'lease_prepared_models', lease)
-    monkeypatch.setattr('daecore.inference.hardware.detect_gpu_hardware', lambda: (True, gpu[0]))
+    monkeypatch.setattr('daecore.inference.hardware.detect_gpu_hardware', lambda: GpuHardware(True, gpu[0], driver[0]))
 
     def update():
         payload, directory = update_journal.read_request(update_journal.prepare_request(request, item.candidate))
@@ -1687,6 +1688,10 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     gpu[0] = 'GPU 1'
     changed_gpu = update()
     assert changed_gpu['model_fingerprint'] != proved['model_fingerprint']
+    # So is a new driver for the same GPU, which can change what the GPU runs.
+    driver[0] = '32.0.101.7095'
+    assert update()['model_fingerprint'] != changed_gpu['model_fingerprint']
+    driver[0] = '31.0.101.1340'
     site = tmp_path / 'site'
 
     def install(name, version='1.0', *requires):
@@ -1747,7 +1752,9 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     monkeypatch.setattr(searcher, 'RRF_K_DEFAULT', rrf_k + 1)
     assert update()['model_fingerprint'] != with_dependency
     monkeypatch.setattr(searcher, 'RRF_K_DEFAULT', rrf_k)
-    tested = ['GPU 0', 'GPU 0', 'GPU 1', 'GPU 1', 'GPU 1', *['GPU 1'] * (len(loading) + 1)]
+    # The new GPU, its driver change and the driver's return, the root package, its dependency, then each
+    # loading module and the ranking policy.
+    tested = ['GPU 0', 'GPU 0', 'GPU 1', 'GPU 1', 'GPU 1', 'GPU 1', 'GPU 1', *['GPU 1'] * (len(loading) + 1)]
     assert prepared == tested
     # A check that passed only degraded is no evidence, even on the GPU whose
     # models a verified update proved ready. (An interrupted attempt is closed,
@@ -1803,6 +1810,35 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     count_before = len(prepared)
     assert update()['model_fingerprint'] == installed_choice
     assert len(prepared) == count_before
+
+
+@pytest.mark.parametrize('driver, warned', [('32.0.101.7095', False), ('33.0.101.1000', True)])
+def test_an_update_keeps_its_route_and_names_a_gpu_timing_it_made_out_of_date(
+    installation, monkeypatch, capsys, driver, warned,
+):
+    """Only setup times the GPU against the CPU; an update says when that timing no longer holds."""
+    from daecore.inference.hardware import GpuHardware
+    from tests._helpers.gpu_timing import gpu_timing
+
+    iris = 'Intel(R) Iris(R) Xe Graphics'
+    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
+        profile.write_activation(
+            requested_mode='auto', requested_source='auto', profile=profile.profile_for_mode('cpu'),
+            runtime_target=str(installation.old), onnx_runtime_version=runtime_install_plan('cpu').runtime_version,
+            selection_reason='the GPU was not clearly faster', verification_detail='test native boundary')
+    profile.write_speed_check(gpu_timing(adapter=iris, driver='32.0.101.7095'))
+    timing = profile.speed_check_path().read_bytes()
+    monkeypatch.setattr('daecore.inference.hardware.detect_gpu_hardware', lambda: GpuHardware(True, iris, driver))
+
+    transaction._execute(installation.payload, installation.directory)
+
+    assert json.loads((installation.directory / 'result.json').read_bytes())['status'] == 'committed'
+    assert profile.load_state_strict().active_profile == profile.profile_for_mode('cpu').profile_id
+    # The timing stays as setup wrote it, out of date or not: only setup times the GPU again.
+    assert profile.speed_check_path().read_bytes() == timing
+    shown = ''.join(capsys.readouterr())
+    assert ('GPU timing out of date' in shown) is warned
+    assert ('daecore setup --accelerator auto' in shown) is warned
 
 
 def test_the_model_fingerprint_covers_every_package_the_inference_code_imports():

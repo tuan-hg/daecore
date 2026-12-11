@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -78,7 +79,9 @@ def environment(tmp_path, monkeypatch):
     monkeypatch.setattr(update_dispatch, 'recover_pending', lambda **kw: None)
     monkeypatch.setattr(runtime_retirement, 'durable_pending_target', lambda: None)
     monkeypatch.setattr(profile, 'load_state_strict', lambda: None)
-    monkeypatch.setattr(profile, 'resolve_requested', lambda mode: SimpleNamespace(profile=profile.FLOOR_PROFILE))
+    monkeypatch.setattr(profile, 'probe_hardware', lambda: profile.HardwareSnapshot('win32', 'AMD64', False, None, None))
+    monkeypatch.setattr(profile, 'resolve_requested',
+                        lambda mode, hardware=None: profile.Resolution(profile.FLOOR_PROFILE, 'test'))
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider', lambda *a, **kw: (False, 'needs change'))
     monkeypatch.setattr(setup, 'capture_packages', lambda *a: SimpleNamespace(
         version='1.0', origins={'daecore': None}, wheels=('daecore-1.0-py3-none-any.whl',)))
@@ -190,3 +193,202 @@ def test_artifact_receipt_round_trip_has_no_passive_release_poll(tmp_path, monke
     monkeypatch.setattr(update_state, 'read_update_state', lambda: restored)
     monkeypatch.setattr(release_notices, 'poll_pypi_latest', lambda **kw: pytest.fail('an artifact has no moving release source'))
     assert release_notices.refresh_release_notice() is False
+
+
+IRIS = 'Intel(R) Iris(R) Xe Graphics'
+# The real resolver, before the shared fixture replaces it with a fixed answer.
+RESOLVE_REQUESTED = profile.resolve_requested
+
+
+@pytest.fixture
+def gpu_laptop(environment, monkeypatch):
+    """Setup's acceleration change on the field-report laptop, with the real resolver and timing record.
+
+    The timing itself, the GPU runtime install and the update transaction are faked; the decline hook
+    runs as the real transaction runs it, after staging and before any update record.
+    """
+    from daecore.daemon import activation
+    from daecore.inference import accelerator, speed_check
+    from tests._helpers.gpu_timing import gpu_timing
+    from tests._helpers.simulated_host import simulate_host
+
+    prior, current, receipt = environment
+    simulate_host(monkeypatch, 'win32')
+    hardware = profile.HardwareSnapshot('win32', 'AMD64', True, IRIS, 'intel', '32.0.101.7095')
+    monkeypatch.setattr(profile, 'probe_hardware', lambda: hardware)
+    monkeypatch.setattr(profile, 'resolve_requested', RESOLVE_REQUESTED)
+    lab = SimpleNamespace(outcome='cpu', timed=[], installed=[], transitions=[], gpu_current=False,
+                          refused=None, transient=None, hardware=hardware, current=current)
+
+    def time_device(gpu, hardware, *, python, unstable_keeps):
+        lab.timed.append(python)
+        kept = unstable_keeps if lab.outcome == 'unstable' else lab.outcome
+        return gpu_timing(lab.outcome, kept, gpu=gpu.profile_id, adapter=hardware.gpu_detail,
+                          driver=hardware.gpu_driver, reason=f'timed {lab.outcome}')
+
+    def ensure(plan, *, python_executable):
+        lab.installed.append(python_executable)
+        if lab.refused:
+            raise accelerator.ProviderRefused(plan, lab.refused)
+        if lab.transient:
+            raise RuntimeError(lab.transient)
+
+    def verify(plan, *, python_executable=None):
+        return (lab.gpu_current and plan.provider_mode == 'vulkan'), 'checked'
+
+    def transition(request, **kwargs):
+        selected = update_state.update_state_from_payload(request.new_update_state)
+        target = Path(selected.runtime_target)
+        lab.transitions.append(request)
+        if request.before_journal is not None:
+            try:
+                request.before_journal(target)
+            except activation.CandidateDeclined as declined:
+                return SimpleNamespace(status='declined', detail=str(declined), target_dir=None)
+            except Exception as exc:  # noqa: BLE001 - the transaction reports every hook failure
+                return SimpleNamespace(status='failed', detail=str(exc), target_dir=None)
+        current[0], receipt[0] = target, selected
+        return SimpleNamespace(status='committed', target_dir=target, detail='verified')
+
+    monkeypatch.setattr(speed_check, 'time_device', time_device)
+    monkeypatch.setattr(accelerator, 'ensure_runtime_provider', ensure)
+    monkeypatch.setattr(accelerator, 'verify_runtime_provider', verify)
+    monkeypatch.setattr(setup.activation, 'run_update_transition', transition)
+    lab.record = profile.load_speed_check
+    return lab
+
+
+def _flavors(lab):
+    # A runtime's directory names its mode after the version: daecore-1.0+cpu, then daecore-1.0+cpu.r1.
+    return [Path(update_state.update_state_from_payload(request.new_update_state).runtime_target).name
+            .split('+')[-1].split('.')[0] for request in lab.transitions]
+
+
+@pytest.mark.parametrize('source', ['auto', 'explicit'], ids=['setup', 'setup-accelerator-auto'])
+def test_auto_keeps_a_gpu_that_searches_clearly_faster(gpu_laptop, capsys, source):
+    gpu_laptop.outcome = 'gpu'
+    assert setup.configure_accelerator('auto', requested_source=source) == 0
+    assert _flavors(gpu_laptop) == ['vulkan']
+    # Timed once, in the staged candidate after its GPU runtime was installed.
+    assert gpu_laptop.timed == gpu_laptop.installed and len(gpu_laptop.timed) == 1
+    assert gpu_laptop.record().kept == 'gpu'
+    assert '· Kept the GPU — timed gpu' in capsys.readouterr().out
+
+
+def test_auto_on_a_gpu_no_faster_than_the_cpu_drops_its_runtime_and_finishes_on_the_cpu(gpu_laptop, capsys):
+    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    # The GPU candidate was declined before any update began; the CPU's runtime replaced the old one.
+    assert _flavors(gpu_laptop) == ['vulkan', 'cpu']
+    assert gpu_laptop.transitions[1].before_journal is None
+    assert gpu_laptop.record().kept == 'cpu'
+    captured = capsys.readouterr()
+    assert '· Kept the CPU — timed cpu' in captured.out
+    assert '✗' not in captured.out + captured.err
+
+
+def test_a_gpu_its_driver_refuses_finishes_setup_on_the_cpu_and_names_the_fix(gpu_laptop, capsys):
+    gpu_laptop.refused = 'Failed to get a WebGPU adapter: No supported adapters'
+    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    assert gpu_laptop.timed == [] and _flavors(gpu_laptop) == ['vulkan', 'cpu']
+    check = gpu_laptop.record()
+    assert (check.outcome, check.kept) == ('refused', 'cpu')
+    out = capsys.readouterr().out
+    assert '▲ Kept the CPU' in out and 'Update the GPU driver, then check again' in out
+    assert 'fix: daecore setup --accelerator auto' in out
+    # The same driver is not tried again until a re-check: the next setup goes straight to the CPU.
+    gpu_laptop.transitions.clear()
+    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    assert _flavors(gpu_laptop) == ['cpu'] and gpu_laptop.timed == []
+
+
+def test_a_gpu_runtime_that_could_not_install_leaves_acceleration_unfinished(gpu_laptop, capsys):
+    gpu_laptop.transient = 'the download timed out'
+    assert setup.configure_accelerator('auto', requested_source='auto') == 1
+    assert _flavors(gpu_laptop) == ['vulkan'] and gpu_laptop.record() is None
+    assert 'the download timed out' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('outcome', ['gpu', 'cpu'])
+def test_a_gpu_runtime_already_installed_is_timed_where_it_runs(gpu_laptop, outcome, capsys):
+    gpu_laptop.gpu_current, gpu_laptop.outcome = True, outcome
+    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    # No GPU runtime is staged or installed just to time it.
+    assert gpu_laptop.installed == [] and len(gpu_laptop.timed) == 1
+    assert all(request.before_journal is None for request in gpu_laptop.transitions)
+    assert _flavors(gpu_laptop) == [outcome.replace('gpu', 'vulkan')]
+    assert gpu_laptop.record().kept == outcome
+
+
+@pytest.mark.parametrize('serving, installed', [('vulkan.r1', False), (None, True)],
+                         ids=['gpu-record-whose-runtime-check-failed', 'gpu-runtime-under-no-gpu-record'])
+def test_timings_too_noisy_to_compare_keep_the_route_the_record_says_serves(gpu_laptop, monkeypatch, serving,
+                                                                            installed):
+    """A probe that passes or times out says nothing about what serves: only the record does."""
+    gpu_laptop.outcome, gpu_laptop.gpu_current = 'unstable', installed
+    if serving is not None:
+        monkeypatch.setattr(profile, 'load_state_strict', lambda: SimpleNamespace(
+            active_profile=serving, requested_mode='auto', requested_source='auto', pending=None,
+            acceleration_unfinished=None, verification={'result': 'pass'}))
+    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    assert gpu_laptop.record().kept == ('gpu' if serving else 'cpu')
+    assert _flavors(gpu_laptop) == (['vulkan'] if serving else ['cpu'])
+
+
+def test_a_stored_timing_is_reused_until_setup_accelerator_auto_asks_again(gpu_laptop):
+    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    assert len(gpu_laptop.timed) == 1
+    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    assert len(gpu_laptop.timed) == 1
+    assert setup.configure_accelerator('auto') == 0
+    assert len(gpu_laptop.timed) == 2
+
+
+def test_setup_accelerator_auto_tries_a_refused_gpu_again_only_on_a_new_driver(gpu_laptop, monkeypatch, capsys):
+    gpu_laptop.refused = 'Failed to get a WebGPU adapter: No supported adapters'
+    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    gpu_laptop.installed.clear()
+    gpu_laptop.refused = None
+    assert setup.configure_accelerator('auto') == 0
+    # The same adapter, driver and runtime would refuse again: nothing is installed or timed.
+    assert gpu_laptop.installed == [] and gpu_laptop.timed == []
+    assert gpu_laptop.record().outcome == 'refused'
+    assert 'update the GPU driver to try it again' in capsys.readouterr().out
+    monkeypatch.setattr(profile, 'probe_hardware', lambda: replace(gpu_laptop.hardware, gpu_driver='33.0.101.1000'))
+    assert setup.configure_accelerator('auto') == 0
+    assert len(gpu_laptop.installed) == 1 and len(gpu_laptop.timed) == 1
+
+
+def test_naming_the_gpu_route_tries_a_gpu_its_driver_refused_without_a_new_driver(gpu_laptop):
+    """Daecore cannot see every driver update, such as a new Linux graphics stack, so naming the route is how a
+    GPU it refused is tried again sooner."""
+    gpu_laptop.refused = 'Failed to get a WebGPU adapter: No supported adapters'
+    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    assert gpu_laptop.record().outcome == 'refused' and _flavors(gpu_laptop)[-1] == 'cpu'
+    gpu_laptop.refused = None
+
+    assert setup.configure_accelerator('vulkan') == 0
+
+    assert _flavors(gpu_laptop)[-1] == 'vulkan'
+
+
+def test_an_explicit_gpu_mode_is_never_timed(gpu_laptop):
+    assert setup.configure_accelerator('vulkan') == 0
+    assert gpu_laptop.timed == [] and _flavors(gpu_laptop) == ['vulkan']
+    assert gpu_laptop.transitions[0].before_journal is None
+
+
+def test_a_timing_result_that_cannot_be_saved_stops_instead_of_timing_again(gpu_laptop, monkeypatch, capsys):
+    monkeypatch.setattr(profile, 'write_speed_check', lambda check, home=None: None)
+    assert setup.configure_accelerator('auto', requested_source='auto') == 1
+    assert len(gpu_laptop.timed) == 1 and _flavors(gpu_laptop) == ['vulkan']
+    assert 'could not be read back' in capsys.readouterr().err
+
+
+def test_only_setups_acceleration_change_can_decline_a_staged_candidate():
+    # An update never times the GPU (operator, 2026-12-10): only this one caller passes the hook.
+    import daecore
+
+    root = Path(daecore.__file__).parent
+    callers = sorted(path.relative_to(root).as_posix() for path in root.rglob('*.py')
+                     if 'before_journal=' in path.read_text(encoding='utf-8'))
+    assert callers == ['daemon/profile_setup.py']

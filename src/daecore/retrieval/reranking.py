@@ -220,6 +220,11 @@ class RerankerLifetime:
         cleared by the next successful rerank."""
         return self._degradation
 
+    def measured_pace(self) -> float | None:
+        """The serving session's recent pace against its reference time, or ``None`` without one."""
+        session = self._session
+        return session.measured_pace() if session is not None else None
+
     @property
     def status(self) -> str:
         """Observe warm, cold, fallback, or off without waiting for model work."""

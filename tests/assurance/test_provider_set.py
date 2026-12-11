@@ -41,10 +41,11 @@ def test_without_settings_the_acceleration_probe_never_runs(tmp_path, monkeypatc
     from daecore.assurance.providers import ObservationUnavailable
     from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.assurance_runtime.provider_set import build_assurance_provider_set
-    from tests.assurance.test_execution_profile_findings import _accel_status, _seed_profile
+    from tests.assurance.test_execution_profile_findings import _accel_status, _seed_profile, _timed
     from tests.assurance.test_feature_providers import _health
 
     _seed_profile(tmp_path, monkeypatch)
+    _timed()
     monkeypatch.setattr(
         "daecore.inference.accelerator.detect_accelerator_status",
         lambda: _accel_status(("WebGpuExecutionProvider", "CPUExecutionProvider")),

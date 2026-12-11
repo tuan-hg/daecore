@@ -313,6 +313,10 @@ class LoraOnnxReranker:
         tokens = len(self.tokenizer.encode(query, add_special_tokens=False).ids)
         return tokens, self.sequence_profile.query_content_tokens
 
+    def measured_pace(self) -> float | None:
+        """This session's recent pace against its reference time, or ``None`` before it has one."""
+        return self._geometry.measured_pace() if self._geometry is not None else None
+
     def close(self) -> None:
         """Release this session's worker model now, not when the last reference drops."""
         self.session.close()
@@ -923,6 +927,14 @@ def resolve_staged_reranker_tokenizer(model_id: str) -> Path | None:
     if _registered_tokenizer_staged_ok(dest, spec):
         return dest / "tokenizer.json"
     return None
+
+
+def stage_reranker(model_id: str) -> Path:
+    """Download and verify a registered reranker's whole bundle, every realization included, without loading it."""
+    spec = RERANK_BUNDLE_SPECS.get(model_id)
+    if spec is None:
+        raise ValueError(f"reranker model {model_id!r} is not registered by this Daecore release")
+    return _stage_rerank_bundle(spec)
 
 
 def stage_reranker_tokenizer(model_id: str) -> Path | None:

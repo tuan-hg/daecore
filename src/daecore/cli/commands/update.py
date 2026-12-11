@@ -437,6 +437,15 @@ def _reconcile_update_intents() -> str | None:
     return error
 
 
+def _show_gpu_timing_notice() -> None:
+    """An update that installs nothing still says when setup's GPU timing no longer holds."""
+    from daecore.daemon.update.convergence import show_gpu_timing_notice
+    from daecore.inference import profile
+    from daecore.inference.hardware import detect_gpu_hardware
+
+    show_gpu_timing_notice(profile.load_state().record, detect_gpu_hardware())
+
+
 def _converge_current_update(args, installed: _InstalledUpdate, update_lock, flow) -> int:
     """Refresh owned surfaces without reinstalling the current runtime."""
     from daecore import exit_codes
@@ -792,6 +801,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock, finish_checking) -> in
             pass
     if not resolved.activation_required and resolved.installed.current:
         finish_checking()
+        _show_gpu_timing_notice()
         version = update_receipt.display_version(resolved.installed.version)
         term.summary(
             'Daecore is already up to date' + (f' ({term.version(version)})' if version else ''),
@@ -801,6 +811,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock, finish_checking) -> in
 
     flow = _begin_update_flow(resolved, activate_flow)
     if not resolved.activation_required:
+        _show_gpu_timing_notice()
         return _converge_current_update(args, resolved.installed, update_lock, flow)
 
     prepared = _prepare_update(args, resolved, flow)

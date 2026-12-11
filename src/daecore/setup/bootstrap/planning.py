@@ -135,11 +135,12 @@ def _resolve_setup_plan(opts: InstallOptions, *, select_hosts=None) -> tuple[Any
 def _resolve_acceleration_plan() -> AcceleratorInstallPlan:
     """Resolve the execution profile this installation will establish.
 
-    Deterministic release rules over one hardware snapshot; no benchmarking
-    and no competing-runtime downloads. A resolution failure degrades to the
-    CPU floor with a visible note — acceleration must never turn an otherwise
-    valid installation into no installation — while an EXPLICIT unsupported
-    override is a plan-time refusal.
+    Release rules over one hardware snapshot, and for ``auto`` the GPU timing
+    setup stored; no timing and no competing-runtime downloads at plan time. A
+    GPU route still untimed on this device is an activation that may keep the
+    CPU instead. A resolution failure degrades to the CPU floor with a visible
+    note — acceleration must never turn an otherwise valid installation into no
+    installation — while an EXPLICIT unsupported override is a plan-time refusal.
     """
     from daecore.inference import profile as execution_profile
 
@@ -148,7 +149,8 @@ def _resolve_acceleration_plan() -> AcceleratorInstallPlan:
     try:
         hardware = execution_profile.probe_hardware()
         recorded = execution_profile.load_state_strict()
-        if (recorded is not None and recorded.requested_source == 'explicit'
+        # A mode the user chose stays; `auto` chosen with `--accelerator auto` keeps following its timing.
+        if (recorded is not None and recorded.requested_source == 'explicit' and recorded.requested_mode != 'auto'
                 and recorded.pending is None and recorded.verification.get('result') == 'pass'
                 and recorded.acceleration_unfinished is None):
             selected, requested, requested_source, reason = execution_profile.select_update_target(
@@ -194,11 +196,14 @@ def _resolve_acceleration_plan() -> AcceleratorInstallPlan:
         runtime_install_plan(profile.mode),
         python_executable=str(runtime_executable(target, 'python')),
     )[0]
-    action = 'record' if already else 'activate'
+    timed = resolution.needs_timing
+    action = 'record' if already and not timed else 'activate'
     notice = (
         f'{profile.label} profile ({resolution.reason}); '
         + (
-            'the current runtime already serves it'
+            'setup times it against the CPU and keeps it only if searches run clearly faster'
+            if timed
+            else 'the current runtime already serves it'
             if already
             else (
                 'a matching runtime will be installed and verified'
@@ -217,6 +222,7 @@ def _resolve_acceleration_plan() -> AcceleratorInstallPlan:
         selection_reason=resolution.reason,
         notice=notice,
         hardware=hardware,
+        alternate_profile_id=execution_profile.FLOOR_PROFILE.profile_id if timed else None,
     )
 
 

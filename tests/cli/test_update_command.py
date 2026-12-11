@@ -918,6 +918,22 @@ class CmdUpdateFlowTests:
     def test_bare_published_same_version_is_a_true_noop(self):
         self._assert_bare_published_same_version(io.StringIO())
 
+    def test_a_current_installation_still_names_a_gpu_timing_that_no_longer_holds(self):
+        from daecore.inference import profile as execution_profile
+        from daecore.inference.hardware import GpuHardware
+        from tests._helpers.gpu_timing import gpu_timing
+
+        iris = 'Intel(R) Iris(R) Xe Graphics'
+        execution_profile.speed_check_path().parent.mkdir(parents=True, exist_ok=True)
+        execution_profile.write_speed_check(gpu_timing(adapter=iris, driver='32.0.101.7095'))
+        out = io.StringIO()
+        # The driver changed since setup timed the GPU.
+        with mock.patch('daecore.inference.hardware.detect_gpu_hardware',
+                        return_value=GpuHardware(True, iris, '33.0.101.1000')):
+            self._assert_bare_published_same_version(out)
+        assert 'GPU timing out of date' in out.getvalue()
+        assert 'daecore setup --accelerator auto' in out.getvalue()
+
     def test_interactive_noop_leaves_only_the_current_version_verdict(self):
         import os
 
@@ -1008,6 +1024,35 @@ class CmdUpdateFlowTests:
         transition.assert_not_called()
         assert any(c[-3:] == ['setup', '--refresh-templates', '--yes'] for c in calls), calls
         assert len(calls) == 1, calls   # the setup refresh only — no install pipeline
+
+    def test_a_configuration_refresh_still_names_a_gpu_timing_that_no_longer_holds(self):
+        """An update that only refreshes agent connections installs nothing, yet still says to time the GPU
+        again when its driver changed since setup timed it."""
+        from daecore.inference import profile as execution_profile
+        from daecore.inference.hardware import GpuHardware
+        from tests._helpers.gpu_timing import gpu_timing
+
+        iris = 'Intel(R) Iris(R) Xe Graphics'
+        execution_profile.write_activation(
+            requested_mode='auto', requested_source='auto', profile=execution_profile.get_profile('cpu.r4'),
+            runtime_target=None, onnx_runtime_version=ONNX_RUNTIME_VERSION, selection_reason='setup timed the GPU',
+            verification_detail='seeded')
+        execution_profile.write_speed_check(gpu_timing(adapter=iris, driver='32.0.101.7095'))
+        out = io.StringIO()
+        with mock.patch.object(update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore')), \
+             mock.patch.object(update_currency, 'code_current', return_value=True), \
+             mock.patch.object(update_currency, 'templates_current', return_value=False), \
+             mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
+             mock.patch('daecore.daemon.activation.run_update_transition') as transition, \
+             mock.patch('daecore.inference.hardware.detect_gpu_hardware',
+                        return_value=GpuHardware(True, iris, '33.0.101.1000')), \
+             mock.patch.object(up, '_run', return_value=0), \
+             mock.patch.object(up.sys, 'stdout', out):
+            rc = up.cmd_update(self._args())
+        assert rc == 0
+        transition.assert_not_called()
+        assert 'GPU timing out of date' in out.getvalue()
+        assert 'daecore setup --accelerator auto' in out.getvalue()
 
     def _run_models(self, *, step=0, running=True, restarted=True, mode='cpu', calls=None, stop_error=None, **args):
         """Run `update --models`, which never resolves an update source, and

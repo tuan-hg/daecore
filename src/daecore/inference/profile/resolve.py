@@ -1,15 +1,19 @@
-"""Deterministic execution-profile resolution.
+"""Execution-profile resolution.
 
-Resolution maps one hardware snapshot to one release-registered profile via
-fixed rules — it never benchmarks the machine, downloads competing runtimes,
-or consults ``onnxruntime.get_available_providers()``. The quick real-model
-execution check that follows a selection belongs to candidate verification
-(the transition engine), not to resolution.
+Resolution maps one hardware snapshot to one release-registered profile. It
+never times the machine itself, downloads competing runtimes, or consults
+``onnxruntime.get_available_providers()``. For ``auto``, the vendor rules name
+the GPU route worth timing, and that route is kept only when setup timed it on
+this adapter, driver and runtime release and found it clearly faster
+(``daecore.inference.profile.speed_record``). The quick real-model execution
+check that follows a selection belongs to candidate verification (the
+transition engine), not to resolution.
 """
 from __future__ import annotations
 
 import platform as _platform
 import sys
+from dataclasses import replace
 
 from daecore.inference.profile.contracts import (
     HardwareSnapshot,
@@ -60,13 +64,14 @@ def probe_hardware() -> HardwareSnapshot:
     """One deterministic snapshot from the existing hardware probes."""
     from daecore.inference.hardware import detect_gpu_hardware
 
-    detected, detail = detect_gpu_hardware()
+    gpu = detect_gpu_hardware()
     return HardwareSnapshot(
         platform=sys.platform,
         machine=(_platform.machine() or "").upper(),
-        gpu_detected=detected,
-        gpu_detail=detail,
-        gpu_vendor=classify_gpu_vendor(detail) if detected else None,
+        gpu_detected=gpu.detected,
+        gpu_detail=gpu.detail,
+        gpu_vendor=classify_gpu_vendor(gpu.detail) if gpu.detected else None,
+        gpu_driver=gpu.driver,
     )
 
 
@@ -110,7 +115,7 @@ def supported_modes(hardware: HardwareSnapshot | None = None) -> tuple[str, ...]
 
 
 def resolve_auto(hardware: HardwareSnapshot | None = None) -> Resolution:
-    """The release's automatic selection order, vendor-based and never a benchmark.
+    """The release's vendor rules: the GPU route automatic acceleration may time, or the CPU.
 
     Windows and Linux x64 with supported NVIDIA hardware resolve to the CUDA
     profile; Windows or Linux x64 with a supported AMD or Intel GPU resolves to
@@ -158,7 +163,7 @@ def resolve_requested(
     """
     snapshot = hardware or probe_hardware()
     if requested_mode == "auto":
-        return resolve_auto(snapshot)
+        return _measured_auto(resolve_auto(snapshot), snapshot)
     profile = profile_for_mode(requested_mode)
     refusal = _applicability(profile, snapshot)
     if refusal is not None:
@@ -166,6 +171,20 @@ def resolve_requested(
             requested_mode, refusal, supported_modes(snapshot),
         )
     return Resolution(profile=profile, reason=f"explicit --accelerator {requested_mode}")
+
+
+def _measured_auto(vendor: Resolution, hardware: HardwareSnapshot) -> Resolution:
+    """``auto`` keeps the vendor rules' GPU route only when setup's timing on this device chose it."""
+    from daecore.inference.profile.speed_record import load_speed_check
+
+    if vendor.profile.mode == "cpu":
+        return vendor
+    check = load_speed_check()
+    if check is None or check.stale or not check.describes(vendor.profile, hardware):
+        return replace(vendor, needs_timing=True)
+    if check.kept == "gpu":
+        return Resolution(profile=vendor.profile, reason=check.reason)
+    return Resolution(profile=profile_for_mode("cpu"), reason=check.reason)
 
 
 __all__ = [

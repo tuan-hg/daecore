@@ -12,6 +12,9 @@ class RerankerSession:
     realization = None  # built by no registered factory
     weights_path = None  # no worker session, so no model recovery to report
 
+    def measured_pace(self):
+        return None  # no timed batches, so no pace for status to compare
+
 
 def serving_reranker(monkeypatch, session, model_id: str | None = None) -> RerankerLifetime:
     """Load ``session`` as a CUDA profile would: placement serves reranking, the providers are its chain, and the

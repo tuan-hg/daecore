@@ -1448,3 +1448,36 @@ def test_indexing_on_the_cpu_with_a_gpu_present_stays_a_warning(monkeypatch, cap
     out = capsys.readouterr().out
     assert shown in out
     assert ('fix: daecore doctor' in out) is (raw == 'CPUExecutionProvider')
+
+
+@pytest.mark.parametrize('outcome', ['cpu', 'refused'])
+def test_indexing_on_the_cpu_setups_timing_kept_is_no_warning(monkeypatch, capsys, tmp_path, outcome):
+    """Automatic acceleration kept the CPU on its timing, faster or with the GPU refused by its driver, so a GPU
+    beside it is no fault for Doctor to repair."""
+    import sys
+
+    from daecore import term
+    from daecore.inference import profile
+    from daecore.retrieval import embedders
+    from tests._helpers.gpu_timing import gpu_timing
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    profile.invalidate_cache()
+    profile.write_activation(requested_mode='auto', requested_source='auto', profile=profile.get_profile('cpu.r4'),
+                             runtime_target=None, onnx_runtime_version='1.24.4', selection_reason='test',
+                             verification_detail='test')
+    profile.write_speed_check(gpu_timing(outcome, adapter='GPU 0'))
+    monkeypatch.setattr(embedders, 'embedder_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(embedders, 'embed_providers_for_model', lambda model, providers: ['CPUExecutionProvider'])
+    monkeypatch.setattr('daecore.inference.accelerator.accelerator_notice', lambda: None)
+    monkeypatch.setattr('daecore.inference.accelerator.detect_accelerator_status',
+                        lambda: SimpleNamespace(gpu_hardware_detail='GPU 0'))
+    config = SimpleNamespace(embedder_model='m', index_path='index.db')
+
+    with term.lifecycle('Refreshing every workspace', stream=sys.stdout) as flow:
+        preflight(config, cold=False, refresh_all=True, registry=_registry_stub(1),
+                  state=RebuildPreflightState(served_chunks=1000))
+        flow.finish('complete', title='Ready')
+    out = capsys.readouterr().out
+    assert 'Indexing on the CPU' not in out
+    assert 'fix: daecore doctor' not in out

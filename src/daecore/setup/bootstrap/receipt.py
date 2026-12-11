@@ -77,8 +77,17 @@ def completion_verdict(plan, result, *, stream=None) -> tuple[str, str, str | No
         return status, UNFINISHED, detail
     doctor = next(step for step in result.steps if step.name == 'doctor')
     diagnosis = 'full diagnostics passed' if doctor.status == 'ok' else 'diagnostics completed with findings'
-    profile = plan.accelerator.label or 'Execution profile'
-    return status, 'Ready on this device', f'{profile} verified {term.glyph("·", stream)} {diagnosis}'
+    return status, 'Ready on this device', f'{_settled_profile()} verified {term.glyph("·", stream)} {diagnosis}'
+
+
+def _settled_profile() -> str:
+    """The profile setup left serving, which a GPU timing can make the CPU whatever the plan named."""
+    from daecore.inference import profile as execution_profile
+
+    try:
+        return execution_profile.active_profile().profile.label or 'Execution profile'
+    except (OSError, ValueError):
+        return 'Execution profile'
 
 
 def close_flow(plan, result, flow, *, stream=None) -> None:

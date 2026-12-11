@@ -118,7 +118,8 @@ class HardwareSnapshot:
     ``machine`` is ``platform.machine()`` normalized to upper case. Vendor
     classification comes from the existing hardware probes' detail strings;
     ``None`` means no GPU was detected at all, ``"unknown"`` means a
-    controller exists but its vendor could not be classified.
+    controller exists but its vendor could not be classified. ``gpu_driver``
+    is the adapter's driver version, ``None`` when the probe could not read it.
     """
 
     platform: str
@@ -126,14 +127,20 @@ class HardwareSnapshot:
     gpu_detected: bool
     gpu_detail: str | None
     gpu_vendor: str | None
+    gpu_driver: str | None = None
 
 
 @dataclass(frozen=True)
 class Resolution:
-    """Outcome of deterministic profile resolution."""
+    """Outcome of profile resolution.
+
+    ``needs_timing``: automatic acceleration chose a GPU route that setup has not yet timed
+    against the CPU on this adapter, driver and runtime release.
+    """
 
     profile: ExecutionProfile
     reason: str
+    needs_timing: bool = False
 
 
 class ProfileError(RuntimeError):

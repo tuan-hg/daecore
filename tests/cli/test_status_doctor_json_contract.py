@@ -49,7 +49,7 @@ def test_status_json_is_one_versioned_snapshot() -> None:
         'workspaces', 'index', 'models', 'background_tasks', 'maintenance',
         'current_operation', 'degradation', 'daecore_home', 'memory_store_present',
         'inventory', 'observed_at', 'operations', 'live_updates', 'version', 'resources', 'tool_usage',
-        'settings', 'old_folder', 'last_update', 'startup_block',
+        'settings', 'old_folder', 'last_update', 'startup_block', 'acceleration_check',
     }
     assert payload['workspaces'] == []
 

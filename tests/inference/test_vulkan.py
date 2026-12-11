@@ -311,7 +311,7 @@ def _detected_status(plugin, monkeypatch):
 
     accelerator = _fresh_module(accelerator, monkeypatch)
     plugin.runtime.get_available_providers = lambda: ['CPUExecutionProvider']
-    monkeypatch.setattr(hardware, 'detect_gpu_hardware', lambda: (True, 'test GPU'))
+    monkeypatch.setattr(hardware, 'detect_gpu_hardware', lambda: hardware.GpuHardware(True, 'test GPU'))
     return accelerator.detect_accelerator_status()
 
 

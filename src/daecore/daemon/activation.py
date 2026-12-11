@@ -193,6 +193,13 @@ class UpdateActivationRequest:
     pip_install: Callable[[Path, str], None] | None = None
     explicit_accelerator: bool = False
     wheels: tuple[str, ...] = ()
+    # Setup's last check of the staged candidate before any update record exists: it may raise
+    # CandidateDeclined. Only setup's acceleration change passes one, so an update never declines.
+    before_journal: Callable[[Path], None] | None = None
+
+
+class CandidateDeclined(Exception):
+    """The staged candidate should not be activated; its runtime is removed and no update begins."""
 
 
 @dataclass(frozen=True)
@@ -349,6 +356,13 @@ def run_update_transition(
             )
             if staged.status == 'error' or staged.target_dir is None:
                 return runtime_switch.ActivationOutcome('failed', staged.detail)
+            if request.before_journal is not None:
+                try:
+                    request.before_journal(staged.target_dir)
+                except CandidateDeclined as declined:
+                    if not _remove_declined(staged, request.runtime_root):
+                        notify('warn', 'The timed runtime could not be removed yet', str(staged.target_dir))
+                    return runtime_switch.ActivationOutcome('declined', str(declined))
             journal_id = update_journal.prepare_request(
                 request, staged.target_dir, explicit_accelerator=request.explicit_accelerator,
                 wheels=request.wheels,
@@ -368,8 +382,19 @@ def run_update_transition(
             lock.release()
 
 
+def _remove_declined(staged, runtime_root: Path) -> bool:
+    """Remove a declined candidate's runtime, never the one ``current`` names; False when it stays on disk."""
+    from daecore.daemon.runtime_install import remove_runtime_tree
+
+    current, _refusal = _classify_current_pointer(runtime_root)
+    if staged.status == 'staged' and not _paths_match(str(staged.target_dir), current):
+        return remove_runtime_tree(staged.target_dir)
+    return True
+
+
 __all__ = [
     "ActivationSeams",
+    "CandidateDeclined",
     "UpdateActivationRequest",
     "request_daemon_stop",
     "run_update_transition",

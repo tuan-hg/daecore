@@ -55,5 +55,5 @@ def test_accelerator_probe_runs_once_under_contention(monkeypatch):
 
     assert len(calls) == 1, f'probe ran {len(calls)} times; must run once'
     assert results[0] == results[1] == {
-        'providers': ['WebGpuExecutionProvider'], 'label': 'Vulkan', 'device': 'AMD Radeon',
+        'providers': ['WebGpuExecutionProvider'], 'label': 'Vulkan', 'device': 'AMD Radeon', 'driver': None,
     }

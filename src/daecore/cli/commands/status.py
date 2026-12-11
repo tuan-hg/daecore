@@ -244,6 +244,22 @@ def _update_problem_rows(problem):
     return (('', problem['detail']), *((('', f"fix: {problem['repair']}"),) if problem.get('repair') else ()))
 
 
+def _acceleration_rows(check):
+    """Why automatic acceleration serves on the GPU or the CPU, and the fix when its timing is out of date."""
+    if not check:
+        return ()
+    rows = []
+    if check['reason']:
+        rows.append(('', f"{'GPU' if check['kept'] == 'gpu' else 'CPU'} kept: {check['reason']}"))
+    if check['recheck_due']:
+        rows.append(('', f"GPU timing out of date: {check['recheck_due']}"))
+    elif check['outcome'] == 'refused':
+        rows.append(('', 'update the GPU driver to try the GPU again'))
+    if check['fix']:
+        rows.append(('', f"fix: {check['fix']}"))
+    return tuple(rows)
+
+
 def _old_folder_rows(old, dot, *, verbose: bool):
     """The folder the last move left, while it is still being removed or still holds files that were never Daecore's."""
     from daecore.cli.old_folder import describe_old_folder
@@ -556,6 +572,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
         ('automatic sync', _sync_label(snapshot, corpus, dot)),
         *((('workspace files', _rebuild_label(rebuild, dot)),) if isinstance(rebuild, dict) else ()),
         ('compute', _compute_label(snapshot, dot)),
+        *_acceleration_rows(snapshot.acceleration_check),
         *_old_folder_rows(snapshot.old_folder, dot, verbose=verbose),
     ], stream=stream)
     term.panel('Resources', _resource_rows(snapshot, dot), stream=stream)

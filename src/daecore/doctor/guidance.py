@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from daecore._exclusive_lock import LockFault
 from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
-from daecore.runtime_contracts import ACCELERATOR_REPAIR_COMMAND
+from daecore.runtime_contracts import ACCELERATOR_RECHECK_COMMAND, ACCELERATOR_REPAIR_COMMAND
 
 # `--accelerator` is hidden from help, so the action lists every accepted mode.
 _ACCELERATOR_ACTION = f"Run `{ACCELERATOR_REPAIR_COMMAND}`."
@@ -71,7 +71,9 @@ _REASON_ACTIONS = {
     ),
     "storage_probe_crashed": _RETRY_OR_REPORT_ACTION,
     "storage_probe_degraded": _RETRY_OR_REPORT_ACTION,
+    "acceleration_device_refused": f"Update the GPU driver, then run `{ACCELERATOR_RECHECK_COMMAND}`.",
     "acceleration_not_active": _ACCELERATOR_ACTION,
+    "acceleration_recheck_due": f"Run `{ACCELERATOR_RECHECK_COMMAND}`.",
     "authority_absent": "Run `daecore setup`.",
     "assurance_integrity_failed": _KEEP_AND_RESTORE_ACTION,
     "assurance_projection_failed": _KEEP_AND_RESTORE_ACTION,

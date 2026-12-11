@@ -47,7 +47,7 @@ def test_native_metal_probe_identifies_the_hosted_apple_device(monkeypatch):
         }))
 
     monkeypatch.setattr(hardware.subprocess, 'run', inventory)
-    assert hardware.detect_gpu_hardware() == (True, 'Apple Paravirtual device')
+    assert hardware.detect_gpu_hardware()[:2] == (True, 'Apple Paravirtual device')
     assert profile.classify_gpu_vendor('Apple Paravirtual device') == 'apple'
     assert 'MTLCreateSystemDefaultDevice' in calls[0][0][-1]
     assert 'CoreGraphics.framework' in calls[0][0][-1]
@@ -60,7 +60,7 @@ def test_absent_or_invalid_native_device_cannot_select_a_gpu(monkeypatch, output
     monkeypatch.setattr(hardware, 'sys', SimpleNamespace(platform='darwin'))
     monkeypatch.setattr(hardware.subprocess, 'run', lambda *a, **k:
                         SimpleNamespace(returncode=0, stdout=output))
-    assert hardware.detect_gpu_hardware() == (False, None)
+    assert hardware.detect_gpu_hardware()[:2] == (False, None)
 
 
 def test_persisted_mode_disambiguates_the_shared_plugin_and_old_profile(tmp_path):

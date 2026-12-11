@@ -207,6 +207,17 @@ def _refuse_unservable_models(prepared) -> None:
         )
 
 
+def show_gpu_timing_notice(record, gpu) -> None:
+    """Say when setup's GPU timing no longer holds: an update keeps its route; only setup times the GPU again."""
+    from daecore import term
+    from daecore.inference import profile
+    from daecore.runtime_contracts import ACCELERATOR_RECHECK_COMMAND
+
+    due = profile.gpu_recheck_due(record, profile.load_speed_check(), adapter=gpu.detail, driver=gpu.driver)
+    if due is not None:
+        term.step("warn", "GPU timing out of date", detail=due, fix=ACCELERATOR_RECHECK_COMMAND, stream=sys.stdout)
+
+
 def _prepare_models(config, journal: update_journal.Journal, record, selected) -> None:
     """Reuse only proven model checks; persist the evidence of this attempt."""
     from daecore import term
@@ -215,9 +226,10 @@ def _prepare_models(config, journal: update_journal.Journal, record, selected) -
     from daecore.inference.model_preparation import PREPARE_READY
 
     with measure_update_step('hardware', update_id=journal.id):
-        _detected, gpu_detail = detect_gpu_hardware()
-    term.step("info", "Model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu_detail), stream=sys.stdout)
-    fingerprint = model_evidence.model_fingerprint(config, record, gpu_detail)
+        gpu = detect_gpu_hardware()
+    term.step("info", "Model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu.detail), stream=sys.stdout)
+    show_gpu_timing_notice(record, gpu)
+    fingerprint = model_evidence.model_fingerprint(config, record, gpu)
     prepared = None
     with measure_update_step('models', update_id=journal.id):
         reused = _models_already_proven(config, journal, fingerprint)

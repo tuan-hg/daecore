@@ -15,11 +15,11 @@ them.
 | Internet access | For package and model downloads during setup and some updates. |
 | An MCP-compatible agent | Such as Claude Code or Codex; see the [supported agents](integrations/README.md#hosts). The command line also works on its own. |
 
-A supported GPU is recommended. Setup picks how the models run and checks that
-choice: CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, Metal on Apple
-silicon, otherwise the CPU. Search on the CPU still works, but more slowly, and
-on a slow machine reranks fewer results to answer in time; see
-[limitations](limitations.md#retrieval-and-models).
+Setup picks how the models run: CUDA on NVIDIA GPUs, Vulkan on AMD and Intel
+GPUs, Metal on Apple silicon, otherwise the CPU. With a GPU, setup times it
+against the CPU and keeps it only when searches run clearly faster. Search on
+the CPU still works, and on a slow machine reranks fewer results to answer in
+time; see [limitations](limitations.md#retrieval-and-models).
 
 Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies.
 

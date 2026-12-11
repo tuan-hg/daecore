@@ -114,6 +114,12 @@ def apply_plan(plan, *, defer_unfinished: list[str] | None = None) -> str | None
     if plan.action not in ('record', 'activate', 'unfinished'):
         return None
 
+    def _unfinished(reason: str) -> str | None:
+        if defer_unfinished is None:
+            return record_unfinished(plan, reason)
+        defer_unfinished.append(reason)
+        return _unfinished_note(plan, reason)
+
     if plan.action == 'record':
         profile = execution_profile.get_profile(plan.profile_id)
         if profile is None:
@@ -121,13 +127,12 @@ def apply_plan(plan, *, defer_unfinished: list[str] | None = None) -> str | None
                 f'resolved profile {plan.profile_id!r} is not registered; run '
                 f'`{_repair(plan)}`'
             )
+        if plan.requested_mode == 'auto':
+            # A GPU timing can stop matching while the plan waits for approval, as after a driver update.
+            now = execution_profile.resolve_requested('auto', execution_profile.probe_hardware())
+            if now.needs_timing or now.profile.profile_id != plan.profile_id:
+                return _unfinished('the GPU timing no longer matches this device')
         return _record(plan, profile, reason=plan.selection_reason)
-
-    def _unfinished(reason: str) -> str | None:
-        if defer_unfinished is None:
-            return record_unfinished(plan, reason)
-        defer_unfinished.append(reason)
-        return _unfinished_note(plan, reason)
 
     if plan.action == 'unfinished':
         return _unfinished(plan.notice or 'execution-profile resolution failed')
@@ -146,22 +151,35 @@ def apply_plan(plan, *, defer_unfinished: list[str] | None = None) -> str | None
     except (OSError, RuntimeError, ValueError) as exc:
         return _unfinished(f'runtime configuration could not finish ({exc})')
     if rc != 0:
-        if profile_settled(plan.profile_id):
+        if plan_settled(plan):
             return ('acceleration is active, but verification or cleanup is unfinished. '
                     f'Repair: `daecore setup --accelerator {plan.requested_mode}`')
         return _unfinished(f'accelerated runtime configuration exited {rc}')
-    if not profile_settled(plan.profile_id):
+    if not plan_settled(plan):
         return _unfinished('accelerated profile did not become active')
     return None
 
 
-def profile_settled(profile_id: str | None) -> bool:
+def current_runtime():
+    """The runtime ``current`` names now, so setup can tell whether applying a plan changed it."""
+    from daecore.daemon.runtime import current_target
+
+    return current_target()
+
+
+def plan_settled(plan) -> bool:
+    """Whether the profile ``plan`` resolved, or the CPU its GPU timing chose instead, is active and verified."""
     from daecore.inference import profile as execution_profile
 
     settled = execution_profile.active_profile()
+    if settled.profile.profile_id == plan.alternate_profile_id != plan.profile_id:
+        # The CPU counts only once a timing chose it: a CPU record from before this attempt proves nothing.
+        now = execution_profile.resolve_requested(plan.requested_mode, execution_profile.probe_hardware())
+        if now.needs_timing or now.profile.profile_id != plan.alternate_profile_id:
+            return False
     return bool(
         settled.provenance == 'record'
-        and settled.profile.profile_id == profile_id
+        and settled.profile.profile_id in {plan.profile_id, plan.alternate_profile_id} - {None}
         and settled.record is not None
         and settled.record.pending is None
         and settled.record.acceleration_unfinished is None

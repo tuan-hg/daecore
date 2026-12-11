@@ -71,6 +71,8 @@ class _ComputeObservation:
     selected: str
     raw_selected: str
     device: str
+    # Setup timed the GPU and kept the CPU, so a GPU beside CPU indexing is no fault.
+    cpu_measured: bool = False
 
     @classmethod
     def observe(cls, config, model_policy, embedders):
@@ -103,7 +105,10 @@ class _ComputeObservation:
         # (GPU present, no accelerated provider loaded).
         selected = providers[0] if providers else ""
         raw_selected = raw_providers[0] if raw_providers else ""
-        return cls(embedder_model, selected, raw_selected, device)
+        from daecore.inference import profile
+
+        measured = profile.cpu_kept_by_timing(profile.load_state().record, profile.load_speed_check())
+        return cls(embedder_model, selected, raw_selected, device, measured)
 
     def show(self, accelerator_notice):
         demoted = (
@@ -123,7 +128,7 @@ class _ComputeObservation:
             term.step("warn" if self.device else "info", "Indexing on the CPU",
                       detail=f"{self.model} is not qualified to run on {label}", stream=sys.stdout)
             compute = None
-        elif self.device:
+        elif self.device and not self.cpu_measured:
             # The one wrong state here: a GPU that indexing cannot use.
             term.step("warn", "Indexing on the CPU", detail=f"{self.device} found, but no GPU runtime is loaded",
                       fix="daecore doctor", stream=sys.stdout)

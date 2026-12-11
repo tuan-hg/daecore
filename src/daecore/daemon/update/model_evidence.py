@@ -120,11 +120,11 @@ def _model_code() -> str | None:
     return code.hexdigest()
 
 
-def model_fingerprint(config, record, gpu_detail) -> str | None:
+def model_fingerprint(config, record, gpu) -> str | None:
     """Everything a passing model check proves: the configured models, the
     code the check runs, the packages and interpreter it runs on, the
-    execution profile and the GPU. ``None`` when the preparation source is
-    absent, so nothing can show that the code is unchanged."""
+    execution profile, and the GPU with its driver. ``None`` when the
+    preparation source is absent, so nothing can show that the code is unchanged."""
     from daecore.classifier.installation import installed
     from daecore.retrieval.searcher import ranking_pipeline
 
@@ -144,7 +144,7 @@ def model_fingerprint(config, record, gpu_detail) -> str | None:
         "python": sys.version,
         "profile": [record.active_profile, record.active_runtime["distribution"], record.roles,
                     record.embedding_compatibility, record.acceleration_unfinished is None],
-        "gpu": gpu_detail,
+        "gpu": [gpu.detail, gpu.driver],
     })
 
 

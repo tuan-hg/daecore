@@ -54,6 +54,7 @@ class AcceleratorStatus:
     # A plain field, not a live probe, so synthetic statuses in tests stay
     # independent of the host environment's installed packages.
     shadowed_provider_package: str | None = None
+    gpu_driver: str | None = None
 
     @property
     def accelerated_providers(self) -> tuple[str, ...]:
@@ -202,11 +203,12 @@ def detect_accelerator_status() -> AcceleratorStatus:
     """Return the current ONNX provider + hardware state."""
 
     providers, import_error = _onnx_providers()
-    gpu_detected, detail = _hardware.detect_gpu_hardware()
+    gpu = _hardware.detect_gpu_hardware()
     return AcceleratorStatus(
         providers=providers,
-        gpu_hardware_detected=gpu_detected,
-        gpu_hardware_detail=detail,
+        gpu_hardware_detected=gpu.detected,
+        gpu_hardware_detail=gpu.detail,
+        gpu_driver=gpu.driver,
         platform=sys.platform,
         import_error=import_error,
         shadowed_provider_package=_detect_shadowed_provider_package(
@@ -215,8 +217,18 @@ def detect_accelerator_status() -> AcceleratorStatus:
     )
 
 
-def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | None:
-    """Return the runtime plan selected by the execution-profile authority."""
+def _realized_provider(providers: tuple[str, ...]) -> str | None:
+    """The provider an installed runtime realizes, preferring an accelerated one."""
+    return (
+        "CUDAExecutionProvider" if "CUDAExecutionProvider" in providers
+        else WEBGPU_PROVIDER if WEBGPU_PROVIDER in providers
+        else "CPUExecutionProvider" if "CPUExecutionProvider" in providers
+        else None
+    )
+
+
+def _requested_resolution(status: AcceleratorStatus):
+    """How the execution-profile authority resolves the recorded request on this hardware, or None."""
     import platform
 
     from daecore.inference import profile as execution_profile
@@ -230,14 +242,9 @@ def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | No
         gpu_vendor=execution_profile.classify_gpu_vendor(
             status.gpu_hardware_detail
         ) if status.gpu_hardware_detected else None,
+        gpu_driver=status.gpu_driver,
     )
-    providers = tuple(status.providers)
-    realized = (
-        "CUDAExecutionProvider" if "CUDAExecutionProvider" in providers
-        else WEBGPU_PROVIDER if WEBGPU_PROVIDER in providers
-        else "CPUExecutionProvider" if "CPUExecutionProvider" in providers
-        else None
-    )
+    realized = _realized_provider(tuple(status.providers))
     if active.record is not None:
         requested = active.record.requested_mode
     else:
@@ -252,16 +259,27 @@ def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | No
             else "auto"
         )
     try:
-        selected = execution_profile.resolve_requested(requested, snapshot).profile
+        return execution_profile.resolve_requested(requested, snapshot)
     except execution_profile.ProfileError:
         return None
-    plan = runtime_install_plan(selected.mode)
+
+
+def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | None:
+    """Return the runtime plan selected by the execution-profile authority.
+
+    An automatic route setup has still to time needs no runtime yet: the timing decides.
+    """
+    resolution = _requested_resolution(status)
+    if resolution is None or resolution.needs_timing:
+        return None
+    providers = tuple(status.providers)
+    plan = runtime_install_plan(resolution.profile.mode)
     if (
         status.import_error is None
         and status.shadowed_provider_package is None
         # A runtime offering DirectML needs the repair whatever else it offers.
         and "DmlExecutionProvider" not in providers
-        and realized == plan.provider
+        and _realized_provider(providers) == plan.provider
     ):
         return None
     return plan
@@ -304,6 +322,7 @@ def verify_runtime_provider(
         "from daecore.inference import accelerator as runtime_accelerator",
         "from daecore.inference import providers as runtime_providers",
         "from daecore.inference.execution import MODEL_SCHEDULER",
+        "from daecore.inference.failures import AcceleratorError",
         "from daecore.inference.memory_budget import ModelMemory",
         "from onnxruntime.datasets import get_example",
         f"target_provider = {plan.provider!r}",
@@ -335,15 +354,42 @@ def verify_runtime_provider(
         "if target_provider == 'CUDAExecutionProvider':",
         "    options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')",
         "session_kwargs = arguments([target_provider], options=options)",
+        # A GPU provider that will not build or run the graph exits 3, apart from every other failure: a typed
+        # accelerator failure other than the provider's own, memory, the model queue, a deadline or a file stays
+        # an ordinary failure, worth trying again. The rule is speed_check.provider_refused, written out here
+        # because this script runs in the runtime it checks, which may hold another release.
+        "def refused(exc):",
+        "    cause, seen = exc, set()",
+        "    while cause is not None and id(cause) not in seen:",
+        "        if isinstance(cause, OSError):",
+        "            return False",
+        "        seen.add(id(cause))",
+        "        cause = cause.__cause__",
+        "    if isinstance(exc, AcceleratorError) or getattr(exc, 'fault_kind', None) in ('capacity', 'queue'):",
+        "        return getattr(exc, 'code', None) == 'gpu_provider_failed'",
+        "    return True",
+        "def native(step):",
+        "    try:",
+        "        return step()",
+        "    except Exception as exc:",
+        "        if target_provider == 'CPUExecutionProvider' or not refused(exc):",
+        "            raise",
+        "        import traceback",
+        "        traceback.print_exc()",
+        f"        raise SystemExit({_REFUSED_EXIT})",
         "with MODEL_SCHEDULER.hold(provider=target_provider, operation='runtime verification'):",
         "    memory = ModelMemory(target_provider, get_example('sigmoid.onnx'))",
-        "    with memory.construction():",
-        "        session = ort.InferenceSession(get_example('sigmoid.onnx'), **session_kwargs)",
+        "    def build():",
+        "        with memory.construction():",
+        "            return ort.InferenceSession(get_example('sigmoid.onnx'), **session_kwargs)",
+        "    session = native(build)",
         "    providers = session.get_providers()",
         "    assert providers and providers[0] == target_provider, providers",
         "    input_name = session.get_inputs()[0].name",
-        "    with memory.batch(None, {}):",
-        "        outputs = session.run(None, {input_name: np.zeros((3, 4, 5), dtype=np.float32)})",
+        "    def execute():",
+        "        with memory.batch(None, {}):",
+        "            return session.run(None, {input_name: np.zeros((3, 4, 5), dtype=np.float32)})",
+        "    outputs = native(execute)",
         "    assert outputs and np.isfinite(outputs[0]).all()",
         "    del session",
         "    memory.released()",
@@ -360,7 +406,29 @@ def verify_runtime_provider(
         return False, str(exc)
     if verified.returncode == 0:
         return True, ""
-    return False, _failure_cause(verified.stderr or verified.stdout)
+    cause = failure_cause(verified.stderr or verified.stdout)
+    return False, (ProviderRefusal(cause) if verified.returncode == _REFUSED_EXIT else cause)
+
+
+# The provider check's exit status when the device or its driver would not build or run the graph.
+_REFUSED_EXIT = 3
+
+
+class ProviderRefusal(str):
+    """A failed provider check's cause, when the device or its driver refused the graph.
+
+    Only a new driver or device can change it, so it is not worth retrying on this one.
+    """
+
+
+class ProviderRefused(RuntimeError):
+    """A candidate's accelerated provider was refused by this device or its driver."""
+
+    def __init__(self, plan, cause: str):
+        super().__init__(f"{plan.provider} cannot run on this device's driver: {cause}; the active runtime is "
+                         f"unchanged. Update the GPU driver, then re-run "
+                         f"`daecore setup --accelerator {plan.provider_mode}`")
+        self.cause = cause
 
 
 # Words that mark the lines saying why a native check failed, among a runtime's ordinary log lines.
@@ -368,13 +436,14 @@ _CAUSE_MARKERS = ('error', 'fail', 'disable', 'not supported', 'unsupported', 'r
 _CAUSE_LIMIT = 500
 
 
-def _failure_cause(output: str) -> str:
+def failure_cause(output: str) -> str:
     """The lines of a failed check's output that say why, ending with its last, within the detail limit.
 
     A native failure names its cause at the end of the output, after the runtime's own log lines.
     """
     lines = [line.strip() for line in output.splitlines() if line.strip()]
-    causes = [line for line in lines if any(marker in line.casefold() for marker in _CAUSE_MARKERS)] or lines
+    marked = [line for line in lines[:-1] if any(marker in line.casefold() for marker in _CAUSE_MARKERS)]
+    causes = [*marked, *lines[-1:]] if marked else lines
     kept: list[str] = []
     for line in reversed(causes):
         if kept and len('; '.join([line, *kept])) > _CAUSE_LIMIT:
@@ -425,6 +494,8 @@ def ensure_runtime_provider(
         plan,
         python_executable=python_executable,
     )
+    if isinstance(error, ProviderRefusal):
+        raise ProviderRefused(plan, error)
     if not verified:
         raise RuntimeError(
             f"{plan.provider} did not pass the candidate execution check: "
@@ -437,7 +508,14 @@ def ensure_runtime_provider(
 def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
     """Describe release placements and the supported NVIDIA recommendation."""
     from daecore.classifier.installation import installed
-    from daecore.inference.profile import ModelRole, classify_gpu_vendor, profile_for_mode
+    from daecore.inference.profile import (
+        ModelRole,
+        classify_gpu_vendor,
+        cpu_kept_by_timing,
+        load_speed_check,
+        load_state,
+        profile_for_mode,
+    )
 
     profile = profile_for_mode(mode)
 
@@ -451,7 +529,9 @@ def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
     detail += f"Reranking: {label(ModelRole.RERANKING)}."
     cuda = profile_for_mode("cuda")
     if (mode != "cuda" and classify_gpu_vendor(gpu_detail) == "nvidia"
-            and all(p.provider == "CUDAExecutionProvider" for p in cuda.placements)):
+            and all(p.provider == "CUDAExecutionProvider" for p in cuda.placements)
+            # Under `auto`, setup's timing kept the CPU, as slower or refused; that result says what to do.
+            and not (mode == "cpu" and cpu_kept_by_timing(load_state().record, load_speed_check()))):
         detail += (
             " CUDA is recommended on this NVIDIA GPU: it also accelerates query embedding. "
             "Use `daecore setup --accelerator cuda`."
@@ -467,9 +547,17 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
     status = status or detect_accelerator_status()
     if discovery_unproven(status):
         return f"ONNX Runtime {status.import_error}, so acceleration is unverified for now."
+    from daecore.runtime_contracts import ACCELERATOR_RECHECK_COMMAND
+
     plan = choose_runtime_install(status)
+    # An automatic GPU route setup has not timed gets no runtime of its own: the timing decides it.
+    untimed = (resolution := _requested_resolution(status)) is not None and resolution.needs_timing
+    if untimed and not status.import_error and not status.accelerated_providers:
+        return ("Daecore has not yet timed this GPU against the CPU, so models run on the CPU; "
+                f"run `{ACCELERATOR_RECHECK_COMMAND}`.")
     repair = (
         format_runtime_install_hint(plan) if plan is not None
+        else f"run `{ACCELERATOR_RECHECK_COMMAND}`" if untimed
         else f"run `{PROFILE_STATE_REPAIR}`"
     )
     if status.import_error:
@@ -523,5 +611,8 @@ __all__ = [
     "ensure_runtime_provider",
     "format_runtime_install_hint",
     "runtime_install_plan",
+    "ProviderRefusal",
+    "ProviderRefused",
+    "failure_cause",
     "verify_runtime_provider",
 ]

@@ -224,6 +224,27 @@ short. `daecore status` then shows a `warming` row with the same figures, agents
 are told to retry shortly, and the service finishes starting by itself once
 memory frees.
 
+### Setup keeps the CPU on a device with a GPU
+
+With automatic acceleration, the default, setup times the GPU against the CPU
+on Daecore's own models and keeps the GPU only when searches run clearly
+faster. Keeping the CPU is the expected result on a GPU that is slower than the
+CPU. `daecore status` shows the route setup kept and why, below **compute**.
+
+- **The GPU cannot run Daecore's models on this driver** means the GPU driver
+  refused the models, so the CPU serves. Update the GPU driver, then run
+  `daecore setup --accelerator auto`. Setup tries that GPU again only when it
+  sees a new driver; after an update it cannot see, such as a new Linux
+  graphics stack, choose the route by name, as below.
+- **GPU timing out of date**, in status, Doctor or an update, means the GPU,
+  its driver or Daecore's GPU runtime changed since the timing, the timing did
+  not finish, or searches run much slower than it predicted. Run
+  `daecore setup --accelerator auto` to time the GPU again. An update never
+  switches between the GPU and the CPU.
+- To choose the route yourself, run
+  `daecore setup --accelerator <cuda|vulkan|metal|cpu>`. Setup keeps that
+  choice and does not time it.
+
 ### An update or model preparation fails
 
 Read the failed step and the saved log path. Update prepares the new runtime

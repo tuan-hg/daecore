@@ -1173,6 +1173,24 @@ def _fenced_cpu_worker(monkeypatch):
         evidence=FailureEvidence(scope='worker', worker_generation=1, attempt_id='attempt-1')))
 
 
+def test_status_reads_the_serving_rerankers_pace_and_agent_health_leaves_it_out(indexed, monkeypatch):
+    """Status compares how fast searches rank with what setup's GPU timing predicted."""
+    from daecore.retrieval.reranking import RerankerLifetime
+    from tests._helpers.reranking import RerankerSession, serving_reranker
+
+    class Timed(RerankerSession):
+        def measured_pace(self):
+            return 2.34567
+
+    serving = get_context()
+    monkeypatch.setattr(serving, '_reranker', serving_reranker(monkeypatch, Timed()))
+    assert _models()['reranker']['pace'] == 2.346
+    assert 'pace' not in surfaces()[0]['models']['reranker']
+    # Before a session has ranked anything there is no pace to compare.
+    monkeypatch.setattr(serving, '_reranker', RerankerLifetime())
+    assert 'pace' not in _models()['reranker']
+
+
 @pytest.mark.parametrize('case', ['warming', 'served', 'degraded', 'fallback', 'fallback-failed',
                                   'fallback-worker-fenced'])
 def test_calibrated_reranking_is_available_only_after_the_configured_reranker_serves(indexed, monkeypatch, case):
@@ -1181,7 +1199,7 @@ def test_calibrated_reranking_is_available_only_after_the_configured_reranker_se
     from daecore.inference.role_health import ROLE_HEALTH
 
     serving = get_context()
-    reranker = SimpleNamespace(status='cold', degradation=None)
+    reranker = SimpleNamespace(status='cold', degradation=None, measured_pace=lambda: None)
     monkeypatch.setattr(serving, '_reranker', reranker)
     if case != 'warming':
         reranker.status = 'warm'

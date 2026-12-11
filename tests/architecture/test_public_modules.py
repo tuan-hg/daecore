@@ -206,6 +206,7 @@ PUBLIC_MODULES = {
         'daecore.inference.sessions',
         'daecore.inference.sessions.model_worker',
         'daecore.inference.sessions.locked_session',
+        'daecore.inference.speed_check',
         'daecore.inference.system',
     }),
     'daecore.inference.profile': frozenset({'daecore.inference.profile'}),

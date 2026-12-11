@@ -476,7 +476,13 @@ class AccelerationProvider:
 
     def _result_for(self, status: Any) -> ProviderResult:
         from daecore.inference.accelerator import accelerated_provider_names, discovery_unproven
-        from daecore.inference.profile import active_profile, effective_suspect
+        from daecore.inference.profile import (
+            active_profile,
+            cpu_timed_faster,
+            effective_suspect,
+            gpu_recheck_due,
+            load_speed_check,
+        )
 
         if discovery_unproven(status):
             # A discovery that ran out of time proves neither a working nor a missing runtime.
@@ -543,22 +549,31 @@ class AccelerationProvider:
 
         required = (runtime_install_plan(active.profile.mode).provider
                     if active.profile.mode != 'cpu' else None)
-        if required is not None:
-            if required in providers and accelerated:
-                return self._result(
-                    ObservationVerdict.PASS, "acceleration_verified", counts,
-                )
+        if required is not None and not (required in providers and accelerated):
             return self._result(
                 ObservationVerdict.WARN,
                 "acceleration_not_active",
                 counts,
             )
-        if not status.gpu_hardware_detected:
+        if required is None and not status.gpu_hardware_detected:
             return self._result(
                 ObservationVerdict.NOT_APPLICABLE,
                 "acceleration_hardware_unavailable",
                 counts,
             )
+        # Under `auto`, setup's timing of the GPU against the CPU decides; Doctor never times.
+        check = load_speed_check()
+        if gpu_recheck_due(record, check, adapter=status.gpu_hardware_detail,
+                                    driver=status.gpu_driver) is not None:
+            return self._result(ObservationVerdict.WARN, "acceleration_recheck_due", counts)
+        if required is not None:
+            return self._result(
+                ObservationVerdict.PASS, "acceleration_verified", counts,
+            )
+        if cpu_timed_faster(record, check):
+            return self._result(ObservationVerdict.NOT_APPLICABLE, "acceleration_measured_cpu", counts)
+        if record is not None and record.requested_mode == 'auto' and check is not None and check.outcome == 'refused':
+            return self._result(ObservationVerdict.WARN, "acceleration_device_refused", counts)
         return self._result(ObservationVerdict.WARN, "acceleration_not_active", counts)
 
     def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:
