@@ -47,7 +47,7 @@ scripts and the source package it runs from, as well as the build it tested.
 | `quick` (default) | A fresh install works, then removes cleanly | The normal development gate |
 | `update` | An update from a given earlier build keeps saved state, rolls back safely and recovers from interruptions | Required when an update, setup, schema, storage, migration or activation change depends on earlier installed state |
 | `published-update` | The update a user runs, from an older release to a newer one found on a package index | The public update path |
-| `release` | The full cold lifecycle, with measurements | CI runs it on Windows when `main` uses the released core. The tagged build must match its receipt. |
+| `release` | The full cold lifecycle, with measurements | CI runs it on Windows, macOS and Linux when `main` uses the released core. The tagged build must match all three receipts. |
 
 A `quick` receipt proves a fresh install only. It never authorizes promoting a
 build over an existing installation.
@@ -67,6 +67,7 @@ build over an existing installation.
 | `--update-crash-at BOUNDARY` | `update`, `published-update` | Interrupt the update at one boundary |
 | `--after-crash WHAT` | `published-update`, with `--update-crash-at` | Take one thing away before the next update |
 | `--macos-keychain` | Any, on a disposable GitHub-hosted Mac | Use an isolated strong keychain |
+| `--linux-keyring` | Release, on a disposable GitHub-hosted Linux runner under `dbus-run-session` | Use a private GNOME keyring |
 | `--keep-sandbox` | All | Keep the sandbox for diagnosis |
 | `--start-budget SECONDS` | All | Let a new service take this long to become ready, to tell a slow first start from a stuck one; the receipt is then degraded |
 
@@ -310,10 +311,12 @@ external migration into product code, or assume it happened.
 - `--accelerator` selects the runtime it expects. The Metal lane checks both
   automatic and explicit selection through public setup and status.
 
-On `main`, CI runs this profile on a hosted Windows machine when the commit
-uses the released core. Before uploading to TestPyPI, the release workflow
-checks that the tagged wheel, source archive and Windows core match the files
-that passed for that commit. [Releasing](releasing.md) has the steps.
+On `main`, CI runs this profile on Windows x64, macOS on Apple silicon and
+Linux x64 when the commit uses the released core. Each machine installs the
+same package with its own core wheel. Before uploading to TestPyPI, the release
+workflow compares the tagged wheel, source archive and each platform's core
+against the files that passed for that commit. [Releasing](releasing.md) has
+the steps.
 
 The `isolated_update_preserves_runtime_and_memory` receipt step runs plain
 `daecore update` against a local index containing only the candidate wheel. uv
@@ -370,6 +373,16 @@ home's only user search keychain and the default:
 
 The option refuses any other machine. A keychain path in an environment variable
 alone does not isolate the current macOS backend.
+
+### Linux keyring
+
+Linux setup needs a desktop keyring. On a disposable GitHub-hosted Linux
+runner, CI starts a private D-Bus session for the verifier. With
+`--linux-keyring`, the verifier creates a GNOME keyring in the sandbox and
+passes the session address to installed processes. The managed runtime must
+store, read and remove a temporary credential. The verifier also checks that
+Daecore can read its actual installation key. The session ends when the
+verifier exits.
 
 ## Complete removal
 

@@ -110,6 +110,8 @@ def test_each_profile_owes_its_option_dependent_scenarios() -> None:
     assert required(release, accelerator="metal") == release.scenarios + metal + mapping
     assert required(release, macos_keychain=True, accelerator="metal") == release.scenarios + keychain + metal + mapping
     assert required(release, accelerator="cuda") == release.scenarios + mapping
+    assert release.required_scenarios(crash_at=None, macos_keychain=False, linux_keyring=True, accelerator="cpu") == (
+        release.scenarios + ("linux_keyring_roundtrip",) + mapping)
     assert [profile.keeps_daemon_running for profile in (quick, update, release)] == [False, True, False]
 
 
@@ -2290,7 +2292,7 @@ def test_quick_profile_refuses_a_wrong_port_in_the_generated_host(tmp_path) -> N
     assert host["data"]["daemon_port_matches"] is False
 
 
-@pytest.mark.parametrize("keychain", [True, False], ids=["keychain-lane", "no-keychain"])
+@pytest.mark.parametrize("keychain", ["macos_keychain", "linux_keyring", None])
 def test_the_keychain_probe_waits_for_the_runtime_first_setup_makes(monkeypatch, keychain) -> None:
     """The launcher has no keyring, so the probe runs once setup made the managed runtime."""
     order = []
@@ -2301,13 +2303,14 @@ def test_the_keychain_probe_waits_for_the_runtime_first_setup_makes(monkeypatch,
 
     monkeypatch.setattr(host_wiring, "setup_installed", setup)
     drive = SimpleNamespace(
-        macos_keychain=object() if keychain else None,
+        macos_keychain=object() if keychain == "macos_keychain" else None,
+        linux_keyring={} if keychain == "linux_keyring" else None,
         step=lambda name, _outcome, **_options: order.append(name),
         probe_python=lambda _script, **_options: order.append("probe") or SimpleNamespace(ok=True),
     )
 
     assert lifecycle.first_run_setup(drive, "cpu") is True
-    probed = ["probe", "macos_keychain_roundtrip"] if keychain else []
+    probed = ["probe", f"{keychain}_roundtrip"] if keychain else []
     assert order == ["--yes", "daecore_install", *probed, "--accelerator", "execution_profile_setup"]
 
 

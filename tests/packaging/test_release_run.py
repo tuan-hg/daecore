@@ -62,14 +62,15 @@ def _run(run_id, *, event='push', branch='main', status='completed', started='20
             'run_started_at': started, 'run_attempt': attempt, 'html_url': f'https://github.com/runs/{run_id}'}
 
 
-def _gate(net, runs, verdicts, *, locked_core=None, profile=None):
+def _gate(net, runs, verdicts, *, locked_core=None, profiles=None):
     net.json(_page(f'/repos/{REPO}/actions/workflows/tests.yml/runs?head_sha={SHA}'), {'workflow_runs': runs})
     for run in runs:
         jobs = [{'name': 'preflight', 'conclusion': 'success'}]
         if locked_core:
             jobs.append({'name': 'locked core wheels', 'conclusion': locked_core})
-        if profile:
-            jobs.append({'name': release_run.PROFILE_JOB, 'conclusion': profile})
+        for runner, result in (profiles or {}).items():
+            if result:
+                jobs.append({'name': release_run.profile_job(runner), 'conclusion': result})
         if run['id'] in verdicts:
             jobs.append({'name': 'ci-gate', 'conclusion': verdicts[run['id']]})
         net.json(_page(f'/repos/{REPO}/actions/runs/{run["id"]}/jobs?filter=latest'), {'jobs': jobs})
@@ -121,56 +122,97 @@ def test_a_daecore_release_needs_a_run_that_used_the_locked_core(net, gathered):
 
 
 @pytest.mark.parametrize('profile', [None, 'skipped', 'failure'])
-def test_the_tag_requires_the_installed_verifier_even_on_an_older_green_run(net, profile):
-    _gate(net, [_run(1)], {1: 'success'}, locked_core='success', profile=profile)
-    with pytest.raises(ReleaseRunError, match='installed release verifier'):
+@pytest.mark.parametrize('runner', release_run.PROFILE_RUNNERS)
+def test_the_tag_requires_the_installed_verifier_even_on_an_older_green_run(net, profile, runner):
+    profiles = dict.fromkeys(release_run.PROFILE_RUNNERS, 'success')
+    profiles[runner] = profile
+    _gate(net, [_run(1)], {1: 'success'}, locked_core='success', profiles=profiles)
+    with pytest.raises(ReleaseRunError, match=f'installed release verifier did not pass on {runner}'):
         release_run.gate(REPO, SHA, None, locked_core=True)
 
 
 def test_a_run_that_used_the_locked_core_may_release_daecore(net, capsys):
-    _gate(net, [_run(1)], {1: 'success'}, locked_core='success', profile='success')
+    _gate(net, [_run(1)], {1: 'success'}, locked_core='success', profiles=dict.fromkeys(release_run.PROFILE_RUNNERS, 'success'))
     assert release_run.gate(REPO, SHA, None, locked_core=True)['id'] == 1
     assert release_run.main(['gate', '--repo', REPO, '--sha', SHA, '--locked-core']) == 0
     assert capsys.readouterr().out.splitlines() == ['gate_run=https://github.com/runs/1', 'gate_run_id=1']
 
 
-def test_the_tag_requires_the_exact_files_the_installed_profile_passed(tmp_path):
-    dist, cores = tmp_path / 'dist', tmp_path / 'cores'
+@pytest.fixture
+def installed_profiles(tmp_path):
+    dist, cores, receipts = tmp_path / 'dist', tmp_path / 'cores', tmp_path / 'receipts'
     dist.mkdir()
     cores.mkdir()
-    wheel, sdist, core = dist / 'daecore.whl', dist / 'daecore.tar.gz', cores / 'core-win_amd64.whl'
-    for path in (wheel, sdist, core):
+    artifact = {'candidate_source_revision': SHA, 'candidate_source_dirty': False}
+    for kind, path in (('wheel', dist / 'daecore.whl'), ('sdist', dist / 'daecore.tar.gz')):
         path.write_bytes(path.name.encode())
-    artifact = {'candidate_source_revision': SHA, 'candidate_source_dirty': False,
-                'candidate_dependency_wheels': [{'name': 'daecore-core', 'wheel': core.name,
-                                                 'sha256': _sha(core.read_bytes())}]}
-    for kind, path in (('wheel', wheel), ('sdist', sdist)):
         artifact[f'candidate_{kind}'] = path.name
         artifact[f'candidate_{kind}_sha256'] = _sha(path.read_bytes())
-    receipt = {'schema': 'daecore.installation-verification.v1', 'profile': 'release', 'verdict': 'passed',
-               'artifact': artifact, 'host': {'system': 'Windows'}, 'scenario_coverage': {'complete': True}}
-    release_run.verify_profile(receipt, SHA, dist, cores)
-    path = tmp_path / 'release-receipt.json'
-    command = ['verify-profile', '--receipt', str(path), '--sha', SHA, '--dist', str(dist), '--core-dir', str(cores)]
-    assert release_run.main(command) == 1
-    path.write_bytes(b'{')
-    assert release_run.main(command) == 1
-    path.write_bytes(json.dumps(receipt).encode())
+    for runner, system, filename in (
+        ('windows-latest', 'Windows', 'core-win_amd64.whl'),
+        ('ubuntu-latest', 'Linux', 'core-manylinux_2_28_x86_64.whl'),
+        ('macos-latest', 'Darwin', 'core-macosx_11_0_arm64.whl'),
+    ):
+        core = cores / filename
+        core.write_bytes(filename.encode())
+        dependency = {'name': 'daecore-core', 'wheel': filename, 'sha256': _sha(core.read_bytes())}
+        receipt = {'schema': 'daecore.installation-verification.v1', 'profile': 'release', 'verdict': 'passed',
+                   'artifact': dict(artifact, candidate_dependency_wheels=[dependency]),
+                   'host': {'system': system}, 'scenario_coverage': {'complete': True}}
+        folder = receipts / f'release-profile-receipt-{runner}'
+        folder.mkdir(parents=True)
+        (folder / 'release-receipt.json').write_bytes(json.dumps(receipt).encode())
+    return receipts, dist, cores
+
+
+def test_the_tag_requires_the_exact_files_all_installed_profiles_passed(installed_profiles):
+    receipts, dist, cores = installed_profiles
+    command = ['verify-profile', '--receipts', str(receipts), '--sha', SHA, '--dist', str(dist), '--core-dir', str(cores)]
     assert release_run.main(command) == 0
-    for path in (wheel, sdist, core):
+    for path in (*dist.iterdir(), *cores.iterdir()):
         path.write_bytes(b'different file under the same name')
         with pytest.raises(ReleaseRunError, match='differs'):
-            release_run.verify_profile(receipt, SHA, dist, cores)
+            release_run.verify_profiles(receipts, SHA, dist, cores)
         path.write_bytes(path.name.encode())
-    for change in ({'verdict': 'degraded'}, {'profile': 'quick'}, {'artifact': {}},
-                   {'host': {'system': 'Darwin'}}, {'scenario_coverage': {'complete': False}},
-                   {'artifact': dict(artifact, candidate_source_revision='b' * 40)},
-                   {'artifact': dict(artifact, candidate_source_dirty=True)}):
-        with pytest.raises(ReleaseRunError):
-            release_run.verify_profile({**receipt, **change}, SHA, dist, cores)
+    extra = cores / 'extra.whl'
+    extra.touch()
+    with pytest.raises(ReleaseRunError, match='core wheel'):
+        release_run.verify_profiles(receipts, SHA, dist, cores)
+    extra.unlink()
     (dist / 'extra.whl').touch()
     with pytest.raises(ReleaseRunError, match='distributions'):
-        release_run.verify_profile(receipt, SHA, dist, cores)
+        release_run.verify_profiles(receipts, SHA, dist, cores)
+
+
+@pytest.mark.parametrize('runner', release_run.PROFILE_RUNNERS)
+def test_each_platform_needs_its_own_complete_passing_result(installed_profiles, runner, capsys):
+    receipts, dist, cores = installed_profiles
+    command = ['profile-wheel', '--runner', runner, '--core-dir', str(cores)]
+    assert release_run.main(command) == 0
+    path = receipts / f'release-profile-receipt-{runner}' / 'release-receipt.json'
+    receipt = json.loads(path.read_bytes())
+    artifact = receipt['artifact']
+    core = cores / artifact['candidate_dependency_wheels'][0]['wheel']
+    assert capsys.readouterr().out.strip() == core.as_posix()
+    for change in ({'verdict': 'degraded'}, {'profile': 'quick'}, {'artifact': {}},
+                   {'host': {'system': 'wrong system'}}, {'scenario_coverage': {'complete': False}},
+                   {'artifact': dict(artifact, candidate_source_revision='b' * 40)},
+                   {'artifact': dict(artifact, candidate_source_dirty=True)},
+                   {'artifact': dict(artifact, candidate_dependency_wheels=[])}):
+        path.write_bytes(json.dumps({**receipt, **change}).encode())
+        with pytest.raises(ReleaseRunError, match=runner):
+            release_run.verify_profiles(receipts, SHA, dist, cores)
+    path.write_bytes(b'{')
+    verify = ['verify-profile', '--receipts', str(receipts), '--sha', SHA, '--dist', str(dist), '--core-dir', str(cores)]
+    assert release_run.main(verify) == 1
+    path.unlink()
+    assert release_run.main(verify) == 1
+    duplicate = cores / f'other-{core.name}'
+    duplicate.touch()
+    assert release_run.main(command) == 1
+    duplicate.unlink()
+    core.unlink()
+    assert release_run.main(command) == 1
 
 
 # --- version ---------------------------------------------------------------

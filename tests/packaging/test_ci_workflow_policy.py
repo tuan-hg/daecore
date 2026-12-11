@@ -441,7 +441,10 @@ def test_ci_proves_the_python_every_installation_runs_on(test_workflow, release_
     assert len(runtime_only) == 3
     assert all(step['if'] == f"matrix.python == '{DEFAULT_PYTHON}'" for step in runtime_only)
     # The python.org macOS build cannot load SQLite extensions, and the keyword index is one.
-    assert f'--managed-python --python {DEFAULT_PYTHON}' in _runs(test_workflow, 'suite')
+    assert 'bash scripts/create_ci_venv.sh' in _runs(test_workflow, 'suite')
+    setup = (REPO / 'scripts/create_ci_venv.sh').read_text(encoding='utf-8')
+    assert f'--managed-python --python {DEFAULT_PYTHON}' in setup
+    assert '--require-hashes -r src/daecore/_release/tools.lock' in setup
     pinned = (REPO / 'src/daecore/_release/python-version').read_text(encoding='utf-8').strip()
     assert pinned.rpartition('.')[0] == DEFAULT_PYTHON
     for guide in ('README.md', 'docs/quickstart.md', 'install.sh', 'install.ps1'):
@@ -896,11 +899,23 @@ def test_main_runs_the_release_profile_on_its_own_build(test_workflow) -> None:
     workflow = _load(RELEASE_PROFILE_WORKFLOW)
     job = workflow['jobs']['release-profile']
     assert set(workflow['on']) == {'workflow_call'}
-    assert release_run.PROFILE_JOB == f"{caller['name']} / {job['name']}"
+    systems = set(job['strategy']['matrix']['os'])
+    assert systems == set(release_run.PROFILE_RUNNERS) == {'windows-latest', 'macos-latest', 'ubuntu-latest'}
+    assert job['strategy']['fail-fast'] is False
+    for system in systems:
+        name = job['name'].replace('${{ matrix.os }}', system)
+        assert release_run.profile_job(system) == f"{caller['name']} / {name}"
     downloads = [step['with'] for step in job['steps'] if 'download-artifact' in step.get('uses', '')]
     assert downloads == [{'name': 'release-custody', 'path': 'dist'}, {'name': 'locked-core-wheels', 'path': 'locked-core'}]
-    assert job['runs-on'] == 'windows-latest'
+    assert job['runs-on'] == '${{ matrix.os }}'
     body = _runs(workflow, 'release-profile')
+    assert 'bash scripts/create_ci_venv.sh' in body
+    assert 'profile-wheel --runner "$PROFILE_RUNNER" --core-dir locked-core' in body
+    assert '--dependency-wheel "$wheel"' in body
+    assert 'macOS) verify+=(--macos-keychain)' in body
+    assert 'Linux) verify=(dbus-run-session -- "${verify[@]}" --linux-keyring)' in body
+    assert job['steps'][_index(job['steps'], run='gnome-keyring')]['if'] == "runner.os == 'Linux'"
+    assert job['steps'][_index(job['steps'], run='Get-MpComputerStatus')]['if'] == "runner.os == 'Windows'"
     assert 'install_ci_tests.py --core locked' in body, 'a release proves the released core that core.lock names'
     assert 'verify_installation.py --profile release --manifest dist/release-custody.json' in body
     assert '--start-budget' not in body and '--keep-sandbox' not in body, "the product's own start budget"
@@ -920,10 +935,13 @@ def test_rehearsal_checks_files_against_the_passing_gate_run_before_upload(publi
     assert gate['outputs']['run-id'] == '${{ steps.ci.outputs.gate_run_id }}'
     assert '--locked-core' in next(step['run'] for step in gate['steps'] if step.get('id') == 'ci')
     steps = jobs['rehearse']['steps']
-    download = next(i for i, step in enumerate(steps) if step.get('with', {}).get('name') == 'release-profile-receipt')
+    download = next(i for i, step in enumerate(steps)
+                    if step.get('with', {}).get('pattern') == 'release-profile-receipt-*')
     assert steps[download]['with']['run-id'] == '${{ needs.gate.outputs.run-id }}'
+    assert steps[download]['with']['path'] == 'ci-verifier'
+    assert 'merge-multiple' not in steps[download]['with']
     check = _index(steps, run='verify-profile')
-    assert 'ci-verifier/release-receipt.json' in steps[check]['run']
+    assert '--receipts ci-verifier' in steps[check]['run']
     assert '--sha "$GITHUB_SHA" --dist dist/packages --core-dir core-record' in steps[check]['run']
     assert download < check < _index(steps, uses='pypi-publish')
 
@@ -975,7 +993,8 @@ def test_release_builds_are_kept_until_the_release_can_use_them(publish_workflow
                for workflow in (publish_workflow, _load(RELEASE_PROFILE_WORKFLOW)) for _, step in _steps(workflow)
                if 'upload-artifact' in step.get('uses', '')}
     assert set(uploads) == {'release-custody', 'locked-core-wheels', 'rehearsal-receipt-${{ github.event.release.id }}',
-                            "${{ job.status == 'success' && 'release-profile-receipt' || format('release-profile-failure-{0}', github.run_attempt) }}"}
+                            "${{ job.status == 'success' && 'release-profile-receipt' || "
+                            "format('release-profile-failure-{0}', github.run_attempt) }}-${{ matrix.os }}"}
     assert set(uploads.values()) == {90}, 'a failed job re-run, or the release itself, needs every one of them'
     build = core_publish_workflow['jobs']['core-build']
     assert build['uses'] == './.github/workflows/core-build.yml'

@@ -45,8 +45,8 @@ name: tests
 # passes alone is flaky and does not fail it: it shows as a warning on the run
 # and a line in the job's summary (operator ruling, 2026-12-03).
 #
-# On main, the Windows release profile exercises the installed lifecycle with
-# the locked core. A release checks its files against this run's receipt.
+# On main, all three systems exercise the installed lifecycle with the
+# locked core. A release checks its files against this run's receipts.
 #
 # Core wheels are cached by their exact core build inputs, so an unchanged core
 # costs no build; a core change rebuilds all three, and macOS runners bill at a
@@ -283,24 +283,7 @@ jobs:
           name: core-${{ matrix.os }}
           path: core-wheels
       - name: Create the test environment
-        # Tests treat the running interpreter as a virtual environment, as an
-        # installed Daecore runtime is one; a system install is not. On macOS
-        # the environment uses uv's managed Python: the python.org build that
-        # setup-python installs cannot load SQLite extensions, and the keyword
-        # index is one.
-        run: |
-          python -m pip install --require-hashes -r src/daecore/_release/tools.lock
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            uv venv --seed --managed-python --python 3.14 "$RUNNER_TEMP/venv"
-          else
-            uv venv --seed --python "$(python -c 'import sys; print(sys.executable)')" "$RUNNER_TEMP/venv"
-          fi
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            echo "$RUNNER_TEMP/venv/Scripts" >> "$GITHUB_PATH"
-          else
-            echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-          fi
-          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+        run: bash scripts/create_ci_venv.sh
       - name: Install the compiled core and the test dependencies
         env:
           CORE: ${{ needs.preflight.outputs.core }}

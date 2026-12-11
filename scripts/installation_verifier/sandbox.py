@@ -788,9 +788,8 @@ def child_env(
         'DAECORE_MODELS_HOME': str(sandbox.models_home),
         # Never let a disposable verifier home mint into the operator's real OS
         # keychain. Windows DPAPI is the earlier sealed-file tier and remains
-        # available under the redirected DAECORE_HOME; other platforms fail
-        # closed in the release profile until their isolated strong-backend
-        # runner exists.
+        # available under the redirected DAECORE_HOME. Only the explicitly
+        # isolated hosted keyring sessions may replace this backend.
         'PYTHON_KEYRING_BACKEND': 'keyring.backends.null.Keyring',
         'DAECORE_DAEMON_PORT': str(sandbox.port),
         'PIPX_HOME': str(sandbox.pipx_home),

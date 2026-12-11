@@ -45,7 +45,7 @@ def _baseline_key_and_host(drive: runner.Runner, accelerator: str) -> bool:
     )
     if not host_ready:
         return False
-    lifecycle.macos_keychain_roundtrip(drive)
+    lifecycle.keychain_roundtrip(drive)
     profiled = host_wiring.setup_installed(drive, '--accelerator', accelerator)
     drive.step('baseline_execution_profile', profiled,
                proof=f'the predecessor prepared and verified its {accelerator} runtime')

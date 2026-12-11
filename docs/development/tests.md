@@ -213,7 +213,7 @@ answer:
 
 | State | Meaning | The test and install jobs use |
 |---|---|---|
-| `locked` | `core.lock` has its hashes, and no core build input differs from the core's release tag. | The wheels `core.lock` names, checked by hash. On `main`, the Windows [installed release checks](installed-verification.md#full-release-lifecycle) also exercise the package and that core before `ci-gate` can pass. |
+| `locked` | `core.lock` has its hashes, and no core build input differs from the core's release tag. | The wheels `core.lock` names, checked by hash. On `main`, the [installed release checks](installed-verification.md#full-release-lifecycle) must also pass on Windows, macOS and Linux before `ci-gate` can pass. |
 | `changed` | `core.lock` has its hashes, but a core build input differs from that tag. | The core this run built. |
 | `pin-only` | `core.lock` has no hashes yet: a core release is being prepared. | The core this run built. |
 
@@ -244,8 +244,8 @@ verification before merge:
 workflow builds the tagged files once and keeps them for 90 days.
 
 - A Daecore tag (`v<version>`) runs the wheel install matrix. Before upload,
-  the rehearsal compares its wheel, source archive and Windows core hashes
-  with the passing installed verifier receipt from the same commit's CI run.
+  the rehearsal compares its wheel, source archive and all three core wheels
+  with the passing verifier receipts from the same commit's CI run.
 - A core tag (`core-v<version>`) checks its three platform wheels and source
   archive, then installs and exercises the tagged Linux wheel.
 

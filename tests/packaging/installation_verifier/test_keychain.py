@@ -1,11 +1,73 @@
-"""The hosted Mac verifier isolates strong keys in the installed child's home."""
+"""Hosted verifier runs isolate strong keys in the installed child's home."""
 import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from installation_verifier import keychain, runner, sandbox
+from installation_verifier import keychain, profiles, runner, sandbox
+
+
+@pytest.fixture
+def linux_session(monkeypatch):
+    monkeypatch.setattr(keychain, 'sys', SimpleNamespace(platform='linux'))
+    monkeypatch.setenv('GITHUB_ACTIONS', 'true')
+    monkeypatch.setenv('RUNNER_ENVIRONMENT', 'github-hosted')
+    monkeypatch.setenv('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/tmp/private-verifier-bus')
+
+
+@pytest.mark.parametrize('name,value', [
+    ('GITHUB_ACTIONS', 'false'), ('RUNNER_ENVIRONMENT', 'self-hosted'),
+    ('DBUS_SESSION_BUS_ADDRESS', ''), ('DBUS_SESSION_BUS_ADDRESS', 'tcp:host=localhost'),
+])
+def test_linux_requires_a_hosted_session_with_a_local_bus(linux_session, monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(RuntimeError, match='private D-Bus'):
+        keychain.require_linux_session()
+
+
+def test_linux_keyring_is_only_an_option_for_release(verify_installation, linux_session):
+    parser = verify_installation._argument_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(['--profile', 'release', '--macos-keychain', '--linux-keyring'])
+    args = parser.parse_args(['--profile', 'quick', '--linux-keyring'])
+    with pytest.raises(SystemExit):
+        verify_installation._refuse_incoherent_options(parser, args, profiles.resolve(args.profile))
+    args = parser.parse_args(['--profile', 'release', '--linux-keyring'])
+    verify_installation._refuse_incoherent_options(parser, args, profiles.resolve(args.profile))
+
+
+def test_linux_keyring_refuses_storage_outside_the_run(tmp_path, linux_session):
+    with pytest.raises(RuntimeError, match='inside the sandbox'):
+        keychain.start_linux_keyring(tmp_path, environment={'HOME': str(tmp_path), 'XDG_DATA_HOME': str(tmp_path.parent)})
+
+
+def test_only_the_opted_in_linux_children_use_the_private_bus(tmp_path, linux_session, monkeypatch):
+    monkeypatch.setattr(sandbox, 'SANDBOX_BASE', tmp_path / 'runs')
+    box = sandbox.create()
+    try:
+        calls = []
+        with monkeypatch.context() as linux:
+            linux.setattr(sandbox, 'os', SimpleNamespace(name='posix', environ=os.environ, pathsep=':'))
+            linux.setattr(keychain.subprocess, 'run', lambda command, **kw: calls.append((command, kw)))
+            drive = runner.Runner(box, SimpleNamespace(), allow_weak_encryption=False)
+            default = drive.child_environment()
+            assert 'DBUS_SESSION_BUS_ADDRESS' not in default
+            drive.linux_keyring = keychain.start_linux_keyring(box.root, environment=default)
+            env = drive.child_environment()
+            assert env['DBUS_SESSION_BUS_ADDRESS'] == os.environ['DBUS_SESSION_BUS_ADDRESS']
+            assert env['PYTHON_KEYRING_BACKEND'] == 'keyring.backends.SecretService.Keyring'
+            assert Path(env['XDG_RUNTIME_DIR']).parent == box.root.resolve()
+            assert 'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK' not in env
+            (command, options), = calls
+            assert command == ['/usr/bin/gnome-keyring-daemon', '--unlock', '--components=secrets']
+            assert options['env'] == env and options['check'] is True
+            assert options['input'] and options['input'].decode() not in repr((env, command))
+            drive.allow_weak_encryption = True
+            with pytest.raises(RuntimeError, match='cannot allow weak'):
+                drive.child_environment()
+    finally:
+        sandbox.remove(box)
 
 
 @pytest.fixture

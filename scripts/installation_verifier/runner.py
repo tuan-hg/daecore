@@ -195,6 +195,7 @@ class Runner:
         self.receipt = receipt
         self.allow_weak_encryption = allow_weak_encryption
         self.macos_keychain = None
+        self.linux_keyring: dict[str, str] | None = None
         self.failure_transcript_path: Path | None = None
         self.test_admission = dict(test_admission or {})
         # Seconds a new service may take to become ready in every child, set only by a run that overrides
@@ -338,6 +339,10 @@ class Runner:
             if self.allow_weak_encryption:
                 raise RuntimeError('macOS keychain qualification cannot allow weak encryption')
             env['PYTHON_KEYRING_BACKEND'] = self.macos_keychain.child_backend()
+        if self.linux_keyring is not None:
+            if self.allow_weak_encryption:
+                raise RuntimeError('Linux keyring qualification cannot allow weak encryption')
+            env.update(self.linux_keyring)
         if pin_dependencies and self._dependency_constraint is not None:
             # File URLs preserve paths containing spaces in both installers.
             constraint = self._dependency_constraint.as_uri()

@@ -8,16 +8,20 @@ permissions:
 
 jobs:
   release-profile:
-    name: release profile (windows-latest)
-    # The full lifecycle needs strong key storage. Windows seals the
-    # installation key with DPAPI in the verifier's isolated home.
-    runs-on: windows-latest
+    name: release profile (${{ matrix.os }})
+    # Each system installs the same package with its own released core.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     defaults:
       run:
         shell: bash
     steps:
       - name: Keep the antivirus scanner out of the test folders
+        if: runner.os == 'Windows'
         # As the suite does: log whether real-time scanning is on, then exclude
         # this run's checkout, temporary folders, interpreters and the
         # verifier's install and tool folders.
@@ -51,25 +55,34 @@ jobs:
           name: locked-core-wheels
           path: locked-core
       - name: Create the test environment
-        run: |
-          python -m pip install --require-hashes -r src/daecore/_release/tools.lock
-          uv venv --seed --python "$(python -c 'import sys; print(sys.executable)')" "$RUNNER_TEMP/venv"
-          echo "$RUNNER_TEMP/venv/Scripts" >> "$GITHUB_PATH"
-          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+        run: bash scripts/create_ci_venv.sh
       - name: Install the released core and the test dependencies
         run: python scripts/install_ci_tests.py --core locked
+      - name: Install the desktop keyring
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus gnome-keyring
       - name: Run the release profile
-        run: >-
-          python scripts/verify_installation.py --profile release --manifest dist/release-custody.json
-          --dependency-wheel "$(ls locked-core/*win_amd64.whl)"
-          --receipt "$RUNNER_TEMP/release-profile/release-receipt.json"
+        env:
+          PROFILE_RUNNER: ${{ matrix.os }}
+        run: |
+          wheel=$(python scripts/release_run.py profile-wheel --runner "$PROFILE_RUNNER" --core-dir locked-core)
+          verify=(python scripts/verify_installation.py --profile release --manifest dist/release-custody.json)
+          case "$RUNNER_OS" in
+            macOS) verify+=(--macos-keychain) ;;
+            Linux) verify=(dbus-run-session -- "${verify[@]}" --linux-keyring) ;;
+          esac
+          "${verify[@]}" --dependency-wheel "$wheel" --receipt "$RUNNER_TEMP/release-profile/release-receipt.json"
       - name: Keep the verifier's transcripts of what failed
         # The receipt holds only a digest of each failed command's output; the
         # text is in the transcripts the verifier keeps beside its tools, on a
         # machine that is gone once the job ends.
         if: failure()
         run: |
-          diagnostics="$LOCALAPPDATA/Daecore/installation-verifier/tooling/diagnostics"
+          state="${XDG_STATE_HOME:-$HOME/.local/state}"
+          if [[ "$RUNNER_OS" == Windows ]]; then state="$LOCALAPPDATA"; fi
+          diagnostics="$state/Daecore/installation-verifier/tooling/diagnostics"
           if [ -d "$diagnostics" ]; then
             mkdir -p "$RUNNER_TEMP/release-profile"
             cp -r "$diagnostics" "$RUNNER_TEMP/release-profile/diagnostics"
@@ -80,7 +93,7 @@ jobs:
         with:
           # Publication reads the passing receipt by name in the selected CI run.
           # Keep each failed attempt's diagnostics even when a retry succeeds.
-          name: ${{ job.status == 'success' && 'release-profile-receipt' || format('release-profile-failure-{0}', github.run_attempt) }}
+          name: ${{ job.status == 'success' && 'release-profile-receipt' || format('release-profile-failure-{0}', github.run_attempt) }}-${{ matrix.os }}
           overwrite: true
           path: ${{ runner.temp }}/release-profile/
           if-no-files-found: error

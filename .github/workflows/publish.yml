@@ -7,7 +7,7 @@ name: publish
 #     custody bundle once and keeps it for 90 days, runs release-checks.yml,
 #     which installs the attested wheel on every supported operating system and
 #     Python version with that core and which every push runs too, checks the
-#     files against the passing Windows release-profile receipt from CI, uploads
+#     files against all three passing release-profile receipts from CI, uploads
 #     the bundle to TestPyPI under the `testpypi` environment, reads every file
 #     back and compares its bytes, and only then records a receipt of what it
 #     proved;
@@ -192,16 +192,16 @@ jobs:
         with:
           name: locked-core-wheels
           path: core-record
-      - name: Download the installed verifier receipt from the passing CI run
+      - name: Download the installed verifier receipts from the passing CI run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           github-token: ${{ github.token }}
           run-id: ${{ needs.gate.outputs.run-id }}
-          name: release-profile-receipt
+          pattern: release-profile-receipt-*
           path: ci-verifier
       - name: The tagged files match the installation that passed CI
         run: >-
-          python scripts/release_run.py verify-profile --receipt ci-verifier/release-receipt.json
+          python scripts/release_run.py verify-profile --receipts ci-verifier
           --sha "$GITHUB_SHA" --dist dist/packages --core-dir core-record
       - name: Rehearse publication on TestPyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1

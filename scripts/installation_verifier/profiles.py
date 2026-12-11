@@ -25,6 +25,7 @@ RESTARTING_DAMAGE = "python-removed"
 RELAY_CONTINUITY_SCENARIOS = ("old_relay_reaches_the_new_daemon", "old_relay_starts_the_new_daemon")
 #: Owed when the run uses an isolated keychain on a disposable Mac.
 MACOS_KEYCHAIN_SCENARIOS = ("macos_keychain_isolated", "macos_keychain_roundtrip", "macos_keychain_restored")
+LINUX_KEYRING_SCENARIO = "linux_keyring_roundtrip"
 #: Owed by a run whose profile maps a recall back to the memory it seeded:
 #: that search reads the relevance mapping measured for the installed runtime.
 RELEVANCE_MAPPING_SCENARIO = "qualified_relevance_mapping"
@@ -67,7 +68,7 @@ class Profile:
     worker_recovery: bool = False
 
     def required_scenarios(self, *, crash_at: str | None, macos_keychain: bool, accelerator: str,
-                           after_crash: str | None = None) -> tuple[str, ...]:
+                           after_crash: str | None = None, linux_keyring: bool = False) -> tuple[str, ...]:
         """Every scenario a run started with these options must record."""
         metal = accelerator == "metal"
         restarted = after_crash == RESTARTING_DAMAGE
@@ -76,6 +77,7 @@ class Profile:
             + ((INTERRUPTED_UPDATE_SCENARIO,) if crash_at else ())
             + ((DAMAGED_AFTER_CRASH_SCENARIO,) if after_crash else ())
             + (MACOS_KEYCHAIN_SCENARIOS if macos_keychain else ())
+            + ((LINUX_KEYRING_SCENARIO,) if linux_keyring else ())
             + (self.metal_scenarios if metal else ())
             + ((RELEVANCE_MAPPING_SCENARIO,) if self.relevance_mapping else ())
             + ((WORKER_RECOVERY_SCENARIO,) if self.worker_recovery and accelerator in WORKER_RECOVERY_LANES else ())

@@ -25,7 +25,8 @@ serve unchanged state. Its child environments are built from an allow-list
 rather than inherited, its state lives under one sentinel-marked root, and it
 blocks the operator's OS keychain. The explicit ``--macos-keychain`` lane is
 restricted to a disposable GitHub-hosted Mac and restores its sandbox preferences
-after using an owned keychain. Quick and update may otherwise use the explicit
+after using an owned keychain. The hosted Linux release run uses a private
+D-Bus session and an isolated GNOME keyring. Quick and update may use the explicit
 weak development fallback; release requires strong-key readback.
 """
 from __future__ import annotations
@@ -293,8 +294,11 @@ def _argument_parser() -> argparse.ArgumentParser:
         '--accelerator', choices=runtime_modes(), default='cpu',
         help='Expected mode for release or update qualification (default: cpu).',
     )
-    parser.add_argument('--macos-keychain', action='store_true',
-                        help='Use an isolated strong keychain on a disposable GitHub-hosted Mac.')
+    storage = parser.add_mutually_exclusive_group()
+    storage.add_argument('--macos-keychain', action='store_true',
+                         help='Use an isolated strong keychain on a disposable GitHub-hosted Mac.')
+    storage.add_argument('--linux-keyring', action='store_true',
+                         help='Use a private GNOME keyring for release on GitHub-hosted Linux under dbus-run-session.')
     parser.add_argument(
         '--repeats',
         type=_positive_int,
@@ -332,6 +336,12 @@ def _refuse_incoherent_options(parser, args, profile) -> None:
         from installation_verifier.keychain import require_disposable_mac
 
         require_disposable_mac()
+    if args.linux_keyring:
+        from installation_verifier.keychain import require_linux_session
+
+        if profile.name != profiles.RELEASE:
+            parser.error('--linux-keyring requires --profile release')
+        require_linux_session()
     baseline_profiles = profiles.choices('requires_baseline')
     if profile.requires_baseline and args.baseline_manifest is None:
         parser.error(f'--profile {profile.name} requires --baseline-manifest')
@@ -383,6 +393,7 @@ def _open_receipt(args, profile, box, tooling_root: Path, operator_roots: list[s
             crash_at=args.update_crash_at,
             after_crash=args.after_crash,
             macos_keychain=args.macos_keychain,
+            linux_keyring=args.linux_keyring,
             accelerator=args.accelerator,
         ),
         run_id=box.run_id,
@@ -452,6 +463,10 @@ def _admit_test_support(drive, test_launch: ExitStack, box, args) -> None:
         test_launch.callback(drive.macos_keychain.close)
         drive.record('macos_keychain_isolated', status=STATUS_PASSED,
                      detail='owned keychain is the exclusive sandbox default and search list')
+    if args.linux_keyring:
+        from installation_verifier.keychain import start_linux_keyring
+
+        drive.linux_keyring = start_linux_keyring(box.root, environment=drive.child_environment())
 
 
 def _record_environment_policy(receipt, args, profile, box, installer_runtime, leaked) -> None:
@@ -460,6 +475,8 @@ def _record_environment_policy(receipt, args, profile, box, installer_runtime, l
         key_storage=(
             'strong backend required; disposable macOS keychain'
             if args.macos_keychain else
+            'strong backend required; private Linux keyring'
+            if args.linux_keyring else
             'strong backend required; operator keychain blocked'
             if not profile.allow_weak_encryption
             else 'weak fallback allowed; operator keychain blocked'

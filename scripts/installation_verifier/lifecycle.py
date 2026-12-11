@@ -108,13 +108,17 @@ def exercise_quick(drive: runner.Runner) -> bool:
     return exact and routes_refused and memory_ok and doctor_completed
 
 
-def macos_keychain_roundtrip(drive: runner.Runner) -> None:
-    """On the keychain lane, prove the managed runtime reaches the native keychain before a daemon needs it.
+def keychain_roundtrip(drive: runner.Runner) -> None:
+    """Prove the managed runtime can store and remove a native credential.
 
     The launcher carries no keyring, so this waits for first setup to make the runtime. The synthetic
     credential never provisions a product key.
     """
-    if getattr(drive, 'macos_keychain', None) is None:
+    if getattr(drive, 'macos_keychain', None) is not None:
+        scenario = 'macos_keychain_roundtrip'
+    elif getattr(drive, 'linux_keyring', None) is not None:
+        scenario = profiles.LINUX_KEYRING_SCENARIO
+    else:
         return
     probe = (
         "import keyring, secrets\n"
@@ -125,10 +129,10 @@ def macos_keychain_roundtrip(drive: runner.Runner) -> None:
         "assert keyring.get_password(service, account) == value\n"
         "keyring.delete_password(service, account)\n"
         "assert keyring.get_password(service, account) is None\n"
-        "print('native macOS keychain roundtrip passed')\n"
+        "print('native keychain roundtrip passed')\n"
     )
     checked = drive.probe_python(probe, timeout=20)
-    drive.step('macos_keychain_roundtrip', checked,
+    drive.step(scenario, checked,
                proof='the managed runtime stored, read and removed an isolated native credential')
     if not checked.ok:
         raise RuntimeError('the managed runtime could not use the isolated native keychain')
@@ -144,7 +148,7 @@ def first_run_setup(drive: runner.Runner, expected_mode: str) -> bool:
         proof='full setup completed',
     )
     if install.ok:
-        macos_keychain_roundtrip(drive)
+        keychain_roundtrip(drive)
     else:
         # A setup that stops because the service did not become ready names no cause itself:
         # the service's boot log holds it. Keep what it says before the sandbox is removed.

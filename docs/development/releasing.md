@@ -142,9 +142,10 @@ version already on PyPI.
 ### 3. Rehearse Daecore
 
 Wait for the commit's `ci-gate` on `main`. For a Daecore release it includes
-the Windows [installed release checks](installed-verification.md#full-release-lifecycle).
-CI installs the package with the released core, exercises setup, use, update,
-backup, restore and uninstall, then keeps the passing receipt for 90 days.
+the [installed release checks](installed-verification.md#full-release-lifecycle)
+on Windows, macOS and Linux. Each machine installs the package with its released
+core, exercises setup, use, update, backup, restore and uninstall, then keeps
+its passing receipt for 90 days.
 
 Use the version's section of `CHANGELOG.md` as the notes:
 
@@ -155,7 +156,7 @@ gh release create v<version> --target <commit> --prerelease --title "Daecore <ve
 The `publish` run checks the gate again, then runs the install checks that
 every push runs, on the tagged build and with the core `core.lock` names, on
 each tested system and launcher Python version. It checks the wheel, source
-archive and Windows core against the hashes in that CI run's passing receipt
+archive and each system's core against the hashes in that CI run's three receipts
 before uploading to TestPyPI. Continue when the rehearsal succeeds.
 
 ### 4. Publish, core first
@@ -188,11 +189,12 @@ before uploading to TestPyPI. Continue when the rehearsal succeeds.
 - **A rehearsal failed after its build.** Re-run the failed jobs with
   `gh run rerun <run-id> --failed`; they reuse the same build. If the build
   itself is wrong, fix it and release the next version number.
-- **The Windows release profile failed on main.** Open the `tests` run's
-  `release-profile-failure-<attempt>` artifact. It holds the receipt and the
+- **A release profile failed on main.** Open the `tests` run's
+  `release-profile-failure-<attempt>-<runner>` artifact for the affected
+  system, such as `release-profile-failure-1-ubuntu-latest`. It holds the receipt and the
   failed commands' transcripts. Re-run failed jobs for a temporary download
   failure. For a Daecore defect, fix it and wait for the new commit to pass
-  before tagging. If the passing receipt expired, run the tests workflow
+  before tagging. If any passing receipt expired, run the tests workflow
   again on the release commit on `main` before rehearsing.
 - **A publication stopped partway.** Re-run it. Files PyPI already holds are
   checked against the rehearsed build and skipped, and the rest are uploaded.

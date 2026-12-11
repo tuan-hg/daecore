@@ -1,4 +1,4 @@
-"""Strong-key isolation on an explicitly selected disposable GitHub Mac.
+"""Strong-key isolation on explicitly selected disposable GitHub runners.
 
 keyring's macOS backend ignores its keychain-path setting. Keychain preferences
 follow HOME, so security commands and installed children must use the same
@@ -12,6 +12,37 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+
+
+def require_linux_session() -> str:
+    """The workflow starts a fresh bus with dbus-run-session for this verifier only."""
+    address = os.environ.get('DBUS_SESSION_BUS_ADDRESS', '')
+    if (sys.platform != 'linux' or os.environ.get('GITHUB_ACTIONS') != 'true'
+            or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted' or not address.startswith('unix:')):
+        raise RuntimeError('--linux-keyring requires a private D-Bus session on a GitHub-hosted Linux runner')
+    return address
+
+
+def start_linux_keyring(root: Path, *, environment: dict[str, str]) -> dict[str, str]:
+    """Unlock a fresh GNOME keyring. Its private session ends when the verifier exits."""
+    address = require_linux_session()
+    root = root.resolve(strict=True)
+    for variable in ('HOME', 'XDG_DATA_HOME'):
+        if not Path(environment[variable]).resolve().is_relative_to(root):
+            raise RuntimeError('keyring data must stay inside the sandbox')
+    runtime = root / 'keyring'
+    runtime.mkdir(mode=0o700)
+    session = {
+        'DBUS_SESSION_BUS_ADDRESS': address,
+        'XDG_RUNTIME_DIR': str(runtime),
+        'PYTHON_KEYRING_BACKEND': 'keyring.backends.SecretService.Keyring',
+    }
+    subprocess.run(
+        ['/usr/bin/gnome-keyring-daemon', '--unlock', '--components=secrets'],
+        input=secrets.token_hex(32).encode(), env={**environment, **session},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=True,
+    )
+    return session
 
 
 def require_disposable_mac() -> None:
