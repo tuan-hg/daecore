@@ -15,7 +15,8 @@ from daecore import file_probe
 from daecore.exception_text import SINCE_REVIEW
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
-from daecore.setup.merge.types import UNPLACED_ACTIONS, MergeAction, SetupError
+from daecore.setup.merge._publish import write_latest
+from daecore.setup.merge.types import UNPLACED_ACTIONS, MergeAction, MergePlan, SetupError
 
 from .hosts import validate_opencode_configuration
 from .plan import HostPlan, PlanItem
@@ -89,11 +90,10 @@ def apply_plans(
         for item in host_plan.items:
             action = item.merge_plan.action
             if action == MergeAction.NOOP:
-                stale = _preimage_mismatch(item)
-                if stale:
-                    report.outcomes.append(
-                        ApplyOutcome(item=item, status='failed', error=stale)
-                    )
+                try:
+                    write_latest(_settle(item, None))
+                except SetupError as exc:
+                    report.outcomes.append(ApplyOutcome(item=item, status='failed', error=str(exc)))
                     continue
                 report.outcomes.append(ApplyOutcome(item=item, status='noop'))
                 continue
@@ -129,29 +129,20 @@ def apply_plans(
                         )
                     )
                     continue
-            stale = _preimage_mismatch(item)
-            if stale:
-                report.outcomes.append(
-                    ApplyOutcome(item=item, status='failed', error=stale)
-                )
-                continue
+            # CUSTOMIZED is deliberately non-writable when an engine is
+            # called directly: the plan alone does not prove that an
+            # operator approved replacing their edits. Reaching this
+            # branch with ``skip_customized=False`` is that approval.
+            # Hand the engine an action-effective copy instead of
+            # weakening its direct-call safety boundary or claiming a
+            # write after a whole-file engine correctly did nothing.
+            approved_plan = (
+                replace(item.merge_plan, action=MergeAction.STALE_REFRESH)
+                if action is MergeAction.CUSTOMIZED
+                else item.merge_plan
+            )
             try:
-                _ensure_writable(item.target_path)
-                # CUSTOMIZED is deliberately non-writable when an engine is
-                # called directly: the plan alone does not prove that an
-                # operator approved replacing their edits. Reaching this
-                # branch with ``skip_customized=False`` is that approval.
-                # Hand the engine an action-effective copy instead of
-                # weakening its direct-call safety boundary or claiming a
-                # write after a whole-file engine correctly did nothing.
-                approved_plan = (
-                    replace(item.merge_plan, action=MergeAction.STALE_REFRESH)
-                    if action is MergeAction.CUSTOMIZED
-                    else item.merge_plan
-                )
-                item.engine.apply(
-                    item.target_path, approved_plan, preimage=item.expected_content_hash,
-                )
+                write_latest(_settle(item, approved_plan))
                 report.outcomes.append(ApplyOutcome(item=item, status='written'))
             except SetupError as exc:
                 report.outcomes.append(
@@ -197,6 +188,22 @@ def validate_plan_preimages(
             if mismatch:
                 return f'{item.target_path}: {mismatch}'
     return None
+
+
+def _settle(item: PlanItem, plan: MergePlan | None):
+    """The target must still hold the bytes the review read; then ``plan``, if any, is written over them."""
+    def settle():
+        stale = _preimage_mismatch(item)
+        if stale:
+            raise SetupError(stale)
+        if plan is None:
+            return None
+
+        def write() -> None:
+            _ensure_writable(item.target_path)
+            item.engine.apply(item.target_path, plan, preimage=item.expected_content_hash)
+        return write
+    return settle
 
 
 def _preimage_mismatch(item: PlanItem) -> str | None:

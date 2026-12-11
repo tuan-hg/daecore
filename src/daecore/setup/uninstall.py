@@ -48,6 +48,7 @@ from daecore.operation_files import PreimageChanged, require_preimage
 from daecore.paths import home
 from daecore.sentinel.header import parse_header_ownership
 from daecore.sentinel.types import SentinelKey
+from daecore.setup.merge._publish import StaleTarget, write_latest
 from daecore.setup.merge.json_patch import (
     SETUP_CONTENT_HASH_KEY,
     SETUP_HASH_BASIS_KEY,
@@ -463,6 +464,22 @@ def validate_uninstall_plan(items: list[UninstallItem]) -> list[UninstallReport]
     return failures
 
 
+def _publish_removal(item: UninstallItem) -> None:
+    """Remove Daecore's content from one target over exactly the bytes its plan read."""
+    try:
+        if item.unlink:
+            if 'shared.skill.daecore-management@1' in item.sentinels:
+                from daecore.setup.merge.skill_file import validate_skill_path
+
+                validate_skill_path(item.target_path)
+            require_preimage(item.target_path, item.preimage_hash)
+            item.target_path.unlink()
+        else:
+            publish_bytes(item.target_path, item.payload, replaces=item.preimage_hash)
+    except PreimageChanged as exc:
+        raise StaleTarget(exc.subject) from exc
+
+
 def _apply_one(item: UninstallItem, *, dry_run: bool) -> UninstallReport:
     if item.planned_status != 'removed':
         return UninstallReport(
@@ -476,25 +493,17 @@ def _apply_one(item: UninstallItem, *, dry_run: bool) -> UninstallReport:
             status='removed',
             detail=f'dry-run: would {item.planned_detail}',
         )
+    if not item.unlink and item.payload is None:
+        return UninstallReport(
+            item=item,
+            status='error',
+            detail='could not publish the approved uninstall payload',
+        )
     # Validation ran for the whole plan before the first write; each write
     # compares its own target again so a save made since then is kept.
     try:
-        if item.unlink:
-            if 'shared.skill.daecore-management@1' in item.sentinels:
-                from daecore.setup.merge.skill_file import validate_skill_path
-
-                validate_skill_path(item.target_path)
-            require_preimage(item.target_path, item.preimage_hash)
-            item.target_path.unlink()
-        elif item.payload is None:
-            return UninstallReport(
-                item=item,
-                status='error',
-                detail='could not publish the approved uninstall payload',
-            )
-        else:
-            publish_bytes(item.target_path, item.payload, replaces=item.preimage_hash)
-    except PreimageChanged as exc:
+        write_latest(lambda: lambda: _publish_removal(item))
+    except StaleTarget as exc:
         return UninstallReport(
             item=item,
             status='error',

@@ -31,6 +31,7 @@ from __future__ import annotations
 import difflib
 import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
 
 from daecore._atomic_file import publish_bytes
@@ -38,6 +39,36 @@ from daecore.exception_text import SINCE_REVIEW
 from daecore.operation_files import PreimageChanged, require_preimage
 
 from .types import SetupError
+
+
+class StaleTarget(SetupError):
+    """A write lost its file to another program: the file no longer holds the bytes it was planned over."""
+
+    def __init__(self, subject: str) -> None:
+        super().__init__(f'it was {SINCE_REVIEW[subject]}')
+        self.subject = subject
+
+
+def write_latest(settle: Callable[[], Callable[[], None] | None], *, attempts: int = 1) -> bool:
+    """Write one planned change to a file; ``False`` when nothing needed writing.
+
+    ``settle`` reads the file, checks that the change still applies to what it read, and returns a
+    write that publishes only over exactly those bytes, or ``None`` when nothing needs writing. A
+    write that loses the file to another program raises ``StaleTarget``; with ``attempts`` above one,
+    the change is settled again on the newer bytes, and the last loss is raised when none are left.
+    """
+    for remaining in reversed(range(attempts)):
+        write = settle()
+        if write is None:
+            return False
+        try:
+            write()
+        except StaleTarget:
+            if not remaining:
+                raise
+        else:
+            return True
+    raise ValueError('a write needs at least one attempt')
 
 
 def render_diff(before: str, after: str) -> str:
@@ -90,8 +121,8 @@ def remove_file(path: Path, *, preimage: str) -> None:
     path.unlink()
 
 
-def _stale(subject: str) -> SetupError:
-    return SetupError(f'it was {SINCE_REVIEW[subject]}')
+def _stale(subject: str) -> StaleTarget:
+    return StaleTarget(subject)
 
 
-__all__ = ['publish_text', 'remove_file', 'render_diff']
+__all__ = ['StaleTarget', 'publish_text', 'remove_file', 'render_diff', 'write_latest']
