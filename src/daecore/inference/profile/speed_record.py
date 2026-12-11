@@ -20,7 +20,7 @@ _FORMAT = 1
 # compared, so the route already serving stays. refused: the GPU could not run the models on this driver, so the
 # CPU serves.
 _KEPT_BY_OUTCOME = {'gpu': ('gpu',), 'cpu': ('cpu',), 'unstable': ('gpu', 'cpu'), 'refused': ('cpu',)}
-# Searches this many times slower than the timing predicted ask for a new timing.
+# Report substantial drift on the same route; it says nothing about the other device.
 _SLOWER_THAN_PREDICTED = 2.0
 
 
@@ -41,6 +41,13 @@ class SpeedCheck:
     reranker: dict | None = None
     embedder: dict | None = None
     stale: bool = False
+
+    def pace_note(self, live_pace: float | None) -> str | None:
+        """Compare warm live batches with setup on the same route."""
+        predicted = (self.reranker or {}).get(f'{self.kept}_pace')
+        if live_pace and predicted and live_pace > _SLOWER_THAN_PREDICTED * predicted:
+            return f'Live {self.kept.upper()} reranking takes {live_pace / predicted:.1f} times as long as setup measured'
+        return None
 
     def describes(self, profile, hardware) -> bool:
         """Whether this result was measured for ``profile`` on the adapter, driver and runtime in use now.
@@ -113,14 +120,12 @@ def mark_speed_check_stale(home: Path | None = None) -> None:
         write_speed_check(replace(check, stale=True), home)
 
 
-def gpu_recheck_due(record, check: SpeedCheck | None, *, adapter: str | None = None, driver: str | None = None,
-                    live_pace: float | None = None) -> str | None:
+def gpu_recheck_due(record, check: SpeedCheck | None, *, adapter: str | None = None, driver: str | None = None) -> str | None:
     """Why automatic acceleration should time the GPU again, or ``None`` when it need not.
 
     ``record`` is the installation's accelerator record and ``check`` the stored timing. Status, Doctor
     and an update show the reason with the re-check command; none of them times anything. An
-    ``adapter`` or ``driver`` the caller could not read is unknown, not a change; ``live_pace`` is the
-    serving reranker's recent pace against its reference time.
+    ``adapter`` or ``driver`` the caller could not read is unknown, not a change.
     """
     if record is None or record.requested_mode != 'auto':
         return None
@@ -138,9 +143,6 @@ def gpu_recheck_due(record, check: SpeedCheck | None, *, adapter: str | None = N
         return 'the GPU route serving now is not the one setup timed'
     if check.outcome == 'unstable':
         return 'the last timing could not compare the GPU with the CPU'
-    predicted = (check.reranker or {}).get(f'{check.kept}_pace')
-    if live_pace and predicted and live_pace > _SLOWER_THAN_PREDICTED * predicted:
-        return f'searches run {live_pace / predicted:.1f} times slower than the timing predicted'
     return None
 
 

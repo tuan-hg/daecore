@@ -650,7 +650,7 @@ IRIS, DRIVER = 'Intel(R) Iris(R) Xe Graphics', '32.0.101.7095'
     (None, None),
     ({'driver': DRIVER, 'pace': 1.2}, None),
     ({'driver': '33.0.101.1000', 'pace': 1.2}, "the GPU, its driver or Daecore's GPU runtime changed since the last timing"),
-    ({'driver': DRIVER, 'pace': 2.5}, 'searches run 2.3 times slower than the timing predicted'),
+    ({'driver': DRIVER, 'pace': 2.5}, None),
 ])
 def test_status_shows_why_auto_kept_the_cpu_and_when_to_time_again(tmp_path, monkeypatch, capsys, seen, expected_due):
     from daecore.cli.commands.status import render_status
@@ -675,13 +675,17 @@ def test_status_shows_why_auto_kept_the_cpu_and_when_to_time_again(tmp_path, mon
 
     snapshot = build_status_snapshot(requested_root=tmp_path)
 
+    slowdown = 'Live CPU reranking takes 2.3 times as long as setup measured' if seen and seen['pace'] == 2.5 else None
     assert snapshot.acceleration_check == {
+        'pace_note': slowdown,
         'outcome': 'cpu', 'kept': 'cpu', 'reason': reason, 'measured_at': '2026-12-10T09:00:00+00:00',
         'recheck_due': expected_due, 'fix': 'daecore setup --accelerator auto' if expected_due else None}
     render_status(snapshot)
     shown = capsys.readouterr().out
     assert f'CPU kept: {reason}' in shown
     assert ('fix: daecore setup --accelerator auto' in shown) is bool(expected_due)
+    if slowdown:
+        assert slowdown in shown and 'GPU timing out of date' not in shown
     if expected_due:
         assert f'GPU timing out of date: {expected_due}' in shown
 

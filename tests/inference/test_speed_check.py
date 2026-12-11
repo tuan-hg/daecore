@@ -156,7 +156,7 @@ def test_status_doctor_and_updates_ask_for_a_new_timing_only_when_the_last_one_n
     gpu_auto = SimpleNamespace(requested_mode='auto', mode='vulkan', active_profile='vulkan.r1')
     measured = replace(timed(laptop), reranker={'gpu_ms': 500.0, 'cpu_ms': 300.0, 'gpu_pace': 1.4, 'cpu_pace': 1.1})
     due = gpu_recheck_due
-    assert due(cpu_auto, measured, adapter=IRIS, driver=laptop.gpu_driver, live_pace=1.2) is None
+    assert due(cpu_auto, measured, adapter=IRIS, driver=laptop.gpu_driver) is None
     assert cpu_timed_faster(cpu_auto, measured) and cpu_kept_by_timing(cpu_auto, measured)
     # A route the user chose is theirs: no timing applies to it.
     assert due(SimpleNamespace(requested_mode='cpu', mode='cpu'), measured, driver='33.0') is None
@@ -174,8 +174,8 @@ def test_status_doctor_and_updates_ask_for_a_new_timing_only_when_the_last_one_n
     assert due(cpu_auto, replace(measured, outcome='unstable')) == 'the last timing could not compare the GPU with the CPU'
     assert due(gpu_auto, measured) == 'the last timing kept the CPU, but the GPU serves'
     # Searches more than twice as slow as the CPU's timed pace.
-    assert due(cpu_auto, measured, live_pace=2.3) == 'searches run 2.1 times slower than the timing predicted'
-    assert due(cpu_auto, measured, live_pace=2.1) is None
+    assert measured.pace_note(2.3) == 'Live CPU reranking takes 2.1 times as long as setup measured'
+    assert measured.pace_note(2.1) is None
     # Only a CPU that won on speed counts as faster; a refused GPU still kept the CPU, for its driver.
     refused = replace(measured, outcome='refused')
     assert not cpu_timed_faster(cpu_auto, refused) and cpu_kept_by_timing(cpu_auto, refused)

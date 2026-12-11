@@ -267,6 +267,8 @@ def _acceleration_rows(check):
         rows.append(('', f"GPU timing out of date: {check['recheck_due']}"))
     elif check['outcome'] == 'refused':
         rows.append(('', 'update the GPU driver to try the GPU again'))
+    if check['pace_note']:
+        rows.append(('', check['pace_note']))
     if check['fix']:
         rows.append(('', f"fix: {check['fix']}"))
     return tuple(rows)

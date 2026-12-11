@@ -9,7 +9,7 @@ from typing import Any
 from daecore import exception_text, file_probe
 from daecore.artifact_observation import ARTIFACT_TIMES
 
-STATUS_SCHEMA_VERSION = 26
+STATUS_SCHEMA_VERSION = 27
 
 # The instants in the daemon's watcher snapshot, as key paths for ``time_utils.shown_times``: status
 # carries the snapshot as ``live_updates``, and sources and sync as ``watcher``.
@@ -242,12 +242,13 @@ def _acceleration_check(daemon: DaemonStatus) -> dict[str, Any] | None:
         return None
     check = profile.load_speed_check()
     pace = ((daemon.models or {}).get('reranker') or {}).get('pace')
-    due = profile.gpu_recheck_due(record, check, adapter=daemon.device, driver=daemon.driver, live_pace=pace)
+    due = profile.gpu_recheck_due(record, check, adapter=daemon.device, driver=daemon.driver)
     if check is None and due is None:
         return None
     return {'outcome': check and check.outcome, 'kept': check and check.kept, 'reason': check and check.reason,
             'measured_at': check and check.measured_at, 'recheck_due': due,
-            'fix': ACCELERATOR_RECHECK_COMMAND if due or (check and check.outcome == 'refused') else None}
+            'pace_note': check.pace_note(pace) if check and not due else None,
+            'fix': ACCELERATOR_RECHECK_COMMAND if due else None}
 
 
 def _last_update(operations: dict) -> dict[str, Any] | None:

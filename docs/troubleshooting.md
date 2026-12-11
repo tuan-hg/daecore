@@ -240,9 +240,10 @@ and reason below **compute**.
   such as a new Linux graphics stack, choose the route by name, as below.
 - **GPU timing out of date**, in status, Doctor or an update, means the GPU,
   its driver or Daecore's GPU runtime changed since the timing, the timing did
-  not finish, or searches run much slower than it predicted. Run
+  not finish, or a different route is now serving. Run
   `daecore setup --accelerator auto` to time the GPU again. An update never
-  switches between the GPU and the CPU.
+  switches between the GPU and the CPU. Status reports when live reranking takes
+  longer than setup measured. That observation alone does not call for re-timing.
 - To choose the route yourself, run
   `daecore setup --accelerator <cuda|vulkan|metal|cpu>`. Setup keeps that
   choice and does not time it.
