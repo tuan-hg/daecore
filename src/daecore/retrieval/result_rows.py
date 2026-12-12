@@ -37,15 +37,19 @@ class SearchResultRows:
 
     def _provenance_page(self, atom_id, selected):
         """Choose at most eight eligible references, retaining a shared corpus copy."""
+        limit = 8
         references = self.conn.execute(
             'SELECT c.id, c.memory_id FROM search_occurrences c '
             f'WHERE c.atom_id=? AND ({selected.sql}) '
             "ORDER BY CASE WHEN c.memory_id GLOB 'mem_*' THEN 0 "
-            'WHEN c.memory_id IS NOT NULL THEN 1 ELSE 2 END, c.id LIMIT 8',
+            f'WHEN c.memory_id IS NOT NULL THEN 1 ELSE 2 END, c.id LIMIT {limit}',
             (int(atom_id), *selected.parameters),
         ).fetchall()
         if not references:
             raise RuntimeError('ranked search text has no eligible canonical occurrence')
+        # A short page contains every eligible copy, including any file citation.
+        if len(references) < limit:
+            return atom_id, [row['id'] for row in references], len(references)
         if references[0]['memory_id'] is not None and not any(row['memory_id'] is None for row in references):
             corpus_reference = self.conn.execute(
                 'SELECT c.id, c.memory_id FROM search_occurrences c '
@@ -55,7 +59,7 @@ class SearchResultRows:
             if corpus_reference is not None:
                 # Presentation of one shared text retains both authorities.
                 # This changes references only, never candidates or rank.
-                references = [*references[:7], corpus_reference]
+                references[-1] = corpus_reference
         count = int(self.conn.execute(
             'SELECT count(*) FROM search_occurrences c '
             f'WHERE c.atom_id=? AND ({selected.sql})', (int(atom_id), *selected.parameters),

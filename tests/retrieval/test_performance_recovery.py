@@ -143,6 +143,9 @@ def test_canonical_provenance_is_hydrated_in_bounded_batches(native_text_searche
     assert all(row['provenance_count'] == len(row['provenance']) == 1 for row in rows[:-1])
     metadata_reads = [sql for sql in statements if sql.startswith('SELECT c.rowid AS chunk_rowid, c.*')]
     assert len(metadata_reads) == (size + 63) // 64
+    # Only the passage with thirteen copies needs a count and a search for other files.
+    occurrence_reads = [sql for sql in statements if 'FROM search_occurrences c' in sql]
+    assert len(occurrence_reads) <= size + 2
 
 
 @pytest.mark.parametrize('logical,expected', [(4, 1), (16, 4)])
