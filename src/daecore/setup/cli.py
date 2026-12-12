@@ -128,6 +128,8 @@ def run(args) -> int:
 
         return print_guide()
     if args.accelerator:
+        if _uninstall_state(check=False) is None:
+            return 1
         from daecore.config import load_authority, resolve_setting
         from daecore.daemon.profile_setup import configure_accelerator
         from daecore.inference.memory_budget import pin_gpu_reserve_mb
@@ -165,20 +167,21 @@ def run(args) -> int:
 
 
 
-def _run(opts: CliOptions, *, flow=None) -> int:
+def _uninstall_state(*, check: bool, flow=None) -> bool | None:
+    """None refuses a write or an unfinished uninstall. Only inspection may report a completed block."""
     from daecore.daemon.uninstall_transaction import (
         RecoveryStatus,
         inspect_uninstall_transaction,
         recover_uninstall_transaction,
     )
 
-    if opts.check:
+    if check:
         recovery = inspect_uninstall_transaction()
     else:
         recovery = recover_uninstall_transaction()
     # The check only reads, so a finished uninstall's block does not stop it; the check names the block
     # first, so a planning failure below still leaves it on screen.
-    blocked = opts.check and recovery.status is RecoveryStatus.UNINSTALLED
+    blocked = check and recovery.status is RecoveryStatus.UNINSTALLED
     if blocked:
         from daecore.relay_support.startup import refusal_sentence
 
@@ -201,7 +204,7 @@ def _run(opts: CliOptions, *, flow=None) -> int:
         )
         if flow is not None:
             flow.finish('failed', detail='uninstall state still requires recovery')
-        return 1
+        return None
     if (
         recovery.applied
         and recovery.status is RecoveryStatus.ROLLED_BACK
@@ -213,6 +216,13 @@ def _run(opts: CliOptions, *, flow=None) -> int:
             persistent=True,
             stream=sys.stdout,
         )
+    return blocked
+
+
+def _run(opts: CliOptions, *, flow=None) -> int:
+    blocked = _uninstall_state(check=opts.check, flow=flow)
+    if blocked is None:
+        return 1
     resolved = resolve_setup_plan(opts, flow=flow)
     if isinstance(resolved, int):
         return resolved

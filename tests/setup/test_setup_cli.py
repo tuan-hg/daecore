@@ -272,6 +272,16 @@ def test_owned_check_ignores_unwired_hosts_then_reports_drift_once_owned(
     assert wired.claude_rule.read_bytes() == edited
 
 
+def test_accelerator_cannot_bypass_completed_uninstall(wired, capsys, monkeypatch):
+    from tests.setup.test_install_liveness import finished_uninstall
+
+    finished_uninstall()
+    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator',
+                        lambda *_: pytest.fail('accelerator change reached behind uninstall'))
+    assert cli.run(cli.parse_args(['--accelerator', 'cpu'])) == 1
+    assert 'run `daecore setup`' in capsys.readouterr().err
+
+
 def test_check_behind_an_uninstall_names_the_block_and_full_setup_as_the_fix(wired, capsys):
     """After a keep-memory uninstall the read-only check still lists the agent files, says Daecore cannot
     start, and gives full setup as the one fix: a refresh would be refused while the block stands."""
