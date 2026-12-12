@@ -298,13 +298,16 @@ def _render_search(response, *, verbose: bool) -> None:
         prefixes = request.get('id_prefix') or tuple(_PREFIX_KINDS)
         ranking_info = response.ranking or {}
         pipeline, state = ranking_info.get('pipeline'), ranking_info.get('reranker_state')
+        ranking = _PIPELINES.get(pipeline, str(pipeline or 'unknown'))
+        if pipeline == 'lexical_fallback' and state in {'served', 'partial'}:
+            ranking = 'keywords, then reranked'
         term.panel(
             'Search details',
             [
                 ('workspaces', ', '.join(request['workspaces']) if isinstance(request.get('workspaces'), list)
                  else str(request.get('workspaces'))),
                 ('kinds', ', '.join(_PREFIX_KINDS.get(prefix, prefix) for prefix in prefixes)),
-                ('ranking', _PIPELINES.get(pipeline, str(pipeline or 'unknown'))),
+                ('ranking', ranking),
                 ('reranker', _RERANKER_STATES.get(state, str(state or 'unknown'))),
                 ('index generation', str(ranking_info.get('generation') or 'none')),
                 ('ranking identity', str(ranking_info.get('identity') or 'unknown')),

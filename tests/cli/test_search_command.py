@@ -782,6 +782,18 @@ def test_every_notice_search_can_send_reads_as_plain_words(monkeypatch, capsys, 
     assert not [word for word in ('channel', 'health', 'browse', 'fusion', 'lexical', 'agent text') if word in err]
 
 
+def test_verbose_search_distinguishes_keyword_candidates_from_their_final_ranking(monkeypatch, capsys):
+    from dataclasses import replace
+
+    def execute(request, **_waits):
+        response = _search_response(request)
+        return replace(response, ranking={**response.ranking, 'reranker_state': 'served', 'pipeline': 'lexical_fallback'})
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    assert cmd_search(_args(verbose=True)) == 0
+    assert 'keywords, then reranked' in capsys.readouterr().out
+
+
 @pytest.mark.parametrize('verbose', [False, True])
 def test_a_failed_reranker_is_told_once(monkeypatch, capsys, verbose):
     """The failed reranker leaves its cards unestimated and in search order: one row says so, with its cause
