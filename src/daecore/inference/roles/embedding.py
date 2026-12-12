@@ -8,6 +8,7 @@ import uuid
 import weakref
 from itertools import islice
 from pathlib import Path
+from typing import NamedTuple
 
 from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.text.custom_text_embedding import CustomTextEmbedding
@@ -26,6 +27,16 @@ from daecore.inference.role_health import ROLE_HEALTH, session_identity
 from daecore.inference.sequence_budget import QueryWindowExceeded
 from daecore.inference.sessions.locked_session import LockedSession
 from daecore.tokenizer_assets import query_tokenizer_for_bundle
+
+
+def _padded_width(length, padding):
+    multiple = padding['pad_to_multiple_of'] or 1
+    return ((padding['length'] or length) + multiple - 1) // multiple * multiple
+
+
+class _InputRow(NamedTuple):
+    ids: list[int]
+    attention_mask: list[int]
 
 
 class _RoleEncoder(CustomTextEmbedding):
@@ -62,7 +73,19 @@ class _RoleEncoder(CustomTextEmbedding):
         self.tokenizer, self._query = tokenizer, query
         self.special_token_to_id = special_token_to_id
 
-    def tokenize(self, documents, *, input_role="passage", **kwargs):
+    def tokenize(self, documents, *, input_role="passage", prepared=None, **kwargs):
+        if prepared is not None:
+            # The planner encoded a whole window. FastEmbed needs only the
+            # padding for this group, which may shrink again after a refusal.
+            rows, longest = prepared
+            padding = self._query[1]
+            if not padding:
+                return rows
+            width = _padded_width(longest, padding)
+            if width == len(rows[0]):
+                return rows
+            keep = slice(len(rows[0]) - width, None) if padding['direction'] == 'left' else slice(width)
+            return [_InputRow(row.ids[keep], row.attention_mask[keep]) for row in rows]
         if input_role == "passage":
             return self.tokenizer.encode_batch([self.input_spec.document_prefix + text for text in documents])
         if input_role != "query":
@@ -76,9 +99,7 @@ class _RoleEncoder(CustomTextEmbedding):
                 raise QueryWindowExceeded(model='embedder', tokens=len(item), limit=window)
             encodings.append(item)
         if padding and encodings:
-            length = padding['length'] or max(map(len, encodings))
-            multiple = padding['pad_to_multiple_of'] or 1
-            length = ((length + multiple - 1) // multiple) * multiple
+            length = _padded_width(max(map(len, encodings)), padding)
             for item in encodings:
                 item.pad(length, direction=padding['direction'], pad_id=padding['pad_id'],
                          pad_type_id=padding['pad_type_id'], pad_token=padding['pad_token'])
@@ -257,6 +278,7 @@ class ManagedTextEmbedding:
                                     batch_size=len(group),
                                     parallel=None,
                                     input_role=input_role,
+                                    prepared=([encodings[i] for i in group], lengths[group[0]]),
                                 )
                             )
                     except Exception as exc:

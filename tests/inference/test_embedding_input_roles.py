@@ -114,6 +114,58 @@ def test_role_inputs_include_prefix_and_special_tokens_in_total_budget(embedding
     np.testing.assert_array_equal(list(embedding.embed([text])), [[37.0]])
 
 
+@pytest.mark.parametrize('direction,multiple', [('right', None), ('left', 4)])
+@pytest.mark.parametrize('role', ['passage', 'query'])
+@pytest.mark.parametrize('embedding', [(8, 8)], indirect=True)
+def test_retry_uses_each_text_once_and_preserves_the_smaller_batches(embedding, role, direction, multiple, monkeypatch):
+    from tests.inference._batch_support import warm_background_holds
+
+    encoder = embedding.model
+    tokenizer = encoder.tokenizer
+    tokenizer.enable_padding(direction=direction, pad_id=6, pad_to_multiple_of=multiple)
+    query, _ = encoder._query
+    encoder._query = query, tokenizer.padding
+    texts = ['x', 'x x x x x', '', 'x x x']
+    if role == 'passage':
+        texts[1] += ' x' * 10  # The longest passage is truncated before the retry.
+    groups = [[texts[i] for i in indexes] for indexes in ((1, 3, 0, 2), (1, 3), (0, 2))]
+    expected = [encoder.tokenize(group, input_role=role) for group in groups]
+    calls, attempted = [], []
+
+    class Counted:
+        def encode_batch(self, values):
+            calls.extend(values)
+            return tokenizer.encode_batch(values)
+
+        def encode(self, value):
+            calls.append(value)
+            return query.encode(value)
+
+        def __getattr__(self, name):
+            return getattr(tokenizer, name)
+
+    monkeypatch.setattr(encoder, 'tokenizer', Counted())
+    monkeypatch.setattr(encoder, '_query', (Counted(), tokenizer.padding))
+    run = encoder.model.run
+
+    def observe(names, feeds, *args, **kwargs):
+        attempted.append(feeds)
+        if len(attempted) == 1:
+            raise RuntimeError('out of memory')
+        return run(names, feeds, *args, **kwargs)
+
+    monkeypatch.setattr(encoder.model, 'run', observe)
+    warm_background_holds(embedding._geometry)
+    result = list(embedding.embed(texts, batch_size=4, input_role=role))
+    assert len(attempted) == len(expected)
+    for feeds, rows in zip(attempted, expected, strict=True):
+        np.testing.assert_array_equal(feeds['input_ids'], [row.ids for row in rows])
+        np.testing.assert_array_equal(feeds['attention_mask'], [row.attention_mask for row in rows])
+    assert [row[0] for row in result] == [sum(expected[n][i].ids) for n, i in ((2, 0), (1, 0), (2, 1), (1, 1))]
+    prefix = embedding.input_spec.document_prefix if role == 'passage' else embedding.input_spec.query_prefix
+    assert calls == [prefix + text for text in texts]
+
+
 def test_concurrent_query_and_passage_calls_share_session_without_tokenizer_mutation(embedding):
     session = embedding.model.model
     roles = ['query', 'passage'] * 20
