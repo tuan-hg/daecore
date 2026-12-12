@@ -717,7 +717,8 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
           embed: file_ingest.Embed, now: datetime, history=None,
           on_turn: Callable[[str, str], None] | None = None,
           checkpoint: Callable[[], None] = lambda: None, run: file_ingest.FileRun | None = None,
-          watch: SettleWatch = _UNWATCHED, first_file: str | None = None) -> dict[str, int]:
+          watch: SettleWatch = _UNWATCHED, first_file: str | None = None,
+          can_prepare: Callable[[], bool] | None = None) -> dict[str, int]:
     """Give due reads, then withdrawals, their turns in path order, returning a count per action.
 
     Read the pending keys one page at a time and recheck each key before its turn. A mark behind the
@@ -755,9 +756,10 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
                 yield pages.next_page(conn, workspace_id, at) or ()
 
         for keys in batches():
-            for key in keys:
+            for position, key in enumerate(keys):
                 watch.turn(key)
-                outcome = turns.take(key)
+                following = keys[position + 1] if can_prepare and position + 1 < len(keys) else None
+                outcome = turns.take(key, following=following, can_prepare=can_prepare)
                 watch.turned(key, outcome)
                 if outcome == 'policy':
                     return dict(done)
@@ -895,11 +897,52 @@ class _Turns:
         self.confirmation_owed = False
         self.recorded_ignore = {path: digest for path, _in_tree, digest in json.loads(recorded.ignore_files)}
 
-    def take(self, key: str) -> str | None:
+    def take(self, key: str, *, following=None, can_prepare=None) -> str | None:
         """Run just this file if its mark is runnable now. A changed ignore policy stops this workspace."""
+        choice = self._select(key)
+        if choice == 'policy':
+            _commit(self.conn, lambda: file_ledger.write_workspace(self.conn, replace(
+                file_ledger.read_workspace(self.conn, self.workspace_id), policy_owed=self.policy_sha256)))
+        if choice == 'confirm':
+            return self._confirm(key)
+        if not isinstance(choice, tuple):
+            return choice
+
+        failure = None
+
+        def prepare(geometry):
+            nonlocal failure
+            try:
+                if can_prepare():
+                    upcoming = self._select(following, preparing_after=choice[0])
+                    if isinstance(upcoming, tuple) and upcoming[1] is not None:
+                        row, source = upcoming
+                        self.run.prepare_text(self.config, source, self.root / row.source_path, row.source_path,
+                                              geometry, self.ignore_rules)
+            except Exception as exc:  # noqa: BLE001 - raise outside the current file's failure handler
+                failure = exc
+
+        result = self._apply(*choice, prepare_next=prepare if following is not None else None)
+        if failure is not None:
+            raise failure
+        return result
+
+    def _select(
+        self, key: str, *, preparing_after: LedgerFile | None = None,
+    ) -> tuple[LedgerFile, SourceConfig | None] | str | None:
+        """Decide ownership without advancing the ledger. A prepared file is selected again at its turn."""
         row = file_ledger.read_file(self.conn, self.workspace_id, key, due_at=ledger_rows.ledger_time(self.now))
         if row is None:
             return None
+        if preparing_after is not None:
+            if row.pending != 'read' or row.verdict is not None:
+                return None
+            # Discovery caches a folder's ignore files on first use. Leave that first look
+            # to the actual turn so an edit during the preceding read is still observed.
+            if row.lane == 'discovered' and (
+                    preparing_after.lane != 'discovered'
+                    or key.rpartition('/')[0] != preparing_after.source_path.rpartition('/')[0]):
+                return None
         if _awaits_membership(key, row, self.workspace):
             return 'unexamined'
         path = self.root / row.source_path
@@ -914,33 +957,31 @@ class _Turns:
             return 'unexamined'
         if renamed:
             # A rename after the read was marked still needs a look to enroll the new spelling.
-            return self._apply(row, None) if proven_loss else self._confirm(row)
+            return (row, None) if proven_loss else 'confirm'
         if info is None:
             # A loss a look proved, with its guards, leaves; one only this turn saw leaves when it is isolated.
-            return self._apply(row, None) if row.pending == 'withdraw' or self._isolated(row) else self._confirm(row)
+            return (row, None) if row.pending == 'withdraw' or self._isolated(row) else 'confirm'
         if row.lane == 'discovered':
             if None not in self.sources or not stat.S_ISREG(info.st_mode):
-                return self._apply(row, None)
+                return row, None
             return self._discovered(row, path)
         if eligibility.file_exclusion(info):
-            return self._apply(row, None)
+            return row, None
         declaration = self.sources.get(row.source_name)
         if row.selected_as is not None and declaration is not None and eligibility.selected_by(
                 declaration.path, declaration.files, self.root, row.selected_as, path):
-            return self._apply(row, declaration)
+            return row, declaration
         # Its owner no longer reaches it by the path recorded for it: only a complete look proves it lost.
-        return self._apply(row, None) if row.pending == 'withdraw' else self._confirm(row)
+        return (row, None) if row.pending == 'withdraw' else 'confirm'
 
-    def _discovered(self, row: LedgerFile, path: Path) -> str:
+    def _discovered(self, row: LedgerFile, path: Path) -> tuple[LedgerFile, SourceConfig | None] | str:
         decision = eligibility.consider_discovered(self.root, path, ignore_rules=self.ignore_rules)
         if any(self.recorded_ignore.get(read, _UNRECORDED) != digest
                for read, _in_tree, digest in self.ignore_rules.ignore_files()):
-            _commit(self.conn, lambda: file_ledger.write_workspace(self.conn, replace(
-                file_ledger.read_workspace(self.conn, self.workspace_id), policy_owed=self.policy_sha256)))
             return 'policy'
         if isinstance(decision, eligibility.DiscoveredFile):
-            return self._apply(row, self.sources[None])
-        return self._apply(row, None) if decision.examined else 'unexamined'
+            return row, self.sources[None]
+        return (row, None) if decision.examined else 'unexamined'
 
     def _anchored(self, row: LedgerFile) -> bool:
         """Whether a file's absence proves it gone: the folder its owner takes it from is there now. The workspace's
@@ -986,9 +1027,9 @@ class _Turns:
                 return True
         return False
 
-    def _confirm(self, row: LedgerFile) -> str:
+    def _confirm(self, key: str) -> str:
         def mark_and_request():
-            file_ledger.mark(self.conn, self.workspace_id, {row.source_path: 'confirm'}, ledger_rows.ledger_time(self.now))
+            file_ledger.mark(self.conn, self.workspace_id, {key: 'confirm'}, ledger_rows.ledger_time(self.now))
             if not self.confirmation_owed:
                 record_sweep_owed(self.conn, self.workspace_id, 'losses that need a complete look', self.now)
 
@@ -996,12 +1037,12 @@ class _Turns:
         self.confirmation_owed = True
         return 'confirm'
 
-    def _apply(self, row: LedgerFile, source) -> str | None:
+    def _apply(self, row: LedgerFile, source, *, prepare_next) -> str | None:
         """Read the file under ``source``, or withdraw it when there is none."""
         result = file_ingest.ingest_file(self.config, source, self.root / row.source_path, conn=self.conn,
                                          embed=self.embed, now=self.now, history=self.history, run=self.run,
                                          checked_geometry=self.checked_geometry, watched_edit=self.watched_edit,
-                                         ignore_rules=self.ignore_rules)
+                                         ignore_rules=self.ignore_rules, prepare_next=prepare_next)
         if result.action == 'waiting':
             return None  # Leave this read queued without making the drain take another pass.
         if self.watched_edit and result.action == 'attempt' and result.row.next_attempt_at == result.row.attempted_at:
@@ -1024,7 +1065,8 @@ def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for:
                      sources: Mapping, policy_sha256: str, ignore_rules_for: Callable[[], object],
                      embed: file_ingest.Embed, now: datetime, rounds: int = SETTLE_ROUNDS,
                      history=None, checkpoint: Callable[[], None] = lambda: None, release_held: bool = False,
-                     predecessor: Predecessor | None = None, watch: SettleWatch = _UNWATCHED) -> SettleResult:
+                     predecessor: Predecessor | None = None, watch: SettleWatch = _UNWATCHED,
+                     can_prepare: Callable[[], bool] | None = None) -> SettleResult:
     """End an ordinary build: look at the workspace again and bring the candidate up to it, a bounded number of
     times.
 
@@ -1069,7 +1111,7 @@ def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for:
                 run.next_pass()
             completed = drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
                               ignore_rules=ignore_rules_for(), embed=embed, now=now, history=history,
-                              checkpoint=checkpoint, run=run, watch=watch)
+                              checkpoint=checkpoint, run=run, watch=watch, can_prepare=can_prepare)
             if not completed and reading_paused():
                 break  # Remaining native reads stay queued until the installation recovers.
             if owes_policy():
@@ -1108,7 +1150,7 @@ def settle_approved(config, conn, workspace_id: str, root: Path, survey, roster:
                     sources: Mapping, policy_sha256: str, ignore_rules, embed: file_ingest.Embed, now: datetime,
                     history=None, checkpoint: Callable[[], None] = lambda: None,
                     predecessor: Predecessor | None = None, watch: SettleWatch = _UNWATCHED,
-                    initial_add: bool = False) -> SweepResult | None:
+                    initial_add: bool = False, can_prepare: Callable[[], bool] | None = None) -> SweepResult | None:
     """End a setup or ``add`` build: bring the candidate to exactly the approved files, under the approved rules.
 
     ``survey`` is a fresh look at the workspace under the rules the approval was made with, and ``roster`` the files
@@ -1140,7 +1182,8 @@ def settle_approved(config, conn, workspace_id: str, root: Path, survey, roster:
         return result
     first = _first_file(approved) if initial_add and not resuming else None
     drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256, ignore_rules=ignore_rules,
-          embed=embed, now=now, history=history, checkpoint=checkpoint, watch=watch, first_file=first)
+          embed=embed, now=now, history=history, checkpoint=checkpoint, watch=watch, first_file=first,
+          can_prepare=can_prepare)
     partial = first and _has_passages(conn, workspace_id) and file_ledger.first_queued_read(
         conn, workspace_id, ledger_rows.ledger_time(now))
     owe_sweep(conn, workspace_id, file_ledger.INITIAL_INDEXING if partial else 'files the approval did not list', now)

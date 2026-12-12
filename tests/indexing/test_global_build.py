@@ -992,6 +992,9 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
             self.before_calls += 1
             return self.max_batch
 
+        def can_prepare_next(self):
+            return True
+
     monkeypatch.setattr(ingest_governor, "IngestRamGovernor", _Governor)
     with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
          mock.patch.object(classifier_role, "load_default", side_effect=AssertionError("classifier loaded")):

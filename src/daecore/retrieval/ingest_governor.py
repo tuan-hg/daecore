@@ -79,6 +79,13 @@ class IngestRamGovernor:
         except Exception:  # noqa: BLE001 — a flaky probe disables the governor, never crashes ingest
             return None
 
+    def can_prepare_next(self) -> bool:
+        """Only spend spare memory on a second file when a full batch has room to grow."""
+        if not self.enabled or self.batch_size < self.max_batch:
+            return False
+        used = self._safe_pct()
+        return used is not None and 0 <= used < self.grow_at
+
     def _emit_note(self, text: str) -> None:
         """Push the live throttle status to the progress bar's note sink (shown
         in place on the SAME bar line). A raw print here would inject a newline

@@ -682,7 +682,8 @@ def finish_initial_indexing(conn, workspace: CandidateWorkspace, approval: Appro
 
         sweep.drain(workspace.config, conn, key, workspace.root, sources=sweep.workspace_sources(workspace.policy),
                     policy_sha256=approval.policy_sha256, ignore_rules=workspace.ignore_rules(), embed=counted,
-                    now=now, checkpoint=checkpoint, run=run, watch=watch)
+                    now=now, checkpoint=checkpoint, run=run, watch=watch,
+                    can_prepare=governor.can_prepare_next)
     result.update(results.chunk_counts(conn))
     result['embedded'] += counted.count
     if 'metrics' in result:
@@ -809,7 +810,7 @@ def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, histor
                                      policy_sha256=workspace.policy.policy_hash,
                                      ignore_rules_for=workspace.ignore_rules, embed=embed, now=now, history=history,
                                      checkpoint=checkpoint, release_held=release_held, predecessor=predecessor,
-                                     watch=watch)
+                                     watch=watch, can_prepare=embed.governor.can_prepare_next)
     return _Look(settled.survey, settled.last, settled.policy_owed)
 
 
@@ -823,7 +824,7 @@ def _settle_approved(conn, workspace: CandidateWorkspace, approval: Approval, su
                                    sources=sweep.workspace_sources(workspace.policy),
                                    policy_sha256=approval.policy_sha256, ignore_rules=workspace.ignore_rules(),
                                    embed=embed, now=now, history=history, checkpoint=checkpoint, predecessor=predecessor,
-                                   watch=watch, initial_add=initial_add)
+                                   watch=watch, initial_add=initial_add, can_prepare=embed.governor.can_prepare_next)
     if result is None:
         raise ApprovalStale(f'the approval of {workspace_id} cannot be applied: part of the workspace could not be '
                             f'listed, or a loss could not be proven')

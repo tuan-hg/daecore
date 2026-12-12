@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import stat
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing, contextmanager, nullcontext
+from contextvars import copy_context
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -39,6 +41,7 @@ from daecore.source_capture import (
     capture_source,
     content_locality,
     file_identity,
+    input_limit,
     size_refusal,
 )
 from daecore.stage_timings import stage
@@ -80,6 +83,8 @@ CRASHES_TO_LEAVE_OUT = 2
 # A file that keeps failing is read again after waits that double from one sweep interval up to a day.
 FIRST_RETRY = timedelta(minutes=15)
 LONGEST_RETRY = timedelta(days=1)
+# Limit only the extra work in flight. Larger files still take their ordinary turn.
+_PREPARE_BYTES = 256 * 1024
 
 Embed = Callable[[list[dict]], dict[str, bytes]]
 
@@ -122,6 +127,27 @@ def retry_wait(count: int) -> timedelta:
     return min(FIRST_RETRY * 2 ** min(count - 1, 16), LONGEST_RETRY)
 
 
+@dataclass(frozen=True)
+class _Prepared:
+    """One checked text copy. Only parsing and packing may run off the writer."""
+
+    identity: tuple
+    captured: tuple
+    read: Future | None
+
+
+def _identity(path, source, info, geometry, included):
+    return (path, file_identity(info), info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+            source, included, geometry.counter.identity, geometry.max_total_tokens)
+
+
+def _read_copy(copy, capture, source, key, workspace_id, geometry, reader_identity, included):
+    return packed_files.read_file(
+        packed_files.reader_for(source, key), copy, size=capture.size, sha256=capture.sha256, source=source,
+        source_path=key, workspace_id=workspace_id, geometry=geometry, reader_identity=reader_identity,
+        operator_included=included)
+
+
 class FileRun:
     """One workspace's file reads share repository dates, a text input copy and a bounded decoder session."""
 
@@ -136,6 +162,55 @@ class FileRun:
         self.decoder = ExtractionSession(on_close=self._resources.close)
         self._text_copy: Path | None = None
         self._leased_model = leased_model
+        self._worker: ThreadPoolExecutor | None = None
+        self._prepared: _Prepared | None = None
+
+    def prepare_text(self, config, source, path, key, geometry, ignore_rules):
+        """Use the run's copy after the current file has finished reading it, including its dates."""
+        if self._prepared is not None or path.suffix.lower() in DOCUMENT_EXTRACTION_SUFFIXES:
+            return
+        reader = packed_files.reader_for(source, key)
+        if reader.decoded or reader.records:
+            return
+        try:
+            info = file_probe.path_stat(path)
+        except OSError:
+            return
+        if (info is None or not stat.S_ISREG(info.st_mode) or not file_identity(info)
+                or content_locality(info) != 'local' or info.st_size > _PREPARE_BYTES):
+            return
+        included = _operator_included(config, source, key, ignore_rules)
+        identity = _identity(path, source, info, geometry, included)
+        limit = min(input_limit(path) or _PREPARE_BYTES, _PREPARE_BYTES)
+        with _captured(path, config.repo_root, info, workspace_id=config.workspace_id, run=self,
+                       need_bytes=True, max_bytes=limit) as captured:
+            capture, copy, failure = captured
+            if isinstance(failure, SourceTooLarge):
+                return
+            read = None
+            if capture is not None:
+                stamp = capture.stamp
+                if stamp is None or (stamp.identity, stamp.size, stamp.mtime_ns) != (
+                        file_identity(info), info.st_size, info.st_mtime_ns):
+                    return
+                if self._worker is None:
+                    self._worker = self._resources.enter_context(
+                        ThreadPoolExecutor(max_workers=1, thread_name_prefix='daecore-pack'))
+                built = ledger_rows.built_under(source, key, operator_included=included)
+                read = self._worker.submit(copy_context().run, _read_copy, copy, capture, source, key,
+                                           self.workspace_id, geometry, built['stored_reader'], included)
+            self._prepared = _Prepared(identity, captured, read)
+
+    def prepared_text(self, path, source, info, geometry, included):
+        prepared, self._prepared = self._prepared, None
+        if prepared is not None:
+            if prepared.identity == _identity(path, source, info, geometry, included):
+                return prepared
+            # A replaced or newly excluded file cannot supply the next turn.
+            # Finish any use of its copy before that copy can be overwritten.
+            if prepared.read is not None:
+                wait((prepared.read,))
+        return None
 
     def embedder_bundle(self, model_id: str) -> Path:
         """Claim the model once per pass. Recheck its registered files for every read."""
@@ -165,6 +240,7 @@ class FileRun:
         self._resources.close()
         self._text_copy = None
         self._leased_model = None
+        self._worker = self._prepared = None
         self.git_state = self._resources.enter_context(closing(GitState()))
 
     def __enter__(self):
@@ -190,7 +266,7 @@ def _operator_included(config, source, key, rules):
 
 def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | None = None,
                 history=None, run: FileRun | None = None, checked_geometry=None, watched_edit=False,
-                ignore_rules=None) -> IngestResult:
+                ignore_rules=None, prepare_next=None) -> IngestResult:
     """Bring one file's ledger row and passages up to the file as it is now.
 
     ``source`` is the declaration or discovered source that owns the file, or None when no lane takes it any
@@ -234,8 +310,10 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     # same bytes. Both can still be decided from the input-size limit before opening a private copy.
     can_confirm = step.row and step.row.verdict_fingerprint and step.row.verdict_size == info.st_size
     need_bytes = can_confirm or not decoder_wait(source, step.key)
-    with _captured(path, config.repo_root, info, workspace_id=config.workspace_id, run=run,
-                   need_bytes=need_bytes) as (capture, copy, failure):
+    ready = run.prepared_text(path, source, info, geometry, step.operator_included) if run else None
+    with (nullcontext(ready.captured) if ready else _captured(
+            path, config.repo_root, info, workspace_id=config.workspace_id, run=run,
+            need_bytes=need_bytes)) as (capture, copy, failure):
         if isinstance(failure, SourceTooLarge):
             step.observe(failure.info)
             return step.leave_out(failure.cause, failure.reason, fingerprint=None)
@@ -252,7 +330,8 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
             return step.wait()
         # The reader and the document's dates read the one copy, whose stamp is the read of the file itself.
         step.capture = capture
-        return step.read_packed(packed_files.reader_for(source, step.key), copy, geometry=geometry, embed=embed)
+        return step.read_packed(copy, geometry=geometry, embed=embed, prepared=ready.read if ready else None,
+                                prepare_next=prepare_next)
 
 
 def decoder_wait(source, key):
@@ -302,7 +381,7 @@ def read_document(config, source, path, *, corpus, run=None, date_cache=None, ig
 
 
 @contextmanager
-def _captured(path: Path, root: Path, info, *, workspace_id: str, run: FileRun | None, need_bytes):
+def _captured(path: Path, root: Path, info, *, workspace_id: str, run: FileRun | None, need_bytes, max_bytes=None):
     """The file read once into a private copy: that read's capture and the copy, or the failure that stopped it.
 
     A file that changes while it is read is read once more. A text file in a run takes the run's copy in turn,
@@ -325,7 +404,7 @@ def _captured(path: Path, root: Path, info, *, workspace_id: str, run: FileRun |
         for mode in ('wb', 'wb') if shared else ('xb', 'wb'):
             try:
                 with copy.open(mode) as target:
-                    capture = capture_source(path, root=root, destination=target)
+                    capture = capture_source(path, root=root, destination=target, max_bytes=max_bytes)
                 failure = None
                 break
             except FileChangedError as exc:
@@ -421,24 +500,29 @@ class _Step:
             self._write(row)
         return IngestResult('waiting', row)
 
-    def read_packed(self, reader, copy: Path, *, geometry, embed: Embed) -> IngestResult:
+    def read_packed(self, copy: Path, *, geometry, embed: Embed, prepared, prepare_next) -> IngestResult:
         """Read the copy through the file's reader and store its packed passages with the file's verdict, or, when
         the read gave none to store, withdraw them under the verdict it gives. A copy that cannot be read now, or no
         longer holds the bytes the capture hashed, records an attempt and keeps the last good passages."""
         fingerprint = self.capture.sha256
 
         def read_and_write(embedding: Embed) -> IngestResult:
-            read = packed_files.read_file(reader, copy, size=self.capture.size, sha256=fingerprint, source=self.source,
-                                          source_path=self.key, workspace_id=self.workspace_id, geometry=geometry,
-                                          reader_identity=self.reader, operator_included=self.operator_included)
+            read = prepared.result() if prepared else _read_copy(
+                copy, self.capture, self.source, self.key, self.workspace_id, geometry, self.reader, self.operator_included)
             passages, document = [], None
             if read.packed is not None:
                 passages, document = packed_files.stored_file(
                     self.config, self.source, read, corpus=self._corpus(), workspace_id=self.workspace_id,
                     source_path=self.key, git_state=self.git_state, captured=copy)
+
+            def with_preparation(chunks):
+                if chunks and prepare_next is not None:
+                    prepare_next(geometry)
+                return embedding(chunks)
+
             change = file_passages.plan_change(
                 self.conn, workspace_id=self.workspace_id, source_path=self.key, passages=passages,
-                document=document, embed=embedding,
+                document=document, embed=with_preparation,
             )
             row = self._bound(ledger_rows.file_row(self.config, self.source, self.key, read.outcome, len(change.ids),
                                                    built=self.built))
