@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 COMMAND_HISTORY_FILENAME = 'command-history.jsonl'
+RUNTIME_VERIFIED_FILENAME = 'runtime-verified.json'
 RECENT_OPERATIONS = 5
 # Two bounded files keep months of command outcomes; the daemon log, which
 # grows by about half a megabyte an hour, could not prove the last update.
@@ -21,14 +22,26 @@ def record_command_event(home, record: dict) -> None:
         return
     event = {key: record[key] for key in (
         'kind', 'timestamp', 'operation_type', 'operation_correlation_id',
-        'exit_code', 'owner_pid', 'owner_start_identity') if key in record}
+        'exit_code', 'owner_pid', 'owner_start_identity', 'models_only') if key in record}
     append_with_rotation(home / COMMAND_HISTORY_FILENAME, json.dumps(event, sort_keys=True) + '\n',
                          max_bytes=_HISTORY_MAX_BYTES, max_rolls=1)
+    if (event.get('operation_type') in _RUNTIME_SETTLING and _verified(event)
+            and isinstance(event.get('timestamp'), str)):
+        from daecore._atomic_file import publish_bytes
+
+        # The diagnostic logs can both rotate while the failed update's receipt is still retained.
+        publish_bytes(home / RUNTIME_VERIFIED_FILENAME, json.dumps(event['timestamp']).encode('ascii'))
 
 
 def _outcome(event: dict) -> str:
     code = event.get('exit_code')
     return _OUTCOMES.get(code, 'failed') if type(code) is int else 'unknown'
+
+
+def _verified(event: dict) -> bool:
+    """A successful model repair alone says nothing about the serving runtime."""
+    return (event['kind'] == 'operation.completed' and _outcome(event) == 'succeeded'
+            and event.get('models_only', False) is False)
 
 
 def read_operation_status() -> dict:
@@ -115,15 +128,18 @@ def runtime_settled_at(operations: dict) -> float | None:
     An update that did not commit before that success is settled: the command checked the runtime
     that serves now. Other commands' successes say nothing about the runtime and settle nothing.
     """
-    from datetime import datetime
+    from daecore.paths import home
+    from daecore.private_files import read_control_bytes
+    from daecore.time_utils import parse_time
 
-    settled = []
-    for operation in _RUNTIME_SETTLING:
-        succeeded = ((operations.get('last') or {}).get(operation) or {}).get('succeeded_at')
-        if not isinstance(succeeded, str):
-            continue
-        try:
-            settled.append(datetime.fromisoformat(succeeded).timestamp())
-        except ValueError:
-            continue
-    return max(settled, default=None)
+    last = operations.get('last') or {}
+    # The public command history counts successful model-only updates, including old
+    # events that never recorded the distinction. Only the separate record proves
+    # that a successful update checked the serving software.
+    timestamps = [(last.get(operation) or {}).get('succeeded_at')
+                  for operation in _RUNTIME_SETTLING if operation != 'daecore.cli.update']
+    try:
+        timestamps.append(json.loads(read_control_bytes(home() / RUNTIME_VERIFIED_FILENAME, max_bytes=128)))
+    except (OSError, ValueError):
+        pass  # The bounded history can still prove a recent success.
+    return max((instant.timestamp() for stamp in timestamps if (instant := parse_time(stamp))), default=None)

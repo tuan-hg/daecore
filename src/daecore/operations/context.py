@@ -37,6 +37,7 @@ class OperationContext:
     _preparing_checkpoint: bool = field(default=False, init=False, repr=False)
     deadline_monotonic: float | None = None
     cli_exit_code: int | None = None
+    models_only: bool = False
     _content_commit: tuple[str, int, int] | None = field(default=None, init=False, repr=False)
     _capability: object = field(default_factory=object, repr=False)
     _nonce: str = field(default_factory=lambda: secrets.token_hex(16), repr=False)

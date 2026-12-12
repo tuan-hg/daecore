@@ -71,6 +71,8 @@ def emit_operation_event(
     try:
         if _event_log is None:
             return
+        if kind == 'operation.completed' and context.models_only:
+            safe_fields['models_only'] = True
         if kind == 'operation.started' and context.initiator is Initiator.CLI:
             import os
 

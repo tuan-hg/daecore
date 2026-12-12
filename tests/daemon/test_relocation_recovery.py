@@ -220,7 +220,7 @@ def test_recovery_diagnostics_can_change_without_modifying_data_authority(interr
     before = ADAPTER.inspect(config, request)
     emit_operation_event('operation.started', relocate_authority)
     names = ('daemon.lock', 'daemon_events.jsonl', 'daemon_events.jsonl.1',
-             'command-history.jsonl', 'command-history.jsonl.1')
+             'command-history.jsonl', 'command-history.jsonl.1', 'runtime-verified.json')
     for name in names:
         (source / name).write_bytes(b'current recovery diagnostics')
     assert ADAPTER.inspect(config, request).artifact_sha256 == before.artifact_sha256

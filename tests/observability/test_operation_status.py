@@ -138,6 +138,44 @@ def test_command_record_survives_rotation_and_never_promotes_an_unproven_complet
     assert result['gaps'] is True
 
 
+def test_repairing_only_models_does_not_settle_a_failed_runtime_update(monkeypatch):
+    from daecore.cli.dispatch import _dispatch
+    from daecore.observability.operation_status import runtime_settled_at
+
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'update', '--models'])
+    monkeypatch.setattr('daecore.cli.commands.update.cmd_update', lambda args: 0)
+    assert _dispatch() == 0
+    operations = read_operation_status()
+    assert operations['recent'][-1]['outcome'] == 'succeeded'
+    assert operations['last']['daecore.cli.update']['succeeded_at'] == operations['recent'][-1]['recorded_at']
+    assert runtime_settled_at(operations) is None
+
+
+def test_a_runtime_check_survives_both_command_history_files(tmp_path, monkeypatch):
+    from daecore.observability.operation_status import (
+        COMMAND_HISTORY_FILENAME,
+        record_command_event,
+        runtime_settled_at,
+    )
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    event = dict(kind='operation.completed', operation_type='daecore.cli.install', exit_code=0,
+                 timestamp='2026-12-10T00:00:00+00:00', operation_correlation_id='verified')
+    record_command_event(tmp_path, event)
+    verified = runtime_settled_at(read_operation_status())
+    assert verified is not None
+    for i in range(4):
+        with (tmp_path / COMMAND_HISTORY_FILENAME).open('ab') as history:
+            history.write((json.dumps({**event, 'exit_code': 4, 'operation_correlation_id': 'partial'})
+                           + '\n').encode() * 1024)
+        record_command_event(tmp_path, {**event, 'operation_correlation_id': str(i), 'exit_code': 4,
+                                        'timestamp': '2026-12-11T00:00:00+00:00'})
+    result = read_operation_status()
+    assert all(row['correlation_id'] != 'verified' for row in result['recent'])
+    assert not result['gaps']
+    assert runtime_settled_at(result) == verified
+
+
 def test_a_busy_daemon_log_cannot_push_the_last_update_out(tmp_path, monkeypatch):
     from daecore.observability.event_log import append_daemon_event
 

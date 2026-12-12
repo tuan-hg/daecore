@@ -389,6 +389,7 @@ def _dispatch_parsed(args) -> int:
             _maybe_capture_drift(args)
         handler = handlers._build_command_handlers()[args.cmd]
         args._daecore_handler_started = True
+        context.models_only = args.cmd == 'update' and bool(getattr(args, 'models', False))
         reads_documents = (args.cmd in {'add', 'refresh'} or
                            (args.cmd == 'sync' and not args.sync_action and args.sync_mode != 'off') or
                            (args.cmd == 'memory' and args.memory_cmd in {'import', 'restore'}))

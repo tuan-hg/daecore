@@ -42,12 +42,16 @@ def seal_record(record: dict) -> dict:
 def mutable_paths(model_home_relative: str | None) -> frozenset[str]:
     """Reserved diagnostic names remain meaningful after the original home is gone."""
     from daecore.observability.event_log import DAEMON_EVENTS_FILENAME
-    from daecore.observability.operation_status import COMMAND_HISTORY_FILENAME
+    from daecore.observability.operation_status import (
+        COMMAND_HISTORY_FILENAME,
+        RUNTIME_VERIFIED_FILENAME,
+    )
     from daecore.observability.rotate import DEFAULT_MAX_ROLLS
     from daecore.path_lock import lock_path_for
 
     diagnostic_logs = (DAEMON_EVENTS_FILENAME, COMMAND_HISTORY_FILENAME)
-    diagnostics = {'daemon.lock', *diagnostic_logs, *(lock_path_for(Path(name)).name for name in diagnostic_logs),
+    diagnostics = {'daemon.lock', RUNTIME_VERIFIED_FILENAME, *diagnostic_logs,
+                   *(lock_path_for(Path(name)).name for name in diagnostic_logs),
                    *(f'{name}.{roll}' for name in diagnostic_logs for roll in range(1, DEFAULT_MAX_ROLLS + 1))}
     if model_home_relative is not None:
         from daecore.inference.model.cache import cache_lock_path

@@ -339,7 +339,7 @@ _DAEMON_EVENTS = {
         'operation_posture': STR,
         'duration_ms': NUMBER,
         'outcome': STR,
-    }, {'exit_code': INT}),
+    }, {'exit_code': INT, 'models_only': BOOL}),
     'operation.failed': _schema({
         'operation_type': STR,
         'operation_correlation_id': STR,
