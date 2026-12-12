@@ -1,55 +1,65 @@
 # Release notes in progress
 
-Each file here is one release note: a change someone using Daecore would
-notice. A release gathers the notes into [CHANGELOG.md](../CHANGELOG.md) under
-its version number and deletes them from this folder.
+Write for someone deciding whether to upgrade. Describe a problem they would
+recognize, when it happens and what changes for them.
 
-## When a change gets a note
+## Decide what belongs
 
-The 0.3.0 entry covers everything before the first public release, so notes
-start with the changes made after 0.3.0 was published. From then on, write one
-note for each change a user would notice, in the same commit as the change:
+Add or update a note in the same commit as a change users would notice.
+Read the pending notes first. If a related fix changes the same outcome,
+revise the existing note. Keep separate outcomes separate, even when they
+ship in the same commit.
 
-- a new, changed or removed command, option, setting or agent tool;
-- changed output or behavior;
-- a fixed bug a user could hit;
-- a security fix;
-- a breaking change that needs action;
-- a speed or size change a user would notice.
+Include new or changed behavior, bug fixes, security fixes, removed features
+and noticeable changes in speed or disk use. A rare bug deserves a note if
+it can lose data, prevent startup or require action. Leave implementation
+details, refactors, tests, CI, typos and routine dependency updates to Git.
+Omit fixes to problems that never shipped.
 
-A command's screens are output, but their layout and wording are not a change
-of their own: every screen redesign in a release shares one note,
-`+command-screens.changed.md`. Edit that note instead of adding another, and
-keep it to what all the screens now have in common. A change in how a command
-behaves, such as a question it now asks differently, still gets its own note.
-Words a script or agent reads, such as a `daecore status` value, an exit code
-or JSON, always get their own note.
+Keep exact commands, option names, settings, JSON fields and exit codes when
+readers need them. Give changes that require scripts or agents to adapt
+their own note. Combine cosmetic command screen changes into one note in
+`system/+command-screens.changed.md`.
 
-Never write one for refactors, tests, CI, developer documentation, typos,
-dependency updates with no visible effect, or a follow-up commit: a follow-up
-edits its change's existing note instead. When unsure, leave it out.
+## Choose the area and type
 
-## Name and write a note
+Put the file under `changelog.d/<area>/`. Choose the area where the user
+experiences the change. A faster search belongs in `search/`, even if
+the implementation changed how a model loads. Create the folder if needed.
 
-Name the file `+<short-name>.<section>.md`, or `<issue>.<section>.md` to link
-the note to that issue. The section is one of `breaking`, `security`, `added`,
-`changed`, `removed` or `fixed`. A note whose section is not one of these, such
-as `+name.fix.md`, would stop the release build, so the tests refuse it.
+| Folder | Covers |
+|---|---|
+| `installation/` | Setup, updates, uninstall, recovery and device selection |
+| `memory/` | Saved memories, imports from agent apps, corrections, citations and forgetting |
+| `documents/` | Workspaces, file discovery, parsing, indexing and document sync |
+| `search/` | Recall, ranking, relevance and search speed |
+| `system/` | The service, resource use, diagnostics and general reliability |
+| `integrations/` | Agent connections, tools, MCP and compatibility with scripts |
 
-Write one note per change. If a sentence needs "and" to join two unrelated
-effects, write two notes. Write one plain sentence, about 120 characters at
-most, that leads with what the user now sees or can do, not how it works. A
-breaking change adds a second sentence saying what to do. Explanation belongs
-in the documentation, which the note can link. A short note must still name a
-concrete effect. Say when it happens and what someone upgrading will see or can do. The tests refuse a
-note longer than 150 characters, or 300 for a breaking change.
+Name the file `+<short-name>.<type>.md` or `<issue>.<type>.md` for a linked
+issue. For example, use `memory/+sync-warnings.fixed.md` or
+`search/123.changed.md`. Choose one of `breaking`, `security`, `added`,
+`changed`, `removed` and `fixed`. A breaking change must say what to do.
 
-Start the sentence with the area it concerns, such as `Setup`,
-`` `daecore status` `` or `The service`. A release lists each section's notes
-linked to an issue first, by issue number, then the rest in alphabetical order
-of their text, so the opening word keeps notes about one area together. For
-example, `+server-version.fixed.md`:
+## Write and check the note
+
+Use one short paragraph of one or two sentences. Aim for 200 characters or
+fewer. The limit is 300, including any action the reader needs to take.
+Leave out headings, bullet markers and area labels. For example, a note
+about memory sync could read
 
 ```markdown
-Agent apps show Daecore's installed version in their server list instead of a blank.
+If a Claude Code memory file becomes readable again, its warning clears
+as soon as Daecore syncs that file. You no longer have to wait for the
+next daily check.
 ```
+
+Towncrier groups notes by change type in [CHANGELOG.md](../CHANGELOG.md).
+A type with several product areas gets a subheading for each. A type
+with one area lists its notes directly, even when it has several. Empty
+types and areas disappear. Within a group, linked issues come first by
+number, followed by the other notes in alphabetical order.
+
+Read the [release preview](../docs/development/releasing.md#1-prepare-the-commit)
+as a whole before building the release. Towncrier formats the notes and
+removes the files it consumes. Authors decide which changes belong together.

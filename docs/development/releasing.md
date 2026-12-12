@@ -69,7 +69,17 @@ environment from [CONTRIBUTING.md](../../CONTRIBUTING.md) active.
 ### 1. Prepare the commit
 
 1. Set the version in `src/daecore/_version.py`.
-2. Build the changelog entry from the notes in `changelog.d/`.
+2. Check the [pending notes](../../changelog.d/README.md) and read the draft.
+   The tests catch misplaced notes that Towncrier would miss.
+
+   ```text
+   python -m pytest -q tests/packaging/test_release_notes.py
+   towncrier build --draft --version "$(python -m hatchling version)"
+   ```
+
+   Combine notes that describe the same outcome. Check each section for
+   repeated explanations, missing upgrade steps and changes to commands or
+   agent tools. Edit the source notes and preview again, then build the entry.
 
    ```text
    towncrier build --yes --version "$(python -m hatchling version)"

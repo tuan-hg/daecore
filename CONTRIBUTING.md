@@ -48,8 +48,8 @@ exercise both in the same venv. On a CPU-only machine it checks CPU inference.
   The [test guide](docs/development/tests.md) explains where tests belong.
 - Before opening it, run `ruff check src tests tools scripts core` and the
   tests the change touches, then the quick gate: `python -m pytest -m smoke`.
-- If users would notice the change, add a release note as
-  [changelog.d/README.md](changelog.d/README.md) describes.
+- If users would notice the change, add or update a
+  [release note](changelog.d/README.md) in the same commit.
 
 Releases are numbered 0.3.N; a breaking change can ship in any of them and is
 listed first in the changelog.

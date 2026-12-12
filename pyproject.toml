@@ -283,6 +283,7 @@ only-include = [
 # Without it, Towncrier trusts an installed copy's metadata, which can still
 # name the previous release.
 directory = "changelog.d"
+template = "changelog.d/template.md"
 filename = "CHANGELOG.md"
 title_format = "## {version} — {project_date}"
 issue_format = "[#{issue}](https://github.com/tuan-hg/daecore/issues/{issue})"
@@ -290,7 +291,32 @@ issue_format = "[#{issue}](https://github.com/tuan-hg/daecore/issues/{issue})"
 # skipping it.
 ignore = []
 
-# Sections appear in this order: what needs action first.
+# The template lists types first and groups each type by these product areas.
+[[tool.towncrier.section]]
+name = "Installation"
+path = "installation"
+
+[[tool.towncrier.section]]
+name = "Memory"
+path = "memory"
+
+[[tool.towncrier.section]]
+name = "Documents"
+path = "documents"
+
+[[tool.towncrier.section]]
+name = "Search"
+path = "search"
+
+[[tool.towncrier.section]]
+name = "System"
+path = "system"
+
+[[tool.towncrier.section]]
+name = "Integrations"
+path = "integrations"
+
+# Types appear in this order, with changes that need action first.
 [[tool.towncrier.type]]
 directory = "breaking"
 name = "Breaking"
