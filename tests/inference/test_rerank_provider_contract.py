@@ -174,6 +174,15 @@ def test_registered_cuda_session_carries_the_cpu_control_provider(
     assert captured["disable_cpu_fallback"] is False
 
 
+def _score_output(output):
+    instance = object.__new__(reranker.LoraOnnxReranker)
+    instance.input_names = {"input_ids", "attention_mask"}
+    instance.pad_multiple_of_four = False
+    instance._pad_id = 0
+    instance.session = SimpleNamespace(run=lambda *_args, **_kwargs: [output])
+    return instance._score_encodings([SimpleNamespace(ids=[1], attention_mask=[1], type_ids=[0])])
+
+
 @pytest.mark.parametrize(
     ("output", "message"),
     (
@@ -185,21 +194,9 @@ def test_registered_scoring_refuses_invalid_provider_output(
     output: np.ndarray,
     message: str,
 ) -> None:
-    instance = object.__new__(reranker.LoraOnnxReranker)
-    instance.input_names = {"input_ids", "attention_mask"}
-    instance.session = SimpleNamespace(run=lambda *_args, **_kwargs: [output])
-    encoding = SimpleNamespace(ids=[1], attention_mask=[1], type_ids=[0])
-
     with pytest.raises(RuntimeError, match=message):
-        instance._score_encodings([encoding])
+        _score_output(output)
 
 
 def test_registered_scoring_accepts_one_dimensional_output() -> None:
-    instance = object.__new__(reranker.LoraOnnxReranker)
-    instance.input_names = {"input_ids", "attention_mask"}
-    instance.session = SimpleNamespace(
-        run=lambda *_args, **_kwargs: [np.array([0.1], dtype=np.float32)],
-    )
-    encoding = SimpleNamespace(ids=[1], attention_mask=[1], type_ids=[0])
-
-    assert instance._score_encodings([encoding]) == pytest.approx([0.1])
+    assert _score_output(np.array([0.1], dtype=np.float32)) == pytest.approx([0.1])

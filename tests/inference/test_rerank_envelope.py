@@ -249,7 +249,6 @@ def test_registered_reranker_sorts_by_exact_length_and_restores_input_order() ->
     instance.input_names = {"input_ids", "attention_mask"}
     instance._pad_id = 0
     instance._pad_type_id = 0
-    instance._pad_token = "[PAD]"
     observed_batches: list[tuple[tuple[int, int], list[int]]] = []
 
     class _Encoding:
@@ -257,12 +256,6 @@ def test_registered_reranker_sorts_by_exact_length_and_restores_input_order() ->
             self.ids = [10 + item] + [1] * (length - 1)
             self.attention_mask = [1] * length
             self.type_ids = [0] * length
-
-        def pad(self, length: int, **_kwargs) -> None:
-            pad = length - len(self.ids)
-            self.ids.extend([0] * pad)
-            self.attention_mask.extend([0] * pad)
-            self.type_ids.extend([0] * pad)
 
     lengths = {"p0": 5, "p1": 2, "p2": 4, "p3": 3}
     instance._encode_query = lambda _query: object()

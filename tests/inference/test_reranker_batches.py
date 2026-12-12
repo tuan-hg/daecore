@@ -27,7 +27,7 @@ def reranker(monkeypatch):
     model.weights_path = None
     model._budget_observed_at = float('-inf')
     model.input_names = {'input_ids', 'attention_mask'}
-    model._pad_id, model._pad_type_id, model._pad_token = 0, 0, '[PAD]'
+    model._pad_id, model._pad_type_id = 0, 0
     model._geometry = SessionGeometry(RealizationGeometry(
         max_tokens=128, floor_rows=1, max_rows=4, bytes_per_row_token=1024, reference_ms_per_row=1,
     ), None)
@@ -42,10 +42,6 @@ def reranker(monkeypatch):
         def __init__(self, number):
             self.ids = [number] * number
             self.attention_mask = [1] * number
-
-        def pad(self, length, **_kwargs):
-            self.ids.extend([0] * (length - len(self.ids)))
-            self.attention_mask.extend([0] * (length - len(self.attention_mask)))
 
     model.tokenizer = SimpleNamespace(encode_batch=lambda pairs: [Encoding(int(text)) for _, text in pairs])
 
@@ -67,6 +63,50 @@ def test_oom_replans_pending_pairs_and_preserves_shorter_shapes(reranker):
     assert list(reranker.rerank('query', ['1', '2', '3', '4'])) == [1., 2., 3., 4.]
     assert reranker.calls == [(4, 4), (2, 4), (2, 2)]
     assert reranker._geometry.overflow_events == 1
+
+
+@pytest.mark.parametrize('with_types', [False, True])
+def test_batch_padding_keeps_the_tokenizer_inputs_without_copying_metadata(reranker, tmp_path, monkeypatch, with_types):
+    import copy
+
+    from tokenizers import Encoding, Tokenizer
+
+    tokenizer = Tokenizer.from_file(str(build_pair_tokenizer(tmp_path / 'tokenizer.json')))
+    reranker.tokenizer = tokenizer
+    reranker._geometry = None
+    reranker.length_sort = False
+    reranker._pad_id, reranker._pad_type_id = 9, 3
+    if with_types:
+        reranker.input_names.add('token_type_ids')
+    passages = ['hello', 'hello hello hello hello', '']
+    pairs = tokenizer.encode_batch([('hello', text) for text in passages])
+    width = max(len(pair.ids) for pair in pairs)
+    for pair in pairs:
+        pair.pad(width, pad_id=9, pad_type_id=3)
+    expected = {'input_ids': [pair.ids for pair in pairs],
+                'attention_mask': [pair.attention_mask for pair in pairs]}
+    if with_types:
+        expected['token_type_ids'] = [pair.type_ids for pair in pairs]
+
+    copied = []
+    original = copy.deepcopy
+
+    def trace(value, *args, **kwargs):
+        if isinstance(value, Encoding):
+            copied.append(value)
+        return original(value, *args, **kwargs)
+
+    def check_inputs(_outputs, feeds):
+        assert feeds.keys() == expected.keys()
+        for name, rows in expected.items():
+            assert feeds[name].dtype == np.int64 and feeds[name].flags.c_contiguous
+            np.testing.assert_array_equal(feeds[name], rows)
+        return [np.arange(len(passages), dtype=np.float32)]
+
+    monkeypatch.setattr(copy, 'deepcopy', trace)
+    monkeypatch.setattr(reranker.session, 'run', check_inputs)
+    assert list(reranker.rerank('hello', passages)) == [0., 1., 2.]
+    assert not copied
 
 
 def test_metal_padding_preserves_content_and_accounts_for_the_actual_width(reranker, monkeypatch):

@@ -14,7 +14,6 @@ applying the tokenizer's pair template.
 
 from __future__ import annotations
 
-import copy
 import hashlib as _hashlib
 import json as _json
 import threading as _threading
@@ -198,7 +197,6 @@ class LoraOnnxReranker:
             tj = _json.load(f)
         padding_meta = tj.get("padding") or {}
         self._pad_id = padding_meta.get("pad_id", 0)
-        self._pad_token = padding_meta.get("pad_token", "[PAD]")
         self._pad_type_id = padding_meta.get("pad_type_id", 0)
         self.sequence_profile = sequence_profile
         self.pad_multiple_of_four = pad_multiple_of_four
@@ -370,37 +368,31 @@ class LoraOnnxReranker:
         # masked position selects the verified shape without changing content.
         return tokens + int(self.pad_multiple_of_four and tokens % 4 == 0)
 
-    def _pad_encodings(self, encodings):
-        # An allocation retry can regroup these rows at a shorter length.
-        # Keep their original token lengths intact for every subsequent plan.
-        encodings = [copy.deepcopy(encoding) for encoding in encodings]
-        padded_length = self._padded_token_count(max(len(encoding.ids) for encoding in encodings))
-        for encoding in encodings:
-            encoding.pad(
-                padded_length,
-                pad_id=self._pad_id,
-                pad_type_id=self._pad_type_id,
-                pad_token=self._pad_token,
-            )
-        return encodings
+    def _batch_inputs(self, encodings):
+        """Right-pad only the numeric inputs. A retry may need the same rows at a shorter width."""
+        import numpy as np
+
+        ids = [encoding.ids for encoding in encodings]
+        width = self._padded_token_count(max(map(len, ids)))
+        shape = (len(ids), width)
+        feeds = {
+            "input_ids": np.full(shape, self._pad_id, dtype=np.int64),
+            "attention_mask": np.zeros(shape, dtype=np.int64),
+        }
+        if "token_type_ids" in self.input_names:
+            feeds["token_type_ids"] = np.full(shape, self._pad_type_id, dtype=np.int64)
+        for i, (encoding, row) in enumerate(zip(encodings, ids, strict=True)):
+            length = len(row)
+            feeds["input_ids"][i, :length] = row
+            feeds["attention_mask"][i, :length] = encoding.attention_mask
+            if "token_type_ids" in feeds:
+                feeds["token_type_ids"][i, :length] = encoding.type_ids
+        return feeds
 
     def _score_encodings(self, encodings) -> list[float]:
         import numpy as np
 
-        input_ids = np.array([e.ids for e in encodings], dtype=np.int64)
-        attention_mask = np.array(
-            [e.attention_mask for e in encodings],
-            dtype=np.int64,
-        )
-        feeds = {
-            "input_ids": input_ids,
-            "attention_mask": attention_mask,
-        }
-        if "token_type_ids" in self.input_names:
-            feeds["token_type_ids"] = np.array(
-                [e.type_ids for e in encodings],
-                dtype=np.int64,
-            )
+        feeds = self._batch_inputs(encodings)
         outputs = self.session.run(None, feeds)
         try:
             logits = np.asarray(outputs[0])
@@ -512,7 +504,7 @@ class LoraOnnxReranker:
             try:
                 with turn, inference_batch(final=len(indices) == len(pending), plan=plan,
                                            rows=len(indices), tokens=tokens):
-                    scores = self._score_encodings(self._pad_encodings([encodings[index] for index in indices]))
+                    scores = self._score_encodings([encodings[index] for index in indices])
             except Exception as exc:
                 if start_pace is not None and isinstance(exc, AcceleratorError) and exc.code == 'gpu_request_deadline':
                     raise  # The pass declines, keeping what it scored.
