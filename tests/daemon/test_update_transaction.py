@@ -1929,8 +1929,7 @@ def test_a_journaled_update_cannot_start_another_timing_or_change_its_request(
 def test_measured_auto_switch_revalidates_the_choice_under_the_fence(installation, monkeypatch, drift):
     """Losing the approved GPU after provider verification must restore the CPU, never certify the wrong pair."""
     from daecore.inference import accelerator
-    from daecore.inference.hardware import GpuHardware
-    from tests._helpers.gpu_timing import gpu_timing
+    from tests._helpers.gpu_timing import gpu_timing, simulate_timing_device
 
     item = installation
     device = profile.HardwareSnapshot('win32', 'AMD64', True, 'Intel Iris Xe', 'intel', '32.1')
@@ -1939,9 +1938,7 @@ def test_measured_auto_switch_revalidates_the_choice_under_the_fence(installatio
         runtime_target=str(item.old), onnx_runtime_version=runtime_install_plan('cpu').runtime_version,
         selection_reason='previous device', verification_detail='previously tested')
     profile.write_speed_check(gpu_timing('gpu', 'gpu', adapter=device.gpu_detail, driver=device.gpu_driver))
-    monkeypatch.setattr(profile, 'probe_hardware', lambda: device)
-    monkeypatch.setattr('daecore.inference.hardware.detect_gpu_hardware',
-                        lambda: GpuHardware(True, device.gpu_detail, device.gpu_driver))
+    simulate_timing_device(monkeypatch, lambda: device)
     verified = []
 
     def verify(plan, **_kwargs):

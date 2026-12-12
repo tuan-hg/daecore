@@ -23,9 +23,8 @@ from daecore.daemon import (
 )
 from daecore.daemon.update import convergence, dispatch, journal, state
 from daecore.inference import accelerator, profile, speed_check
-from daecore.inference.hardware import GpuHardware
 from daecore.runtime_contracts import ONNX_RUNTIME_VERSION
-from tests._helpers.gpu_timing import gpu_timing
+from tests._helpers.gpu_timing import gpu_timing, simulate_timing_device
 from tests._helpers.runtime_targets import make_runtime_target
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
@@ -151,9 +150,7 @@ def laptop(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime_install, 'install_side_by_side', stage)
     monkeypatch.setattr(dispatch, 'verify_protocol', lambda _candidate: None)
     monkeypatch.setattr(dispatch, 'dispatch', apply)
-    monkeypatch.setattr(profile, 'probe_hardware', lambda: lab.device)
-    monkeypatch.setattr('daecore.inference.hardware.detect_gpu_hardware',
-                        lambda: GpuHardware(True, lab.device.gpu_detail, lab.device.gpu_driver))
+    simulate_timing_device(monkeypatch, lambda: lab.device)
     monkeypatch.setattr(accelerator, 'verify_runtime_provider', verify)
     monkeypatch.setattr(accelerator, 'ensure_runtime_provider', install)
     monkeypatch.setattr(speed_check, 'time_device', measure)
