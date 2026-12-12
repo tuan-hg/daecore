@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -326,8 +326,8 @@ def unfinished_disconnections() -> tuple[str, ...]:
     )
 
 
-def retire_gone_sources(consent_keys: Iterable[str]) -> list[str]:
-    """Disconnect each source whose every folder outlived the wait; return what failed.
+def iter_disconnection_errors(consent_keys: Iterable[str]) -> Iterator[str]:
+    """Disconnect gone sources, yielding failures before the next source can defer the pass.
 
     With its folders gone this is an ordinary disconnect: the mirror goes, the
     entry stands as a decision, and a folder that returns waits for `sync connect`.
@@ -338,9 +338,8 @@ def retire_gone_sources(consent_keys: Iterable[str]) -> list[str]:
     """
     from daecore.memory.consent import consent_state
 
-    errors: list[str] = []
     for source_ref in unfinished_disconnections():
-        errors.extend(apply_disconnect(plan_disconnect(source_ref)).errors)
+        yield from apply_disconnect(plan_disconnect(source_ref)).errors
     entries = consent_state()
     for consent_key in consent_keys:
         entry = entries.get(consent_key)
@@ -348,8 +347,7 @@ def retire_gone_sources(consent_keys: Iterable[str]) -> list[str]:
             continue
         with source_transition_guard(entry['source_id']):
             if _every_folder_gone(consent_key):
-                errors.extend(apply_disconnect(plan_disconnect(entry['source_ref'])).errors)
-    return errors
+                yield from apply_disconnect(plan_disconnect(entry['source_ref'])).errors
 
 
 def _every_folder_gone(consent_key: str) -> bool:
@@ -918,6 +916,6 @@ __all__ = [
     'grant_install_sources',
     'plan_connect',
     'plan_disconnect',
-    'retire_gone_sources',
+    'iter_disconnection_errors',
     'unfinished_disconnections',
 ]

@@ -23,7 +23,7 @@ from daecore.memory.native_import import (
 from daecore.memory.store import MemoryStore
 from daecore.server.native_sync import NativeSync
 from daecore.sync import catchup
-from daecore.sync.consent import retire_gone_sources
+from daecore.sync.consent import iter_disconnection_errors
 from daecore.sync.snapshot import load_source_snapshot
 from daecore.workspace.availability import MISSING_GRACE_SECONDS
 from daecore.workspace.filesystem import RootObservation
@@ -266,7 +266,7 @@ def test_the_last_folder_leaving_disconnects_its_source(tmp_path, monkeypatch):
     report = _sync(home, cfg)
 
     assert report.gone_sources == [CODEX] and report.records_withdrawn == 0
-    assert retire_gone_sources(report.gone_sources) == []
+    assert list(iter_disconnection_errors(report.gone_sources)) == []
     entry = consent_state()[CODEX]
     assert entry['enabled'] is False and entry['lifecycle'] == 'disconnected'
     assert _kept(cfg) == set()
@@ -307,7 +307,7 @@ def test_a_stale_report_cannot_disconnect_a_source_that_came_back(tmp_path, monk
     (old / OLD_FOLDER_FILE).write_text('Back again.', encoding='utf-8')
     _sync(home, cfg)
 
-    assert retire_gone_sources(gone) == []
+    assert list(iter_disconnection_errors(gone)) == []
     entry = consent_state()[CODEX]
     assert entry['enabled'] is True and entry['lifecycle'] == 'current'
     assert _kept(cfg) == {OLD_FOLDER_FILE}
@@ -319,7 +319,7 @@ def _disconnect_stops_partway(monkeypatch, gone):
 
     with monkeypatch.context() as interrupted:
         interrupted.setattr('daecore.memory.native_import.remove_native_mirror', store_busy)
-        return retire_gone_sources(gone)
+        return list(iter_disconnection_errors(gone))
 
 
 def test_a_disconnection_that_stopped_partway_finishes_at_the_next_sync(tmp_path, monkeypatch):
@@ -355,6 +355,43 @@ def test_the_daemon_finishes_a_disconnection_that_stopped_partway(tmp_path, monk
 
     assert consent_state()[CODEX]['lifecycle'] == 'disconnected'
     assert _kept(cfg) == set()
+
+
+def test_a_busy_disconnection_keeps_errors_from_other_sources(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.memory.consent import source_transition_guard
+    from daecore.sync import consent
+
+    home = _wire_home(monkeypatch, tmp_path)
+    for name in ('.codex/memories/MEMORY.md', '.claude/projects/-tmp-project/memory/feedback_a.md'):
+        path = home / name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'Keep this preference.')
+    _grant_consent(*discover_native_memory_sources(home))
+    cfg = _config(tmp_path)
+    sync = _daemon(cfg)
+
+    entries = consent_state()
+
+    def unavailable(_config, consent_key, _record_ids):
+        raise OSError(f"could not remove {entries[consent_key]['source_ref']}")
+
+    with monkeypatch.context() as patch:
+        patch.setattr('daecore.memory.native_import.remove_native_mirror', unavailable)
+        for entry in entries.values():
+            assert consent.apply_disconnect(consent.plan_disconnect(entry['source_ref'])).errors
+        first, second = consent.unfinished_disconnections()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            # Stop at the second source after the first has failed, then at the
+            # first before any work. Neither partial pass proves it recovered.
+            for busy in (second, first):
+                with source_transition_guard(consent.plan_disconnect(busy).source_id):
+                    assert pool.submit(sync.sync_sources, cfg, []).result(timeout=10) is False
+                shown, count = sync.sync_failures()
+                assert count == 1 and f'could not remove {first}' in shown[0]
+    assert sync.sync_sources(cfg, []) is True
+    assert sync.sync_failures() == ([], 0)
 
 
 def test_a_file_where_the_folder_stood_waits_and_leaves_like_any_gone_folder(tmp_path, monkeypatch):

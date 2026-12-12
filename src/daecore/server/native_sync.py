@@ -86,8 +86,10 @@ class NativeSync:
                     # judgement still outranks an import that started earlier.
                     self._skipped[path] = (order, () if path in deleted else tuple(found.get(path, ())))
 
-    def apply_event(self, abs_path: Path, sources) -> bool:
-        """Synchronize the consented native-memory source containing ``abs_path``."""
+    def apply_event(self, abs_path: Path, sources) -> bool | None:
+        """Synchronize the source containing ``abs_path``. A busy source defers the event without a failed attempt."""
+        from daecore.memory.consent import SourceTransitionBusy
+
         config = self._serving.config()
         t0 = time.perf_counter()
         order = next(self._import_order)
@@ -126,6 +128,8 @@ class NativeSync:
                 complete_source_set=False,
                 file=abs_path if one_file else None,
             )
+        except SourceTransitionBusy:
+            return None
         except Exception as e:  # noqa: BLE001 - watcher must never crash
             stderr_note(
                 f"daecore native-memory-sync: failed for {abs_path} ({e})"
@@ -163,12 +167,16 @@ class NativeSync:
         return retired and not (report.errors or report.transient_unavailable_sources)
 
 
-    def _retire_sources(self, gone) -> tuple[bool, tuple[str, ...]]:
+    def _retire_sources(self, gone) -> tuple[bool | None, tuple[str, ...]]:
         """Disconnect gone sources and finish any stopped disconnection: False means retry, with each
         disconnection that failed; one waiting for its turn has not failed."""
+        from daecore.memory.consent import SourceTransitionBusy
+
+        errors: list[str] = []
+        deferred = False
         try:
             from daecore.daemon.quiescence import background_mutation_unit
-            from daecore.sync.consent import retire_gone_sources, unfinished_disconnections
+            from daecore.sync.consent import iter_disconnection_errors, unfinished_disconnections
 
             if not gone and not unfinished_disconnections():
                 return True, ()
@@ -176,13 +184,16 @@ class NativeSync:
                 'native-memory-sync', trace_routine_lifecycle=False,
             ) as admitted:
                 if not admitted:
-                    return False, ()
-                errors = retire_gone_sources(gone)
+                    return None, ()
+                errors.extend(iter_disconnection_errors(gone))
+        except SourceTransitionBusy:
+            deferred = True
         except Exception as exc:  # noqa: BLE001 - the next pass tries again
-            errors = [str(exc)]
+            errors.append(str(exc))
         for error in errors:
             stderr_note(f'daecore: native source not disconnected ({error})')
-        return not errors, tuple(f'agent memory that is gone could not be disconnected: {error}' for error in errors)
+        return (None if deferred else not errors), tuple(
+            f'agent memory that is gone could not be disconnected: {error}' for error in errors)
 
 
     def _record_scan(self, sources) -> None:
@@ -229,8 +240,8 @@ class NativeSync:
         if not sources:
             self._record_skips((), None, order)
             retired, not_disconnected = self._retire_sources(())
-            self._record_failures(not_disconnected, order, full=True)
-            return retired
+            self._record_failures(not_disconnected, order, full=retired is not None)
+            return bool(retired)
         t0 = time.perf_counter()
         try:
             from daecore.sync.reattach import import_native_sources
@@ -275,8 +286,8 @@ class NativeSync:
             self._on_pending_removal([item for item in sources if item.path in report.pending_removal_sources])
         retired, not_disconnected = self._retire_sources(report.gone_sources)
         # Published once the pass is over, so what it could not do lands together.
-        self._record_failures((*report.errors, *not_disconnected), order, full=True)
-        synchronized = retired and not (report.errors or report.transient_unavailable_sources)
+        self._record_failures((*report.errors, *not_disconnected), order, full=retired is not None)
+        synchronized = bool(retired) and not (report.errors or report.transient_unavailable_sources)
         if synchronized and self._on_reconciled is not None:
             self._on_reconciled()
         return synchronized

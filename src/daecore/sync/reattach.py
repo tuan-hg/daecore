@@ -47,7 +47,7 @@ def reattach_sources(
     """Give each connected source the identity its kept memory carries; return why, by consent key, for each
     source that cannot take one back."""
     from daecore import exception_text
-    from daecore.memory.consent import consent_state
+    from daecore.memory.consent import SourceTransitionBusy, consent_state
 
     first: dict[str, Any] = {}
     for source in sources:
@@ -56,6 +56,8 @@ def reattach_sources(
     for consent_key, source in first.items():
         try:
             reason = _reattach(store, consent_key, source, mutation_scope)
+        except SourceTransitionBusy:
+            raise
         except Exception as exc:  # noqa: BLE001 - one source's failure leaves the others to import
             # The move is one transaction and consent changes before discovery, so the next import tries again.
             ref = consent_state().get(consent_key, {}).get('source_ref', consent_key)

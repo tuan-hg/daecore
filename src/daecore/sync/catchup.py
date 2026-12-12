@@ -146,10 +146,10 @@ def _catch_up_workspaces(refresh: Callable[[Any | None], int],
 
 def _finished_disconnections() -> list[LaneResult]:
     """With nothing to import, a disconnection that stopped partway still finishes."""
-    from daecore.sync.consent import retire_gone_sources
+    from daecore.sync.consent import iter_disconnection_errors
 
     try:
-        errors = retire_gone_sources(())
+        errors = list(iter_disconnection_errors(()))
     except Exception as exc:  # noqa: BLE001 - one failed lane, never a failed sync
         errors = [str(exc)]
     return [LaneResult(
@@ -165,7 +165,7 @@ def _finished_disconnections() -> list[LaneResult]:
 def _catch_up_native() -> list[LaneResult]:
     from daecore.config import load_config
     from daecore.memory.consent import consent_state
-    from daecore.sync.consent import retire_gone_sources
+    from daecore.sync.consent import iter_disconnection_errors
     from daecore.sync.full_scan import FullScan
     from daecore.sync.reattach import import_native_sources
     from daecore.sync.recorded_sources import found_but_unconnected, pair_recorded_sources
@@ -220,7 +220,7 @@ def _catch_up_native() -> list[LaneResult]:
             report = import_native_sources(config, source_group)
             # A source that took back its kept memory's identity can have a new name.
             identity = consent_state().get(consent_key, {}).get('source_ref', identity)
-            retirement_errors = retire_gone_sources(report.gone_sources)
+            retirement_errors = list(iter_disconnection_errors(report.gone_sources))
         except Exception as exc:  # noqa: BLE001 - remaining native lanes still run
             lanes.append(LaneResult(
                 lane_id=consent_key,

@@ -352,11 +352,10 @@ class WatchQueues:
         with background_mutation_unit('native-memory-sync') as admitted:
             if not admitted:
                 return watch_routing.refused_queue_outcome()
-            return (
-                QueueOutcome.APPLIED
-                if self._native_sync.apply_event(Path(abs_path), source)
-                else QueueOutcome.RETRY
-            )
+            applied = self._native_sync.apply_event(Path(abs_path), source)
+            if applied is None:
+                return QueueOutcome.DEFER
+            return QueueOutcome.APPLIED if applied else QueueOutcome.RETRY
 
     def _recover_corpus_scope(self, scope: str, payload):
         from daecore.daemon.quiescence import background_mutation_unit
@@ -380,20 +379,13 @@ class WatchQueues:
             return QueueOutcome.DEFER
 
     def _recover_native_scope(self, scope: str, sources):
-        from daecore.daemon.quiescence import background_mutation_unit
         from daecore.server.change_queue import QueueOutcome
 
-        with background_mutation_unit('native-memory-sync') as admitted:
-            if not admitted:
-                return watch_routing.refused_queue_outcome()
-            # ``scope`` is one consented physical root, not a changed file:
-            # overflow collapsed the per-file observations, so no positive-removal
-            # evidence exists to pass. The route scan is authoritative only for
-            # that root; sibling roots in the same consent unit remain untouched.
-            # Missing records withdraw through multi-epoch absence confirmation —
-            # one recovery pass must not fabricate deletion evidence it never saw.
-            if not self._native_sync.apply_event(Path(scope), sources):
-                return QueueOutcome.RETRY
+        # Overflow lost individual observations. Reconcile the physical root without
+        # claiming a deletion or judging sibling roots in the same consent unit.
+        outcome = self._apply_native_queued_event(scope, scope, sources)
+        if outcome is not QueueOutcome.APPLIED:
+            return outcome
         watch_events.append_reindex_event({
             'kind': 'native_watcher_recovered',
             'scope': scope,

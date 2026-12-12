@@ -6,7 +6,7 @@ import json
 import threading
 import time
 from collections.abc import Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -406,7 +406,7 @@ def consent_write_guard():
 
 
 @contextmanager
-def state_write_guard(path: Path, thread_lock: threading.RLock):
+def state_write_guard(path: Path, thread_lock: AbstractContextManager):
     """Serialize one native-import sidecar across threads and processes."""
     from daecore.held_lock import acquire_held_lock
 
@@ -467,9 +467,25 @@ def imported_record_is_eligible(record: Any, state: dict[str, dict[str, Any]] | 
     )
 
 
+class SourceTransitionBusy(RuntimeError):
+    """An admitted background unit must give up its turn before waiting for a source."""
+
+
+@contextmanager
+def _try_transition_lock(thread_lock: threading.RLock):
+    if not thread_lock.acquire(blocking=False):
+        raise SourceTransitionBusy
+    try:
+        yield
+    finally:
+        thread_lock.release()
+
+
 @contextmanager
 def source_transition_guard(source_id: str):
     """Serialize one source transition, including nested importer calls."""
+    from daecore.operations.context import current_operation_context
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     depths = getattr(_SOURCE_TRANSITION_LOCAL, 'depths', None)
     if depths is None:
@@ -496,9 +512,16 @@ def source_transition_guard(source_id: str):
             source_id,
             threading.RLock(),
         )
+    # A full import holds this guard between file-sized mutation units. Waiting for it
+    # inside an admitted watcher or disconnection would prevent maintenance from
+    # draining that unit while the full import waits for admission to reopen.
+    current = current_operation_context()
+    sync = BACKGROUND_ENTRYPOINT_OPERATION_TYPES['native-memory-sync']
+    admitted = current is not None and current.descriptor.operation_type == sync
+    guard = _try_transition_lock(thread_lock) if admitted else thread_lock
     entered = False
     try:
-        with state_write_guard(lock_path, thread_lock):
+        with state_write_guard(lock_path, guard):
             entered = True
             depths[source_id] = 1
             try:
@@ -522,6 +545,7 @@ __all__ = [
     'LIFECYCLE_PENDING',
     'NativeConsentError',
     'SourceConsentError',
+    'SourceTransitionBusy',
     'consent_path',
     'consent_state',
     'consent_write_guard',

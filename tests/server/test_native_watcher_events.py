@@ -407,7 +407,7 @@ def test_a_disconnection_that_fails_is_named_with_the_pass_that_tried_it(tmp_pat
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
                         lambda *_a, **_kw: native_import.NativeImportReport(gone_sources=['imported:codex']))
     monkeypatch.setattr('daecore.daemon.quiescence.background_mutation_unit', admitted)
-    monkeypatch.setattr('daecore.sync.consent.retire_gone_sources', lambda _gone: ['the consent file is locked'])
+    monkeypatch.setattr('daecore.sync.consent.iter_disconnection_errors', lambda _gone: ['the consent file is locked'])
 
     assert sync.sync_sources(object(), sources) is False
     assert sync.sync_failures() == (['agent memory that is gone could not be disconnected: the consent file is locked'], 1)
@@ -707,6 +707,58 @@ def test_native_store_sync_does_not_wait_for_corpus_index_work(native_events, mo
     with harness.serving.index_updates():
         harness.emit(FileModifiedEvent(str(path)), observer=harness.observers[1])
         assert imported.wait(30), 'canonical memory import waited behind corpus indexing'
+
+
+def test_a_watcher_waiting_for_a_full_import_does_not_hold_up_maintenance(native_events, monkeypatch):
+    from contextlib import contextmanager
+
+    from daecore.daemon import quiescence
+    from daecore.memory import consent
+
+    harness, sources = native_events
+    path = native_file(sources[0])
+    source = native_import.refresh_native_memory_source(sources[0])
+    sync = native_sync.NativeSync(harness.serving, threading.Event())
+    controller = quiescence.get_quiescence_controller()
+    checkpoint, competing, resume = threading.Event(), threading.Event(), threading.Event()
+    admission = quiescence.background_mutation_unit
+    guard = consent.source_transition_guard
+
+    @contextmanager
+    def observe_checkpoint(name, **kwargs):
+        with admission(name, **kwargs) as admitted:
+            yield admitted
+        if threading.current_thread() is full and admitted and not checkpoint.is_set():
+            # The file committed. The import still guards this source until it settles the folder.
+            checkpoint.set()
+            assert resume.wait(10)
+
+    @contextmanager
+    def observe_competitor(*args, **kwargs):
+        if threading.current_thread() is not full and checkpoint.is_set():
+            competing.set()
+        with guard(*args, **kwargs):
+            yield
+
+    monkeypatch.setattr(quiescence, 'background_mutation_unit', observe_checkpoint)
+    monkeypatch.setattr(consent, 'source_transition_guard', observe_competitor)
+    results = []
+    full = threading.Thread(target=lambda: results.append(sync.sync_sources(harness.serving.config(), [source])))
+    full.start()
+    try:
+        assert checkpoint.wait(10)
+        harness.emit(FileModifiedEvent(str(path)), observer=harness.observers[1])
+        assert competing.wait(10)
+        controller.request_quiescence('maintenance between native import units')
+        resume.set()
+        assert controller.wait_for_quiescence(timeout_sec=2), controller.snapshot()
+    finally:
+        controller.reopen_after_failed_maintenance()
+        resume.set()
+        full.join(10)
+    assert results == [True]
+    wait_for(lambda: any(row['source_path'] == str(path) for row in harness.receipts('native_memory_sync')))
+    assert not harness.receipts('error')
 
 
 @pytest.mark.parametrize('finish', ['resume', 'disable', 'shutdown'])
