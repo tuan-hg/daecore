@@ -147,18 +147,28 @@ class IndexLinkView:
         key = (workspace_id, path)
         if key not in self._case_documents:
             owned = self._owner(workspace_id, path)
-            if owned is None:
-                found = ()
-            else:
-                eligible, params = self._admission(owned[0])
-                rows = self._conn.execute(
-                    f'SELECT {_VISIBLE_COLUMNS} FROM documents '
-                    f'WHERE workspace_id = ? AND source_path_key = ? AND {eligible} ORDER BY source_path LIMIT 2',
-                    (owned[0], fold_path(owned[1]), *params),
-                ).fetchall()
-                found = tuple(self._visible(row) for row in rows)
-            self._case_documents[key] = found
+            self._case_documents[key] = () if owned is None else self._path_matches(
+                owned[0], 'path', (fold_path(owned[1]),), case_insensitive=True,
+            )
         return self._case_documents[key]
+
+    def _path_matches(self, workspace_id: str, kind: str, names: Sequence[str], *,
+                      case_insensitive: bool) -> tuple[VisibleDocument, ...]:
+        """The first name with visible matches, retaining two to distinguish ambiguity."""
+        eligible, params = self._admission(workspace_id)
+        column = ('file_name_key' if kind == 'any_file' else
+                  'source_path_key' if case_insensitive else 'source_path')
+        predicate = f'substr({column},-length(?)-1)=?' if kind == 'suffix' else f'{column}=?'
+        for name in names:
+            values = (name, '/' + name) if kind == 'suffix' else (name,)
+            rows = self._conn.execute(
+                f'SELECT {_VISIBLE_COLUMNS} FROM documents WHERE workspace_id=? '
+                f'AND {predicate} AND {eligible} ORDER BY source_path LIMIT 2',
+                (workspace_id, *values, *params),
+            ).fetchall()
+            if rows:
+                return tuple(self._visible(row) for row in rows)
+        return ()
 
     def _admission(self, workspace_id: str) -> tuple[str, tuple[str, ...]]:
         """Archive and nested workspace ownership, before a candidate limit."""
@@ -185,21 +195,9 @@ class IndexLinkView:
             if owned is not None:
                 workspace_id, folder = owned
                 if kind in ('path', 'suffix', 'any_file'):
-                    eligible, params = self._admission(workspace_id)
-                    column = ('file_name_key' if kind == 'any_file' else
-                              'source_path_key' if case_insensitive else 'source_path')
-                    for name in names:
-                        predicate = (f'substr({column},-length(?)-1)=?'
-                                     if kind == 'suffix' else f'{column}=?')
-                        values = (name, '/' + name) if kind == 'suffix' else (name,)
-                        rows = self._conn.execute(
-                            f'SELECT {_VISIBLE_COLUMNS} FROM documents WHERE workspace_id=? '
-                            f'AND {predicate} AND {eligible} ORDER BY source_path LIMIT 2',
-                            (workspace_id, *values, *params),
-                        ).fetchall()
-                        if rows:
-                            break
-                    self._named_documents[key] = tuple(self._visible(row) for row in rows)
+                    self._named_documents[key] = self._path_matches(
+                        workspace_id, kind, names, case_insensitive=case_insensitive,
+                    )
                     return self._named_documents[key]
                 name_column = {'file': 'file_name_key', 'stem': 'file_stem_key', 'declared': 'declared_name_key'}[kind]
                 eligible, params = self._admission(workspace_id)
