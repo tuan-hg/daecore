@@ -1,9 +1,8 @@
 """A real proof process under a real fence, driven as the updater drives it.
 
-The home has no models or index, so the process serves ``health`` where an update asks for a recall.
-Everything around that one tool is real: the pipe, the journaled identity, the private credential,
-pinned TLS, ticket authentication and the frozen route. The real recall runs in the installation
-verifier, which has models.
+The proof reads a seeded memory from a published encrypted index over the actual frozen recall
+route, with deterministic CPU inference in the proof child. The installation verifier runs the
+release models.
 """
 from __future__ import annotations
 
@@ -17,6 +16,7 @@ import pytest
 from daecore.relay_support.processes import process_start_token
 from daecore.subprocesses import no_window_kwargs
 from tests.e2e._drill_harness import assert_crashed, drill_env, result, run_driver
+from tests.e2e._proof_input import DECISION
 
 pytestmark = pytest.mark.e2e
 
@@ -29,12 +29,16 @@ from pathlib import Path
 from daecore.config import load_daemon_config
 from daecore.daemon import fence
 from daecore.daemon.update import proof as update_proof
+from daecore.evidence_identity import DISPLAY_BODY_LENGTH, abbreviate
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
+from tests.e2e._proof_input import seed
 
 home = Path(sys.argv[1])
 home.mkdir(parents=True)
 (home / 'daecore.toml').write_text('schema_version = 2\n', encoding='utf-8')
+config = load_daemon_config()
+record_id = abbreviate(seed(config), minimum=DISPLAY_BODY_LENGTH)
 if sys.argv[2:] == ['behind-uninstall']:
     # The block a keep-memory uninstall leaves; an update must still prove the release that lifts it.
     from daecore.daemon.uninstall_transaction import (
@@ -43,13 +47,15 @@ if sys.argv[2:] == ['behind-uninstall']:
         commit_uninstall_transaction,
         complete_uninstall_transaction,
     )
+    from daecore.setup.uninstall import prove_bundle_adoptable
 
     root = home.resolve()
+    bundle = prove_bundle_adoptable(root, config=config)
+    assert bundle.record_count == 1
     record = begin_uninstall_transaction(build_uninstall_intent(
-        items=[], purge=False, system_home=root, home_id=None, manifest_version='test',
-        manifest_created_at='2026-09-13T00:00:00+00:00', record_count=0,
-        bundle_proof={'home': str(root), 'home_id': None, 'provider': None, 'stores': [],
-                      'erasure_present': False, 'erasure_marker_count': 0, 'record_count': 0}))
+        items=[], purge=False, system_home=root, home_id=bundle.home_id, manifest_version='test',
+        manifest_created_at='2026-09-13T00:00:00+00:00', record_count=bundle.record_count,
+        bundle_proof=bundle.as_dict()))
     commit_uninstall_transaction(record)
     complete_uninstall_transaction(record.transaction_id, disposition='uninstalled')
 directory = home / 'recovery' / 'updates' / 'proof-drill'
@@ -68,21 +74,36 @@ class Journal:
 
 seen = {}
 ask = update_proof.ask
+launch = update_proof.runtime_popen
 
 
-def health_in_place_of_recall(url, credential, _tool, _arguments, *, timeout):
+def launch_with_models(command, **kwargs):
+    # The child runs isolated (-I), so install the test model factories ahead of the original entry.
+    script = command.index('-c') + 1
+    command[script] = (
+        'import sys; from pathlib import Path; sys.path[:0] = [sys.argv[1], str(Path(sys.argv[1]).parent)]; '
+        'from tests.e2e._proof_input import use_offline_models; use_offline_models()\n' + command[script]
+    )
+    return launch(command, **kwargs)
+
+
+def observe_recall(url, credential, tool, arguments, *, timeout):
     seen['credential_is_private_to_the_update'] = credential.parent == directory
     seen['no_published_pidfile'] = not (home / 'daemon.pid').exists()
-    served = ask(url, credential, 'health', {}, timeout=timeout)
+    assert tool == 'recall'
+    served = ask(url, credential, tool, arguments, timeout=timeout)
     seen['served'] = isinstance(served.get('result'), dict) and not served['result'].get('isError')
+    if seen['served']:
+        packet = json.loads(served['result']['content'][0]['text'])
+        seen['returned'] = packet['returned']
+        seen['evidence'] = [item['content'] for item in packet.get('items', ()) if item['id'] == record_id]
     refused = ask(url, credential, 'remember', {'content': 'not during an update'}, timeout=timeout)
     seen['write_refused'] = 'updating' in refused.get('error', {}).get('message', '')
-    return {'result': {'content': [{'type': 'text', 'text': '{"returned": 0}'}]}}
+    return served
 
 
-update_proof.ask = health_in_place_of_recall
-update_proof.no_search_reason = lambda _config: None
-config = load_daemon_config()
+update_proof.ask = observe_recall
+update_proof.runtime_popen = launch_with_models
 with operation_scope('daecore.internal.runtime.update', initiator=Initiator.INTERNAL) as operation:
     owner = fence.enter_offline_maintenance(config, operation_context=operation,
         operation_journal_kind='runtime-update-v1', operation_journal_id='proof-drill')
@@ -109,12 +130,14 @@ with operation_scope('daecore.internal.runtime.update', initiator=Initiator.INTE
 def test_a_real_process_serves_under_the_fence_and_leaves_nothing(tmp_path, before):
     """Behind a keep-memory uninstall the proof still serves, so an update can deliver the setup that lifts
     the block, and the update leaves the block for that setup."""
-    evidence = result(run_driver(_DRIVER, tmp_path / 'home', before, timeout=120))
+    evidence = result(run_driver(_DRIVER, tmp_path / 'home', before, timeout=120, starts_service=True))
     assert evidence.pop('startup') == {'installed': 'none', 'behind-uninstall': 'uninstalled'}[before]
     assert evidence == {
         'credential_is_private_to_the_update': True,
         'no_published_pidfile': True,
         'served': True,
+        'returned': 1,
+        'evidence': [DECISION],
         'write_refused': True,
         'state': {'proof_process': None, 'proof': {'searched': True}},
         'steps': ['proof_identity_before', 'proof_serving', 'proof_recall', 'proof_identity_after'],
@@ -123,7 +146,8 @@ def test_a_real_process_serves_under_the_fence_and_leaves_nothing(tmp_path, befo
 
 
 def test_a_process_that_will_not_serve_fails_the_proof(tmp_path):
-    evidence = result(run_driver(_DRIVER, tmp_path / 'home', crash_at='update-proof-serving', timeout=120))
+    evidence = result(run_driver(_DRIVER, tmp_path / 'home', crash_at='update-proof-serving', timeout=120,
+                                 starts_service=True))
     assert 'stopped before serving' in evidence['failed']
     assert 'proof' not in evidence['state']
     assert evidence['left_behind'] == ['state.json']
@@ -137,7 +161,7 @@ def _journaled_process(home):
 @pytest.mark.parametrize('boundary', ['update-proof-journaled', 'update-proof-recalling'])
 def test_a_killed_updater_takes_the_process_with_it(tmp_path, boundary):
     home = tmp_path / 'home'
-    assert_crashed(run_driver(_DRIVER, home, crash_at=boundary, timeout=120), boundary)
+    assert_crashed(run_driver(_DRIVER, home, crash_at=boundary, timeout=120, starts_service=True), boundary)
     process = _journaled_process(home)
     assert process['start'] is not None
     deadline = time.monotonic() + 15
