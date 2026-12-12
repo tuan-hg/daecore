@@ -278,8 +278,8 @@ in MCP and the core API, not as a command-line save option.
 
 ### Add a note instead
 
-Use `annotate_memory` when the core claim still stands but needs a condition,
-qualification or warning:
+Use `annotate_memory` to add a condition, qualification or warning to an
+accurate memory.
 
 - Notes leave the body, search ranking and recall returns unchanged.
 - They can be added to owned or imported memory; a document passage must be
@@ -288,10 +288,10 @@ qualification or warning:
   uses its revision, so another writer's change is not silently overwritten.
   Citation edits likewise use their own revision token and leave the body
   unchanged.
-- A note describes the wording it was written against, so replacing or merging
-  a memory leaves its notes on the retired memory, where inspection still shows
-  them. The correction reply counts them in `notes_left`; fold what still holds
-  into the replacement, or add it there as a new note.
+- When you replace or merge a memory, its notes stay with the original
+  wording. You can read them with `inspect`. The correction reply counts them
+  in `notes_left`. If a note matters to the new decision, include that detail
+  in the replacement or add a new note.
 
 ## Recall returns
 
@@ -332,10 +332,10 @@ cursor.
 A memory can carry two kinds of flag: a citation whose source changed, moved, is
 gone or cannot be resolved, and a code name it mentions that has disappeared
 from the workspace. Before relying on a flagged memory, check the source or the
-code. Correct the memory if the evidence shows it wrong; if it holds, repair its
-citation or acknowledge the missing code references. An inconclusive check
-leaves the memory unchanged. The same check applies when an agent chooses to
-repair another flagged memory it comes across.
+code. If the evidence contradicts the memory, correct it. If the evidence
+confirms the memory, repair the citation or acknowledge the missing code
+references. Leave the memory unchanged if the check is inconclusive. Follow
+the same steps for any other flagged memory you choose to review.
 
 On a review pass, work both queues in order:
 

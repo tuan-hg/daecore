@@ -1,18 +1,14 @@
 # Why Daecore works this way
 
-This page explains the core design choices behind Daecore and the tradeoff each one makes. I build Daecore with
-Daecore. Its memory holds the project's decisions and lessons, why each was made, every correction with what it
-replaced, and the design documents behind them. The coding agents I work with recall, trace and correct that
-record every day. They reason over past choices before making new ones, so each decision builds on what the
-project has already learned instead of starting from scratch. The agents now make noticeably better-grounded
-choices, stay consistent with earlier decisions and reason more carefully about them.
+What should an agent do when its notes disagree with the project docs?
 
-A common design puts a language model between an agent and its memory: one model decides what to keep from
-finished work, and another condenses what comes back before the agent reads it. Daecore leaves both judgments to
-the agent doing the work. Search hands it the saved memories and document passages as they were written, each
-with where it came from. The embedding model and reranker Daecore runs on your device find and order that
-evidence, and neither writes or changes a word of it. The agent decides what to keep, what to correct and why.
-The seven choices below follow from that.
+I build Daecore with Daecore. My coding agents can look up a decision, read the design document behind it
+and see why I changed my mind. They check and correct that record every day. The agents now make noticeably
+better-grounded choices, stay consistent with earlier decisions and reason more carefully about them.
+
+The agent doing the work chooses what to save. When a passage it cited changes, Daecore flags the edit.
+The agent can then check whether someone changed the requirement or just reworded it. That's why
+Daecore's search models find and rank the evidence but leave the original wording intact.
 
 **On this page:** [One memory](#one-memory-for-every-agent) · [Agents keep it](#the-agents-doing-the-work-keep-the-memory) · [Save check](#every-save-checks-what-is-already-known) · [Checked evidence](#evidence-is-checked-not-rewritten) · [History](#every-change-keeps-its-history) · [Decisions and documents](#decisions-live-beside-the-documents-they-rest-on) · [Replies](#every-reply-says-what-is-missing-and-what-to-do-next)
 
@@ -44,15 +40,15 @@ changed, it [tells the next agent](architecture/memory.md#review-flagged-memorie
 The agent doing the work knows what it just checked, what was asked for and why, which is what a good memory
 needs. So every change is an explicit act that you and the next agent can read.
 
-**By design:** what to keep and what to fix stays the agent's decision. The next two choices show it a likely
-duplicate or a changed source while it can still act on them.
+**By design:** Daecore points out possible duplicates when an agent saves a memory and changes to cited
+sources when an agent reads one. The agent decides what to keep and what to correct.
 
 ## Every save checks what is already known
 
-An agent should look for what is already saved before it adds something new, and deep in a long task it can
-forget to. So every save through [`remember`](reference/mcp-tools.md#remember) runs a small search of its own,
-and the reply lists up to three of the closest memories already saved, with their dates and any citation flag. The agent sees a duplicate or a contradiction while it can
-still fix it, by correcting the older memory instead of adding a second one beside it.
+An agent can forget to look for an earlier decision before saving a new one. Each save through
+[`remember`](reference/mcp-tools.md#remember) runs a small search and lists up to three similar memories
+with their dates and any citation warnings. If the new decision contradicts an older one, the agent can
+link them with a correction so future searches return the new decision.
 
 This search ranks by closeness alone. [`recall`](reference/mcp-tools.md#recall) ranks evidence by how well it
 answers a question, but a new memory is not a question, and the memory a save most needs to find, one that

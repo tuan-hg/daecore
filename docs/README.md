@@ -1,8 +1,13 @@
 # Documentation
 
-New to Daecore? Start with the [quickstart](quickstart.md). When a command
-reports a problem, it names the next step, usually on a line that starts with
-`fix:`; [troubleshooting](troubleshooting.md) covers the rest.
+Use the [quickstart](quickstart.md) to save a decision with one agent and
+check that another can explain why you made it. A fresh session in the same
+agent works too.
+
+If a decision looks outdated, [trace its history](architecture/memory.md#correct-the-claim-that-is-already-saved)
+or [check the evidence behind it](architecture/memory.md#review-flagged-memories).
+For a command that failed, follow its `fix:` line or go to
+[troubleshooting](troubleshooting.md).
 
 These pages on `main` can describe changes ahead of the published package.
 For a particular installation, choose its version tag in GitHub's branch menu
@@ -48,8 +53,8 @@ list the published versions.
 
 ## How it works
 
-- [Why Daecore works this way](design-decisions.md): the design decisions that set
-  Daecore apart, and the tradeoff each one makes.
+- [Why Daecore works this way](design-decisions.md) explains why agents choose
+  what to save and how Daecore keeps past decisions open to review.
 - [Privacy and security](privacy-and-security.md): what stays local, agent access,
   keys, logs and retained copies.
 - [Limitations](limitations.md): tested systems and what Daecore does not do.

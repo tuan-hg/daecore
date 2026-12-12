@@ -1,11 +1,17 @@
 # Architecture
 
-Daecore connects your agent to indexed documents and saved memory through a
-shared local service. Documents supply source passages; memory holds saved
-findings and their history. Search brings eligible evidence from both into one
-ranking while keeping its identity and source visible. Start with
-[how search works](search.md) for the query path and
-[how memory works](memory.md) for saving, corrections and imports.
+When you edit a guide, Daecore updates its search index. If you change a
+passage that an agent cited, Daecore flags the citation and leaves the
+saved decision intact. The next agent sees the warning and can compare the
+saved explanation with the current guide.
+
+One local service connects the agents you use. It keeps saved decisions and
+their history separate from the search index. At query time, it ranks
+memories and document passages together and identifies where each came from.
+
+Start with [how search works](search.md) to follow a question through the
+service or [how memory works](memory.md) to follow a decision through a
+correction.
 Continue with the deep dives on [storage](storage.md),
 [documents](documents.md), [discovery](discovery.md) and [chunking](chunking.md).
 

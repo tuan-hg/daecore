@@ -203,7 +203,7 @@ cannot replay an older snapshot over them.
   one.
 - **Automatic cleanup:** an update tries to retire its predecessor immediately,
   and the five-minute maintenance pass retries while the old daemon exits.
-  `daecore status` shows what still holds each waiting environment. Fallback
+  `daecore status` shows why each old environment is waiting for cleanup. Fallback
   requires a recorded verified activation, never directory timestamps, and
   unenrolled environments stay retained for local review.
 

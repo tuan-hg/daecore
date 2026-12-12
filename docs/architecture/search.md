@@ -271,11 +271,11 @@ replacement memory can point back to the decision it corrected, while a
 document passage locates the procedure that still needs checking. The excerpt
 alone need not contain that whole history.
 
-When several files hold exactly the same text, recall returns it once, from one
-file, and `also_in` counts the other eligible files that hold it and names up to
-three. A later page names only the files that still hold the text under the
-current workspace selection, for a saved memory as for a passage. Copies that
-differ in any character stay separate results.
+When several files contain identical text, recall returns it once. `also_in`
+counts the other eligible files and names up to three. On later pages, recall
+checks which files in the selected workspaces contain that text now. This
+applies to both saved memories and document passages. A difference of even
+one character keeps two results separate.
 
 The returned text comes from indexed snapshots and saved records. Even
 `inspect` reads the stored passage, not the current file on disk. A source path,

@@ -1,8 +1,8 @@
 # Quickstart
 
-Install Daecore, connect an agent, and check that a memory saved in one session
-is there in a fresh one. Project documents are optional; memory works without
-them.
+Install Daecore and connect an agent. You'll save a decision in one session,
+then ask a fresh session or a different agent to explain the reason behind it.
+You can try this before adding any project documents.
 
 ## Requirements
 
@@ -152,23 +152,25 @@ daecore setup --guide
    `health` tool. It should report `healthy`, or name the checks that are
    unavailable. Configuration on disk does not prove the agent loaded it; the
    [agent guides](integrations/README.md) cover loading.
-2. Ask it to save a harmless fact:
+2. Ask the agent to save a decision for a fictional project called Cedar.
 
    ```text
-   Remember in Daecore: Cedar project documents use UK English.
+   Remember in Daecore that Cedar keeps the last successful site build
+   because a failed update once took the help pages offline during a workshop.
    ```
 
    Check that the agent called `remember` and got a successful save.
-3. Start a fresh session, or use a second connected agent, and ask:
+3. Start a fresh session or switch to another connected agent. Ask the
+   following question without pasting the earlier conversation.
 
    ```text
-   Which language style do Cedar project documents use? Check Daecore.
+   Check Daecore. Why does Cedar keep the last successful site build?
    ```
 
 > [!IMPORTANT]
-> The check succeeds only when the agent finds the saved note through Daecore
-> and answers from it. An answer from the current session alone does not
-> count.
+> Check that the agent found the saved decision through Daecore and mentioned
+> the workshop outage. A plausible answer alone does not prove the agent
+> retrieved the memory.
 
 If the agent skips the tool, ask it to use Daecore explicitly; that proves tool
 access, not that the agent uses memory unprompted.
@@ -177,8 +179,8 @@ access, not that the agent uses memory unprompted.
 <summary>Check memory from the command line</summary>
 
 ```bash
-daecore remember "Cedar project documents use UK English."
-daecore search "Cedar project language style"
+daecore remember "Cedar keeps the last successful site build because a failed update once took the help pages offline during a workshop."
+daecore search "Why does Cedar keep the last successful site build?"
 ```
 
 Read the save result before relying on it. This checks the service; repeat the

@@ -1,16 +1,18 @@
 # Everyday use
 
-This guide covers saving and searching from the command line, adding project
-documents, syncing agent memory, checking on Daecore, updating and uninstalling.
-To install, start with the [quickstart](quickstart.md); the
+Ask your agent to save the reason behind a decision. Next time you need it,
+you can ask another agent to look it up or search from the command line.
+This guide also covers corrections, project documents and agent memory sync.
+
+Start with the [quickstart](quickstart.md) to install Daecore. The
 [CLI reference](reference/cli.md) lists every option.
 
 **On this page:** [Save and search](#search-and-save) · [What agents look up](#choose-the-read-that-fits-the-question) · [Documents](#workspace-documents) · [Agent memory](#agent-memory-sync) · [Sync](#synchronization) · [Status](#check-on-daecore) · [Updates](#updating-and-edited-host-files) · [Uninstall](#uninstalling) · [Writing documents](#writing-retrievable-documents)
 
 ## Search and save
 
-Your agents save and search through Daecore's tools. Ask them to save what later
-sessions will need:
+Your agents save and search through Daecore's tools. Ask them to save what
+later sessions will need:
 
 - facts and preferences;
 - events and plans;
@@ -21,7 +23,10 @@ Keep one fact or decision per memory, with who it concerns, when it applies and
 its source. The progress of ongoing work belongs in its own record, such as
 version control or a plan, not in memory.
 
-The command line does the same:
+For example, the build script for a site called Cedar shows where it builds
+previews. The saved decision explains what could go wrong if a new agent
+changed that directory. You can try the same save and search from the command
+line.
 
 ```bash
 daecore remember "The Cedar site builds previews in a temporary directory so a failed build cannot replace published pages."

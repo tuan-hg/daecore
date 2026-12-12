@@ -1,9 +1,12 @@
 # Connect your agents
 
-This guide covers how Daecore connects to your agents: the setup command for
-each host, what a built-in helper adds, the instructions every agent shares and
-how setup manages its files. Each host's page lists the exact files setup
-changes there.
+Connect Claude Code and Codex to the same Daecore installation and either can
+look up a decision the other saved. Every connected agent can use that shared
+memory. [Syncing an app's own memory files](#agent-memory-sync) is a separate
+choice.
+
+Use this guide to choose a connection method and see what setup changes.
+Each agent's guide lists the exact files its helper writes.
 
 **On this page:** [Hosts](#hosts) · [Built-in helpers](#what-a-built-in-helper-adds) · [Agent memory](#agent-memory-sync) · [Agent names](#how-agents-are-named) · [Instructions](#shared-host-instructions) · [Tool discovery](#capability-discovery) · [After an update](#sessions-open-during-an-update) · [Other MCP hosts](#setup-skill-and-other-mcp-hosts) · [Managed files](#managed-files)
 
