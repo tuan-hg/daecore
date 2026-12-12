@@ -197,8 +197,23 @@ def copy_relocation_payload(source: Path, staging: Path, *, excluded: frozenset[
     _require_real_directory(source, label="relocation source")
     _require_real_directory(staging, label="relocation staging")
 
+    def keep_result_time(relative: str) -> bool:
+        # Status compares an update's finish time with the last successful repair.
+        return (relative.startswith('recovery/updates/') and relative.count('/') == 3
+                and relative.endswith('/result.json'))
+
     return copy_tree_recorded(source, staging, excluded=RELOCATION_CONTROL_PATHS | excluded,
-                              copied_bytes=copied_bytes)
+                              copied_bytes=copied_bytes, preserve_mtime=keep_result_time)
+
+
+def _validate_locations(value: dict[str, Any], label: str) -> None:
+    for key in ("source", "target"):
+        text = value[key]
+        if not is_unicode_scalar_text(text) or not text or text != text.strip():
+            raise RelocationStateError(f"relocation {label} {key} is invalid")
+        # Stored locations are absolute. Never resolve a damaged ~user path against this account.
+        if not Path(text).is_absolute() or text != _normalized_path(Path(text)):
+            raise RelocationStateError(f"relocation {label} {key} is not normalized")
 
 
 def _marker_from_dict(value: dict[str, Any]) -> RelocationMarker:
@@ -212,12 +227,7 @@ def _marker_from_dict(value: dict[str, Any]) -> RelocationMarker:
         raise RelocationStateError("relocation marker reason is invalid")
     if value["state"] not in _MARKER_STATES:
         raise RelocationStateError("relocation marker state is invalid")
-    for key in ("source", "target"):
-        text = value[key]
-        if not is_unicode_scalar_text(text) or not text or text != text.strip():
-            raise RelocationStateError(f"relocation marker {key} is invalid")
-        if text != _normalized_path(Path(text)):
-            raise RelocationStateError(f"relocation marker {key} is not normalized")
+    _validate_locations(value, "marker")
     if not is_lower_hex(value["journal_id"], 32):
         raise RelocationStateError("relocation marker journal id is invalid")
     if (value["state"] == "decaying") != (value["reason"] == "relocate-moved"):
@@ -313,12 +323,7 @@ def _receipt_from_dict(value: dict[str, Any]) -> RelocationReceipt:
         raise RelocationStateError("relocation receipt fields do not match the schema")
     if type(value["schema_version"]) is not int or value["schema_version"] != RELOCATION_STATE_SCHEMA_VERSION:
         raise RelocationStateError("unsupported relocation receipt schema")
-    for key in ("source", "target"):
-        text = value[key]
-        if not is_unicode_scalar_text(text) or not text or text != text.strip():
-            raise RelocationStateError(f"relocation receipt {key} is invalid")
-        if text != _normalized_path(Path(text)):
-            raise RelocationStateError(f"relocation receipt {key} is not normalized")
+    _validate_locations(value, "receipt")
     if not is_lower_hex(value["journal_id"], 32):
         raise RelocationStateError("relocation receipt journal id is invalid")
     if not is_lower_hex(value["payload_sha256"], 64):

@@ -1304,6 +1304,28 @@ def test_status_shows_a_closed_update_until_a_later_one_commits(installation, mo
     transaction._execute(payload, directory)
     assert json.loads((directory / 'result.json').read_text())['status'] == 'committed'
     assert update_artifacts.last_update_problem(item.home) is None
+    # A move preserves the old request's home. Only the sealed move can explain that difference.
+    import shutil
+
+    from daecore.daemon.relocation.state import publish_final_receipt
+    from daecore.status.snapshot import build_status_snapshot
+
+    moved = item.home.with_name('moved-home')
+    shutil.copytree(item.directory.parent, moved / 'recovery' / 'updates')
+    with monkeypatch.context() as patch:
+        patch.setenv('DAECORE_HOME', str(moved))
+        assert build_status_snapshot(requested_root=moved).last_update['status'] == 'unknown'
+        publish_final_receipt(moved, source=item.home, target=moved, journal_id='a' * 32, payload_sha256='b' * 64)
+        assert build_status_snapshot(requested_root=moved).last_update is None
+    assert update_artifacts.verified_model_fingerprint(moved) is None
+    prior = item.directory / 'result.json'
+    intact = prior.read_bytes()
+    prior.write_bytes(json.dumps({**json.loads(intact), 'completed_order': None}).encode())
+    assert update_artifacts.last_update_problem(item.home)['status'] == 'unknown'
+    prior.write_bytes(intact)
+    # The last complete failure must not reappear as current if the newer receipt disappears.
+    directory.rename(directory.with_name('moved'))
+    assert update_artifacts.last_update_problem(item.home)['status'] == 'unknown'
 
 
 @pytest.mark.parametrize(('command', 'exit_codes', 'shown'), [
@@ -1319,8 +1341,10 @@ def test_a_later_success_that_checked_the_runtime_settles_an_update_that_did_not
     """A setup that found nothing to change writes no update, yet proved the runtime that serves, and a
     later failure of it does not undo that; an unrelated command, or one that did not succeed, leaves the
     older failure and its fix in status."""
+    from daecore.daemon.relocation.state import copy_relocation_payload, publish_final_receipt
     from daecore.observability.event_log import append_daemon_event
     from daecore.observability.operation_status import read_operation_status, runtime_settled_at
+    from daecore.status.snapshot import build_status_snapshot
 
     item = installation
     _die_while_entering(item)
@@ -1341,6 +1365,28 @@ def test_a_later_success_that_checked_the_runtime_settles_an_update_that_did_not
     assert (problem is not None) is shown
     if shown:
         assert problem['repair'] == 'daecore update'
+
+    # A move neither repairs an outstanding failure nor makes an old one new.
+    moved = item.home.with_name('moved-home')
+    moved.mkdir()
+    copy_relocation_payload(item.home, moved)
+    publish_final_receipt(moved, source=item.home, target=moved, journal_id='a' * 32, payload_sha256='b' * 64)
+    monkeypatch.setenv('DAECORE_HOME', str(moved))
+    assert build_status_snapshot(requested_root=moved).last_update == problem
+
+
+def test_status_reports_a_completed_update_whose_result_is_unreadable(installation, monkeypatch):
+    item = installation
+    _die_while_entering(item)
+    _count_service_starts(monkeypatch)
+    with monkeypatch.context() as patch:
+        _never_paused_again(patch)
+        transaction._execute(item.payload, item.directory)
+    assert update_artifacts.last_update_problem(item.home)['status'] == 'failed'
+    (item.directory / 'result.json').write_bytes(b'{')
+    assert update_artifacts.last_update_problem(item.home)['status'] == 'unknown'
+    (item.directory.parent / '.completed-order').write_bytes(b'{')
+    assert update_artifacts.last_update_problem(item.home)['status'] == 'unknown'
 
 
 @pytest.mark.parametrize('damage', ['unreadable result', 'empty folder', 'stray file'])

@@ -252,11 +252,19 @@ def _acceleration_check(daemon: DaemonStatus) -> dict[str, Any] | None:
 
 
 def _last_update(operations: dict) -> dict[str, Any] | None:
+    from daecore.daemon.relocation.state import RelocationStateError, read_final_receipt
     from daecore.daemon.update.artifacts import last_update_problem
     from daecore.observability.operation_status import runtime_settled_at
     from daecore.paths import home
 
-    return last_update_problem(home(), settled_at=runtime_settled_at(operations))
+    # Only reporting may read a move's history. Reuse and cleanup still require this home.
+    root = home()
+    try:
+        move = read_final_receipt(root)
+    except (OSError, RelocationStateError, ValueError):
+        move = None
+    origin = move.source if move and move.target == str(root.resolve()) else None
+    return last_update_problem(root, settled_at=runtime_settled_at(operations), moved_from=origin)
 
 
 def _home_location_degradation() -> list[str]:

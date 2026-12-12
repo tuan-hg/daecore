@@ -140,16 +140,16 @@ class _Receipt:
     state: dict
     result: dict
 
-    def validate_binding(self, home, directory) -> None:
+    def validate_binding(self, home, directory, *, moved_from: str | None = None) -> None:
         digest = self.state.pop('state_sha256', None)
-        if not (self._request_is_this_update(home, directory) and self._result_answers_the_request(directory)
+        if not (self._request_is_this_update(home, directory, moved_from) and self._result_answers_the_request(directory)
                 and self._state_is_sealed(digest)):
             raise RuntimeError('update receipt does not match its request and state')
 
-    def _request_is_this_update(self, home, directory) -> bool:
+    def _request_is_this_update(self, home, directory, moved_from: str | None) -> bool:
         request = self.request
         return (_in_this_format(request) and request['id'] == directory.name
-                and request['home'] == str(home.resolve()))
+                and (request['home'] == str(home.resolve()) or moved_from is not None and request['home'] == moved_from))
 
     def _result_answers_the_request(self, directory) -> bool:
         return self.result.get('id') == directory.name and self._names_the_request(self.result)
@@ -270,6 +270,7 @@ class _Inspection:
     checkpoint_only: bool = False
     read_metadata: Callable | None = None
     other_formats: list | None = None
+    moved_from: str | None = None
 
     def completed(self, directory) -> _Completed | None:
         """Validate one terminal receipt for retention and measured update reads.
@@ -299,7 +300,7 @@ class _Inspection:
         identity = _update_result_identity(self.home, directory, checkpoint_only=self.checkpoint_only)
         records = _read_records(directory, identity, self.read_metadata)
         receipt = _Receipt(records['request.json'], records['state.json'], records['result.json'])
-        receipt.validate_binding(self.home, directory)
+        receipt.validate_binding(self.home, directory, moved_from=self.moved_from)
         reason = receipt.retention_reason(records, checkpoint_only=self.checkpoint_only)
         if reason is not None:
             self.observations.append(WorkResult(directory, 'retained', reason))
@@ -461,7 +462,7 @@ def _scan_updates(root):
     return os.scandir(root)
 
 
-def _completed_results(home, *, checkpoint_only=False, other_formats=None):
+def _completed_results(home, *, checkpoint_only=False, other_formats=None, moved_from=None):
     """Inspect only this protocol's bounded, verified terminal receipts."""
     from daecore.operation_files import WorkResult
 
@@ -473,7 +474,8 @@ def _completed_results(home, *, checkpoint_only=False, other_formats=None):
         return completed, observations
     except (OSError, RuntimeError) as exc:
         return completed, [WorkResult(root, 'failed', str(exc))]
-    inspection = _Inspection(home, observations, checkpoint_only=checkpoint_only, other_formats=other_formats)
+    inspection = _Inspection(home, observations, checkpoint_only=checkpoint_only,
+                             other_formats=other_formats, moved_from=moved_from)
     deadline = time.monotonic() + 2.0
     with children:
         for name in _receipt_names(root, children, observations, deadline):
@@ -510,14 +512,29 @@ def _last_committed_result(home):
     return item.result
 
 
-def last_update_problem(home, *, settled_at: float | None = None) -> dict | None:
+def last_update_problem(home, *, settled_at: float | None = None, moved_from: str | None = None) -> dict | None:
     """How the newest finished update ended when it did not commit: its outcome, cause and fix.
 
     A later successful update is newer, so it clears this. So does a command that verified the serving
     runtime and succeeded after it (``settled_at``, epoch seconds), such as a setup that found nothing to
     change; a problem whose finish time cannot be read stays shown.
     """
-    completed, _observations = _completed_results(home)
+    completed, observations = _completed_results(home, moved_from=moved_from)
+    if any(item.path == home / 'recovery' / 'updates' for item in observations):
+        return _unknown_result()
+    if any(item.order is None for item in completed):
+        return _unknown_result()
+    # A reserved order can outlive its receipt, including after a crash. A gap shows
+    # that the latest outcome is unknown, even if an older failure still reads cleanly.
+    try:
+        newest = _pointer_record(home / 'recovery' / 'updates' / '.completed-order')
+    except FileNotFoundError:
+        pass  # No reserved order. An empty or unfinished folder alone proves nothing.
+    except (OSError, ValueError, RecursionError):
+        return _unknown_result()
+    else:
+        if not _is_completion_order(newest) or not completed or completed[0].order != newest:
+            return _unknown_result()
     if not completed or completed[0].result['status'] == 'committed':
         return None
     if settled_at is not None:
@@ -528,6 +545,11 @@ def last_update_problem(home, *, settled_at: float | None = None) -> dict | None
             pass
     result = completed[0].result
     return {'status': result['status'], 'detail': result['detail'], 'repair': result.get('repair')}
+
+
+def _unknown_result() -> dict:
+    return {'status': 'unknown', 'detail': 'The latest update result could not be verified.',
+            'repair': 'daecore doctor'}
 
 
 def verified_model_fingerprint(home) -> str | None:

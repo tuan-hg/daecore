@@ -38,6 +38,25 @@ def _flat(snapshot, *, verbose=False):
     return ' '.join(stream.getvalue().split())
 
 
+@pytest.mark.parametrize('field', ['source', 'target'])
+def test_a_damaged_move_path_cannot_prevent_status_from_loading(tmp_path, monkeypatch, field):
+    import json
+
+    from daecore.daemon.relocation.state import RELOCATION_RECEIPT_NAME, publish_final_receipt
+    from daecore.status.snapshot import build_status_snapshot
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    # On Windows an unrelated profile directory also prevents ~user expansion.
+    monkeypatch.setenv('USERPROFILE', str(tmp_path / 'profile'))
+    monkeypatch.setenv('USERNAME', 'different')
+    receipt = publish_final_receipt(tmp_path, source=tmp_path / 'old', target=tmp_path,
+                                    journal_id='a' * 32, payload_sha256='b' * 64)
+    damaged = {**receipt.as_dict(), field: '~missing-daecore-user/home'}
+    (tmp_path / RELOCATION_RECEIPT_NAME).write_bytes(json.dumps(damaged).encode())
+
+    assert build_status_snapshot(requested_root=tmp_path).last_update is None
+
+
 def test_the_folder_the_last_move_left_is_shown_until_nothing_is_left_to_say(monkeypatch):
     monkeypatch.setenv('COLUMNS', '200')
     old = {'path': 'C:/old/.daecore', 'moved_to': 'D:/Daecore', 'payload_bytes': 6 * 1024 * _MIB, 'removed': False,

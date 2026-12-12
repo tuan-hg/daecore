@@ -57,13 +57,13 @@ def _held_child(path: Path, parent: int | None, *, directory: bool):
 
 
 def _copy_file(source: Path, target: Path, source_parent: int | None, target_parent: int | None, *,
-               digest=None) -> int:
+               digest=None, preserve_mtime: bool = False) -> int:
     """Copy one regular file and return its size; ``digest`` is fed every block as it is read."""
     with _held_child(source, source_parent, directory=False) as input_fd:
         before = os.fstat(input_fd)
         if not stat.S_ISREG(before.st_mode):
             raise OSError(f'recovery source is not a regular file: {source}')
-        output = (open_private(target) if target_parent is None else
+        output = (open_private(target, share_delete=not preserve_mtime) if target_parent is None else
                   os.open(target.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=target_parent))
         with os.fdopen(output, 'wb') as stream:
             remaining = before.st_size
@@ -76,6 +76,9 @@ def _copy_file(source: Path, target: Path, source_parent: int | None, target_par
                     digest.update(block)
                 remaining -= len(block)
             stream.flush()
+            if preserve_mtime:
+                # Windows sets times by name. Hold this file against replacement until then.
+                os.utime(target if os.name == 'nt' else stream.fileno(), ns=(before.st_atime_ns, before.st_mtime_ns))
             if os.name != 'nt':
                 # Keep copied runtimes runnable without restoring broad or
                 # privileged permissions from the source.
@@ -88,6 +91,7 @@ def _copy_file(source: Path, target: Path, source_parent: int | None, target_par
 
 
 def copy_private_tree(source: Path, target: Path, *, excluded: frozenset[str] = frozenset(),
+                      preserve_mtime: Callable[[str], bool] | None = None,
                       record: Callable[[str, str, int | None, str | None, str | None], None] | None = None) -> None:
     """Populate an existing private root; every payload entry must be new.
 
@@ -132,7 +136,8 @@ def copy_private_tree(source: Path, target: Path, *, excluded: frozenset[str] = 
                         walk(source_path, target_path, child_src, child_dst)
                 elif stat.S_ISREG(info.st_mode):
                     digest = hashlib.sha256() if record is not None else None
-                    size = _copy_file(source_path, target_path, src_fd, dst_fd, digest=digest)
+                    size = _copy_file(source_path, target_path, src_fd, dst_fd, digest=digest,
+                                      preserve_mtime=preserve_mtime is not None and preserve_mtime(relative))
                     if record is not None:
                         record(relative, 'file', size, digest.hexdigest(), None)
                 else:

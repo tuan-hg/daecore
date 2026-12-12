@@ -86,6 +86,7 @@ def _copy_stamps(root: Path, excluded: frozenset[str]) -> dict[str, tuple[int, i
 
 def copy_tree_recorded(source: Path, destination: Path, *, excluded: frozenset[str] = frozenset(),
                        copied_bytes: Callable[[int, int], None] | None = None,
+                       preserve_mtime: Callable[[str], bool] | None = None,
                        ) -> tuple[CopiedTree, tuple[TreeSnapshotEntry, ...]]:
     """Copy a tree into an existing private root in one pass, and describe what was copied.
 
@@ -107,7 +108,7 @@ def copy_tree_recorded(source: Path, destination: Path, *, excluded: frozenset[s
             done += before[entry.relative_path][2]
             copied_bytes(done, total)
 
-    copy_private_tree(source, destination, excluded=excluded, record=record)
+    copy_private_tree(source, destination, excluded=excluded, record=record, preserve_mtime=preserve_mtime)
     if before != _copy_stamps(source, excluded):
         raise RuntimeError('the copy source changed while it was copied')
     copied = CopiedTree(source, destination, MappingProxyType(before),
