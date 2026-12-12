@@ -327,6 +327,28 @@ def test_every_retained_generation_is_read_oldest_first(tmp_path):
     assert summarize_round_records(read_round_records(tmp_path), ENABLED)[0] == CURRENT
 
 
+def test_check_records_leave_the_writer_free_and_ignore_later_appends(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.observability import rotate
+
+    log = tmp_path / 'daemon_events.jsonl'
+    write_log(tmp_path, [checked(**BOTH)])
+    decode = rotate.decode_line
+
+    def during_decode(line):
+        assert 'round_checked' in line  # A later line must not extend this scan.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(rotate.append_with_rotation, log, json.dumps(unfinished()) + '\n',
+                        lock_timeout_seconds=0).result()
+        return decode(line)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rotate, 'decode_line', during_decode)
+        assert [record.finished for record in read_round_records(tmp_path)] == [True]
+    assert [record.finished for record in read_round_records(tmp_path)] == [True, False]
+
+
 def test_doctor_reads_what_the_hourly_check_writes(installed_workspace, tmp_path):
     from daecore.daemon_process import name_observation
     from daecore.operations.contract import Initiator

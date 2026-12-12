@@ -102,6 +102,43 @@ def test_campaign_event_identity_follows_a_planned_segment_across_rotation(
     assert provider.identity_digest(health) == plan.identity_digest
 
 
+def test_campaign_hashing_does_not_block_writers_or_include_later_bytes(tmp_path, monkeypatch):
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.observability.assurance_provider import (
+        EventSchemaCampaignProvider,
+        EventSchemaProvider,
+    )
+    from daecore.observability.rotate import append_with_rotation
+
+    health = _health("observability.event-schema.provider")
+    provider = EventSchemaCampaignProvider(EventSchemaProvider(tmp_path), tmp_path)
+    path = tmp_path / "daemon_events.jsonl"
+    append_with_rotation(path, _operation_event("first"))
+    original = path.stat()
+    read = os.read
+    appends = []
+
+    def during_hash(fd, size):
+        if os.path.samestat(original, os.fstat(fd)):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                appends.append(pool.submit(append_with_rotation, path, _operation_event("later"),
+                                           lock_timeout_seconds=0).result())
+        return read(fd, size)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'read', during_hash)
+        plan = provider.plan(health)
+        assert plan.work_units == original.st_size and appends
+        count = len(appends)
+        assert provider.identity_digest(health) == plan.identity_digest
+        assert len(appends) > count
+    for n in range(4):
+        append_with_rotation(path, _operation_event(str(n)), max_bytes=1)
+    assert provider.identity_digest(health) != plan.identity_digest
+
+
 def test_model_provider_does_not_count_optional_classifier_as_required_model() -> None:
     from daecore.inference.assurance_provider import (
         ModelInferenceProvider,
@@ -612,6 +649,19 @@ def test_model_evidence_reads_only_writes_from_hosts_that_send_the_model(tmp_pat
 
     assert (inspection.writes, inspection.without_evidence, inspection.latest_without_evidence) == (2, 1, True)
     assert inspect_model_evidence(tmp_path / "absent").writes == 0
+
+
+def test_unreadable_model_evidence_does_not_mean_no_app_has_written(tmp_path, monkeypatch):
+    from daecore.setup.assurance_provider import ModelReportingProvider
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    protected = tmp_path / "protected"
+    protected.write_bytes(b'not a log')
+    (tmp_path / "mcp_events.jsonl").hardlink_to(protected)
+    check = ModelReportingProvider()
+    result = check.observe(_health(check.provider_id))
+    assert (result.verdict.value, result.reason_code) == ("warn", "host_model_evidence_unavailable")
+    assert "model_evidence_writes" not in result.measures
 
 
 def test_owned_hosts_is_a_marker_fact_shared_by_doctor_and_the_daemon(monkeypatch) -> None:

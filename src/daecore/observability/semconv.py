@@ -6,12 +6,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Any
 
-from daecore.observability.rotate import (
-    decode_line,
-    read_rotated_lines,
-    rotated_log_paths,
-)
-from daecore.path_lock import serialized_path
+from daecore.observability.rotate import decode_line, log_snapshot
 from daecore.time_utils import utc_now
 
 _LEVELS = {'debug', 'info', 'warn', 'error'}
@@ -868,6 +863,15 @@ def _archive_verification_lines(segments, log_name, issues):
         del lines
 
 
+def event_snapshot(path: Path, *, include_query_archive: bool):
+    """Include the sealed query archive only for readers of the full query history."""
+    if include_query_archive:
+        from daecore.observability.telemetry_seal import archive_segment_paths
+
+        return log_snapshot(path, list_archives=archive_segment_paths)
+    return log_snapshot(path)
+
+
 def verify_event_logs(
     home: Path | str,
     *,
@@ -884,40 +888,26 @@ def verify_event_logs(
     records_checked = 0
     for log_name, schema in LOG_SCHEMAS.items():
         path = root / schema.filename
-        segments = rotated_log_paths(path)
-        archive_segments: tuple[Path, ...] = ()
         scan_query_archive = include_query_archive and log_name == 'queries'
-        if scan_query_archive:
-            from daecore.observability.telemetry_seal import archive_segment_paths
-
-            archive_segments = archive_segment_paths(path)
-        if not segments and not archive_segments:
-            continue
-        lines = []
+        archive_segments: tuple[Path, ...] = ()
         archive_issues: list[EventValidationIssue] = []
         ring_issues: list[EventValidationIssue] = []
-        if scan_query_archive:
-            # Published archives are immutable. Capture their identities and
-            # the bounded live ring under the rotation lock, then let writers
-            # proceed while authentication and semantic checks read that view.
-            with serialized_path(path):
-                archive_segments = archive_segment_paths(path)
-                segments = rotated_log_paths(path)
-                files_checked += len(archive_segments) + len(segments)
-                try:
-                    lines = read_rotated_lines(path)
-                except OSError as exc:
-                    ring_issues.append(_issue(log_name, 'read_error',
-                                               f'could not read {schema.filename}: {exc}', schema.filename, None))
-            lines = chain(_archive_verification_lines(archive_segments, log_name, archive_issues), lines)
-        else:
-            files_checked += len(segments)
-            try:
-                lines = read_rotated_lines(path)
-            except OSError as exc:
-                issues.append(_issue(log_name, 'read_error',
-                                     f'could not read {schema.filename}: {exc}', schema.filename, None))
+        try:
+            with event_snapshot(path, include_query_archive=scan_query_archive) as snapshot:
+                archive_segments = snapshot.archives
+                if not snapshot.ring and not archive_segments:
+                    continue
+                files_checked += len(archive_segments) + len(snapshot.ring)
+                lines = list(snapshot.lines())
+        except (OSError, UnicodeDecodeError) as exc:
+            issue = _issue(log_name, 'read_error', f'could not read {schema.filename}: {exc}', schema.filename, None)
+            if not archive_segments:
+                issues.append(issue)
                 continue
+            ring_issues.append(issue)
+            lines = []
+        if archive_segments:
+            lines = chain(_archive_verification_lines(archive_segments, log_name, archive_issues), lines)
         sealed_key: bytes | None = None
         if schema.sealed:
             from daecore.observability.telemetry_seal import (

@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -154,6 +156,97 @@ def test_rotated_log_paths_are_oldest_to_active(tmp_path):
         log.with_suffix('.jsonl.1'),
         log,
     )
+
+
+def test_a_reader_keeps_the_pinned_prefixes_while_a_writer_fills_and_rotates_the_ring(tmp_path):
+    from daecore.observability.rotate import log_snapshot, read_rotated_lines
+
+    log = tmp_path / 'events.jsonl'
+    for number in range(4):
+        append_with_rotation(log, f'{number} é\n', max_bytes=5)
+    original = read_rotated_lines(log)
+    assert [text for _, _, text in original] == ['0 é', '1 é', '2 é', '3 é']
+
+    # No lock wait is necessary even when all four generations are still open.
+    with log_snapshot(log) as snapshot, ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(append_with_rotation, log, 'new\n', lock_timeout_seconds=0).result()
+        pool.submit(append_with_rotation, log, 'next\n', max_bytes=5, lock_timeout_seconds=0).result()
+        assert list(snapshot.lines()) == original
+        assert [text for _, _, text in read_rotated_lines(log)] == ['1 é', '2 é', '3 é', 'new', 'next']
+
+
+@pytest.mark.parametrize('continual', [False, True])
+def test_a_rotation_during_snapshot_capture_restarts_the_view_or_reports_it_unavailable(
+    tmp_path, monkeypatch, continual,
+):
+    from daecore.observability import rotate
+    from daecore.observability.semconv import verify_event_logs
+
+    log = tmp_path / 'daemon_events.jsonl'
+    append_with_rotation(log, 'first\n')
+    opened = rotate.control_descriptor
+    changes = []
+
+    @contextmanager
+    def racing(path, **options):
+        with opened(path, **options) as fd:
+            if path == log and not options.get('append') and (continual or not changes):
+                changes.append(path)
+                assert len(changes) <= 3
+                append_with_rotation(log, 'next\n', max_bytes=6)
+            yield fd
+
+    monkeypatch.setattr(rotate, 'control_descriptor', racing)
+    if continual:
+        report = verify_event_logs(tmp_path)
+        assert report.records_checked == 0
+        assert [issue.code for issue in report.issues] == ['read_error']
+        assert len(changes) > 1
+    else:
+        assert rotate.read_rotated_lines(log) == [(log.with_suffix('.jsonl.1'), 1, 'first'), (log, 1, 'next')]
+
+
+def test_a_new_alias_between_the_checked_open_and_the_snapshot_is_refused(tmp_path, monkeypatch):
+    from daecore.observability import rotate
+
+    log = tmp_path / 'events.jsonl'
+    log.write_bytes(b'owned\n')
+    opened = rotate.control_descriptor
+
+    @contextmanager
+    def aliased(path, **options):
+        with opened(path, **options) as fd:
+            (tmp_path / 'other').hardlink_to(path)
+            yield fd
+
+    monkeypatch.setattr(rotate, 'control_descriptor', aliased)
+    with pytest.raises(OSError, match='regular file'):
+        rotate.read_rotated_lines(log)
+
+
+def test_rotated_reads_keep_strict_decoding_logical_tail_and_empty_home(tmp_path):
+    from daecore.observability.rotate import read_rotated_lines
+
+    log = tmp_path / 'absent' / 'events.jsonl'
+    assert read_rotated_lines(log) == [] and not log.parent.exists()
+    log.parent.mkdir()
+    roll = log.with_suffix('.jsonl.2')
+    roll.write_bytes(b'first\r\nsecond\rthird\n')
+    log.write_bytes(b'tail\xff')
+    with pytest.raises(UnicodeDecodeError):
+        read_rotated_lines(log)
+    assert read_rotated_lines(log, errors='replace', tail=2) == [(roll, 3, 'third'), (log, 1, 'tail\ufffd')]
+
+
+def test_a_truncated_pinned_log_cannot_pass_as_a_shorter_snapshot(tmp_path):
+    from daecore.observability.rotate import log_snapshot
+
+    log = tmp_path / 'events.jsonl'
+    log.write_bytes(b'one\ntwo\n')
+    with log_snapshot(log) as snapshot:
+        log.write_bytes(b'one\n')
+        with pytest.raises(OSError, match='truncated'):
+            list(snapshot.lines())
 
 
 def test_cross_process_rotation_preserves_whole_json_lines(tmp_path):

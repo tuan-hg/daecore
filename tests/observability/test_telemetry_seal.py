@@ -296,6 +296,36 @@ def test_include_archive_refuses_partial_results_when_a_segment_is_unreadable(
     assert [(issue.code, issue.file) for issue in report.issues] == [('unreadable_archive_segment', segment.name)]
 
 
+def test_a_roll_archived_during_the_listing_is_counted_exactly_once(tmp_path, monkeypatch):
+    from daecore.observability import semconv, telemetry_seal
+    from daecore.observability.rotate import append_with_rotation
+
+    _pin_key()
+    path = tmp_path / 'queries.jsonl'
+
+    def write(number):
+        line = telemetry_seal.seal_line(json.dumps(_entry(f'q-{number}')), TEST_KEY)
+        append_with_rotation(path, line + '\n', max_bytes=len(line) + 1, lock_timeout_seconds=0,
+                             on_evict=lambda roll: telemetry_seal.archive_sealed_segment(roll, base_path=path))
+
+    # Keep the live file and three rolls full before the next append.
+    for number in range(4):
+        write(number)
+    list_archives = telemetry_seal.archive_segment_paths
+
+    def graduate_during_listing(base):
+        paths = list_archives(base)
+        if not paths:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(write, 4).result()
+        return paths
+
+    monkeypatch.setattr(telemetry_seal, 'archive_segment_paths', graduate_during_listing)
+    report = semconv.verify_event_logs(tmp_path, include_query_archive=True)
+    assert len(list_archives(path)) == 1
+    assert report.ok and report.records_checked == report.files_checked == 5
+
+
 def test_archive_verification_keeps_one_snapshot_without_blocking_rotation(
     tmp_path, monkeypatch,
 ) -> None:

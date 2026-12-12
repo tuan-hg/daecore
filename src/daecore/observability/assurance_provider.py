@@ -16,11 +16,7 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
-from daecore.observability.rotate import rotated_log_paths
-from daecore.observability.semconv import LOG_SCHEMAS, verify_event_logs
-from daecore.observability.telemetry_seal import archive_segment_paths
-from daecore.path_lock import serialized_path
-from daecore.private_files import control_descriptor
+from daecore.observability.semconv import LOG_SCHEMAS, event_snapshot, verify_event_logs
 from daecore.time_utils import parse_time, utc_now
 
 _INTEGRITY_FAILURE_CODES = frozenset({
@@ -69,33 +65,19 @@ def _prefix_digest(fd: int, size: int) -> str:
     return digest.hexdigest()
 
 
-def _retained_event_paths(base: Path, log_name: str) -> tuple[Path, ...]:
-    ring = rotated_log_paths(base)
-    if log_name != "queries":
-        return ring
-    return (*archive_segment_paths(base), *ring)
-
-
 def _capture_event_log_snapshot(home: Path) -> _EventLogSnapshot:
     segments: list[_EventSegmentPrefix] = []
     for log_name, schema in sorted(LOG_SCHEMAS.items()):
         base = home / schema.filename
-        candidates = _retained_event_paths(base, log_name)
-        if not candidates:
-            continue
-        with serialized_path(base):
-            candidates = _retained_event_paths(base, log_name)
-            for path in candidates:
-                with control_descriptor(path) as fd:
-                    stat = os.fstat(fd)
-                    segments.append(
-                        _EventSegmentPrefix(
-                            log_name=log_name,
-                            file_id=(int(stat.st_dev), int(stat.st_ino)),
-                            size=int(stat.st_size),
-                            sha256=_prefix_digest(fd, int(stat.st_size)),
-                        )
-                    )
+        with event_snapshot(base, include_query_archive=log_name == "queries") as view:
+            for fd, size in view.files():
+                info = os.fstat(fd)
+                segments.append(_EventSegmentPrefix(
+                    log_name=log_name,
+                    file_id=(info.st_dev, info.st_ino),
+                    size=size,
+                    sha256=_prefix_digest(fd, size),
+                ))
     ordered = tuple(
         sorted(
             segments,
@@ -116,24 +98,22 @@ def _revalidate_event_log_snapshot(home: Path, snapshot: _EventLogSnapshot) -> s
     for log_name, planned in sorted(by_log.items()):
         schema = LOG_SCHEMAS[log_name]
         base = home / schema.filename
-        with serialized_path(base):
+        with event_snapshot(base, include_query_archive=log_name == "queries") as view:
             expected = {segment.file_id: segment for segment in planned}
             current: dict[tuple[int, int], tuple[int, str | None]] = {}
-            candidates = _retained_event_paths(base, log_name)
-            for path in candidates:
-                with control_descriptor(path) as fd:
-                    stat = os.fstat(fd)
-                    file_id = (int(stat.st_dev), int(stat.st_ino))
-                    if file_id in current:
-                        return digest_identity({
-                            "schema": "daecore.append-only-event-subject-invalid.v2",
-                            "planned": snapshot.identity_digest,
-                            "reason": "duplicate_file_identity",
-                        })
-                    segment = expected.get(file_id)
-                    digest = (_prefix_digest(fd, segment.size)
-                              if segment is not None and stat.st_size >= segment.size else None)
-                    current[file_id] = (int(stat.st_size), digest)
+            for fd, size in view.files():
+                info = os.fstat(fd)
+                file_id = (info.st_dev, info.st_ino)
+                if file_id in current:
+                    return digest_identity({
+                        "schema": "daecore.append-only-event-subject-invalid.v2",
+                        "planned": snapshot.identity_digest,
+                        "reason": "duplicate_file_identity",
+                    })
+                segment = expected.get(file_id)
+                digest = (_prefix_digest(fd, segment.size)
+                          if segment is not None and size >= segment.size else None)
+                current[file_id] = (size, digest)
             for segment in planned:
                 candidate = current.get(segment.file_id)
                 if candidate is None:

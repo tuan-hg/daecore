@@ -147,6 +147,9 @@ _REASON_ACTIONS = {
         "Update the agent app, then run `daecore setup --check` to confirm it connects through the "
         "connection setup installed."
     ),
+    "host_model_evidence_unavailable": (
+        "Run `daecore doctor` again. If this persists, check that Daecore can read mcp_events.jsonl and its older copies."
+    ),
     "host_plan_failed": "Run `daecore setup --check`.",
     "memory_consistency_failed": (
         "Keep a copy of the affected memory store, and restore a verified backup if it needs repair."

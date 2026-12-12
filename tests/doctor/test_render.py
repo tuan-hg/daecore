@@ -386,7 +386,8 @@ def test_a_problem_ends_with_the_fix_line_under_its_text(action, expected):
 @pytest.mark.parametrize('reason', [
     'background_state_invalid', 'background_state_unavailable', 'configuration_authority_oversized',
     'decoder_level_below', 'decoder_level_unverified',
-    'event_schema_probe_crashed', 'host_integration_not_installed', 'invalid_intent', 'live_updates_state_invalid',
+    'event_schema_probe_crashed', 'host_integration_not_installed', 'host_model_evidence_unavailable',
+    'invalid_intent', 'live_updates_state_invalid',
     'model_policy_invalid', 'required_capability_disabled', 'storage_authority_invalid',
     'storage_authority_unreadable', 'storage_external_block', 'storage_probe_crashed', 'storage_probe_degraded',
 ])

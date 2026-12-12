@@ -199,10 +199,7 @@ def recent_model_evidence(home: Path) -> list[bool]:
     Read from the write audit rows in ``home``'s plaintext event log. Rows
     written before writes recorded their attribution say nothing and are skipped.
     """
-    try:
-        lines = read_rotated_lines(home / _MCP_EVENTS, tail=_EVIDENCE_TAIL_LINES, errors="replace")
-    except OSError:
-        return []
+    lines = read_rotated_lines(home / _MCP_EVENTS, tail=_EVIDENCE_TAIL_LINES, errors="replace")
     reported: list[bool] = []
     for _path, _number, line in lines:
         try:

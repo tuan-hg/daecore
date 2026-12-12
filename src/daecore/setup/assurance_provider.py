@@ -368,17 +368,22 @@ class ModelReportingProvider:
     def observe(self, health: HealthContract) -> ProviderResult:
         if health.provider_id != self.provider_id:
             raise ValueError("model reporting provider received the wrong health contract")
-        evidence = self._inspector()
-        counts = {"writes_without_model_evidence": evidence.without_evidence}
-        # The window of recent writes moves with every call, so how many it
-        # holds is a measure; the writes that lacked their model stay a fact.
-        measures = {"model_evidence_writes": evidence.writes}
-        if not evidence.writes:
-            verdict, reason = ObservationVerdict.NOT_APPLICABLE, "host_model_evidence_unused"
-        elif evidence.latest_without_evidence:
-            verdict, reason = ObservationVerdict.WARN, "host_model_evidence_missing"
+        try:
+            evidence = self._inspector()
+        except OSError:
+            verdict, reason = ObservationVerdict.WARN, "host_model_evidence_unavailable"
+            counts, measures = {"unavailable_sources": 1}, {}
         else:
-            verdict, reason = ObservationVerdict.PASS, "host_model_evidence_current"
+            counts = {"writes_without_model_evidence": evidence.without_evidence}
+            # The window of recent writes moves with every call, so how many it
+            # holds is a measure; the writes that lacked their model stay a fact.
+            measures = {"model_evidence_writes": evidence.writes}
+            if not evidence.writes:
+                verdict, reason = ObservationVerdict.NOT_APPLICABLE, "host_model_evidence_unused"
+            elif evidence.latest_without_evidence:
+                verdict, reason = ObservationVerdict.WARN, "host_model_evidence_missing"
+            else:
+                verdict, reason = ObservationVerdict.PASS, "host_model_evidence_current"
         return ProviderResult(
             verdict,
             digest_evidence(self.provider_id, verdict, reason, counts),

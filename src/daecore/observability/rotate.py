@@ -15,10 +15,13 @@ its rolls.
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import file_probe, path_lock
@@ -123,6 +126,12 @@ class _EvictionFailed(RuntimeError):
     """The on_evict hook raised; rotation was skipped, nothing was deleted."""
 
 
+def _check_generation(path: Path, info: os.stat_result) -> None:
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or getattr(info, 'st_file_attributes', 0) & 0x400):
+        raise OSError(f'log generation is linked or not a regular file: {path}')
+
+
 def _rotate(
     path: Path,
     max_rolls: int,
@@ -146,9 +155,7 @@ def _rotate(
             info = os.stat(name(candidate), dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
             continue
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                or getattr(info, 'st_file_attributes', 0) & 0x400):
-            raise OSError(f'log generation is linked or not a regular file: {candidate}')
+        _check_generation(candidate, info)
     if max_rolls == 0:
         if on_evict is not None and file_probe.path_exists(path):
             try:
@@ -186,6 +193,13 @@ def _rotate(
         pass
 
 
+def _generations(path: Path, max_rolls: int) -> tuple[Path, ...]:
+    if max_rolls < 0:
+        raise ValueError('max_rolls must not be negative')
+    rolls = (path.with_suffix(path.suffix + f'.{n}') for n in range(max_rolls, 0, -1))
+    return (*rolls, path)
+
+
 def rotated_log_paths(
     path: Path,
     *,
@@ -198,16 +212,116 @@ def rotated_log_paths(
     reverses that order. Gaps are allowed because retention maintenance may
     remove a fully stale roll without renumbering the remaining generations.
     """
-    if max_rolls < 0:
-        raise ValueError('max_rolls must not be negative')
-    path = Path(path)
-    candidates = [
-        path.with_suffix(path.suffix + f'.{roll}')
-        for roll in range(max_rolls, 0, -1)
-    ]
-    candidates.append(path)
-    existing = tuple(candidate for candidate in candidates if file_probe.path_exists(candidate))
+    existing = tuple(candidate for candidate in _generations(Path(path), max_rolls)
+                     if file_probe.path_exists(candidate, follow_symlinks=False))
     return tuple(reversed(existing)) if newest_first else existing
+
+
+class _Prefix(io.RawIOBase):
+    """Bound even the text decoder's read-ahead to bytes present at capture."""
+
+    def __init__(self, fd: int, size: int):
+        self.fd = fd
+        self.remaining = size
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        if not self.remaining or not len(buffer):
+            return 0
+        block = os.read(self.fd, min(len(buffer), self.remaining))
+        if not block:
+            raise OSError('event log truncated during snapshot read')
+        buffer[:len(block)] = block
+        self.remaining -= len(block)
+        return len(block)
+
+
+@dataclass(frozen=True, slots=True)
+class LogSnapshot:
+    """One pass over the pinned live generations, valid only inside log_snapshot."""
+
+    ring: tuple[tuple[Path, int, int], ...]  # path, descriptor, byte limit
+    archives: tuple[Path, ...]
+
+    def lines(self, *, errors: str = 'strict') -> Iterator[tuple[Path, int, str]]:
+        for path, fd, size in self.ring:
+            stream = io.BufferedReader(_Prefix(fd, size), buffer_size=128 * 1024)
+            with io.TextIOWrapper(stream, encoding='utf-8', errors=errors) as handle:
+                for number, line in enumerate(handle, start=1):
+                    yield path, number, line.rstrip('\r\n')
+
+    def files(self) -> Iterator[tuple[int, int]]:
+        """For fingerprinting, include immutable archives one at a time before the live ring."""
+        for path in self.archives:
+            with control_descriptor(path, share_delete=True) as fd:
+                yield fd, os.fstat(fd).st_size
+        for _, fd, size in self.ring:
+            yield fd, size
+
+
+def _match_ring(
+    path: Path, max_rolls: int, opened: dict[Path, tuple[int, os.stat_result]],
+) -> tuple[tuple[Path, int, int], ...] | None:
+    # Only a fixed number of metadata probes under the writers' lock. The
+    # trusted opens, including Windows access checks, are outside it too.
+    ring = []
+    with path_lock.serialized_path(path):
+        for name in _generations(path, max_rolls):
+            info = file_probe.path_stat(name, follow_symlinks=False)
+            if info is None:
+                continue
+            _check_generation(name, info)
+            if not info.st_ino:
+                raise OSError(f'log generation has no file identity: {name}')
+            if name not in opened or not os.path.samestat(info, opened[name][1]):
+                return None
+            ring.append((name, opened[name][0], info.st_size))
+    return tuple(ring) if len(ring) == len(opened) else None
+
+
+@contextmanager
+def log_snapshot(path: Path, *, max_rolls: int = DEFAULT_MAX_ROLLS,
+                 list_archives: Callable[[Path], tuple[Path, ...]] | None = None) -> Iterator[LogSnapshot]:
+    """Pin the whole rotation ring at a single append boundary, then let writers proceed.
+
+    A numbered name can change while opening the files. Verify every name,
+    including gaps, before exposing any bytes. An open handle follows its file
+    across subsequent renames or eviction. Only the append prefix is readable.
+    """
+    path = Path(path)
+    for _ in range(3):
+        candidates = rotated_log_paths(path, max_rolls=max_rolls)
+        if not candidates:
+            # Once the persistent lock exists a rotation can hide every name
+            # between probes. A home never written to must stay untouched.
+            archives = list_archives(path) if list_archives is not None else ()
+            if not file_probe.path_exists(path_lock.lock_path_for(path), follow_symlinks=False):
+                yield LogSnapshot((), archives)
+                return
+        with ExitStack() as stack:
+            opened = {}
+            try:
+                for name in candidates:
+                    fd = stack.enter_context(control_descriptor(name, share_delete=True))
+                    opened[name] = fd, os.fstat(fd)
+            except FileNotFoundError:
+                continue
+            ring = _match_ring(path, max_rolls, opened)
+            if ring is None:
+                continue
+            archives = ()
+            if list_archives is not None:
+                # Only rotation can add to the archive. Bracket its unbounded
+                # listing with the same live identities; tail growth is fine.
+                archives = list_archives(path)
+                ring = _match_ring(path, max_rolls, opened)
+                if ring is None:
+                    continue
+            yield LogSnapshot(ring, archives)
+            return
+    raise OSError(f'log snapshot unavailable after repeated rotation: {path}')
 
 
 def decode_line(text: str) -> object:
@@ -232,21 +346,8 @@ def read_rotated_lines(
     ``tail`` applies across the logical stream rather than independently to
     each generation.
     """
-    path = Path(path)
-    # Preserve read-only zero-state behavior: inspecting an absent log must
-    # not create its parent or a lock sidecar.
-    if not rotated_log_paths(path, max_rolls=max_rolls):
-        return []
-    with path_lock.serialized_path(path):
-        rows: list[tuple[Path, int, str]] = []
-        for segment in rotated_log_paths(path, max_rolls=max_rolls):
-            with control_descriptor(segment) as fd, os.fdopen(
-                fd, 'r', encoding='utf-8', errors=errors, closefd=False,
-            ) as handle:
-                rows.extend(
-                    (segment, line_number, raw.rstrip('\r\n'))
-                    for line_number, raw in enumerate(handle, start=1)
-                )
+    with log_snapshot(path, max_rolls=max_rolls) as snapshot:
+        rows = list(snapshot.lines(errors=errors))
     if tail is None:
         return rows
     if tail <= 0:
@@ -258,7 +359,9 @@ __all__ = [
     'decode_line',
     'DEFAULT_MAX_BYTES',
     'DEFAULT_MAX_ROLLS',
+    'LogSnapshot',
     'append_with_rotation',
+    'log_snapshot',
     'read_rotated_lines',
     'rotated_log_paths',
 ]

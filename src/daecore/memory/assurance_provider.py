@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -555,35 +554,24 @@ _UNFINISHED = {
 def read_round_records(home: Path | str) -> tuple[CheckRecord, ...]:
     """Every check that ended in the daemon's retained log, in the order the daemon wrote them: oldest
     generation first, then line by line. Each check leaves one record that holds everything Doctor counts,
-    so no other line is read. A line that is not JSON is skipped, as the event-schema check reports it; a
+    so only possible check records need parsing. The event-schema check reports invalid JSON. A
     check's record of a shape the check cannot write is an error."""
-    from daecore import path_lock
     from daecore.observability.event_log import DAEMON_EVENTS_FILENAME
-    from daecore.observability.rotate import decode_line, rotated_log_paths
-    from daecore.private_files import control_descriptor
+    from daecore.observability.rotate import decode_line, log_snapshot
 
     base = Path(home) / DAEMON_EVENTS_FILENAME
-    # A home that never logged anything has neither a log nor its lock, and reading it writes nothing. Once
-    # the lock exists, the generations are listed only while holding it: a rotation between two probes
-    # could otherwise hide every generation.
-    if not rotated_log_paths(base) and not file_probe.path_exists(path_lock.lock_path_for(base)):
-        return ()
     records = []
-    # Held throughout, so a rotation cannot make one generation read twice.
-    with path_lock.serialized_path(base):
-        for path in rotated_log_paths(base):
-            with control_descriptor(path) as fd, os.fdopen(fd, "r", encoding="utf-8", errors="replace",
-                                                           closefd=False) as handle:
-                for line in handle:
-                    if '"code_references.round_' not in line:
-                        continue
-                    try:
-                        row = decode_line(line)
-                    except ValueError:
-                        continue
-                    kind = row.get("kind") if isinstance(row, dict) else None
-                    if isinstance(kind, str) and kind in _ROUND_ENDS:
-                        records.append(CheckRecord.parse(kind, row))
+    with log_snapshot(base) as snapshot:
+        for _, _, line in snapshot.lines(errors="replace"):
+            if '"code_references.round_' not in line:
+                continue
+            try:
+                row = decode_line(line)
+            except ValueError:
+                continue
+            kind = row.get("kind") if isinstance(row, dict) else None
+            if isinstance(kind, str) and kind in _ROUND_ENDS:
+                records.append(CheckRecord.parse(kind, row))
     return tuple(records)
 
 

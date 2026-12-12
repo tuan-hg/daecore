@@ -279,6 +279,7 @@ _REASON_MESSAGES = {
         "An agent app that reports its model sent its latest write without it, "
         "so that write records only the model the agent named."
     ),
+    "host_model_evidence_unavailable": "Doctor could not read the log of recent writes from agent apps.",
     "host_model_evidence_unused": "No agent app that reports its model has written recently.",
     "host_plan_failed": "Doctor could not safely work out which agent app files Daecore manages.",
     "insufficient_scratch_space": "There is not enough temporary disk space for Doctor's checks.",
