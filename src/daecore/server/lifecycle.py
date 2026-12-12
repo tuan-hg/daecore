@@ -174,6 +174,10 @@ class ServingContext:
         return self._watchers
 
     @property
+    def native_sync_failure_count(self) -> int:
+        return self._watchers.native_sync_failure_count()
+
+    @property
     def delta_embedder(self):
         """A lazy document encoder; unchanged files never load a model."""
         return self._delta_handle

@@ -124,6 +124,7 @@ class FrozenReads:
         self._config = deepcopy(config)
         self.registry = deepcopy(load_registry_or_none())
         self.consent = deepcopy(consent_state())
+        self.native_sync_failure_count = self._serving.native_sync_failure_count
         store = self._stack.enter_context(self._serving.inspection_store())
         if store is not None:
             reader = self._stack.enter_context(store.database.query_snapshot(frozen=True))

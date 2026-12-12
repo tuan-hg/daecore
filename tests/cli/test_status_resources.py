@@ -591,6 +591,16 @@ def test_missing_memory_totals_are_named_once(capsys, error):
     assert (error in named[0]) if error else named[0].rstrip().endswith('Memory totals unavailable')
 
 
+def test_status_names_the_agent_memory_failures_the_service_observed(capsys):
+    reason = 'MEMORY.md: unreadable text'
+    render_status(replace(status_snapshot(), live_updates={'native_memory': {
+        'state': 'active', 'failures': [reason], 'failure_count': 4,
+    }}))
+    out = ' '.join(capsys.readouterr().out.split())
+    assert 'Agent memory sync failed' in out and reason in out
+    assert '3 more not shown' in out
+
+
 def test_a_rebuild_in_progress_shows_its_stage_and_paused_live_sync(capsys):
     import time
 

@@ -26,7 +26,7 @@ def source_name(row, dot) -> str:
 def render_watcher(watcher, *, pending_unknown, title=None, stream=None):
     """The live update rows, under ``title`` when given and there is something to show."""
     stream = stream or sys.stdout
-    rows = [*_pending_rows(watcher, pending_unknown=pending_unknown, stream=stream), *_skipped_rows(watcher)]
+    rows = [*_pending_rows(watcher, pending_unknown=pending_unknown, stream=stream), *_agent_memory_rows(watcher)]
     if rows and title:
         term.section(title, stream=stream)
     for status, label, detail in rows:
@@ -73,14 +73,19 @@ def _pending_rows(
     return rows
 
 
-def _skipped_rows(watcher: dict[str, Any] | None) -> list[tuple[str, str, str]]:
-    """The agent memory items the running service found too large to mirror."""
+def _agent_memory_rows(watcher: dict[str, Any] | None) -> list[tuple[str, str, str]]:
+    """The running service's bounded report, separate from any manual sync."""
     native = watcher.get('native_memory') if isinstance(watcher, dict) else None
     if not isinstance(native, dict):
         return []
-    shown = native.get('skipped') if isinstance(native.get('skipped'), list) else []
-    rows = [('warn', 'Agent memory item skipped', str(item)) for item in shown]
-    total = native.get('skipped_count')
-    if type(total) is int and total > len(shown):
-        rows.append(('warn', 'Agent memory items skipped', f'{total - len(shown)} more not shown'))
+    rows = []
+    for items, count, label, remainder in (
+        ('failures', 'failure_count', 'Agent memory sync failed in the service', 'Agent memory sync failures'),
+        ('skipped', 'skipped_count', 'Agent memory item skipped', 'Agent memory items skipped'),
+    ):
+        shown = native.get(items) if isinstance(native.get(items), list) else []
+        rows.extend(('warn', label, str(item)) for item in shown)
+        total = native.get(count)
+        if type(total) is int and total > len(shown):
+            rows.append(('warn', remainder, f'{total - len(shown)} more not shown'))
     return rows

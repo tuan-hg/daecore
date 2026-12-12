@@ -326,7 +326,12 @@ def _service(packet: dict, notices: list, *, offer_cleanup: bool):
         notices.append({'code': 'store_locked', 'message': locked.reason or 'The memory store is locked.',
                         'action': 'Check the OS keychain, then run daecore doctor.'})
         return None
-    config = get_context().config()
+    context = get_context()
+    config = context.config()
+    if failures := context.native_sync_failure_count:
+        notices.append({'code': 'native_memory_sync_failed', 'count': failures,
+                        'message': 'The service could not sync all agent memory.',
+                        'action': 'Run daecore doctor.'})
     memory = _memory_health_block()
     readiness['memory'], counts = memory.posture, memory.counts
     if memory.error:

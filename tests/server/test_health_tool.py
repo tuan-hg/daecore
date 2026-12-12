@@ -315,6 +315,19 @@ def test_the_operator_figures_appear_only_on_request_while_their_notices_always_
     assert 'rerank_degradation_objective_breached' in {notice['code'] for notice in default['notices']}
 
 
+def test_health_reports_the_services_agent_memory_failure_count_without_private_details(measured, monkeypatch):
+    from daecore.server.native_sync import NativeSync
+
+    before, readiness = surfaces()
+    assert 'native_memory_sync_failed' not in {notice['code'] for notice in before.get('notices', ())}
+    monkeypatch.setattr(NativeSync, 'sync_failures', lambda self: (['private-folder/note.md: private detail'], 7))
+    packet, after = surfaces()
+    notice = next(notice for notice in packet['notices'] if notice['code'] == 'native_memory_sync_failed')
+    assert notice['count'] == 7 and notice['action'] == 'Run daecore doctor.'
+    assert packet['outcome'] == 'degraded' and readiness == after
+    assert 'private-folder' not in json.dumps(packet) and 'private detail' not in json.dumps(packet)
+
+
 def test_searches_that_keep_running_out_of_time_make_health_degraded(measured):
     from daecore.observability import rolling
 

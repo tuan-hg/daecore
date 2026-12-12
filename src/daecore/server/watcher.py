@@ -341,6 +341,10 @@ class WatcherService:
         ))
 
 
+    def native_sync_failure_count(self) -> int:
+        """The count visible to an agent, without private paths or error text."""
+        return self._native_sync.sync_failures()[1]
+
     def snapshot(self) -> dict[str, object]:
         """Cheap JSON-ready watcher coverage, backlog, and durable pause state."""
         from dataclasses import asdict

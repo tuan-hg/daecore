@@ -297,7 +297,7 @@ _REASON_MESSAGES = {
     "native_memory_items_skipped": (
         "Some agent memory files are too large to import; the rest of each source is current."
     ),
-    "native_memory_sync_failed": "Agent memory sync could not import everything; the details name each failure.",
+    "native_memory_sync_failed": "The service could not import all agent memory. Up to five failures are shown.",
     "model_policy_invalid": "The configured model is not allowed by the active model policy.",
     "operation_lock_failed": "Daecore could not acquire its operation lock.",
     "operator_disabled": "You turned this off.",

@@ -632,6 +632,19 @@ def test_a_frozen_health_report_adds_the_operator_figures_only_on_request(frozen
     assert world.health_reads == []
 
 
+def test_frozen_health_keeps_the_agent_memory_failure_count_at_capture(frozen_world, monkeypatch):
+    world = frozen_world
+    world.view.close()
+    count = 3
+    monkeypatch.setattr(world.serving.watchers, 'native_sync_failure_count', lambda: count)
+    capability = FrozenReadCapability('sync-test', 'b' * 64, world.at, world.at + timedelta(hours=1), 20)
+    with FrozenReads.open(world.serving, capability) as view:
+        count = 0
+        packet = internal_packet(view.call('health'))
+        notice = next(item for item in packet['notices'] if item['code'] == 'native_memory_sync_failed')
+        assert notice['count'] == 3 and packet['outcome'] == 'degraded'
+
+
 def test_health_counts_at_the_updates_grant_in_its_pinned_store(frozen_world, monkeypatch):
     from daecore.time_utils import format_time
     from tests._helpers.recall_returns import deliver
