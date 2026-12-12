@@ -44,6 +44,7 @@ _EXEMPT_OPERATIONS = frozenset({
 _DRY_RUN_ONLY_OPERATIONS: frozenset[str] = frozenset()
 _UPDATE_CHILD_OPERATIONS = frozenset({
     'daecore.cli.setup',
+    'daecore.cli.setup.check',
     'daecore.cli._drift_plan',
     'daecore.cli.refresh',
 })
@@ -289,8 +290,9 @@ def test_delegated_setup_path_is_gated_too(disabled_home, monkeypatch, capsys):
     assert 'Daecore is disabled' in capsys.readouterr().err
 
 
+@pytest.mark.parametrize('options', [('--check',), ('--refresh-templates', '--yes')])
 def test_marked_setup_child_runs_only_while_the_update_lock_is_live(
-    disabled_home, monkeypatch,
+    disabled_home, monkeypatch, options,
 ):
     from daecore.daemon.update import ownership as update_ownership
     from daecore.held_lock import hold_file_lock
@@ -299,8 +301,9 @@ def test_marked_setup_child_runs_only_while_the_update_lock_is_live(
     path = update_ownership.update_lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(json.dumps({'pid': os.getpid(), 'state': 'active', 'purpose': 'update'}).encode())
-    argv = ['daecore', 'setup', '--refresh-templates', '--yes']
+    argv = ['daecore', 'setup', *options]
     with path.open('r+b') as handle, hold_file_lock(handle):
+        assert _run(argv, monkeypatch, handlers=_exploding_handlers('setup')) == exit_codes.DISABLED
         proof = update_ownership.update_convergence_environment()[update_ownership.UPDATE_CONVERGENCE_ENV_VAR]
         monkeypatch.setenv(update_ownership.UPDATE_CONVERGENCE_ENV_VAR, proof)
         capture_handoffs(monkeypatch)

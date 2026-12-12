@@ -77,7 +77,7 @@ _CLI_OPERATION_BASES: Mapping[str, str] = {
 }
 
 _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
-    "setup": ("", "bootstrap", "accelerator", "guide"),
+    "setup": ("", "bootstrap", "accelerator", "guide", "check"),
     "add": ("", "preview"),
     "remove": ("", "preview"),
     "memory restore": ("", "preview"),
@@ -535,6 +535,9 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # disk space, runs the daily cleanup, which destroys superseded index
     # generations.
     "setup": {"": _HOST_WRITE, "accelerator": _UPDATE_REPLACE, "guide": _SAFE_READ,
+              "check": {"claims": _claims((Authority.CONFIGURATION, Effect.OBSERVE),
+                                          (Authority.HOST_INTEGRATION, Effect.OBSERVE)),
+                        "idempotency": Idempotency.READ_ONLY},
               "bootstrap": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.MUTATE),
@@ -1171,6 +1174,13 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
         # updater still owns update.lock. Together they let an explicit update
         # converge host wiring and package-owned data without starting the
         # daemon or weakening ordinary command refusal.
+        "daecore.cli.setup.check": WhileDisabledRule(
+            _permits(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.HOST_INTEGRATION, Effect.OBSERVE),
+            ),
+            condition="active_update_only",
+        ),
         "daecore.cli.setup": WhileDisabledRule(
             _permits(
                 (Authority.CONFIGURATION, Effect.MUTATE),
@@ -1289,7 +1299,9 @@ def operation_type_for_cli(args: Any) -> str:
             return f'{base}.guide'
         if getattr(args, 'accelerator', None):
             return f'{base}.accelerator'
-        if any(getattr(args, mode, False) for mode in ('check', 'refresh_templates')):
+        if getattr(args, 'check', False):
+            return f'{base}.check'
+        if getattr(args, 'refresh_templates', False):
             return base
         return _cli_variant_type('setup', 'bootstrap')
     if _DYNAMIC_SUFFIXES.get(path) == ("", "preview"):

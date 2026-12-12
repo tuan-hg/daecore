@@ -29,7 +29,7 @@ def test_setup_names_the_registry_rename_before_planning(tmp_path, monkeypatch, 
 
 @pytest.mark.parametrize(('argv', 'expected', 'owner'), [
     (['--host', 'codex', '--yes'], 'daecore.cli.install', 'bootstrap'),
-    (['--check'], 'daecore.cli.setup', 'hosts'),
+    (['--check'], 'daecore.cli.setup.check', 'hosts'),
     (['--refresh-templates', '--yes'], 'daecore.cli.setup', 'hosts'),
     (['--accelerator', 'cpu'], 'daecore.cli.setup.accelerator', 'profile'),
 ])
@@ -38,7 +38,12 @@ def test_setup_dispatch_uses_the_selected_workflow_and_authority(monkeypatch, ar
 
     def run(selected):
         seen.append(selected)
-        assert current_operation_context().descriptor.operation_type == expected
+        context = current_operation_context()
+        assert context.descriptor.operation_type == expected
+        if '--check' in argv:
+            from daecore.operations.contract import Effect
+
+            assert {claim.effect for claim in context.descriptor.authorities} == {Effect.OBSERVE}
         return 0
 
     monkeypatch.setattr('daecore.setup.bootstrap.run_install', run if owner == 'bootstrap' else lambda _: pytest.fail('full setup must not run'))
@@ -69,6 +74,10 @@ def test_retired_route_and_mixed_modes_refuse_before_admission(monkeypatch, argv
 
 @pytest.mark.parametrize('mode', ['--guide', '--check'])
 def test_setup_inspection_does_not_claim_a_release_notice(monkeypatch, mode, capsys):
+    from daecore.operations import barriers
+
+    monkeypatch.setattr(barriers.installed(), 'recover_maintenance',
+                        lambda **_: pytest.fail('inspection started maintenance recovery'))
     monkeypatch.setattr('daecore.setup.cli.resolve_setup_plan', lambda *a, **kw: 0)
     monkeypatch.setattr('daecore.cli.dispatch._maybe_release_notice', lambda *a: pytest.fail('read-only setup claimed a notice'))
     monkeypatch.setattr(sys, 'argv', ['daecore', 'setup', mode])
