@@ -384,11 +384,10 @@ def test_a_timing_result_that_cannot_be_saved_stops_instead_of_timing_again(gpu_
     assert 'could not be read back' in capsys.readouterr().err
 
 
-def test_only_setups_acceleration_change_can_decline_a_staged_candidate():
-    # An update never times the GPU (operator, 2026-12-10): only this one caller passes the hook.
+def test_only_setup_and_update_can_decline_a_staged_gpu_candidate():
     import daecore
 
     root = Path(daecore.__file__).parent
     callers = sorted(path.relative_to(root).as_posix() for path in root.rglob('*.py')
                      if 'before_journal=' in path.read_text(encoding='utf-8'))
-    assert callers == ['daemon/profile_setup.py']
+    assert callers == ['cli/commands/update.py', 'daemon/profile_setup.py']

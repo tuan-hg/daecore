@@ -71,6 +71,10 @@ def _prepare_execution(journal: update_journal.Journal, status):
                 runtime_install_plan(selected.mode), python_executable=sys.executable,
                 allow_install=journal.replaces_runtime,
             )
+            if journal.request['explicit_accelerator'] and journal.request['requested_mode'] == 'auto':
+                # Keep the verified choice through the second hardware read. The first fenced
+                # predecessor capture persists it for recovery. A rejected entry stays unstarted.
+                journal.state['verified_auto_profile'] = selected.profile_id
     except Exception as exc:
         if status.active or journal.state != {"schema": PROTOCOL_VERSION, "decision": "forward"}:
             raise

@@ -233,6 +233,12 @@ cannot finish or varies too much to decide, setup keeps the same GPU profile
 if it was already serving, or uses the CPU. `daecore status` shows the result
 and reason below **compute**.
 
+In automatic mode, `daecore update` also compares the two devices when it
+has no usable measurement or detects a different GPU, driver or runtime.
+Even an update to the same version can download GPU software and take several
+minutes. A switch can require rebuilding the index. Model-only updates skip
+the comparison.
+
 - **The GPU cannot run Daecore's models on this driver** means the GPU driver
   refused the models, so the CPU serves. Update the GPU driver, then run
   `daecore setup --accelerator auto`. Automatic setup retries when it detects
@@ -241,9 +247,11 @@ and reason below **compute**.
 - **GPU timing out of date**, in status, Doctor or an update, means the GPU,
   its driver or Daecore's GPU runtime changed since the timing, the timing did
   not finish, or a different route is now serving. Run
-  `daecore setup --accelerator auto` to time the GPU again. An update never
-  switches between the GPU and the CPU. Status reports when live reranking takes
-  longer than setup measured. That observation alone does not call for re-timing.
+  `daecore setup --accelerator auto` to repeat an inconclusive check. If the
+  comparison cannot finish during an update, Daecore warns you and keeps the
+  working device if it still passes verification. The same inconclusive result
+  does not trigger a new download on every update. Slower live searches alone
+  do not trigger a new comparison.
 - To choose the route yourself, run
   `daecore setup --accelerator <cuda|vulkan|metal|cpu>`. Setup keeps that
   choice and does not time it.

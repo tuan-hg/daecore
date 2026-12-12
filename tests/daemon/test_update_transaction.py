@@ -1896,10 +1896,10 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
 
 
 @pytest.mark.parametrize('driver, warned', [('32.0.101.7095', False), ('33.0.101.1000', True)])
-def test_an_update_keeps_its_route_and_names_a_gpu_timing_it_made_out_of_date(
+def test_a_journaled_update_cannot_start_another_timing_or_change_its_request(
     installation, monkeypatch, capsys, driver, warned,
 ):
-    """Only setup times the GPU against the CPU; an update says when that timing no longer holds."""
+    """A candidate handed a fixed route still warns if the check no longer holds."""
     from daecore.inference.hardware import GpuHardware
     from tests._helpers.gpu_timing import gpu_timing
 
@@ -1917,11 +1917,60 @@ def test_an_update_keeps_its_route_and_names_a_gpu_timing_it_made_out_of_date(
 
     assert json.loads((installation.directory / 'result.json').read_bytes())['status'] == 'committed'
     assert profile.load_state_strict().active_profile == profile.profile_for_mode('cpu').profile_id
-    # The timing stays as setup wrote it, out of date or not: only setup times the GPU again.
+    # A timing may change only before the journal is published.
     assert profile.speed_check_path().read_bytes() == timing
     shown = ''.join(capsys.readouterr())
     assert ('GPU timing out of date' in shown) is warned
     assert ('daecore setup --accelerator auto' in shown) is warned
+
+
+@pytest.mark.parametrize('drift', [False, True])
+def test_measured_auto_switch_revalidates_the_choice_under_the_fence(installation, monkeypatch, drift):
+    """Losing the approved GPU after provider verification must restore the CPU, never certify the wrong pair."""
+    from daecore.inference import accelerator
+    from daecore.inference.hardware import GpuHardware
+    from tests._helpers.gpu_timing import gpu_timing
+
+    item = installation
+    device = profile.HardwareSnapshot('win32', 'AMD64', True, 'Intel Iris Xe', 'intel', '32.1')
+    before = profile.write_activation(
+        requested_mode='auto', requested_source='explicit', profile=profile.FLOOR_PROFILE,
+        runtime_target=str(item.old), onnx_runtime_version=runtime_install_plan('cpu').runtime_version,
+        selection_reason='previous device', verification_detail='previously tested')
+    profile.write_speed_check(gpu_timing('gpu', 'gpu', adapter=device.gpu_detail, driver=device.gpu_driver))
+    monkeypatch.setattr(profile, 'probe_hardware', lambda: device)
+    monkeypatch.setattr('daecore.inference.hardware.detect_gpu_hardware',
+                        lambda: GpuHardware(True, device.gpu_detail, device.gpu_driver))
+    verified = []
+
+    def verify(plan, **_kwargs):
+        nonlocal device
+        verified.append(plan.provider_mode)
+        if drift:
+            device = profile.HardwareSnapshot('win32', 'AMD64', False, None, None)
+
+    monkeypatch.setattr(accelerator, 'ensure_runtime_provider', verify)
+    update_journal.active_path().unlink()
+    request = SimpleNamespace(**{name: item.payload[name] for name in (
+        'candidate_version', 'predecessor_exe', 'requested_source', 'restart_daemon', 'new_update_state',
+    )}, requested_mode='auto')
+    request_id = update_journal.prepare_request(request, item.candidate, explicit_accelerator=True)
+    payload, directory = update_journal.read_request(request_id)
+    transaction._execute(payload, directory)
+    result = json.loads((directory / 'result.json').read_bytes())
+    assert verified == ['vulkan']
+    assert result['status'] == ('failed-restored' if drift else 'committed')
+    if drift:
+        from daecore.daemon.runtime_change import profile_payload_matches
+
+        # Restoring a profile stamps its write time again. Every selection field must match.
+        assert runtime.current_target() == item.old
+        assert profile_payload_matches(profile.load_state_strict().payload(), before.payload())
+        assert update_state.read_update_state() == item.receipt
+    else:
+        active = profile.load_state_strict()
+        assert runtime.current_target() == item.candidate
+        assert (active.mode, active.requested_mode, active.requested_source) == ('vulkan', 'auto', 'explicit')
 
 
 def test_the_model_fingerprint_covers_every_package_the_inference_code_imports():

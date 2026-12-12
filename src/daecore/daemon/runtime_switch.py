@@ -160,6 +160,8 @@ class ActivationOutcome:
       maintenance, or invalid current state); nothing changed.
     - ``declined`` — the caller's check of the staged candidate chose not to
       activate it: the candidate was removed and no update began.
+    - ``trial-unavailable`` — the installer could not build a trial environment.
+      No journal was created. An ordinary update still has to verify the retained route.
     """
 
     status: str

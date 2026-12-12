@@ -675,7 +675,7 @@ def test_status_shows_why_auto_kept_the_cpu_and_when_to_time_again(tmp_path, mon
 
     snapshot = build_status_snapshot(requested_root=tmp_path)
 
-    slowdown = 'Live CPU reranking takes 2.3 times as long as setup measured' if seen and seen['pace'] == 2.5 else None
+    slowdown = 'Live CPU reranking takes 2.3 times as long as the last check measured' if seen and seen['pace'] == 2.5 else None
     assert snapshot.acceleration_check == {
         'pace_note': slowdown,
         'outcome': 'cpu', 'kept': 'cpu', 'reason': reason, 'measured_at': '2026-12-10T09:00:00+00:00',

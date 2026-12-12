@@ -193,8 +193,7 @@ class UpdateActivationRequest:
     pip_install: Callable[[Path, str], None] | None = None
     explicit_accelerator: bool = False
     wheels: tuple[str, ...] = ()
-    # Setup's last check of the staged candidate before any update record exists: it may raise
-    # CandidateDeclined. Only setup's acceleration change passes one, so an update never declines.
+    # Setup and update can decline a staged GPU trial before any update record exists.
     before_journal: Callable[[Path], None] | None = None
 
 
@@ -355,14 +354,19 @@ def run_update_transition(
                 runtime_root=request.runtime_root, pip_install=request.pip_install, validate=validate,
             )
             if staged.status == 'error' or staged.target_dir is None:
+                if staged.status == 'error' and request.before_journal is not None and not staged.blocked:
+                    return runtime_switch.ActivationOutcome('trial-unavailable', staged.detail)
                 return runtime_switch.ActivationOutcome('failed', staged.detail)
             if request.before_journal is not None:
                 try:
                     request.before_journal(staged.target_dir)
-                except CandidateDeclined as declined:
-                    if not _remove_declined(staged, request.runtime_root):
+                except Exception as exc:
+                    declined = isinstance(exc, CandidateDeclined)
+                    if (declined or not staged.reused_existing) and not _remove_declined(staged, request.runtime_root):
                         notify('warn', 'The timed runtime could not be removed yet', str(staged.target_dir))
-                    return runtime_switch.ActivationOutcome('declined', str(declined))
+                    if declined:
+                        return runtime_switch.ActivationOutcome('declined', str(exc))
+                    raise
             journal_id = update_journal.prepare_request(
                 request, staged.target_dir, explicit_accelerator=request.explicit_accelerator,
                 wheels=request.wheels,

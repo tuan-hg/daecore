@@ -134,7 +134,7 @@ class HardwareSnapshot:
 class Resolution:
     """Outcome of profile resolution.
 
-    ``needs_timing``: automatic acceleration chose a GPU route that setup has not yet timed
+    ``needs_timing``: automatic acceleration chose a GPU route that Daecore has not yet timed
     against the CPU on this adapter, driver and runtime release.
     """
 

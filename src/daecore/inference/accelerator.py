@@ -473,10 +473,10 @@ def ensure_runtime_provider(
             'to prepare a separate runtime before changing packages'
         )
 
+    from daecore.package_install import PackageDownloadError, install_overlay
+
     try:
         if install is None:
-            from daecore.package_install import install_overlay
-
             install_overlay(python_executable, plan.provider_mode, timeout=900)
         else:
             for requirement in plan.install_requirements:
@@ -484,7 +484,8 @@ def ensure_runtime_provider(
                 if result not in (None, 0):
                     raise RuntimeError(f"{requirement} install exited {result}")
     except Exception as exc:
-        raise RuntimeError(
+        failure = PackageDownloadError if isinstance(exc, PackageDownloadError) else RuntimeError
+        raise failure(
             f"could not install the fixed {plan.label} runtime: {exc}; "
             f"the active runtime is unchanged. Re-run "
             f"`daecore setup --accelerator {plan.provider_mode}`"
@@ -530,7 +531,7 @@ def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
     cuda = profile_for_mode("cuda")
     if (mode != "cuda" and classify_gpu_vendor(gpu_detail) == "nvidia"
             and all(p.provider == "CUDAExecutionProvider" for p in cuda.placements)
-            # Under `auto`, setup's timing kept the CPU, as slower or refused; that result says what to do.
+            # Under `auto`, the timing that kept the CPU says what to do.
             and not (mode == "cpu" and cpu_kept_by_timing(load_state().record, load_speed_check()))):
         detail += (
             " CUDA is recommended on this NVIDIA GPU: it also accelerates query embedding. "

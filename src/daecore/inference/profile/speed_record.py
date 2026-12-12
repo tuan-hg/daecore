@@ -1,7 +1,7 @@
-"""What setup measured when it timed this device's GPU against its CPU, and the route that result keeps.
+"""What Daecore measured when it timed this device's GPU against its CPU, and the route that result keeps.
 
-Automatic acceleration keeps a GPU route only when setup timed it on this adapter, driver and runtime
-release and found it clearly faster. Only setup times; status, Doctor and an update say when the
+Automatic acceleration keeps a GPU route only when setup or update timed it on this adapter, driver and runtime
+release and found it clearly faster. Status, Doctor and an update say when the
 result no longer holds, with :data:`~daecore.runtime_contracts.ACCELERATOR_RECHECK_COMMAND`. The
 result lives in ``acceleration-check.json`` in the Daecore home. It can always be measured again, so
 an absent, unreadable or other-format file is simply no result.
@@ -43,10 +43,10 @@ class SpeedCheck:
     stale: bool = False
 
     def pace_note(self, live_pace: float | None) -> str | None:
-        """Compare warm live batches with setup on the same route."""
+        """Compare warm live batches with the last timing on the same route."""
         predicted = (self.reranker or {}).get(f'{self.kept}_pace')
         if live_pace and predicted and live_pace > _SLOWER_THAN_PREDICTED * predicted:
-            return f'Live {self.kept.upper()} reranking takes {live_pace / predicted:.1f} times as long as setup measured'
+            return f'Live {self.kept.upper()} reranking takes {live_pace / predicted:.1f} times as long as the last check measured'
         return None
 
     def describes(self, profile, hardware) -> bool:
@@ -72,7 +72,7 @@ def speed_check_path(home: Path | None = None) -> Path:
 
 
 def load_speed_check(home: Path | None = None) -> SpeedCheck | None:
-    """The stored result, or None when there is none or it is not one setup could have written."""
+    """The stored result, or None when missing or malformed."""
     try:
         payload = json.loads(speed_check_path(home).read_bytes())
         if (not isinstance(payload, dict) or payload.pop('format', None) != _FORMAT
@@ -93,7 +93,7 @@ def _figures(block, *, notes: bool = False) -> bool:
 
 
 def _valid(check: SpeedCheck) -> bool:
-    """Whether every field holds what setup writes, the mode is a GPU route, and the kept route fits the outcome."""
+    """Check the timing fields, GPU mode and consistency between the kept route and outcome."""
     from daecore.runtime_contracts import CPU_PROVIDER, runtime_modes
 
     gpu_modes = {mode for mode in runtime_modes() if runtime_install_plan(mode).provider != CPU_PROVIDER}
@@ -124,7 +124,7 @@ def gpu_recheck_due(record, check: SpeedCheck | None, *, adapter: str | None = N
     """Why automatic acceleration should time the GPU again, or ``None`` when it need not.
 
     ``record`` is the installation's accelerator record and ``check`` the stored timing. Status, Doctor
-    and an update show the reason with the re-check command; none of them times anything. An
+    and an update show the reason with the re-check command. An
     ``adapter`` or ``driver`` the caller could not read is unknown, not a change.
     """
     if record is None or record.requested_mode != 'auto':
@@ -140,20 +140,20 @@ def gpu_recheck_due(record, check: SpeedCheck | None, *, adapter: str | None = N
     if check.kept != serving:
         return f'the last timing kept the {check.kept.upper()}, but the {serving.upper()} serves'
     if serving == 'gpu' and (record.mode != check.mode or record.active_profile != check.profile):
-        return 'the GPU route serving now is not the one setup timed'
+        return 'the GPU route serving now differs from the one Daecore timed'
     if check.outcome == 'unstable':
         return 'the last timing could not compare the GPU with the CPU'
     return None
 
 
 def cpu_kept_by_timing(record, check: SpeedCheck | None) -> bool:
-    """Whether ``auto`` serves on the CPU because setup's timing kept it: the GPU slower, refused or untimeable."""
+    """Whether ``auto`` serves on the CPU after a slower, refused or inconclusive GPU check."""
     return (record is not None and record.requested_mode == 'auto' and record.mode == 'cpu'
             and check is not None and check.kept == 'cpu')
 
 
 def cpu_timed_faster(record, check: SpeedCheck | None) -> bool:
-    """Whether ``auto`` serves on the CPU because setup timed the GPU and found it not clearly faster."""
+    """Whether ``auto`` serves on the CPU because the GPU failed to beat it by the required margin."""
     return cpu_kept_by_timing(record, check) and check.outcome == 'cpu'
 
 

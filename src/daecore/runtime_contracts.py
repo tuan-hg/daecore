@@ -78,5 +78,5 @@ def provider_label(provider: str, *, platform: str | None = None, mode: str | No
 
 
 ACCELERATOR_REPAIR_COMMAND = f"daecore setup --accelerator <{'|'.join(SUPPORTED_ACCELERATOR_MODES)}>"
-# Times the GPU against the CPU again; only setup times, so every notice that a timing is out of date shows this.
+# Explicit re-check, including after an inconclusive automatic comparison.
 ACCELERATOR_RECHECK_COMMAND = "daecore setup --accelerator auto"

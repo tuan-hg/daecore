@@ -30,6 +30,8 @@ class InstallOutcome:
     target_dir: Path | None = None
     detail: str = ''
     reused_existing: bool = False
+    # A refusal of custody, validation or cleanup is never an unavailable optional download.
+    blocked: bool = False
 
 
 def _staging_identity(path: Path) -> Path:
@@ -141,7 +143,7 @@ def install_side_by_side(
         is_current = current_now is not None and current_now == _staging_identity(target_dir)
         present = file_probe.path_exists(target_dir, follow_symlinks=False)
     except (OSError, RuntimeError) as exc:
-        return InstallOutcome(status='error', detail=f'runtime staging stopped: {exc}')
+        return InstallOutcome(status='error', detail=f'runtime staging stopped: {exc}', blocked=True)
 
     if present and candidate_checks.runtime_is_complete(target_dir):
         if not is_current:
@@ -150,7 +152,8 @@ def install_side_by_side(
             try:
                 prepare_runtime_candidate(target_dir)
             except OSError as exc:
-                return InstallOutcome(status='error', target_dir=target_dir, detail=f'runtime staging stopped: {exc}')
+                return InstallOutcome(status='error', target_dir=target_dir, detail=f'runtime staging stopped: {exc}',
+                                      blocked=True)
         validation_error = _validation_error(target_dir, validate)
         if validation_error is not None:
             return validation_error
@@ -169,21 +172,22 @@ def install_side_by_side(
 
     if is_current:
         return InstallOutcome(
-            status='error', detail=f'cannot rebuild an incomplete active runtime: {target_dir}',
+            status='error', detail=f'cannot rebuild an incomplete active runtime: {target_dir}', blocked=True,
         )
     # A partial abandoned candidate is reusable only after complete removal.
     if present and not remove_runtime_tree(target_dir):
         return InstallOutcome(
-            status='error', detail=f'incomplete candidate could not be removed: {target_dir}',
+            status='error', detail=f'incomplete candidate could not be removed: {target_dir}', blocked=True,
         )
     root.mkdir(parents=True, exist_ok=True)
 
-    from daecore.package_install import create_runtime
+    from daecore.package_install import PackageDownloadError, create_runtime
 
     pip_fn = pip_install if pip_install is not None else _default_pip_install
     requirement = (
         requirement_version if requirement_version is not None else target_version
     )
+    installing = False
     try:
         with measure_update_phases('candidate_venv') as next_phase:
             from daecore.daemon.runtime import enroll_runtime
@@ -194,13 +198,18 @@ def install_side_by_side(
                 create_venv(target_dir)
                 enroll_runtime(target_dir)
             next_phase('candidate_install')
+            installing = True
             pip_fn(target_dir, requirement)
+            installing = False
     except Exception as exc:  # noqa: BLE001 - every install failure is cleaned up and reported
-        return _discard_failed_candidate(target_dir, f'install failed: {exc}')
+        from daecore._exclusive_lock import lock_fault
+
+        unavailable = installing and isinstance(exc, PackageDownloadError) and lock_fault(exc) is None
+        return _discard_failed_candidate(target_dir, f'install failed: {exc}', blocked=not unavailable)
 
     validation_error = _validation_error(target_dir, validate)
     if validation_error is not None:
-        return _discard_failed_candidate(target_dir, validation_error.detail)
+        return _discard_failed_candidate(target_dir, validation_error.detail, blocked=True)
 
     return InstallOutcome(
         status='staged',
@@ -209,10 +218,10 @@ def install_side_by_side(
     )
 
 
-def _discard_failed_candidate(target_dir: Path, detail: str) -> InstallOutcome:
+def _discard_failed_candidate(target_dir: Path, detail: str, *, blocked: bool) -> InstallOutcome:
     if remove_runtime_tree(target_dir):
-        return InstallOutcome(status='error', detail=detail)
-    return InstallOutcome(status='error', target_dir=target_dir,
+        return InstallOutcome(status='error', detail=detail, blocked=blocked)
+    return InstallOutcome(status='error', target_dir=target_dir, blocked=True,
                           detail=f'{detail}. Could not remove the failed installation at {target_dir}')
 
 
@@ -230,6 +239,7 @@ def _validation_error(
         return InstallOutcome(
             status='error',
             target_dir=target_dir,
+            blocked=True,
             detail=f'candidate validation failed: {exc}',
         )
     return None

@@ -561,7 +561,7 @@ class AccelerationProvider:
                 "acceleration_hardware_unavailable",
                 counts,
             )
-        # Under `auto`, setup's timing of the GPU against the CPU decides; Doctor never times.
+        # Under `auto`, the stored timing decides. Doctor never times.
         check = load_speed_check()
         if gpu_recheck_due(record, check, adapter=status.gpu_hardware_detail,
                                     driver=status.gpu_driver) is not None:

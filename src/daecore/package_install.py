@@ -34,6 +34,10 @@ _CACHE_CLEAN_SECONDS = 300
 _OWN_BUILD = re.compile(r'daecore(_core)?-[^-]+\.dist-info')
 
 
+class PackageDownloadError(RuntimeError):
+    """The installer could not reach the package source or finish the transfer."""
+
+
 def runtime_executable(venv_root: Path, name: str) -> Path:
     """Resolve a runtime's script with the platform's one directory/suffix rule."""
     directory, suffix = ('Scripts', '.exe') if os.name == 'nt' else ('bin', '')
@@ -174,6 +178,18 @@ def create_runtime(target: Path, *, initialize: Callable[[Path], None] | None = 
                 runtime_enrollment.install_runtime_hook(target)
 
 
+def _download_interrupted(transcript) -> bool:
+    """Use the installer's final cause, excluding earlier warnings and our local diagnostic paths."""
+    end = transcript.seek(0, os.SEEK_END)
+    transcript.seek(max(0, end - 4000))
+    tail = transcript.read().decode('utf-8', errors='replace').strip().casefold()
+    if not tail or 'hash mismatch' in tail:
+        return False
+    cause = tail.splitlines()[-1].lstrip(' ╰─▶')
+    return cause.startswith(('error sending request for url', 'failed to lookup address', 'connection refused',
+                             'connection reset', 'connection timed out', 'network is unreachable', 'operation timed out'))
+
+
 def install_packages(python_executable: str, requirements: tuple[str, ...], *,
                      timeout: float | None = None, compile: bool = False, uv: str | None = None) -> None:
     """Install into an explicit runtime with uv.
@@ -200,12 +216,17 @@ def install_packages(python_executable: str, requirements: tuple[str, ...], *,
             )
         except subprocess.TimeoutExpired as exc:
             detail = failure_output(transcript)
-            raise RuntimeError(f'package installation timed out after {timeout:g} seconds' +
-                               (f'\n{detail}' if detail else '')) from exc
+            raise PackageDownloadError(f'package installation timed out after {timeout:g} seconds' +
+                                       (f'\n{detail}' if detail else '')) from exc
         if result.returncode:
+            interrupted = _download_interrupted(transcript)
             detail = failure_output(transcript)
-            raise RuntimeError(f'package installation failed (exit {result.returncode})' +
-                               (f'\n{detail}' if detail else ''))
+            # uv uses the same exit code for connection failures and rejected
+            # packages. Only explicit transport errors can skip an optional trial.
+            message = f'package installation failed (exit {result.returncode})' + (f'\n{detail}' if detail else '')
+            if interrupted:
+                raise PackageDownloadError(message)
+            raise RuntimeError(message)
 
 
 def _unused_cache_bytes(cache: Path) -> tuple[int, int]:

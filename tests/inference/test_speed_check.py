@@ -1,4 +1,4 @@
-"""Automatic acceleration keeps a GPU only when setup's timing on this device found it clearly faster."""
+"""Automatic acceleration keeps a GPU only when a timing on this device found it clearly faster."""
 from __future__ import annotations
 
 import json
@@ -174,7 +174,7 @@ def test_status_doctor_and_updates_ask_for_a_new_timing_only_when_the_last_one_n
     assert due(cpu_auto, replace(measured, outcome='unstable')) == 'the last timing could not compare the GPU with the CPU'
     assert due(gpu_auto, measured) == 'the last timing kept the CPU, but the GPU serves'
     # Searches more than twice as slow as the CPU's timed pace.
-    assert measured.pace_note(2.3) == 'Live CPU reranking takes 2.1 times as long as setup measured'
+    assert measured.pace_note(2.3) == 'Live CPU reranking takes 2.1 times as long as the last check measured'
     assert measured.pace_note(2.1) is None
     # Only a CPU that won on speed counts as faster; a refused GPU still kept the CPU, for its driver.
     refused = replace(measured, outcome='refused')
@@ -183,7 +183,7 @@ def test_status_doctor_and_updates_ask_for_a_new_timing_only_when_the_last_one_n
     assert not cpu_kept_by_timing(gpu_auto, timed(laptop, 'gpu', 'gpu'))
     # A GPU kept by its timing holds only for the route timed: another mode, or another profile of it, does not.
     assert due(gpu_auto, timed(laptop, 'gpu', 'gpu')) is None
-    other = 'the GPU route serving now is not the one setup timed'
+    other = 'the GPU route serving now differs from the one Daecore timed'
     assert due(SimpleNamespace(requested_mode='auto', mode='cuda', active_profile='cuda-hybrid.r3'),
                timed(laptop, 'gpu', 'gpu')) == other
     assert due(SimpleNamespace(requested_mode='auto', mode='vulkan', active_profile='vulkan.r0'),

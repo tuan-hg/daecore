@@ -218,6 +218,11 @@ def refused(profile, hardware, cause: str) -> SpeedCheck:
                   f'cannot run Daecore\'s models on this driver: {cause}')
 
 
+def incomplete(profile, hardware, kept: str, cause: str) -> SpeedCheck:
+    """An optional comparison could not run. Retain the prior route and the reason for a manual retry."""
+    return _check(profile, hardware, 'unstable', kept, f'the GPU could not be timed ({cause})')
+
+
 def time_device(profile, hardware, *, python: str, unstable_keeps: str) -> SpeedCheck:
     """Time ``profile``'s GPU route against the CPU in ``python``'s runtime, on this release's models.
 
@@ -275,6 +280,7 @@ def stage_models() -> None:
 
 __all__ = [
     'CAP_SECONDS',
+    'incomplete',
     'MARGIN',
     'GpuRefused',
     'TimingIncomplete',

@@ -3,7 +3,7 @@
 Resolution maps one hardware snapshot to one release-registered profile. It
 never times the machine itself, downloads competing runtimes, or consults
 ``onnxruntime.get_available_providers()``. For ``auto``, the vendor rules name
-the GPU route worth timing, and that route is kept only when setup timed it on
+the GPU route worth timing, and that route is kept only when Daecore timed it on
 this adapter, driver and runtime release and found it clearly faster
 (``daecore.inference.profile.speed_record``). The quick real-model execution
 check that follows a selection belongs to candidate verification (the
@@ -174,7 +174,7 @@ def resolve_requested(
 
 
 def _measured_auto(vendor: Resolution, hardware: HardwareSnapshot) -> Resolution:
-    """``auto`` keeps the vendor rules' GPU route only when setup's timing on this device chose it."""
+    """``auto`` keeps the vendor rules' GPU route only when a timing on this device chose it."""
     from daecore.inference.profile.speed_record import load_speed_check
 
     if vendor.profile.mode == "cpu":
@@ -182,6 +182,13 @@ def _measured_auto(vendor: Resolution, hardware: HardwareSnapshot) -> Resolution
     check = load_speed_check()
     if check is None or check.stale or not check.describes(vendor.profile, hardware):
         return replace(vendor, needs_timing=True)
+    if check.outcome == 'unstable' and check.kept == 'gpu':
+        # The timed backend may differ from the GPU backend that survived the inconclusive trial.
+        from daecore.inference.profile.state import load_state
+
+        serving = load_state().record
+        if serving is not None and serving.mode in supported_modes(hardware):
+            return Resolution(profile=profile_for_mode(serving.mode), reason=check.reason)
     if check.kept == "gpu":
         return Resolution(profile=vendor.profile, reason=check.reason)
     return Resolution(profile=profile_for_mode("cpu"), reason=check.reason)

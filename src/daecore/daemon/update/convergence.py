@@ -131,6 +131,8 @@ def _prepare_profile(journal: update_journal.Journal):
         update_progress.progress_stage("Verifying hardware and preparing acceleration support")
         with measure_update_step('profile', update_id=journal.id):
             selected, mode, source, reason = select_profile(journal)
+        if journal.state.get('verified_auto_profile', selected.profile_id) != selected.profile_id:
+            raise RuntimeError('the automatic profile changed after provider verification; retry the update')
         record = profile.build_activation_record(
             requested_mode=mode,
             requested_source=source,
@@ -208,7 +210,7 @@ def _refuse_unservable_models(prepared) -> None:
 
 
 def show_gpu_timing_notice(record, gpu) -> None:
-    """Say when setup's GPU timing no longer holds: an update keeps its route; only setup times the GPU again."""
+    """A stale or inconclusive timing still needs advice. A journaled candidate cannot start a new trial."""
     from daecore import term
     from daecore.inference import profile
     from daecore.runtime_contracts import ACCELERATOR_RECHECK_COMMAND

@@ -121,13 +121,10 @@ def select_update_target(accelerator, profile_record, pre_python):
     """The profile an update activates, with the mode, source, and reason it records.
 
     An explicit override may select only a release-registered profile this
-    machine supports (``auto`` re-resolves from hardware and the GPU timing
-    setup stored). Only setup's acceleration change sends an override, and it
-    times a GPU route before the candidate starts; an ``auto`` route still
-    untimed here means the device changed in between, so the candidate refuses
-    before maintenance. An ordinary update preserves the recorded accelerator
-    and selects this release's models.
-    The persisted record is the authority, never a fresh hardware probe.
+    machine supports. Setup and update resolve a measured ``auto`` choice again
+    in the candidate. A GPU route still untimed here means the device changed
+    in between, so the candidate refuses before maintenance. Without an override
+    the recorded accelerator is kept with this release's models.
     Without a record the mode the active runtime realizes is adopted once,
     as an explicit migration, after which the record is authoritative.
     """

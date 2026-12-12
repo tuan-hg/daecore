@@ -322,10 +322,6 @@ def _inspect_update_currency(plan: update_currency.UpdatePlan, args) -> _UpdateR
     # revision only for passive awareness.
     source_hash = package_build.source_tree_hash(plan.install_spec)
     pre_python = str(_exe(pre_venv, 'python'))
-    execution = update_profile.inspect_execution(pre_python, current_rt)
-    if isinstance(execution, int):
-        return execution
-
     published_target_version: str | None = None
     code_current = update_currency.code_current(source_hash, current_rt)
     pre_installed_version = update_currency.installed_version(pre_venv)
@@ -342,6 +338,11 @@ def _inspect_update_currency(plan: update_currency.UpdatePlan, args) -> _UpdateR
             candidate_checks.validate_runtime_candidate(pre_venv)
         except RuntimeError as exc:
             runtime_repair_detail = str(exc)
+    execution = update_profile.inspect_execution(
+        pre_python, current_rt, replacing=not code_current or runtime_repair_detail is not None,
+    )
+    if isinstance(execution, int):
+        return execution
     if code_current and runtime_repair_detail is None and execution.activation_unproven:
         runtime_repair_detail = (
             'execution profile has no completed provider-and-model proof'
@@ -406,6 +407,8 @@ def _begin_update_flow(resolved: _UpdateResolution, activate_flow):
             convergence_detail = 'code update required'
         elif resolved.runtime_repair_pending:
             convergence_detail = f'installed files need repair · {resolved.runtime_repair_detail}'
+        elif resolved.execution.timing and not resolved.execution.timing.cached:
+            convergence_detail = 'checking whether searches run faster on the GPU'
         elif resolved.execution.accelerator_pending:
             convergence_detail = 'hardware support needs updating'
         else:
@@ -443,7 +446,7 @@ def _reconcile_update_intents() -> str | None:
 
 
 def _show_gpu_timing_notice() -> None:
-    """An update that installs nothing still says when setup's GPU timing no longer holds."""
+    """An update that installs nothing still reports an unresolved GPU timing."""
     from daecore.daemon.update.convergence import show_gpu_timing_notice
     from daecore.inference import profile
     from daecore.inference.hardware import detect_gpu_hardware
@@ -540,21 +543,37 @@ def _build_tree_wheels(args, plan, source_hash: str):
     return replace(plan, wheels=built.wheels, core_identity=built.core_identity, core_built=built.core_built)
 
 
-def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate | int:
+def _prepare_update(resolved: _UpdateResolution, flow, resources: ExitStack) -> _PreparedUpdate | int:
     """Name the runtime the handover built, and describe the move to it."""
     from daecore import exit_codes
     from daecore.daemon import activation, release_notices, runtime_install
     from daecore.daemon.update import state as update_state
 
     t_start = time.monotonic()
-    update_receipt.show_installation_check(flow)
+    execution = resolved.execution
+    timing = execution.timing
+    if not timing:
+        update_receipt.show_installation_check(flow)
     plan = resolved.plan
+    current = resolved.installed.runtime
+    if (current and resolved.code_current and not resolved.runtime_repair_pending and resolved.source_hash is None
+            and execution.measured_auto and (timing or execution.accelerator_pending)):
+        # A plain update can be current on a local build with the same version as a published release.
+        # Changing its provider must not silently replace those bytes or their source receipt.
+        from daecore.daemon.profile_setup import same_release_request
+
+        remains_disabled = update_currency.installation_fenced_for_update()
+        try:
+            request = resources.enter_context(same_release_request(
+                current, current, execution.accelerator_mode, execution.requested_mode, execution.requested_source,
+                timing, flow, restart_daemon=not remains_disabled,
+            ))
+        except (OSError, ValueError, RuntimeError) as exc:
+            term.step('fail', 'Verifying the installed package', detail=term.reason(exc), stream=sys.stderr)
+            return exit_codes.FAILED
+        return _PreparedUpdate(request, None, request.candidate_version, remains_disabled, t_start)
     core: package_build.CompiledCore | None = None
     if resolved.source_hash is not None:
-        if not plan.wheels:
-            plan = _build_tree_wheels(args, plan, resolved.source_hash)
-            if isinstance(plan, int):
-                return plan
         candidate_version = plan.version
         target_version = plan.runtime_name
         if plan.core_identity is not None:
@@ -577,7 +596,16 @@ def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate 
     # The suffix names a directory, never a published distribution.
     requirement_version = resolved.published_version or target_version
     runtime_root = runtime_install.default_runtime_root()
-    if resolved.execution.accelerator_pending or resolved.runtime_repair_pending:
+    needs_sibling = execution.accelerator_pending
+    if (needs_sibling and execution.measured_auto and execution.accelerator_mode == 'cpu'
+            and not resolved.code_current and plan.venv_root != current):
+        # A GPU predecessor may fail the CPU check while the handover's base is already correct.
+        from daecore.inference.accelerator import runtime_install_plan, verify_runtime_provider
+
+        needs_sibling = not verify_runtime_provider(
+            runtime_install_plan('cpu'), python_executable=str(_exe(plan.venv_root, 'python')),
+        )[0]
+    if timing or needs_sibling or resolved.runtime_repair_pending:
         # A provider switch or same-version runtime repair must land beside the
         # active directory; the installer still receives the real version above.
         try:
@@ -612,6 +640,11 @@ def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate 
         ),
         checked_at=time.time(),
     )
+    if resolved.source_hash is None and current and candidate_target.resolve() == current.resolve():
+        # An in-place profile or index repair preserves the selected installation's source.
+        prior = update_state.read_update_state()
+        if prior and Path(prior.runtime_target).resolve() == current.resolve() and prior.installed_version == candidate_version:
+            candidate_update_state = replace(prior, checked_at=candidate_update_state.checked_at)
     remains_disabled = update_currency.installation_fenced_for_update()
     request = activation.UpdateActivationRequest(
         target_version=target_version,
@@ -625,7 +658,10 @@ def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate 
         new_update_state=update_state.update_state_payload(candidate_update_state),
         pip_install=pip_install,
         wheels=plan.wheels,
-        explicit_accelerator=False,
+        # Ask the candidate to resolve the measured choice again on its own hardware.
+        # The request remains auto, including when the user asked for auto explicitly.
+        explicit_accelerator=resolved.execution.measured_auto,
+        before_journal=timing.candidate_check(flow) if timing else None,
     )
     return _PreparedUpdate(
         request=request, core=core, display_version=display_target_version,
@@ -799,6 +835,32 @@ def _cmd_update(args, *, activate_flow=None, update_lock, finish_checking) -> in
     resolved = _inspect_update_currency(plan, args)
     if isinstance(resolved, int):
         return resolved
+    flow = None
+    timing = resolved.execution.timing
+    if timing:
+        flow = _begin_update_flow(resolved, activate_flow)
+        if (resolved.code_current and resolved.installed.runtime and not resolved.runtime_repair_pending
+                and not resolved.execution.accelerator_pending):
+            # Only a verified runtime of this release can time in place. Never change its packages.
+            try:
+                timing.measure(str(_exe(resolved.installed.runtime, 'python')), flow)
+            except (OSError, ValueError, RuntimeError) as exc:
+                term.step('fail', 'GPU timing', detail=term.reason(exc), stream=sys.stderr)
+                return exit_codes.FAILED
+        else:
+            # A GPU win goes straight through the ordinary transaction with this same runtime.
+            # A CPU win discards the unselected trial before any update record exists.
+            resolved = _activate_update(args, resolved, flow, update_lock)
+            if isinstance(resolved, int):
+                return resolved
+        pre_python = str(_exe(resolved.installed.runtime or plan.venv_root, 'python'))
+        execution = update_profile.inspect_execution(pre_python, resolved.installed.runtime)
+        if isinstance(execution, int):
+            return execution
+        if (not execution.measured_auto or execution.timing or execution.accelerator_mode != timing.selected_mode):
+            term.step('fail', 'GPU timing changed during the update', fix='daecore update', stream=sys.stderr)
+            return exit_codes.FAILED
+        resolved = replace(resolved, execution=execution)
     if not resolved.activation_required and not resolved.installed.data_pending and resolved.installed.runtime:
         # A current package can be the first selected runtime or an installation whose reader needs repair.
         # A data migration enrolls the same runtime in its candidate transaction.
@@ -808,10 +870,14 @@ def _cmd_update(args, *, activate_flow=None, update_lock, finish_checking) -> in
             pass
     if not resolved.activation_required and resolved.installed.current:
         finish_checking()
-        _show_gpu_timing_notice()
-        if (blocked := update_receipt.finish_blocked(resolved.installed.version, None)) is not None:
+        if not timing:
+            _show_gpu_timing_notice()
+        if (blocked := update_receipt.finish_blocked(resolved.installed.version, flow)) is not None:
             return blocked
         version = update_receipt.display_version(resolved.installed.version)
+        if flow is not None:
+            flow.finish('complete', title='Daecore is already up to date', detail=term.version(version) if version else None)
+            return exit_codes.OK
         term.summary(
             'Daecore is already up to date' + (f' ({term.version(version)})' if version else '')
             + (f' · {resolved.index_offer}' if resolved.index_offer else ''),
@@ -819,19 +885,43 @@ def _cmd_update(args, *, activate_flow=None, update_lock, finish_checking) -> in
         )
         return exit_codes.OK
 
-    flow = _begin_update_flow(resolved, activate_flow)
+    if flow is None:
+        flow = _begin_update_flow(resolved, activate_flow)
     if not resolved.activation_required:
-        _show_gpu_timing_notice()
+        if not timing:
+            _show_gpu_timing_notice()
         return _converge_current_update(args, resolved.installed, update_lock, flow)
 
-    prepared = _prepare_update(args, resolved, flow)
-    if isinstance(prepared, int):
-        return prepared
+    return _activate_update(args, resolved, flow, update_lock)
+
+
+def _activate_update(args, resolved, flow, update_lock) -> int | _UpdateResolution:
+    """Finish one activation, returning its prepared source plan only when the GPU trial declined."""
+    if resolved.source_hash is not None and not resolved.plan.wheels:
+        plan = _build_tree_wheels(args, resolved.plan, resolved.source_hash)
+        if isinstance(plan, int):
+            return plan
+        resolved = replace(resolved, plan=plan)
     from daecore.daemon import activation
 
-    outcome = activation.run_update_transition(
-        prepared.request, notify=_notify_update, update_lock=update_lock,
-    )
+    with ExitStack() as resources:
+        prepared = _prepare_update(resolved, flow, resources)
+        if isinstance(prepared, int):
+            return prepared
+        outcome = activation.run_update_transition(
+            prepared.request, notify=_notify_update, update_lock=update_lock,
+        )
+    if outcome.status == 'declined' and resolved.execution.timing:
+        return resolved
+    if outcome.status == 'trial-unavailable' and resolved.execution.timing:
+        from daecore import exit_codes
+
+        try:
+            resolved.execution.timing.unavailable(outcome.detail)
+        except (OSError, ValueError, RuntimeError) as exc:
+            term.step('fail', 'GPU timing', detail=term.reason(exc), stream=sys.stderr)
+            return exit_codes.FAILED
+        return resolved
     _publish_update_core(prepared.core, outcome)
     failure = update_receipt.render_activation_problem(
         outcome, flow=flow, remains_disabled=prepared.remains_disabled,

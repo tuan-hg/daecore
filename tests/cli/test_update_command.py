@@ -97,6 +97,9 @@ class CmdUpdateFlowTests:
             return resolve_requested(requested_mode, hardware or host)
 
         patchers = (
+            # These currency-only cases have no eligible GPU. Timing tests supply the entire device.
+            mock.patch.object(execution_profile, 'probe_hardware',
+                              return_value=HardwareSnapshot('win32', 'AMD64', False, None, None)),
             mock.patch.object(execution_profile, 'resolve_requested', resolve_on_the_test_host),
             mock.patch(
                 'daecore.inference.hardware.inspect_runtime_identity',
@@ -932,18 +935,18 @@ class CmdUpdateFlowTests:
         self._assert_bare_published_same_version(out, offered='1.2.2')
         assert 'index offered v1.2.2' in out.getvalue() and '(v1.2.3)' in out.getvalue()
 
-    def test_a_current_installation_still_names_a_gpu_timing_that_no_longer_holds(self):
+    def test_a_current_installation_still_names_a_timing_it_cannot_repeat(self):
         from daecore.inference import profile as execution_profile
         from daecore.inference.hardware import GpuHardware
         from tests._helpers.gpu_timing import gpu_timing
 
         iris = 'Intel(R) Iris(R) Xe Graphics'
         execution_profile.speed_check_path().parent.mkdir(parents=True, exist_ok=True)
-        execution_profile.write_speed_check(gpu_timing(adapter=iris, driver='32.0.101.7095'))
+        execution_profile.write_speed_check(gpu_timing(adapter=iris, driver='32.0.101.7095', stale=True))
         out = io.StringIO()
-        # The driver changed since setup timed the GPU.
+        # The adapter is unavailable, so a stale check still needs the re-check command.
         with mock.patch('daecore.inference.hardware.detect_gpu_hardware',
-                        return_value=GpuHardware(True, iris, '33.0.101.1000')):
+                        return_value=GpuHardware(False, None)):
             self._assert_bare_published_same_version(out)
         assert 'GPU timing out of date' in out.getvalue()
         assert 'daecore setup --accelerator auto' in out.getvalue()
@@ -1039,9 +1042,7 @@ class CmdUpdateFlowTests:
         assert any(c[-3:] == ['setup', '--refresh-templates', '--yes'] for c in calls), calls
         assert len(calls) == 1, calls   # the setup refresh only — no install pipeline
 
-    def test_a_configuration_refresh_still_names_a_gpu_timing_that_no_longer_holds(self):
-        """An update that only refreshes agent connections installs nothing, yet still says to time the GPU
-        again when its driver changed since setup timed it."""
+    def test_a_configuration_refresh_still_names_a_timing_it_cannot_repeat(self):
         from daecore.inference import profile as execution_profile
         from daecore.inference.hardware import GpuHardware
         from tests._helpers.gpu_timing import gpu_timing
@@ -1051,7 +1052,7 @@ class CmdUpdateFlowTests:
             requested_mode='auto', requested_source='auto', profile=execution_profile.get_profile('cpu.r4'),
             runtime_target=None, onnx_runtime_version=ONNX_RUNTIME_VERSION, selection_reason='setup timed the GPU',
             verification_detail='seeded')
-        execution_profile.write_speed_check(gpu_timing(adapter=iris, driver='32.0.101.7095'))
+        execution_profile.write_speed_check(gpu_timing(adapter=iris, driver='32.0.101.7095', stale=True))
         out = io.StringIO()
         with mock.patch.object(update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore')), \
              mock.patch.object(update_currency, 'code_current', return_value=True), \
@@ -1059,7 +1060,7 @@ class CmdUpdateFlowTests:
              mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
              mock.patch('daecore.daemon.activation.run_update_transition') as transition, \
              mock.patch('daecore.inference.hardware.detect_gpu_hardware',
-                        return_value=GpuHardware(True, iris, '33.0.101.1000')), \
+                        return_value=GpuHardware(False, None)), \
              mock.patch.object(up, '_run', return_value=0), \
              mock.patch.object(up.sys, 'stdout', out):
             rc = up.cmd_update(self._args())

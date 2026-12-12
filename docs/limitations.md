@@ -35,17 +35,22 @@ Search on the CPU can be much slower than on a fast GPU:
 - While a GPU's reranker cannot serve, search reranks on the CPU at the CPU's
   speed, or keeps the first-stage (fusion) order when too little time remains.
 
-Not every GPU is faster than the CPU: some, often integrated ones, are slower.
-Automatic setup switches to the GPU when it ranks passages clearly faster than
-the CPU. If a new timing cannot settle the comparison, setup keeps the same GPU
-profile if it was already serving, or uses the CPU. See
+Some GPUs, often integrated ones, rank passages more slowly than the CPU.
+With automatic acceleration, setup and update choose the GPU only when it
+ranks passages clearly faster. If the comparison is inconclusive, an update
+keeps the current device when it can still verify it. See
 [setup keeps the CPU](troubleshooting.md#setup-keeps-the-cpu-on-a-device-with-a-gpu).
-Daecore asks for a new timing when the GPU, its driver or its GPU runtime
-changes, but it cannot see every change that affects speed, such as a new Linux
-graphics stack or a laptop switching between two GPUs; after one, run
-`daecore setup --accelerator auto`. After a driver refuses the models, automatic
-setup retries when it detects a different GPU, driver or GPU runtime. To retry
-sooner, choose the GPU mode by name, such as `daecore setup --accelerator vulkan`.
+
+Even on the current version, `daecore update` can download GPU software and
+time an eligible GPU if the check is missing, stale or for a different GPU,
+driver or runtime. Switching devices can require rebuilding the search index.
+An explicit device choice stays in effect.
+
+After an inconclusive check, a Linux graphics stack change or a laptop
+switching between GPUs, run `daecore setup --accelerator auto` to check again.
+If the driver refused the models, automatic checks retry only after a detected
+device, driver or runtime change. To retry sooner, choose the GPU mode by
+name, such as `daecore setup --accelerator vulkan`.
 Status sees a driver update only after Daecore restarts.
 
 Results can be unconfirmed:

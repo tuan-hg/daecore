@@ -139,7 +139,7 @@ class SystemStatusSnapshot:
     startup_block: dict[str, Any] | None = None
     """The uninstall record that stops Daecore from starting, with the sentence that names its fix."""
     acceleration_check: dict[str, Any] | None = None
-    """Under automatic acceleration: setup's timing of the GPU against the CPU, and why it is due again."""
+    """The last automatic GPU comparison and why it is due again."""
 
     schema_version = STATUS_SCHEMA_VERSION
 
@@ -232,7 +232,7 @@ def _startup_block() -> dict[str, Any] | None:
 
 
 def _acceleration_check(daemon: DaemonStatus) -> dict[str, Any] | None:
-    """Setup's GPU timing under ``auto``, and why to run it again: the running service's adapter, driver and
+    """The GPU timing under ``auto``, and why to run it again: the running service's adapter, driver and
     search pace against what was timed. A stopped service leaves those unknown, not changed."""
     from daecore.inference import profile
     from daecore.runtime_contracts import ACCELERATOR_RECHECK_COMMAND
