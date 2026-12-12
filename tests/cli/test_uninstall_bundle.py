@@ -782,11 +782,12 @@ def test_manifest_null_record_count(tmp_path):
     assert uninstall.read_orphaned_manifest(home)['record_count'] is None
 
 
-def test_read_manifest_malformed_is_none(tmp_path):
+def test_a_malformed_manifest_cannot_be_mistaken_for_an_absent_bundle(tmp_path):
     home = tmp_path / '.daecore'
     home.mkdir()
     (home / 'orphaned.json').write_text('{not json')
-    assert uninstall.read_orphaned_manifest(home) is None
+    with pytest.raises(ValueError):
+        uninstall.read_orphaned_manifest(home)
 
 
 def test_manifest_written_last_survives_reduce(tmp_path):

@@ -385,6 +385,16 @@ def test_full_terminal_disposition_mismatch_fails_closed(
     assert 'disposition' in result.reason
 
 
+def test_purge_allows_reinstall_after_resetting_the_home_location(tmp_path):
+    transaction = begin_uninstall_transaction(_intent(tmp_path, purge=True))
+    commit_uninstall_transaction(transaction)
+    complete_uninstall_transaction(transaction.transaction_id, disposition='purged')
+    fresh_home = tmp_path / 'default-home'
+    fresh_home.mkdir()
+    assert completed_uninstall_allows_install_start(transaction.transaction_id, require_home=fresh_home)
+    assert clear_completed_uninstall(transaction_id=transaction.transaction_id, require_home=fresh_home)
+
+
 def test_completed_uninstall_can_only_be_cleared_after_install_rebuilds_home(
     tmp_path: Path,
 ) -> None:
@@ -397,6 +407,10 @@ def test_completed_uninstall_can_only_be_cleared_after_install_rebuilds_home(
         require_home=tmp_path / 'system-home',
     ) is False
     (tmp_path / 'system-home').mkdir()
+    unrelated = tmp_path / 'another-home'
+    unrelated.mkdir()
+    assert not completed_uninstall_allows_install_start(transaction.transaction_id, require_home=unrelated)
+    assert not clear_completed_uninstall(transaction_id=transaction.transaction_id, require_home=unrelated)
     assert completed_uninstall_allows_install_start(
         transaction.transaction_id,
         require_home=tmp_path / 'system-home',

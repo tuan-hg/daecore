@@ -909,6 +909,12 @@ def recover_uninstall_transaction(
             lifecycle_lease.release()
 
 
+def retained_home_conflict(record: UninstallTransaction | None, target: Path) -> bool:
+    """A purge forgets the old location. A retained store must be reopened in its own home."""
+    return (record is not None and record.phase == 'complete' and record.disposition == 'uninstalled'
+            and target.resolve() != Path(record.intent['system_home']))
+
+
 def completed_uninstall_allows_install_start(
     transaction_id: str | None,
     *,
@@ -934,6 +940,7 @@ def completed_uninstall_allows_install_start(
         and record.phase == 'complete'
         and record.disposition in {'uninstalled', 'purged'}
         and file_probe.path_is_dir(require_home)
+        and not retained_home_conflict(record, require_home)
     )
 
 
@@ -981,6 +988,7 @@ def clear_completed_uninstall(
 
 __all__ = [
     'JOURNAL_SCHEMA_VERSION',
+    'retained_home_conflict',
     'INSTALL_TRANSACTION_ENV_VAR',
     'RecoveryResult',
     'RecoveryStatus',

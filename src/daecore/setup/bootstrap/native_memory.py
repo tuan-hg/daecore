@@ -53,39 +53,28 @@ def _adopt_orphaned_bundle() -> dict | None:
     place until live daemon + MCP readiness is verified, so a partial or failed
     reinstall remains recoverable and visibly orphaned.
 
-    The store is adopted STRUCTURALLY — the provisioning steps build a fresh
-    index/config/runtime around the surviving store and never delete it — so a
-    missing or malformed manifest degrades only the announcement, never the
-    data. Best-effort: any failure is logged and install proceeds.
+    An unreadable marker must stop planning before any provisioning.
     """
-    try:
-        from daecore.setup.uninstall import (
-            read_orphaned_manifest,
-        )
-        from daecore.time_utils import calendar, parse_time
-        manifest = read_orphaned_manifest()
-        if manifest is None:
-            return None
-        count = manifest.get('record_count')
-        saved = parse_time(manifest.get('created_at'))
-        saved_txt = f', saved {term.format_when(calendar().wall(saved).date())}' if saved is not None else ''
-        count_txt = term.count(count, 'record') if isinstance(count, int) else 'prior memory'
-        term.step(
-            'info',
-            'Retained memory store found',
-            detail=f'{count_txt}{saved_txt}; recovery will be verified during installation',
-            persistent=True,
-            stream=sys.stdout,
-        )
-        return manifest
-    except Exception as exc:  # noqa: BLE001 — adoption is best-effort, never blocks install
-        term.step(
-            'warn',
-            'Orphaned-bundle adoption skipped',
-            detail=str(exc),
-            stream=sys.stderr,
-        )
+    from daecore.setup.uninstall import read_orphaned_manifest
+    from daecore.time_utils import calendar, parse_time
+
+    manifest = read_orphaned_manifest()
+    if manifest is None:
         return None
+    count = manifest['record_count']
+    saved = parse_time(manifest['created_at'])
+    if saved is None:
+        raise ValueError('invalid date in the retained memory manifest')
+    saved_txt = term.format_when(calendar().wall(saved).date())
+    count_txt = term.count(count, 'record') if isinstance(count, int) else 'prior memory'
+    term.step(
+        'info',
+        'Retained memory store found',
+        detail=f'{count_txt}, saved {saved_txt}; recovery will be verified during installation',
+        persistent=True,
+        stream=sys.stdout,
+    )
+    return manifest
 
 
 def _finalize_orphaned_bundle(

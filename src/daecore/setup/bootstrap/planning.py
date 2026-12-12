@@ -490,15 +490,34 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
     Prior uninstall recovery belongs to the command before this interface.
     The returned source copies remain leased until application or plan.close().
     """
+    from daecore.daemon.uninstall_transaction import (
+        TransactionIntegrityError,
+        read_uninstall_transaction,
+        retained_home_conflict,
+    )
+    from daecore.paths import home
+
     if refuse_user_site_install(flow):
         raise InstallPreparationError(1)
+    try:
+        previous = read_uninstall_transaction()
+        if retained_home_conflict(previous, home()):
+            raise _refused(flow, 'Verifying retained memory', 'A previous uninstall kept memory in another folder',
+                           fix=f"Run daecore setup with DAECORE_HOME set to {previous.intent['system_home']}")
+    except (OSError, TransactionIntegrityError) as exc:
+        raise _refused(flow, 'Verifying retained memory', 'Setup could not verify the earlier uninstall',
+                       term.reason(exc)) from exc
     fs_plan = fs_safety._resolve_fs_install_plan(opts)
     if refusal := fs_plan.refusal:
         raise _refused(flow, 'Verifying local storage', refusal.problem, refusal.reason, fix=refusal.fix)
     flow.stage('preflight', 'Verifying local storage', detail='passed')
     # Adopt an orphaned memory bundle (from a prior `daecore uninstall`) BEFORE
     # provisioning. Discovery is not proof of completed recovery.
-    orphan_manifest = native_memory._adopt_orphaned_bundle()
+    try:
+        orphan_manifest = native_memory._adopt_orphaned_bundle()
+    except (OSError, ValueError, RecursionError) as exc:
+        raise _refused(flow, 'Verifying retained memory', 'Setup could not verify orphaned.json',
+                       term.reason(exc), fix='Restore access to the original orphaned.json and run daecore setup again') from exc
     try:
         memory_notice = native_memory._detect_and_report_memory_store(quiet=orphan_manifest is not None)
     except Exception as exc:  # noqa: BLE001 - safety preflight fails closed

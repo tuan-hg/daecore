@@ -49,6 +49,54 @@ def finished_uninstall():
     complete_uninstall_transaction(record.transaction_id, disposition="uninstalled")
 
 
+def test_setup_refuses_a_linked_retained_memory_marker(apply_install_plan, tmp_path):
+    from daecore.paths import home
+    from daecore.setup.bootstrap.types import InstallPreparationError
+
+    finished_uninstall()
+    marker = home() / 'orphaned.json'
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        marker.symlink_to(tmp_path / 'missing')
+    except OSError as exc:
+        pytest.skip(f'creating test links requires permission: {exc}')
+    with pytest.raises(InstallPreparationError):
+        apply_install_plan()
+    assert marker.is_symlink()
+
+
+def test_reinstall_refuses_another_home_before_setup_writes(apply_install_plan, tmp_path, monkeypatch, capsys):
+    from daecore.setup.bootstrap.types import InstallPreparationError
+
+    finished_uninstall()
+    other = tmp_path / 'unrelated'
+    monkeypatch.setenv('DAECORE_HOME', str(other))
+    with pytest.raises(InstallPreparationError):
+        apply_install_plan()
+    assert 'another' in capsys.readouterr().err
+    assert not (other / 'daecore.toml').exists()
+
+
+@pytest.mark.parametrize("damaged", [b'{', b'{}', b'{"schema": 1}', b'\xff', None])
+def test_reinstall_cannot_skip_verifying_retained_memory(apply_install_plan, damaged, capsys):
+    from daecore.daemon.uninstall_transaction import read_uninstall_transaction
+    from daecore.paths import home
+    from daecore.setup.bootstrap.types import InstallPreparationError
+
+    finished_uninstall()
+    marker = home() / "orphaned.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    if damaged is None:
+        marker.mkdir()
+    else:
+        marker.write_bytes(damaged)
+    with pytest.raises(InstallPreparationError):
+        apply_install_plan()
+    assert "orphaned.json" in capsys.readouterr().err
+    assert read_uninstall_transaction().disposition == "uninstalled"
+    assert marker.is_dir() if damaged is None else marker.read_bytes() == damaged
+
+
 @pytest.mark.parametrize("recover,spawn", [(True, True), (False, False), (True, False)])
 def test_stale_listener_is_replaced_before_spawn_and_failure_blocks_doctor(
     apply_install_plan,

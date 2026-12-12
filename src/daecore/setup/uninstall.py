@@ -1370,17 +1370,22 @@ def write_orphaned_manifest(
 
 
 def read_orphaned_manifest(daecore_home: Path | None = None) -> dict | None:
-    """Return the parsed ``orphaned.json`` when a well-formed one exists, else
-    None. ``daecore setup`` uses this to detect a bundle to adopt."""
+    """Only absence permits setup to skip verification of a retained bundle."""
+    from daecore.file_read import read_bounded_regular
+
     target = daecore_home if daecore_home is not None else home()
     path = target / BUNDLE_MANIFEST_FILENAME
-    if not file_probe.path_exists(path):
-        return None
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(read_bounded_regular(path, max_bytes=65536).decode('utf-8'))
+    except FileNotFoundError:
         return None
-    return data if isinstance(data, dict) else None
+    if (not isinstance(data, dict) or type(data.get('schema')) is not int or data['schema'] != MANIFEST_SCHEMA
+            or not isinstance(data.get('daecore_version'), str) or not data['daecore_version']
+            or not isinstance(data.get('created_at'), str) or not data['created_at']
+            or 'record_count' not in data
+            or (data['record_count'] is not None and (type(data['record_count']) is not int or data['record_count'] < 0))):
+        raise ValueError('invalid retained memory manifest')
+    return data
 
 
 def delete_orphaned_manifest(daecore_home: Path | None = None) -> bool:
