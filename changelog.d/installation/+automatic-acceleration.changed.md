@@ -1,1 +1,0 @@
-In automatic mode, `daecore update` now compares GPU and CPU speeds if no timing is available or the GPU, driver or runtime changes. It may download GPU software and switch devices even on the current version, while explicit device choices stay in effect.

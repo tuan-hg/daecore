@@ -5,6 +5,42 @@ a breaking change can ship in any of them and is listed first, under Breaking.
 
 <!-- towncrier release notes start -->
 
+## 0.3.4 — 2026-12-11
+
+### Changed
+
+- In automatic mode, `daecore update` now compares GPU and CPU speeds if no timing is available or the GPU, driver or runtime changes. It may download GPU software and switch devices even on the current version, while explicit device choices stay in effect.
+
+### Fixed
+
+#### Installation
+
+- After an uninstall, `daecore setup --accelerator` now asks you to run `daecore setup` before changing devices.
+- If you reinstall in a different folder, setup now points you back to the folder where uninstall kept your memories. It stops if it cannot read the recovery record.
+- Setup and uninstall keep unrelated edits to agent settings and stop if you changed the Daecore entry after review, even when uninstall resumes. Files with duplicate JSON keys or invalid TOML stay untouched.
+- `daecore setup --check` now inspects agent connections without resuming interrupted maintenance.
+- `daecore update` no longer times out waiting for sync to pause when Claude Code or Codex saves a memory file during the update.
+
+#### Memory
+
+- Agent memory sync now clears a file’s read error as soon as it can read the file again or confirms its deletion. It stops retrying every five minutes when only you can resolve the problem.
+- If Claude Code or Codex memory fails to sync, `daecore status` and `daecore sources` now explain why. The `health` tool reports the number of failures without sharing file paths.
+
+#### Search
+
+- When a sample has no usable keywords, `daecore doctor` now reports the keyword test as skipped and still checks search by meaning.
+- `daecore search -v` now shows when the ranking model reordered keyword matches. These results were previously labeled “keywords only”.
+
+#### System
+
+- Long background checks no longer leave gaps in the event log by blocking new entries while they read older ones.
+- `daecore status` no longer brings back a resolved update error when command history fills up. A successful model download alone no longer hides a failed software update.
+- `daecore status` now warns when it cannot verify the latest update result, so an older result cannot be mistaken for the current one.
+
+#### Integrations
+
+- If the launcher cannot find a usable installation, `daecore status --json` and `daecore doctor --json` now return the repair command in `blocker.action` and exit with code `1`.
+
 ## 0.3.3 — 2026-12-11
 
 ### Changed

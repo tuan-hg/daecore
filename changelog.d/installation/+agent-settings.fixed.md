@@ -1,1 +1,0 @@
-Setup and uninstall keep unrelated edits to agent settings and stop if you changed the Daecore entry after review, even when uninstall resumes. Files with duplicate JSON keys or invalid TOML stay untouched.
