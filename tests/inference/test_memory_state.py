@@ -183,18 +183,21 @@ def test_unverifiable_identity_loses_credit_on_every_device(monkeypatch):
     from copy import deepcopy
     state = MEMORY_BUDGET.snapshot()
     owner = {'identity': [99999999, 1.], 'used': 1000, 'models': {}, 'observed': 0}
+    state['estimates']['owner'] = {'bytes': 1000, 'at': time.time(), 'identity': owner['identity']}
+    state['estimates']['other'] = {'bytes': 2000, 'at': time.time(), 'identity': [99999998, 1.]}
     for key in ('ram:system', 'vram:device'):
         state['devices'][key] = {'owners': {'unverifiable': deepcopy(owner)}, 'peaks': [], 'unknown_until': 0}
     publish(state)
     original = psutil.Process
     def process(pid=None):
-        if pid == 99999999:
+        if pid in (99999999, 99999998):
             raise psutil.AccessDenied(pid)
         return original(pid)
     monkeypatch.setattr(psutil, 'Process', process)
     result = MEMORY_BUDGET.snapshot()
     assert len(result['devices']) == 2  # lack of access is not proof of death
     assert all(row['used'] is None for device in result['devices'].values() for row in device['owners'].values())
+    assert result['estimates'] == state['estimates']
 
 
 def test_background_admissions_are_retained_and_bounded_without_profile_logging():

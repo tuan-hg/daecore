@@ -133,6 +133,65 @@ def test_reused_pid_is_pruned_but_elapsed_time_cannot_expire_a_live_owner():
         publish_queue_record(before)
 
 
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows process handles can outlive their process')
+def test_windows_ticket_owner_needs_no_suspension_scan_and_expires_with_a_handle_open(tmp_path, monkeypatch):
+    from daecore.inference._execution_state import ExecutionState
+    from daecore.relay_support.processes import pinned_windows_process
+
+    state = ExecutionState(tmp_path / 'queue')
+    scans = []
+    original = psutil.Process.status
+
+    def observe_status(process):
+        scans.append(process.pid)
+        return original(process)
+
+    monkeypatch.setattr(psutil.Process, 'status', observe_status)
+    with subprocess.Popen([sys.executable, '-'], stdin=subprocess.PIPE) as child:
+        with pinned_windows_process(child.pid, terminate=False):
+            start = process_start_mark(psutil.Process(child.pid))
+            assert state._alive([child.pid, start])
+            assert not state._alive([child.pid, start - 1])
+            child.stdin.close()
+            assert child.wait(timeout=10) == 0
+            assert not state._alive([child.pid, start])
+        assert child.pid not in scans
+
+
+def test_unreadable_owner_cannot_lose_its_ticket(tmp_path, monkeypatch):
+    from daecore.inference._execution_state import ExecutionState
+    from daecore.lifecycle_gate import process_owner_alive
+
+    state = ExecutionState(tmp_path / 'queue')
+
+    def denied(pid):
+        raise psutil.AccessDenied(pid)
+
+    owner = [99999999, 1.]
+    monkeypatch.setattr(psutil, 'Process', denied)
+    assert process_owner_alive(*owner) is None
+    assert state._alive(owner)
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows process wait rights')
+def test_denied_wait_handle_rechecks_status(monkeypatch):
+    from daecore.lifecycle_gate import process_owner_alive
+    from daecore.relay_support import processes
+
+    def denied(pid, *, terminate):
+        assert not terminate
+        raise PermissionError
+
+    def unavailable(process):
+        raise psutil.AccessDenied(process.pid)
+
+    pid, start = os.getpid(), process_start_mark(psutil.Process())
+    monkeypatch.setattr(processes, 'pinned_windows_process', denied)
+    assert process_owner_alive(pid, start) is True
+    monkeypatch.setattr(psutil.Process, 'status', unavailable)
+    assert process_owner_alive(pid, start) is None
+
+
 def test_completed_history_has_fixed_file_count_and_size():
     MODEL_SCHEDULER.snapshot()
     before = {path.name: path.stat().st_size for path in lifecycle_control_dir().glob('model-execution*')}

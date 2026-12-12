@@ -161,7 +161,18 @@ def process_owner_alive(pid: int, start: str | float) -> bool | None:
 
     try:
         process = psutil.Process(pid)
-        return process_start_mark(process) == start and process.status() != psutil.STATUS_ZOMBIE
+        if process_start_mark(process) != start:
+            return False
+        if sys.platform == 'win32':
+            from daecore.relay_support.processes import process_start_token
+
+            # Windows status scans for suspended threads. Both running and
+            # suspended owners count, so ask whether the process has exited.
+            token = process_start_token(pid)
+            if token is not None:
+                return bool(token)
+        # Preserve the status check when Windows cannot open a wait handle.
+        return process.status() != psutil.STATUS_ZOMBIE
     except psutil.NoSuchProcess:
         return False
     except psutil.AccessDenied:
