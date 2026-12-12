@@ -546,6 +546,35 @@ def test_a_run_copies_its_text_files_into_one_file_and_gives_a_document_its_own(
         hashlib.sha256(_LATER + name.encode()).hexdigest() for name in ('a.md', 'b.md')]
 
 
+def test_a_file_run_reuses_only_the_verified_model_and_still_checks_each_write(tmp_path):
+    from daecore.inference import passage_geometry
+    from daecore.storage.index.errors import PassageGeometryMismatchError
+    from tests._helpers.chunk_geometry import character_geometry
+
+    root = _workspaces(tmp_path, **{'ws-a': {'a.md': _NOTE, 'b.md': _NOTE}})['ws-a']
+    stage = passage_geometry.stage_embedder_bundle
+    ready = passage_geometry.resolve_staged_embedder_bundle
+    stage.reset_mock()
+    ready.reset_mock()
+    with file_ingest.FileRun('ws-a') as run:
+        assert _ingest(root, 'a.md', run=run).action == 'reused'
+        assert _ingest(root, 'b.md', run=run).action == 'reused'
+        assert stage.call_count == 1 and ready.call_count == 1
+
+        (root / 'docs' / 'b.md').write_bytes(_LATER)
+        with mock.patch.object(passage_geometry, 'passage_geometry_for_config', return_value=character_geometry(limit=512)):
+            with pytest.raises(PassageGeometryMismatchError):
+                _ingest(root, 'b.md', run=run)
+        with (mock.patch.object(passage_geometry, 'resolve_staged_embedder_bundle', return_value=None),
+              mock.patch.object(passage_geometry, 'stage_embedder_bundle', side_effect=RuntimeError('missing model')),
+              pytest.raises(RuntimeError, match='missing model')):
+            _ingest(root, 'b.md', run=run)
+        assert _stored(root, 'b.md')['ledger'].stored_fingerprint == hashlib.sha256(_NOTE).hexdigest()
+        run.next_pass()
+        assert _ingest(root, 'b.md', run=run).action == 'indexed'
+        assert stage.call_count == 2
+
+
 def test_a_file_stores_its_passage_texts_in_batches_however_many_it_has(tmp_path, monkeypatch):
     from daecore.storage.index.payloads import IndexPayloads
 

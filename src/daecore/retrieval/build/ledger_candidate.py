@@ -637,7 +637,7 @@ def _require_unchanged_since_it_began(conn, workspaces: tuple[CandidateWorkspace
 
 @runtime_survey_storage()
 def finish_initial_indexing(conn, workspace: CandidateWorkspace, approval: Approval, *, now: datetime,
-                            validate, embed, result: dict) -> None:
+                            validate, embed, result: dict, start: LedgerStart) -> None:
     """Drain only the first publication's approved queue under the same generation lease.
 
     Each file commits to the index readers already use. The first publication has
@@ -669,10 +669,13 @@ def finish_initial_indexing(conn, workspace: CandidateWorkspace, approval: Appro
 
     governor = ingest_governor.IngestRamGovernor(embedders.EMBED_BATCH_SIZE)
     counted = _Counted(embed, lender=None, governor=governor)
+    # Recheck the bundle claimed by this build without competing for the
+    # cache lock just as the first reader is trying to load its model.
+    leased_model = (start.contract.embedder_model, start.bundle)
     with (cancellation.defer_first_sigint() as cancelled,
           WorkspaceProgress(workspace.entry.display_name, None, None, workspace.root, stream=sys.stderr,
                             report=False) as watch,
-          file_ingest.FileRun(key, before_publish=before_publish) as run):
+          file_ingest.FileRun(key, before_publish=before_publish, leased_model=leased_model) as run):
         def checkpoint():
             if cancelled():
                 raise vectors.BuildCancelled('indexing cancelled at a file boundary')

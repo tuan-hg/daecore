@@ -505,7 +505,7 @@ def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, wor
                 resources.callback(lease.release)
             with closing(connections.open_db(target, encryption_key=target_encryption_key)) as conn:
                 ledger_candidate.finish_initial_indexing(
-                    conn, workspace, approvals[workspace_id], now=now, validate=validate, result=result,
+                    conn, workspace, approvals[workspace_id], now=now, validate=validate, result=result, start=start,
                     embed=lambda passages: embedders.embed_passages(passages, lease))
             if not result.get('publication_incomplete'):
                 _finish_publication(start.basis, result['outcomes'], unavailable)

@@ -280,6 +280,32 @@ def test_failure_after_the_last_file_does_not_deny_already_visible_results(tmp_p
     assert _published() == ({'README.md', 'schedule.md'}, set())
 
 
+def test_add_does_not_reclaim_the_model_while_the_first_search_starts(tmp_path, monkeypatch):
+    from daecore.inference import passage_geometry
+
+    root = tmp_path / 'project'
+    root.mkdir()
+    (root / 'README.md').write_bytes(b'# Start here\n\nMigration instructions.')
+    (root / 'schedule.md').write_bytes(b'# Later\n\nThe migration schedule.')
+    publish = generations.commit_generation
+    with model_free_release_stack():
+        stage = passage_geometry.stage_embedder_bundle
+        ready = passage_geometry.resolve_staged_embedder_bundle
+
+        def observe(*args, **kwargs):
+            result = publish(*args, **kwargs)
+            assert stage.called
+            stage.reset_mock()
+            ready.reset_mock()
+            return result
+
+        monkeypatch.setattr(generations, 'commit_generation', observe)
+        assert cmd_add(SimpleNamespace(path=str(root), yes=True, json=True)) == exit_codes.OK
+        assert ready.called
+        stage.assert_not_called()
+    assert _published() == ({'README.md', 'schedule.md'}, set())
+
+
 def test_declared_files_remain_searchable_when_discovery_is_off(tmp_path):
     from daecore.paths import home
     from daecore.workspace.filesystem import root_identity

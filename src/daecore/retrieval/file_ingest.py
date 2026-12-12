@@ -125,7 +125,8 @@ def retry_wait(count: int) -> timedelta:
 class FileRun:
     """One workspace's file reads share repository dates, a text input copy and a bounded decoder session."""
 
-    def __init__(self, workspace_id: str, *, git_state=None, before_publish: Callable[[LedgerFile | None], None] | None = None):
+    def __init__(self, workspace_id: str, *, git_state=None, before_publish: Callable[[LedgerFile | None], None] | None = None,
+                 leased_model: tuple[str, Path] | None = None):
         from daecore.document_extraction.session import ExtractionSession
 
         self.workspace_id = workspace_id
@@ -134,6 +135,19 @@ class FileRun:
         self.git_state = git_state if git_state is not None else self._resources.enter_context(closing(GitState()))
         self.decoder = ExtractionSession(on_close=self._resources.close)
         self._text_copy: Path | None = None
+        self._leased_model = leased_model
+
+    def embedder_bundle(self, model_id: str) -> Path:
+        """Claim the model once per pass. Recheck its registered files for every read."""
+        from daecore.inference import passage_geometry
+
+        if self._leased_model is not None and self._leased_model[0] == model_id:
+            ready = passage_geometry.resolve_staged_embedder_bundle(model_id)
+            if ready is not None and ready == self._leased_model[1]:
+                return ready
+        bundle = passage_geometry.stage_embedder_bundle(model_id)
+        self._leased_model = model_id, bundle
+        return bundle
 
     def text_copy(self) -> Path:
         """The private file this run's text files are copied into, one file at a time."""
@@ -150,6 +164,7 @@ class FileRun:
         """Refresh the repository dates and text copy for the workspace's next drain pass."""
         self._resources.close()
         self._text_copy = None
+        self._leased_model = None
         self.git_state = self._resources.enter_context(closing(GitState()))
 
     def __enter__(self):
@@ -197,7 +212,8 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     path = Path(path)
     geometry = checked_geometry
     if geometry is None:
-        geometry = passage_geometry_for_config(config)
+        bundle = run.embedder_bundle(str(config.embedder_model)) if run is not None else None
+        geometry = passage_geometry_for_config(config, embedder_bundle_path=bundle)
         file_passages.check_index_contracts(conn, geometry)
     step = _Step(conn, config, source, build_source.normalize_source_path(path, config.repo_root),
                  now or utc_now(), history=history, git_state=run.git_state if run is not None else None,
