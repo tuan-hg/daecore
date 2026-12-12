@@ -11,6 +11,7 @@ from daecore import exception_text, file_probe
 from daecore.config import Config
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import watch_events, watch_routing
+from daecore.server.change_queue import QueueOutcome
 from daecore.time_utils import utc_now
 
 NATIVE_DISCOVERY_RETRY_SECONDS = 5 * 60
@@ -102,7 +103,7 @@ class NativeSync:
                     # judgement still outranks an import that started earlier.
                     self._skipped[path] = (order, () if path in deleted else tuple(found.get(path, ())))
 
-    def apply_event(self, abs_path: Path, sources) -> bool | None:
+    def apply_event(self, abs_path: Path, sources) -> QueueOutcome:
         """Synchronize the source containing ``abs_path``. A busy source defers the event without a failed attempt."""
         from daecore.memory.consent import SourceTransitionBusy
 
@@ -146,7 +147,7 @@ class NativeSync:
                 file=abs_path if one_file else None,
             )
         except SourceTransitionBusy:
-            return None
+            return QueueOutcome.DEFER
         except Exception as e:  # noqa: BLE001 - watcher must never crash
             stderr_note(
                 f"daecore native-memory-sync: failed for {abs_path} ({e})"
@@ -166,7 +167,7 @@ class NativeSync:
                 'chunk_count': 0,
                 'error': str(e),
             })
-            return False
+            return QueueOutcome.RETRY
 
         duration_ms = int((time.perf_counter() - t0) * 1000)
         watch_events.append_reindex_event(watch_events._native_sync_event(report, str(abs_path), duration_ms))
@@ -185,8 +186,12 @@ class NativeSync:
         }, order)
         retired, not_disconnected = self._retire_sources(report.gone_sources)
         self._record_failures((*report.errors, *not_disconnected), order, full=False, file_outcomes=report.file_outcomes)
-        # A size refusal is permanent until the file changes; retrying cannot help.
-        return retired and not (report.errors or report.transient_unavailable_sources)
+        if retired is None:
+            return QueueOutcome.DEFER
+        if not retired or report.retry_helps:
+            return QueueOutcome.RETRY
+        # Keep the refusal visible. A new event or the next full pass can recheck it.
+        return QueueOutcome.DROP if report.errors else QueueOutcome.APPLIED
 
 
     def _retire_sources(self, gone) -> tuple[bool | None, tuple[str, ...]]:
@@ -258,6 +263,7 @@ class NativeSync:
 
 
     def sync_sources(self, config: Config, sources, *, startup: bool = True) -> bool:
+        """Return whether the next pass can wait for its regular schedule, even if a user decision is pending."""
         order = next(self._import_order)
         if not sources:
             self._record_skips((), None, order)
@@ -310,10 +316,11 @@ class NativeSync:
         # Published once the pass is over, so what it could not do lands together.
         self._record_failures((*report.errors, *not_disconnected), order, full=retired is not None,
                               file_outcomes=report.file_outcomes)
-        synchronized = bool(retired) and not (report.errors or report.transient_unavailable_sources)
-        if synchronized and self._on_reconciled is not None:
+        if not retired or report.retry_helps:
+            return False
+        if not report.errors and self._on_reconciled is not None:
             self._on_reconciled()
-        return synchronized
+        return True
 
 
     def synchronize(self, config: Config, *, startup: bool = True) -> bool:
@@ -352,10 +359,10 @@ class NativeSync:
                     next(self._import_order), full=True)
                 # With no source inventory there is nothing to judge; the pass failed.
                 return False
-        synchronized = self.sync_sources(config, sources, startup=startup)
+        can_wait = self.sync_sources(config, sources, startup=startup)
         if startup:
             self._record_scan(sources)
-        return synchronized and (startup or scan.recorded)
+        return can_wait and (startup or scan.recorded)
 
 
     def start(self, config: Config) -> None:

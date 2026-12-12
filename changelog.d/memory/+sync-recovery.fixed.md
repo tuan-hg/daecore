@@ -1,1 +1,1 @@
-Sync warnings now clear as soon as the service sees that a file is readable again or has been deleted. If the file has grown too large to sync, the warning now explains why.
+Agent memory sync now clears a file’s read error as soon as it can read the file again or confirms its deletion. It stops retrying every five minutes when only you can resolve the problem.

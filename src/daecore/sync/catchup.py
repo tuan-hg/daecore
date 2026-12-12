@@ -236,7 +236,7 @@ def _catch_up_native() -> list[LaneResult]:
         if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
             errors.append('some memory folders could not be fully read')
         # Syncing again helps only with an error it can clear; the others name what the user does.
-        retryable = [error for error in errors if error not in report.needs_user]
+        retryable = report.retry_helps or bool(retirement_errors)
         lanes.append(LaneResult(
             lane_id=consent_key,
             family='native',

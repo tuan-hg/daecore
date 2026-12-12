@@ -21,6 +21,7 @@ from daecore.memory.native_import import (
     refresh_native_memory_source,
 )
 from daecore.memory.store import MemoryStore
+from daecore.server.change_queue import QueueOutcome
 from daecore.server.native_sync import NativeSync
 from daecore.sync import catchup
 from daecore.sync.consent import iter_disconnection_errors
@@ -557,7 +558,7 @@ def test_a_file_event_in_a_waiting_folder_is_not_retried(tmp_path, monkeypatch):
     route = next(item for item in consented_native_memory_routes() if item.path == old)
     shutil.rmtree(old)
 
-    assert _daemon(cfg).apply_event(old, (route,)) is True
+    assert _daemon(cfg).apply_event(old, (route,)) is QueueOutcome.APPLIED
 
 
 def test_the_daemon_keeps_retrying_an_outage(tmp_path, monkeypatch):

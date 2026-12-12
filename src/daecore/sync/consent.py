@@ -226,7 +226,7 @@ def apply_connect(plan: ConnectPlan) -> ConsentOutcome:
                 lifecycle=LIFECYCLE_PENDING,
                 detail='consent committed; initial reconciliation is incomplete',
                 errors=errors,
-                retry_helps=any(error not in report.needs_user for error in errors),
+                retry_helps=report.retry_helps,
             )
         try:
             current = _consent_entry(plan.consent_key)

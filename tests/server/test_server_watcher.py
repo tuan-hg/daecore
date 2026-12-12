@@ -247,6 +247,7 @@ def test_the_second_look_waits_on_the_native_queue_and_runs_under_admission(monk
 
     from daecore.daemon import quiescence
     from daecore.memory import native_import
+    from daecore.server.change_queue import QueueOutcome
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     units = []
@@ -258,7 +259,7 @@ def test_the_second_look_waits_on_the_native_queue_and_runs_under_admission(monk
 
     monkeypatch.setattr(quiescence, 'background_mutation_unit', admitted)
     looks = []
-    native = SimpleNamespace(apply_event=lambda path, sources: looks.append((path, sources, list(units))) or True)
+    native = SimpleNamespace(apply_event=lambda path, sources: looks.append((path, sources, list(units))) or QueueOutcome.APPLIED)
     config = SimpleNamespace(live_reindex=SimpleNamespace(quiet_window_ms=50, max_wait_ms=100))
     queues = watch_queues.WatchQueues(SimpleNamespace(), SimpleNamespace(config=lambda: config),
                                       stopping=threading.Event(), native_sync=native, mutation=None)

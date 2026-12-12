@@ -347,15 +347,11 @@ class WatchQueues:
         """Apply one native path under canonical-store authority, never index authority."""
         del scope
         from daecore.daemon.quiescence import background_mutation_unit
-        from daecore.server.change_queue import QueueOutcome
 
         with background_mutation_unit('native-memory-sync') as admitted:
             if not admitted:
                 return watch_routing.refused_queue_outcome()
-            applied = self._native_sync.apply_event(Path(abs_path), source)
-            if applied is None:
-                return QueueOutcome.DEFER
-            return QueueOutcome.APPLIED if applied else QueueOutcome.RETRY
+            return self._native_sync.apply_event(Path(abs_path), source)
 
     def _recover_corpus_scope(self, scope: str, payload):
         from daecore.daemon.quiescence import background_mutation_unit

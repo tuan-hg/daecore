@@ -141,6 +141,11 @@ class NativeImportReport:
         self.file_outcomes[path] = text
 
     @property
+    def retry_helps(self) -> bool:
+        """Another import can clear at least one problem without a user decision."""
+        return bool(self.transient_unavailable_sources) or any(error not in self.needs_user for error in self.errors)
+
+    @property
     def changed_records(self) -> int:
         return (
             self.records_imported

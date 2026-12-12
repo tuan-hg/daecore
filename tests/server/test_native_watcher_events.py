@@ -15,6 +15,7 @@ from daecore.memory.native_providers import SOURCE_CLAUDE
 from daecore.operations.context import current_operation_context
 from daecore.operations.contract import Authority, Effect
 from daecore.server import native_sync, watch_queues
+from daecore.server.change_queue import QueueOutcome
 from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
 from tests._helpers.watching import OVERFLOW_QUIET_MS, wait_for
 
@@ -323,11 +324,11 @@ def test_the_daemon_names_each_size_refusal_until_its_file_is_judged_again(tmp_p
     assert sync.skipped_items() == [str(refused[0])]
     assert sync.sync_sources(object(), sources) is True
     # Re-judging one folder clears its refusal and leaves the other folder's.
-    assert sync.apply_event(notes[0], sources[:1]) is True
+    assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.APPLIED
     assert sync.skipped_items() == [str(refused[1])]
     # A deleted file has nothing left to refuse, judged or not.
     notes[1].unlink()
-    assert sync.apply_event(notes[0], sources[:1]) is True
+    assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.APPLIED
     assert sync.skipped_items() == []
     # A full pass replaces everything, and one over no source clears it.
     assert sync.sync_sources(object(), sources[:1]) is True
@@ -362,7 +363,7 @@ def test_the_daemon_names_what_agent_memory_sync_could_not_import_until_a_full_s
     assert sync.sync_sources(object(), sources) is False
     assert sync.sync_failures() == ([unreadable], 1)
     # A one-file import adds what it found, until the next full pass judges every file again.
-    assert sync.apply_event(notes[1], sources[1:]) is False
+    assert sync.apply_event(notes[1], sources[1:]) is QueueOutcome.RETRY
     assert sync.sync_failures() == ([unreadable, f'{notes[1]}: the file is locked'], 2)
     assert sync.sync_sources(object(), sources) is True
     assert sync.sync_failures() == ([], 0)
@@ -376,7 +377,7 @@ def test_a_file_that_keeps_failing_to_import_counts_once(tmp_path, monkeypatch):
                         lambda *_a, **_kw: native_import.NativeImportReport(errors=[locked]))
 
     for _attempt in range(3):
-        assert sync.apply_event(notes[0], sources[:1]) is False
+        assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.RETRY
 
     assert sync.sync_failures() == ([locked], 1)
 
@@ -412,7 +413,7 @@ def test_one_file_repaired_after_a_full_import_retires_only_its_failure(native_e
             full.join(10)
             assert sync.sync_failures()[1] == 2
         paths[0].write_bytes(b'The first file is readable again.')
-        assert sync.apply_event(paths[0], [source]) is True
+        assert sync.apply_event(paths[0], [source]) is QueueOutcome.APPLIED
     finally:
         publish.set()
         full.join(10)
@@ -420,7 +421,7 @@ def test_one_file_repaired_after_a_full_import_retires_only_its_failure(native_e
     shown, count = sync.sync_failures()
     assert count == 1 and len(shown) == 1 and str(paths[1]) in shown[0]
     paths[1].write_bytes(b'The second file is readable again.')
-    assert sync.apply_event(paths[1], [source]) is True
+    assert sync.apply_event(paths[1], [source]) is QueueOutcome.APPLIED
     assert sync.sync_failures() == ([], 0)
 
 
@@ -575,7 +576,7 @@ def test_a_full_sync_that_started_earlier_keeps_what_a_later_file_import_could_n
     full.start()
     try:
         assert entered.wait(5)
-        assert sync.apply_event(notes[0], sources[:1]) is False
+        assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.RETRY
     finally:
         release.set()
         full.join(5)
@@ -603,7 +604,7 @@ def test_a_full_sync_that_started_earlier_never_overrides_a_later_file_import(tm
     full.start()
     try:
         assert entered.wait(5)
-        assert sync.apply_event(notes[0], sources[:1]) is True
+        assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.APPLIED
     finally:
         release.set()
         full.join(5)
@@ -729,7 +730,7 @@ def test_a_deletion_outranks_an_older_full_sync_that_reports_after_the_file_retu
 
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     if previous_refusal:
-        assert sync.apply_event(notes[0], sources[:1]) is True
+        assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.APPLIED
         assert sync.skipped_items() == [str(refused[0])]
     thread = threading.Thread(target=lambda: sync.sync_sources(object(), sources), name='older-import')
     thread.start()
@@ -737,7 +738,7 @@ def test_a_deletion_outranks_an_older_full_sync_that_reports_after_the_file_retu
         assert entered.wait(5)
         notes[0].unlink()
         # The deletion event reads the folder again and finds no file left to list.
-        assert sync.apply_event(notes[0], sources[:1]) is True
+        assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.APPLIED
         assert sync.skipped_items() == []
         # An atomic save brings the file back before the older pass reports.
         notes[0].write_text('Now within the file limit.', encoding='utf-8')
@@ -795,7 +796,7 @@ def test_a_pass_that_reads_a_whole_source_saves_what_it_found(tmp_path, monkeypa
     if pass_kind == 'startup':
         assert sync.synchronize(object(), startup=True) is True
     else:
-        assert sync.apply_event(notes[0], [source]) is True
+        assert sync.apply_event(notes[0], [source]) is QueueOutcome.APPLIED
 
     assert discovery.read_native_discovery()[0].scan_complete is True
 
@@ -812,11 +813,11 @@ def test_a_change_to_a_listed_file_refreshes_it_alone_and_a_folder_look_reads_ev
     # A file the folder does not list as memory is no single file's change; a deleted path is that path's.
     unlisted = tmp_path / 'a' / 'memories' / 'unlisted.txt'
     unlisted.write_text('Not memory.', encoding='utf-8')
-    assert sync.apply_event(sources[0].path, sources[:1]) is True
-    assert sync.apply_event(notes[0], sources[:1]) is True
-    assert sync.apply_event(unlisted, sources[:1]) is True
+    assert sync.apply_event(sources[0].path, sources[:1]) is QueueOutcome.APPLIED
+    assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.APPLIED
+    assert sync.apply_event(unlisted, sources[:1]) is QueueOutcome.APPLIED
     unlisted.unlink()
-    assert sync.apply_event(unlisted, sources[:1]) is True
+    assert sync.apply_event(unlisted, sources[:1]) is QueueOutcome.APPLIED
     assert files == [None, notes[0], None, unlisted]
 
 
@@ -997,6 +998,55 @@ def test_daily_discovery_retries_an_incomplete_import_before_reading_its_waterma
     assert discovery.read_native_discovery_state().last_complete_scan_at is not None
     assert {item.paths for item in discovery.read_native_discovery()} == {tuple(str(source.path) for source in sources)}
     assert len(harness.observers) == 2
+
+
+def test_a_user_decision_waits_for_the_next_scan_but_a_mixed_failure_retries(native_events, monkeypatch):
+    from daecore.sync import discovery
+
+    harness, sources = native_events
+    problem = 'several retained identities need a decision'
+    blocked = native_import.NativeImportReport(errors=[problem], needs_user=[problem])
+    reports = iter((blocked, dataclasses.replace(blocked, transient_unavailable_sources=1),
+                    dataclasses.replace(blocked, errors=[problem, 'locked file']), blocked,
+                    native_import.NativeImportReport()))
+    attempts, scheduled, reconciled = [], [], []
+    stopping = threading.Event()
+    sync = native_sync.NativeSync(harness.serving, stopping,
+                                 on_reconciled=lambda: reconciled.append(len(attempts)))
+
+    def import_next(*_args, **_kwargs):
+        attempts.append(True)
+        return next(reports)
+
+    def schedule():
+        scheduled.append((len(attempts), sync.sync_failures()[1]))
+        if len(attempts) >= 5:
+            stopping.set()
+            return 86400
+        return 0
+
+    monkeypatch.setattr(native_import, 'discover_native_memory_sources', lambda **_kwargs: sources)
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', import_next)
+    monkeypatch.setattr(discovery, 'seconds_until_native_discovery', schedule)
+    monkeypatch.setattr(native_sync, 'NATIVE_DISCOVERY_RETRY_SECONDS', 0)
+    sync.start(harness.serving.config())
+    try:
+        assert stopping.wait(10)
+    finally:
+        stopping.set()
+    assert scheduled == [(0, 0), (1, 1), (4, 1), (5, 0)]
+    assert reconciled == [5]
+
+
+def test_an_event_blocked_on_a_user_choice_waits_for_new_evidence(tmp_path, monkeypatch):
+    notes, sources, _, sync = _two_refusable_notes(tmp_path)
+    problem = 'several retained identities need a decision'
+    reports = iter((native_import.NativeImportReport(errors=[problem], needs_user=[problem]),
+                    native_import.NativeImportReport(errors=[problem, 'read refused'], needs_user=[problem])))
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', lambda *_a, **_kw: next(reports))
+    assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.DROP
+    assert sync.sync_failures() == ([problem], 1)
+    assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.RETRY
 
 
 @BROKEN_STREAM_ERRORS
