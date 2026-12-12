@@ -256,9 +256,9 @@ folder, which can mean the app changed where it keeps memory.
   source's last folder, the source is then disconnected, and a folder that
   returns later needs `daecore sync connect SOURCE`. A drive that is offline
   never counts as missing.
-- A file or source the background service could not sync appears in
-  `daecore doctor` under **Agent memory sync**, with what went wrong, until a
-  later sync of every source tries it again.
+- If the service cannot sync a file or source, `daecore doctor` explains why
+  under **Agent memory sync**. When the service can read a file again, it
+  clears that file's read error without waiting for a full sync.
 
 ## Synchronization
 

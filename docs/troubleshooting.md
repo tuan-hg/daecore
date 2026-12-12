@@ -271,6 +271,9 @@ copy, the next service start undoes it and serves the version already installed
 so agent apps are not kept waiting; run `daecore update` again to retry. An
 update you run yourself finishes that earlier update instead.
 
+A successful model download alone cannot clear a failed software update.
+If status cannot verify the latest update result, run `daecore doctor`.
+
 - Package preparation can need downloads, and a core build toolchain when no
   matching wheel exists; see
   [core builds](https://github.com/tuan-hg/daecore/blob/main/core/README.md).
@@ -338,6 +341,13 @@ for the interactive and unattended forms. `--yes` alone does not authorize it.
 - **`daecore refresh --all --cold`** discards resumable work and recomputes the
   model outputs. Use it only as a last resort, when a finding or Doctor calls for
   it; otherwise compatible cached work is reused.
+
+If the service cannot import agent memory, `daecore status` and
+`daecore sources` show up to five failures and count the rest. The agent's
+`health` tool gets the count without the file names. A manual sync reports
+its own results. The service clears a file's warning when it sees that file
+recover. It retries temporary errors, but if only you can resolve a problem
+it waits for a file change or the next daily check.
 
 A rebuild keeps the previous index serving until a verified replacement is
 published. If memory cannot hold both, a foreground refresh can stop serving
@@ -476,8 +486,9 @@ MCP tools and CLI search share a fixed time limit. CLI startup and connection
 get a separate preparation budget, then a fresh allowance for the response. An
 agent app can impose its own shorter timeout.
 
-- A search that runs out of time returns `deadline_exceeded`; a full worker
-  pool returns `operation_refused`. The CLI says `Search failed` and exits `1`,
+- A search waits when all workers are busy. That wait counts toward the
+  search limit. Running out of time returns `deadline_exceeded`.
+  The CLI says `Search failed` and exits `1`,
   and JSON output keeps the error envelope.
 - After one timeout, the reply suggests one retry. When two searches in a row
   run out of time within 30 minutes, the reply says retrying will not help, and
@@ -485,6 +496,9 @@ agent app can impose its own shorter timeout.
   naming the step that used most of the last search's time when Daecore measured
   one. `daecore restart` clears
   work stuck in that step; the next search that answers in time ends the report.
+- In `daecore status --json`, `recall_ready` says whether the service is
+  ready to accept searches. Check `search_timeouts.repeating` to see whether
+  recent searches have repeatedly run out of time.
 - A failed tool result has `outcome` `refused` when the request must change, or
   `error` when Daecore failed. Its `error.code`, `message`, `retryable`, `action`
   and `action_by` say whether the agent can retry or you need to act.
@@ -533,6 +547,18 @@ Doctor's checks pass, even if GPU acceleration did not finish. With Daecore
 0.3.1, a setup that did not finish GPU acceleration left the block in place; run
 `daecore update`, then `daecore setup`. An update that installs the version while
 startup is blocked reports that setup is required and exits with code 4.
+
+Use the same data folder where uninstall kept your memory. If setup cannot
+read `orphaned.json`, restore access to the original file before trying again.
+If the launcher cannot start Daecore, `daecore status --json` and
+`daecore doctor --json` exit with code 1. Read `blocker.action` for the
+setup or update command to run.
+
+If setup or uninstall reports that an agent entry changed after review,
+check the current settings before approving a new change. An interrupted
+uninstall can keep unrelated edits in the same file. It stops if it cannot
+verify the entry it would remove. Avoid saving the file while Daecore is
+replacing it. A save between the last check and replacement can still be lost.
 
 At an admitted recovery opportunity, Daecore continues or rolls back only when
 the operation's journal and validation establish a safe result. Corrupt,
