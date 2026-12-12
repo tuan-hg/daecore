@@ -19,88 +19,83 @@
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-FFD43B?style=flat&labelColor=101714&logo=python&logoColor=white)](https://github.com/tuan-hg/daecore/blob/main/docs/quickstart.md#requirements)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-6C7A89?style=flat&labelColor=101714)](https://github.com/tuan-hg/daecore/blob/main/LICENSE)
 
-[Ask your agents](#ask-your-agents) ·
 [Get started](#get-started) ·
+[How it works](#a-memory-that-evolves-with-your-work) ·
+[Ask your agents](#ask-your-agents) ·
 [Connect an agent](#connect-an-agent) ·
 [Documentation](https://github.com/tuan-hg/daecore/blob/main/docs/README.md)
 
 </div>
 
-Why was this decision made? What was already tried? What has changed since? A
-new agent can read every file in your project and still miss the answers,
-because they are buried in earlier sessions, often in a different tool.
+AI models keep getting smarter. Yet a new agent can read your entire codebase
+and still recommend the very approach you spent last week discovering would
+never work.
 
-Daecore puts one shared, local memory on disk behind Claude Code, Codex, and
-other MCP-compatible agents. Agents save facts, preferences, plans, decisions,
-and insights, then search them alongside your indexed docs. Any agent can pull
-up what another saved, check it against the current source, and correct
-outdated entries with a reason.
+Your files contain the work you kept. The reasoning behind it, the
+alternatives you rejected and the insights you gained along the way may
+exist only in conversations scattered across different AI tools.
 
-Daecore indexes files in the background and runs its search models on your
-machine. It needs no LLM API key. Your connected agent receives the evidence
+**Daecore gives that experience a lasting home.**
+
+Claude Code, Codex and other MCP-compatible agents share a local memory that
+grows as you work. Agents save decisions and their reasons, learn from
+previous attempts and draw on what other agents have discovered alongside
+your project documentation.
+
+Change models, switch tools or return to a project months later. The
+knowledge you've accumulated remains available to the next agent.
+
+When you change your mind, your agent can update the decision. Daecore
+preserves the history behind each correction and flags changes to cited
+passages so the next agent knows what to check.
+
+Two fine-tuned search models run locally on your machine. Your memory and
+indexes are [encrypted at rest](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#stored-data-and-keys).
+Search requires no LLM API key. Your connected agent receives the evidence
 and uses it to answer.
 
-## Ask your agents
+## A memory that evolves with your work
 
-Ask in your own words; your agent calls
-[Daecore's tools](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md#choose-the-read-that-fits-the-question)
-to answer. Agents do more than search this memory: they list every match, count
-what each agent saved, trace how a decision changed and what it rests on, and
-find the memories that need a second look. For example:
+### Keep what matters
 
-| You ask | What Daecore returns |
-|---|---|
-| **"Why did we pick Postgres?"** | The saved decision and its reason, ranked with matching passages from your documents, each naming its source. [`recall`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recall) |
-| **"Has the upload limit changed since Codex saved it?"** | Every version of the memory, the reason given for each correction, and which agent made it. [`inspect`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#inspect) |
-| **"What has each agent saved this month?"** | Exact counts by agent app, date or state, with the records behind every count. [`fetch_stats`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#fetch_stats) · [`browse`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#browse) |
-| **"What relies on the job-queue decision before I change it?"** | The memories, documents and headings that cite or link to it, and what links to those in turn. [`explore_link`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#explore_link) |
-| **"Which of our memories rest on a document that changed?"** | Memories whose cited document or passage changed, moved or disappeared, counted and listed in review order with suggested repairs. The agent checks the source before relying on a flagged memory and follows the queue to the end on a review pass. [`health`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#health) · [`browse`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#browse) |
-| **"What changed while I was away?"** | New, corrected and retired memories and changed documents, from every agent, newest first. [`recent_context`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recent_context) |
+You might spend an hour debating a dozen options. The agent doing the work
+can [save the decision](https://github.com/tuan-hg/daecore/blob/main/docs/architecture/memory.md#save-information-worth-retaining)
+in a few sentences, including why you ruled out the alternatives.
 
-Every tool, by the job it does:
+### Change your mind without losing the history
 
-| Agents can | Tools |
-|---|---|
-| Search memory and documents by meaning | [`recall`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recall) |
-| List and count exact matches | [`browse`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#browse) · [`fetch_stats`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#fetch_stats) |
-| Read one record, its history and its links | [`inspect`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#inspect) · [`explore_link`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#explore_link) |
-| Catch up on what changed | [`recent_context`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recent_context) |
-| Save a memory or add a note to one | [`remember`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#remember) · [`annotate_memory`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#annotate_memory) |
-| Correct a memory, repair its citations or undo a mistaken correction | [`correct_memory`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#correct_memory) · [`update_citations`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#update_citations) · [`revert_correction`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#revert_correction) |
-| Check the service and the memories that need review | [`health`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#health) |
+When an agent [replaces a decision](https://github.com/tuan-hg/daecore/blob/main/docs/architecture/memory.md#correct-the-claim-that-is-already-saved),
+the new decision takes its place in search. The original stays in the
+history, along with who changed it, when and why.
 
-[Why it works this way](https://github.com/tuan-hg/daecore/blob/main/docs/design-decisions.md): the agent decides what changes, corrections keep their history, and a changed source calls for a check, not a rewrite.
+### Know when the evidence changes
 
-## What to expect
+Suppose an agent saved an upload limit and cited your API guide. You later
+raise the limit and update the guide. When Daecore [indexes the edited passage](https://github.com/tuan-hg/daecore/blob/main/docs/architecture/documents.md#citations-preserve-what-was-cited),
+it flags the old citation. The next agent can check the new limit before
+writing code that would reject a valid upload.
 
-| Area | What to know |
-|---|---|
-| **Platforms** | Tested on Windows 11 x64, macOS on Apple silicon and Linux x64: every change runs the full test suite on all three. Intel Macs and ARM or musl Linux, such as Alpine, cannot complete setup yet, and setup on Linux needs a desktop keyring; see [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#tested-systems-and-operating-conditions). |
-| **Hardware** | Automatic setup compares GPU and CPU search speed before switching to CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, or Metal on Apple silicon. On a slow device, search can rerank fewer candidates or return the initial ranking. |
-| **Memory** | On the CPU, the two models hold about 1.8 GiB, and the service adds its own. With CUDA, Daecore holds about 0.7 GiB at rest, plus 1.8 GiB of GPU memory. |
-| **Downloads and disk** | For CPU or Vulkan, about 1.6 GiB to download and 1.8 GiB on disk, most of it the two models. For CUDA, about 3.3 GiB and 4.4 GiB, because it brings its own CUDA libraries. |
-| **Network** | Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies. Daecore itself goes online to install, update and download models, and to check PyPI for new releases, a check you can [turn off](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#local-processing-and-network-access). |
-| **Your data** | Memory and indexes are stored encrypted in Daecore's folder, normally `~/.daecore`. Your original files stay where they are, and Daecore does not encrypt them. |
-| **Capture** | Agents know when to use memory: the instructions setup installs tell them to check it before a new question, save settled decisions, reasons and lessons as they work, and correct what no longer holds. Memory holds only what your agents choose to keep. |
-| **Language** | The models are English-focused. |
+### Bring your experience to the next model
 
-These figures were measured on Windows 11 x64, the download and disk sizes for
-an empty installation. Packages come from PyPI and the models from
-[Hugging Face](https://huggingface.co/Daecore); the download sizes leave out the
-Python that uv fetches for Daecore, and CUDA does not use an installed CUDA
-toolkit. With CUDA, the service peaked at about
-1.2 GiB and its model processes at about 1.3 GiB. Setup checks memory before it
-downloads the models, and waits while other programs hold the memory it needs.
+You can switch tools or models and keep the same shared memory. With your
+permission, Daecore can also [sync existing Claude Code and Codex memory](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md#agent-memory-sync)
+so other connected agents can search the notes those tools already saved.
 
-[Privacy and security](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md)
-covers the query log, keys, retention and erasure, and the
-[limitations guide](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md)
-covers what search can miss, formats and operating conditions.
+### Search on your own machine
+
+Daecore [combines keyword search with two fine-tuned models](https://github.com/tuan-hg/daecore/blob/main/docs/architecture/search.md).
+One finds passages by meaning. The other ranks them by how well they answer
+your question. Your agent gets the original wording and its source, so it
+can compare a saved decision with the guide it cites.
+
+[Explore the design decisions behind Daecore](https://github.com/tuan-hg/daecore/blob/main/docs/design-decisions.md)
 
 ## Get started
 
-Daecore is tested on Windows, macOS and Linux. Install it with one command, then
-run setup. On macOS or Linux:
+Daecore is tested on Windows, macOS and Linux. Check the
+[platform requirements and download sizes](#what-to-expect) before installing.
+
+Install it with one command, then run setup. On macOS or Linux:
 
 ```bash
 curl -LsSf https://raw.githubusercontent.com/tuan-hg/daecore/main/install.sh | sh
@@ -207,6 +202,60 @@ https://raw.githubusercontent.com/tuan-hg/daecore/main/docs/quickstart.md
 
 </details>
 
+## Ask your agents
+
+Ask in your own words. Your agent can use
+[Daecore's tools](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md#choose-the-read-that-fits-the-question)
+to search by meaning, list every match, count what each agent saved or
+trace a decision back to the evidence behind it.
+
+| You ask | What Daecore returns |
+|---|---|
+| **"Why did we pick Postgres?"** | The saved decision and its reason, ranked with matching passages from your documents, each naming its source. [`recall`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recall) |
+| **"Has the upload limit changed since Codex saved it?"** | Every version of the memory, the reason given for each correction, and which agent made it. [`inspect`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#inspect) |
+| **"What has each agent saved this month?"** | Exact counts by agent app, date or state, with the records behind every count. [`fetch_stats`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#fetch_stats) · [`browse`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#browse) |
+| **"What relies on the job-queue decision before I change it?"** | The memories, documents and headings that cite or link to it, and what links to those in turn. [`explore_link`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#explore_link) |
+| **"Which of our memories rest on a document that changed?"** | Memories whose cited document or passage changed, moved or disappeared, counted and listed in review order with suggested repairs. The agent checks the source before relying on a flagged memory and follows the queue to the end on a review pass. [`health`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#health) · [`browse`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#browse) |
+| **"What changed while I was away?"** | New, corrected and retired memories and changed documents, from every agent, newest first. [`recent_context`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recent_context) |
+
+Every tool, by the job it does:
+
+| Agents can | Tools |
+|---|---|
+| Search memory and documents by meaning | [`recall`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recall) |
+| List and count exact matches | [`browse`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#browse) · [`fetch_stats`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#fetch_stats) |
+| Read one record, its history and its links | [`inspect`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#inspect) · [`explore_link`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#explore_link) |
+| Catch up on what changed | [`recent_context`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recent_context) |
+| Save a memory or add a note to one | [`remember`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#remember) · [`annotate_memory`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#annotate_memory) |
+| Correct a memory, repair its citations or undo a mistaken correction | [`correct_memory`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#correct_memory) · [`update_citations`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#update_citations) · [`revert_correction`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#revert_correction) |
+| Check the service and the memories that need review | [`health`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#health) |
+
+## What to expect
+
+| Area | What to know |
+|---|---|
+| **Platforms** | Tested on Windows 11 x64, macOS on Apple silicon and Linux x64: every change runs the full test suite on all three. Intel Macs and ARM or musl Linux, such as Alpine, cannot complete setup yet, and setup on Linux needs a desktop keyring; see [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#tested-systems-and-operating-conditions). |
+| **Hardware** | Automatic setup compares GPU and CPU search speed before switching to CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, or Metal on Apple silicon. On a slow device, search can rerank fewer candidates or return the initial ranking. |
+| **Memory** | On the CPU, the two models hold about 1.8 GiB, and the service adds its own. With CUDA, Daecore holds about 0.7 GiB at rest, plus 1.8 GiB of GPU memory. |
+| **Downloads and disk** | For CPU or Vulkan, about 1.6 GiB to download and 1.8 GiB on disk, most of it the two models. For CUDA, about 3.3 GiB and 4.4 GiB, because it brings its own CUDA libraries. |
+| **Network** | Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies. Daecore itself goes online to install, update and download models, and to check PyPI for new releases, a check you can [turn off](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#local-processing-and-network-access). |
+| **Your data** | Memory and indexes are stored encrypted in Daecore's folder, normally `~/.daecore`. Your original files stay where they are, and Daecore does not encrypt them. |
+| **Capture** | Setup asks agents to consult memory when past work could help, save decisions and their reasons, and correct outdated entries. Each agent chooses what to save. |
+| **Language** | The models are English-focused. |
+
+These figures were measured on Windows 11 x64, the download and disk sizes for
+an empty installation. Packages come from PyPI and the models from
+[Hugging Face](https://huggingface.co/Daecore); the download sizes leave out the
+Python that uv fetches for Daecore, and CUDA does not use an installed CUDA
+toolkit. With CUDA, the service peaked at about
+1.2 GiB and its model processes at about 1.3 GiB. Setup checks memory before it
+downloads the models, and waits while other programs hold the memory it needs.
+
+[Privacy and security](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md)
+covers the query log, keys, retention and erasure, and the
+[limitations guide](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md)
+covers what search can miss, formats and operating conditions.
+
 ## Connect an agent
 
 Setup's helpers write each agent's MCP connection and the instructions it loads
@@ -284,7 +333,7 @@ agents are separate.
 
 I want the experience I gain working with all AI agents to accumulate. A smarter model can help me see new possibilities, but it can’t know on its own what I’ve already tried, what surprised me, or what changed my mind. I built Daecore to give that experience a lasting home. A lesson I learn with one agent today can still shape how another helps me months from now, even after I’ve changed models or tools.
 
-The personal superintelligence I envision would build on a memory that grows for as long as I work with AI. It would preserve what still matters and let me revise what no longer holds. As models get more capable, they could draw on a deeper understanding of what I value, how I work, and what I’ve learned along the way. Daecore is my first step toward that future.
+The personal superintelligence I envision would build on a memory that grows for as long as I work with AI. If I reverse a decision, I want it to remember what convinced me both times. As models get more capable, they could draw on a deeper understanding of what I value, how I work, and what I’ve learned along the way. Daecore is my first step toward that future.
 
 ## Documentation
 
@@ -299,8 +348,7 @@ The personal superintelligence I envision would build on a memory that grows for
 | Look up a command or agent tool | [CLI reference](https://github.com/tuan-hg/daecore/blob/main/docs/reference/cli.md) · [MCP reference](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md) |
 
 Questions, bug reports and proposed changes are welcome in
-[issues](https://github.com/tuan-hg/daecore/issues). Open an issue before starting
-a substantial contribution so its scope can be discussed.
+[issues](https://github.com/tuan-hg/daecore/issues). If Daecore has made working with AI a little better for you, a ⭐ on the repo would be appreciated.
 
 [Documentation index](https://github.com/tuan-hg/daecore/blob/main/docs/README.md) ·
 [Security](https://github.com/tuan-hg/daecore/blob/main/SECURITY.md) ·
