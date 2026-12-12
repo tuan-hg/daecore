@@ -5,8 +5,11 @@ from types import SimpleNamespace
 
 
 def membership_connection(corpus=(), memory=(), retired=()):
+    from daecore.storage.index.file_ledger import init_file_ledger
+
     # Tool bodies run on the daemon's timed worker threads.
     conn = sqlite3.connect(':memory:', check_same_thread=False)
+    init_file_ledger(conn)
     conn.execute(
         'CREATE TABLE chunks(id TEXT, memory_id TEXT, corpus_state TEXT, '
         'invalid_at TEXT, workspace_id TEXT)',

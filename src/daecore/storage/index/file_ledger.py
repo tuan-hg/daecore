@@ -276,6 +276,37 @@ _WORKSPACE_COLUMNS = tuple(field.name for field in fields(LedgerWorkspace))
 # What a row can be owed for a loss: proven, waiting for a look that can prove it, or held by a guard.
 LOSS_PENDING = frozenset({'withdraw', 'confirm', 'held'})
 
+# An early publication has the approved roster, with the unread files still queued.
+# Listing the workspace during recovery does not finish those reads.
+INITIAL_INDEXING = 'initial workspace indexing'
+_INITIAL_READ = """f.pending = 'read' AND f.queued_at = w.sweep_owed_since
+                   AND f.verdict IS NULL AND f.attempt_cause IS NULL"""
+
+
+def initial_indexing(conn, workspace_ids, *, only_initial_reads: bool = False) -> bool:
+    """Does this selection still have unread files from the first publication?
+
+    The initial roster and its sweep request share one timestamp. A mark
+    preserves that first queue time, so later additions cannot revive it.
+    A retry can keep publishing one file at a time only when the workspace
+    has no other pending work, including changes to already searchable files.
+    """
+    if not workspace_ids:
+        return False
+    other_work = f"""
+          AND NOT EXISTS (SELECT 1 FROM ledger_files f INDEXED BY ledger_files_pending
+                          WHERE f.workspace_id = w.workspace_id AND f.pending IS NOT NULL
+                            AND NOT ({_INITIAL_READ}))""" if only_initial_reads else ''
+    return conn.execute(f"""
+        SELECT 1 FROM ledger_workspaces w
+        WHERE w.workspace_id IN (SELECT value FROM json_each(?)) AND w.sweep_owed_reason = ?
+          AND EXISTS (SELECT 1 FROM ledger_files f INDEXED BY ledger_files_pending
+                      WHERE f.workspace_id = w.workspace_id AND f.pending IS NOT NULL
+                        AND {_INITIAL_READ})
+          {other_work}
+        LIMIT 1
+    """, (json.dumps(list(workspace_ids)), INITIAL_INDEXING)).fetchone() is not None
+
 
 def init_file_ledger(conn) -> None:
     for statement in FILE_LEDGER_DDL:
@@ -674,6 +705,7 @@ def contents_sha256(conn) -> str:
 
 __all__ = [
     'FILE_LEDGER_DDL',
+    'INITIAL_INDEXING',
     'LOSS_PENDING',
     'LedgerFile',
     'LedgerWorkspace',
@@ -692,6 +724,7 @@ __all__ = [
     'file_ledger_faults',
     'holds_files',
     'init_file_ledger',
+    'initial_indexing',
     'mark',
     'file_decisions',
     'empty_file_count',

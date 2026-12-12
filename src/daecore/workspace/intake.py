@@ -9,7 +9,7 @@ import hashlib
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from daecore import file_probe
 from daecore.exception_text import SINCE_REVIEW
@@ -553,7 +553,8 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
         from daecore.workspace.scope import selector_argument
 
         raise WorkspaceIntakeDisabled(f'Workspace is disabled: {registered.display_name}; run daecore enable {selector_argument(registered, registry)}')
-    if registered and workspace_has_published_manifest(registered):
+    publication = workspace_publication(registered)
+    if publication == 'complete':
         # An older publication does not make a workspace that is still catching up complete.
         complete = registered.availability == 'available'
         yield UnchangedIntake(
@@ -591,7 +592,8 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
     workspace = CandidateWorkspace.from_policy(root_config, entry, policy)
     approval = WorkspaceApproval.listed(workspace)
     files = tuple(sorted(root / key for key in approval.selection.files))
-    if registered and not files:
+    # Even an empty selection must replace an interrupted first publication.
+    if registered and not files and publication is None:
         yield UnchangedIntake(entry, f'{entry.display_name} is already registered; there is still nothing to index',
                               nothing_to_index=True)
         return
@@ -605,8 +607,8 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
     )
 
 
-def workspace_has_published_manifest(entry: Any) -> bool:
-    """Return whether a registered workspace has a published corpus.
+def workspace_publication(entry: Any) -> Literal['partial', 'complete'] | None:
+    """Distinguish an interrupted first publication from an empty registration.
 
     A missing or unreadable publication is deliberately treated as unfinished:
     repeating ``add`` must retry the build instead of reporting a false
@@ -614,7 +616,7 @@ def workspace_has_published_manifest(entry: Any) -> bool:
     failure once the operator approves that retry.
     """
     if entry is None:
-        return False
+        return None
     try:
         from daecore.config import load_config
         from daecore.storage.index import connections, file_ledger
@@ -622,9 +624,11 @@ def workspace_has_published_manifest(entry: Any) -> bool:
         with closing(connections.open_db_readonly(load_config().index_path, require_current_schema=True,
                                                   allow_wal=True, metadata_only=True)) as conn:
             row = file_ledger.read_workspace(conn, entry.workspace_id)
-            return row is not None and row.policy_sha256 is not None
+            if row is None or row.policy_sha256 is None:
+                return None
+            return 'partial' if file_ledger.initial_indexing(conn, (entry.workspace_id,)) else 'complete'
     except Exception:  # noqa: BLE001 - uncertainty must resume, never skip, repair
-        return False
+        return None
 
 
 def validate_intake_plan(plan: WorkspaceIntakePlan) -> str | None:

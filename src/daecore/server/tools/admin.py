@@ -103,7 +103,7 @@ def _names_coverage() -> dict:
     return shown
 
 
-def _workspace_content(resolved_index_path, *, offer_cleanup: bool) -> dict:
+def _workspace_content(resolved_index_path, *, offer_cleanup: bool) -> tuple[dict, bool]:
     """Count returnable passages and file states under one serving selection and database snapshot."""
     from contextlib import closing
 
@@ -123,10 +123,11 @@ def _workspace_content(resolved_index_path, *, offer_cleanup: bool) -> dict:
             conn.execute('BEGIN')
             content['corpus_chunks'] = selection.count(conn)
             states = file_ledger.file_state_counts(conn, labels)
+            building = file_ledger.initial_indexing(conn, labels)
     except Exception:  # noqa: BLE001 - one passive count never hides the rest of health
         if not read_posture.active():
             logger.warning('workspace content could not be counted', exc_info=True)
-        return content
+        return content, False
     review = document_review.observe(get_context()) if labels and not read_posture.active() else None
     counts = (review or {}).get('flagged_files') or {}
     offers = document_review.cleanup_offers(review, labels) if review and offer_cleanup else set()
@@ -140,7 +141,7 @@ def _workspace_content(resolved_index_path, *, offer_cleanup: bool) -> dict:
             row.update(flagged_files=counts[ws], offer_cleanup=True)
         if len(row) > 1:
             rows.append(row)
-    return {**content, **({'workspace_files': rows} if rows else {})}
+    return {**content, **({'workspace_files': rows} if rows else {})}, building
 
 
 def _breach_notice() -> dict | None:
@@ -378,7 +379,11 @@ def _service(packet: dict, notices: list, *, offer_cleanup: bool):
 
     _models(packet, notices)
     if profile is not None and profile.exists and readiness['index'] != 'unavailable':
-        packet['content'].update(_workspace_content(profile.resolved_index_path, offer_cleanup=offer_cleanup))
+        content, building = _workspace_content(profile.resolved_index_path, offer_cleanup=offer_cleanup)
+        packet['content'].update(content)
+        if building:
+            readiness['index'] = 'building'
+            notices.append(tool_notice('source_index_building'))
     return profile
 
 

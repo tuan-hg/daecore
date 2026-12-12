@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import os
+from datetime import timedelta
 
 import pytest
 
+from daecore.retrieval import sweep
 from daecore.retrieval.build.ledger_candidate import (
     Approval,
     ApprovalStale,
@@ -12,6 +14,7 @@ from daecore.retrieval.build.ledger_candidate import (
     check_approval,
 )
 from daecore.retrieval.build.ledger_publication import CannotPublish, publish_ledger_candidate
+from daecore.storage.index import file_ledger
 from tests._authority_fixtures import sync_authority_with_registry
 from tests._helpers.git import run_git
 from tests._helpers.held_files import held_open
@@ -28,8 +31,29 @@ from tests.indexing.test_ledger_candidate import (
     _Workspaces,
 )
 from tests.indexing.test_ledger_publication import _owes, _served, _settle_served
+from tests.indexing.test_sweep import _NOTE, _T0, _Workspace
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+
+
+def test_a_restart_sweep_cannot_finish_an_interrupted_add_by_listing_the_remaining_files(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    workspace.write('docs/new.md', _NOTE + b'new')
+    assert workspace.sweep(_T0).due == {'docs/new.md': 'new'}
+    with workspace.connect() as conn:
+        sweep.owe_sweep(conn, 'ws-a', file_ledger.INITIAL_INDEXING, _T0)
+        assert file_ledger.initial_indexing(conn, ('ws-a',))
+
+    workspace.sweep(_T0 + timedelta(minutes=1))
+    with workspace.connect() as conn:
+        assert file_ledger.initial_indexing(conn, ('ws-a',))
+    assert workspace.drain(_T0 + timedelta(minutes=1)) == {'docs/new.md': 'indexed'}
+    with workspace.connect() as conn:
+        assert not file_ledger.initial_indexing(conn, ('ws-a',))
+    workspace.write('docs/later.md', _NOTE + b'later')
+    assert workspace.sweep(_T0 + timedelta(minutes=2)).due == {'docs/later.md': 'new'}
+    with workspace.connect() as conn:
+        assert not file_ledger.initial_indexing(conn, ('ws-a',))
 
 
 def _approve(workspaces: _Workspaces) -> Approval:

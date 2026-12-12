@@ -248,6 +248,7 @@ def _search(run: _SearchRun) -> RetrievalExecution:
     ranking = _ranking_identity(config, items=items, ranked=ranked, faults=faults, memory_context=memory_context,
                                 query_embedding=query_embedding)
     ranking_notices = _ranking_notices(faults, memory_context, ranking_read=ranked.ranking_read,
+                                       index_building=getattr(ranked.corpus, 'index_building', False),
                                        calibration_error=calibration_error)
     page = None
     if run.continuations is not None:
@@ -530,12 +531,15 @@ def _pending_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _ranking_notices(faults: SearchFaults, memory_context: dict[str, Any], *,
-                     ranking_read: tuple[int, int] | None, calibration_error: str | None) -> list[dict[str, Any]]:
+                     ranking_read: tuple[int, int] | None, calibration_error: str | None,
+                     index_building: bool) -> list[dict[str, Any]]:
     """What a reply says about how its results were found and ranked; each later page of them says it again."""
     from daecore.inference.execution import request_budget
     from daecore.server.notices import tool_notice
 
     notices = faults.notices(memory_context)
+    if index_building:
+        notices.append(tool_notice('source_index_building'))
     if ranking_read is not None:
         scored, candidates = ranking_read
         notices.append(tool_notice('ranking_partial', count=scored, limit=candidates))

@@ -384,7 +384,11 @@ def recent_context_snapshot(*, searcher, memory_database, selection, policy_snap
                 ))
                 index = searcher.conn
                 if 'doc_' in kinds:
+                    from daecore.storage.index import file_ledger
+
                     documents = index
+                    if file_ledger.initial_indexing(index, selection.workspace_ids):
+                        degradations.append('source_index_building')
             roots = None
             if present and origins:
                 from daecore.server.reads.links import project_roots

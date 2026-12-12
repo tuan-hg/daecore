@@ -178,7 +178,8 @@ def wait_for_manual_build(run_build, *, on_wait=None):
 
 def rebuild_index(config, registry, *, workspace_id=None, cold=False, workspace_config_overrides=None,
                   precommit_validator=None, yield_to_manual_priority=False, persist_workspace_availability=True,
-                  restore=None, documents_sealed=None, refresh_request: RefreshRequest | None = None):
+                  restore=None, documents_sealed=None, refresh_request: RefreshRequest | None = None,
+                  on_first_search=None):
     """Dispatch a build request. All authoritative decisions are made under the generation lease."""
     options = dict(workspace_config_overrides=workspace_config_overrides, precommit_validator=precommit_validator,
                    yield_to_manual_priority=yield_to_manual_priority)
@@ -187,6 +188,8 @@ def rebuild_index(config, registry, *, workspace_id=None, cold=False, workspace_
     if workspace_id is not None:
         if cold or restore or not persist_workspace_availability:
             raise ValueError('a cold build or restore requires a whole-index request')
+        if on_first_search is not None:
+            options['on_first_search'] = on_first_search
         return build_workspace_index(config, registry, workspace_id, **options)
     return build_global_index(config, registry, cold=cold, persist_workspace_availability=persist_workspace_availability,
                               restore=restore, documents_sealed=documents_sealed, **options)
@@ -213,6 +216,7 @@ def build_workspace_index(config, registry, workspace_id, *, workspace_config_ov
         if workspace_config_overrides is not None:
             raise ValueError('two approvals were supplied for one workspace')
         workspace_config_overrides = {workspace_id: workspace_config_override}
+
     with generations.generation_lease(config.index_path):
         return rebuild_index_leased(config, registry, workspace_id=workspace_id,
                                     workspace_config_overrides=workspace_config_overrides, **options)
@@ -281,10 +285,10 @@ def _complete_served(config, *, encryption_key=None):
 def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, workspace_config_overrides=None,
                          precommit_validator=None, target_encryption_key=None, yield_to_manual_priority=False,
                          persist_workspace_availability=True, restore=None, documents_sealed=None, restore_memory_only=False,
-                         refresh_request: RefreshRequest | None = None):
+                         refresh_request: RefreshRequest | None = None, on_first_search=None):
     """Resolve, build and publish this request under the generation lease its caller already holds."""
     import sys
-    from contextlib import closing, nullcontext
+    from contextlib import ExitStack, closing, nullcontext
     from dataclasses import replace
 
     from daecore import term
@@ -296,6 +300,7 @@ def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, wor
         global_build,
         ledger_candidate,
         ledger_publication,
+        precommit,
         results,
         state,
     )
@@ -433,24 +438,26 @@ def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, wor
         inputs['reuse_inference_artifacts'] = False
     now = utc_now()
     target = acquired.target
-    if acquired.adopted and assessment.finalized:
-        with closing(connections.open_db_readonly(target, encryption_key=target_encryption_key, allow_wal=True,
-                                                  metadata_only=True)) as conn:
-            built = results.build_result(conn, embedded=0, cached=conn.execute(
-                'SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0], start=start.start,
-                start_reason=start.reason, build_id=state.read_finalized_build_receipt(conn).build_id,
-                outcomes=state.read_ledger_handoff(conn).outcomes)
-            if scope is None:
-                projection = json.loads(metadata.get_meta(conn, 'memory_projection_status') or '{}')
-                built.update(memory_projection_degraded=projection.get('status') == 'degraded',
-                             memory_rows=projection.get('projected', 0), memory_projection_error_type=projection.get('error_type'))
-    else:
-        if scope is None:
-            decision, lease = global_build._plan_build_residency(config, serving, cold=cold)
+    with ExitStack() as resources:
+        lease = None
+        if acquired.adopted and assessment.finalized:
+            with closing(connections.open_db_readonly(target, encryption_key=target_encryption_key, allow_wal=True,
+                                                      metadata_only=True)) as conn:
+                built = results.build_result(conn, embedded=0, cached=conn.execute(
+                    'SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0], start=start.start,
+                    start_reason=start.reason, build_id=state.read_finalized_build_receipt(conn).build_id,
+                    outcomes=state.read_ledger_handoff(conn).outcomes)
+                if scope is None:
+                    projection = json.loads(metadata.get_meta(conn, 'memory_projection_status') or '{}')
+                    built.update(memory_projection_degraded=projection.get('status') == 'degraded',
+                                 memory_rows=projection.get('projected', 0), memory_projection_error_type=projection.get('error_type'))
         else:
-            decision = None
-            lease = embedders.BuildEmbedderLease(model_id=config.embedder_model)
-        try:
+            if scope is None:
+                decision, lease = global_build._plan_build_residency(config, serving, cold=cold)
+            else:
+                decision = None
+                lease = embedders.BuildEmbedderLease(model_id=config.embedder_model)
+            resources.callback(lease.release)
             from daecore.retrieval.embedders import embed_passages
 
             built = ledger_candidate.build_ledger_candidate(
@@ -458,28 +465,51 @@ def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, wor
                 embed=lambda passages: embed_passages(passages, lease), embedder=lease,
                 documents_sealed=documents_sealed, yield_to_manual_priority=yield_to_manual_priority,
                 residency_decision=decision, quarantined_files=len(acquired.quarantined))
-        finally:
-            lease.release()
-    if restore is not None and built.get('memory_projection_degraded'):
-        raise ValueError('restored memory projection is degraded')
+        initial = workspace_id in approvals and built['outcomes'].get(workspace_id) == 'indexing'
+        if not initial:
+            resources.close()  # Ordinary builds release the model before publication.
+        if restore is not None and built.get('memory_projection_degraded'):
+            raise ValueError('restored memory projection is degraded')
 
-    def before_switch(path):
-        if precommit_validator is not None:
-            precommit_validator(path)
-        for ws in workspaces:
-            if ws.workspace_id in approvals:
-                overrides[ws.workspace_id].validate(ws.entry)
+        def before_switch(path):
+            if precommit_validator is not None:
+                precommit_validator(path)
+            for ws in workspaces:
+                if ws.workspace_id in approvals:
+                    overrides[ws.workspace_id].validate(ws.entry)
 
-    switch = ledger_publication.publish_ledger_candidate(
-        config, candidate_path=target, target_encryption_key=target_encryption_key, now=now,
-        built=None if acquired.adopted else built['build_id'],
-        approved=[(ws, approvals[ws.workspace_id]) for ws in workspaces if ws.workspace_id in approvals],
-        precommit_validator=before_switch, after_switch=lambda basis, outcomes: _finish_publication(basis, outcomes, unavailable))
-    result = results.publication_result({**built, **switch}, mode='workspace' if scope else 'cold' if cold else 'full',
-                                         unavailable_workspaces=unavailable)
-    if scope is not None:
-        result.update(scoped=True, workspace=scope)
-    return result
+        switch = ledger_publication.publish_ledger_candidate(
+            config, candidate_path=target, target_encryption_key=target_encryption_key, now=now,
+            built=None if acquired.adopted else built['build_id'],
+            approved=[(ws, approvals[ws.workspace_id]) for ws in workspaces if ws.workspace_id in approvals],
+            precommit_validator=before_switch, after_switch=lambda basis, outcomes: _finish_publication(basis, outcomes, unavailable))
+        result = results.publication_result({**built, **switch}, mode='workspace' if scope else 'cold' if cold else 'full',
+                                             unavailable_workspaces=unavailable)
+        if scope is not None:
+            result.update(scoped=True, workspace=scope)
+        if initial and not result.get('publication_incomplete'):
+            # There is now one writer and one visible index. A second candidate would
+            # either miss the intervening file commits or overwrite them at its switch.
+            if on_first_search is not None:
+                on_first_search(result['workspace_chunks'][workspace_id])
+            workspace, = workspaces
+            revision = precommit.ConfigRevision(**start.basis['config_revision'])
+
+            def validate():
+                overrides[workspace_id].validate(workspace.entry)
+                if reason := precommit.check(target, revision):
+                    raise ledger_candidate.ApprovalStale(reason)
+
+            if lease is None:  # Adopted a sealed first publication after an interruption.
+                lease = embedders.BuildEmbedderLease(model_id=config.embedder_model)
+                resources.callback(lease.release)
+            with closing(connections.open_db(target, encryption_key=target_encryption_key)) as conn:
+                ledger_candidate.finish_initial_indexing(
+                    conn, workspace, approvals[workspace_id], now=now, validate=validate, result=result,
+                    embed=lambda passages: embedders.embed_passages(passages, lease))
+            if not result.get('publication_incomplete'):
+                _finish_publication(start.basis, result['outcomes'], unavailable)
+        return result
 
 
 def rebuild_restored_memories(config, registry, **options):

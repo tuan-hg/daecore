@@ -20,6 +20,7 @@ class RecallCorpusResults(list):
         served_index_signature: str | None = None,
         calibration_binding=None,
         memory_degradation=None,
+        index_building=False,
         stages=None,
     ) -> None:
         super().__init__(rows)
@@ -29,6 +30,7 @@ class RecallCorpusResults(list):
         self.served_index_signature = served_index_signature
         self.calibration_binding = calibration_binding
         self.memory_degradation = memory_degradation
+        self.index_building = index_building
         self.stages = dict(stages or {})
 
 
@@ -59,6 +61,7 @@ def search_channels(
     from daecore.retrieval.channel_fusion import RerankChannel
     from daecore.retrieval.searcher import RetrievalDataChanged, RetrievalStateChanged
     from daecore.retrieval.selection import ChunkSelection
+    from daecore.storage.index import file_ledger
 
     config = get_context().config()
     if not corpus:
@@ -127,6 +130,7 @@ def search_channels(
                     ),
                     calibration_binding=getattr(ranked, 'calibration_binding', None),
                     memory_degradation=getattr(ranked, 'memory_degradation', None),
+                    index_building=corpus and file_ledger.initial_indexing(searcher.conn, resolved_scoping.workspace_ids),
                     stages=getattr(ranked, 'stages', None),
                     rerank_degradation=ranked.rerank_degradation,
                     ranking_read=getattr(ranked, 'ranking_read', None),

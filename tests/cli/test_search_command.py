@@ -758,6 +758,7 @@ def _notices_case():
                       'memory_store_unavailable', 'memory_context_unavailable', 'memory_record_unreadable')
     return [
         tool_notice(degradation.CORPUS_EMBEDDER_UNAVAILABLE), tool_notice(degradation.CORPUS_INDEX_UNAVAILABLE),
+        tool_notice('source_index_building'),
         *(tool_notice('memory_channel_degraded', reason=reason) for reason in memory_reasons),
         *({'code': code, 'message': 'agent text'}
           for code in ('rerank-failed', 'rerank-suspended', *sorted(TEMPORARY_ACCELERATOR_CODES | CALLER_LIMIT_CODES))),

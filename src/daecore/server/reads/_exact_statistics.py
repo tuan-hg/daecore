@@ -104,6 +104,7 @@ class _PopulationCounter:
         # Priority is part of the result when more than one lane is unavailable.
         reasons = {
             'memory_store_unavailable': 'the memory store could not be opened',
+            'source_index_building': 'some files are still being indexed, so the count would be incomplete',
             'corpus_index_unavailable': (
                 'the source index could not be opened; count memory alone with id_prefix mem_ and imp_'),
             'corpus_workspace_unresolved': (

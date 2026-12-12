@@ -152,7 +152,7 @@ class CandidateWorkspace:
 
 class ApprovalStale(ValueError):
     """A setup or ``add`` approval no longer describes the workspace: its rules, its ignore files or what its
-    declarations select changed since. Nothing was read; the approval is asked for again."""
+    declarations select changed since. No further file can be published under that approval."""
 
 
 @dataclass(frozen=True)
@@ -511,15 +511,25 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
             key = workspace.workspace_id
             with shown(workspace) as watch:
                 if key in looked:
+                    # Only an individually approved addition can publish early. A workspace
+                    # with a previous complete version serves that version until the switch.
+                    initial_add = (key == requested_workspace and len(workspaces) == 1
+                                   and not adopted and restore is None and reuse_inference_artifacts
+                                   and (serving is None or start == 'copy')
+                                   and (file_ledger.read_workspace(conn, key) is None
+                                        or file_ledger.initial_indexing(conn, (key,))))
                     looks[key] = _settle_approved(conn, workspace, approvals[key], looked[key], embed=embedded,
                                                   now=now, history=serving, checkpoint=checkpoint,
-                                                  predecessor=partial(previous, key), watch=watch)
+                                                  predecessor=partial(previous, key), watch=watch, initial_add=initial_add)
                 else:
                     looks[key] = _settle(conn, workspace, embed=embedded, now=now, history=serving,
                                          checkpoint=checkpoint, release_held=allow_loss, first=first_surveys.pop(key, None),
                                          predecessor=partial(previous, key), watch=watch)
         checkpoint()
         outcomes.update({workspace_id: 'approved' if workspace_id in looked else 'settled' for workspace_id in looks})
+        for key in looked:
+            if file_ledger.initial_indexing(conn, (key,)):
+                outcomes[key] = 'indexing'
         lost = _unproven_losses(conn, serving, workspaces, looks, partial_policies, recorded, copied=start == 'copy')
         if lost and not allow_loss:
             kind = 'a copied' if start == 'copy' else 'an empty'
@@ -623,6 +633,74 @@ def _require_unchanged_since_it_began(conn, workspaces: tuple[CandidateWorkspace
     if changed:
         raise CannotContinue(f'the stopped build changed workspaces it can no longer bring up to date: '
                              f'{", ".join(changed)}')
+
+
+@runtime_survey_storage()
+def finish_initial_indexing(conn, workspace: CandidateWorkspace, approval: Approval, *, now: datetime,
+                            validate, embed, result: dict) -> None:
+    """Drain only the first publication's approved queue under the same generation lease.
+
+    Each file commits to the index readers already use. The first publication has
+    completed its handoff. Its sweep request survives a stop between any two files.
+    """
+    from daecore.retrieval import file_ingest, ingest_governor
+    from daecore.retrieval.build import cancellation, residency, results
+
+    key = workspace.workspace_id
+    validate()
+    survey = check_approval(workspace, approval).restricted_to(approval.files)
+    if not survey.complete:
+        raise ApprovalStale(f'the approval of {key} cannot be applied: part of the workspace could not be listed')
+    expected = {path: digest for path, _, digest in approval.ignore_files}
+
+    def before_publish(row):
+        if row is None or row.source_path not in approval.files:
+            raise ApprovalStale(f'file outside the approved list for {key}')
+        validate()
+        if row.lane == 'declared':
+            return  # An explicit declaration bypasses discovery's ignore rules.
+        # Re-evaluate this path after embedding. Removing a nested .gitignore
+        # can remove an inclusion without leaving a digest to compare.
+        path = row.source_path
+        rules = workspace.ignore_rules()
+        if (rules.excluded_ancestor(path) is not None or rules.excludes(path, is_dir=False)
+                or any(name not in expected or expected[name] != digest for name, _, digest in rules.ignore_files())):
+            raise ApprovalStale(f'the approval of {key} no longer describes it: an ignore file changed')
+
+    governor = ingest_governor.IngestRamGovernor(embedders.EMBED_BATCH_SIZE)
+    counted = _Counted(embed, lender=None, governor=governor)
+    with (cancellation.defer_first_sigint() as cancelled,
+          WorkspaceProgress(workspace.entry.display_name, None, None, workspace.root, stream=sys.stderr,
+                            report=False) as watch,
+          file_ingest.FileRun(key, before_publish=before_publish) as run):
+        def checkpoint():
+            if cancelled():
+                raise vectors.BuildCancelled('indexing cancelled at a file boundary')
+
+        sweep.drain(workspace.config, conn, key, workspace.root, sources=sweep.workspace_sources(workspace.policy),
+                    policy_sha256=approval.policy_sha256, ignore_rules=workspace.ignore_rules(), embed=counted,
+                    now=now, checkpoint=checkpoint, run=run, watch=watch)
+    result.update(results.chunk_counts(conn))
+    result['embedded'] += counted.count
+    if 'metrics' in result:
+        result['metrics']['vectors_embedded'] += counted.count
+    validate()
+    check_approval(workspace, approval)
+    if file_ledger.initial_indexing(conn, (key,)):
+        result['publication_incomplete'] = 'some approved files are still waiting to be indexed'
+        return
+    if counted.count:
+        # The sealed candidate measured only the first file. Include the rest
+        # in the throughput history the next build consults.
+        perf = result.setdefault('ingest_perf_last', {'embed_ms': None, 'embed_n': 0})
+        elapsed = (perf['embed_ms'] or 0) * perf['embed_n'] + counted.seconds * 1000
+        perf['embed_n'] += counted.count
+        perf['embed_ms'] = elapsed / perf['embed_n']
+        residency.record_ingest_perf(conn, residency._ingest_perf_sig(workspace.config.embedder_model), **perf)
+        if conn.in_transaction:
+            conn.commit()
+    result['outcomes'][key] = 'approved'
+    result['workspaces'] = 1
 
 
 class _Counted:
@@ -733,7 +811,7 @@ def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, histor
 
 
 def _settle_approved(conn, workspace: CandidateWorkspace, approval: Approval, survey, *, embed, now: datetime,
-                     history, checkpoint, predecessor, watch: sweep.SettleWatch) -> _Look:
+                     history, checkpoint, predecessor, watch: sweep.SettleWatch, initial_add: bool) -> _Look:
     """Bring an approved workspace's rows in the candidate to exactly the files its approval listed, from
     ``survey``, the look that checked the approval, and return the look its rows are checked against.
     ``watch`` shows the work."""
@@ -742,7 +820,7 @@ def _settle_approved(conn, workspace: CandidateWorkspace, approval: Approval, su
                                    sources=sweep.workspace_sources(workspace.policy),
                                    policy_sha256=approval.policy_sha256, ignore_rules=workspace.ignore_rules(),
                                    embed=embed, now=now, history=history, checkpoint=checkpoint, predecessor=predecessor,
-                                   watch=watch)
+                                   watch=watch, initial_add=initial_add)
     if result is None:
         raise ApprovalStale(f'the approval of {workspace_id} cannot be applied: part of the workspace could not be '
                             f'listed, or a loss could not be proven')
@@ -1033,5 +1111,5 @@ def _utc_text() -> str:
 
 
 __all__ = ['Approval', 'ApprovalStale', 'CandidateWorkspace', 'CannotContinue', 'LedgerStart', 'LossNotProven',
-           'ProofIncomplete', 'build_ledger_candidate', 'check_approval', 'ledger_basis', 'ledger_start',
+           'ProofIncomplete', 'build_ledger_candidate', 'check_approval', 'finish_initial_indexing', 'ledger_basis', 'ledger_start',
            'same_ledger', 'sealed_document_texts', 'served_state']

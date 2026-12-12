@@ -117,6 +117,16 @@ daecore add /path/to/cedar
 
 Run inside the directory, `daecore add` needs no path.
 
+When you add a new workspace, Daecore tries a small overview such as the
+project README first. Once you see **Search available**, your agent can
+search completed files. Each new search includes the files that finished
+indexing since the previous search. A large file appears all at once.
+
+Search results warn you while coverage is partial. A missing file may still
+be waiting for its turn. Leave `add` running until it reports **Workspace
+ready**. If it stops early, completed files remain searchable. Run
+`daecore add` again for the same folder to approve and finish indexing.
+
 > [!NOTE]
 > Adding a workspace also connects that project's Claude Code memory at the next
 > sync, unless you disconnected it or left it unticked in setup; see

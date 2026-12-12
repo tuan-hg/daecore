@@ -128,7 +128,7 @@ class Snapshot:
             raise PageError('labels_unavailable', 'classifier labels are unavailable; no classifier is staged')
 
     def _open_index(self, stack, needs):
-        from daecore.storage.index import metadata
+        from daecore.storage.index import file_ledger, metadata
 
         sources = self.sources
         selection = sources.selection
@@ -152,6 +152,8 @@ class Snapshot:
             revision = stack.enter_context(self.searcher.read_snapshot(
                 workspace_ids=selection.workspace_ids or None, include_memory=False, include_vectors=False,
             ))
+            if needs.corpus and file_ledger.initial_indexing(self.searcher.conn, selection.workspace_ids):
+                self.degradations.append('source_index_building')
             return [self.searcher.resolved_db_path, metadata.get_meta(self.searcher.conn, 'rebuild_nonce'), revision]
         except Exception:  # noqa: BLE001 -- optional support cannot require an available index
             if needs.corpus or needs.links:

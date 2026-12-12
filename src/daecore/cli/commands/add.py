@@ -99,7 +99,9 @@ def _render_plan(plan, payload, out, report=None) -> None:
         name = f"{qualified_name(name, entry.workspace_id)} {term.glyph('·', out)} another workspace is also called {name}"
     rows = [('Workspace', name)]
     if plan.is_update:
-        rows.append(('Added before', 'its files are not indexed yet'))
+        detail = ('some files are already searchable' if intake.workspace_publication(entry) == 'partial'
+                  else 'its files are not indexed yet')
+        rows.append(('Added before', detail))
     if entry.git_remote:
         rows.append(('Git remote', entry.git_remote))
     rows.append(('Files', f'{plan.document_count:,} to index' if plan.document_count else 'nothing to index yet'))
@@ -151,6 +153,11 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict, str | None]:
         return (exit_codes.OK, 'workspace registered; nothing to index yet', {'registered': True},
                 'the workspace is added; it has nothing to index yet')
     flow.stage('verify', 'Indexing its files', detail=entry.display_name)
+
+    def first_search(passages):
+        term.step('ok', 'Search available',
+                  detail=f"{term.count(passages, 'passage')} ready. Each file becomes searchable as it finishes", stream=out)
+
     try:
         # The membership transaction changed the configuration signature. The
         # build runs even with nothing to index: it records the workspace and
@@ -161,18 +168,27 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict, str | None]:
         with term.suspend_live_output(stream=out), manual_build_priority('workspace add'):
             stats = wait_for_manual_build(
                 lambda: rebuild_index(root_config, registry, workspace_id=entry.workspace_id,
-                                      workspace_config_overrides={entry.workspace_id: plan.approval}),
+                                      workspace_config_overrides={entry.workspace_id: plan.approval},
+                                      on_first_search=first_search),
                 on_wait=announce_build_wait)
-    except ResidencyEscalationRequired as exc:
-        term.step('fail', 'Indexing needs Daecore stopped',
-                  detail=f'{exc} The refresh below stops Daecore while it works.', stream=out)
-        term.fix_hint('daecore refresh', stream=out)
-        return (exit_codes.FAILED if plan.is_update else exit_codes.PARTIAL,
-                'workspace registered; index build deferred to offline maintenance',
-                {'registered': True, 'reason': str(exc), 'fix': 'daecore refresh'}, unsearchable)
     except Exception as exc:  # noqa: BLE001 - registration is durable; corpus build is retryable
-        term.step('fail', 'Indexing failed', detail=term.reason(exc), stream=out)
+        deferred = isinstance(exc, ResidencyEscalationRequired)
+        if deferred:
+            term.step('fail', 'Indexing needs Daecore stopped',
+                      detail=f'{exc} The refresh below stops Daecore while it works.', stream=out)
+        else:
+            term.step('fail', 'Indexing failed', detail=term.reason(exc), stream=out)
         term.fix_hint('daecore refresh', stream=out)
+        publication = intake.workspace_publication(entry)
+        if publication is not None:
+            detail = ('completed files are searchable, but indexing did not finish' if publication == 'partial'
+                      else 'the workspace index was published, but final checks did not finish')
+            return (exit_codes.PARTIAL, detail, {'registered': True, 'publication_complete': False,
+                                                'reason': term.reason(exc), 'fix': 'daecore refresh'}, detail)
+        if deferred:
+            return (exit_codes.FAILED if plan.is_update else exit_codes.PARTIAL,
+                    'workspace registered; index build deferred to offline maintenance',
+                    {'registered': True, 'reason': str(exc), 'fix': 'daecore refresh'}, unsearchable)
         return (exit_codes.FAILED if plan.is_update else exit_codes.PARTIAL,
                 'workspace registered; its files are not searchable yet',
                 {'registered': True, 'reason': term.reason(exc), 'fix': 'daecore refresh'}, unsearchable)

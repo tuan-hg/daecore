@@ -66,7 +66,7 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
 
     view = capture_view(view)
     notices = [dict(notice) for notice in (*response.notices, *notices)]
-    if index_building and not bundle['items']:
+    if index_building and not bundle['items'] and not any(n['code'] == 'source_index_building' for n in notices):
         notices.append(tool_notice('source_index_building'))
 
     clock = calendar or view.calendar or UTC_CALENDAR

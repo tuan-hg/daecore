@@ -64,9 +64,15 @@ MOMENT_CAUSES = frozenset({
     'decoder_crash', 'decoder_reply', 'decoder_start', 'decoder_failure',
 })
 EMBEDDING_INPUT = 'embedding_input'
+
+
+class _PublicationRefused(RuntimeError):
+    """A file cannot become visible under the approval that started the operation."""
+
+
 # Once a file is read, these are failures of the whole operation, never of the file: the index's own database (a
 # deadline included), its contracts and key, its generations' lifecycle, and the system's.
-_OPERATION_FAILURES = (OSError, *DB_ERRORS, EncryptedDbUnavailable, IndexKeyUnavailable, SchemaMismatchError,
+_OPERATION_FAILURES = (OSError, *DB_ERRORS, _PublicationRefused, EncryptedDbUnavailable, IndexKeyUnavailable, SchemaMismatchError,
                        EmbedderMismatchError, IndexIntegrityError, GenerationLeaseHeldError,
                        GenerationSnapshotChangedError, BuildPriorityFenceError, PointerDurabilityError)
 # Crashes of fresh decoders on the same bytes under the same reader that leave a file out.
@@ -119,10 +125,11 @@ def retry_wait(count: int) -> timedelta:
 class FileRun:
     """One workspace's file reads share repository dates, a text input copy and a bounded decoder session."""
 
-    def __init__(self, workspace_id: str, *, git_state=None):
+    def __init__(self, workspace_id: str, *, git_state=None, before_publish: Callable[[LedgerFile | None], None] | None = None):
         from daecore.document_extraction.session import ExtractionSession
 
         self.workspace_id = workspace_id
+        self.before_publish = before_publish
         self._resources = ExitStack()
         self.git_state = git_state if git_state is not None else self._resources.enter_context(closing(GitState()))
         self.decoder = ExtractionSession(on_close=self._resources.close)
@@ -194,7 +201,7 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
         file_passages.check_index_contracts(conn, geometry)
     step = _Step(conn, config, source, build_source.normalize_source_path(path, config.repo_root),
                  now or utc_now(), history=history, git_state=run.git_state if run is not None else None,
-                 watched_edit=watched_edit, ignore_rules=ignore_rules)
+                 watched_edit=watched_edit, ignore_rules=ignore_rules, before_publish=run.before_publish if run else None)
     if source is None:
         return step.withdraw()
     try:
@@ -345,7 +352,8 @@ class _Step:
     """One run of the step over one path: the row the ledger held, and the file as it was observed."""
 
     def __init__(self, conn, config, source, key: str, now: datetime, *, history=None, git_state=None, watched_edit=False,
-                 ignore_rules=None):
+                 ignore_rules=None, before_publish=None):
+        self.before_publish = before_publish
         self.watched_edit = watched_edit
         self.conn, self.config, self.source, self.key, self.now = conn, config, source, key, now
         self.history, self.git_state = history, git_state
@@ -509,7 +517,7 @@ class _Step:
             self.conn.execute('BEGIN')
             try:
                 withdraw_file(self.conn, self.workspace_id, self.key)
-                self.conn.commit()
+                self._commit()
             except BaseException:
                 self.conn.rollback()
                 raise
@@ -538,6 +546,19 @@ class _Step:
             row = replace(row, pending=current.pending, queued_at=current.queued_at)
         return replace(row, mark_count=current.mark_count)
 
+    def _commit(self) -> None:
+        if self.before_publish is None:
+            self.conn.commit()
+            return
+
+        def verify():
+            try:
+                self.before_publish(self.row)
+            except Exception as exc:  # noqa: BLE001 - roll back the file and stop the whole operation
+                raise _PublicationRefused(str(exc)) from exc
+
+        self.conn.commit(before_publish=verify)
+
     def _write(self, row: LedgerFile, change: file_passages.PassageChange | None = None) -> None:
         """Write the passage change and the row in one transaction.
 
@@ -558,7 +579,7 @@ class _Step:
                 from daecore.testing.crashpoints import crashpoint
 
                 crashpoint('ledger-file-before-commit')
-                self.conn.commit()
+                self._commit()
                 crashpoint('ledger-file-committed')
             except BaseException:
                 self.conn.rollback()

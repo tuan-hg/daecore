@@ -165,6 +165,7 @@ _RERANK_FAILED = 'Reranking failed: matches are in search order'
 _NO_ESTIMATES = 'Usefulness estimates unavailable: showing the best available matches'
 _NOTICE_ROWS = {
     'corpus_embedder_unavailable': _EMBEDDER,
+    'source_index_building': _Row('Some files are still being indexed. Results cover the files ready so far.'),
     'memory_embedder_unavailable': _EMBEDDER,
     'corpus_index_unavailable': _Row('Files were not searched: the file index could not be read',
                                      'daecore doctor', unestimated=True),

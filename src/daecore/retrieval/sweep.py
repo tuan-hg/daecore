@@ -52,6 +52,8 @@ _WITNESSES = 8
 SWEEP_INTERVAL = timedelta(minutes=15)
 # How many times an ordinary build reads again what changed while it ran, before it leaves the rest owed.
 SETTLE_ROUNDS = 3
+# Favor a short overview so one large file need not delay the first useful result.
+_FIRST_SEARCH_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -463,7 +465,7 @@ def _unlisted_folders(record: LedgerWorkspace, survey, at: str, membership_wait:
     return file_ledger.ListingHistory(since, frozenset(inaccessible), unresolved, selected_paths).dump()
 
 
-def _swept(current: LedgerWorkspace | None, workspace_id: str, survey, now: datetime, *,
+def _swept(conn, current: LedgerWorkspace | None, workspace_id: str, survey, now: datetime, *,
            full_check: bool, complete: bool, covers: int, membership_wait: Mapping[str, LedgerFile | None]) -> LedgerWorkspace:
     """The workspace's record after a sweep: what the walk could not list and since when, and what it pruned.
 
@@ -473,7 +475,12 @@ def _swept(current: LedgerWorkspace | None, workspace_id: str, survey, now: date
     """
     at = ledger_rows.ledger_time(now)
     record = current or LedgerWorkspace(workspace_id, None, '[]', survey.complete)
-    covered = max(record.sweep_covered, covers) if complete else record.sweep_covered
+    # A restart can list the workspace before it drains the initial reads. Keep
+    # their cause until they run. Readers check the queue too, so the last turn
+    # restores normal coverage immediately, even before the next comparison.
+    reading = record.sweep_owed_reason == file_ledger.INITIAL_INDEXING and file_ledger.initial_indexing(
+        conn, (workspace_id,))
+    covered = max(record.sweep_covered, covers) if complete and not reading else record.sweep_covered
     return replace(
         record,
         walk_complete=survey.complete, walk_error=survey.error,
@@ -525,7 +532,7 @@ def _write(conn, workspace_id: str, survey, now: datetime, compared: _Comparison
         for batch in _batches(compared.settled, checkpoint):
             for key, fingerprint in batch:
                 file_ledger.settle_recheck(conn, workspace_id, key, fingerprint)
-        file_ledger.write_workspace(conn, _swept(current, workspace_id, survey, now, full_check=full_check,
+        file_ledger.write_workspace(conn, _swept(conn, current, workspace_id, survey, now, full_check=full_check,
                                                  complete=complete, covers=start.covers,
                                                  membership_wait=compared.result.membership_wait))
         written.append(True)
@@ -696,7 +703,7 @@ def _apply_compared(conn, workspace_id, survey, compared, start, policy_sha256, 
             file_ingest.withdraw_file(conn, workspace_id, key)
         _record(conn, workspace_id, compared, at, marks, checkpoint)
         file_ledger.write_workspace(conn, replace(
-            _swept(current, workspace_id, survey, now, full_check=False, complete=found.complete,
+            _swept(conn, current, workspace_id, survey, now, full_check=False, complete=found.complete,
                    covers=start.covers, membership_wait=found.membership_wait),
             policy_sha256=policy_sha256,
             ignore_files=ledger_rows.ignore_files_json(survey.ignore_files), policy_owed=None))
@@ -710,13 +717,13 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
           embed: file_ingest.Embed, now: datetime, history=None,
           on_turn: Callable[[str, str], None] | None = None,
           checkpoint: Callable[[], None] = lambda: None, run: file_ingest.FileRun | None = None,
-          watch: SettleWatch = _UNWATCHED) -> dict[str, int]:
+          watch: SettleWatch = _UNWATCHED, first_file: str | None = None) -> dict[str, int]:
     """Give due reads, then withdrawals, their turns in path order, returning a count per action.
 
     Read the pending keys one page at a time and recheck each key before its turn. A mark behind the
     cursor waits for the next drain. A caller that needs individual outcomes receives (path, action)
     through ``on_turn`` as the turns finish. A private build may stop at ``checkpoint`` before the first
-    turn or after a file commits.
+    turn or after a file commits. With ``first_file``, try that path first and stop at the first searchable file.
 
     A turn reads the file as it is now, not the mark that queued it. A file that is there and that its owner still
     takes, by the path its owner's walk reached it by or by discovery's rules, is read under that owner. One
@@ -735,12 +742,20 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
         if turns is None:
             return {}
         done: Counter[str] = Counter()
-        pages = file_ledger.TurnPages()
         at = ledger_rows.ledger_time(now)
-        if watch is not _UNWATCHED:
-            watch.reads(sum(len(keys) for keys in file_ledger.due_files(conn, workspace_id, at)))
-        while pages.after is not None:
-            for key in pages.next_page(conn, workspace_id, at) or ():
+
+        def batches():
+            if first_file:
+                watch.reads(1)
+                yield (first_file,)
+            if watch is not _UNWATCHED:
+                watch.reads(sum(len(keys) for keys in file_ledger.due_files(conn, workspace_id, at)))
+            pages = file_ledger.TurnPages()
+            while pages.after is not None:
+                yield pages.next_page(conn, workspace_id, at) or ()
+
+        for keys in batches():
+            for key in keys:
                 watch.turn(key)
                 outcome = turns.take(key)
                 watch.turned(key, outcome)
@@ -752,6 +767,8 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
                 if on_turn is not None:
                     on_turn(key, outcome)
                 checkpoint()
+                if first_file and outcome == 'indexed' and _has_passages(conn, workspace_id):
+                    return dict(done)
         return dict(done)
 
 
@@ -1066,10 +1083,32 @@ def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for:
     return SettleResult(last, survey, policy_owed=False)
 
 
+def _has_passages(conn, workspace_id):
+    return conn.execute('SELECT 1 FROM chunks WHERE workspace_id=? AND memory_id IS NULL LIMIT 1',
+                        (workspace_id,)).fetchone() is not None
+
+
+def _first_file(survey) -> str | None:
+    """Pick one local file to start with. A single-file workspace already publishes as soon as it is ready."""
+    files = survey.files
+    if not survey.complete or len(files) < 2:
+        return None
+
+    def priority(key):
+        path = Path(key)
+        seen = files[key]
+        return (seen.size > _FIRST_SEARCH_BYTES, path.stem.casefold() != 'readme',
+                path.suffix.lower() not in {'.md', '.rst', '.txt', '.adoc', '.org'}, len(path.parts), seen.size, key)
+
+    local = (key for key, seen in files.items() if seen.locality == 'local' and seen.size)
+    return min(local, key=priority, default=None)
+
+
 def settle_approved(config, conn, workspace_id: str, root: Path, survey, roster: Collection[str], *,
                     sources: Mapping, policy_sha256: str, ignore_rules, embed: file_ingest.Embed, now: datetime,
                     history=None, checkpoint: Callable[[], None] = lambda: None,
-                    predecessor: Predecessor | None = None, watch: SettleWatch = _UNWATCHED) -> SweepResult | None:
+                    predecessor: Predecessor | None = None, watch: SettleWatch = _UNWATCHED,
+                    initial_add: bool = False) -> SweepResult | None:
     """End a setup or ``add`` build: bring the candidate to exactly the approved files, under the approved rules.
 
     ``survey`` is a fresh look at the workspace under the rules the approval was made with, and ``roster`` the files
@@ -1082,6 +1121,7 @@ def settle_approved(config, conn, workspace_id: str, root: Path, survey, roster:
     """
     checkpoint()
     approved = survey.restricted_to(roster)
+    resuming = initial_add and file_ledger.initial_indexing(conn, (workspace_id,))
     # Approval covers an exact roster. Ordinary policy passes can apply a visible subset.
     if not approved.complete and file_ledger.holds_files(conn, workspace_id):
         return None
@@ -1093,9 +1133,17 @@ def settle_approved(config, conn, workspace_id: str, root: Path, survey, roster:
     result = sweep_workspace(conn, workspace_id, root, lambda: approved, sources=sources, policy_sha256=policy_sha256,
                              now=now, fingerprint_all=True, predecessor=predecessor, watch=watch)
     watch.looked(result)
+    if (resuming and _has_passages(conn, workspace_id)
+            and file_ledger.initial_indexing(conn, (workspace_id,), only_initial_reads=True)):
+        # The rechecked membership already carries its original sweep request.
+        # Publish the copy before giving another new file its turn.
+        return result
+    first = _first_file(approved) if initial_add and not resuming else None
     drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256, ignore_rules=ignore_rules,
-          embed=embed, now=now, history=history, checkpoint=checkpoint, watch=watch)
-    owe_sweep(conn, workspace_id, 'files the approval did not list', now)
+          embed=embed, now=now, history=history, checkpoint=checkpoint, watch=watch, first_file=first)
+    partial = first and _has_passages(conn, workspace_id) and file_ledger.first_queued_read(
+        conn, workspace_id, ledger_rows.ledger_time(now))
+    owe_sweep(conn, workspace_id, file_ledger.INITIAL_INDEXING if partial else 'files the approval did not list', now)
     return result
 
 
