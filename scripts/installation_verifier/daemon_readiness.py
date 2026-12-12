@@ -12,6 +12,7 @@ from installation_verifier import (
     runner,
     sandbox,
 )
+from installation_verifier.receipt import STATUS_NOT_RUN
 
 #: These steps stop, restart or replace the daemon, which can take longer to
 #: settle than one lifecycle verb.
@@ -247,10 +248,16 @@ def record_cold_mcp_recall(
         drive.retain_for_diagnosis(outcome)
     if bank_cold:
         _bank_recall_cold(drive, exact=exact, payload=payload)
+    failure = "the cold launcher or its single first recall call did not pass"
+    code = (payload or {}).get("first_call_error_code")
+    if type(code) is int:
+        failure = f"the first {first_call} call returned MCP error {code}"
+        if payload.get("models_warming") is True:
+            failure += " while the models were still warming"
     runner.check(
         drive, "first_mcp_recall", exact,
         passed="the cold launcher initialized and its first recall tool call passed once",
-        failed="the cold launcher or its single first recall call did not pass",
+        failed=failure,
         data={
             **outcome.receipt_evidence(operation="mcp_probe"),
             **{
@@ -273,6 +280,12 @@ def record_unauthenticated_route_sweep(
     installed relay declares; the MCP refusal must carry the installed
     reconnect kind. Statuses and key names are the only evidence kept.
     """
+    if payload and payload.get("first_call_completed") == 0 and "unauthenticated_routes" not in payload:
+        drive.record(
+            "unauthenticated_routes_refused", status=STATUS_NOT_RUN,
+            detail="the probe stopped before it could check the routes without a credential",
+        )
+        return False
     contract = drive.installed_transport_contract() or {}
     expected_keys = contract.get("public_health_fields")
     expected_kind = contract.get("unauthenticated_kind")

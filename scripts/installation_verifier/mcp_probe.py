@@ -127,7 +127,21 @@ def _failed_result(
     progress: dict[str, object], exc: BaseException,
 ) -> dict[str, object]:
     """Preserve the exact boundary reached before a probe failure."""
-    return {**progress, "error_type": type(exc).__name__}
+    # The session and stdio contexts can each wrap the same error. A group
+    # with several causes has no single error code to report.
+    while isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
+        exc = exc.exceptions[0]
+    result = {**progress, "error_type": type(exc).__name__}
+    if progress["first_call_started"] and not progress["first_call_completed"]:
+        # The SDK has loaded by this point. Keep messages and arbitrary
+        # server data out of the receipt, even on a failed run.
+        from mcp.shared.exceptions import MCPError
+
+        if isinstance(exc, MCPError):
+            result["first_call_error_code"] = exc.code
+            if isinstance(exc.data, dict) and exc.data.get("models_warming") is True:
+                result["models_warming"] = True
+    return result
 
 
 async def _probe(
