@@ -301,6 +301,15 @@ class TestBodyMarkerTier:
     def test_no_marker_returns_none(self):
         assert _date("docs/x.md", "plain text, no dated marker", repo_root=None) is None
 
+    def test_blank_lines_count_toward_the_marker_window(self):
+        head = '\t> **Updated** 2024-03-01'.rjust(4096, '\n')
+        assert _date('docs/note.md', head, repo_root=None) == '2024-03-01'
+        assert _date('docs/note.md', '\n' + head, repo_root=None) is None
+
+    def test_indented_header_after_blank_lines_still_takes_priority_over_a_marker(self):
+        text = 'Updated 2024-01-01\r\n\r\n\u2003> **Date:**\r\n  2024-02-29'
+        assert _date('docs/note.md', text, repo_root=None) == '2024-02-29'
+
     def test_a_header_day_the_calendar_does_not_hold_leaves_the_marker_to_count(self):
         assert _date('docs/plan.md', '# Plan\n\n> **Date:** 2024-02-30\n\nUpdated 2024-03-01.\n', repo_root=None) == (
             '2024-03-01')

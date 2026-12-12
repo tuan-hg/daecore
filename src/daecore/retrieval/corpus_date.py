@@ -59,15 +59,20 @@ _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # The top of the text the date lines are searched in: a dated header sits near the top of a file.
 _DATE_HEAD_CHARS = 4096
 
+# Each line gets its own match attempt. Keep indentation on that line so
+# blank lines are scanned once. Only a blockquote can introduce a second
+# stretch of whitespace, which may include a line break.
+_DATE_LINE_START = r"(?im)^[^\S\n]*(?:>\s*)?"
+
 # In-text marker: an explicit `superseded`/`updated`-prefixed date only. Kept
 # deliberately narrow — scanning the whole text for any date would false-match
 # an unrelated date mentioned in prose. Searched against the top of the text only.
 _BODY_MARKER_RE = re.compile(
-    r"(?im)^\s*(?:>?\s*)?(?:\*{0,2})(?:superseded|updated)\b[^\n]*?"
+    _DATE_LINE_START + r"\*{0,2}(?:superseded|updated)\b[^\n]*?"
     r"(\d{4}-\d{2}-\d{2})",
 )
 # The design docs' status block: `> **Date:** 2026-10-06`.
-_DATE_HEADER_RE = re.compile(r"(?im)^\s*(?:>\s*)?\*\*Date:\*\*\s*(\d{4}-\d{2}-\d{2})")
+_DATE_HEADER_RE = re.compile(_DATE_LINE_START + r"\*\*Date:\*\*\s*(\d{4}-\d{2}-\d{2})")
 
 # Git fallback timeout. A hung `git log` must never stall a rebuild; a few
 # seconds is ample for a single-file last-commit lookup on any real repo.
