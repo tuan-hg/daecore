@@ -9,6 +9,7 @@ import pytest
 
 from daecore.retrieval import dense
 from daecore.retrieval.searcher import _DenseCacheOwner
+from daecore.retrieval.selection import ChunkSelection
 from tests.retrieval.test_dense_codes import _put
 
 
@@ -146,6 +147,36 @@ def test_canonical_provenance_is_hydrated_in_bounded_batches(native_text_searche
     # Only the passage with thirteen copies needs a count and a search for other files.
     occurrence_reads = [sql for sql in statements if 'FROM search_occurrences c' in sql]
     assert len(occurrence_reads) <= size + 2
+
+
+def test_file_result_reads_do_not_walk_unrelated_live_passages(native_text_searcher):
+    searcher = native_text_searcher
+    atoms = [_put(searcher, f'{i}.md', f'passage {i}') for i in range(10)]
+    selected = ChunkSelection.corpus()
+
+    def fetch():
+        steps = 0
+
+        def tick():
+            nonlocal steps
+            steps += 1
+            return 0
+
+        with searcher.read_snapshot():
+            texts = searcher.result_rows.read_texts(atoms)
+            searcher.conn.set_progress_handler(tick, 1)
+            try:
+                rows = searcher.result_rows.fetch(atoms, texts=texts, selection=selected)
+            finally:
+                searcher.conn.set_progress_handler(None, 0)
+        assert [row['rowid'] for row in rows] == atoms
+        return steps
+
+    initial = fetch()
+    for i in range(150):
+        _put(searcher, f'unrelated-{i}.md', f'unrelated {i}', commit=False)
+    searcher.conn.commit()
+    assert fetch() <= initial + 100
 
 
 @pytest.mark.parametrize('logical,expected', [(4, 1), (16, 4)])

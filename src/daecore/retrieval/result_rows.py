@@ -70,10 +70,12 @@ class SearchResultRows:
     def _read_occurrences(self, pages, selected):
         """Read only the already bounded reference ids and recheck their eligibility."""
         ids = [chunk_id for _atom, page, _count in pages for chunk_id in page]
-        placeholders = ','.join('?' for _ in ids)
+        # Drive the join from the requested IDs. Otherwise SQLite can choose the
+        # corpus-state index and visit every live passage for a file-only query.
+        requested = ','.join('(?)' for _ in ids)
         by_id = {row['id']: row for row in self.conn.execute(
-            'SELECT c.rowid AS chunk_rowid, c.* FROM chunks c '
-            f'WHERE c.id IN ({placeholders}) AND ({selected.sql})',
+            f'SELECT c.rowid AS chunk_rowid, c.* FROM (VALUES {requested}) AS wanted '
+            f'CROSS JOIN chunks c ON c.id=wanted.column1 WHERE ({selected.sql})',
             (*ids, *selected.parameters),
         )}
         if len(by_id) != len(set(ids)):
