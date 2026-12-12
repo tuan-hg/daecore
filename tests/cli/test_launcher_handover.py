@@ -212,6 +212,20 @@ def test_an_unreadable_journal_is_no_kit_to_run(tmp_path, capsys, monkeypatch, l
     assert 'could not fetch Daecore' in capsys.readouterr().err
 
 
+@pytest.mark.parametrize('verb', ['status', 'doctor'])
+@pytest.mark.parametrize(('selection', 'reason', 'action'), [
+    (FRESH, 'not_set_up', 'daecore setup'),
+    (DAMAGED, 'runtime_unavailable', 'daecore update'),
+])
+def test_diagnosis_without_a_runtime_still_answers_in_json(capsys, verb, selection, reason, action):
+    assert entry.answer_without_runtime('daecore', [verb, '--json'], selection) == 1
+    streams = capsys.readouterr()
+    assert json.loads(streams.out)['blocker'] == {
+        'reason_code': reason, 'owner': action.split()[1], 'action': action,
+    }
+    assert streams.err == ''
+
+
 def test_a_fresh_launcher_answers_version_and_help_itself(capsys, monkeypatch):
     monkeypatch.setattr(entry, 'own_version', lambda: '0.3.0')
     assert entry.answer_without_runtime('daecore', ['--version'], FRESH) == 0

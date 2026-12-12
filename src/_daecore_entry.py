@@ -2110,6 +2110,14 @@ def not_set_up_answer(stream, *, guide: bool = False) -> str:
 
 def answer_without_runtime(command: str, args: list[str], selection: RuntimeSelection) -> int:
     """Answer the few things a launcher with no runtime can."""
+    if (command == 'daecore' and _verb(args) in {'status', 'doctor'} and '--json' in args
+            and not _names_option(args, _HELP) and '--version' not in args):
+        owner = 'update' if selection.managed else 'setup'
+        print(json.dumps({'blocker': {
+            'reason_code': 'runtime_unavailable' if selection.managed else 'not_set_up',
+            'owner': owner, 'action': f'daecore {owner}',
+        }, 'detail': selection.refusal() if selection.managed else NOT_SET_UP}))
+        return 1
     if selection.managed:
         print(f'{command}: {selection.refusal()}. To repair, run `daecore update`.', file=sys.stderr)
         return 1
