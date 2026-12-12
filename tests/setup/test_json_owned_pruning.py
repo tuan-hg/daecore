@@ -302,3 +302,25 @@ def test_uninstall_removes_only_stamp_proven_markerless_keys(tmp_path, edited):
     assert ('daecore' in result['mcpServers']) is edited
     assert result['user'] == 7
     assert not any(key.startswith('_daecore_setup_') for key in result)
+
+
+@pytest.mark.parametrize('edited', [False, True])
+def test_review_binds_the_markerless_key_even_when_setup_stamps_stay_identical(tmp_path, edited):
+    doc = json.loads(_plan(None, [_key()]).payload)
+    del doc['mcpServers']['daecore']['_daecore_owned']
+    target = tmp_path / 'config.json'
+    target.write_bytes(json.dumps(doc).encode())
+    [item] = resolve_uninstall_plan([_removal(target)])
+    if edited:
+        doc['mcpServers']['daecore']['command'] = 'personal'
+    saved = json.dumps({'new': 'peer', **doc}).encode()
+    target.write_bytes(saved)
+
+    [report] = apply_uninstall([item])
+
+    if edited:
+        assert report.status == 'error'
+        assert target.read_bytes() == saved
+    else:
+        assert report.status == 'removed'
+        assert json.loads(target.read_bytes()) == {'new': 'peer', 'mcpServers': {}}

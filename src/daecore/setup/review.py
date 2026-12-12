@@ -57,6 +57,8 @@ def joined(names) -> str:
 def action_words(item, *, refresh_templates: bool) -> str:
     """What setup does to one file, in the review's words."""
     if item.retires is not None:
+        if item.merge_plan.action is MergeAction.NOOP:
+            return 'No removal needed'
         return 'Remove owned file' if item.merge_plan.payload is None else 'Remove retired Daecore configuration'
     if item.merge_plan.action is MergeAction.CUSTOMIZED:
         return 'Replace unmarked content' if refresh_templates else 'Keep unmarked content'

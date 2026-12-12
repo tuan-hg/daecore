@@ -277,6 +277,81 @@ def test_setup_removes_daecores_entry_from_a_shared_file_saved_during_the_remova
     assert path not in _recorded_paths()
 
 
+@pytest.mark.parametrize('initial', [[], [_HOOK]], ids=['absent-entry', 'edited-entry'])
+def test_a_retired_entry_restored_or_edited_after_review_stays_recorded(wired, initial):
+    from daecore.setup import cli
+
+    target = _record_settings(wired, {'hooks': {'PreToolUse': initial}})
+    options = cli.CliOptions(hosts=(), plan_file=None, yes=True, refresh_templates=True,
+                             check=False, interactive=False)
+    approved = cli.resolve_setup_plan(options, connected=True)
+    assert not isinstance(approved, int)
+    edited = json.dumps({'hooks': {'PreToolUse': [{**_HOOK, 'matcher': 'edited'}]}}).encode()
+    target.target_path.write_bytes(edited)
+
+    assert cli.apply_setup_plan(approved) == 1
+    assert target.target_path.read_bytes() == edited
+    assert target in record.read_record()
+
+
+def test_a_retired_file_still_free_of_daecore_entries_leaves_the_record(wired):
+    target = _record_settings(wired, {'hooks': {'PreToolUse': [_USER_HOOK]}})
+    original = target.target_path.read_bytes()
+
+    assert run_host_setup(['--refresh-templates', '--yes']) == 0
+    assert target.target_path.read_bytes() == original
+    assert target not in record.read_record()
+
+
+@pytest.mark.parametrize('host', ['claude', 'codex'])
+def test_retiring_an_entry_in_a_current_file_requires_its_reviewed_value(wired, host):
+    from daecore.setup import cli
+
+    assert run_host_setup(['--host', host, '--yes']) == 0
+    if host == 'claude':
+        target = wired.claude_mcp
+        document = json.loads(target.read_bytes())
+        document['retired'] = {'_daecore_owned': 'old.server@1', 'command': 'old-command'}
+        reviewed = json.dumps(document).encode()
+    else:
+        target = wired.codex_config
+        reviewed = target.read_bytes() + b'\n[mcp_servers.daecore.tools.retired]\nmode = "old-command"\n'
+    target.write_bytes(reviewed)
+    options = cli.CliOptions(hosts=(host,), plan_file=None, yes=True, refresh_templates=True,
+                             check=False, interactive=False)
+    approved = cli.resolve_setup_plan(options, connected=True)
+    assert not isinstance(approved, int)
+    edited = reviewed.replace(b'old-command', b'personal')
+    target.write_bytes(edited)
+
+    assert cli.apply_setup_plan(approved) == 1
+    assert target.read_bytes() == edited
+
+
+def test_a_malformed_retired_toml_block_stops_a_refresh(wired):
+    assert run_host_setup(['--host', 'codex', '--yes']) == 0
+    broken = wired.codex_config.read_bytes() + b'\n# _daecore_owned: old.block@1\n[old]\nkey = "unfinished\n'
+    wired.codex_config.write_bytes(broken)
+
+    assert run_host_setup(['--host', 'codex', '--refresh-templates', '--yes']) == 1
+    assert wired.codex_config.read_bytes() == broken
+
+
+def test_declining_a_retired_removal_still_keeps_its_recipe(wired, monkeypatch):
+    import sys
+
+    assert run_host_setup(['--host', 'claude', '--yes']) == 0
+    target = _record_settings(wired, {'hooks': {'PreToolUse': [_HOOK]}})
+    original = target.target_path.read_bytes()
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr('daecore.term.choose', lambda *_args, **_kwargs: 'n')
+    monkeypatch.setattr('builtins.input', lambda *_: 'y')
+
+    assert run_host_setup(['--refresh-templates']) == 0
+    assert target.target_path.read_bytes() == original
+    assert target in record.read_record()
+
+
 def test_a_file_another_row_now_declares_is_never_removed_wholesale(wired):
     moved = record.RecordedTarget('cursor', wired.claude_mcp, _HOOK_REMOVAL, 'an earlier Cursor row')
     record.write_record((moved,))

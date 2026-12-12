@@ -121,7 +121,7 @@ def splice_blocks(
         del lines[marker_idx:end]
 
     lines = replace_legacy_table_collisions(lines, template_blocks)
-    lines = prune_stale(lines, template_blocks, production_tools)
+    lines, _removed = prune_stale(lines, template_blocks, production_tools)
 
     # Re-scan blocks after marker deletion (indices shift).
     existing_after_marker = structure.scan_sentinel_blocks(''.join(lines))
@@ -291,7 +291,7 @@ def base_table_present(text: str, server: str) -> bool:
     )
 
 
-def strip_mcp_server_tables(text: str, server_names: set[str]) -> str:
+def strip_mcp_server_tables(text: str, server_names: set[str]) -> tuple[str, list[str]]:
     """Structurally delete every ``[mcp_servers.<s>]`` / ``[mcp_servers.<s>.*]``
     table for each ``s`` in `server_names` — the host-safety net for
     :meth:`TomlBlockEngine.remove` and for pruning a server only an earlier
@@ -300,9 +300,10 @@ def strip_mcp_server_tables(text: str, server_names: set[str]) -> str:
     A table a host or user added under such a server would otherwise dangle
     transport-less once its owned blocks are gone. Headers are matched by
     their parsed key path, so ``mcp_servers."daecore"`` and spaced dots match
-    too, and ``mcp_servers.daecore_other`` never does."""
+    too, and ``mcp_servers.daecore_other`` never does. Return the tables being
+    removed alongside the text that remains so the review covers those too."""
     if not server_names:
-        return text
+        return text, []
     lines = structure.physical_lines(text)
     values = structure.value_lines(lines)
     spans = [
@@ -310,7 +311,7 @@ def strip_mcp_server_tables(text: str, server_names: set[str]) -> str:
         for index, path, _array in structure.headers(text)
         if len(path) >= 2 and path[0] == 'mcp_servers' and path[1] in server_names
     ]
-    return ''.join(drop_spans(lines, spans))
+    return ''.join(drop_spans(lines, spans)), [''.join(lines[start:end]) for start, end in spans]
 
 
 def finalize_removal(text: str) -> str:
@@ -381,7 +382,7 @@ def prune_stale(
     lines: list[str],
     template_blocks: list[structure.SentinelBlock],
     production_tools: frozenset[str] | None,
-) -> list[str]:
+) -> tuple[list[str], list[str]]:
     """Drop the Daecore content the current template does not ship.
 
     That is every SENTINEL-MARKED block whose sentinel the template lacks —
@@ -392,7 +393,8 @@ def prune_stale(
     that no longer exists it approves nothing. A server only an earlier
     template named, left without a transport once its blocks go, loses the
     tables a host wrote under it. Shipped blocks, approvals for served tools
-    and all other user tables and comments are left untouched.
+    and all other user tables and comments are left untouched. Return the
+    unmarked tables removed as well, so approval covers them too.
     """
     blocks = structure.scan_sentinel_blocks(''.join(lines))
     shipped = {block.sentinel for block in template_blocks}
@@ -408,9 +410,13 @@ def prune_stale(
                     and path[2] == 'tools' and path[3] not in production_tools):
                 spans.append((*structure.table_span(lines, index, values), None))
     if not spans:
-        return lines
+        return lines, []
     refuse_reassigning_removal(lines, spans)
+    removed = [''.join(lines[start:end]) for start, end, _path in spans[len(stale):]]
     pruned = ''.join(drop_spans(lines, [(start, end) for start, end, _array_path in spans]))
     retired = servers_from_sentinels(block.sentinel for block in stale) - servers
     broken = mcp_servers_without_transport(pruned, retired)
-    return structure.physical_lines(strip_mcp_server_tables(pruned, set(broken)) if broken else pruned)
+    if broken:
+        pruned, dependent = strip_mcp_server_tables(pruned, set(broken))
+        removed.extend(dependent)
+    return structure.physical_lines(pruned), removed

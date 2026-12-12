@@ -11,6 +11,7 @@ import pytest
 
 from daecore.daemon.uninstall_transaction import (
     RecoveryStatus,
+    UninstallTransactionError,
     begin_uninstall_transaction,
     build_uninstall_intent,
     clear_completed_uninstall,
@@ -92,7 +93,9 @@ def test_journal_persists_hashes_and_intent_but_no_host_payload_or_secrets(
     assert payload['plan_hash']
     assert host['preimage_hash']
     assert host['postimage_hash']
+    assert host['reviewed_entry']
     assert 'payload' not in host
+    assert 'managed content' not in raw
     assert 'must-not-enter-journal' not in raw
     assert transaction.transaction_id == payload['transaction_id']
 
@@ -679,8 +682,6 @@ def test_structured_removal_recipe_replays_both_outcomes_without_inventory(
     changed = original + b'\n# changed by user\n'
     target.write_bytes(changed)
     if recipe['kind'].startswith('json'):
-        from daecore.daemon.uninstall_transaction import UninstallTransactionError
-
         # A version Daecore cannot read stops recovery without overwriting it.
         with pytest.raises(UninstallTransactionError, match='diverged'):
             reconstruct_host_plan(record.intent)
@@ -690,6 +691,64 @@ def test_structured_removal_recipe_replays_both_outcomes_without_inventory(
         assert apply_uninstall(reconstruct_host_plan(record.intent))[0].status == 'removed'
         assert '# changed by user' in target.read_text(encoding='utf-8')
         assert verify_host_postimages(record.intent) == (True, 'host postimages verified')
+
+
+@pytest.mark.parametrize('stage', ['before-replay', 'after-replay', 'after-peer-save'])
+def test_recovery_refuses_an_edit_to_the_approved_entry(tmp_path: Path, stage: str) -> None:
+    target = tmp_path / 'AGENTS.md'
+    transaction = begin_uninstall_transaction(_intent(tmp_path, items=[_resolved_markdown_item(target)]))
+    commit_uninstall_transaction(transaction)
+    stored = read_uninstall_transaction().intent
+    if stage == 'after-peer-save':
+        target.write_bytes(target.read_bytes() + b'\n# user note\n')
+    if stage != 'before-replay':
+        plan = reconstruct_host_plan(stored)
+    edited = target.read_bytes().replace(b'managed content', b'personal note')
+    target.write_bytes(edited)
+
+    if stage == 'before-replay':
+        with pytest.raises(UninstallTransactionError, match='diverged'):
+            reconstruct_host_plan(stored)
+    else:
+        assert apply_uninstall(plan)[0].status == 'error'
+    assert target.read_bytes() == edited
+    assert not verify_host_postimages(stored)[0]
+
+
+def test_recovery_cannot_remove_an_entry_the_review_never_saw(tmp_path: Path) -> None:
+    target = tmp_path / 'settings.json'
+    target.write_bytes(b'{"theme":"light"}')
+    [empty] = resolve_uninstall_plan([UninstallItem(target, 'json-remove-by-sentinel')])
+    assert empty.planned_status == 'noop'
+    intent = _intent(tmp_path, items=[empty])
+    restored = b'{"theme":"dark","new":{"_daecore_owned":"old@1"}}'
+    target.write_bytes(restored)
+
+    with pytest.raises(UninstallTransactionError, match='diverged'):
+        reconstruct_host_plan(intent)
+    assert not verify_host_postimages(intent)[0]
+    assert target.read_bytes() == restored
+
+
+def test_a_prior_journal_cannot_authorize_removal_from_changed_bytes(tmp_path: Path) -> None:
+    target = tmp_path / 'AGENTS.md'
+    intent = _intent(tmp_path, items=[_resolved_markdown_item(target)])
+    intent['host_items'][0].pop('reviewed_entry', None)
+    transaction = begin_uninstall_transaction(intent)
+    commit_uninstall_transaction(transaction)
+    stored = read_uninstall_transaction().intent
+    exact = reconstruct_host_plan(stored)
+    assert exact[0].planned_status == 'removed'
+    changed = target.read_bytes() + b'\n# user note\n'
+    target.write_bytes(changed)
+
+    with pytest.raises(UninstallTransactionError, match='diverged'):
+        reconstruct_host_plan(stored)
+    assert apply_uninstall(exact)[0].status == 'error'
+    assert target.read_bytes() == changed
+    target.write_bytes(b'# user note\n')
+    assert apply_uninstall(reconstruct_host_plan(stored))[0].status == 'noop'
+    assert verify_host_postimages(stored)[0]
 
 
 def test_a_committed_uninstall_finishes_after_an_app_saves_its_shared_file(tmp_path: Path) -> None:
@@ -759,8 +818,6 @@ def test_whole_file_deletion_recipe_replays_without_inventory(tmp_path: Path) ->
     assert not target.exists()
     assert reconstruct_host_plan(record.intent)[0].planned_status == 'noop'
     target.write_bytes(b'// user replacement\n')
-    from daecore.daemon.uninstall_transaction import UninstallTransactionError
-
     with pytest.raises(UninstallTransactionError, match='diverged'):
         reconstruct_host_plan(record.intent)
     assert target.read_bytes() == b'// user replacement\n'

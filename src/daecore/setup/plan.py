@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from daecore.exception_text import SINCE_REVIEW
 from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 from daecore.setup.merge._publish import publish_text, remove_file, render_diff
 from daecore.setup.merge.json_patch import JsonPatchEngine
@@ -231,63 +232,60 @@ class _RetiredRemoval:
 
 
 def _plan_retired(targets) -> list[PlanItem]:
-    """A removal for each retired target that still holds Daecore's content."""
-    from daecore.setup.uninstall import UninstallItem, resolve_uninstall_plan
+    """Keep shared targets in the plan even when the review found nothing left to remove."""
+    from daecore.setup.uninstall import UninstallItem, review_removal
 
     items: list[PlanItem] = []
     for target in targets:
         removal = target.removal
-        [resolved] = resolve_uninstall_plan([UninstallItem(
+        resolved, existing = review_removal(UninstallItem(
             target_path=target.target_path, kind=removal.kind, sentinels=list(removal.sentinels),
             json_paths=list(removal.json_paths), md_section=removal.md_section,
             rationale=target.rationale,
-        )])
-        if resolved.planned_status in ('noop', 'skip'):
-            continue  # Absent, or nothing of Daecore's left in it.
-        if resolved.planned_status != 'removed':
-            raise SetupError(f'cannot plan removing {target.rationale}: {resolved.planned_detail}')
-        if resolved.unlink == (resolved.payload is not None):
-            raise SetupError(f'removing {target.rationale} resolved to an ambiguous outcome')
-        existing = target.target_path.read_text(encoding='utf-8')
-        payload = None if resolved.unlink else resolved.payload.decode('utf-8')
+        ))
         shared = shares_file(removal.kind)
+        if not shared and resolved.planned_status in ('noop', 'skip'):
+            continue
+        action = _retired_action(resolved)
+        if action.is_writable:
+            action.diff_preview = render_diff(existing.decode('utf-8'), action.payload or '')
         items.append(PlanItem(
             target_path=target.target_path,
             engine=_RetiredRemoval(skill_file='shared.skill.daecore-management@1' in removal.sentinels),
             template_text='',
             template_hash='',
-            merge_plan=MergePlan(
-                action=MergeAction.STALE_REFRESH,
-                target_path=target.target_path,
-                payload=payload,
-                diff_preview=render_diff(existing, payload or ''),
-                rationale=f'No longer installed: {target.rationale} ({resolved.planned_detail}).',
-            ),
-            expected_exists=True,
+            merge_plan=action,
+            expected_exists=resolved.preimage_exists,
             expected_content_hash=resolved.preimage_hash,
             retires=target,
-            replan=_retired_replan(target, resolved) if shared else None,
+            replan=_retired_replan(resolved) if shared else None,
+            reviewed_entry=resolved.reviewed_entry,
         ))
     return items
 
 
-def _retired_replan(target: RecordedTarget, reviewed) -> Callable[[str], tuple[MergePlan, str | None]]:
-    """Remove Daecore's content from newer text; nothing of Daecore's left is already the approved result.
-    A removal takes Daecore's content whatever it holds, so it binds no digest of it."""
-    from daecore.setup.uninstall import resolve_removal
+def _retired_action(resolved) -> MergePlan:
+    if resolved.planned_status == 'noop':
+        return MergePlan(action=MergeAction.NOOP, target_path=resolved.target_path,
+                         rationale="Nothing of Daecore's is left in it.")
+    if resolved.planned_status != 'removed':
+        raise SetupError(f'cannot plan removing {resolved.rationale}: {resolved.planned_detail}')
+    if resolved.unlink == (resolved.payload is not None):
+        raise SetupError(f'removing {resolved.rationale} resolved to an ambiguous outcome')
+    return MergePlan(
+        action=MergeAction.STALE_REFRESH,
+        target_path=resolved.target_path,
+        payload=None if resolved.unlink else resolved.payload.decode('utf-8'),
+        rationale=f'No longer installed: {resolved.rationale} ({resolved.planned_detail}).',
+    )
+
+
+def _retired_replan(reviewed) -> Callable[[str], tuple[MergePlan, str | None]]:
+    from daecore.setup.uninstall import recheck_removal
 
     def replan(text: str) -> tuple[MergePlan, str | None]:
-        resolved = resolve_removal(reviewed, text.encode('utf-8'))
-        if resolved.planned_status in ('noop', 'skip'):
-            return MergePlan(action=MergeAction.NOOP, target_path=target.target_path,
-                             rationale='Nothing of Daecore\'s is left in it.'), None
-        if resolved.planned_status != 'removed':
-            raise SetupError(f'cannot plan removing {target.rationale}: {resolved.planned_detail}')
-        return MergePlan(
-            action=MergeAction.STALE_REFRESH,
-            target_path=target.target_path,
-            payload=None if resolved.unlink else resolved.payload.decode('utf-8'),
-        ), None
+        resolved = recheck_removal(reviewed, text.encode('utf-8'))
+        return _retired_action(resolved), resolved.reviewed_entry
     return replan
 
 
@@ -341,6 +339,7 @@ def _plan_artifact(
             template_hash=template_hash,
         )
     merge_plan.target_path = target
+    reviewed = engine.entry_digest(snapshot.text, rendered) if shared else None
     return PlanItem(
         target_path=target,
         engine=engine,
@@ -350,15 +349,22 @@ def _plan_artifact(
         expected_exists=snapshot.exists,
         expected_content_hash=snapshot.content_hash,
         preimage_error=configuration_error,
-        replan=_replan(engine, target, rendered, params.daecore_version, template_hash) if shared else None,
-        reviewed_entry=engine.entry_digest(snapshot.text, rendered) if shared else None,
+        replan=_replan(engine, target, rendered, params.daecore_version, template_hash, reviewed) if shared else None,
+        reviewed_entry=reviewed,
     )
 
 
 def _replan(engine: MergeEngine, target: Path, rendered: str, version: str,
-            template_hash: str) -> Callable[[str], tuple[MergePlan, str | None]]:
+            template_hash: str, reviewed: str | None) -> Callable[[str], tuple[MergePlan, str | None]]:
     def replan(text: str) -> tuple[MergePlan, str | None]:
-        plan = engine.plan(text, rendered, version, template_hash=template_hash)
+        entry = engine.entry_digest(text, rendered)
+        try:
+            plan = engine.plan(text, rendered, version, template_hash=template_hash)
+        except SetupError as exc:
+            # An edit inside the entry can also make the file invalid. Keep both causes visible.
+            if entry != reviewed:
+                raise SetupError(f"{SINCE_REVIEW['entry']}: {exc}") from exc
+            raise
         plan.target_path = target
-        return plan, engine.entry_digest(text, rendered)
+        return plan, entry
     return replan

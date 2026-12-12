@@ -56,8 +56,10 @@ from daecore.setup.merge.json_patch import (
     SETUP_TEMPLATE_HASH_KEY,
     SETUP_VERSION_KEY,
     apply_document_patches,
+    canonical_json,
     proven_markerless_key_values,
     prune_owned_entries,
+    removal_projection,
 )
 from daecore.setup.merge.markdown_section import MarkdownSectionEngine
 from daecore.setup.merge.syntax import syntax_of
@@ -106,7 +108,7 @@ class UninstallItem:
     planned_detail: str = ''
     preimage_exists: bool | None = None
     preimage_hash: str | None = None
-    # Daecore's entry as the review read it, for a file others also write; see ``_entry_digest``.
+    # SHA-256 of the content approved for removal from a shared file. None authorizes no new removal.
     reviewed_entry: str | None = None
     # The removal recipe above survives resolution and journal replay. Its
     # outcome is separate: publish payload bytes or unlink the target.
@@ -138,7 +140,7 @@ def build_uninstall_plan() -> list[UninstallItem]:
 def resolve_uninstall_plan(items: list[UninstallItem]) -> list[UninstallItem]:
     """Resolve every host target into an exact, immutable removal payload."""
     return [
-        item if item.planned_status != 'unresolved' else _resolve_uninstall_item(item)
+        item if item.planned_status != 'unresolved' else review_removal(item)[0]
         for item in items
     ]
 
@@ -159,9 +161,8 @@ def _whole_file_owner(path: Path, text: str) -> SentinelKey | None:
     return None if parsed is None else parsed[0]
 
 
-def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
-    """Read one target once and freeze its removal result and preimage."""
-    item = replace(item, payload=None, unlink=False)
+def review_removal(item: UninstallItem) -> tuple[UninstallItem, bytes | None]:
+    """Plan from one read. Setup renders its retirement diff against these same bytes."""
     try:
         if 'shared.skill.daecore-management@1' in item.sentinels:
             from daecore.setup.merge.skill_file import validate_skill_path
@@ -169,42 +170,39 @@ def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
             validate_skill_path(item.target_path)
         existing_bytes = item.target_path.read_bytes()
     except FileNotFoundError:
-        return replace(
-            item,
-            planned_status='noop',
-            planned_detail='file absent',
-            preimage_exists=False,
-            preimage_hash=None,
-        )
+        existing_bytes = None
     except OSError as exc:
         return replace(
             item,
             planned_status='error',
             planned_detail=exception_text.reason(exc),
             preimage_exists=True,
-        )
+            reviewed_entry=None,
+            payload=None,
+            unlink=False,
+        ), None
 
-    return replace(resolve_removal(item, existing_bytes), reviewed_entry=_entry_digest(item, existing_bytes))
-
-
-def _entry_digest(item: UninstallItem, existing_bytes: bytes) -> str | None:
-    """Daecore's entry in these bytes as setup's review reads it: a Markdown section or TOML blocks, which
-    need nothing but the file. ``None`` when the bytes hold none or are not text, and for JSON, whose entry
-    setup reads through the template an uninstall no longer has."""
-    try:
-        text = existing_bytes.decode('utf-8')
-    except UnicodeDecodeError:
-        return None
-    if item.kind in ('markdown-remove-section', 'markdown-remove-section-keep-file'):
-        return MarkdownSectionEngine(section=item.md_section or 'daecore-continuity').entry_digest(text, '')
-    if item.kind == 'toml-remove-blocks':
-        return TomlBlockEngine().entry_digest(text, '')
-    return None
+    return resolve_removal(item, existing_bytes), existing_bytes
 
 
-def resolve_removal(item: UninstallItem, existing_bytes: bytes) -> UninstallItem:
+def recheck_removal(item: UninstallItem, current: bytes | None) -> UninstallItem:
+    """Replan a shared target on newer bytes. Only the approved content may be removed."""
+    latest = resolve_removal(item, current)
+    if latest.planned_status == 'error':
+        raise SetupError(f'uninstall target could not be planned: {latest.planned_detail}')
+    if latest.planned_status == 'removed' and (
+        not item.reviewed_entry or latest.reviewed_entry != item.reviewed_entry
+    ):
+        raise StaleTarget('entry')
+    return latest
+
+
+def resolve_removal(item: UninstallItem, existing_bytes: bytes | None) -> UninstallItem:
     """Freeze the removal of Daecore's content from these bytes of the target, and their preimage."""
-    item = replace(item, payload=None, unlink=False)
+    item = replace(item, payload=None, unlink=False, reviewed_entry=None)
+    if existing_bytes is None:
+        return replace(item, planned_status='noop', planned_detail='file absent',
+                       preimage_exists=False, preimage_hash=None)
     preimage_hash = hashlib.sha256(existing_bytes).hexdigest()
     try:
         existing = existing_bytes.decode('utf-8')
@@ -231,66 +229,21 @@ def resolve_removal(item: UninstallItem, existing_bytes: bytes) -> UninstallItem
                 unlink=True,
             )
         if syntax_of(item.kind) is not None:
-            payload, removed, detail, husk = _plan_json_remove(
-                item,
-                existing,
-            )
-            if removed and husk:
-                # Only containers emptied by this removal remain. Existing
-                # empty user containers and every scalar preserve the file.
-                return replace(
-                    item,
-                    unlink=True,
-                    planned_status='removed',
-                    planned_detail=f'{detail}; empty file removed',
-                    preimage_exists=True,
-                    preimage_hash=preimage_hash,
-                )
-        elif item.kind in ('markdown-remove-section', 'markdown-remove-section-keep-file'):
-            eng = MarkdownSectionEngine(
-                section=item.md_section or 'daecore-continuity',
-            )
-            new_text, removed = eng.remove(existing)
-            if removed and not new_text.strip() and item.kind == 'markdown-remove-section':
-                # Nothing but the Daecore section lived here — the file was
-                # created by setup, so removal deletes it instead of leaving
-                # an empty husk behind. Any user content, however small,
-                # preserves the file.
-                return replace(
-                    item,
-                    unlink=True,
-                    planned_status='removed',
-                    planned_detail='section stripped; empty file removed',
-                    preimage_exists=True,
-                    preimage_hash=preimage_hash,
-                )
-            payload = new_text.encode('utf-8') if removed else None
-            detail = 'section stripped' if removed else 'section absent'
-        elif item.kind == 'toml-remove-blocks':
-            eng = TomlBlockEngine()
-            new_text, removed = eng.remove(existing, sentinels=item.sentinels)
-            if removed and not new_text.strip():
-                # Same husk rule as the markdown branch: only the Daecore
-                # blocks lived here, so removal deletes the file instead of
-                # leaving an empty shell behind.
-                return replace(
-                    item,
-                    unlink=True,
-                    planned_status='removed',
-                    planned_detail='blocks stripped; empty file removed',
-                    preimage_exists=True,
-                    preimage_hash=preimage_hash,
-                )
-            payload = new_text.encode('utf-8') if removed else None
-            detail = 'owned blocks stripped' if removed else 'block(s) absent'
+            payload, removed, detail, unlink = _plan_json_remove(item, existing)
         else:
-            return replace(
-                item,
-                planned_status='error',
-                planned_detail=f'unknown kind {item.kind!r}',
-                preimage_exists=True,
-                preimage_hash=preimage_hash,
-            )
+            if item.kind in ('markdown-remove-section', 'markdown-remove-section-keep-file'):
+                engine = MarkdownSectionEngine(section=item.md_section or 'daecore-continuity')
+                text, removed = engine.plan_removal(existing)
+                detail = 'section stripped' if removed is not None else 'section absent'
+            elif item.kind == 'toml-remove-blocks':
+                text, removed = TomlBlockEngine().plan_removal(existing, sentinels=item.sentinels)
+                detail = 'owned blocks stripped' if removed is not None else 'block(s) absent'
+            else:
+                raise SetupError(f'unknown kind {item.kind!r}')
+            # A shared Markdown file the host created survives even if the section was its last content.
+            unlink = removed is not None and not text.strip() and item.kind != 'markdown-remove-section-keep-file'
+            payload = text.encode('utf-8') if removed is not None else None
+        digest = hashlib.sha256(removed.encode('utf-8')).hexdigest() if removed is not None else None
     except Exception as exc:  # noqa: BLE001 - planning fails closed per target
         return replace(
             item,
@@ -302,24 +255,21 @@ def resolve_removal(item: UninstallItem, existing_bytes: bytes) -> UninstallItem
 
     return replace(
         item,
-        planned_status='removed' if removed else 'noop',
-        planned_detail=detail,
+        planned_status='removed' if removed is not None else 'noop',
+        planned_detail=f'{detail}; empty file removed' if unlink else detail,
         preimage_exists=True,
         preimage_hash=preimage_hash,
-        payload=payload,
+        reviewed_entry=digest,
+        payload=None if unlink else payload,
+        unlink=unlink,
     )
 
 
 def _plan_json_remove(
     item: UninstallItem,
     existing: str,
-) -> tuple[bytes | None, bool, str, bool]:
-    """Resolve a JSON removal without retaining a live merge-engine callback.
-
-    Returns ``(payload, removed, detail, husk)``; ``husk`` is True when the
-    post-removal document carries no content at all, so the caller deletes
-    the file instead of writing back an empty shell.
-    """
+) -> tuple[bytes | None, str | None, str, bool]:
+    """Return the payload, canonical removed values, description and whether removal emptied the file."""
     syntax = syntax_of(item.kind)
     try:
         before_doc = syntax.loads(existing)
@@ -337,7 +287,7 @@ def _plan_json_remove(
         else {}
     )
     result = copy.deepcopy(before_doc)
-    prune_owned_entries(result, [])
+    retired = prune_owned_entries(result, [])
     # Only exact stamp-proven markerless keys need pointer operations. The
     # generic sweep above needs neither retired paths nor retired sentinels.
     apply_document_patches(result, [
@@ -358,7 +308,7 @@ def _plan_json_remove(
         result.pop(key, None)
     result = syntax.forget(result)
     if before_doc == result:
-        return None, False, 'no daecore entries found', False
+        return None, None, 'no daecore entries found', False
     before_entries = {
         key: value for key, value in before_doc.items()
         if key not in setup_stamp_keys
@@ -369,7 +319,13 @@ def _plan_json_remove(
     )
     payload = syntax.dumps(result, existing=existing).encode('utf-8')
     husk = _json_contentless(result, before_doc) and not syntax.keeps_file(existing)
-    return payload, True, detail, husk
+    removed = canonical_json({
+        **removal_projection(before_doc, retired),
+        'markerless': markerless_values,
+        'stamps': {key: value for key, value in before_doc.items()
+                   if key.startswith('_daecore_setup_') and key not in result},
+    })
+    return payload, removed, detail, husk
 
 
 def _json_contentless(value: Any, before: Any) -> bool:
@@ -482,12 +438,14 @@ def validate_uninstall_plan(items: list[UninstallItem]) -> list[UninstallReport]
         if actual_hash == item.preimage_hash:
             continue
         if current is not None and shares_file(item.kind):
-            # Another program saved a file that also holds Daecore's entry: the removal is made again on
-            # what it saved, so only a version Daecore cannot read stops the plan.
-            latest = resolve_removal(item, current)
-            if latest.planned_status != 'error':
+            try:
+                recheck_removal(item, current)
+            except StaleTarget as exc:
+                detail = SINCE_REVIEW[exc.subject]
+            except SetupError as exc:
+                detail = str(exc)
+            else:
                 continue
-            detail = f'uninstall target could not be planned: {latest.planned_detail}'
         else:
             detail = SINCE_REVIEW['content']
         failures.append(UninstallReport(item=item, status='error', detail=detail))
@@ -512,7 +470,7 @@ def _publish_removal(item: UninstallItem) -> None:
 
 def _apply_one(item: UninstallItem, *, dry_run: bool) -> UninstallReport:
     if item.planned_status == 'noop' and shares_file(item.kind) and not dry_run:
-        # An app can save Daecore's entry back into its file after the review found none.
+        # Check that no entry appeared after the review found none.
         return _remove_on_latest(item)
     if item.planned_status != 'removed':
         return UninstallReport(
@@ -560,8 +518,7 @@ def _remove_on_latest(item: UninstallItem) -> UninstallReport:
     if not written:
         return UninstallReport(item=item, status='noop', detail=(
             item.planned_detail if item.planned_status == 'noop' else "nothing of Daecore's was left"))
-    return UninstallReport(item=item, status='removed', detail=(
-        item.planned_detail if item.planned_status == 'removed' else "removed Daecore's entry saved back into it"))
+    return UninstallReport(item=item, status='removed', detail=item.planned_detail)
 
 
 _LOST_SWAPS = 3
@@ -573,18 +530,17 @@ def _removal_on_latest(item: UninstallItem):
         try:
             current = item.target_path.read_bytes()
         except FileNotFoundError:
-            return None  # Nothing of Daecore's is left.
+            if item.preimage_exists:
+                raise StaleTarget('existence') from None
+            return None
+        if not item.preimage_exists:
+            raise StaleTarget('existence')
         if hashlib.sha256(current).hexdigest() == item.preimage_hash:
             latest = item
-        elif item.reviewed_entry is not None and _entry_digest(item, current) != item.reviewed_entry:
-            # Only Daecore's entry was approved: an edit inside it since is the user's, never removed unseen.
-            raise StaleTarget('entry')
         else:
-            latest = resolve_removal(item, current)
+            latest = recheck_removal(item, current)
         if latest.planned_status in ('noop', 'skip'):
             return None
-        if latest.planned_status != 'removed':
-            raise SetupError(f'uninstall target could not be planned: {latest.planned_detail}')
         return lambda: _publish_removal(latest)
     return settle
 

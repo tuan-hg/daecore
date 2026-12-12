@@ -44,6 +44,7 @@ from ._json_patch_operations import apply_document_patches
 from ._json_patch_ownership import (
     find_markerless_conflicts,
     ownership_hash_matches,
+    project_strings,
     projection_with_repairable_nulls,
     proven_markerless_key_values,
     prune_owned_entries,
@@ -67,6 +68,18 @@ from ._json_patch_values import (
 from ._publish import publish_text, render_diff
 from .syntax import JSON, DocumentSyntax
 from .types import MergeAction, MergePlan, SetupError, require_setup_write_authority
+
+
+def removal_projection(doc: dict, retired: list[dict]) -> dict:
+    """What pruning removes, even for entries no template declares. Preserve array order at each
+    path, ignore object-key order and include whether each recorded instruction is actually present."""
+    strings = {}
+    project_strings(doc, retired, strings)
+    return {
+        'entries': sorted((row for row in retired if row['op'] != 'upsert-string'),
+                          key=lambda row: (row['path'], row['op'])),
+        'strings': strings,
+    }
 
 
 class JsonPatchEngine:
@@ -105,12 +118,16 @@ class JsonPatchEngine:
             raise SetupError(f'Existing host file is not valid {self.syntax.label}: {getattr(exc, "msg", exc)}') from exc
         if not isinstance(base, dict):
             return None
-        owned = template_owned_projection(base, parse_patch_template(template))
+        patches = parse_patch_template(template)
+        owned = template_owned_projection(base, patches)
+        retired = prune_owned_entries(copy.deepcopy(base), patches)
         stamps = {key: base[key] for key in (SETUP_VERSION_KEY, SETUP_TEMPLATE_HASH_KEY, SETUP_CONTENT_HASH_KEY,
                                              SETUP_HASH_BASIS_KEY, SETUP_STRINGS_KEY) if key in base}
-        if not owned and not stamps:
+        if not owned and not stamps and not retired:
             return None
-        return compute_content_hash(canonical_json({'owned': owned, 'stamps': stamps}))
+        return compute_content_hash(canonical_json({
+            'owned': owned, 'stamps': stamps, 'retired': removal_projection(base, retired),
+        }))
 
     def apply(self, path: Path, plan: MergePlan, *, preimage: str | None) -> None:
         if not plan.is_writable or plan.payload is None:
@@ -338,5 +355,5 @@ __all__ = [
     'JsonPatchEngine', 'SENTINEL_KEY', 'SETUP_CONTENT_HASH_KEY', 'SETUP_HASH_BASIS',
     'SETUP_HASH_BASIS_KEY', 'SETUP_STRINGS_KEY', 'SETUP_TEMPLATE_HASH_KEY', 'SETUP_VERSION_KEY',
     'apply_document_patches', 'canonical_json', 'proven_markerless_key_values',
-    'prune_owned_entries', 'recorded_content_hash',
+    'prune_owned_entries', 'recorded_content_hash', 'removal_projection',
 ]

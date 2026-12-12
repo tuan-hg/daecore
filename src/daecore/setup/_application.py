@@ -218,17 +218,19 @@ class _SetupApplication:
         return report
 
     def _complete_record(self, report):
+        from daecore.setup.interaction import KEPT
         from daecore.setup.record import read_record, updated_record, write_record
 
-        # A retired target leaves the record only once its removal was written;
-        # a declined, skipped or failed removal stays for the next run.
-        written = {id(outcome.item) for outcome in report.outcomes if outcome.status == 'written'}
+        # A retired entry leaves the record once removed or verified absent.
+        # A declined removal also reports a no-op, but still needs a later review.
+        settled = {id(outcome.item) for outcome in report.outcomes
+                   if outcome.status in ('written', 'noop') and not outcome.item.merge_plan.metadata.get(KEPT)}
         unremoved = [
             item.retires
             for host_plan in self.plans
             if host_plan.enabled
             for item in host_plan.items
-            if item.retires is not None and id(item) not in written
+            if item.retires is not None and id(item) not in settled
         ]
         try:
             write_record(updated_record(read_record(), self.record_hosts, self.record_current, unremoved))

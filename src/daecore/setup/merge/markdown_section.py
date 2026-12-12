@@ -187,18 +187,25 @@ class MarkdownSectionEngine:
         template-marker line above the section is excised in the same
         pass (the marker is meaningless without its section).
         """
+        text, removed = self.plan_removal(existing)
+        return text, removed is not None
+
+    def plan_removal(self, existing: str) -> tuple[str, str | None]:
+        """Return the remaining text and the exact section and marker the review would remove."""
         existing = normalise_newlines(existing)
         span = _find_section_span(existing, self.section)
         if span is None:
-            return existing, False
+            return existing, None
         before = existing[: span[0]]
         after = existing[span[3]:]
+        removed = existing[span[0]:span[3]]
         # Strip an immediately-preceding template-marker line if it sits
         # alone above the section. Same predicate as `_replace_section`.
         marker_match = TEMPLATE_MARKER_RE.search(before)
         if marker_match is not None:
             tail = before[marker_match.end():]
             if tail.strip() == '':
+                removed = marker_match.group(0) + '\n' + removed
                 before = before[: marker_match.start()] + tail.lstrip('\n')
         # Collapse the newlines around the now-empty seam so the file
         # doesn't grow blank-line drift across re-installs.
@@ -209,7 +216,7 @@ class MarkdownSectionEngine:
         # Trim any double trailing newlines that may have been introduced.
         while new_text.endswith('\n\n\n'):
             new_text = new_text[:-1]
-        return new_text, True
+        return new_text, removed
 
     def _extract_template_inner(self, template: str) -> str:
         """Strip surrounding markers from a shipped template for recomposition.

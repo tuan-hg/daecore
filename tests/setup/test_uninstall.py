@@ -21,6 +21,7 @@ from daecore import exit_codes, term
 from daecore.cli.commands.setup import cmd_uninstall
 from daecore.setup.hosts import host_integration
 from daecore.setup.uninstall import (
+    UninstallItem,
     apply_uninstall,
     build_uninstall_plan,
     resolve_uninstall_plan,
@@ -346,7 +347,9 @@ def test_a_save_beside_daecores_entry_after_approval_is_kept(fake_home):
 @pytest.mark.parametrize(('name', 'inside', 'edit'), [
     ('codex_agents', '## Daecore continuity\n', '## Daecore continuity\n\nA note the user added.\n'),
     ('codex_config', "DAECORE_DAEMON_PORT = '7424'\n", "DAECORE_DAEMON_PORT = '7525'\n"),
-], ids=['markdown', 'toml'])
+    ('claude_mcp', 'daecore-mcp.exe', 'edited.exe'),
+    ('cursor_hooks', 'daecore-continuity.js', 'changed.js'),
+], ids=['markdown', 'toml', 'json-key', 'json-array'])
 def test_an_edit_inside_daecores_entry_after_approval_stops_its_removal(fake_home, name, inside, edit):
     """Only Daecore's entry is held to the review in a file others also write: an edit made inside it since
     the review is the user's, so uninstall stops there instead of deleting it."""
@@ -360,9 +363,29 @@ def test_an_edit_inside_daecores_entry_after_approval_stops_its_removal(fake_hom
     [report] = [report for report in reports if report.item.target_path == paths[name]]
     assert report.status == 'error' and report.detail == "edited in Daecore's entry since the review"
     assert paths[name].read_text(encoding='utf-8') == edited
+    assert paths['cursor_hook'].exists()  # Validate the entire plan before the first removal.
 
 
-def test_an_entry_an_app_saves_back_after_the_review_found_none_is_removed(fake_home):
+@pytest.mark.parametrize(('key', 'extra'), [
+    (b'"command":', b'"command": "personal", '),
+    (b'"daecore":', b'"daecore": {"command": "personal"}, '),
+], ids=['command', 'server'])
+def test_a_duplicate_json_key_cannot_hide_a_new_value_from_the_review(fake_home, key, extra):
+    paths = _seed_install(fake_home)
+    path = paths['claude_mcp']
+    items = resolve_uninstall_plan(build_uninstall_plan())
+    edited = path.read_bytes().replace(key, extra + key, 1)
+    path.write_bytes(edited)
+
+    reports = apply_uninstall(items)
+
+    [report] = [report for report in reports if report.item.target_path == path]
+    assert report.status == 'error' and 'Duplicate object key' in report.detail
+    assert path.read_bytes() == edited
+    assert paths['cursor_hook'].exists()
+
+
+def test_an_entry_an_app_saves_back_after_the_review_found_none_needs_a_new_review(fake_home):
     paths = _seed_install(fake_home)
     paths['claude_mcp'].write_text('{"numStartups": 1}', encoding='utf-8')
     items = resolve_uninstall_plan(build_uninstall_plan())
@@ -374,9 +397,43 @@ def test_an_entry_an_app_saves_back_after_the_review_found_none_is_removed(fake_
     reports = apply_uninstall(items, dry_run=False)
 
     [report] = [report for report in reports if report.item.target_path == paths['claude_mcp']]
-    assert report.status == 'removed'
-    remaining = json.loads(paths['claude_mcp'].read_text(encoding='utf-8'))
-    assert remaining['numStartups'] == 2 and 'daecore' not in remaining['mcpServers']
+    assert report.status == 'error' and report.detail == "edited in Daecore's entry since the review"
+    assert json.loads(paths['claude_mcp'].read_text(encoding='utf-8')) == {**saved_back, 'numStartups': 2}
+    assert paths['cursor_hook'].exists()
+
+
+@pytest.mark.parametrize(('kind', 'text'), [
+    ('jsonc-remove-by-key', '// comment\n{"mcp":{"old":{"_daecore_owned":"old@1","command":"old"}}}'),
+    ('yaml-remove-by-key', 'mcp_servers:\n  old:\n    _daecore_owned: old@1\n    command: old\n'),
+    ('json-remove-by-key', '{"_daecore_setup_version":"old"}'),
+    ('toml-remove-blocks', '# _daecore_owned: codex.mcp_servers.daecore@1\n[mcp_servers.daecore]\n'
+                           'command="run"\n[mcp_servers.daecore.tools.recall]\nmode="old"\n'),
+], ids=['jsonc', 'yaml', 'stamps', 'toml-dependent-table'])
+def test_a_change_to_content_the_removal_would_strip_stops_the_write(tmp_path, kind, text):
+    path = tmp_path / 'settings'
+    path.write_bytes(text.encode())
+    [item] = resolve_uninstall_plan([UninstallItem(path, kind)])
+    assert item.planned_status == 'removed'
+    edited = text.replace('old', 'edited').encode()
+    path.write_bytes(edited)
+
+    [report] = apply_uninstall([item])
+
+    assert report.status == 'error' and report.detail == "edited in Daecore's entry since the review"
+    assert path.read_bytes() == edited
+
+
+def test_an_unparseable_owned_toml_block_stops_removal_before_any_write(fake_home):
+    paths = _seed_install(fake_home)
+    path = paths['codex_config']
+    broken = path.read_bytes().replace(b"'7424'", b"'7424")
+    path.write_bytes(broken)
+
+    reports = apply_uninstall(build_uninstall_plan())
+
+    assert any(r.item.target_path == path and r.status == 'error' and 'TOML' in r.detail for r in reports)
+    assert path.read_bytes() == broken
+    assert paths['cursor_hook'].exists()
 
 
 @pytest.mark.parametrize(('name', 'note'), [

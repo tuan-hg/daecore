@@ -70,6 +70,7 @@ class TomlBlockEngine:
             )
 
         existing_text = normalise_newlines(existing).rstrip('\n') + '\n'
+        self._validate_toml(existing_text, existing=True)
         existing_blocks = {b.sentinel: b for b in structure.scan_sentinel_blocks(existing_text)}
         existing_marker = structure.scan_template_marker(existing_text)
 
@@ -104,7 +105,8 @@ class TomlBlockEngine:
             return healing
 
         lines = structure.physical_lines(existing_text)
-        stale = edit.prune_stale(lines, template_blocks, self._production_tools) != lines
+        pruned, _removed = edit.prune_stale(lines, template_blocks, self._production_tools)
+        stale = pruned != lines
         on_disk_hash = edit.owned_hash(existing_blocks.values())
         if (
             not stale
@@ -166,9 +168,15 @@ class TomlBlockEngine:
         blocks = structure.scan_sentinel_blocks(text)
         lines = structure.physical_lines(text)
         index = structure.find_template_marker_line(lines)
-        if not blocks and index is None:
+        template_blocks = edit.template_blocks(template)
+        _pruned, removed = edit.prune_stale(lines, template_blocks, self._production_tools)
+        # A splice also replaces unmarked tables the template ships, including host-written approvals.
+        removed.extend(''.join(lines[start:end]) for _path, start, end, _block
+                       in edit.unmarked_collisions(lines, template_blocks))
+        if not blocks and index is None and not removed:
             return None
-        return compute_content_hash(edit.owned_hash(blocks) + '\n' + ('' if index is None else lines[index]))
+        marker = '' if index is None else lines[index]
+        return compute_content_hash(edit.owned_hash(blocks) + '\n' + marker + ''.join(removed))
 
     def apply(self, path: Path, plan: MergePlan, *, preimage: str | None) -> None:
         if not plan.is_writable or plan.payload is None:
@@ -196,7 +204,13 @@ class TomlBlockEngine:
         transport, removal refuses rather than write it. The template-marker
         line is dropped once no owned blocks remain.
         """
+        text, removed = self.plan_removal(existing, sentinels)
+        return text, removed is not None
+
+    def plan_removal(self, existing: str, sentinels: list[str]) -> tuple[str, str | None]:
+        """Return the remaining text and everything removed, including dependent server tables."""
         existing_text = normalise_newlines(existing).rstrip('\n') + '\n'
+        self._validate_toml(existing_text, existing=True)
         blocks = structure.scan_sentinel_blocks(existing_text)
         servers = edit.servers_from_sentinels([*sentinels, *(block.sentinel for block in blocks)])
 
@@ -205,9 +219,11 @@ class TomlBlockEngine:
         result = existing_text
         if blocks:
             result = ''.join(edit.drop_spans(lines, [(b.start_line, b.end_line) for b in blocks]))
+        removed = [block.text for block in sorted(blocks, key=lambda block: block.sentinel)]
         broken = edit.mcp_servers_without_transport(result, servers)
         if broken:
-            result = edit.strip_mcp_server_tables(result, set(broken))
+            result, dependent = edit.strip_mcp_server_tables(result, set(broken))
+            removed.extend(dependent)
             stranded = edit.mcp_servers_without_transport(result, servers)
             if stranded:
                 raise SetupError(
@@ -215,8 +231,11 @@ class TomlBlockEngine:
                     'transport, defined outside their own table headers; nothing was changed.',
                 )
         if not blocks and not broken:
-            return existing, False
-        return edit.finalize_removal(result), True
+            return existing, None
+        marker = structure.find_template_marker_line(lines)
+        if marker is not None:
+            removed.append(lines[marker])
+        return edit.finalize_removal(result), ''.join(removed)
 
     @staticmethod
     def _render_marker_line(
@@ -229,16 +248,15 @@ class TomlBlockEngine:
             f'content_hash:{installed_hash}'
         )
 
-    def _validate_toml(self, text: str) -> None:
+    def _validate_toml(self, text: str, *, existing: bool = False) -> None:
         try:
             # Arrays of hook tables may be separated by unrelated user tables.
             # tomlkit rejects some valid repetitions; no round-trip writer is
             # needed here, so validate against the standard TOML grammar.
             tomllib.loads(text)
         except tomllib.TOMLDecodeError as exc:
-            raise SetupError(
-                f'Generated TOML failed validation: {exc}',
-            ) from exc
+            subject = 'Existing' if existing else 'Generated'
+            raise SetupError(f'{subject} TOML failed validation: {exc}') from exc
 
     def _assert_host_safe(self, text: str, owned_servers: set[str]) -> None:
         """Refuse to emit a payload that bricks the host's config parse.

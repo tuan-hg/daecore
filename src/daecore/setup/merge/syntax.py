@@ -41,11 +41,19 @@ class DocumentSyntax(Protocol):
         """`value` without what this syntax recorded about setup's own additions."""
 
 
+def _unique_object(pairs):
+    """A duplicate would hide the earlier value from both review and removal."""
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError('Duplicate object key')
+    return value
+
+
 class _Json:
     label = 'JSON'
 
     def loads(self, text: str) -> object:
-        return json.loads(text)
+        return json.loads(text, object_pairs_hook=_unique_object)
 
     def dumps(self, value: dict, *, existing: str | None) -> str:
         return canonical_json(value, indent=2) + '\n'

@@ -3,9 +3,9 @@
 The journal lives in durable external lifecycle state, never inside a
 removable Daecore home or a reboot-cleared runtime directory. It stores the approved intent, content hashes, and
 idempotent completion markers, but never stores host-file payloads: those may
-contain unrelated operator configuration or secrets.  Recovery recomputes a
-host removal only while its current bytes still match the frozen preimage and
-accepts the already-applied postimage; any third state fails closed.
+contain unrelated operator configuration or secrets. Recovery verifies the
+approved bytes or the completed removal. In shared files it can also prove
+the approved entry independently of changes beside it.
 """
 from __future__ import annotations
 
@@ -340,6 +340,7 @@ def _host_descriptor(item: Any) -> dict[str, Any]:
         'planned_detail': item.planned_detail,
         'preimage_exists': item.preimage_exists,
         'preimage_hash': item.preimage_hash,
+        'reviewed_entry': item.reviewed_entry,
         'postimage_exists': postimage_exists,
         'postimage_hash': postimage_hash,
     }
@@ -544,6 +545,11 @@ def fail_uninstall_transaction(
 def _descriptor_item(value: dict[str, Any]) -> Any:
     from daecore.setup.uninstall import UninstallItem
 
+    reviewed = value.get('reviewed_entry')
+    if reviewed is not None and (
+        not protocol.is_lower_hex(reviewed, 64) or value.get('planned_status') != 'removed'
+    ):
+        raise TransactionIntegrityError('invalid reviewed entry in uninstall journal')
     try:
         return UninstallItem(
             target_path=Path(value['target_path']),
@@ -552,6 +558,7 @@ def _descriptor_item(value: dict[str, Any]) -> Any:
             json_paths=list(value.get('json_paths') or ()),
             md_section=value.get('md_section'),
             rationale=str(value.get('rationale') or ''),
+            reviewed_entry=reviewed,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise TransactionIntegrityError('invalid host item in uninstall journal') from exc
@@ -566,11 +573,6 @@ def _current_bytes(path: Path) -> bytes | None:
         raise UninstallTransactionError(
             f'cannot read recovery target {path}: {exception_text.reason(exc)}',
         ) from exc
-
-
-def _current_image(path: Path) -> tuple[bool, str | None]:
-    payload = _current_bytes(path)
-    return payload is not None, None if payload is None else hashlib.sha256(payload).hexdigest()
 
 
 def _matches_image(
@@ -590,10 +592,8 @@ def reconstruct_host_plan(intent: dict[str, Any]) -> list[Any]:
 
     Preimage targets are deterministically replanned and their resulting
     postimage hash must equal the committed hash. Already-applied targets are
-    represented as no-ops. A file other programs also write may hold anything
-    else besides: Daecore's entry is removed from what it holds now. Any other
-    target in another state is an operator edit or corruption and stops
-    recovery without overwriting it.
+    represented as no-ops. A changed file other programs also write must
+    still hold the approved entry or have nothing left to remove.
     """
     from daecore.setup.hosts import shares_file
     from daecore.setup.uninstall import resolve_removal, resolve_uninstall_plan
@@ -615,12 +615,11 @@ def reconstruct_host_plan(intent: dict[str, Any]) -> list[Any]:
                 planned_detail='already matches committed uninstall postimage',
                 preimage_exists=exists,
                 preimage_hash=digest,
+                reviewed_entry=None,
             ))
             continue
         if not _matches_image(exists, digest, value, 'preimage'):
-            # Another program saved a file that also holds Daecore's entry: recovery removes the
-            # entry from what it saved. Every other change stops recovery without overwriting it.
-            latest = _latest_shared_removal(item)
+            latest = _latest_shared_removal(item, current)
             if latest is None:
                 raise UninstallTransactionError(
                     f'uninstall recovery target diverged: {item.target_path}',
@@ -636,12 +635,15 @@ def reconstruct_host_plan(intent: dict[str, Any]) -> list[Any]:
             computed['postimage_exists'] is not value.get('postimage_exists')
             or computed['postimage_hash'] != value.get('postimage_hash')
             or computed['planned_status'] != value.get('planned_status')
+            or ('reviewed_entry' in value and computed['reviewed_entry'] != item.reviewed_entry)
         ):
             raise TransactionIntegrityError(
                 f'uninstall host action no longer reproduces committed intent: '
                 f'{item.target_path}',
             )
-        plan.append(resolved)
+        # An older journal proves the original file only. Do not give a later save authority
+        # by carrying forward a fingerprint computed during recovery.
+        plan.append(replace(resolved, reviewed_entry=item.reviewed_entry))
     return plan
 
 
@@ -654,37 +656,32 @@ def verify_host_postimages(intent: dict[str, Any]) -> tuple[bool, str]:
     for value in raw_items:
         if not isinstance(value, dict):
             return False, 'uninstall host descriptor is invalid'
-        path = Path(str(value.get('target_path') or ''))
         try:
-            exists, digest = _current_image(path)
+            item = _descriptor_item(value)
+            current = _current_bytes(item.target_path)
         except UninstallTransactionError as exc:
             return False, str(exc)
-        if not _matches_image(exists, digest, value, 'postimage') and not _nothing_of_daecore_left(value):
-            return False, f'uninstall host postcondition failed: {path}'
+        digest = None if current is None else hashlib.sha256(current).hexdigest()
+        if _matches_image(current is not None, digest, value, 'postimage'):
+            continue
+        latest = _latest_shared_removal(item, current)
+        if latest is None or latest.planned_status != 'noop':
+            return False, f'uninstall host postcondition failed: {item.target_path}'
     return True, 'host postimages verified'
 
 
-def _latest_shared_removal(item: Any) -> Any | None:
-    """The removal of Daecore's entry from a shared file's current bytes, or ``None`` when that cannot be told."""
+def _latest_shared_removal(item: Any, current: bytes | None) -> Any | None:
+    """Accept an already removed entry or the exact removal authorized by the journal."""
     from daecore.setup.hosts import shares_file
-    from daecore.setup.uninstall import resolve_uninstall_plan
+    from daecore.setup.merge.types import SetupError
+    from daecore.setup.uninstall import recheck_removal
 
     if not shares_file(item.kind):
         return None
-    latest = resolve_uninstall_plan([item])[0]
-    if latest.planned_status == 'noop':
-        return replace(latest, planned_detail="nothing of Daecore's is left in it")
-    return latest if latest.planned_status == 'removed' else None
-
-
-def _nothing_of_daecore_left(value: dict[str, Any]) -> bool:
-    """A file other programs also write passes once none of Daecore's entry is left, whatever else it holds."""
     try:
-        item = _descriptor_item(value)
-    except TransactionIntegrityError:
-        return False
-    latest = _latest_shared_removal(item)
-    return latest is not None and latest.planned_status == 'noop'
+        return recheck_removal(item, current)
+    except SetupError:
+        return None
 
 
 def _terminal_result(

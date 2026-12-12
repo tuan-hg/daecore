@@ -629,6 +629,25 @@ def test_an_edit_beside_daecores_entry_after_the_review_is_kept(wired):
     assert 'daecore' in written['mcpServers']
 
 
+def test_setup_preserves_an_unmarked_tool_approval_edited_after_review(wired, capsys):
+    from daecore.setup.merge.types import MergeAction
+
+    wired.codex.mkdir(parents=True)
+    template = _item(_reviewed('codex'), wired.codex_config).template_text
+    reviewed = ''.join(line for line in template.splitlines(keepends=True) if not line.startswith('#')).encode()
+    wired.codex_config.write_bytes(reviewed)
+    resolved = _reviewed('codex')
+    assert _item(resolved, wired.codex_config).merge_plan.action == MergeAction.MERGE_KEYS
+    table = b'[mcp_servers.daecore.tools.recall]\napproval_mode = '
+    edited = reviewed.replace(table + b'"approve"', table + b'"auto"')
+    assert edited != reviewed
+    wired.codex_config.write_bytes(edited)
+
+    assert cli.apply_setup_plan(resolved) == 1
+    assert wired.codex_config.read_bytes() == edited
+    assert "edited in Daecore's entry since the review" in capsys.readouterr().err
+
+
 def test_an_edit_inside_daecores_toml_block_after_a_refresh_was_reviewed_is_refused(wired, capsys):
     import re
 
