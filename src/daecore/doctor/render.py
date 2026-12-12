@@ -498,7 +498,10 @@ def check_lines(
 
 
 def _count_note(check: CheckResult) -> str | None:
-    """The counts shown beneath a check: a problem's, or the folders a passing check cannot list yet."""
+    """Show problems and gaps in coverage even when every test that ran passed."""
+    if check.counts.get('keyword_probe_skipped'):
+        detail = detail_for_counts(check.reason_code, {**check.counts, **check.measures})
+        return ' · '.join(filter(None, (detail, '1 keyword test skipped (no suitable word in the sample)')))
     if check.verdict is DoctorVerdict.PASS and check.reason_code != 'workspace_folders_unlisted':
         return None
     return detail_for_counts(check.reason_code, {**check.counts, **check.measures})

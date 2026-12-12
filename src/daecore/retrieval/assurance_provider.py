@@ -39,6 +39,7 @@ class RetrievalInspection:
     ledger_workspaces: int | None = None
     source_coverage_faults: int | None = None
     functional_probe_faults: int | None = None
+    functional_probes: int | None = None
     publication_faults: int | None = None
     # The generation cannot serve both search lanes under the installed models,
     # so the daemon refuses every content call until it is rebuilt.
@@ -191,18 +192,21 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
             tokens = tuple(unique)[:16]
             break
     if selected is None:
-        return 0, 2
+        # A punctuation-only sample has no keyword to look up. Its vector is still searchable.
+        selected = rows[0]
 
     rowid = int(selected[0])
     from daecore.retrieval.lexical import matching
     from daecore.storage.native import BLOCK_ROWS
 
-    try:
-        masks = dict(matching(lambda: connection, [' '.join(tokens)]))
-        bits = masks.get(rowid // BLOCK_ROWS)
-        lexical_ok = bits is not None and bool(bits[(rowid % BLOCK_ROWS) // 8] & (1 << (rowid % 8)))
-    except SchemaMismatchError:
-        lexical_ok = False
+    lexical_fault = False
+    if tokens:
+        try:
+            masks = dict(matching(lambda: connection, [' '.join(tokens)]))
+            bits = masks.get(rowid // BLOCK_ROWS)
+            lexical_fault = bits is None or not bits[(rowid % BLOCK_ROWS) // 8] & (1 << (rowid % 8))
+        except SchemaMismatchError:
+            lexical_fault = True
 
     from daecore.retrieval.dense import retrieve
     from daecore.retrieval.selection import MEMORY_SCOPE, ChunkSelection
@@ -224,7 +228,7 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
         dense_ok = bool(hits and hits[0][0] == rowid and abs(hits[0][1] - 1.) <= 1e-6)
     except (TypeError, ValueError, SchemaMismatchError):
         dense_ok = False
-    return 2, int(not lexical_ok) + int(not dense_ok)
+    return 1 + bool(tokens), int(lexical_fault) + int(not dense_ok)
 
 
 def inspect_retrieval_generation_full(
@@ -335,6 +339,7 @@ def inspect_retrieval_generation_full(
             ledger_workspaces=ledger_workspaces,
             source_coverage_faults=source_faults,
             functional_probe_faults=functional_faults,
+            functional_probes=functional_probes,
             publication_faults=publication_faults,
             index_faults=index_faults,
         )
@@ -419,6 +424,8 @@ class RetrievalProvider:
         }
         if inspection.index_faults:
             counts["index_faults"] = inspection.index_faults
+        if inspection.functional_probes == 1:
+            counts["keyword_probe_skipped"] = 1
         counts.update(
             (name, value)
             for name, value in optional_counts.items()

@@ -412,6 +412,16 @@ def test_a_choice_or_a_normal_state_names_no_fix(reason):
     assert message_for_reason(reason) != reason.replace('_', ' ').capitalize() + '.'
 
 
+def test_a_passing_search_check_names_the_keyword_test_it_could_not_run():
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.contracts import CheckResult, DoctorVerdict
+    from daecore.doctor.render import check_lines
+
+    check = CheckResult('search', 'Search index', next(iter(AssuranceArea)), DoctorVerdict.PASS,
+                        reason_code='retrieval_generation_verified', counts={'keyword_probe_skipped': 1})
+    assert 'keyword test skipped' in '\n'.join(check_lines(check, width=100, verbose=False, stream=io.StringIO()))
+
+
 def test_a_problem_detail_shows_how_much_the_check_scanned():
     from daecore.assurance.contracts import AssuranceArea
     from daecore.doctor.contracts import CheckResult, DoctorVerdict

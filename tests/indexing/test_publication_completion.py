@@ -127,6 +127,16 @@ def _retrieval_inspection(cfg):
     return inspect_retrieval_generation_full(cfg, master.key)
 
 
+def test_wordless_sample_still_checks_dense_search(tmp_path):
+    root, cfg = _one_workspace(tmp_path)
+    _write_doc(root, "a.md", "a b c d e f g h i j k l m n o p q r s t u v w x y z\n" * 3)
+    _build(cfg)
+    report = _retrieval_inspection(cfg)
+    assert report.chunk_count > 0
+    assert report.functional_probe_faults == 0
+    assert report.functional_probes == 1
+
+
 @pytest.mark.parametrize('damage', ['pending', 'missing_state', 'component'])
 def test_full_inspection_counts_keyword_damage_and_finishes_other_checks(tmp_path, damage):
     _root, cfg = _one_workspace(tmp_path)
