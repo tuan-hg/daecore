@@ -158,11 +158,14 @@ class IndexLinkView:
         eligible, params = self._admission(workspace_id)
         column = ('file_name_key' if kind == 'any_file' else
                   'source_path_key' if case_insensitive else 'source_path')
+        # ORDER BY with a small limit can make SQLite walk every path in spelling
+        # order. Seek the folded path first, then order only its visible spellings.
+        source = 'documents INDEXED BY document_path_case' if kind == 'path' and case_insensitive else 'documents'
         predicate = f'substr({column},-length(?)-1)=?' if kind == 'suffix' else f'{column}=?'
         for name in names:
             values = (name, '/' + name) if kind == 'suffix' else (name,)
             rows = self._conn.execute(
-                f'SELECT {_VISIBLE_COLUMNS} FROM documents WHERE workspace_id=? '
+                f'SELECT {_VISIBLE_COLUMNS} FROM {source} WHERE workspace_id=? '
                 f'AND {predicate} AND {eligible} ORDER BY source_path LIMIT 2',
                 (workspace_id, *values, *params),
             ).fetchall()

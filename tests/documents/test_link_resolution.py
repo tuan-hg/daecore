@@ -446,7 +446,7 @@ def test_document_names_do_not_load_every_file_in_the_folder(index, written, que
     assert len(lookups) == queries and all('LIMIT 2' in sql for sql in lookups), lookups
 
 
-@pytest.mark.parametrize('kind', ['file', 'stem', 'declared'])
+@pytest.mark.parametrize('kind', ['file', 'stem', 'declared', 'path', 'written'])
 def test_name_lookup_work_excludes_unrelated_folders_and_stops_at_ambiguity(tmp_path, kind):
     conn = connections.open_db(tmp_path / 'bounded.db', encryption_key=b'x' * 32)
     chunk_projection.init_schema(conn)
@@ -466,10 +466,16 @@ def test_name_lookup_work_excludes_unrelated_folders_and_stops_at_ambiguity(tmp_
 
         conn.set_progress_handler(tick, 1)
         try:
-            matches = _view(conn).find_documents(
-                'ws-a', 'DOCS', kind, ({'file': 'guide.md', 'stem': 'guide', 'declared': 'topic'}[kind],),
-                case_insensitive=True,
-            )
+            view = _view(conn)
+            if kind == 'written':
+                matches = view.case_matches('ws-a', 'DOCS/guide.md')
+            elif kind == 'path':
+                matches = view.find_documents('ws-a', '', 'path', ('docs/guide.md',), case_insensitive=True)
+            else:
+                matches = view.find_documents(
+                    'ws-a', 'DOCS', kind, ({'file': 'guide.md', 'stem': 'guide', 'declared': 'topic'}[kind],),
+                    case_insensitive=True,
+                )
         finally:
             conn.set_progress_handler(None, 0)
         return [match.path for match in matches], steps
