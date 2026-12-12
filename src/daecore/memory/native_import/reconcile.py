@@ -66,6 +66,12 @@ def _reconcile_native_records(
     positive_paths = {_path_identity(path) for path in reconciliation.positive_removed_paths} - {
         _path_identity(path) for path in returned
     }
+    # A failed file may never have produced a stored record. Its confirmed
+    # deletion still supersedes that file's read error.
+    for path in reconciliation.positive_removed_paths:
+        route = _route_for_record(str(path), sources)
+        if route and route.withdrawal_authoritative and _path_identity(path) in positive_paths:
+            report.file_outcomes.setdefault(path, None)
     blocked_roots = tuple(
         _path_identity(path).rstrip('/') for path in (*blocked_source_paths, *returned)
     )

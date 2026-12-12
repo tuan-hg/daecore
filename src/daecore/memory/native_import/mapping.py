@@ -106,12 +106,12 @@ def _import_file(
     try:
         document = import_markdown.read_import_markdown(raw, item.path)
     except ValueError as exc:
-        report.errors.append(f'{item.path}: {exc}')
+        report.file_error(item.path, str(exc))
         return set(), False
     except InputBudgetExceeded:
         raise
     except Exception as exc:  # noqa: BLE001 - a file the parser cannot read keeps its previous passages
-        report.errors.append(f'{item.path}: could not be read into passages: {exception_text.reason(exc)}')
+        report.file_error(item.path, f'could not be read into passages: {exception_text.reason(exc)}')
         return set(), False
     try:
         packed = import_packer.pack_import(
@@ -123,14 +123,14 @@ def _import_file(
     except InputBudgetExceeded:
         raise
     except Exception as exc:  # noqa: BLE001 - a file the packer cannot read keeps its previous passages
-        report.errors.append(f'{item.path}: could not be read into passages: {exception_text.reason(exc)}')
+        report.file_error(item.path, f'could not be read into passages: {exception_text.reason(exc)}')
         return set(), False
     report.add_stage_ms('parse', (time.perf_counter() - t_parse) * 1000.0)
     if packed.limit is not None:
         if packed.limit.cause == 'file_limit':
             report.skipped.append(SkippedItem(item.path, packed.limit.reason))
         else:
-            report.errors.append(f'{item.path}: {packed.limit.reason}')
+            report.file_error(item.path, packed.limit.reason)
         return set(), False
     chunks = [
         NativeMemoryChunk(
@@ -160,17 +160,15 @@ def _import_file(
                     f'{MAX_MEMORY_CONTENT_BYTES}-byte limit for one memory',
                 ))
             else:
-                report.errors.append(f'{item.path}: {exception_text.reason(exc)}')
+                report.file_error(item.path, exception_text.reason(exc))
             return set(), False
     # Accepting a version replaces the file's passages, so it counts only for bytes still there, an empty file's too.
     try:
         if file_read.read_bounded_regular(item.path, max_bytes=MAX_NATIVE_MEMORY_BYTES, root=source.path) != raw:
-            report.errors.append(
-                f'{item.path}: source changed while it was being parsed; retrying later'
-            )
+            report.file_error(item.path, 'source changed while it was being parsed; retrying later')
             return set(), False
     except OSError as exc:
-        report.errors.append(f'{item.path}: {exception_text.reason(exc)}')
+        report.file_error(item.path, exception_text.reason(exc))
         return set(), False
     t_compare = time.perf_counter()
     # Identity is decided for the WHOLE file before a single passage is written:

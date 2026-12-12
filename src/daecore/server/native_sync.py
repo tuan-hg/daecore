@@ -37,10 +37,9 @@ class NativeSync:
         # The order of the latest-started full sync that recorded. It judged
         # every file, so an import that started before it has nothing newer.
         self._full_sync_order = -1
-        # What sync could not import, each with the order of the import that
-        # found it. A full sync replaces what imports started before it found;
-        # one started after it, even one that finished first, keeps its own.
-        self._failures: tuple[tuple[int, str], ...] = ()
+        # File results by path, other failures by message. Remember a successful
+        # file read until the next full pass so an older failure cannot return.
+        self._failures: dict[Path | str, tuple[int, str | None]] = {}
         self._failures_full_order = -1
 
     def skipped_items(self) -> list[str]:
@@ -52,18 +51,26 @@ class NativeSync:
         """What the latest full sync, and the one-file imports started after it, could not import: the first
         few, each naming its file or source and why, and how many there are."""
         with self._skipped_lock:
-            failures = [text for _order, text in self._failures]
+            failures = [text for _, text in self._failures.values() if text is not None]
         return [_shortened(text) for text in failures[:_FAILURES_SHOWN]], len(failures)
 
-    def _record_failures(self, errors, order: int, *, full: bool) -> None:
-        """A full sync replaces the failures that imports started before it found; any import adds its own."""
-        found = tuple((order, str(error)) for error in errors)
+    def _record_failures(self, errors, order: int, *, full: bool, file_outcomes=None) -> None:
+        """Replace only what this pass judged, in start order even when imports finish out of order."""
+        files = file_outcomes or {}
+        paths = {error: path for path, error in files.items() if error is not None}
+        found = {paths.get(error, error): error for error in errors}
+        if not full:
+            found.update(files)
         with self._skipped_lock:
-            if full and order >= self._failures_full_order:
+            if order <= self._failures_full_order:
+                return
+            if full:
                 self._failures_full_order = order
-                self._failures = _newest_each((*(item for item in self._failures if item[0] > order), *found))
-            elif not full and order > self._failures_full_order:
-                self._failures = _newest_each((*self._failures, *found))
+                self._failures = {key: value for key, value in self._failures.items() if value[0] > order}
+            for key, text in found.items():
+                previous = self._failures.get(key)
+                if previous is None or previous[0] < order:
+                    self._failures[key] = (order, text)
 
     def _record_skips(self, skipped, judged: set[Path] | None, order: int) -> None:
         """Replace the refusals of the files an import judged; ``None`` means every file."""
@@ -73,13 +80,22 @@ class NativeSync:
         with self._skipped_lock:
             files = set(self._skipped) | set(found) | (judged or set())
         # Look at the disk outside the lock, so a slow source never stalls a status read.
-        deleted = {path for path in files if not file_probe.path_exists(path)}
+        deleted, unknown = set(), set()
+        for path in files:
+            try:
+                if not file_probe.path_exists(path):
+                    deleted.add(path)
+            except OSError:
+                # Keep the prior refusal on an inconclusive probe. A second
+                # access error here must not mask the import's own failure.
+                unknown.add(path)
         with self._skipped_lock:
             if order < self._full_sync_order:
                 return
             if judged is None:
                 self._full_sync_order = order
-            for path in (set(self._skipped) if judged is None else judged) | set(found) | deleted:
+            examined = (set(self._skipped) if judged is None else judged) - unknown
+            for path in examined | set(found) | deleted:
                 held = self._skipped.get(path)
                 if held is None or held[0] < order:
                     # A deleted file has nothing left to refuse, and that
@@ -93,6 +109,7 @@ class NativeSync:
         config = self._serving.config()
         t0 = time.perf_counter()
         order = next(self._import_order)
+        one_file = False
         try:
             from datetime import timedelta
             from uuid import uuid4
@@ -134,7 +151,12 @@ class NativeSync:
             stderr_note(
                 f"daecore native-memory-sync: failed for {abs_path} ({e})"
             )
-            self._record_failures((f'{abs_path}: {exception_text.reason(e)}',), order, full=False)
+            # A file event can trigger a whole folder import. Only a failure
+            # confined to that file can be cleared by a later read or deletion.
+            origin = abs_path if one_file else next(
+                (source.path for source in sources if abs_path.is_relative_to(source.path)), abs_path)
+            error = f'{origin}: {exception_text.reason(e)}'
+            self._record_failures((error,), order, full=False, file_outcomes={abs_path: error} if one_file else None)
             watch_events.append_reindex_event({
                 'kind': 'error',
                 'source_path': str(abs_path),
@@ -162,7 +184,7 @@ class NativeSync:
             ),
         }, order)
         retired, not_disconnected = self._retire_sources(report.gone_sources)
-        self._record_failures((*report.errors, *not_disconnected), order, full=False)
+        self._record_failures((*report.errors, *not_disconnected), order, full=False, file_outcomes=report.file_outcomes)
         # A size refusal is permanent until the file changes; retrying cannot help.
         return retired and not (report.errors or report.transient_unavailable_sources)
 
@@ -286,7 +308,8 @@ class NativeSync:
             self._on_pending_removal([item for item in sources if item.path in report.pending_removal_sources])
         retired, not_disconnected = self._retire_sources(report.gone_sources)
         # Published once the pass is over, so what it could not do lands together.
-        self._record_failures((*report.errors, *not_disconnected), order, full=retired is not None)
+        self._record_failures((*report.errors, *not_disconnected), order, full=retired is not None,
+                              file_outcomes=report.file_outcomes)
         synchronized = bool(retired) and not (report.errors or report.transient_unavailable_sources)
         if synchronized and self._on_reconciled is not None:
             self._on_reconciled()
@@ -375,14 +398,6 @@ class NativeSync:
                     break
                 if self._lifecycle_stopping.wait(NATIVE_DISCOVERY_RETRY_SECONDS):
                     return
-
-
-def _newest_each(failures) -> tuple[tuple[int, str], ...]:
-    """Each failure once, with the order of the latest import that found it, so retries do not pile up."""
-    newest: dict[str, int] = {}
-    for order, text in failures:
-        newest[text] = max(order, newest.get(text, order))
-    return tuple((order, text) for text, order in newest.items())
 
 
 def _shortened(text: str) -> str:

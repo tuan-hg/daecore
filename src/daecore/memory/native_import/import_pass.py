@@ -102,6 +102,8 @@ def import_native_memory_sources(
                 import_pass.import_source(consent_key, source_group)
             else:
                 import_pass.refresh_file(consent_key, source_group, file)
+        for item in report.skipped:
+            report.file_outcomes.setdefault(item.path, None)
         return report
     finally:
         if owned_store:
@@ -244,6 +246,7 @@ class _ImportPass:
                         state.seen_record_ids.update(imported)
                         if file_complete:
                             state.read_files[_source_relative_key(source, item)] = item.path
+                            report.file_outcomes[item.path] = None
                         else:
                             # Its earlier mirrors stay either way. Only a
                             # failure that a retry could repair, not a size
@@ -252,9 +255,7 @@ class _ImportPass:
                             if len(report.skipped) == skipped_before:
                                 state.complete = False
                     except Exception as exc:  # noqa: BLE001 - fail-open import surface
-                        report.errors.append(
-                            f'{item.path}: {exception_text.reason(exc)}'
-                        )
+                        report.file_error(item.path, exception_text.reason(exc))
                         state.blocked_paths.add(item.path)
                         state.complete = False
 
@@ -331,7 +332,7 @@ def _report_blocked_files(paths: set[Path], report: NativeImportReport) -> None:
         try:
             blocked_size = blocked_path.stat().st_size
         except OSError as exc:
-            report.errors.append(f'{blocked_path}: {exception_text.reason(exc)}')
+            report.file_error(blocked_path, exception_text.reason(exc))
         else:
             if blocked_size > MAX_NATIVE_MEMORY_BYTES:
                 report.skipped.append(SkippedItem(
@@ -339,4 +340,4 @@ def _report_blocked_files(paths: set[Path], report: NativeImportReport) -> None:
                     f'{blocked_size} bytes is over the {MAX_NATIVE_MEMORY_BYTES}-byte limit for one file',
                 ))
             else:
-                report.errors.append(f'{blocked_path}: source file could not be read safely')
+                report.file_error(blocked_path, 'source file could not be read safely')

@@ -120,6 +120,10 @@ class NativeImportReport:
     # caller to retire.
     gone_sources: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    # A file judged on this pass and its error, or None for a successful read,
+    # a size refusal (reported separately) or a confirmed deletion.
+    # Source-wide failures and unexamined files say nothing about a particular file.
+    file_outcomes: dict[Path, str | None] = field(default_factory=dict)
     # Of the errors, those importing again cannot clear: each names what the user does instead.
     needs_user: list[str] = field(default_factory=list)
     # Telemetry only: files replayed with every chunk byte-unchanged, and the
@@ -130,6 +134,11 @@ class NativeImportReport:
 
     def add_stage_ms(self, stage: str, elapsed_ms: float) -> None:
         self.stage_ms[stage] = self.stage_ms.get(stage, 0.0) + elapsed_ms
+
+    def file_error(self, path: Path, reason: str) -> None:
+        text = f'{path}: {reason}'
+        self.errors.append(text)
+        self.file_outcomes[path] = text
 
     @property
     def changed_records(self) -> int:

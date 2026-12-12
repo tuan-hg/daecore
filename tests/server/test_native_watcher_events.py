@@ -381,6 +381,150 @@ def test_a_file_that_keeps_failing_to_import_counts_once(tmp_path, monkeypatch):
     assert sync.sync_failures() == ([locked], 1)
 
 
+@pytest.mark.parametrize('late_full_result', [False, True])
+def test_one_file_repaired_after_a_full_import_retires_only_its_failure(native_events, monkeypatch, late_full_result):
+    from daecore.sync import reattach
+
+    harness, sources = native_events
+    paths = [native_file(sources[0], name) for name in ('feedback_a.md', 'feedback_b.md')]
+    for path in paths:
+        path.write_bytes(b'invalid\0text')
+    source = native_import.refresh_native_memory_source(sources[0])
+    sync = native_sync.NativeSync(harness.serving, threading.Event())
+    imported, publish = threading.Event(), threading.Event()
+    run_import = reattach.import_native_sources
+
+    def hold_result(*args, **kwargs):
+        report = run_import(*args, **kwargs)
+        if 'mutation_scope' in kwargs:
+            imported.set()
+            assert publish.wait(10)
+        return report
+
+    monkeypatch.setattr(reattach, 'import_native_sources', hold_result)
+    results = []
+    full = threading.Thread(target=lambda: results.append(sync.sync_sources(harness.serving.config(), [source])))
+    full.start()
+    try:
+        assert imported.wait(10)
+        if not late_full_result:
+            publish.set()
+            full.join(10)
+            assert sync.sync_failures()[1] == 2
+        paths[0].write_bytes(b'The first file is readable again.')
+        assert sync.apply_event(paths[0], [source]) is True
+    finally:
+        publish.set()
+        full.join(10)
+    assert results == [False]
+    shown, count = sync.sync_failures()
+    assert count == 1 and len(shown) == 1 and str(paths[1]) in shown[0]
+    paths[1].write_bytes(b'The second file is readable again.')
+    assert sync.apply_event(paths[1], [source]) is True
+    assert sync.sync_failures() == ([], 0)
+
+
+@pytest.mark.parametrize('replacement', ['oversized', 'deleted', 'returned'])
+def test_a_new_file_judgment_supersedes_its_read_error_only(native_events, monkeypatch, replacement):
+    from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES
+    from daecore.sync import reattach
+
+    harness, sources = native_events
+    path = native_file(sources[0])
+    path.write_bytes(b'invalid\0text')
+    source = native_import.refresh_native_memory_source(sources[0])
+    sync = native_sync.NativeSync(harness.serving, threading.Event())
+    run_import = reattach.import_native_sources
+
+    def import_with_another_failure(*args, **kwargs):
+        if replacement == 'returned' and 'mutation_scope' not in kwargs:
+            path.write_bytes(b'back before the import can confirm the deletion')
+        report = run_import(*args, **kwargs)
+        if 'mutation_scope' in kwargs:
+            report.errors.append('another source is not connected')
+        return report
+
+    monkeypatch.setattr(reattach, 'import_native_sources', import_with_another_failure)
+    assert sync.sync_sources(harness.serving.config(), [source]) is False
+    original, count = sync.sync_failures()
+    assert count == 2 and str(path) in original[0]
+    if replacement == 'oversized':
+        path.write_bytes(b'x' * (MAX_NATIVE_MEMORY_BYTES + 1))
+    else:
+        path.unlink()
+    sync.apply_event(path, [source])
+    if replacement == 'returned':
+        assert sync.sync_failures() == (original, 2)
+    else:
+        assert sync.sync_failures() == (['another source is not connected'], 1)
+    assert bool(sync.skipped_items()) == (replacement == 'oversized')
+
+
+def test_deleting_the_trigger_file_cannot_clear_a_failed_folder_import(native_events, monkeypatch):
+    from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES
+
+    harness, sources = native_events
+    trigger = native_file(sources[0], 'feedback_large.md')
+    with trigger.open('r+b') as stream:
+        stream.truncate(MAX_NATIVE_MEMORY_BYTES + 1)
+    native_file(sources[0], 'feedback_other.md')
+    sync = native_sync.NativeSync(harness.serving, threading.Event())
+
+    def unavailable(*_args, **_kwargs):
+        raise RuntimeError('shared tokenizer unavailable')
+
+    with monkeypatch.context() as patch:
+        patch.setattr('daecore.inference.passage_geometry.passage_geometry_for_config', unavailable)
+        # The oversized file triggers a folder pass. Only its sibling needs the tokenizer.
+        sync.apply_event(trigger, sources[:1])
+        shown, count = sync.sync_failures()
+        assert count == 1 and 'shared tokenizer unavailable' in shown[0]
+        trigger.unlink()
+        sync.apply_event(trigger, sources[:1])
+        assert sync.sync_failures() == (shown, 1)
+        # The same failure in another watched root has a separate cause to report.
+        native_file(sources[1])
+        sync.apply_event(sources[1].path, sources[1:])
+        shown, count = sync.sync_failures()
+        assert count == 2
+        assert all(any(str(source.path) in error for error in shown) for source in sources)
+    refreshed = [native_import.refresh_native_memory_source(source) for source in sources]
+    assert sync.sync_sources(harness.serving.config(), refreshed)
+    assert sync.sync_failures() == ([], 0)
+
+
+def test_a_file_still_inaccessible_when_reporting_preserves_its_refusal_and_reports_the_error(native_events, monkeypatch):
+    from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES
+
+    harness, sources = native_events
+    path = native_file(sources[0])
+    path.write_bytes(b'x' * (MAX_NATIVE_MEMORY_BYTES + 1))
+    source = native_import.refresh_native_memory_source(sources[0])
+    assert source.blocked_files == (path,)
+    sync = native_sync.NativeSync(harness.serving, threading.Event())
+    config = harness.serving.config()
+    assert sync.sync_sources(config, [source]) is True
+    refusal = sync.skipped_items()
+    assert len(refusal) == 1 and str(path) in refusal[0]
+    stat = Path.stat
+
+    def denied(target, *args, **kwargs):
+        if target == path:
+            raise PermissionError('permission denied')
+        return stat(target, *args, **kwargs)
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr(Path, 'stat', denied)
+        assert sync.sync_sources(config, [source]) is False
+        shown, count = sync.sync_failures()
+        assert count == 1 and str(path) in shown[0] and 'permission denied' in shown[0]
+        assert sync.skipped_items() == refusal
+    path.unlink()
+    sync.apply_event(path, [source])
+    assert sync.sync_failures() == ([], 0)
+    assert sync.skipped_items() == []
+
+
 def test_health_counts_every_sync_failure_and_keeps_the_file_and_reason_of_each_it_shows(tmp_path, monkeypatch):
     notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
     deep = 'x' * 400
