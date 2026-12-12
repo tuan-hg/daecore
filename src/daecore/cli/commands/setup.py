@@ -155,12 +155,14 @@ def _uninstall_flow(system_home, *, dry_run: bool, purge: bool):
 
 def _render_uninstall_lifecycle(args):
     """Run the already-admitted uninstall handler with one visible lifecycle."""
+    from contextlib import ExitStack
 
     from daecore.paths import home
 
     with _uninstall_flow(home(), dry_run=bool(getattr(args, 'dry_run', False)),
                          purge=bool(getattr(args, 'purge', False))) as flow:
-        rc = _cmd_uninstall(args, flow=flow)
+        with ExitStack() as home_pin:
+            rc = _cmd_uninstall(args, flow=flow, home_pin=home_pin)
         if not flow.finished:
             flow.finish(
                 'complete' if rc == 0 else 'failed',
@@ -169,7 +171,7 @@ def _render_uninstall_lifecycle(args):
         return rc
 
 
-def _cmd_uninstall(args, *, flow):
+def _cmd_uninstall(args, *, flow, home_pin):
     """Remove the entire Daecore system, preserving only the orphaned memory bundle.
 
     Default: stops the daemon, unwires host integration, and reduces
@@ -282,6 +284,7 @@ def _cmd_uninstall(args, *, flow):
         frozen_system_home_safety = freeze_home_safety(
             system_home,
             include_stores=purge,
+            home_pin=home_pin,
         )
     except OSError as exc:
         return _refused(flow, [('Home check', f'could not record which files are there: {term.reason(exc)}')])

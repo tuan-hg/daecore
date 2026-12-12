@@ -35,7 +35,9 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -757,18 +759,36 @@ class HomeSafetyProof:
 
     target: Path
     resolved_target: Path
-    target_identity: tuple[int, int, int, int] | None
+    target_identity: tuple[int, ...] | None
     includes_stores: bool
     store_identities: tuple[tuple[str, Path, tuple[int, int, int, int]], ...]
 
 
 def _filesystem_identity(path: Path) -> tuple[int, int, int, int]:
-    stat = path.stat(follow_symlinks=False)
-    return (stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mode)
+    info = path.stat(follow_symlinks=False)
+    return (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mode)
+
+
+def _home_identity(path: Path, pin: ExitStack | None) -> tuple[int, ...]:
+    # On POSIX a child coming or going changes its parent's ctime. Hold
+    # the approved directory open so its inode cannot be reused, then
+    # compare the current path under the removal lock. Links and purge
+    # store entries keep their separate, stricter change checks.
+    if os.name == 'nt' or _is_fs_link(path):
+        return _filesystem_identity(path)
+    if pin is not None:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        pin.callback(os.close, fd)
+        info = os.fstat(fd)
+    else:
+        info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise NotADirectoryError(str(path))
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid)
 
 
 def freeze_home_safety(
-    target: Path, *, include_stores: bool = False,
+    target: Path, *, include_stores: bool = False, home_pin: ExitStack | None = None,
 ) -> HomeSafetyProof:
     """Capture the path identities that one approved destructive plan owns."""
     from daecore.paths import memory_store_dirs
@@ -776,7 +796,7 @@ def freeze_home_safety(
     target = Path(target)
     exists = file_probe.path_exists(target) or _is_fs_link(target)
     resolved = target.resolve(strict=False)
-    target_identity = _filesystem_identity(target) if exists else None
+    target_identity = _home_identity(target, home_pin) if exists else None
     stores: list[tuple[str, Path, tuple[int, int, int, int]]] = []
     if exists and include_stores:
         for store in sorted(memory_store_dirs(target)):

@@ -591,8 +591,48 @@ def test_cmd_uninstall_prompt_window_change_refuses_before_daemon_stop(
     assert 'daecore' in json.loads(mcp.read_text(encoding='utf-8'))['mcpServers']
 
 
+def test_uninstall_accepts_temporary_activity_in_the_approved_home(fake_home, monkeypatch):
+    from daecore.approval import ApprovalDecision, ApprovalStatus
+
+    _seed_install(fake_home)
+    system_home = fake_home / '.daecore'
+    store = system_home / 'projects' / 'default' / 'store.enc'
+    original = store.read_bytes()
+
+    def approve(**_kwargs):
+        # A running service can replace its state files before the removal lock is held.
+        temporary = system_home / 'daemon.pid.tmp'
+        temporary.write_bytes(b'pending')
+        temporary.unlink()
+        return ApprovalDecision(ApprovalStatus.APPROVED, 'test approval')
+
+    monkeypatch.setattr('daecore.approval.approve_binary', approve)
+    _never_stop_daemon(monkeypatch, stopped=True)
+    assert cmd_uninstall(_uninstall_args(yes=False)) == exit_codes.OK
+    assert store.read_bytes() == original
+    assert (system_home / 'orphaned.json').is_file()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX directory permissions')
+def test_uninstall_still_refuses_a_change_to_home_permissions(fake_home, monkeypatch, capsys):
+    from daecore.approval import ApprovalDecision, ApprovalStatus
+
+    _seed_install(fake_home)
+    system_home = fake_home / '.daecore'
+
+    def approve(**_kwargs):
+        system_home.chmod((system_home.stat().st_mode & 0o777) ^ 0o010)
+        return ApprovalDecision(ApprovalStatus.APPROVED, 'test approval')
+
+    monkeypatch.setattr('daecore.approval.approve_binary', approve)
+    _never_stop_daemon(monkeypatch)
+    assert cmd_uninstall(_uninstall_args(yes=False)) == exit_codes.FAILED
+    assert 'Approved uninstall home is stale' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('has_marker', [False, True])
 def test_cmd_uninstall_home_swap_refuses_before_daemon_stop_or_host_unwiring(
-    fake_home, monkeypatch,
+    fake_home, monkeypatch, has_marker, capsys,
 ):
     from daecore.approval import ApprovalDecision, ApprovalStatus
 
@@ -603,6 +643,8 @@ def test_cmd_uninstall_home_swap_refuses_before_daemon_stop_or_host_unwiring(
     def approve(**_kwargs):
         system_home.rename(original_home)
         system_home.mkdir()
+        if has_marker:
+            (system_home / 'daemon_events.jsonl').touch()
         (system_home / 'operator-owned.txt').write_text('keep', encoding='utf-8')
         return ApprovalDecision(ApprovalStatus.APPROVED, 'test approval')
 
@@ -614,6 +656,7 @@ def test_cmd_uninstall_home_swap_refuses_before_daemon_stop_or_host_unwiring(
     rc = cmd_uninstall(_uninstall_args(yes=False))
 
     assert rc == exit_codes.FAILED
+    assert 'Approved uninstall home is stale' in capsys.readouterr().err
     assert stopped == []
     assert (system_home / 'operator-owned.txt').read_text(encoding='utf-8') == 'keep'
     assert 'daecore' in json.loads(

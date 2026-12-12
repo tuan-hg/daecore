@@ -18,6 +18,7 @@ a breaking change can ship in any of them and is listed first, under Breaking.
 - After an uninstall, `daecore setup --accelerator` now asks you to run `daecore setup` before changing devices.
 - If you reinstall in a different folder, setup now points you back to the folder where uninstall kept your memories. It stops if it cannot read the recovery record.
 - Setup and uninstall keep unrelated edits to agent settings and stop if you changed the Daecore entry after review, even when uninstall resumes. Files with duplicate JSON keys or invalid TOML stay untouched.
+- On macOS and Linux, `daecore uninstall` no longer mistakes temporary file activity for a replacement of your Daecore folder.
 - `daecore setup --check` now inspects agent connections without resuming interrupted maintenance.
 - `daecore update` no longer times out waiting for sync to pause when Claude Code or Codex saves a memory file during the update.
 
