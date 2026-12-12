@@ -22,7 +22,7 @@ from pathlib import Path
 import psutil
 
 from daecore._exclusive_lock import ExecutionQueueLockError, lock_contended, lock_operations
-from daecore.lifecycle_gate import process_start_mark
+from daecore.lifecycle_gate import process_owner_alive, process_start_mark
 
 _SLOT_BYTES = 512 * 1024
 _HEADER = struct.Struct('<QII')
@@ -127,13 +127,8 @@ class ExecutionState:
     def _alive(self, identity):
         if identity == self.identity:
             return True
-        try:
-            process = psutil.Process(identity[0])
-            return process_start_mark(process) == identity[1] and process.status() != psutil.STATUS_ZOMBIE
-        except psutil.NoSuchProcess:
-            return False
-        except psutil.AccessDenied:
-            return True  # Unobservable is not permission to discard an owner.
+        # Unobservable is not permission to discard an owner.
+        return process_owner_alive(identity[0], identity[1]) is not False
 
     @contextmanager
     def _locked(self, *, deadline=None, on_wait=None):

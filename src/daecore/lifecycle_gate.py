@@ -155,6 +155,19 @@ def process_start_mark(process):
     return token
 
 
+def process_owner_alive(pid: int, start: str | float) -> bool | None:
+    """Check one recorded process incarnation. None means the owner cannot be verified."""
+    import psutil
+
+    try:
+        process = psutil.Process(pid)
+        return process_start_mark(process) == start and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.AccessDenied:
+        return None
+
+
 def process_start_identity(pid: int) -> str | None:
     """Return a PID-reuse-resistant process-start token when observable."""
     if not isinstance(pid, int) or pid <= 0:

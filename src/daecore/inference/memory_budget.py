@@ -165,20 +165,14 @@ class MemoryBudget:
         return self.probe(provider) if self.probe is not None else device_memory(provider, max_age_seconds=0)
 
     def _prune(self, state, now, identity):
-        from daecore.lifecycle_gate import process_start_mark
+        from daecore.lifecycle_gate import process_owner_alive
 
         alive = {tuple(identity): True}
         for key, device in list(state['devices'].items()):
             for owner, row in list(device['owners'].items()):
                 person = tuple(row['identity'])
                 if person not in alive:
-                    try:
-                        process = psutil.Process(person[0])
-                        alive[person] = process_start_mark(process) == person[1] and process.status() != psutil.STATUS_ZOMBIE
-                    except psutil.NoSuchProcess:
-                        alive[person] = False
-                    except psutil.AccessDenied:
-                        alive[person] = None
+                    alive[person] = process_owner_alive(person[0], person[1])
                 if alive[person] is False:
                     del device['owners'][owner]
                 elif alive[person] is None:
@@ -197,13 +191,7 @@ class MemoryBudget:
         for key, row in list(state['estimates'].items()):
             person = tuple(row['identity'])
             if person not in alive:
-                try:
-                    process = psutil.Process(person[0])
-                    alive[person] = process_start_mark(process) == person[1] and process.status() != psutil.STATUS_ZOMBIE
-                except psutil.NoSuchProcess:
-                    alive[person] = False
-                except psutil.AccessDenied:
-                    alive[person] = True
+                alive[person] = process_owner_alive(person[0], person[1])
             if alive[person] is False:
                 del state['estimates'][key]
         while len(state['estimates']) > _MAX_ESTIMATES:
