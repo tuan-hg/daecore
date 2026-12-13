@@ -99,6 +99,16 @@ def observe_recall(url, credential, tool, arguments, *, timeout):
         seen['evidence'] = [item['content'] for item in packet.get('items', ()) if item['id'] == record_id]
     refused = ask(url, credential, 'remember', {'content': 'not during an update'}, timeout=timeout)
     seen['write_refused'] = 'updating' in refused.get('error', {}).get('message', '')
+    if sys.argv[2:] == ['mutate-index']:
+        # Simulate a defect in the updater itself, outside the blocked tool.
+        from contextlib import closing
+        from daecore.storage.index import connections, metadata
+        from daecore.storage.index.generations import capture_generation_snapshot
+
+        path = capture_generation_snapshot(config.index_path).path
+        with closing(connections.open_db(path)) as writer:
+            metadata.set_meta(writer, 'proof_sample', 'changed')
+            writer.commit()
     return served
 
 
@@ -109,10 +119,22 @@ with operation_scope('daecore.internal.runtime.update', initiator=Initiator.INTE
         operation_journal_kind='runtime-update-v1', operation_journal_id='proof-drill')
     try:
         owner.mark_cutover()
+        from daecore import sqlite_identity
+
+        digest = sqlite_identity.semantic_database_digest
+        scans = []
+        def counted(conn, **kwargs):
+            if 'shared_payloads' in kwargs.get('exclude_tables', ()):
+                scans.append(1)
+            return digest(conn, **kwargs)
+        sqlite_identity.semantic_database_digest = counted
         try:
             update_proof.prove(config, Journal())
         except update_proof.ProofFailed as exc:
             seen['failed'] = str(exc)
+        finally:
+            sqlite_identity.semantic_database_digest = digest
+        seen['index_scans'] = len(scans)
         events = map(json.loads, (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines())
         steps = [row['step'] for row in events
                  if row['kind'] == 'update.step_duration' and row['update_id'] == 'proof-drill']
@@ -139,10 +161,19 @@ def test_a_real_process_serves_under_the_fence_and_leaves_nothing(tmp_path, befo
         'returned': 1,
         'evidence': [DECISION],
         'write_refused': True,
+        'index_scans': 1,
         'state': {'proof_process': None, 'proof': {'searched': True}},
         'steps': ['proof_identity_before', 'proof_serving', 'proof_recall', 'proof_identity_after'],
         'left_behind': ['state.json'],
     }
+
+
+def test_a_real_search_cannot_pass_after_an_index_change(tmp_path):
+    evidence = result(run_driver(_DRIVER, tmp_path / 'home', 'mutate-index', timeout=120, starts_service=True))
+    assert evidence['served'] and evidence['write_refused']
+    assert evidence['failed'] == 'the real search changed stored data'
+    assert evidence['index_scans'] == 2
+    assert 'proof' not in evidence['state']
 
 
 def test_a_process_that_will_not_serve_fails_the_proof(tmp_path):

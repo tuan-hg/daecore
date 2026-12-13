@@ -85,9 +85,13 @@ def prove(config, journal) -> None:
         term.step('skip', 'Real search', detail=f'{reason}, so no real search ran', stream=sys.stdout)
         journal.record(proof={'searched': False, 'reason': reason})
         return
-    # Each identity reads the whole store and index; the steps show what that costs beside the search.
+    from daecore.daemon.maintenance.identity import IndexProof
+
+    # Only these two reads share evidence. Both open and validate the
+    # encrypted index. A recovery attempt starts with no prior evidence.
+    index_proof = IndexProof()
     with measure_update_step('proof_identity_before', update_id=journal.id):
-        before = _fingerprint(config)
+        before = _fingerprint(config, index_proof)
     with tempfile.TemporaryFile() as errors:
         child = _start(journal.directory, errors)
         try:
@@ -107,7 +111,7 @@ def prove(config, journal) -> None:
             _forget_credential(journal.directory)
     crashpoint('update-proof-finished')
     with measure_update_step('proof_identity_after', update_id=journal.id):
-        after = _fingerprint(config)
+        after = _fingerprint(config, index_proof)
     if after != before:
         raise ProofFailed('the real search changed stored data')
     journal.record(proof={'searched': True}, proof_process=None)
@@ -170,12 +174,12 @@ def recall_failure(reply: dict) -> str | None:
     return f'the prepared installation could not search: {", ".join(lost)}' if lost else None
 
 
-def _fingerprint(config) -> tuple:
+def _fingerprint(config, index_proof) -> tuple:
     from daecore.daemon.maintenance.identity import capture_held_identity, raw_family_sha256
     from daecore.daemon.maintenance.verification import installation_identity_sha256
     from daecore.observability import usage
 
-    identity, store = capture_held_identity(config)
+    identity, store = capture_held_identity(config, proof=index_proof)
     return (
         installation_identity_sha256(identity),
         None if store is None else store.identity['whole_sha256'],

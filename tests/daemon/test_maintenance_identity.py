@@ -192,3 +192,117 @@ def test_index_snapshot_binds_pointer_generation_rows_and_watermark(
     assert snapshot.source_indexed_at_micro == "1784300000.25"
     assert len(snapshot.index_pointer_sha256 or "") == 64
     assert len(snapshot.index_semantic_sha256 or "") == 64
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+@pytest.mark.parametrize('change', [
+    'none', 'database', 'wal', 'key unavailable', 'hash unavailable', 'changed during hash', 'changed after read',
+])
+def test_only_an_unchanged_standalone_index_can_share_its_digest(tmp_path, monkeypatch, change):
+    import os
+    from contextlib import closing, contextmanager
+
+    from daecore import sqlite_identity
+    from daecore.daemon.maintenance.verification import installation_identity_sha256
+    from daecore.storage.index import key as index_key
+
+    monkeypatch.setattr(index_key, 'resolve_index_key', lambda **_kwargs: TEST_KEY)
+    base = tmp_path / 'index.db'
+    path = tmp_path / 'index.db.gen-0001'
+    with closing(connections.open_db(path, encryption_key=TEST_KEY)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=4)
+        metadata.set_meta(conn, 'proof_sample', 'old')
+        conn.commit()
+    commit_generation(base, path, encryption_key=TEST_KEY)
+    proof = identity_module.IndexProof()
+    config = SimpleNamespace(index_path=base, memory_root=tmp_path / 'memory', registry_signature='c' * 16)
+
+    def capture(*, proof=None):
+        current, _ = capture_held_identity(config, proof=proof)
+        assert current.index_chunk_count == 0 and current.index_generation == 1
+        assert current.index_schema_version not in ('locked', 'unreadable')
+        return installation_identity_sha256(current)
+
+    before = path.stat()
+    original = capture()
+    calls = []
+
+    def observe(name):
+        run = getattr(sqlite_identity, name)
+
+        def counted(*args, **kwargs):
+            calls.append(name)
+            return run(*args, **kwargs)
+
+        monkeypatch.setattr(sqlite_identity, name, counted)
+
+    observe('semantic_database_digest')
+    observe('require_database_integrity')
+    assert capture(proof=proof) == original
+    if change == 'key unavailable':
+        from daecore.security.key_material import KeyMaterialUnavailableError
+
+        def locked(**_kwargs):
+            raise KeyMaterialUnavailableError('cannot deliver the key')
+
+        monkeypatch.setattr(index_key, 'resolve_index_key', locked)
+        denied, _ = capture_held_identity(config, proof=proof)
+        assert denied.index_schema_version == 'locked'
+        assert installation_identity_sha256(denied) != original
+        return
+
+    writer = None
+    try:
+        if change in ('database', 'wal'):
+            writer = connections.open_db(path, encryption_key=TEST_KEY)
+            metadata.set_meta(writer, 'proof_sample', 'new')
+            writer.commit()
+            if change == 'database':
+                writer.close()
+                writer = None
+                assert path.stat().st_size == before.st_size
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            else:
+                assert Path(str(path) + '-wal').stat().st_size
+        elif change in ('hash unavailable', 'changed during hash'):
+            def unstable(stream, algorithm):
+                assert Path(stream.name) == path
+                if change == 'hash unavailable':
+                    raise PermissionError('cannot hash this file')
+                result = hashlib.file_digest(stream, algorithm)
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 10**9))
+                return result
+
+            monkeypatch.setattr(identity_module, 'hashlib', SimpleNamespace(
+                file_digest=unstable, sha256=hashlib.sha256,
+            ))
+        elif change == 'changed after read':
+            snapshot = sqlite_identity.read_snapshot
+
+            @contextmanager
+            def change_after_read(reader):
+                with snapshot(reader):
+                    yield reader
+                # The integrity check also joins the snapshot. Wait for the
+                # outer transaction to end before changing the file once.
+                if reader.in_transaction:
+                    return
+                monkeypatch.setattr(sqlite_identity, 'read_snapshot', snapshot)
+                with closing(connections.open_db(path, encryption_key=TEST_KEY)) as update:
+                    metadata.set_meta(update, 'proof_sample', 'new')
+                    update.commit()
+
+            monkeypatch.setattr(sqlite_identity, 'read_snapshot', change_after_read)
+
+        observed = capture(proof=proof)
+        assert calls.count('require_database_integrity') == (3 if change == 'changed after read' else 2)
+        assert calls.count('semantic_database_digest') == (1 if change == 'none' else 2)
+        assert observed == capture()
+        assert (observed != original) == (change in ('database', 'wal', 'changed after read'))
+        # A separate proof must start with a full read on the same file.
+        calls.clear()
+        assert capture(proof=identity_module.IndexProof()) == observed
+        assert calls.count('semantic_database_digest') == 1
+    finally:
+        if writer is not None:
+            writer.close()

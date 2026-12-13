@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -223,8 +225,72 @@ def _read_index_meta(conn: Any, key: str) -> str | None:
     return None if row is None else str(row[0])
 
 
-def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
+def _standalone_stamp(path: Path) -> tuple[int, int, int, int] | None:
+    """Reject uncertain files and any database whose latest pages may be in a journal."""
+    from daecore.file_read import regular_file_stamp
+
+    try:
+        for suffix in ('-wal', '-journal'):
+            info = file_probe.path_stat(Path(str(path) + suffix), follow_symlinks=False)
+            if info is not None and (not stat.S_ISREG(info.st_mode) or info.st_size
+                                     or getattr(info, 'st_file_attributes', 0) & 0x400):
+                return None
+        info = path.lstat()
+        if (stat.S_ISREG(info.st_mode) and info.st_size and info.st_ino
+                and not getattr(info, 'st_file_attributes', 0) & 0x400):
+            return regular_file_stamp(info)
+    except OSError:
+        pass  # Only the extra evidence is unavailable. The ordinary SQL read still decides.
+    return None
+
+
+@dataclass(frozen=True)
+class _IndexBytes:
+    path: Path
+    pointer_sha256: str
+    stamp: tuple[int, int, int, int]
+    database_sha256: str
+
+
+def _index_bytes(path, pointer_sha256, stamp, streams: ExitStack) -> _IndexBytes | None:
+    """Hash inside the pinned SQL read. Close the stream only after SQLite
+    is done, since closing a second descriptor can release its locks on Unix.
+    """
+    from daecore.file_read import regular_file_stamp
+
+    if stamp is None or _standalone_stamp(path) != stamp:
+        return None
+    try:
+        stream = streams.enter_context(path.open('rb'))
+        if regular_file_stamp(os.fstat(stream.fileno())) != stamp:
+            return None
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if regular_file_stamp(os.fstat(stream.fileno())) == stamp and _standalone_stamp(path) == stamp:
+            return _IndexBytes(path, pointer_sha256, stamp, digest)
+    except OSError:
+        pass  # A failed optional hash falls back to the ordinary row digest.
+    return None
+
+
+class IndexProof:
+    """One fenced search can use its first index digest for its second read."""
+
+    def __init__(self) -> None:
+        self._first: tuple[_IndexBytes, str] | None = None
+
+    def previous(self, evidence: _IndexBytes | None) -> str | None:
+        if evidence is not None and self._first is not None and self._first[0] == evidence:
+            return self._first[1]
+        return None
+
+    def remember(self, evidence: _IndexBytes, digest: str) -> None:
+        if self._first is None:
+            self._first = evidence, digest
+
+
+def _capture_index_identity(index_path: Path, *, proof: IndexProof | None = None) -> IndexIdentitySnapshot:
     from daecore.sqlite_identity import (
+        read_snapshot,
         require_database_integrity,
         semantic_database_digest,
     )
@@ -248,10 +314,13 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
         return IndexIdentitySnapshot(-1, None, None, None, None, 0, None)
     pointer = pointer_path(index_path)
     pointer_sha256 = _sha256_file(pointer)
+    stamp = _standalone_stamp(snapshot.path) if proof else None
     try:
-        conn = connections.open_db_readonly(snapshot.path, allow_wal=True)
-        try:
-            conn.execute("BEGIN")
+        with (
+            ExitStack() as streams,
+            closing(connections.open_db_readonly(snapshot.path, allow_wal=True)) as conn,
+            read_snapshot(conn),
+        ):
             require_database_integrity(conn)
             schema_version = _read_index_meta(conn, "schema_version")
             config_hash = _read_index_meta(conn, "config_hash")
@@ -262,14 +331,11 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
             # Payload hashes belong to the semantic snapshot. Root leases,
             # descriptor locations and reclaimable work do not: a restored
             # snapshot earns independent protection for the same exact bytes.
-            semantic_sha256 = semantic_database_digest(
+            evidence = _index_bytes(snapshot.path, pointer_sha256, stamp, streams) if proof else None
+            previous = proof.previous(evidence) if proof else None
+            semantic_sha256 = previous or semantic_database_digest(
                 conn, exclude_tables=('shared_payloads', 'payload_withdrawals'),
             )
-        finally:
-            try:
-                conn.rollback()
-            finally:
-                conn.close()
     except Exception as exc:
         if generation_token(index_path) == snapshot.token:
             from daecore.security.key_material import (
@@ -303,6 +369,12 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
         raise MaintenanceIdentityError(
             "serving index pointer changed during maintenance identity capture"
         )
+    if proof and evidence is not None:
+        if _standalone_stamp(snapshot.path) == evidence.stamp:
+            proof.remember(evidence, semantic_sha256)
+        elif previous is not None:
+            # The evidence became uncertain during close. Retry once without reuse.
+            return _capture_index_identity(index_path)
     return IndexIdentitySnapshot(
         generation=snapshot.generation,
         pointer_sha256=pointer_sha256,
@@ -314,7 +386,7 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
     )
 
 
-def capture_held_identity(config: Any) -> tuple[InstallationIdentity, StoreRead | None]:
+def capture_held_identity(config: Any, *, proof: IndexProof | None = None) -> tuple[InstallationIdentity, StoreRead | None]:
     """Capture the identity, with the store read behind it for a caller holding the store.
 
     There is no read when the identity rests on none: an absent store, or the
@@ -323,7 +395,7 @@ def capture_held_identity(config: Any) -> tuple[InstallationIdentity, StoreRead 
     store = _capture_store_identity(config)
     index_path = getattr(config, "index_path", None)
     index = (
-        _capture_index_identity(Path(index_path))
+        _capture_index_identity(Path(index_path), proof=proof)
         if index_path is not None
         else IndexIdentitySnapshot(-1, None, None, None, None, 0, None)
     )
@@ -393,6 +465,7 @@ def frozen_read_sources(config: Any) -> dict[str, object]:
 
 __all__ = [
     "IndexIdentitySnapshot",
+    "IndexProof",
     "MaintenanceIdentityError",
     "StoreIdentitySnapshot",
     "capture_held_identity",
