@@ -61,6 +61,38 @@ def test_creation_reuses_source_metadata_and_reads_the_destination_once(tmp_path
     assert not list(result.path.rglob('*-wal')) and not list(result.path.rglob('*-shm'))
 
 
+def test_update_checkpoint_accounts_for_each_part_of_a_real_copy(tmp_path, monkeypatch):
+    from itertools import count
+    from types import SimpleNamespace
+
+    from daecore import stage_timings
+    from daecore.daemon.maintenance import events
+
+    owner = _prepared(tmp_path / 'home')
+    observed = {}
+
+    def collect(kind, *, step, duration_ms, update_id):
+        assert kind == 'update.step_duration' and update_id == 'trial'
+        assert step not in observed
+        observed[step] = duration_ms
+
+    monkeypatch.setattr(events, 'emit_maintenance_event', collect)
+    # Count timing boundaries deterministically without depending on machine speed.
+    ticks = count()
+    timer = SimpleNamespace(perf_counter=lambda: next(ticks))
+    monkeypatch.setattr(events, 'time', timer)
+    monkeypatch.setattr(stage_timings, 'time', timer)
+    with events.measure_update_step('checkpoint', update_id='trial'):
+        result = owner.ensure_pre_mutation()
+    assert result.record_count == 1
+    total = observed.pop('checkpoint')
+    assert set(observed) == {'checkpoint_copy', 'checkpoint_database', 'checkpoint_pages',
+                             'checkpoint_digests', 'checkpoint_ledger', 'checkpoint_other'}
+    assert all(duration > 0 for duration in observed.values())
+    assert sum(observed.values()) == total
+    assert stage_timings.current_timings() is None
+
+
 def _count_ledger_proofs(monkeypatch) -> list[str]:
     from daecore.assurance.ledger import AssuranceLedger
 

@@ -37,9 +37,38 @@ def test_update_records_the_fenced_checkpoint_cutover_and_reopen_intervals(reque
     # Cutover stops the paused old daemon and the reader is enrolled before data work: both are timed.
     assert {'checkpoint', 'preimage', 'preimage_digest', 'cutover', 'hardware', 'reader', 'data', 'activation',
             'verification'} <= {row['step'] for row in steps}
+    details = {row['step']: row['duration_ms'] for row in steps if row['step'].startswith('checkpoint_')}
+    assert set(details) == {'checkpoint_copy', 'checkpoint_pages', 'checkpoint_database',
+                            'checkpoint_digests', 'checkpoint_ledger', 'checkpoint_other'}
+    total, = [row['duration_ms'] for row in steps if row['step'] == 'checkpoint']
+    assert sum(details.values()) == pytest.approx(total)
     for row in steps:
         assert row['update_id'] == item.payload['id'] and row['duration_ms'] >= 0
         assert validate_event_record('daemon_events', row, file='daemon_events.jsonl') == []
+
+
+def test_failed_checkpoint_reports_only_work_so_far_and_restores_outer_timings(monkeypatch):
+    from types import SimpleNamespace
+
+    from daecore import stage_timings
+    from daecore.daemon.maintenance import events
+
+    recorded = []
+    monkeypatch.setattr(events, 'emit_maintenance_event', lambda kind, **row: recorded.append(row))
+    clock = iter([0., 1., 2., 4., 6., 7.])
+    timer = SimpleNamespace(perf_counter=lambda: next(clock))
+    monkeypatch.setattr(events, 'time', timer)
+    monkeypatch.setattr(stage_timings, 'time', timer)
+    outer = stage_timings.CallTimings(0.)
+    with stage_timings.bind_timings(outer):
+        with pytest.raises(OSError, match='copy failed'), events.measure_update_step('checkpoint', update_id='one'):
+            with stage_timings.stage('copy'), stage_timings.stage('digests'):
+                raise OSError('copy failed')
+        assert stage_timings.current_timings() is outer
+    assert {row['step']: row['duration_ms'] for row in recorded} == {
+        'checkpoint': 7000., 'checkpoint_copy': 3000., 'checkpoint_digests': 2000., 'checkpoint_other': 2000.,
+        'checkpoint_ledger': 0., 'checkpoint_pages': 0., 'checkpoint_database': 0.,
+    }
 
 
 @pytest.mark.parametrize('failed', [False, True])

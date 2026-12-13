@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any
+
+from daecore.stage_timings import CHECKPOINT_STAGES, CallTimings, bind_timings
 
 
 def emit_maintenance_event(kind: str, level: str = "info", **fields: Any) -> None:
@@ -51,13 +53,23 @@ def measure_update_step(step: str, *, update_id: str):
     """Time one step inside an update phase, to show where update time goes.
     Steps never feed the retry estimate, which counts whole phases only."""
     started = time.perf_counter()
+    details = CallTimings(started, CHECKPOINT_STAGES) if step == 'checkpoint' else None
     try:
-        yield
+        with bind_timings(details) if details else nullcontext():
+            yield
     finally:
+        ended = time.perf_counter()
         emit_maintenance_event(
             'update.step_duration', step=step,
-            duration_ms=max(0.0, (time.perf_counter() - started) * 1000), update_id=update_id,
+            duration_ms=max(0.0, (ended - started) * 1000), update_id=update_id,
         )
+        if details:
+            # These exclusive parts sum to the checkpoint, including on failure.
+            for field, duration in details.snapshot(ended).items():
+                emit_maintenance_event(
+                    'update.step_duration', step=f"checkpoint_{field.removesuffix('_ms')}",
+                    duration_ms=duration, update_id=update_id,
+                )
 
 
 def measured_update_retry_seconds(events, result, *, elapsed_sec: float = 0.0) -> int | None:

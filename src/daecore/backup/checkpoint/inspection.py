@@ -22,6 +22,7 @@ from daecore.sqlite_identity import (
     semantic_database_digest,
     update_with_rowset,
 )
+from daecore.stage_timings import stage
 from daecore.storage.database import open_encrypted_db, verify_page_integrity
 from daecore.storage.encrypted_meta_schema import validate_encrypted_meta_schema
 
@@ -142,17 +143,21 @@ def inspect_meta(path: Path, master_key: bytes) -> _MetaIdentity:
     lock = threading.RLock()
     try:
         conn.execute('BEGIN')
-        validate_encrypted_meta_schema(conn)
-        require_database_integrity(conn)
-        if not verify_page_integrity(conn):
-            raise CheckpointError("live meta-store cipher integrity failed")
+        with stage('database'):
+            validate_encrypted_meta_schema(conn)
+            require_database_integrity(conn)
+        with stage('pages'):
+            if not verify_page_integrity(conn):
+                raise CheckpointError("live meta-store cipher integrity failed")
         ledger = AssuranceLedger(lambda: conn, lock)
         # One pass proves the chain, the heartbeat journal and the projection
         # replay; the separate integrity check would only repeat the first two.
-        head, projection_digest, _events = ledger.verify_projection_consistency_boundary()
-        del _events
-        semantic_digest = semantic_database_digest(conn)
-        change_digest, governed_count = _meta_change_identity(conn)
+        with stage('ledger'):
+            head, projection_digest, _events = ledger.verify_projection_consistency_boundary()
+            del _events
+        with stage('digests'):
+            semantic_digest = semantic_database_digest(conn)
+            change_digest, governed_count = _meta_change_identity(conn)
         row = conn.execute(
             "SELECT value FROM daecore_meta WHERE key='encrypted_meta_schema_version'"
         ).fetchone()
@@ -200,8 +205,9 @@ def inspect_project(path: Path, project_id: str, master_key: bytes) -> _ProjectI
     )
     from daecore.security.key_material import derive_project_key
 
-    with open_store_snapshot(path, derive_project_key(master_key, project_id)) as conn:
-        return _project_identity(path, project_id, read_encrypted_store_identity(conn))
+    with stage('database'), open_store_snapshot(path, derive_project_key(master_key, project_id)) as conn:
+        with stage('digests'):
+            return _project_identity(path, project_id, read_encrypted_store_identity(conn))
 
 
 def _read_small_file(path: Path, *, description: str) -> bytes:

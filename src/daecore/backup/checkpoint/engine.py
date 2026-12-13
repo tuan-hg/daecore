@@ -42,6 +42,7 @@ from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
 from daecore.private_files import write_private
 from daecore.security.key_material import derive_meta_key
+from daecore.stage_timings import stage as time_stage
 from daecore.storage.database import database_family_paths
 from daecore.storage.encrypted_snapshot import (
     BackupRestoreError,
@@ -118,6 +119,7 @@ def _copy_exact(source: inspection._FileIdentity, destination: Path, *, descript
     }
 
 
+@time_stage('digests')
 def _database_file_fields(path: Path) -> dict[str, Any]:
     try:
         size = path.stat().st_size
@@ -416,6 +418,7 @@ class CanonicalCheckpointEngine:
             finally:
                 store.close()
 
+    @time_stage('copy')
     def _build_stage(
         self,
         stage: Path,

@@ -47,6 +47,7 @@ from daecore.operations.runtime import domain_authority_scope
 from daecore.private_files import restrict_owned_directory
 from daecore.security.key_material import derive_meta_key
 from daecore.sqlite_identity import require_database_integrity, semantic_database_digest
+from daecore.stage_timings import stage
 from daecore.storage.database import open_encrypted_db, verify_page_integrity
 from daecore.storage.encrypted_meta_schema import validate_encrypted_meta_schema
 
@@ -383,6 +384,7 @@ def _actual_files(root: Path) -> set[str]:
     return files
 
 
+@stage('digests')
 def _verify_declared_files(root: Path, manifest: dict[str, Any]) -> int:
     declared = _declared_files(manifest)
     expected = set(declared) | {MANIFEST_NAME, MANIFEST_DIGEST_NAME}
@@ -437,20 +439,24 @@ def _verify_meta(
     lock = threading.RLock()
     try:
         conn.execute('BEGIN')
-        validate_encrypted_meta_schema(conn)
-        require_database_integrity(conn)
-        if not verify_page_integrity(conn):
-            raise CheckpointError("checkpoint meta cipher integrity failed")
+        with stage('database'):
+            validate_encrypted_meta_schema(conn)
+            require_database_integrity(conn)
+        with stage('pages'):
+            if not verify_page_integrity(conn):
+                raise CheckpointError("checkpoint meta cipher integrity failed")
         ledger = AssuranceLedger(lambda: conn, lock)
-        if ledger_proven:
-            # The creator proved this ledger on the source it copied; the
-            # semantic digest below shows the copy holds exactly that state.
-            head, projection_digest = ledger.head(), ledger.projection_digest()
-        else:
-            # One pass proves the chain, the heartbeat journal and the projection
-            # replay; the separate integrity check would only repeat the first two.
-            head, projection_digest, _events = ledger.verify_projection_consistency_boundary()
-        semantic_digest = semantic_database_digest(conn)
+        with stage('ledger'):
+            if ledger_proven:
+                # The creator proved this ledger on the source it copied; the
+                # semantic digest below shows the copy holds exactly that state.
+                head, projection_digest = ledger.head(), ledger.projection_digest()
+            else:
+                # One pass proves the chain, the heartbeat journal and the projection
+                # replay; the separate integrity check would only repeat the first two.
+                head, projection_digest, _events = ledger.verify_projection_consistency_boundary()
+        with stage('digests'):
+            semantic_digest = semantic_database_digest(conn)
         schema_row = conn.execute(
             "SELECT value FROM daecore_meta WHERE key='encrypted_meta_schema_version'"
         ).fetchone()
@@ -494,12 +500,14 @@ def _verify_project(
     )
     from daecore.security.key_material import derive_project_key
 
-    with open_store_snapshot(
+    with stage('database'), open_store_snapshot(
         path, derive_project_key(master_key, expected['id']), immutable=immutable,
     ) as conn:
-        if not verify_page_integrity(conn):
-            raise CheckpointError(f"checkpoint project {expected['id']} cipher integrity failed")
-        identity = read_encrypted_store_identity(conn)
+        with stage('pages'):
+            if not verify_page_integrity(conn):
+                raise CheckpointError(f"checkpoint project {expected['id']} cipher integrity failed")
+        with stage('digests'):
+            identity = read_encrypted_store_identity(conn)
     comparisons = {
         "schema_version": str(identity["schema_version"]),
         "semantic_sha256": str(identity["semantic_sha256"]),

@@ -1,4 +1,4 @@
-"""Content-free, exclusive stage durations for one tool call or one file update.
+"""Content-free, exclusive stage durations for a tool call, file update or checkpoint.
 
 The request passes its collector explicitly to its worker. A snapshot clips open
 stages at reply/timeout, so late work cannot rewrite the reported observation.
@@ -23,7 +23,8 @@ STAGES = ('worker_wait', 'reader_wait', 'model_queue_wait', 'query_embedding',
 FILE_UPDATE_STAGES = ('open', 'read', 'decode', 'structure', 'packing',
                       'model_queue_wait', 'embedding', 'write', 'other')
 FILE_OPEN_DETAILS = ('bind_payloads', 'verify_contract')
-_DECLARED = frozenset(STAGES) | frozenset(FILE_UPDATE_STAGES) | frozenset(FILE_OPEN_DETAILS)
+CHECKPOINT_STAGES = ('copy', 'pages', 'database', 'digests', 'ledger', 'other')
+_DECLARED = frozenset(STAGES + FILE_UPDATE_STAGES + FILE_OPEN_DETAILS + CHECKPOINT_STAGES)
 
 
 @dataclass
@@ -116,4 +117,5 @@ def stage(name: str):
         _PARENT.reset(token)
 
 
-__all__ = ['CallTimings', 'FILE_OPEN_DETAILS', 'FILE_UPDATE_STAGES', 'STAGES', 'bind_timings', 'current_timings', 'stage']
+__all__ = ['CHECKPOINT_STAGES', 'CallTimings', 'FILE_OPEN_DETAILS', 'FILE_UPDATE_STAGES', 'STAGES',
+           'bind_timings', 'current_timings', 'stage']
