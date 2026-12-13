@@ -215,11 +215,13 @@ def continue_search(request: RetrievalRequest, cursor: str, *, continuations,
         memory_context = _no_memory(attempted=bool(request.memory_prefixes))
         bundle = _composed_bundle(run, page.selected, page.selection, memory_context, first_rank=page.first_rank)
         items = _public_items(bundle)
+        from daecore.server.notices import workspace_notices
+
         response = RetrievalResponse.success_search(
             request, items=items, ranking=page.ranking,
             channels=SearchFaults().channels(items, corpus_attempted=selection is not None and bool(
                 selection.workspace_ids), memory_context=memory_context),
-            selection=page.selection, pending=[], notices=list(page.notices),
+            selection=page.selection, pending=[], notices=[*page.notices, *workspace_notices(selection)],
         )
         return RetrievalExecution(request=request, response=response, query=run.query,
                                   operation_now=run.operation_now, bundle=bundle, corpus_results=[],
@@ -556,17 +558,13 @@ def _ranking_notices(faults: SearchFaults, memory_context: dict[str, Any], *,
 
 def _search_notices(run: _SearchRun, prefix, ranking_notices: list[dict[str, Any]], *, selection, at_least: bool,
                     continued: bool) -> list[dict[str, Any]]:
-    from daecore.server.notices import tool_notice
+    from daecore.server.notices import tool_notice, workspace_notices
 
     notices = list(ranking_notices)
     if prefix.omitted_qualifying is not None:
         notices.append(tool_notice('recall_limit_reached', count=prefix.omitted_qualifying, limit=run.result_limit,
                                    at_least=at_least, continued=continued))
-    if selection is not None and selection.state == 'unresolved':
-        from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE
-
-        notices.append(tool_notice(CORPUS_UNRESOLVED_CODE, reason=selection.reason,
-                                   display_name=selection.display_name))
+    notices.extend(workspace_notices(selection))
     return notices
 
 

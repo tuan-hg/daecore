@@ -323,22 +323,21 @@ def test_invalid_json_values_refuse_without_reserving_a_request(harness, content
     assert store.database._connection().execute('SELECT count(*) FROM mutation_invocations').fetchone()[0] == 0
 
 
-def test_retry_matches_the_same_agent_across_sessions_and_nothing_else(harness, monkeypatch):
-    from types import SimpleNamespace
-
-    from daecore.server import mutations
+def test_retry_matches_the_same_agent_across_sessions_and_nothing_else(harness, tmp_path):
+    from daecore.server.attribution import CWD_META_KEY
+    from daecore.workspace.registry import WorkspaceEntry
     from tests._helpers.mcp_context import request_context
+    from tests._helpers.workspace_registry import register_workspace
 
     manager, store = harness
-    first_session, _ = request_context('codex')
-    reconnected, _ = request_context('codex')
-    other_agent, _ = request_context('claude-code')
-
-    def workspace(name):
-        monkeypatch.setattr(mutations, 'resolve_request_workspace',
-                            lambda **_kwargs: SimpleNamespace(resolved=True, workspace_id=name))
-
-    workspace('first-origin')
+    for name in ('first-origin', 'second-origin'):
+        root = tmp_path / name
+        root.mkdir()
+        register_workspace(WorkspaceEntry(name, name, str(root.resolve())))
+    meta = {CWD_META_KEY: str(tmp_path / 'first-origin')}
+    first_session, connection = request_context('codex', meta=meta)
+    reconnected, _ = request_context('codex', meta=meta)
+    other_agent, _ = request_context('claude-code', meta=meta)
     original = call(manager, 'remember', content=BODY, model='declared-model', ctx=first_session)
     record_id = stored(store, original['id'])
     record_before = store.get(record_id).to_dict()
@@ -354,8 +353,8 @@ def test_retry_matches_the_same_agent_across_sessions_and_nothing_else(harness, 
         arguments = {'content': BODY, 'model': 'declared-model', 'ctx': first_session, **changed}
         result = call(manager, 'remember', **arguments)
         assert not result['retry']['replayed'] and result['outcome'] == 'reaffirmed', result
-    workspace('second-origin')
-    moved = call(manager, 'remember', content=BODY, model='declared-model', ctx=first_session)
+    same_connection, _ = request_context(connection=connection, meta={CWD_META_KEY: str(tmp_path / 'second-origin')})
+    moved = call(manager, 'remember', content=BODY, model='declared-model', ctx=same_connection)
     assert not moved['retry']['replayed'] and moved['outcome'] == 'reaffirmed'
 
 

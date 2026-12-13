@@ -54,9 +54,9 @@ applying. `daecore memory revert CORRECTION_ID` undoes a correction.
 
 ### Choose what search covers
 
-Search covers saved memories and agent memory, plus files from the workspace
-your current directory belongs to. Outside a registered workspace it includes no
-workspace files unless you choose them:
+Search covers saved memories and agent memory, plus indexed files from the
+workspace your current directory belongs to. If Daecore can't identify a
+workspace, search covers memory alone. You can choose which files to search.
 
 ```bash
 daecore search "preview build" -w Cedar
@@ -71,6 +71,15 @@ daecore search --inspect REF
   reference instead of running another search. It prints whole document text;
   `--include-bodies` adds related memory bodies, and `--cursor` continues its
   history.
+
+**Working in a Git worktree.** If you registered the main checkout, Daecore
+can verify the link and use that checkout's index. A notice names the project.
+Edits made only in the worktree won't appear in those results. Register the
+worktree separately to search its own files.
+
+New memories saved from a verified worktree belong to the registered
+project for origin filters and `daecore forget --workspace`. They remain
+searchable from other projects. Earlier saves keep their original attribution.
 
 In `daecore search --json`, read `ranking.pipeline` to see how search ordered
 the reply. `hybrid_rerank` means the reranker scored at least some candidates.

@@ -169,6 +169,28 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
     assert 'adoption_event_id' not in payload
 
 
+def test_command_attributes_a_linked_worktree_to_the_registered_checkout(
+    tmp_path, monkeypatch, capsys, canonical_store_authority,
+):
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._helpers.git import linked_checkout
+    from tests._helpers.workspace_registry import register_workspace
+
+    config = store_config(tmp_path)
+    config.resources = ResourcesConfig()
+    monkeypatch.setattr('daecore.config.load_config', lambda: config)
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    main = tmp_path / 'main'
+    side = linked_checkout(main, tmp_path / 'side')
+    register_workspace(WorkspaceEntry('ws-test', 'test', str(main.resolve())))
+    monkeypatch.chdir(side / 'docs')
+    code = command.cmd_remember(SimpleNamespace(content='CLI worktree save.', json=True))
+    payload = json.loads(capsys.readouterr().out)
+    assert code == exit_codes.OK, payload
+    with closing(MemoryStore(config)) as store:
+        assert store.get(payload['memory_id']).workspace_id == 'ws-test'
+
+
 def test_command_stamps_cli_provenance_and_returns_the_typed_result(
     cli_config, capsys,
 ) -> None:

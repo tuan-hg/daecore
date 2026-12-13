@@ -117,6 +117,18 @@ class WorkspaceEntry:
 
             validate_workspace_source_ref(self.source_ref, self.workspace_id)
 
+    def root_identity_matches(self) -> bool:
+        """Check a proposed worktree owner against its recorded directory, if known.
+
+        Older registrations acquire an identity on their first successful
+        monitor probe. This check never searches for a move or changes it.
+        """
+        from daecore.workspace.filesystem import parse_root_identity, root_identity
+
+        return not self.root_identity or (
+            parse_root_identity(root_identity(Path(self.root_path))) == parse_root_identity(self.root_identity)
+        )
+
 
 @dataclass(frozen=True)
 class Registry:
@@ -609,9 +621,7 @@ def _emit_registry(registry: Registry) -> str:
 def current_process_scope() -> WorkspaceScope:
     """The workspace this process's working directory belongs to.
 
-    The CLI adapter's one call. A command run inside a registered checkout is
-    evidence about that checkout exactly the way a stamped MCP request is; a
-    command run anywhere else is honestly unresolved.
+    The CLI uses the same request and verified worktree rules as MCP.
     """
     try:
         registry = load_registry()

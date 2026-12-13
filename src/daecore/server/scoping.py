@@ -32,10 +32,10 @@ class CorpusWorkspaceSelection:
     state: Literal['pinned', 'unresolved']
     workspace_ids: tuple[str, ...] = ()
     reason: str | None = None
-    # Named only when the reason is about one workspace in particular (a
-    # disabled workspace the request landed inside, or the workspace a linked
-    # worktree came from), so the notice can say which one to act on.
+    # A disabled or unavailable workspace named by a refusal.
     display_name: str | None = None
+    # A successful current selection through a linked worktree.
+    checkout_name: str | None = None
 
     def __post_init__(self) -> None:
         if self.state not in ('pinned', 'unresolved'):
@@ -46,6 +46,8 @@ class CorpusWorkspaceSelection:
             raise ValueError(f'{self.state} corpus selection cannot carry a reason')
         if self.state != 'unresolved' and self.display_name is not None:
             raise ValueError(f'{self.state} corpus selection cannot carry a name')
+        if self.checkout_name is not None and len(self.workspace_ids) != 1:
+            raise ValueError('a worktree selects exactly one checkout')
 
     @classmethod
     def pinned(cls, *workspace_ids: str) -> CorpusWorkspaceSelection:
@@ -95,10 +97,8 @@ def resolve_request_workspace(cwd: str | None = None) -> WorkspaceScope:
 
     ``cwd`` is the working directory the transport stamped on the request
     (``params._meta.cwd`` for MCP, the process directory for a CLI call). A
-    directory inside a registered root resolves to that workspace, deepest root
-    first, so a call issued from a subdirectory still resolves. Anything else —
-    absent, unreadable, outside every registered root, or inside a disabled
-    workspace — is unresolved, and says which.
+    directory selects the deepest registered workspace or a verified linked
+    worktree below it. Otherwise the request is unresolved, and says why.
 
     Nothing else is consulted. A request that carries no usable root evidence
     is honestly unresolved rather than borrowed from another request, from the
@@ -136,6 +136,8 @@ def current_selection(scope: WorkspaceScope) -> CorpusWorkspaceSelection:
         return CorpusWorkspaceSelection.pinned()
     if not scope.resolved:
         return CorpusWorkspaceSelection.unresolved(scope.reason, scope.display_name)
+    if scope.from_worktree:
+        return CorpusWorkspaceSelection('pinned', (scope.workspace_id,), checkout_name=scope.display_name)
     return CorpusWorkspaceSelection.pinned(scope.workspace_id)
 
 

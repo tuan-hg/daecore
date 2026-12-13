@@ -341,6 +341,9 @@ resolvable without the source's stored link changing.
 An absolute citation path must match the indexed path within the workspace.
 If a directory is wrong, Daecore won't substitute a file with the same name.
 Use `explore_link` to find a document by filename before citing it.
+From an unregistered Git worktree, cite the indexed document by ID or give
+its absolute path in a registered checkout. Two branches can share a heading
+while giving different instructions under it.
 
 A [document locator](https://github.com/tuan-hg/daecore/blob/main/src/daecore/documents/locators.py)
 records what a citation pointed at when it was made: the document and path, the

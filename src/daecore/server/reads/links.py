@@ -143,13 +143,12 @@ def reader_access(workspaces, *, cwd) -> tuple[LinkAccess, list[dict]]:
     is told so, while memory stays walkable. Raises ValueError for a workspace
     name that does not exist."""
     from daecore.memory.consent import consent_state
-    from daecore.server.notices import tool_notice
+    from daecore.server.notices import workspace_notices
     from daecore.server.scoping import (
         WorkspaceRegistryUnavailable,
         require_registry,
         resolve_workspace_selection,
     )
-    from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE
 
     try:
         selection = resolve_workspace_selection(workspaces, cwd=cwd)
@@ -157,12 +156,7 @@ def reader_access(workspaces, *, cwd) -> tuple[LinkAccess, list[dict]]:
     except WorkspaceRegistryUnavailable as exc:
         # An unreadable registry needs the operator, so retrying alone cannot help.
         raise LinkReadError(exc.code, str(exc)) from exc
-    notices = []
-    if selection.state == 'unresolved':
-        notices.append(tool_notice(
-            CORPUS_UNRESOLVED_CODE, reason=selection.reason, display_name=selection.display_name,
-        ))
-    return link_access(selection.workspace_ids, registry, consent_state()), notices
+    return link_access(selection.workspace_ids, registry, consent_state()), workspace_notices(selection)
 
 
 def index_generation(searcher) -> str:

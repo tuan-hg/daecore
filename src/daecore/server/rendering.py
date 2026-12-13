@@ -50,6 +50,8 @@ class ReplyView:
     include: frozenset[str] = frozenset()
     body: bool = True
     workspace: tuple[str, str] | None = None
+    # Exact listings and counts include this in the same size checks as their rows.
+    checkout_name: str | None = None
     workspace_names: Mapping[str, str] | None = None
     inspection: Any = None
     calendar: Any = None
@@ -110,6 +112,11 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
         del body['retry']
     if view.workspace is not None:
         body = _after_envelope(body, 'workspace', view.workspace[1])
+    if view.checkout_name is not None:
+        from daecore.server.notices import tool_notice
+
+        source = tool_notice('worktree_checkout', display_name=view.checkout_name)
+        body['notices'] = [*body.get('notices', ()), source]
     for field in EVIDENCE_FIELDS.get(tool, ()):
         if body.get(field):
             body[field] = [_item_workspace({key: value for key, value in item.items() if key != 'details'}, view)

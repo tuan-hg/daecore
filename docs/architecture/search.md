@@ -32,11 +32,19 @@ passage from an owned or imported memory, so you can judge each in context.
 
 The request first establishes which documents are in scope. By default, the
 working directory attached to that request selects the deepest matching
-registered workspace. This is request-specific: the directory that originally
-started the daemon does not become everyone's search scope. You can explicitly
-select other registered workspaces or all enabled workspaces when the question
-requires that breadth. A memory's workspace records where it came from; it does
-not confine that memory to searches from the same directory.
+registered workspace unless a linked Git worktree sits deeper. Each caller
+can also select other registered workspaces or all enabled workspaces.
+A memory's workspace records where it came from.
+The memory stays searchable from other projects.
+
+An unregistered Git worktree can use its main checkout's index. Daecore checks
+that the worktree points to an enabled, available checkout registered at its
+root and that the checkout points back to the same worktree. A clone with
+the same remote or a copied `.git` file cannot establish that link. This
+choice leaves discovery, file watching and indexing unchanged. Inside another
+project, a verified worktree still uses its own main checkout. A disabled or
+unavailable containing workspace blocks this automatic selection. A separately
+registered worktree has its own index entries.
 
 If the request cannot resolve a usable workspace, Daecore does not quietly search
 every document. It excludes the document lane and reports the unresolved scope,

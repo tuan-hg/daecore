@@ -214,7 +214,8 @@ def browse(
             request, searcher=searcher, memory_database=store.database if store else None,
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor, on_projects=names.update,
         )
-        view = reply_view(workspaces, selection.workspace_ids, names=names, include=request.include)
+        view = reply_view(workspaces, selection.workspace_ids, names=names, include=request.include,
+                          checkout_name=selection.checkout_name)
     except (PageError, FilterError, NameFileError) as exc:
         return failed(exc.code, str(exc), getattr(exc, 'field', None))
     except ReadBudgetExceeded:
@@ -334,7 +335,8 @@ def fetch_stats(
             request, searcher=searcher, memory_database=store.database if store else None,
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor, on_projects=names.update,
         )
-        view = reply_view(workspaces, selection.workspace_ids, names=names, include=request.reports)
+        view = reply_view(workspaces, selection.workspace_ids, names=names, include=request.reports,
+                          checkout_name=selection.checkout_name)
     except (PageError, FilterError, NameFileError) as exc:
         return failed(exc.code, str(exc), getattr(exc, 'field', None))
     except ReadBudgetExceeded:

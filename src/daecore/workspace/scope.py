@@ -20,7 +20,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from daecore.ignore_policy import linked_worktree_common_dir
 from daecore.workspace.identity import (
     is_workspace_id,
     normalize_root,
@@ -29,6 +28,7 @@ from daecore.workspace.identity import (
     short_suffix,
     split_qualified_name,
 )
+from daecore.workspace.worktree import linked_worktree
 
 # Why a request has no workspace. Each maps to one sentence a person can act on.
 UnresolvedReason = Literal[
@@ -49,10 +49,7 @@ _REASON_PROSE: dict[str, str] = {
     "unusable_request_root": (
         "this request's working directory could not be read as a path"
     ),
-    "outside_registered_roots": (
-        "this request's working directory is not inside any registered "
-        "workspace"
-    ),
+    "outside_registered_roots": "this request's working directory could not be matched to a registered workspace",
     "no_workspaces_registered": "no workspace has been registered yet",
     "workspace_disabled": "the resolved workspace is disabled",
     "workspace_unavailable": "the workspace is unavailable or waiting for its corpus to catch up",
@@ -77,17 +74,13 @@ def _reason_sentences(
 
     A disabled workspace is named when the resolution knew which one it was —
     a remedy that tells someone to enable a workspace without saying which is
-    not a remedy. So is the workspace a linked worktree came from: registering
-    the worktree would index a second copy of a folder that may soon be gone.
+    not a remedy.
     """
     cause = _REASON_PROSE.get(reason or "", "the request workspace is unknown")
     remedy = _REASON_REMEDY.get(reason or "", "")
     if reason == "workspace_disabled" and display_name:
         cause = f"the workspace {display_name!r} owning this directory is disabled"
         remedy = f"`daecore enable {command_argument(display_name)}` restores it"
-    elif reason == "outside_registered_roots" and display_name:
-        cause = f"this request's working directory is a linked worktree of the workspace {display_name!r}"
-        remedy = "name that workspace to search the documents indexed from its main checkout"
     return cause, remedy
 
 
@@ -134,6 +127,8 @@ class WorkspaceScope:
     display_name: str | None = None
     root_path: str | None = None
     reason: UnresolvedReason | None = None
+    # Even an unverified worktree cannot safely identify a file by relative path.
+    from_worktree: bool = False
 
     def __post_init__(self) -> None:
         if self.state == "resolved":
@@ -170,10 +165,7 @@ class WorkspaceScope:
         """Unresolved, optionally naming the workspace the refusal is about.
 
         A request inside a disabled or unavailable registered root names it, so
-        the reader knows which workspace to restore; a request from a linked
-        worktree of a registered checkout names that checkout's workspace. The
-        identity stays absent either way — an unresolved scope must never be
-        usable as a resolved one.
+        the reader knows which workspace to restore. The identity stays absent.
         """
         return cls(
             state="unresolved",
@@ -236,9 +228,8 @@ def resolve_request_scope(registry, request_root) -> WorkspaceScope:
 
     ``request_root`` is the working directory the request carried. A directory
     inside a registered root resolves to that workspace, deepest root first so
-    a workspace absorbed inside another still owns its own files. Anything else
-    — absent, unreadable, outside every root, or inside a disabled workspace —
-    is unresolved with the reason attached. No other evidence is consulted.
+    a workspace absorbed inside another still owns its own files. A linked
+    worktree below that boundary can select its own verified checkout.
     """
     if registry is None:
         return WorkspaceScope.unresolved("registry_unreadable")
@@ -270,38 +261,30 @@ def resolve_request_scope(registry, request_root) -> WorkspaceScope:
         return WorkspaceScope.unresolved("unusable_request_root")
 
     best = _deepest_owner(registry, root_key(candidate))
-    if best is None:
-        return WorkspaceScope.unresolved(
-            "outside_registered_roots", display_name=_linked_worktree_owner(registry, candidate),
-        )
-    if best.disabled:
+    if best is not None and best.disabled:
         return WorkspaceScope.unresolved(
             "workspace_disabled",
             display_name=display_label(best, registry),
             root_path=str(best.root_path),
         )
-    if best.availability != 'available':
+    if best is not None and best.availability != 'available':
         return WorkspaceScope.unresolved(
             'workspace_unavailable', display_name=display_label(best, registry),
             root_path=str(best.root_path),
         )
-    return WorkspaceScope.of(best)
-
-
-def _linked_worktree_owner(registry, directory: Path) -> str | None:
-    """The serving workspace that holds the main checkout of ``directory``'s worktree.
-
-    Git only explains the refusal here. The request stays unresolved, so this
-    name selects nothing unless the caller chooses to send it back. A bare
-    repository has no main checkout to name.
-    """
-    common_dir = linked_worktree_common_dir(directory)
-    if common_dir is None or os.path.normcase(common_dir.name) != ".git":
-        return None
-    owner = _deepest_owner(registry, root_key(normalize_root(common_dir.parent)))
-    if owner is None or owner.disabled or owner.availability != "available":
-        return None
-    return display_label(owner, registry)
+    # Discovery skips embedded worktrees. Their host folder must not silently
+    # take the project's saves, and an explicit registration always wins.
+    boundary = Path(best.root_path) if best is not None else None
+    worktree = linked_worktree(candidate, boundary=boundary)
+    if worktree is not None:
+        checkout = worktree.registered_checkout(registry)
+        if checkout is None:
+            return WorkspaceScope("unresolved", reason="outside_registered_roots", from_worktree=True)
+        return WorkspaceScope(
+            "resolved", workspace_id=checkout.workspace_id, display_name=display_label(checkout, registry),
+            root_path=checkout.root_path, from_worktree=True,
+        )
+    return WorkspaceScope.of(best) if best is not None else WorkspaceScope.unresolved("outside_registered_roots")
 
 
 def _entry_root_key(entry) -> str:

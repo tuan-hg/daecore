@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import errno
 import inspect
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 from daecore.memory.canonical.access_lock import MEMORY_STORE_ACQUISITION_ERRORS
@@ -58,7 +59,7 @@ def mutation_workspace(ctx) -> str | None:
     invocation = current_invocation()
     if invocation is not None:
         return invocation.workspace_id
-    return _resolve_workspace(ctx)
+    return resolve_request_workspace(cwd=request_cwd(ctx)).workspace_id
 
 
 def mutation_author(ctx, model: str | None) -> MemoryAuthor:
@@ -70,9 +71,23 @@ def mutation_author(ctx, model: str | None) -> MemoryAuthor:
     )
 
 
-def _resolve_workspace(ctx) -> str | None:
-    scope = resolve_request_workspace(cwd=request_cwd(ctx))
-    return scope.workspace_id if scope.resolved else None
+def _relative_citation_field(arguments: dict) -> str | None:
+    """Check path authority before a checkout's successful retry can be replayed.
+
+    The tool still validates the full citation. Only a path needs a decision
+    here. Carried and renewed citations already identify their targets by id.
+    """
+    from daecore.documents.resolution import document_path
+
+    for field in ('citations', 'add', 'edit'):
+        entries = arguments.get(field)
+        if not isinstance(entries, Sequence) or isinstance(entries, str | bytes):
+            continue
+        for index, entry in enumerate(entries):
+            path = entry.get('target_path') if isinstance(entry, Mapping) else None
+            if isinstance(path, str) and path.strip() and not document_path(path.strip().partition('#')[0])[1]:
+                return f'{field}[{index}].target_path'
+    return None
 
 
 def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
@@ -99,9 +114,16 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
 
     calendar = process_calendar()
     try:
+        scope = resolve_request_workspace(cwd=request_cwd(ctx))
+        if scope.from_worktree and (field := _relative_citation_field(arguments)):
+            return audited(PendingToolResult(envelope(
+                tool_name, outcome='refused', ok=False, code='invalid_request', field=field, duration_ms=0.0,
+                error=f'{field} is relative to an unregistered worktree. Use target_id from the index or '
+                      'the absolute path of the file in a registered checkout.',
+            )))
         store = get_context().memory_store()
         with MutationInvocation(store, tool_name, arguments, agent=agent,
-                                workspace_id=_resolve_workspace(ctx), model_attribution=attribution,
+                                workspace_id=scope.workspace_id, model_attribution=attribution,
                                 authoring_client=declared_client(runtime)) as invocation:
             replayed = invocation.replay is not None
             if replayed:
@@ -140,9 +162,11 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
 
         complete_write_reply(result.packet, store=store, context=get_context(), cwd=request_cwd(ctx),
                              calendar=calendar)
-        from daecore.server.notices import tool_notices
+        from daecore.server.notices import tool_notice, tool_notices
 
         notices = []
+        if scope.from_worktree and scope.resolved:
+            result.packet.setdefault('notices', []).append(tool_notice('worktree_checkout', display_name=scope.display_name))
         if not replayed and _projection_wakeup_deferred():
             notices.append('projection_wakeup_deferred')
         if notices:

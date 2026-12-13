@@ -149,12 +149,13 @@ _PREFIX_KINDS = {'mem_': 'saved memory', 'imp_': 'agent memory', 'corp_': 'file 
 
 
 class _Row(NamedTuple):
-    """One warning as a person reads it: what happened and why, the fix where stored data needs a repair,
+    """One notice as a person reads it: what happened and why, the fix where stored data needs a repair,
     and whether the fault also cost the results their usefulness estimates."""
 
     text: str
     fix: str | None = None
     unestimated: bool = False
+    informational: bool = False
 
 
 # What each search notice means for a person. The agent wording names channels, tools and fusion order; a
@@ -208,6 +209,8 @@ def _notice_row(notice: dict) -> _Row | None:
     code = str(notice.get('code'))
     if code == CORPUS_UNRESOLVED_CODE:
         return _Row('Searched memory only: ' + notice_cause(str(notice.get('message') or '')))
+    if code == 'worktree_checkout':
+        return _Row(notice['message'], informational=True)
     if code == 'recall_limit_reached':
         # The agent notice routes to the browse tool, which search does not offer.
         omitted = notice.get('count')
@@ -292,7 +295,8 @@ def _render_search(response, *, verbose: bool) -> None:
         term.step(ranking[0], ranking[1], detail=', '.join(ranked) if verbose and ranked else None,
                   stream=sys.stdout)
     for row, codes in notices.items():
-        term.step('warn', row.text, detail=', '.join(codes) if verbose or row is _UNKNOWN else None, fix=row.fix,
+        term.step('info' if row.informational else 'warn', row.text,
+                  detail=', '.join(codes) if verbose or row is _UNKNOWN else None, fix=row.fix,
                   stream=sys.stderr)
     if verbose:
         request = response.request
@@ -318,7 +322,8 @@ def _render_search(response, *, verbose: bool) -> None:
     summary = f"{len(items):,} result{'' if len(items) == 1 else 's'}" if items else 'No matches'
     if pending:
         summary += f' {dot} {len(pending):,} awaiting indexing'
-    attention = bool(notices or pending or (ranking and ranking[0] == 'warn'))
+    attention = bool(any(not row.informational for row in notices) or pending
+                     or (ranking and ranking[0] == 'warn'))
     term.summary(summary, ok=None if attention else True, stream=sys.stdout)
 
 

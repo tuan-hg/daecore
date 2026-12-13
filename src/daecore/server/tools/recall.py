@@ -40,7 +40,7 @@ _RETRYABLE_CODES = frozenset({'cursor_stale', 'retrieval_changed', 'activity_cha
 # coverage: a channel, an index, a model or the reranker fell short. The call
 # log and the operator's recall window both count that as degraded; the
 # agent's outcome says only whether evidence came back.
-_WHOLE_COVERAGE_NOTICES = frozenset({'corpus_workspace_unresolved', 'recall_limit_reached',
+_WHOLE_COVERAGE_NOTICES = frozenset({'corpus_workspace_unresolved', 'worktree_checkout', 'recall_limit_reached',
                                      'link_support_unavailable', 'later_records_excluded',
                                      'search_suggestion_unavailable', 'ranked_results_left_out',
                                      'ranked_results_exhausted'})
@@ -546,7 +546,7 @@ def recent_context(
 
         registry = load_registry_or_none()
         names = ProjectView(registry).labels
-        view = reply_view(workspaces, selection.workspace_ids, names=names)
+        view = reply_view(workspaces, selection.workspace_ids, names=names, checkout_name=selection.checkout_name)
         page = recent_context_snapshot(
             searcher=searcher,
             memory_database=store.database if store else None,

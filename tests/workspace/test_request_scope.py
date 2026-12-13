@@ -152,7 +152,7 @@ class TestWorkspaceScopeValue:
 
 
 # ---------------------------------------------------------------------------
-# A worktree of a registered checkout: named, never resolved
+# A worktree may borrow the checkout's index, never its file ownership
 # ---------------------------------------------------------------------------
 
 def _git(cwd: Path, *args: str) -> None:
@@ -179,20 +179,139 @@ class TestLinkedWorktreeNotice:
         _git(main, 'worktree', 'add', '-q', '-b', 'side', str(worktree))
         return load_registry(), main, worktree
 
-    def test_the_notice_names_the_workspace_while_the_request_stays_unresolved(self, tmp_path):
-        from daecore.server.notices import tool_notice
+    def test_only_current_uses_the_verified_checkout(self, tmp_path, monkeypatch):
+        from daecore.workspace.scope import workspace_owning_path
 
-        registry, _, worktree = self._worktree(tmp_path)
+        registry, main, worktree = self._worktree(tmp_path)
         scope = resolve_request_scope(registry, worktree / 'docs')
 
-        assert scope.state == 'unresolved' and scope.workspace_id is None
-        assert scope.reason == 'outside_registered_roots'
+        assert scope.resolved and scope.workspace_id == 'ws-main'
+        assert scope.from_worktree and Path(scope.root_path) == main.resolve()
+        assert workspace_owning_path(registry, worktree / 'docs' / 'guide.md') is None
+        monkeypatch.chdir(worktree / 'docs')
+        assert current_process_scope() == scope
         selection = server.current_selection(scope)
-        assert selection.state == 'unresolved' and selection.workspace_ids == ()
-        message = tool_notice('corpus_workspace_unresolved', reason=selection.reason,
-                              display_name=selection.display_name)['message']
-        assert "a linked worktree of the workspace 'widget'" in message
-        assert 'daecore add' not in message and 'daecore add' not in scope.explain()
+        assert selection.workspace_ids == ('ws-main',) and selection.checkout_name == 'widget'
+        assert server.resolve_workspace_selection(['other'], cwd=str(worktree)) == (
+            server.CorpusWorkspaceSelection.pinned('ws-other'))
+        assert server.resolve_workspace_selection('all', cwd=str(worktree)) == (
+            server.CorpusWorkspaceSelection.pinned('ws-main', 'ws-other'))
+        assert server.resolve_workspace_selection(cwd=str(main)).checkout_name is None
+
+    def test_relative_links_in_both_directions(self, tmp_path):
+        registry, main, worktree = self._worktree(tmp_path)
+        admin = main / '.git' / 'worktrees' / 'side'
+        with (worktree / '.git').open('r+b') as handle:
+            handle.write(b'gitdir: ../main/.git/worktrees/side\n')
+            handle.truncate()
+        (admin / 'gitdir').write_text('../../../../side/.git\n', encoding='utf-8')
+        assert resolve_request_scope(registry, worktree).workspace_id == 'ws-main'
+
+    def test_a_copied_gitfile_cannot_select_an_index(self, tmp_path):
+        registry, _, worktree = self._worktree(tmp_path)
+        other = tmp_path / 'copy'
+        other.mkdir()
+        (other / '.git').write_bytes((worktree / '.git').read_bytes())
+        assert not resolve_request_scope(registry, other).resolved
+        assert resolve_request_scope(registry, worktree).resolved
+
+    @pytest.mark.parametrize('broken', ['gitdir', 'commondir', 'HEAD', 'main_head', 'oversize', 'two_lines'])
+    def test_partial_or_conflicting_metadata_cannot_select_an_index(self, tmp_path, broken):
+        registry, main, worktree = self._worktree(tmp_path)
+        admin = main / '.git' / 'worktrees' / 'side'
+        if broken == 'main_head':
+            (main / '.git' / 'HEAD').unlink()
+        elif broken == 'oversize':
+            (admin / 'gitdir').write_bytes(b'x' * 100_000)
+        elif broken == 'two_lines':
+            with (admin / 'gitdir').open('ab') as handle:
+                handle.write(b'not a path\n')
+        elif broken == 'commondir':
+            (admin / broken).write_text('../../elsewhere', encoding='utf-8')
+        else:
+            (admin / broken).unlink()
+        assert not resolve_request_scope(registry, worktree).resolved
+
+    @pytest.mark.parametrize('nested', ['repo', 'broken'])
+    def test_no_inheritance_through_an_inner_repository(self, tmp_path, nested):
+        registry, _, worktree = self._worktree(tmp_path)
+        inner = worktree / 'docs'
+        if nested == 'repo':
+            _git(inner, 'init', '-q')
+        else:
+            (inner / '.git').write_text('gitdir: nowhere', encoding='utf-8')
+        assert not resolve_request_scope(registry, inner).resolved
+
+    def test_main_checkout_must_be_registered_at_its_own_root(self, tmp_path):
+        outer = tmp_path / 'outer'
+        main = _checkout(outer / 'main')
+        register_workspace(_entry('ws-outer', outer, 'outer'))
+        worktree = tmp_path / 'side'
+        _git(main, 'worktree', 'add', '-q', '-b', 'side', str(worktree))
+        assert not resolve_request_scope(load_registry(), worktree).resolved
+
+    def test_an_embedded_worktree_uses_its_own_project_but_respects_disablement(self, tmp_path):
+        registry, main, _ = self._worktree(tmp_path)
+        outer = Path(registry.get('ws-other').root_path)
+        worktree = outer / 'temporary'
+        _git(main, 'worktree', 'add', '-q', '--detach', str(worktree))
+        assert resolve_request_scope(registry, worktree / 'docs').workspace_id == 'ws-main'
+        assert resolve_request_scope(registry, outer).workspace_id == 'ws-other'
+        set_workspace_disabled('ws-other', True)
+        assert resolve_request_scope(load_registry(), worktree).reason == 'workspace_disabled'
+        set_workspace_disabled('ws-other', False)
+        set_workspace_disabled('ws-main', True)
+        assert not resolve_request_scope(load_registry(), worktree / 'docs').resolved
+
+    def test_a_worktree_inside_the_main_checkout_still_needs_explicit_citations(self, tmp_path):
+        registry, main, _ = self._worktree(tmp_path)
+        nested = main / 'temporary'
+        _git(main, 'worktree', 'add', '-q', '--detach', str(nested))
+        current = resolve_request_scope(registry, nested / 'docs')
+        assert current.workspace_id == 'ws-main' and current.from_worktree
+        assert not resolve_request_scope(registry, main / 'docs').from_worktree
+
+    def test_an_ordinary_nested_repository_keeps_its_registered_parent(self, tmp_path):
+        registry, main, _ = self._worktree(tmp_path)
+        inner = _checkout(main / 'docs' / 'design')
+        current = resolve_request_scope(registry, inner / 'docs')
+        assert current.workspace_id == 'ws-main' and not current.from_worktree
+
+    def test_a_replaced_main_root_cannot_inherit_its_registration(self, tmp_path):
+        from dataclasses import replace
+
+        from daecore.workspace.filesystem import root_identity
+
+        registry, _, worktree = self._worktree(tmp_path)
+        entry = registry.get('ws-main')
+        trusted = replace(entry, root_identity=root_identity(Path(entry.root_path)))
+        assert resolve_request_scope(replace(registry, workspaces=(trusted,)), worktree).resolved
+        stale = replace(entry, root_identity=root_identity(tmp_path))
+        assert not resolve_request_scope(replace(registry, workspaces=(stale,)), worktree).resolved
+
+    def test_redirected_git_administration_is_not_a_worktree_proof(self, tmp_path):
+        from tests.core.test_rooted_file_read import _alias
+
+        registry, main, worktree = self._worktree(tmp_path)
+        admin = main / '.git' / 'worktrees' / 'side'
+        moved = admin.with_name('redirected')
+        admin.rename(moved)
+        _alias(admin, moved)
+        assert not resolve_request_scope(registry, worktree).resolved
+
+    def test_unavailable_checkout_is_not_probed(self, tmp_path, monkeypatch):
+        from dataclasses import replace
+
+        registry, main, worktree = self._worktree(tmp_path)
+        offline = replace(registry.get('ws-main'), availability='inaccessible')
+        lstat = Path.lstat
+
+        def checked(path):
+            assert not path.is_relative_to(main)
+            return lstat(path)
+
+        monkeypatch.setattr(Path, 'lstat', checked)
+        assert not resolve_request_scope(replace(registry, workspaces=(offline,)), worktree).resolved
 
     def test_a_worktree_of_an_unregistered_repository_keeps_the_plain_sentence(self, tmp_path):
         registry, _, worktree = self._worktree(tmp_path, register=False)
@@ -212,7 +331,9 @@ class TestLinkedWorktreeNotice:
         register_workspace(_entry('ws-side', worktree, 'side'))
 
         scope = resolve_request_scope(load_registry(), worktree)
-        assert scope.resolved and scope.workspace_id == 'ws-side'
+        assert scope.resolved and scope.workspace_id == 'ws-side' and not scope.from_worktree
+        set_workspace_disabled('ws-side', True)
+        assert resolve_request_scope(load_registry(), worktree).reason == 'workspace_disabled'
 
     def test_a_folder_that_is_no_worktree_keeps_the_plain_sentence(self, tmp_path):
         registry, _, _ = self._worktree(tmp_path)

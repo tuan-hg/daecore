@@ -37,6 +37,11 @@ the current schema.
 
 ## Read workspace documents
 
+- `worktree_checkout` identifies the registered checkout Daecore verified
+  for an unregistered Git worktree. Its index excludes worktree-only edits.
+  New saves use that project's origin. From the worktree, use `target_id`
+  or the absolute `target_path` in a registered checkout for a citation.
+  A relative path returns `invalid_request` with the affected field.
 - On a recall item, `also_in.count` counts other files containing the same
   text within the query filters. `also_in.files` shows up to three workspace
   and `source_path` pairs. This detail uses no result slot. The command-line

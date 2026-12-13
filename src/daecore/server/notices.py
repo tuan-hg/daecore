@@ -105,6 +105,9 @@ def tool_notice(code: str, *, reason=None, count=None, display_name=None, limit=
         from daecore.workspace.scope import unresolved_notice
 
         message = unresolved_notice(reason, display_name, _enabled_workspace_names())
+    elif code == 'worktree_checkout':
+        message = (f"Using the registered checkout for {display_name!r}. "
+                   "Its index excludes changes made only in this worktree.")
     elif code == 'files_unchecked' and count is not None:
         message = (f'{count} visible memory record(s) name files not yet checked in the selected workspaces. '
                    'Whether they match is unknown; retry after the next completed file scan.')
@@ -134,6 +137,19 @@ def tool_notice(code: str, *, reason=None, count=None, display_name=None, limit=
     if count is not None:
         result['count'] = count
     return result
+
+
+def workspace_notices(selection) -> list[dict]:
+    """Explain a default that supplied a different checkout or no documents."""
+    if selection is None:
+        return []
+    if selection.checkout_name is not None:
+        return [tool_notice('worktree_checkout', display_name=selection.checkout_name)]
+    if selection.state == 'unresolved':
+        from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE
+
+        return [tool_notice(CORPUS_UNRESOLVED_CODE, reason=selection.reason, display_name=selection.display_name)]
+    return []
 
 
 def tool_notices(codes) -> list[dict]:

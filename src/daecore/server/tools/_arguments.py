@@ -176,15 +176,17 @@ def _workspaces(description: str):
     ]
 
 
+_WORKTREE = " A verified Git worktree uses the registered checkout's index unless separately registered."
+
 Workspaces = _workspaces(
     "Whose source documents count: `current` (default: the request's own workspace, named in the "
     "reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. "
     "Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory "
-    "are installation-global whatever this says."
+    "are installation-global whatever this says." + _WORKTREE
 )
 # The exact reads say what the choice means in their descriptions, and keep their schema for the query.
 ReadWorkspaces = _workspaces(
-    '`current` (default), `all` or enabled workspace names: whose documents count.'
+    'Select documents by `current` (default), `all` or enabled workspace names.'
 )
 
 # Every argument that takes memory text ends with this: it binds at the moment of writing,
@@ -252,25 +254,20 @@ ExistingReplacement = Annotated[ExistingMemory | None, Field(description=(
 ))]
 
 _CITATIONS = (
-    'Evidence this text rests on, up to 32 objects, each naming its target by exactly one of `target_id` (a '
-    '`mem_`, `imp_`, `corp_` or `doc_` id a read tool returned) or `target_path` (a file in an enabled '
-    'workspace, optionally `path#heading`). Absolute paths must match the indexed path exactly. Relative paths '
-    'use your workspace. Optional quotes are `source_quote` '
-    '(words occurring exactly once in this text) and '
-    '`target_quote` (source words occurring once in the cited passage, memory or file, or once under the '
-    'cited heading; without added display titles); the spacing and line breaks '
-    'between quoted words need not match, and a document quote is kept as the document spaces it. A '
-    'citation of a document, a passage or an imported memory needs a `target_quote`, or it is refused '
-    '(`quote_required`): copy the phrase or sentence the claim rests on, as the document writes it. It is then '
-    'flagged only when those words, their spacing, the text right beside them or the headings above them '
-    'change. A `mem_` citation may leave the quote out, and then cites the whole memory. A '
+    'Up to 32 supporting citations. Give exactly one `target_id` (`mem_`, `imp_`, `corp_` or `doc_` from a '
+    'read tool) or `target_path` (file in an enabled workspace, optionally `path#heading`) per entry. '
+    'Absolute paths must match the indexed path exactly. Relative paths use your workspace. In an unregistered '
+    'Git worktree use an ID or an absolute path in a registered checkout. Optional `source_quote` must occur '
+    'once in this text. Copy `target_quote` from the cited passage, memory, file or heading, excluding display '
+    'titles. It must occur once there. Spacing and line breaks may differ. Daecore keeps the original spacing '
+    'and flags changes to the words, spacing, adjacent text or headings above. Documents, passages and imported '
+    'memory require `target_quote` (`quote_required`). Omit it to cite a whole `mem_` memory. A '
     'records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A file no index '
     'holds, such as a source file, is never cited, only watched: this text must name its path, or the call is '
     "refused. A watched path takes no quote, stays watched while the text names it, and the reply's "
     '`watched_files` gives its entry and whether the last scan saw it (`present`, `not_seen` or `unknown`). '
-    'A citation is a '
-    'link, never proof. Cite only what the text rests on; to refer to a memory it replaces, overturns or only '
-    'names, write its id in the text instead (a mention, never evidence).'
+    'A citation links evidence without proving the claim. For a memory this text replaces, overturns '
+    'or only mentions, write its id in the text instead.'
 )
 Citations = Annotated[list[Citation] | None, Field(description=_CITATIONS)]
 # A correction's list, where omitted and [] differ: omitting evidence keeps what still holds.
