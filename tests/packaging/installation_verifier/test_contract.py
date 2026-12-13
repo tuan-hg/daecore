@@ -92,7 +92,7 @@ def test_verifier_digest_binds_its_source_test_support(tmp_path, monkeypatch, ve
     inputs = [scripts / 'verify_installation.py', scripts / 'build_release.py',
               scripts / 'installation_verifier/runner.py', support / 'testing/launch.py',
               support / 'held_lock.py', support / 'lifecycle_gate.py',
-              support / 'relay_support/identity.py']
+              support / 'relay_support/identity.py', tmp_path / 'tests/_helpers/extracted_documents.py']
     for path in inputs:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'# original\n')

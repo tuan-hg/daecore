@@ -191,8 +191,11 @@ feedback on the paths their change affects.
   Python 3.12, 3.13, 3.14 and 3.15. Each one installs the wheel with only its
   locked `uv` and checks the launcher with nothing set up. With Python 3.14
   it also installs the runtime's locked list and the compiled core, and checks
-  the core and the document decoders. A release candidate runs the same
-  workflow file, `release-checks.yml`, so it meets no check for the first time.
+  the core and the document decoders. This wheel check supplies a test reader
+  and checks format handling. The [installed verifier](installed-verification.md)
+  exercises the operating system's sandbox in the managed runtime. A release
+  candidate runs the same workflow file, `release-checks.yml`, so it meets no
+  check for the first time.
 - The compiled core, built for all three systems. Wheels are cached by their
   exact build inputs, so only a change to those inputs costs a build.
 - The whole suite on Windows, Linux and macOS with Python 3.14, the Python the

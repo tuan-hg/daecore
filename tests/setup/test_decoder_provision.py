@@ -701,8 +701,11 @@ def test_uninstall_releases_access_before_runtime_disposal(installs, fake_home, 
             assert not has_entry(site / 'pypdfium2', sid) and not has_entry(DecoderTree(root).entry, sid)
 
 
-def test_provisioned_reader_grants_decode_and_storage_denies(installs, tmp_path_factory):
+def test_provisioned_reader_grants_decode_and_storage_denies(installs, tmp_path_factory, monkeypatch):
     import time
+
+    monkeypatch.syspath_prepend(Path(__file__).resolve().parents[2] / 'scripts')
+    from installation_verifier import document_reader
 
     from daecore.document_extraction import frames, limits
     from tests._helpers import extracted_documents
@@ -730,6 +733,7 @@ def test_provisioned_reader_grants_decode_and_storage_denies(installs, tmp_path_
         from daecore.file_hash import sha256_file
 
         (root.parent / 'current').write_text(str(root))
+        assert document_reader.probe(root, vars(extracted_documents))['level'] == 'moment'
         with activate_selected(daemon=False, first=True) as note:
             assert note is None
             for suffix in documents:
@@ -739,6 +743,10 @@ def test_provisioned_reader_grants_decode_and_storage_denies(installs, tmp_path_
         started = time.perf_counter()
         assert owner.select(None, full=False) is not None
         print(f'enrolled_start_repair={time.perf_counter() - started:.3f}s')
+        assert document_reader.probe(root, vars(extracted_documents)) == {
+            'level': 'held', 'protections': dict.fromkeys(document_reader.PROTECTIONS, 'denied'),
+            'formats': dict.fromkeys(('pdf', 'docx', 'pptx', 'html'), True),
+        }
         tree = DecoderTree(root)
         layout = name, base / 'python.exe', entry, site
         replies = {}

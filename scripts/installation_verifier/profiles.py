@@ -31,6 +31,8 @@ LINUX_KEYRING_SCENARIO = "linux_keyring_roundtrip"
 RELEVANCE_MAPPING_SCENARIO = "qualified_relevance_mapping"
 #: Owed by release rehearsal after plain update sees only the candidate wheel.
 ISOLATED_UPDATE_SCENARIO = "isolated_update_preserves_runtime_and_memory"
+#: The selected candidate must have a working sandbox, even when setup allows a paused reader.
+READER_SCENARIO = "installed_document_sandbox"
 #: Owed by an update run whose models serve from a GPU worker: the
 #: promoted service recovers full results after losing its model workers.
 WORKER_RECOVERY_SCENARIO = "candidate_worker_recovery"
@@ -93,6 +95,7 @@ _PROFILES = {
             "durable_memory_readback",
             "first_mcp_recall",
             "unauthenticated_routes_refused",
+            READER_SCENARIO,
             "doctor_campaign",
             *FULL_REMOVAL_SCENARIOS,
             "no_daemon_left_listening",
@@ -133,6 +136,7 @@ _PROFILES = {
             "post_update_memory_readback",
             "candidate_doctor_campaign",
             "candidate_storage_retirement",
+            READER_SCENARIO,
             *FULL_REMOVAL_SCENARIOS,
             "no_daemon_left_listening",
         ),
@@ -168,6 +172,7 @@ _PROFILES = {
             "old_relay_reaches_the_new_daemon",
             "old_relay_starts_the_new_daemon",
             "post_update_memory_readback",
+            READER_SCENARIO,
             *FULL_REMOVAL_SCENARIOS,
             "no_daemon_left_listening",
         ),
@@ -192,6 +197,7 @@ _PROFILES = {
             "first_mcp_recall",
             "unauthenticated_routes_refused",
             "doctor_provisioned",
+            READER_SCENARIO,
             "two_model_default",
             "classifier_opt_in",
             "classifier_removal",

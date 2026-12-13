@@ -12,6 +12,7 @@ from installation_verifier import (
     daemon_lifecycle,
     daemon_readiness,
     doctor_readback,
+    document_reader,
     host_wiring,
     local_index,
     memory_readback,
@@ -93,6 +94,7 @@ def exercise_quick(drive: runner.Runner) -> bool:
         duration_ms=memory.duration_ms,
     )
 
+    reader_ok = document_reader.exercise(drive)
     doctor, doctor_completed, doctor_evidence = doctor_readback.doctor_campaign_readback(
         drive, require_model_inference=True,
     )
@@ -105,7 +107,7 @@ def exercise_quick(drive: runner.Runner) -> bool:
         data=doctor_evidence,
         duration_ms=doctor.duration_ms,
     )
-    return exact and routes_refused and memory_ok and doctor_completed
+    return exact and routes_refused and memory_ok and reader_ok and doctor_completed
 
 
 def keychain_roundtrip(drive: runner.Runner) -> None:

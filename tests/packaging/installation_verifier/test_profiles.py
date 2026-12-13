@@ -19,6 +19,7 @@ from installation_verifier import (
     daemon_lifecycle,
     daemon_readiness,
     doctor_readback,
+    document_reader,
     equivalence,
     host_wiring,
     lifecycle,
@@ -172,6 +173,7 @@ def test_a_failed_exercise_skips_the_removal_and_opens_its_claims(
     verify_installation, monkeypatch, profile,
 ) -> None:
     """A sandbox kept for diagnosis must still hold the failed installation."""
+    monkeypatch.setattr(document_reader, "exercise", lambda _drive: True)
     for module, name in ((lifecycle, "exercise_quick"), (update_exercise, "exercise_update"),
                          (published_update, "exercise_published_update"),
                          (classifier_switch, "exercise_classifier_switch"), (removal, "exercise_removal")):
@@ -199,6 +201,7 @@ def test_a_failed_exercise_skips_the_removal_and_opens_its_claims(
 
 
 def test_a_failed_classifier_switch_keeps_the_installation_for_diagnosis(verify_installation, monkeypatch) -> None:
+    monkeypatch.setattr(document_reader, "exercise", lambda _drive: True)
     monkeypatch.setattr(lifecycle, "exercise_lifecycle", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(measurements, "measure_envelope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(memory_readback, "record_relevance_mapping", lambda *_args, **_kwargs: True)
@@ -216,6 +219,7 @@ def test_a_failed_classifier_switch_keeps_the_installation_for_diagnosis(verify_
 
 @pytest.mark.parametrize("profile", [profiles.QUICK, profiles.UPDATE])
 def test_cached_profiles_publish_the_models_kept_before_purge(verify_installation, tmp_path, monkeypatch, profile):
+    monkeypatch.setattr(document_reader, "exercise", lambda _drive: True)
     box = SimpleNamespace(root=tmp_path / "box", models_home=tmp_path / "box" / "home" / "models")
     content = b"model bytes"
     digest = hashlib.sha256(content).hexdigest()
@@ -2014,6 +2018,14 @@ class _QuickDrive:
     def installed_transport_contract(self):
         return _transport_contract()
 
+    def active_runtime_python(self):
+        return self.box.daecore_exe
+
+    def probe_python(self, script, *, python, **kwargs):
+        evidence = {'level': 'held', 'protections': dict.fromkeys(document_reader.PROTECTIONS, 'denied'),
+                    'formats': dict.fromkeys(document_reader.FORMATS, True)}
+        return runner.Outcome(('python', '-c', script), 0, json.dumps(evidence), '', 1.0)
+
     def run(self, *args, **_kwargs):
         from daecore.memory.evidence_inspection import inspect_evidence
         from daecore.memory.records.schema import MemoryRecord
@@ -2111,6 +2123,7 @@ def test_quick_profile_probes_the_first_call_once_after_a_cold_boundary(
     assert drive.probes == 1
     assert drive.diagnoses == []
     records = dict(drive.records)
+    assert records[profiles.READER_SCENARIO]["status"] == STATUS_PASSED
     first = records["first_mcp_recall"]
     assert first["status"] == STATUS_PASSED
     assert first["data"]["first_call_started"] == 1
@@ -2123,6 +2136,32 @@ def test_quick_profile_probes_the_first_call_once_after_a_cold_boundary(
     assert sweep["data"]["route_count"] == len(runner.UNAUTHENTICATED_ROUTE_SWEEP)
     # Quick checks cold first contact without recording a latency measurement.
     assert [row["name"] for row in drive.receipt.measured] == []
+
+
+@pytest.mark.parametrize("failed", ["reader", "doctor"])
+def test_quick_keeps_the_reader_and_doctor_results_independent(tmp_path, monkeypatch, failed):
+    drive = _QuickDrive(tmp_path, _passing_probe())
+    monkeypatch.setattr(daemon_readiness, "port_settles", lambda *_a, **_k: False)
+    probe = drive.probe_python
+
+    def reply(script, **kwargs):
+        result = probe(script, **kwargs)
+        if failed == "reader":
+            return replace(result, stdout='{"level":"moment"}')
+        return result
+
+    drive.probe_python = reply
+    if failed == "doctor":
+        run = drive.run
+        def missing_record(*args, **kwargs):
+            if args == ("doctor", "--json"):
+                return runner.Outcome(args, 1, '{"evidence_persisted":false}', '', 1)
+            return run(*args, **kwargs)
+        drive.run = missing_record
+    assert not lifecycle.exercise_quick(drive)
+    records = dict(drive.records)
+    assert records[profiles.READER_SCENARIO]["status"] == (STATUS_FAILED if failed == "reader" else STATUS_PASSED)
+    assert records["doctor_campaign"]["status"] == (STATUS_PASSED if failed == "reader" else STATUS_FAILED)
 
 
 def test_probe_route_sweep_keeps_statuses_key_names_and_refusal_kind_only(tmp_path, monkeypatch) -> None:

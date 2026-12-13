@@ -47,6 +47,7 @@ import build_release as release_custody  # noqa: E402
 from installation_verifier import (  # noqa: E402
     classifier_switch,
     daemon_lifecycle,
+    document_reader,
     lifecycle,
     measurements,
     memory_readback,
@@ -108,7 +109,7 @@ def _say(message: str) -> None:
 def verifier_closure_sha256() -> str:
     """Bind verifier scripts and the source package used for test admission."""
     root = Path(__file__).resolve().parents[1]
-    members = [Path(__file__).resolve(), root / 'scripts/build_release.py',
+    members = [Path(__file__).resolve(), root / 'scripts/build_release.py', root / document_reader.FIXTURES,
                *sorted((root / 'scripts/installation_verifier').rglob('*.py')),
                *sorted((root / 'src/daecore').rglob('*.py'))]
     digest = hashlib.sha256()
@@ -764,8 +765,8 @@ def _exercise_update(
     if result.cacheable:
         # The baseline this exercise seeded holds the promotaris memory. A
         # mapping that fails revokes the cache; one that raises leaves it.
-        result.cacheable = memory_readback.record_relevance_mapping(drive, mode=args.accelerator,
-                                                                    token='promotaris')
+        result.cacheable = (memory_readback.record_relevance_mapping(drive, mode=args.accelerator, token='promotaris')
+                            and document_reader.exercise(drive))
     if result.cacheable:
         result.model_blobs = _keep_model_blobs(drive.box)
     _remove_completely(drive, args, tooling_root=tooling_root, passed=result.cacheable,
@@ -791,7 +792,7 @@ def _exercise_published(
         after_crash=args.after_crash,
         expected_additions=args.expected_corpus_additions,
         accelerator=args.accelerator,
-    )
+    ) and document_reader.exercise(drive)
     if result.cacheable:
         result.model_blobs = _keep_model_blobs(drive.box)
     _remove_completely(drive, args, tooling_root=tooling_root, passed=result.cacheable,
@@ -804,8 +805,8 @@ def _exercise_release(
     **_artifacts,
 ) -> None:
     index_published = lifecycle.exercise_lifecycle(drive, args, candidate_wheel=candidate_wheel)
-    if index_published is None:
-        reason = 'the release lifecycle stopped before it verified the runtime and saved memory'
+    if index_published is None or not document_reader.exercise(drive):
+        reason = 'the release lifecycle could not verify the runtime, saved memory and document reader'
         measurements.close_measurements(drive, args.measurement_obligations, reason)
         _remove_completely(drive, args, tooling_root=tooling_root, passed=False, reason=reason)
         return

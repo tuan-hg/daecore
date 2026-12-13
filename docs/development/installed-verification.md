@@ -52,6 +52,14 @@ scripts and the source package it runs from, as well as the build it tested.
 A `quick` receipt proves a fresh install only. It never authorizes promoting a
 build over an existing installation.
 
+Every profile checks the document reader in the selected managed runtime.
+The reader must already have a confirmed sandbox. The verifier repeats each
+operation outside and inside the sandbox and requires it to succeed only
+outside. It then reads sample PDF, Word, PowerPoint and HTML files and checks
+their text and source locations. A paused reader or an inconclusive check
+fails the profile, even if setup succeeded. The receipt records the results
+under `installed_document_sandbox`.
+
 ## Options
 
 | Option | Profiles | Effect |
@@ -86,8 +94,9 @@ tool environment, then:
 3. writes a synthetic memory and reads back its exact body by the returned ID;
 4. checks that every protected route of the local service refuses a request
    without credentials, while its public health check answers;
-5. verifies model inference in a bounded Doctor run;
-6. removes the installation completely and proves shutdown.
+5. checks the installed document sandbox and reads the sample documents;
+6. verifies model inference in a bounded Doctor run;
+7. removes the installation completely and proves shutdown.
 
 On the first run with an empty verifier cache, setup downloads and verifies the
 required model files. Allow time and disk space for these downloads. Later runs
