@@ -149,16 +149,17 @@ def _check_label(path, original, title):
     assert labeled[:start] == data[:start] and labeled[end:] == data[end:]
 
 
-def test_the_operating_system_sees_the_named_service_and_relay(layout, tmp_path):
+def test_the_operating_system_sees_the_named_service_and_relay(layout):
     target, python, base = layout
     if os.name == 'nt':
         _copy_windows_python(base)
     else:
         python.unlink()
         python.symlink_to(sys.executable)
-        # The relay is independent of the venv. An executable stand-in lets
-        # the kernel exercise the actual hard link on macOS as well as Linux.
-        shutil.copy2('/bin/cat', base)
+        # Run the relay hard link as Python too. Keep the interpreter's
+        # relative library layout and copy only the executable and its mode.
+        shutil.copy(sys._base_executable, base)
+        (base.parent.parent / 'lib').symlink_to(Path(sys.base_prefix) / 'lib')
     runtime_enrollment.prepare_process_names(target)
     env = dict(os.environ)
     env.pop('__PYVENV_LAUNCHER__', None)
@@ -175,10 +176,7 @@ def test_the_operating_system_sees_the_named_service_and_relay(layout, tmp_path)
         _check_label(host, base, 'Daecore')
         _check_label(relay, base.with_name('pythonw.exe'), 'Daecore Agent Connection')
     for program in (host, relay):
-        if program == relay and os.name != 'nt':
-            args = [str(program)]
-        else:
-            args = [str(program), '-I', '-c', 'import sys; print(sys.executable, flush=True); sys.stdin.read()']
+        args = [str(program), '-I', '-c', 'import sys; print(sys.executable, flush=True); sys.stdin.read()']
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               env=env if program == host else None, **no_window_kwargs()) as child:
             try:
@@ -195,6 +193,8 @@ def test_the_operating_system_sees_the_named_service_and_relay(layout, tmp_path)
         assert child.returncode == 0, err
         if program == host:
             assert Path(out.decode().strip()).resolve() == python.resolve()
+        elif os.name != 'nt':
+            assert Path(out.decode().strip()).samefile(base)
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows process grouping')
