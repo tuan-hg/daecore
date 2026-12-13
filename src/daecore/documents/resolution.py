@@ -131,7 +131,19 @@ class DocumentPathError(ValueError):
         self.code = code
 
 
-def document_at_path(view: LinkView, spec: str, workspaces: Sequence[str]) -> str:
+def document_path(path: str) -> tuple[str, bool]:
+    """The index spelling and whether this path names its own workspace root."""
+    import posixpath
+
+    written = path.replace('\\', '/')
+    normalized = posixpath.normpath(written)
+    # A climb above a drive (Z:/../guide.md) can erase the drive in POSIX
+    # normalization. Never retry it as a relative filename in the caller's project.
+    absolute = any(value.startswith('/') or value[1:3] == ':/' for value in (written, normalized))
+    return normalized, absolute
+
+
+def document_at_path(view: LinkView, spec: str, workspaces: Sequence[str], *, exact_absolute: bool = False) -> str:
     """The indexed document or heading id a path names in ``workspaces``.
 
     The path is absolute or workspace-relative, a unique suffix or a unique
@@ -139,11 +151,12 @@ def document_at_path(view: LinkView, spec: str, workspaces: Sequence[str]) -> st
     case-insensitively, then as a suffix, then as a filename. A file whose
     own name holds ``#`` is found by its whole path first, so the text after
     ``#`` names a heading only when no such file is indexed. Every tool that
-    takes a path reads it here.
+    takes a path reads it here. A citation requires the exact indexed spelling
+    inside a workspace when the caller gives an absolute path.
     """
-    found = _documents_at(view, spec, workspaces, whole=True) if '#' in spec else []
+    found = _documents_at(view, spec, workspaces, whole=True, exact_absolute=exact_absolute) if '#' in spec else []
     path, anchor = (spec, '') if found else spec.partition('#')[::2]
-    found = found or _documents_at(view, path, workspaces, whole=False)
+    found = found or _documents_at(view, path, workspaces, whole=False, exact_absolute=exact_absolute)
     if not found:
         raise DocumentPathError('not_indexed', 'No indexed document matches this path in the selected workspaces.')
     if len(found) > 1:
@@ -160,16 +173,20 @@ def document_at_path(view: LinkView, spec: str, workspaces: Sequence[str]) -> st
     return landed.target
 
 
-def _documents_at(view: LinkView, path: str, workspaces: Sequence[str], *, whole: bool) -> list[VisibleDocument]:
+def _documents_at(view: LinkView, path: str, workspaces: Sequence[str], *, whole: bool,
+                  exact_absolute: bool) -> list[VisibleDocument]:
     """The indexed documents ``path`` names: its exact spelling, then without case, and unless ``whole``
     asks for that exact file, then as a suffix and as a filename."""
     import posixpath
 
-    path = posixpath.normpath(path.replace('\\', '/'))
-    if path.startswith('/') or len(path) >= 3 and path[1:3] == ':/':
+    path, absolute = document_path(path)
+    if absolute:
         located = view.locate(None, path)
         if located is None:
             return []
+        if exact_absolute:
+            match = view.document(*located)
+            return [match] if match is not None else []
         workspace, path = located
         workspaces = (workspace,)
     tiers = [('path', path, False), ('path', fold_path(path), True)]

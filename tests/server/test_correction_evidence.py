@@ -284,6 +284,31 @@ def test_a_path_that_names_no_single_indexed_target_is_refused(correction_store,
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
+def test_absolute_citations_cannot_fall_back_to_a_suffix_or_filename(correction_store):
+    from pathlib import Path
+
+    from daecore.documents.identity import heading_id
+    from daecore.server.tools.explore import explore_link
+    from daecore.workspace.registry import load_registry
+
+    serving, store, target = correction_store
+    root = Path(load_registry().get('ws-test').root_path)
+    _publish_guide(serving, '# Guide\n\n## Install\n\nRun the installer.\n')
+    before = store.get(target.id).to_dict()
+    for written in (root / 'missing' / 'guide.md', root / 'missing' / 'docs' / 'guide.md',
+                    root / 'docs' / 'GUIDE.md', 'Z:/../docs/guide.md'):
+        refused = _cite(store, target, [{'target_path': f'{written}#Install', 'target_quote': 'Run the installer.'}])
+        assert (refused['ok'], refused.get('code')) == (False, 'not_indexed'), refused
+        assert store.get(target.id).to_dict() == before
+    # Flexible document discovery can still help the caller find the actual path.
+    assert shown_packet(explore_link(str(root / 'missing' / 'guide.md'), workspaces=['test']))['ok']
+    valid = _cite(store, target, [{'target_path': f'{root}/docs/guide.md#Install', 'target_quote': 'Run the installer.'}])
+    assert valid['ok'], valid
+    edge, = store.get(target.id).citations
+    assert edge['target_id'] == heading_id('ws-test', 'docs/guide.md', ('Guide', 'Install'), 0)
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
 def test_a_stale_call_citing_a_path_is_refused_as_changed_before_the_index_is_read(correction_store, monkeypatch):
     serving, store, target = correction_store
     _publish_guide(serving, '# Guide\n\n## Install\n\nRun the installer.\n')

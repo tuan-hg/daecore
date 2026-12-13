@@ -254,8 +254,8 @@ ExistingReplacement = Annotated[ExistingMemory | None, Field(description=(
 _CITATIONS = (
     'Evidence this text rests on, up to 32 objects, each naming its target by exactly one of `target_id` (a '
     '`mem_`, `imp_`, `corp_` or `doc_` id a read tool returned) or `target_path` (a file in an enabled '
-    'workspace, as explore_link takes a root path, optionally `path#heading`; a relative path is read in your '
-    'own workspace), with optional `source_quote` '
+    'workspace, optionally `path#heading`). Absolute paths must match the indexed path exactly. Relative paths '
+    'use your workspace. Optional quotes are `source_quote` '
     '(words occurring exactly once in this text) and '
     '`target_quote` (source words occurring once in the cited passage, memory or file, or once under the '
     'cited heading; without added display titles); the spacing and line breaks '

@@ -202,7 +202,7 @@ def _paths_named(conn, paths, workspaces, home: str | None, names) -> dict[tuple
     named: dict[tuple, str | WatchedFile | CitationError] = {}
     for key in paths:
         try:
-            named[key] = document_at_path(view, key[1], relative_to)
+            named[key] = document_at_path(view, key[1], relative_to, exact_absolute=True)
         except DocumentPathError as exc:
             named[key] = (_watched_file(view, scanned, key[1], relative_to, roots, names)
                           if exc.code == 'not_indexed' else CitationError(exc.code, str(exc)))
@@ -218,8 +218,7 @@ def _watched_file(view, scanned, spec: str, relative_to, roots, names) -> Watche
     state, each asked for the path exactly as written: a misspelled path reads
     `not_seen`.
     """
-    import posixpath
-
+    from daecore.documents.resolution import document_path
     from daecore.file_read import lexical_path
 
     path, _, anchor = spec.partition('#')
@@ -227,8 +226,7 @@ def _watched_file(view, scanned, spec: str, relative_to, roots, names) -> Watche
         return CitationError('not_indexed', f'{spec} names a heading, but no index holds the file')
     if names is None:
         return CitationError('not_indexed', f'{spec} is no indexed document')
-    path = posixpath.normpath(path.replace('\\', '/'))
-    absolute = path.startswith('/') or len(path) >= 3 and path[1:3] == ':/'
+    path, absolute = document_path(path)
     found = [view.locate(None, path)] if absolute else [view.locate(workspace, path) for workspace in relative_to]
     held = [(workspace, relative) for workspace, relative in filter(None, found)
             if relative != './' and workspace in roots]
