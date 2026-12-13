@@ -2,91 +2,69 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-dark.png">
     <source srcset="assets/brand/logo-light.png">
-    <img src="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/brand/logo-light.png" alt="Daecore" width="423">
+    <img src="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/brand/logo-light.png" alt="Daecore" width="320">
   </picture>
 </p>
 
 <h3 align="center">What one agent learns, every agent can build on.</h3>
 
-<p align="center">One memory for all your AI agents.</p>
+<p align="center">Local, encrypted memory that Claude&nbsp;Code, Codex and other AI agents share via&nbsp;MCP.</p>
 
 <div align="center">
 
-[![MCP compatible](https://img.shields.io/badge/MCP-compatible-0F9488?style=flat&labelColor=101714&logo=modelcontextprotocol&logoColor=white)](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/README.md)
 [![Models: 100% local](https://img.shields.io/badge/Models-100%25_local-7E57C2?style=flat&labelColor=101714&logo=onnx&logoColor=white)](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#local-processing-and-network-access)
-[![Tests on main](https://img.shields.io/github/actions/workflow/status/tuan-hg/daecore/tests.yml?branch=main&event=push&style=flat&labelColor=101714&logo=data:image%2Fsvg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZD0iTTkgMi41aDZNMTAgMi41djYuNkw0LjQgMTkuMWExLjYgMS42IDAgMCAwIDEuNCAyLjRoMTIuNGExLjYgMS42IDAgMCAwIDEuNC0yLjRMMTQgOS4xVjIuNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik03IDE0LjVoMTBsMi42IDQuNmExLjYgMS42IDAgMCAxLTEuNCAyLjRINS44YTEuNiAxLjYgMCAwIDEtMS40LTIuNHoiIGZpbGw9IiNmZmYiLz48L3N2Zz4%3D&label=Tests)](https://github.com/tuan-hg/daecore/actions/workflows/tests.yml?query=branch%3Amain)
+[![CI on main](https://img.shields.io/github/actions/workflow/status/tuan-hg/daecore/tests.yml?branch=main&event=push&style=flat&labelColor=101714&logo=github&logoColor=white&label=CI)](https://github.com/tuan-hg/daecore/actions/workflows/tests.yml?query=branch%3Amain)
 [![PyPI version](https://img.shields.io/pypi/v/daecore?style=flat&labelColor=101714&color=3775A9&logo=pypi&logoColor=white&label=PyPI)](https://pypi.org/project/daecore/)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-FFD43B?style=flat&labelColor=101714&logo=python&logoColor=white)](https://github.com/tuan-hg/daecore/blob/main/docs/quickstart.md#requirements)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-6C7A89?style=flat&labelColor=101714)](https://github.com/tuan-hg/daecore/blob/main/LICENSE)
 
-[Get started](#get-started) ·
+**[Get started](#get-started)** ·
 [How it works](#a-memory-that-evolves-with-your-work) ·
-[Ask your agents](#ask-your-agents) ·
-[Connect an agent](#connect-an-agent) ·
-[Documentation](https://github.com/tuan-hg/daecore/blob/main/docs/README.md)
+[Docs](https://github.com/tuan-hg/daecore/blob/main/docs/README.md) ·
+[Releases](https://github.com/tuan-hg/daecore/releases)
+
+**Intelligence improves. Context&nbsp;should&nbsp;compound.**
+
+A model released this morning can draw on years&nbsp;of&nbsp;your&nbsp;work.
+
+Daecore brings your project documentation and accumulated&nbsp;experience&nbsp;together,<br>
+giving your agents access to the decisions, reasoning and discoveries that&nbsp;shaped&nbsp;your&nbsp;work.
 
 </div>
 
-AI models keep getting smarter. Yet a new agent can read your entire codebase
-and still recommend the very approach you spent last week discovering would
-never work.
+---
 
-Your files contain the work you kept. The reasoning behind it, the
-alternatives you rejected and the insights you gained along the way may
-exist only in conversations scattered across different AI tools.
+A new agent can read your entire codebase and still recommend the approach
+you spent last week ruling out.
 
-**Daecore gives that experience a lasting home.**
-
-Claude Code, Codex and other MCP-compatible agents share a local memory that
-grows as you work. Agents save decisions and their reasons, learn from
-previous attempts and draw on what other agents have discovered alongside
-your project documentation.
-
-Change models, switch tools or return to a project months later. The
-knowledge you've accumulated remains available to the next agent.
-
-When you change your mind, your agent can update the decision. Daecore
-preserves the history behind each correction and flags changes to cited
-passages so the next agent knows what to check.
-
-Two fine-tuned search models run locally on your machine. Your memory and
-indexes are [encrypted at rest](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#stored-data-and-keys).
-Search requires no LLM API key. Your connected agent receives the evidence
-and uses it to answer.
+**Your files contain the work you kept.** The reasoning behind it, the
+alternatives you rejected and the insights you gained may be scattered
+across conversations in different AI tools.
 
 ## A memory that evolves with your work
 
-### Keep what matters
+- **Switch tools or models without starting over.** Your agents can save
+  why you chose one approach over another. The next agent can build on that
+  reasoning without access to the original conversation.
 
-You might spend an hour debating a dozen options. The agent doing the work
-can [save the decision](https://github.com/tuan-hg/daecore/blob/main/docs/architecture/memory.md#save-information-worth-retaining)
-in a few sentences, including why you ruled out the alternatives.
+- **Trace decisions back to their sources.** A single search can return a
+  saved decision alongside the exact passage in your project documentation
+  that informed it.
 
-### Change your mind without losing the history
+- **Know when the evidence changes.** When a cited passage changes, Daecore
+  flags the citation on the saved decision. Your agents can check whether
+  the underlying requirement changed or someone simply reworded it.
 
-When an agent [replaces a decision](https://github.com/tuan-hg/daecore/blob/main/docs/architecture/memory.md#correct-the-claim-that-is-already-saved),
-the new decision takes its place in search. The original stays in the
-history, along with who changed it, when and why.
+- **Change your mind without losing the history.** When an agent corrects a
+  decision, the new guidance takes its place in search. The original remains
+  available, along with who changed it, when and why.
 
-### Know when the evidence changes
+- **Build on what your agents already remember.** Claude Code and Codex
+  maintain their own memory files as you work. With your permission, Daecore
+  keeps a copy in sync so your other agents can search them too.
 
-Suppose an agent saved an upload limit and cited your API guide. You later
-raise the limit and update the guide. When Daecore [indexes the edited passage](https://github.com/tuan-hg/daecore/blob/main/docs/architecture/documents.md#citations-preserve-what-was-cited),
-it flags the old citation. The next agent can check the new limit before
-writing code that would reject a valid upload.
-
-### Bring your experience to the next model
-
-You can switch tools or models and keep the same shared memory. With your
-permission, Daecore can also [sync existing Claude Code and Codex memory](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md#agent-memory-sync)
-so other connected agents can search the notes those tools already saved.
-
-### Search on your own machine
-
-Daecore [combines keyword search with two fine-tuned models](https://github.com/tuan-hg/daecore/blob/main/docs/architecture/search.md).
-One finds passages by meaning. The other ranks them by how well they answer
-your question. Your agent gets the original wording and its source, so it
-can compare a saved decision with the guide it cites.
+Two fine-tuned search models run locally on your machine. Your memory and
+indexes are encrypted at rest. Search requires no LLM API key.
 
 [Explore the design decisions behind Daecore](https://github.com/tuan-hg/daecore/blob/main/docs/design-decisions.md)
 
@@ -328,12 +306,6 @@ original model; the
 [evaluation guide](https://github.com/tuan-hg/daecore/blob/main/docs/evaluation.md)
 explains what those results measure. Any subscription or API costs for your
 agents are separate.
-
-## Intelligence improves. Context should compound.
-
-I want the experience I gain working with all AI agents to accumulate. A smarter model can help me see new possibilities, but it can’t know on its own what I’ve already tried, what surprised me, or what changed my mind. I built Daecore to give that experience a lasting home. A lesson I learn with one agent today can still shape how another helps me months from now, even after I’ve changed models or tools.
-
-The personal superintelligence I envision would build on a memory that grows for as long as I work with AI. If I reverse a decision, I want it to remember what convinced me both times. As models get more capable, they could draw on a deeper understanding of what I value, how I work, and what I’ve learned along the way. Daecore is my first step toward that future.
 
 ## Documentation
 

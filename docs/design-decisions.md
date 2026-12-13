@@ -2,13 +2,18 @@
 
 What should an agent do when its notes disagree with the project docs?
 
-I build Daecore with Daecore. My coding agents can look up a decision, read the design document behind it
-and see why I changed my mind. They check and correct that record every day. The agents now make noticeably
-better-grounded choices, stay consistent with earlier decisions and reason more carefully about them.
+I build Daecore with Daecore. Every day, my coding agents check past decisions against the design documents
+behind them and correct the record when something changes.
 
 The agent doing the work chooses what to save. When a passage it cited changes, Daecore flags the edit.
 The agent can then check whether someone changed the requirement or just reworded it. That's why
 Daecore's search models find and rank the evidence but leave the original wording intact.
+
+If I reverse a decision, I want my agents to remember what convinced me both times. That's why Daecore
+[preserves the reasoning behind a decision](#every-change-keeps-its-history) even after I correct it.
+
+The personal superintelligence I envision would build on a memory that grows for as long as I work with AI.
+Daecore is my first step toward that future.
 
 **On this page:** [One memory](#one-memory-for-every-agent) · [Agents keep it](#the-agents-doing-the-work-keep-the-memory) · [Save check](#every-save-checks-what-is-already-known) · [Checked evidence](#evidence-is-checked-not-rewritten) · [History](#every-change-keeps-its-history) · [Decisions and documents](#decisions-live-beside-the-documents-they-rest-on) · [Replies](#every-reply-says-what-is-missing-and-what-to-do-next)
 

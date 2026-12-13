@@ -122,12 +122,10 @@ def test_shipped_agent_instructions_use_neutral_professional_voice() -> None:
         assert 'the maintainer' not in text.casefold(), path
 
 
-# Two sections give the author's own account in the first person: the design page's opening and the README's
-# section on why Daecore exists. Each runs from its heading to the next heading, the rest of each page uses the
-# neutral voice, and neither refers to its author in the third person.
+# Only the opening of the design page gives the author's own account.
+# The rest of that page and the entire README use the neutral voice.
 _AUTHOR_SECTIONS = {
     'docs/design-decisions.md': '# Why Daecore works this way',
-    'README.md': '## Intelligence improves. Context should compound.',
 }
 _THIRD_PERSON_AUTHOR = re.compile(r'\bthe maintainer\b', re.IGNORECASE)
 
@@ -153,7 +151,7 @@ def test_an_author_section_ends_at_the_next_heading() -> None:
 def test_public_documentation_uses_neutral_professional_voice() -> None:
     root = Path(__file__).parents[2]
     pages = {path.relative_to(root).as_posix(): path for path in _public_markdown_paths(root)}
-    assert set(_AUTHOR_SECTIONS) <= set(pages)
+    assert {'README.md', *_AUTHOR_SECTIONS} <= set(pages)
     for page, path in pages.items():
         prose = _without_quotations(_without_markdown_code(path.read_text(encoding='utf-8')))
         if page in _AUTHOR_SECTIONS:
