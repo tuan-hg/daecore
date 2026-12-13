@@ -287,7 +287,7 @@ class Installation:
             state['runtimes'][runtime.name] = record
             base_id = access.identity(base)
             if str(base) not in state['bases']:
-                access.apply_entry(base, base_id, sid, fresh=True)
+                access.apply_entry(base, base_id, sid, fresh=True, interpreter=True)
                 state['bases'][str(base)] = base_id
             elif state['bases'][str(base)] != base_id:
                 raise OSError('decoder base interpreter was rebound')
@@ -322,7 +322,7 @@ class Installation:
             with self._storage(state) as (storage, object_id):
                 access.restrict_storage(storage, object_id, sid)
             access.restrict_registry(name, sid)
-            access.apply_entry(base, base_id, sid)
+            access.apply_entry(base, base_id, sid, interpreter=True)
             access.apply_entry(tree.root, record['tree'], sid)
             return self._program(base_exe, tree, state, enrollment)
 
@@ -350,7 +350,8 @@ class Installation:
             self._manifest_path(prior).unlink(missing_ok=True)
             del state['runtimes'][runtime.name]
             if all(item['base'] != prior['base'] for item in state['runtimes'].values()):
-                access.apply_entry(Path(prior['base']), state['bases'][prior['base']], state['sid'], remove=True)
+                access.apply_entry(Path(prior['base']), state['bases'][prior['base']], state['sid'],
+                                   remove=True, interpreter=True)
                 del state['bases'][prior['base']]
             self._save(state)
 
@@ -398,7 +399,7 @@ class Installation:
                     RuntimeLevel(self.home, runtime).discard()
             self._manifest_path(record).unlink(missing_ok=True)
         for base, identity in state['bases'].items():
-            access.apply_entry(Path(base), identity, state['sid'], remove=True)
+            access.apply_entry(Path(base), identity, state['sid'], remove=True, interpreter=True)
         name, sid = self._profile_name(state['installation']), state['sid']
         if access.profile_exists(name, sid):
             try:

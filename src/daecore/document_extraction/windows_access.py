@@ -46,23 +46,53 @@ def storage_folder(sid):
         ctypes.windll.ole32.CoTaskMemFree(ctypes.cast(path, ctypes.c_void_p))
 
 
-def identity(path):
+def _target(path, *, linked=None):
     info = path.lstat()
     if (not info.st_ino or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT or
-            not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink == 1)):
+            not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink >= 1)):
         raise OSError(f'decoder access target is linked or not a regular file or directory: {path}')
+    if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+        if linked is None:
+            raise OSError(f'decoder access target is linked: {path}')
+        linked.setdefault((info.st_dev, info.st_ino), set()).add(path)
+    return info
+
+
+def identity(path):
+    info = _target(path)
     return [info.st_dev, info.st_ino]
 
 
-def descendants(path):
-    """Windows propagates an inheritable ACE to existing children, including hardlinked files."""
-    identity(path)
-    if path.is_dir():
-        with os.scandir(path) as entries:
+def descendants(path, *, interpreter=False):
+    """Account for every name before changing an inheritable permission on Windows."""
+    linked = {} if interpreter else None
+
+    def walk(folder):
+        with os.scandir(folder) as entries:
             for entry in entries:
                 child = Path(entry.path)
+                info = _target(child, linked=linked)
                 yield child
-                yield from descendants(child)
+                if stat.S_ISDIR(info.st_mode):
+                    yield from walk(child)
+
+    if stat.S_ISDIR(_target(path).st_mode):
+        yield from walk(path)
+    if linked:
+        from daecore.windows_processes import interpreter_aliases
+
+        # A worker can be only partly installed. Every existing link must have
+        # its original here, and the file's link count must leave no other name.
+        aliases = interpreter_aliases(path)
+        for file_id, names in linked.items():
+            originals = {aliases.get(name, name) for name in names}
+            if len(originals) != 1 or not originals <= names:
+                raise OSError(f'unexpected decoder access link: {min(names)}')
+            for name in names:
+                info = name.lstat()
+                if ((info.st_dev, info.st_ino) != file_id or info.st_nlink != len(names)
+                        or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    raise OSError(f'unaccounted decoder access link: {name}')
 
 
 @contextmanager
@@ -93,7 +123,7 @@ def _descriptor(path, expected):
             raise OSError(f'Windows refused decoder access on {path}: {exc}') from exc
 
 
-def apply_entry(path, expected, sid_text, *, remove=False, fresh=False):
+def apply_entry(path, expected, sid_text, *, remove=False, fresh=False, interpreter=False):
     """Reconcile an inheritable read/execute entry on a private decoder or versioned base tree."""
     import ntsecuritycon as nt
     import win32security as security
@@ -114,8 +144,7 @@ def apply_entry(path, expected, sid_text, *, remove=False, fresh=False):
             raise OSError(f'duplicate decoder access entries on {path}')
         def propagated():
             complete = True
-            for child in descendants(path):
-                identity(child)
+            for child in descendants(path, interpreter=interpreter):
                 child_sd = security.GetNamedSecurityInfo(str(child), security.SE_FILE_OBJECT,
                                                          security.DACL_SECURITY_INFORMATION)
                 child_acl = child_sd.GetSecurityDescriptorDacl()
@@ -153,8 +182,8 @@ def restrict_storage(path, expected, sid_text):
     import win32security as security
 
     sid = security.ConvertStringSidToSid(sid_text)
-    for child in descendants(path):
-        identity(child)
+    for _ in descendants(path):
+        pass
 
     def restrict(item, item_id):
         with _descriptor(item, item_id) as (handle, _, acl):

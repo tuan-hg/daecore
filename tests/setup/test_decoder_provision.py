@@ -14,7 +14,7 @@ import pytest
 
 from daecore import decoder_installation as provision
 from daecore.decoder_tree import DecoderTree
-from daecore.runtime_enrollment import enroll_runtime
+from daecore.runtime_enrollment import enroll_runtime, prepare_process_names
 from tests.setup.test_uninstall import fake_home as fake_home
 
 pytestmark = pytest.mark.skipif(sys.platform != 'win32', reason='Windows decoder provisioning')
@@ -273,6 +273,66 @@ def test_source_cache_link_has_a_private_copy_and_no_grant(installs):
         assert link.samefile(cached) and not private.samefile(cached)
         assert private.read_bytes() == cached.read_bytes() and private.stat().st_nlink == 1
         assert has_entry(private, sid) and not any(has_entry(p, sid) for p in (site, link, cached))
+
+
+def test_update_reuses_a_granted_base_with_new_worker_links(installs):
+    from daecore.daemon.runtime_retirement import retire_candidate_runtime
+    from tests._helpers.windows_decoder_profile import has_entry
+
+    with installs() as (owner, _, _):
+        first, base, _ = runtime(owner.home, 'before')
+        library = base / 'python3.dll'
+        library.write_bytes(b'library')
+        owner.select(first, first=True)
+        sid = state(owner)['sid']
+        # Interrupted worker preparation can leave a subset of the role links.
+        role = base / 'daecore-check'
+        role.mkdir()
+        os.link(library, role / library.name)
+        second, _, _ = runtime(owner.home, 'after')
+        assert owner.select(second, first=True) is not None
+        assert owner.select(second, full=False) is not None
+        assert retire_candidate_runtime(first)
+        assert has_entry(library, sid)
+        assert retire_candidate_runtime(second)
+        assert not has_entry(library, sid)
+
+
+@pytest.mark.parametrize('layout', ['outside', 'extra_inside', 'wrong_library', 'missing_original', 'private_tree'])
+def test_only_interpreter_aliases_with_every_link_accounted_for_can_inherit_access(tmp_path, layout):
+    from tests._helpers.windows_decoder_profile import has_entry
+
+    sid = provision.profiles.decoder_profile_sid('DaecoreTest.' + uuid4().hex)
+    root = tmp_path / 'base'
+    role = root / 'daecore-check'
+    role.mkdir(parents=True)
+    original = root / 'python3.dll'
+    original.write_bytes(b'library')
+    alias = role / ('python314.dll' if layout == 'wrong_library' else original.name)
+    os.link(original, alias)
+    if layout == 'outside':
+        os.link(original, tmp_path / 'outside')
+    elif layout == 'extra_inside':
+        os.link(original, root / 'unrelated')
+    elif layout == 'missing_original':
+        original.rename(tmp_path / 'outside')
+    with pytest.raises(OSError, match='link'):
+        provision.access.apply_entry(root, provision.access.identity(root), sid, interpreter=layout != 'private_tree')
+    assert not any(has_entry(path, sid) for path in (root, role, alias))
+
+
+def test_signed_interpreter_aliases_allow_grant_and_revoke(tmp_path):
+    from tests._helpers.windows_decoder_profile import has_entry
+
+    sid = provision.profiles.decoder_profile_sid('DaecoreTest.' + uuid4().hex)
+    base = tmp_path / 'base'
+    base.mkdir()
+    for original, alias in [('python.exe', 'Daecore.exe'), ('pythonw.exe', 'daecore-relay.exe')]:
+        (base / original).write_bytes(b'interpreter')
+        os.link(base / original, base / alias)
+    for remove in (False, True):
+        provision.access.apply_entry(base, provision.access.identity(base), sid, interpreter=True, remove=remove)
+        assert all(has_entry(path, sid) == (not remove) for path in base.iterdir())
 
 
 @pytest.mark.parametrize('damage', ['contents', 'missing_tree'])
@@ -659,6 +719,11 @@ def test_provisioned_reader_grants_decode_and_storage_denies(installs, tmp_path_
         shutil.copytree(copied_exe.parent, base, dirs_exist_ok=True)
         shutil.copytree(copied_site, site, dirs_exist_ok=True)
         shutil.copytree(copied_entry.parents[1], site / 'daecore', dirs_exist_ok=True)
+        # Exercise the same order as managed runtime creation, including signed Python's alias.
+        prepare_process_names(root)
+        service = base / 'Daecore.exe'
+        if not service.samefile(base / 'python.exe'):
+            assert (base / 'daecore-check' / 'python3.dll').samefile(base / 'python3.dll')
         entry = site / 'daecore' / 'document_extraction' / 'entry.py'
         from daecore.decoder_activation import activate_selected
         from daecore.document_extraction import extract_document

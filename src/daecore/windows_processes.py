@@ -28,6 +28,17 @@ _WORKERS = {
 _LIBRARIES = ('python314.dll', 'python3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
 
 
+def interpreter_aliases(base: Path) -> dict[Path, Path]:
+    """Every hard link prepare_images can publish, mapped to its original in this base."""
+    aliases = {base / processes.HOST_IMAGE: base / 'python.exe',
+               base / processes.RELAY_IMAGE: base / 'pythonw.exe'}
+    for role in _WORKERS:
+        aliases[base / role / processes.HOST_IMAGE] = base / 'python.exe'
+        for name in _LIBRARIES:
+            aliases[base / role / name] = base / name
+    return aliases
+
+
 def _publish_image(source: Path, target: Path, title: str) -> None:
     """Publish once under a held directory. Never edit or replace a program."""
     try:
