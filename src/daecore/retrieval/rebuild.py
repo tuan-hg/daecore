@@ -155,25 +155,38 @@ def inspect_rebuild(config) -> RebuildPreflightState:
     return RebuildPreflightState(**values)
 
 
+class ManualBuildWait:
+    """Share one priority wait across a manual operation's index acquisitions."""
+
+    def __init__(self, *, on_wait=None):
+        self._budget = float(envconf.get('DAECORE_REFRESH_PRIORITY_WAIT_SEC'))
+        self._remaining = self._budget
+        self._on_wait = on_wait
+
+    def run(self, acquire):
+        """Wait only for a held lease. Work between acquisitions spends no wait time."""
+        from daecore.storage.index.generations import GenerationLeaseHeldError
+
+        deadline = time.monotonic() + self._remaining
+        waiting = False
+        while True:
+            try:
+                return acquire()
+            except GenerationLeaseHeldError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                if not waiting:
+                    waiting = True
+                    if self._on_wait is not None:
+                        self._on_wait(self._budget)
+                time.sleep(min(2.0, remaining))
+                self._remaining = max(0.0, deadline - time.monotonic())
+
+
 def wait_for_manual_build(run_build, *, on_wait=None):
     """Wait once for an automatic build to yield to held manual priority."""
-    from daecore.storage.index.generations import GenerationLeaseHeldError
-
-    budget = float(envconf.get('DAECORE_REFRESH_PRIORITY_WAIT_SEC'))
-    deadline = time.monotonic() + max(0.0, budget)
-    announced = False
-    while True:
-        try:
-            return run_build()
-        except GenerationLeaseHeldError:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise
-            if not announced:
-                announced = True
-                if on_wait is not None:
-                    on_wait(budget)
-            time.sleep(min(2.0, remaining))
+    return ManualBuildWait(on_wait=on_wait).run(run_build)
 
 
 def rebuild_index(config, registry, *, workspace_id=None, cold=False, workspace_config_overrides=None,

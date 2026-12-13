@@ -62,3 +62,33 @@ def test_build_priority_wait_does_not_sleep_past_the_deadline(monkeypatch):
     with pytest.raises(GenerationLeaseHeldError):
         rebuild.wait_for_manual_build(held)
     assert sleeps == [1.0]
+
+
+def test_one_workspace_shares_its_wait_across_separate_index_turns(monkeypatch):
+    import pytest
+
+    from daecore.retrieval import rebuild
+    from daecore.storage.index.generations import GenerationLeaseHeldError
+
+    monkeypatch.setenv('DAECORE_REFRESH_PRIORITY_WAIT_SEC', '3')
+    clock = [0.0]
+    sleeps = []
+    monkeypatch.setattr('time.monotonic', lambda: clock[0])
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    def held():
+        raise GenerationLeaseHeldError('another writer')
+
+    monkeypatch.setattr('time.sleep', sleep)
+    releases = []
+    wait = rebuild.ManualBuildWait(on_wait=releases.append)
+    assert wait.run(lambda: 'ready' if sleeps else held()) == 'ready'
+    clock[0] += 20  # Time processing a file is not time waiting for the lease.
+    with pytest.raises(GenerationLeaseHeldError):
+        wait.run(held)
+    assert sleeps == [2.0, 1.0]
+    assert releases == [3.0, 3.0]
+    assert wait.run(lambda: 'free') == 'free'

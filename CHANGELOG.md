@@ -52,6 +52,9 @@ a breaking change can ship in any of them and is listed first, under Breaking.
 ### Fixed
 
 - Indexing no longer stalls for minutes when a document has many consecutive blank lines near the top.
+- If a background update takes the index after `daecore sync` checks a
+  workspace, sync now waits its turn while processing files. Previously it
+  could stop with `deferred` and ask you to run the same command again.
 
 ## 0.3.4 — 2026-12-11
 

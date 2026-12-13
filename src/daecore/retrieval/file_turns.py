@@ -125,7 +125,7 @@ class FileTurnDispatcher:
                 del self._drain.index
 
     @contextmanager
-    def _connection(self, config, *, foreground, raise_when_held=False):
+    def _connection(self, config, *, foreground, raise_when_held=False, wait_for_lease=None):
         # Register before trying the writer. A released writer lock alone gives no precedence to a waiting edit.
         with self._order:
             if foreground:
@@ -139,13 +139,22 @@ class FileTurnDispatcher:
                 if generations.manual_build_priority_requested_by_other():
                     yield 'deferred'
                     return
-                try:
+
+                def acquire():
                     held.enter_context(generations.generation_lease(config.index_path))
-                except generations.GenerationLeaseHeldError:
-                    if raise_when_held:
-                        raise
-                    yield 'deferred'
-                    return
+
+                # A sync restarts a contested survey with a fresh snapshot. During
+                # the drain it retries just this lease, retaining earlier file outcomes.
+                if wait_for_lease is not None:
+                    wait_for_lease(acquire)
+                else:
+                    try:
+                        acquire()
+                    except generations.GenerationLeaseHeldError:
+                        if raise_when_held:
+                            raise
+                        yield 'deferred'
+                        return
                 if self._withheld(config.workspace_id):
                     yield 'index-fault'
                     return
@@ -195,8 +204,8 @@ class FileTurnDispatcher:
             action = sweep.mark_observed(index.conn, config, key, policy, utc_now())
             return MarkedEdit(config, key, generations.generation_token(config.index_path), action)
 
-    def _turn(self, config, key, *, foreground, embed, now, observe=False, marked=None, run=None):
-        with self._connection(config, foreground=foreground) as index:
+    def _turn(self, config, key, *, foreground, embed, now, observe=False, marked=None, run=None, wait_for_lease=None):
+        with self._connection(config, foreground=foreground, wait_for_lease=wait_for_lease) as index:
             if isinstance(index, str):
                 return index
             conn = index.conn
@@ -390,13 +399,13 @@ class FileTurnDispatcher:
         with self.drain_index(), file_ingest.FileRun(config.workspace_id) as run:
             return self._drain_pass(config, embed=embed, now=now, on_turn=on_turn, run=run)
 
-    def _drain_pass(self, config, *, embed, now, on_turn, run, watch=None):
+    def _drain_pass(self, config, *, embed, now, on_turn, run, watch=None, wait_for_lease=None):
         done = Counter()
         pages = file_ledger.TurnPages()
         unexamined = False
         pending = False
         while pages.after is not None:
-            with self._connection(config, foreground=False) as index:
+            with self._connection(config, foreground=False, wait_for_lease=wait_for_lease) as index:
                 if isinstance(index, str):
                     return PassResult(index, dict(done))
                 at = ledger_time(now or utc_now())
@@ -409,7 +418,8 @@ class FileTurnDispatcher:
             for key in keys:
                 if watch is not None:
                     watch.turn(key)
-                action = self._turn(config, key, foreground=False, embed=embed, now=now, run=run)
+                action = self._turn(config, key, foreground=False, embed=embed, now=now, run=run,
+                                    wait_for_lease=wait_for_lease)
                 if watch is not None:
                     watch.turned(key, action)
                 if action in {'deferred', 'policy', 'index-fault', 'no-index', 'contract'}:
@@ -423,13 +433,15 @@ class FileTurnDispatcher:
             return PassResult('unexamined', dict(done))
         return PassResult('visited' if done else 'waiting' if pending else 'empty', dict(done))
 
-    def drain_ready(self, config, *, embed, now=None, on_turn=None, run=None, watch=None):
+    def drain_ready(self, config, *, embed, now=None, on_turn=None, run=None, watch=None, wait_for_lease=None):
         """Restart at the first key after a productive pass. A blocked or unreadable file waits for a later tick.
-        ``watch`` hears each pass's due files and turns."""
+        ``watch`` hears each pass's due files and turns. A manual sync shares its ``wait_for_lease`` with
+        the workspace comparison, every page and every file so a wait never repeats completed work."""
         total = Counter()
         with self.drain_index(), (nullcontext(run) if run is not None else file_ingest.FileRun(config.workspace_id)) as run:
             while True:
-                result = self._drain_pass(config, embed=embed, now=now, on_turn=on_turn, run=run, watch=watch)
+                result = self._drain_pass(config, embed=embed, now=now, on_turn=on_turn, run=run, watch=watch,
+                                          wait_for_lease=wait_for_lease)
                 total.update(result.counts)
                 if result.end != 'visited':
                     return PassResult(result.end, dict(total))

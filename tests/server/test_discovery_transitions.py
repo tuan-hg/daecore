@@ -342,46 +342,85 @@ def _hold_the_index(release):
     return holder
 
 
-def test_sync_asks_daecore_to_pause_then_checks_once_the_index_is_free(monkeypatch):
+@contextmanager
+def _contend_during_sync(monkeypatch, phase, release):
+    """Give another writer the real lease at a selected boundary of the catch-up."""
+    from daecore.retrieval.file_turns import FileTurnDispatcher
+    from daecore.retrieval.sweep import SettleWatch
+
+    holders = []
+    drain = FileTurnDispatcher.drain_ready
+
+    class Watch(SettleWatch):
+        def turn(self, key):
+            if phase == 'file' and key == LATER and not holders:
+                holders.append(_hold_the_index(release))
+
+    def drain_with_writer(dispatcher, config, **kwargs):
+        if phase == 'page' and not holders:
+            holders.append(_hold_the_index(release))
+        return drain(dispatcher, config, watch=Watch(), **kwargs)
+
+    monkeypatch.setattr(FileTurnDispatcher, 'drain_ready', drain_with_writer)
+    if phase == 'survey':
+        holders.append(_hold_the_index(release))
+    try:
+        yield
+    finally:
+        release.set()
+        for holder in holders:
+            holder.join()
+    assert holders, f'sync never reached {phase}'
+
+
+@pytest.mark.parametrize('phase', ['survey', 'page', 'file'])
+def test_sync_asks_daecore_to_pause_then_checks_once_the_index_is_free(monkeypatch, phase):
     import threading
 
     from daecore.storage.index.generations import build_priority_path
     from daecore.sync.catchup import catch_up_all
 
-    with _served_repository(monkeypatch):
+    with _served_repository(monkeypatch) as (_, root):
+        closed = []
+        if phase == 'file':
+            # The first file loads the model. It must be released while the
+            # second waits, then the same sync must finish both files.
+            monkeypatch.setattr(_FakeEmbedder, 'close', lambda self: closed.append(self))
+            (root / GUIDE).write_text(_NOTE.format(title='changed guide'), encoding='utf-8')
+            (root / LATER).write_text(_NOTE.format(title=LATER), encoding='utf-8')
         release = threading.Event()
-        holder = _hold_the_index(release)
         waits = []
 
         def waiting(limit):
             # Sync holds operator priority while it waits; the update lets go at its next save point.
             waits.append(build_priority_path().exists())
+            if phase == 'file':
+                assert closed
             release.set()
 
-        try:
+        with _contend_during_sync(monkeypatch, phase, release):
             lanes = catch_up_all(refresh=lambda _entry: pytest.fail('a current workspace needs no refresh'),
                                  on_wait=waiting)
-        finally:
-            release.set()
-            holder.join()
         assert waits == [True]
         assert [(lane.lane_id, lane.detail) for lane in lanes if lane.family == 'corpus'] == [('ws-test', 'current')]
+        if phase == 'file':
+            assert _state(root, GUIDE)['passages'] > 0
+            assert _state(root, LATER)['passages'] > 0
 
 
-def test_sync_names_an_index_that_stays_busy_past_its_wait(monkeypatch):
+@pytest.mark.parametrize('phase', ['survey', 'page', 'file'])
+def test_sync_names_an_index_that_stays_busy_past_its_wait(monkeypatch, phase):
     import threading
 
     from daecore.sync.catchup import catch_up_all
 
     monkeypatch.setenv('DAECORE_REFRESH_PRIORITY_WAIT_SEC', '0')
-    with _served_repository(monkeypatch):
+    with _served_repository(monkeypatch) as (_, root):
+        if phase == 'file':
+            (root / LATER).write_text(_NOTE.format(title=LATER), encoding='utf-8')
         release = threading.Event()
-        holder = _hold_the_index(release)
-        try:
+        with _contend_during_sync(monkeypatch, phase, release):
             lanes = catch_up_all(refresh=lambda _entry: pytest.fail('a current workspace needs no refresh'))
-        finally:
-            release.set()
-            holder.join()
         [lane] = [lane for lane in lanes if lane.family == 'corpus']
         assert (lane.ok, lane.detail, lane.repair) == (False, 'busy', 'daecore sync')
 

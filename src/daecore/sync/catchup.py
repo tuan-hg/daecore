@@ -62,12 +62,12 @@ def _check_in_turn(serving, workspace, model, on_wait) -> str:
 
     try:
         with manual_build_priority('sync'):
-            checked = rebuild.wait_for_manual_build(
-                lambda: serving.file_turns.check_workspace(workspace, trigger='sync', wait_turn=True),
-                on_wait=waiting)
+            wait = rebuild.ManualBuildWait(on_wait=waiting)
+            checked = wait.run(lambda: serving.file_turns.check_workspace(workspace, trigger='sync', wait_turn=True))
             detail = checked.end
             if detail in {'complete', 'held', 'incomplete'}:
-                done = serving.file_turns.drain_ready(workspace, embed=lambda chunks: embed_passages(chunks, model))
+                done = serving.file_turns.drain_ready(workspace, embed=lambda chunks: embed_passages(chunks, model),
+                                                      wait_for_lease=wait.run)
                 if detail == 'complete' or done.end in {'index-fault', 'contract'}:
                     detail = 'current' if done.end == 'empty' else done.end
     except GenerationLeaseHeldError:
