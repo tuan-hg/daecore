@@ -107,6 +107,29 @@ def _model_code_sources() -> dict[str, bytes]:
     return {path.relative_to(root).as_posix(): source for path, source in seen.items()}
 
 
+def _version_evidence(source: bytes) -> bytes:
+    """Only a release label may change without changing the code the models run.
+
+    The cache records this label on the new lease even on reuse. If the
+    version module gains executable logic, require the complete source again.
+    """
+    import ast
+
+    label = re.search(rb'(?m)^__version__ = "([0-9]+\.[0-9]+\.[0-9]+)"\r?\n?\Z', source)
+    if not label:
+        return source
+    module = ast.parse(source)
+    if len(module.body) != 2 or ast.get_docstring(module) is None:
+        return source
+    match module.body[1]:
+        case ast.Assign(targets=[ast.Name(id='__version__')], value=ast.Constant(value=value)) if (
+            value == label[1].decode('ascii')
+        ):
+            # NUL cannot occur in a valid Python source file.
+            return source[:label.start(1)] + b'\0' + source[label.end(1):]
+    return source
+
+
 def _model_code() -> str | None:
     """Digest of the code :func:`_model_code_sources` names, or ``None``
     when this runtime has none to read."""
@@ -115,6 +138,8 @@ def _model_code() -> str | None:
         return None
     code = hashlib.sha256()
     for name, source in sorted(sources.items()):
+        if name == 'daecore/_version.py':
+            source = _version_evidence(source)
         code.update(name.encode("utf-8") + b"\0")
         code.update(hashlib.sha256(source).digest())
     return code.hexdigest()

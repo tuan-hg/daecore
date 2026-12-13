@@ -1761,6 +1761,18 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     assert reused['model_fingerprint'] == proved['model_fingerprint']
     assert reused['detail'].endswith('models unchanged since the last verified update')
     assert 'models unchanged since the last verified update' in capsys.readouterr().out
+    # A new release label alone still requires a fresh lease, but no model load.
+    import daecore
+
+    path = Path(daecore.__file__).with_name('_version.py')
+    original_source = path.read_bytes()
+    changed = original_source.replace(f'__version__ = "{daecore.__version__}"'.encode(), b'__version__ = "98.76.54"')
+    assert changed != original_source
+    with monkeypatch.context() as patch:
+        read = Path.read_bytes
+        patch.setattr(Path, 'read_bytes', lambda p: changed if p == path else read(p))
+        assert update()['model_fingerprint'] == proved['model_fingerprint']
+        assert prepared == ['GPU 0'] and leased == ['GPU 0', 'GPU 0']
     # A bundle that no longer verifies is prepared and tested again.
     lease_holds[0] = False
     update()
