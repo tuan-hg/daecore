@@ -130,6 +130,32 @@ def test_low_or_unknown_headroom_keeps_preparation_on_the_writer(project, monkey
         assert all(not row.pending for row in file_ledger.read_files(conn, 'ws-a').values())
 
 
+@pytest.mark.parametrize('cap', [75, 95])
+def test_preparation_needs_two_good_readings_after_pressure_without_changing_model_batches(cap):
+    def probe():
+        if used is None:
+            raise OSError('sample unavailable')
+        return used
+
+    used = cap - 6
+    governor = ingest_governor.IngestRamGovernor(8, cap_pct=cap, ram_pct_fn=probe, sleep_s=0)
+    assert governor.can_prepare_next()
+    for unavailable in (cap - 5, None, -1, float('nan'), cap + 1):
+        used = unavailable
+        assert not governor.can_prepare_next()
+        used = cap - 6
+        assert not governor.can_prepare_next()
+        assert governor.enabled and governor.batch_size == governor.max_batch == 8
+    assert governor.can_prepare_next()
+    # A batch reading at the recovery boundary also suspends the extra reader.
+    used = cap - 5
+    assert governor.before_batch() == 8
+    used = cap - 6
+    assert not governor.can_prepare_next()
+    assert governor.before_batch() == 8
+    assert governor.can_prepare_next()
+
+
 def test_preparation_waits_for_batch_recovery_and_never_grows_the_batch():
     used = 95
     governor = ingest_governor.IngestRamGovernor(8, cap_pct=95, ram_pct_fn=lambda: used, max_waits=1, sleep_s=0)

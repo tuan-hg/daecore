@@ -69,22 +69,28 @@ class IngestRamGovernor:
         # full batch below. Grow back 5 pts under for hysteresis.
         self.shrink_at = self.cap
         self.grow_at = max(1.0, self.cap - 5.0)
+        self._room_for_preparation = True
         self._max_waits = max(1, int(max_waits))
         self._sleep_s = max(0.0, float(sleep_s))
         self._note_fn = note_fn
 
     def _safe_pct(self):
         try:
-            return float(self._probe())
+            used = float(self._probe())
         except Exception:  # noqa: BLE001 — a flaky probe disables the governor, never crashes ingest
-            return None
+            used = None
+        self._room_for_preparation = used is not None and 0 <= used < self.grow_at
+        return used
 
     def can_prepare_next(self) -> bool:
-        """Only spend spare memory on a second file when a full batch has room to grow."""
+        """Pause extra reads immediately. Resume after two good samples, including batch checks."""
         if not self.enabled or self.batch_size < self.max_batch:
             return False
-        used = self._safe_pct()
-        return used is not None and 0 <= used < self.grow_at
+        # A single dip below the recovery line should not restart a worker
+        # while usage hovers around the limit. Never change the batch here.
+        had_room = self._room_for_preparation
+        self._safe_pct()
+        return had_room and self._room_for_preparation
 
     def _emit_note(self, text: str) -> None:
         """Push the live throttle status to the progress bar's note sink (shown
