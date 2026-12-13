@@ -450,6 +450,33 @@ def _windows_process_in_job() -> bool:
 
 
 
+def service_command(cmd: list[str], env: dict[str, str]) -> list[str]:
+    """Select the managed service image before either direct or broker launch.
+
+    Keep the original venv as the Python environment and runtime pin. The
+    Windows relay normally names its redirector, while the package has
+    already selected the base interpreter and supplied its venv hint.
+    """
+    if cmd[1:5] != ['-I', '-m', 'daecore.cli', 'serve']:
+        return cmd
+    python = Path(cmd[0])
+    if not python.is_absolute():
+        return cmd
+    if os.name == 'nt' and '__PYVENV_LAUNCHER__' not in env:
+        if python.name.lower() != 'python.exe' or python.parent.name.lower() != 'scripts':
+            return cmd
+        base = runtime_selection.venv_base_python(python.parent.parent)
+        if base is None:
+            return cmd
+        image = processes.named_interpreter(base)
+        if image == base:
+            return cmd
+        env['__PYVENV_LAUNCHER__'] = str(python)
+    else:
+        image = processes.named_interpreter(python)
+    return [str(image), *cmd[1:]]
+
+
 def spawn_daemon_process(
     cmd: list[str],
     *,
@@ -465,6 +492,7 @@ def spawn_daemon_process(
         name: env[name] for name in ('DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_SEED_VENV')
         if env is not None and name in env
     })
+    cmd = service_command(cmd, child_env)
     attempt = spawn_tracking.DaemonSpawnAttempt(child_env)
     try:
         attempt.reserve(startup_allowance_sec)

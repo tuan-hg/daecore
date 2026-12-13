@@ -308,6 +308,14 @@ Each process counts once. If the system withholds a reading, Daecore shows
 the amount it could measure as a lower bound, or `unknown` if none was available.
 Peaks are separate because different processes can reach them at different times.
 
+After setup or an update, look for `daecore-host` for the service and workers
+and `daecore-relay` for agent connections. On Windows, check the image names
+in Task Manager's **Details** tab. On Linux, `ps -eo pid,comm` shows process
+names. Existing connections keep their names until the agent reconnects.
+Some viewers show the underlying Python name, and some file systems cannot
+create the extra names. Use `daecore status -v` for the combined reading
+even when your system lists the processes separately.
+
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/status-mobile-dark.png">
   <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="../assets/terminal/status-mobile-light.png">

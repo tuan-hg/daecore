@@ -150,6 +150,20 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
     assert memory['committed_bytes'] == 3 << 20
     assert memory['total'] == {'private_bytes': 7 << 20, 'processes': 3, 'measured_processes': 3,
                                'measured_bytes': 7 << 20, 'enumerated': True}
+    with monkeypatch.context() as patch:
+        named = Fake(7, processes.RELAY_IMAGE, cmdline=[processes.RELAY_IMAGE, str(relay_script_path())])
+        unrelated = Fake(8, processes.RELAY_IMAGE, cmdline=[processes.RELAY_IMAGE, 'other.py'])
+        patch.setattr(psutil, 'process_iter', lambda attrs=None: [named, unrelated, relay])
+        both = measure_process_memory(1, tmp_path)
+        assert both['connections']['processes'] == 2 and both['total']['private_bytes'] == 14 << 20
+
+        def denied():
+            raise psutil.AccessDenied()
+
+        patch.setattr(named, 'cmdline', denied)
+        partial = measure_process_memory(1, tmp_path)
+        assert partial['total']['private_bytes'] is None and not partial['total']['enumerated']
+        assert partial['total']['measured_bytes'] == 7 << 20
     # A relay can be seen by both enumerators. A denied process cannot be counted as zero.
     with monkeypatch.context() as patch:
         patch.setattr(service, 'children', lambda recursive: [worker, worker, relay, console])

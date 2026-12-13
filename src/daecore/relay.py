@@ -2756,6 +2756,36 @@ def _bounded_http_opener(attempt, context, before_send):
 # The largest PID the process probes accept: a Windows DWORD, a POSIX pid_t.
 PID_MAX = 0xFFFFFFFF if os.name == "nt" else 2**31 - 1
 
+# Short enough for Linux's 15-byte task name. A name identifies a role
+# to the operator. It is never proof of process ownership.
+HOST_IMAGE = 'daecore-host.exe' if os.name == 'nt' else 'daecore-host'
+RELAY_IMAGE = 'daecore-relay.exe' if os.name == 'nt' else 'daecore-relay'
+
+
+def named_interpreter(python: Path, *, relay: bool = False) -> Path:
+    """Use only another name for the exact interpreter the launcher selected.
+
+    A POSIX service uses a relative link inside its own virtual environment.
+    The stable relay and Windows host use hard links beside the private Python.
+    Missing, replaced and unsupported links leave the original command intact.
+    """
+    if not python.is_absolute() or not python.name:
+        return python
+    alias = python.with_name(RELAY_IMAGE if relay else HOST_IMAGE)
+    try:
+        info = alias.lstat()
+        if os.name != 'nt' and not relay:
+            if not stat.S_ISLNK(info.st_mode) or os.readlink(alias) != python.name:
+                return python
+            info = alias.stat()
+        if (stat.S_ISREG(info.st_mode) and info.st_ino
+                and not getattr(info, 'st_file_attributes', 0) & 0x400
+                and os.path.samestat(info, python.stat())):
+            return alias
+    except OSError:
+        pass
+    return python
+
 
 def pid_is_alive(pid) -> bool:
     """Whether ``pid`` names a process that has not exited, without touching it.
@@ -5131,7 +5161,7 @@ def _broker_python() -> Path:
         Path(base) if isinstance(base, str) and _optional_executable(Path(base))
         else Path(sys.executable)
     )
-    if executable.name.lower() == "pythonw.exe":
+    if executable.name.lower() == "pythonw.exe" or (os.name == 'nt' and executable.name.lower() == RELAY_IMAGE):
         executable = executable.with_name("python.exe")
     return executable.absolute()
 
@@ -5826,6 +5856,33 @@ def _windows_process_in_job() -> bool:
 
 
 
+def service_command(cmd: list[str], env: dict[str, str]) -> list[str]:
+    """Select the managed service image before either direct or broker launch.
+
+    Keep the original venv as the Python environment and runtime pin. The
+    Windows relay normally names its redirector, while the package has
+    already selected the base interpreter and supplied its venv hint.
+    """
+    if cmd[1:5] != ['-I', '-m', 'daecore.cli', 'serve']:
+        return cmd
+    python = Path(cmd[0])
+    if not python.is_absolute():
+        return cmd
+    if os.name == 'nt' and '__PYVENV_LAUNCHER__' not in env:
+        if python.name.lower() != 'python.exe' or python.parent.name.lower() != 'scripts':
+            return cmd
+        base = venv_base_python(python.parent.parent)
+        if base is None:
+            return cmd
+        image = named_interpreter(base)
+        if image == base:
+            return cmd
+        env['__PYVENV_LAUNCHER__'] = str(python)
+    else:
+        image = named_interpreter(python)
+    return [str(image), *cmd[1:]]
+
+
 def spawn_daemon_process(
     cmd: list[str],
     *,
@@ -5841,6 +5898,7 @@ def spawn_daemon_process(
         name: env[name] for name in ('DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_SEED_VENV')
         if env is not None and name in env
     })
+    cmd = service_command(cmd, child_env)
     attempt = DaemonSpawnAttempt(child_env)
     try:
         attempt.reserve(startup_allowance_sec)

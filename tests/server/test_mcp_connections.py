@@ -119,6 +119,14 @@ def _connection_of(tmp_path, pid):
     }, 'recent': []}), encoding='utf-8')
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows identifies the program for a live connection')
+def test_a_named_agent_relay_stays_connected(monkeypatch, tmp_path):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    _launchers(monkeypatch, lambda _pid: True, program=r'C:\Daecore\python\daecore-relay.exe')
+    _connection_of(tmp_path, 1234)
+    assert 'one' in mcp_connections.read_state()['active']
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='a Windows pid is soon reused')
 def test_a_pid_now_running_another_program_closes_the_connection(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))

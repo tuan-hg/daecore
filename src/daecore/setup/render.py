@@ -200,14 +200,17 @@ def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
     Windows requires the stable relay and base ``pythonw.exe``; a host cannot
     supply no-window flags for a console fallback.
     """
+    from daecore.relay_support import processes
+
     relay = _resolve_relay_path()
     base_python = _base_python_executable()
     if sys.platform == 'win32':
         if relay is None:
             raise RelayConfigurationError('Cannot configure a windowless MCP relay: repair the missing relay script.')
-        return _mcp_python_executable(base_python or python_executable), [str(relay_script_path())]
+        base_python = _mcp_python_executable(base_python or python_executable)
     if relay is not None and base_python is not None:
-        return base_python, [str(relay_script_path())]
+        image = processes.named_interpreter(Path(base_python), relay=True)
+        return str(image), [str(relay_script_path())]
 
     command = _console_script('daecore-mcp')
     if command:

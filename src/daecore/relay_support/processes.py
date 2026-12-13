@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import stat
 import sys
 import time
 import uuid
@@ -14,6 +15,36 @@ from pathlib import Path
 
 # The largest PID the process probes accept: a Windows DWORD, a POSIX pid_t.
 PID_MAX = 0xFFFFFFFF if os.name == "nt" else 2**31 - 1
+
+# Short enough for Linux's 15-byte task name. A name identifies a role
+# to the operator. It is never proof of process ownership.
+HOST_IMAGE = 'daecore-host.exe' if os.name == 'nt' else 'daecore-host'
+RELAY_IMAGE = 'daecore-relay.exe' if os.name == 'nt' else 'daecore-relay'
+
+
+def named_interpreter(python: Path, *, relay: bool = False) -> Path:
+    """Use only another name for the exact interpreter the launcher selected.
+
+    A POSIX service uses a relative link inside its own virtual environment.
+    The stable relay and Windows host use hard links beside the private Python.
+    Missing, replaced and unsupported links leave the original command intact.
+    """
+    if not python.is_absolute() or not python.name:
+        return python
+    alias = python.with_name(RELAY_IMAGE if relay else HOST_IMAGE)
+    try:
+        info = alias.lstat()
+        if os.name != 'nt' and not relay:
+            if not stat.S_ISLNK(info.st_mode) or os.readlink(alias) != python.name:
+                return python
+            info = alias.stat()
+        if (stat.S_ISREG(info.st_mode) and info.st_ino
+                and not getattr(info, 'st_file_attributes', 0) & 0x400
+                and os.path.samestat(info, python.stat())):
+            return alias
+    except OSError:
+        pass
+    return python
 
 
 def pid_is_alive(pid) -> bool:

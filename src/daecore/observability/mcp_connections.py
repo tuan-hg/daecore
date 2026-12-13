@@ -21,7 +21,7 @@ from daecore.time_utils import utc_now
 _STATE_FILE = 'mcp_connections.json'
 _RECENT_LIMIT = 100
 # The programs that open a connection on Windows.
-_LAUNCHER_PROGRAMS = frozenset({'daecore-mcp.exe', 'daecore.exe', 'python.exe', 'pythonw.exe'})
+_LAUNCHER_PROGRAMS = frozenset({'daecore-mcp.exe', 'daecore.exe', 'python.exe', 'pythonw.exe', processes.RELAY_IMAGE})
 
 
 class ContinuityKind(str, Enum):

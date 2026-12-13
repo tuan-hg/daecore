@@ -27,6 +27,13 @@ def test_broker_uses_the_base_interpreter_not_a_venv_redirector(
     monkeypatch.setattr(relay.sys, "executable", str(tmp_path / "venv" / "python.exe"))
 
     assert relay._broker_python() == base
+    monkeypatch.setattr(relay.sys, "_base_executable", str(windowless))
+    assert relay._broker_python() == base
+    if os.name == 'nt':
+        named = tmp_path / "daecore-relay.exe"
+        named.hardlink_to(windowless)
+        monkeypatch.setattr(relay.sys, "_base_executable", str(named))
+        assert relay._broker_python() == base
 
 
 def test_spawn_request_creation_prunes_only_stale_owned_residue(

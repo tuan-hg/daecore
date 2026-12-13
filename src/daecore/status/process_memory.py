@@ -29,9 +29,9 @@ def measure_process_memory(pid: int | None, home: Path) -> dict:
             pass
     workers = _workers(service) if service is not None else []
     try:
-        connections = _connections()
+        connections, inspected = _connections()
     except (psutil.Error, OSError):
-        connections = None
+        connections, inspected = [], False
     # A client launched under the service can also appear in the child tree.
     # Measure it once, in the same category as independently launched relays.
     seen = set()
@@ -49,10 +49,10 @@ def measure_process_memory(pid: int | None, home: Path) -> dict:
 
     parts = {
         'service': measure([service] if service is not None else []),
-        'connections': measure(connections or []),
+        'connections': measure(connections),
         'workers': measure(workers or []),
     }
-    enumerated = workers is not None and connections is not None
+    enumerated = workers is not None and inspected
     try:
         same_service = bool(parts['service']) and process_start_token(pid) == published
     except OSError:
@@ -97,32 +97,39 @@ def _workers(service) -> list | None:
     return [child for child in children if _name(child) != 'conhost.exe']
 
 
-def _connections() -> list:
+def _connections() -> tuple[list, bool]:
     """The relay each agent app starts, found by this account's relay script.
 
     Relays are children of the agent apps, not of the service, which keeps no
-    record of them. Hosts run the script with a Python interpreter, so only
-    those command lines are read.
+    record of them. Read only Python and named relay command lines. A
+    recognizable name alone cannot prove which script the process runs.
     """
     import psutil
 
     from daecore.paths import relay_script_path
+    from daecore.relay_support.processes import RELAY_IMAGE
 
     script = os.path.normcase(os.path.abspath(relay_script_path()))
     found = []
+    inspected = True
     for process in psutil.process_iter(['name']):
-        if not (process.info.get('name') or '').casefold().startswith('python'):
+        name = (process.info.get('name') or '').casefold()
+        if name != RELAY_IMAGE and not name.startswith('python'):
             continue
         try:
             arguments = process.cmdline()[1:]
+        except psutil.NoSuchProcess:
+            continue
         except (psutil.Error, OSError):
+            if name == RELAY_IMAGE:
+                inspected = False
             continue
         # A script mentioned as data (e.g. by a test or editor) is not a relay.
         if arguments and arguments[0] == '-I':
             arguments = arguments[1:]
         if arguments and os.path.isabs(arguments[0]) and os.path.normcase(os.path.abspath(arguments[0])) == script:
             found.append(process)
-    return found
+    return found, inspected
 
 
 def _name(process) -> str:
