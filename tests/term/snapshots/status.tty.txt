@@ -9,7 +9,8 @@ Installation
            compute  NVIDIA GeForce RTX 3060 Ti · CUDA · 3 models ready
 
 Resources
-         RAM  459 MiB · Daecore 401 MiB · 3 agent connections 58 MiB
+         RAM  459 MiB total · service and workers 401 MiB · 3 agent connections
+              58 MiB
   GPU memory  1.8 GiB of 8.0 GiB
         disk  10.2 GiB · measured 4 days ago (stale)
   ▲ 6 retained files need attention

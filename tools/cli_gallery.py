@@ -171,7 +171,9 @@ def status(*, verbose=False):
     profile = {'mode': 'cuda', 'roles': {job: gpu for job in (
         'corpus_embedding', 'query_embedding', 'reranking', 'bulk_classification')}}
     # Figures measured on a reference installation with three agent apps open, on its 8 GiB GPU.
-    memory = {'service': {'processes': 1, 'private_bytes': 341 << 20, 'peak_bytes': 1024 << 20},
+    memory = {'total': {'processes': 6, 'measured_processes': 6, 'enumerated': True,
+                        'private_bytes': 459 << 20, 'measured_bytes': 459 << 20},
+              'service': {'processes': 1, 'private_bytes': 341 << 20, 'peak_bytes': 1024 << 20},
               'workers': {'processes': 2, 'private_bytes': 60 << 20, 'peak_bytes': 1229 << 20},
               'connections': {'processes': 3, 'private_bytes': 58 << 20, 'peak_bytes': 126 << 20},
               'gpu': {'used_bytes': 1843 << 20, 'total_bytes': 8 << 30}, 'committed_bytes': 6 << 30}
