@@ -5,6 +5,52 @@ a breaking change can ship in any of them and is listed first, under Breaking.
 
 <!-- towncrier release notes start -->
 
+## 0.3.5 — 2026-12-13
+
+### Added
+
+#### Documents
+
+- When you add a workspace, each file becomes searchable as it finishes indexing. Searches tell you while coverage is partial. Completed files stay searchable if indexing stops.
+
+#### System
+
+- On Windows 11, expand **Daecore** in Task Manager to see the service and
+  its workers by role. Agent connections can appear separately. Linux process
+  lists can show `daecore-host` and `daecore-relay`. Some systems still show Python.
+
+### Changed
+
+#### Installation
+
+- A new version number alone no longer makes an update load and test the
+  models again. Daecore still verifies the model files and checks that the
+  previous test applies to your setup.
+- Updates can skip a second row-by-row check when a test search leaves the
+  index unchanged. In a Windows test with 28,783 passages, the checks around
+  that search ran about 14% faster at the median.
+
+#### Documents
+
+- Daecore can prepare the next file while indexing when memory allows.
+  With all indexing changes combined, one Windows GPU rebuild of 28,783 passages
+  ran about 40% faster.
+
+#### Search
+
+- Daecore now looks up file paths directly when links differ in capitalization.
+  In a Windows test, Daecore counted 1,510 unlinked memories about 35% faster.
+
+#### System
+
+- Daecore status counts each process once and labels incomplete RAM totals.
+  For scripts, `daecore status --json` now uses schema 28 and reports the
+  combined reading in `daemon.process_memory.total`.
+
+### Fixed
+
+- Indexing no longer stalls for minutes when a document has many consecutive blank lines near the top.
+
 ## 0.3.4 — 2026-12-11
 
 ### Changed
