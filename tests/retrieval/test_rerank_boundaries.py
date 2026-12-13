@@ -106,11 +106,17 @@ class RegisteredRerankerBoundaryTests:
         instance.conn.commit()
         return instance, _Bounded()
 
-    def test_registered_warmup_inputs_reach_the_warmup_probe(self, monkeypatch):
+    @pytest.mark.parametrize(('provider', 'width', 'expected'), [
+        ('CUDAExecutionProvider', 4, 4),
+        ('WebGpuExecutionProvider', 8, 8),
+        ('CPUExecutionProvider', 4, 2),
+        ('CPUExecutionProvider', 1, 1),
+    ])
+    def test_registered_warmup_inputs_reach_the_warmup_probe(self, monkeypatch, provider, width, expected):
         calls = []
 
         class _Registered(RerankerSession):
-            batch_size = 4
+            batch_size = width
 
             def warmup_inputs(self, batch_size=16):
                 return (
@@ -123,11 +129,16 @@ class RegisteredRerankerBoundaryTests:
                 calls.append((query, passages, batch_size))
                 return [0.0] * len(passages)
 
-        assert serving_reranker(monkeypatch, _Registered()).warm()
-        query, passages, batch_size = calls[0]
+        session = _Registered()
+        session.provider = provider
+        lifetime = serving_reranker(monkeypatch, session)
+        assert lifetime.warm()
+        assert lifetime.warm()
+        assert session.batch_size == width
+        [(query, passages, batch_size)] = calls
         assert query == 'registered long-shape query'
-        assert passages == ['registered long-shape passage'] * 4
-        assert batch_size == 4
+        assert passages == ['registered long-shape passage'] * expected
+        assert batch_size == expected
 
     def test_reranking_waits_its_turn_on_a_busy_model_queue(self, request):
         """Like the query embedding, reranking takes its turn on the shared queue

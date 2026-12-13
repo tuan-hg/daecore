@@ -18,6 +18,7 @@ from typing import Any
 from daecore import envconf, exception_text, read_posture
 from daecore.inference.role_health import ROLE_HEALTH, session_identity
 from daecore.relay_support.diagnostics import stderr_note
+from daecore.runtime_contracts import CPU_PROVIDER
 from daecore.storage.index import model_policy
 
 _RERANK_MODES = frozenset({'replace', 'off'})
@@ -495,6 +496,11 @@ class RerankerLifetime:
                 batch_size = int(getattr(session, 'batch_size', 16))
                 warmup_inputs = getattr(session, 'warmup_inputs', None)
                 if callable(warmup_inputs):
+                    # Background CPU work starts one row at a time. The first
+                    # full-length pair primes the model and the second can
+                    # measure its pace. Leave the full batch to setup and search.
+                    if session.provider == CPU_PROVIDER:
+                        batch_size = min(batch_size, 2)
                     query, passages = warmup_inputs(batch_size=batch_size)
                 else:
                     query = 'warmup retrieval query'

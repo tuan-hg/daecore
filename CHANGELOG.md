@@ -40,6 +40,8 @@ a breaking change can ship in any of them and is listed first, under Breaking.
 
 - Daecore now looks up file paths directly when links differ in capitalization.
   In a Windows test, Daecore counted 1,510 unlinked memories about 35% faster.
+- When Daecore ranks results on the CPU, it warms the ranking model with
+  fewer sample passages so the first search can start sooner.
 
 #### System
 
