@@ -18,7 +18,11 @@ _MIB = 1024**2
 
 def _memory(*, service=1, workers=2, connections=3, gpu=None):
     """Process memory as status measures it: private RAM and peak per part."""
+    count = service + workers + connections
+    private = (service * 256 + (768 if workers else 0) + connections * 20) * _MIB
     return {
+        'total': {'processes': count, 'private_bytes': private, 'measured_bytes': private,
+                  'measured_processes': count, 'enumerated': True},
         'service': {'processes': service, 'private_bytes': 256 * _MIB * service, 'peak_bytes': 1024 * _MIB * service},
         'workers': {'processes': workers, 'private_bytes': 768 * _MIB if workers else 0,
                     'peak_bytes': 1536 * _MIB if workers else 0},
@@ -115,7 +119,8 @@ def test_resource_content_survives_narrow_and_plain_terminals(monkeypatch, width
     assert 'not yet measured' in flattened and 'not yet recorded' in flattened
     assert 'running for 1 h ' in flattened
     # Workers run outside the service process, and agent apps start the connections.
-    assert 'Daecore 1.0 GiB' in flattened and '3 agent connections 60 MiB' in flattened
+    assert 'service and workers 1.0 GiB' in flattened and '3 agent connections 60 MiB' in flattened
+    assert 'total 1.1 GiB' in flattened and '6 processes' in flattened
     assert 'peak 1.0 GiB' in flattened and '2 processes' in flattened and '3 connected' in flattened
     # Committed memory is a promise, not RAM in use; JSON keeps it.
     assert 'committed' not in flattened and '3.0 GiB' not in flattened
@@ -136,7 +141,7 @@ def test_resources_show_what_daecore_holds_on_a_gpu_profile(gpu, shown):
         'state': 'available', 'observed_at': '2026-10-14T00:00:00+00:00', 'unique_file_bytes': 2048,
         'allocated_bytes': 8192, 'categories': {'Models': 2048}, 'roots': [], 'issues': []}})
     text = _flat(snapshot)
-    assert 'RAM 1.1 GiB · Daecore 1.0 GiB · 3 agent connections 60 MiB' in text
+    assert 'RAM 1.1 GiB total · service and workers 1.0 GiB · 3 agent connections 60 MiB' in text
     assert shown in text
     # The size of Daecore's files, not the disk blocks they occupy.
     assert 'disk 2 KiB · measured' in text and '8 KiB' not in text and 'allocated' not in text
@@ -150,6 +155,20 @@ def test_resources_show_what_daecore_holds_on_a_gpu_profile(gpu, shown):
 def test_ram_counts_agent_connections_apart_from_the_service(memory, shown):
     snapshot = status_snapshot()
     assert shown in _flat(replace(snapshot, daemon=replace(snapshot.daemon, process_memory=memory)))
+
+
+def test_ram_total_reports_partial_readings_without_inventing_a_peak():
+    snapshot = status_snapshot()
+    memory = _memory()
+    memory['total'].update(private_bytes=None, measured_processes=4, measured_bytes=316 * _MIB)
+    memory['workers']['private_bytes'] = None
+    sample = replace(snapshot, daemon=replace(snapshot.daemon, process_memory=memory))
+    assert 'RAM at least 316 MiB (incomplete)' in _flat(sample)
+    details = _flat(sample, verbose=True)
+    assert 'total at least 316 MiB (incomplete) · 6 processes' in details
+    assert 'workers unknown' in details
+    memory['total'].update(measured_processes=0, measured_bytes=0)
+    assert 'RAM unknown' in _flat(sample)
 
 
 @pytest.mark.parametrize(('states', 'shown'), [

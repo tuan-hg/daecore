@@ -26,6 +26,26 @@ def _status_args(**overrides):
     return Namespace(**values)
 
 
+def test_status_json_reports_the_observed_total_in_both_views(tmp_path) -> None:
+    import os
+    from dataclasses import replace
+
+    from daecore.status.process_memory import measure_process_memory
+    from tests._helpers.processes import publish_service
+
+    publish_service()
+    memory = measure_process_memory(os.getpid(), tmp_path)
+    assert memory['service']['private_bytes'] > 0
+    snapshot = status_snapshot()
+    current = replace(snapshot, daemon=replace(snapshot.daemon, process_memory=memory))
+    with mock.patch.object(status_command, 'build_status_snapshot', return_value=current):
+        for verbose in (False, True):
+            code, reply = _run_json(status_command.cmd_status, _status_args(verbose=verbose))
+            assert code == exit_codes.OK
+            assert reply['schema_version'] == 28
+            assert reply['daemon']['process_memory']['total'] == memory['total']
+
+
 def test_status_json_is_one_versioned_snapshot() -> None:
     snapshot = status_snapshot()
     with mock.patch(
@@ -39,7 +59,7 @@ def test_status_json_is_one_versioned_snapshot() -> None:
     expected = json.loads(json.dumps(time_utils.shown_times(snapshot.as_dict(), STATUS_TIMES, time_utils.calendar())))
     assert payload == {
         **expected,
-        "schema_version": 27,
+        "schema_version": 28,
         "ok": True,
     }
     assert payload['live_updates'] == {}
@@ -167,7 +187,7 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
     assert payload == {
         "error": "workspace registry unreadable",
         "ok": False,
-        "schema_version": 27,
+        "schema_version": 28,
     }
 
 

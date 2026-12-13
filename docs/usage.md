@@ -302,6 +302,12 @@ uses, with a warning when retained files need attention. `daecore status -v`
 adds each model, a breakdown of memory and disk use, tool use, retained files
 and the number of current saved memories returned by recall in the last 30 days.
 
+To watch RAM use, run `daecore status -v --watch` in a terminal. The total
+counts the service, its workers and the connections that agent apps start.
+Each process counts once. If the system withholds a reading, Daecore shows
+the amount it could measure as a lower bound, or `unknown` if none was available.
+Peaks are separate because different processes can reach them at different times.
+
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/status-mobile-dark.png">
   <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="../assets/terminal/status-mobile-light.png">

@@ -201,20 +201,27 @@ def _bytes(value) -> str:
     return term.format_bytes(value) if value is not None else 'unknown'
 
 
-def _plus(*values):
-    return None if None in values else sum(values)
+def _total_ram(total):
+    if total['private_bytes'] is not None:
+        return _bytes(total['private_bytes'])
+    if total['measured_processes']:
+        return f"at least {_bytes(total['measured_bytes'])} (incomplete)"
+    return 'unknown'
 
 
 def _ram_label(memory, dot) -> str:
-    """The service and its workers as Daecore, then the agent apps' connections to it."""
+    """Show the measured total first. A missing reading is never zero."""
+    total = memory['total']
+    if total['private_bytes'] is None:
+        return _total_ram(total)
     connections = memory['connections']
     linked = f"{term.count(connections['processes'], 'agent connection')} {_bytes(connections['private_bytes'])}"
     if not memory['service']['processes']:
         return f'service stopped {dot} {linked}' if connections['processes'] else 'none while Daecore is stopped'
-    own = _plus(memory['service']['private_bytes'], memory['workers']['private_bytes'])
+    own = memory['service']['private_bytes'] + memory['workers']['private_bytes']
     if not connections['processes']:
-        return f'{_bytes(own)} {dot} no agent connections'
-    return f"{_bytes(_plus(own, connections['private_bytes']))} {dot} Daecore {_bytes(own)} {dot} {linked}"
+        return f'{_total_ram(total)} {dot} no agent connections'
+    return f'{_total_ram(total)} total {dot} service and workers {_bytes(own)} {dot} {linked}'
 
 
 def _gpu_label(gpu) -> str:
@@ -314,7 +321,13 @@ def _memory_use_rows(memory, dot):
         return f' {dot} '.join(item for item in (_bytes(part['private_bytes']), peak, *extra) if item)
 
     service, workers, connections = memory['service'], memory['workers'], memory['connections']
-    rows = []
+    total = memory['total']
+    if not total['processes'] and total['enumerated']:
+        return []
+    count = term.count(total['processes'], 'process', 'processes')
+    if not total['enumerated']:
+        count += ' found'
+    rows = [_total_row(f'{_total_ram(total)} {dot} {count}')]
     if service['processes']:
         rows.append(('service', detail(service)))
     if workers['processes']:

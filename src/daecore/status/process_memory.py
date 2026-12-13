@@ -19,19 +19,51 @@ def measure_process_memory(pid: int | None, home: Path) -> dict:
     from daecore.daemon.trust import published_start_token
     from daecore.relay_support.processes import process_start_token
 
-    service = None
+    service = published = None
     if pid is not None:
         try:
             published = published_start_token(pid)
-            if published is not None and process_start_token(pid) == published:
+            if published and process_start_token(pid) == published:
                 service = psutil.Process(pid)
         except (psutil.Error, OSError):
             pass
-    services = [service] if service is not None else []
     workers = _workers(service) if service is not None else []
-    parts = {name: [row for row in map(_measure, processes) if row is not None]
-             for name, processes in (('service', services), ('workers', workers),
-                                     ('connections', _connections()))}
+    try:
+        connections = _connections()
+    except (psutil.Error, OSError):
+        connections = None
+    # A client launched under the service can also appear in the child tree.
+    # Measure it once, in the same category as independently launched relays.
+    seen = set()
+
+    def measure(group):
+        rows = []
+        for process in group:
+            if process.pid in seen:
+                continue
+            seen.add(process.pid)
+            row = _measure(process)
+            if row is not None:
+                rows.append(row)
+        return rows
+
+    parts = {
+        'service': measure([service] if service is not None else []),
+        'connections': measure(connections or []),
+        'workers': measure(workers or []),
+    }
+    enumerated = workers is not None and connections is not None
+    try:
+        same_service = bool(parts['service']) and process_start_token(pid) == published
+    except OSError:
+        same_service = False
+    if pid is not None and not same_service:
+        # A stopped or replaced service cannot vouch for the children we saw.
+        parts['service'] = []
+        parts['workers'] = []
+        enumerated = False
+    rows = [row for group in parts.values() for row in group]
+    measured = [row['private'] for row in rows if row['private'] is not None]
     gpu = None
     identities = [row['identity'] for name in ('service', 'workers') for row in parts[name]
                   if row['identity'] is not None]
@@ -43,6 +75,10 @@ def measure_process_memory(pid: int | None, home: Path) -> dict:
         except (OSError, RuntimeError, ValueError, KeyError, TypeError):
             gpu = {'used_bytes': None, 'total_bytes': None}  # unreadable: unknown, not none
     return {
+        'total': {
+            'processes': len(rows), 'measured_processes': len(measured), 'enumerated': enumerated,
+            'private_bytes': _sum(rows, 'private') if enumerated else None, 'measured_bytes': sum(measured),
+        },
         **{name: {'processes': len(rows), 'private_bytes': _sum(rows, 'private'), 'peak_bytes': _sum(rows, 'peak')}
            for name, rows in parts.items()},
         'gpu': gpu,
@@ -50,14 +86,14 @@ def measure_process_memory(pid: int | None, home: Path) -> dict:
     }
 
 
-def _workers(service) -> list:
+def _workers(service) -> list | None:
     """Every process the service started; a console program's console host belongs to Windows."""
     import psutil
 
     try:
         children = service.children(recursive=True)
     except (psutil.Error, OSError):
-        return []
+        return None
     return [child for child in children if _name(child) != 'conhost.exe']
 
 
@@ -81,7 +117,10 @@ def _connections() -> list:
             arguments = process.cmdline()[1:]
         except (psutil.Error, OSError):
             continue
-        if any(os.path.normcase(os.path.abspath(argument)) == script for argument in arguments):
+        # A script mentioned as data (e.g. by a test or editor) is not a relay.
+        if arguments and arguments[0] == '-I':
+            arguments = arguments[1:]
+        if arguments and os.path.isabs(arguments[0]) and os.path.normcase(os.path.abspath(arguments[0])) == script:
             found.append(process)
     return found
 
@@ -110,8 +149,13 @@ def _measure(process) -> dict | None:
     except (psutil.Error, OSError):
         return {'identity': None, 'private': None, 'peak': None, 'committed': None}
     private = private_resident_bytes(process.pid)
-    if private is None and not process.is_running():
+    try:
+        if not process.is_running():
+            return None
+    except psutil.NoSuchProcess:
         return None
+    except (psutil.Error, OSError):
+        return {'identity': None, 'private': None, 'peak': None, 'committed': None}
     return {'identity': identity, 'private': private, 'peak': _peak_bytes(process.pid, info),
             'committed': getattr(info, 'private', None)}
 

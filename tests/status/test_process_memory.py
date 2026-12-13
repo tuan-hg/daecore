@@ -51,6 +51,8 @@ def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start
     try:
         children.append(subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)'],
                                          **no_window_kwargs()))
+        children.append(subprocess.Popen([interpreter, '-I', '-c', 'import time; time.sleep(60)', str(script)],
+                                         **no_window_kwargs()))
         children.append(subprocess.Popen([interpreter, '-I', str(script)], **no_window_kwargs()))
         _started(children[-1].pid, script)
         # Where the system refuses, status reports another process's private memory as unknown, never as zero.
@@ -59,15 +61,26 @@ def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start
         assert stopped['service']['processes'] == stopped['workers']['processes'] == 0
         connections = stopped['connections']
         assert connections['processes'] == 1
+        assert stopped['total']['processes'] == 1
+        assert stopped['total']['private_bytes'] == connections['private_bytes']
         assert connections['private_bytes'] > 0 if readable else connections['private_bytes'] is None
         assert stopped['gpu'] is None
         publish_service()
         running = measure_process_memory(os.getpid(), tmp_path)
         service = running['service']
         assert service['processes'] == 1 and service['private_bytes'] > 0
-        # Here the relay is this process's child too; a real relay belongs to its agent app.
+        # Both ordinary children are workers. The relay is also a child, but counts only once.
         workers = running['workers']
         assert workers['processes'] >= 2
+        assert running['connections']['processes'] == 1
+        assert running['total']['processes'] == workers['processes'] + 2
+        if readable:
+            assert running['total']['private_bytes'] == sum(
+                running[role]['private_bytes'] for role in ('service', 'workers', 'connections')
+            )
+        else:
+            assert running['total']['private_bytes'] is None
+            assert running['total']['measured_bytes'] >= service['private_bytes']
         assert workers['private_bytes'] > 0 if readable else workers['private_bytes'] is None
         if os.name == 'nt' or sys.platform.startswith('linux'):
             assert service['peak_bytes'] >= service['private_bytes']
@@ -135,6 +148,31 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
     # Only the service and its worker hold Daecore's GPU memory.
     assert asked == [[(1, 11.0), (2, 12.0)]] and memory['gpu'] == {'used_bytes': 5, 'total_bytes': 8}
     assert memory['committed_bytes'] == 3 << 20
+    assert memory['total'] == {'private_bytes': 7 << 20, 'processes': 3, 'measured_processes': 3,
+                               'measured_bytes': 7 << 20, 'enumerated': True}
+    # A relay can be seen by both enumerators. A denied process cannot be counted as zero.
+    with monkeypatch.context() as patch:
+        patch.setattr(service, 'children', lambda recursive: [worker, worker, relay, console])
+        patch.setattr(budget, 'private_resident_bytes', lambda pid: None if pid == 2 else pid << 20)
+        partial = measure_process_memory(1, tmp_path)
+        assert partial['total'] == {'private_bytes': None, 'processes': 3, 'measured_processes': 2,
+                                    'measured_bytes': 5 << 20, 'enumerated': True}
+        assert partial['connections'] == memory['connections']
+        assert partial['workers']['processes'] == 1 and partial['workers']['private_bytes'] is None
+    with monkeypatch.context() as patch:
+        def refused(recursive):
+            raise psutil.AccessDenied()
+
+        patch.setattr(service, 'children', refused)
+        total = measure_process_memory(1, tmp_path)['total']
+        assert total['private_bytes'] is None and total['measured_bytes'] == 5 << 20 and not total['enumerated']
+    with monkeypatch.context() as patch:
+        starts = iter(['a start', 'another process'])
+        patch.setattr(processes, 'process_start_token', lambda pid: next(starts))
+        changed = measure_process_memory(1, tmp_path)
+        assert changed['total']['private_bytes'] is None and not changed['total']['enumerated']
+        assert changed['service']['processes'] == changed['workers']['processes'] == 0
+        assert changed['connections'] == memory['connections']
     # A damaged journal makes GPU memory unknown; the rest of status still reads.
     monkeypatch.setattr(budget, 'recorded_gpu_use', recorded)
     journal = lifecycle_control_dir() / 'model-memory.state'
