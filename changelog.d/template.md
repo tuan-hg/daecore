@@ -10,7 +10,7 @@
 {% endif %}
 
 {% for note, issues in notes[kind].items() %}
-- {{ note }}{{ " (" ~ issues|join(", ") ~ ")" if issues else "" }}
+- {{ note.splitlines() | map("trim") | join(" ") }}{{ " (" ~ issues|join(", ") ~ ")" if issues else "" }}
 {% endfor %}
 {% endfor %}
 {% endfor %}

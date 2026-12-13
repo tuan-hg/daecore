@@ -15,46 +15,32 @@ a breaking change can ship in any of them and is listed first, under Breaking.
 
 #### System
 
-- On Windows 11, expand **Daecore** in Task Manager to see the service and
-  its workers by role. Agent connections can appear separately. Linux process
-  lists can show `daecore-host` and `daecore-relay`. Some systems still show Python.
+- On Windows 11, expand **Daecore** in Task Manager to see the service and its workers by role. Agent connections can appear separately. Linux process lists can show `daecore-host` and `daecore-relay`. Some systems still show Python.
 
 ### Changed
 
 #### Installation
 
-- A new version number alone no longer makes an update load and test the
-  models again. Daecore still verifies the model files and checks that the
-  previous test applies to your setup.
-- Updates can skip a second row-by-row check when a test search leaves the
-  index unchanged. In a Windows test with 28,783 passages, the checks around
-  that search ran about 14% faster at the median.
+- A new version number alone no longer makes an update load and test the models again. Daecore still verifies the model files and checks that the previous test applies to your setup.
+- Updates can skip a second row-by-row check when a test search leaves the index unchanged. In a Windows test with 28,783 passages, the checks around that search ran about 14% faster at the median.
 
 #### Documents
 
-- Daecore can prepare the next file while indexing when memory allows.
-  With all indexing changes combined, one Windows GPU rebuild of 28,783 passages
-  ran about 40% faster.
+- Daecore can prepare the next file while indexing when memory allows. With all indexing changes combined, one Windows GPU rebuild of 28,783 passages ran about 40% faster.
 
 #### Search
 
-- Daecore now looks up file paths directly when links differ in capitalization.
-  In a Windows test, Daecore counted 1,510 unlinked memories about 35% faster.
-- When Daecore ranks results on the CPU, it warms the ranking model with
-  fewer sample passages so the first search can start sooner.
+- Daecore now looks up file paths directly when links differ in capitalization. In a Windows test, Daecore counted 1,510 unlinked memories about 35% faster.
+- When Daecore ranks results on the CPU, it warms the ranking model with fewer sample passages so the first search can start sooner.
 
 #### System
 
-- Daecore status counts each process once and labels incomplete RAM totals.
-  For scripts, `daecore status --json` now uses schema 28 and reports the
-  combined reading in `daemon.process_memory.total`.
+- Daecore status counts each process once and labels incomplete RAM totals. For scripts, `daecore status --json` now uses schema 28 and reports the combined reading in `daemon.process_memory.total`.
 
 ### Fixed
 
 - Indexing no longer stalls for minutes when a document has many consecutive blank lines near the top.
-- If a background update takes the index after `daecore sync` checks a
-  workspace, sync now waits its turn while processing files. Previously it
-  could stop with `deferred` and ask you to run the same command again.
+- If a background update takes the index after `daecore sync` checks a workspace, sync now waits its turn while processing files. Previously it could stop with `deferred` and ask you to run the same command again.
 
 ## 0.3.4 — 2026-12-11
 

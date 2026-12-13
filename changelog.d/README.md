@@ -43,15 +43,14 @@ issue. For example, use `memory/+sync-warnings.fixed.md` or
 
 ## Write and check the note
 
-Use one short paragraph of one or two sentences. Aim for 200 characters or
-fewer. The limit is 300, including any action the reader needs to take.
-Leave out headings, bullet markers and area labels. For example, a note
-about memory sync could read
+Use one or two sentences and keep the entire note on one line.
+Let your editor wrap long lines on screen. Aim for 200 characters or fewer.
+The limit is 300, including any action the reader needs to take. Leave out
+headings, bullet markers and area labels. For example, a note about memory
+sync could read
 
 ```markdown
-If a Claude Code memory file becomes readable again, its warning clears
-as soon as Daecore syncs that file. You no longer have to wait for the
-next daily check.
+If a Claude Code memory file becomes readable again, its warning clears as soon as Daecore syncs that file. You no longer have to wait for the next daily check.
 ```
 
 Towncrier groups notes by change type in [CHANGELOG.md](../CHANGELOG.md).

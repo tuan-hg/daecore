@@ -32,7 +32,8 @@ def test_every_release_note_is_short():
     for path in _notes():
         note = path.read_text(encoding='utf-8').strip()
         assert 0 < len(' '.join(note.split())) <= 300, path
-        assert not re.search(r'\n\s*\n|^\s*(?:[-*+] |#)', note, re.MULTILINE), path
+        assert len(note.splitlines()) == 1, f'Write the whole entry on one line in {path}'
+        assert not re.match(r'(?:[-*+] |#)', note), path
 
 
 def _build(root: Path, *, draft: bool = True) -> str:
@@ -64,12 +65,12 @@ def test_area_headings_depend_on_each_change_type_and_keep_issue_links(tmp_path)
         'memory/+local.security.md': 'Private files stay local.',
         'search/+rating.added.md': 'Search shows ratings.',
         'search/+order.changed.md': 'Results use a new order.',
-        'search/15.changed.md': 'Matches include titles.',
+        'search/15.changed.md': 'Matches include\n  titles.',
         'documents/+format.removed.md': 'An obsolete format was removed.',
         'integrations/+link.fixed.md': 'Apps can reconnect.',
         'memory/42.fixed.md': 'Sync resumes.',
         'memory/7.fixed.md': 'Sync resumes.',
-        'installation/+setup.fixed.md': 'Setup can resume.',
+        'installation/+setup.fixed.md': 'Setup can resume after a download stops. Run `daecore setup` again to finish the installation.',
     }.items():
         path = notes / name
         path.parent.mkdir(exist_ok=True)
@@ -102,7 +103,7 @@ def test_area_headings_depend_on_each_change_type_and_keep_issue_links(tmp_path)
 
 #### Installation
 
-- Setup can resume.
+- Setup can resume after a download stops. Run `daecore setup` again to finish the installation.
 
 #### Memory
 
