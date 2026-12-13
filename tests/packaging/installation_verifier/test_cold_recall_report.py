@@ -12,7 +12,8 @@ from mcp.shared.exceptions import MCPError
 def test_first_call_refusal_keeps_the_cause_and_leaves_routes_unrun(tmp_path, monkeypatch, code, warming):
     progress = mcp_probe._initial_result('recall')
     progress.update(initialized=True, required_tools_present=True, first_call_started=1)
-    error = MCPError(code, 'private message', {'models_warming': warming, 'reason': 'private detail'})
+    error = MCPError(code, 'private message', {'models_warming': warming, 'reason': 'private detail',
+                                               'cold_component': 'reranker'})
     failure = ExceptionGroup('transport', [ExceptionGroup('session', [error])])
     payload = mcp_probe._failed_result(progress, failure)
     assert 'private' not in json.dumps(payload)
@@ -44,11 +45,23 @@ def test_first_call_refusal_keeps_the_cause_and_leaves_routes_unrun(tmp_path, mo
     assert first['data']['first_call_error_code'] == code
     assert str(code) in first['detail']
     assert ('warming' in first['detail']) is warming
+    assert first['data'].get('cold_component') == ('reranker' if warming else None)
+    assert ('reranker' in first['detail']) is warming
     routes = steps['unauthenticated_routes_refused']
     assert routes['status'] == STATUS_NOT_RUN
     assert 'mismatched' not in routes.get('data', {})
     assert not receipt.payload['scenario_coverage']['complete']
     receipt.close()
+
+
+@pytest.mark.parametrize('component', ['recall-path', 'private detail', ['private detail']])
+def test_warming_report_only_names_known_components(component):
+    progress = mcp_probe._initial_result('recall')
+    progress['first_call_started'] = 1
+    error = MCPError(-32037, 'private message', {'models_warming': True, 'cold_component': component})
+    payload = mcp_probe._failed_result(progress, error)
+    assert 'private' not in json.dumps(payload)
+    assert payload.get('cold_component') == ('recall-path' if component == 'recall-path' else None)
 
 
 def test_independent_failures_do_not_get_reported_as_one_cause():

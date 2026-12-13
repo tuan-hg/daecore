@@ -141,6 +141,9 @@ def _failed_result(
             result["first_call_error_code"] = exc.code
             if isinstance(exc.data, dict) and exc.data.get("models_warming") is True:
                 result["models_warming"] = True
+                component = exc.data.get("cold_component")
+                if component in ("recall-path", "reranker"):
+                    result["cold_component"] = component
     return result
 
 

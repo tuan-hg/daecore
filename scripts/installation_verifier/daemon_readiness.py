@@ -254,6 +254,8 @@ def record_cold_mcp_recall(
         failure = f"the first {first_call} call returned MCP error {code}"
         if payload.get("models_warming") is True:
             failure += " while the models were still warming"
+            if component := payload.get("cold_component"):
+                failure += f" ({component} cold)"
     runner.check(
         drive, "first_mcp_recall", exact,
         passed="the cold launcher initialized and its first recall tool call passed once",
