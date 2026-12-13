@@ -13,21 +13,27 @@ import time
 import uuid
 from pathlib import Path
 
+from daecore import file_probe
+from daecore.relay_support import windows_images
+
 # The largest PID the process probes accept: a Windows DWORD, a POSIX pid_t.
 PID_MAX = 0xFFFFFFFF if os.name == "nt" else 2**31 - 1
 
 # Short enough for Linux's 15-byte task name. A name identifies a role
 # to the operator. It is never proof of process ownership.
-HOST_IMAGE = 'daecore-host.exe' if os.name == 'nt' else 'daecore-host'
+HOST_IMAGE = 'Daecore.exe' if os.name == 'nt' else 'daecore-host'
 RELAY_IMAGE = 'daecore-relay.exe' if os.name == 'nt' else 'daecore-relay'
+CPU_WORKER = 'daecore-cpu'
+GPU_WORKER = 'daecore-gpu'
+FILE_CHECK = 'daecore-workspace'
 
 
 def named_interpreter(python: Path, *, relay: bool = False) -> Path:
     """Use only another name for the exact interpreter the launcher selected.
 
     A POSIX service uses a relative link inside its own virtual environment.
-    The stable relay and Windows host use hard links beside the private Python.
-    Missing, replaced and unsupported links leave the original command intact.
+    A Windows image must match the complete file derived from this Python
+    or be a hard link to it. A display name never selects another interpreter.
     """
     if not python.is_absolute() or not python.name:
         return python
@@ -38,10 +44,22 @@ def named_interpreter(python: Path, *, relay: bool = False) -> Path:
             if not stat.S_ISLNK(info.st_mode) or os.readlink(alias) != python.name:
                 return python
             info = alias.stat()
-        if (stat.S_ISREG(info.st_mode) and info.st_ino
-                and not getattr(info, 'st_file_attributes', 0) & 0x400
-                and os.path.samestat(info, python.stat())):
+        if (not stat.S_ISREG(info.st_mode) or not info.st_ino
+                or getattr(info, 'st_file_attributes', 0) & 0x400):
+            return python
+        if os.name == 'nt':
+            # A ._pth file beside the executable or DLL overrides Python's
+            # import path. A different name must neither add nor drop one.
+            overrides = (python.with_suffix('._pth'), alias.with_suffix('._pth'), python.with_name('python314._pth'))
+            if any(file_probe.path_exists(path, follow_symlinks=False) for path in overrides):
+                return python
+        if os.path.samestat(info, python.stat()):
             return alias
+        if os.name == 'nt' and python.name.lower() == ('pythonw.exe' if relay else 'python.exe'):
+            title = windows_images.WINDOWS_CONNECTION if relay else windows_images.WINDOWS_SERVICE
+            expected = windows_images.labeled_interpreter(python, title)
+            if expected and windows_images.matches_image(alias, expected):
+                return alias
     except OSError:
         pass
     return python

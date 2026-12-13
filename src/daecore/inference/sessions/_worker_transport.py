@@ -11,6 +11,7 @@ from multiprocessing.connection import Connection
 from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.execution import record_background_hold
 from daecore.inference.failures import AcceleratorError
+from daecore.relay_support.processes import CPU_WORKER, GPU_WORKER
 from daecore.subprocesses import windowless_spawn_context
 
 from ._worker_protocol import (
@@ -78,7 +79,7 @@ class _WorkerTransport:
         process = context.Process(
             target=_worker_bootstrap,
             args=(child, gpu_reserve_mb(), self._worker_main),
-            name="daecore-model-worker",
+            name=GPU_WORKER if self.provider == 'GPU' else CPU_WORKER,
             daemon=True,
         )
         try:

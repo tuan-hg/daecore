@@ -308,13 +308,21 @@ Each process counts once. If the system withholds a reading, Daecore shows
 the amount it could measure as a lower bound, or `unknown` if none was available.
 Peaks are separate because different processes can reach them at different times.
 
-After setup or an update, look for `daecore-host` for the service and workers
-and `daecore-relay` for agent connections. On Windows, check the image names
-in Task Manager's **Details** tab. On Linux, `ps -eo pid,comm` shows process
-names. Existing connections keep their names until the agent reconnects.
-Some viewers show the underlying Python name, and some file systems cannot
-create the extra names. Use `daecore status -v` for the combined reading
-even when your system lists the processes separately.
+On Windows 11, open **Task Manager → Processes** and search for **Daecore**.
+Expand a group such as **Daecore (4)** to see the service and its active
+workers. The number changes as workers start and stop. The file watcher
+and routine scans run inside the service. **Daecore File Check** checks
+whether a workspace is reachable. Other rows can include **Daecore CPU Worker**,
+**Daecore GPU Worker**, **Daecore Document Reader** and **Daecore Runtime Check**.
+
+Agent apps start their own **Daecore Agent Connection** processes. Windows
+can list them separately or under the agent app. The group total then
+excludes those connections. Use `daecore status` for the combined RAM reading.
+
+On Linux, `ps -eo pid,comm` can show `daecore-host` and `daecore-relay`.
+Names take effect after setup or an update and, for existing connections,
+when the agent reconnects. Some systems still show Python or list workers
+separately.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/status-mobile-dark.png">

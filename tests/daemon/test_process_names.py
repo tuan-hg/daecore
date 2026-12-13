@@ -1,4 +1,4 @@
-"""A process name is another path to the selected Python, never another choice of Python."""
+"""A role label must preserve the selected interpreter and its runtime."""
 from __future__ import annotations
 
 import json
@@ -17,7 +17,7 @@ from daecore.daemon import runtime, spawning
 from daecore.paths import relay_script_path
 from daecore.relay_support import processes, startup
 from daecore.setup import render
-from daecore.subprocesses import no_window_kwargs
+from daecore.subprocesses import no_window_kwargs, runtime_check_command
 from tests._helpers.runtime_targets import make_runtime_target
 from tests.setup._rendering import interpreter_layout
 
@@ -107,19 +107,52 @@ def test_a_volume_without_links_keeps_the_original_commands(layout, monkeypatch)
     assert not base.with_name(processes.RELAY_IMAGE).exists()
 
 
+def _copy_windows_python(base):
+    real = Path(sys._base_executable).resolve()
+    for file in [real, real.with_name('pythonw.exe'), *real.parent.glob('*.dll')]:
+        shutil.copyfile(file, base.parent / file.name)
+    # Enough of the private interpreter to start in isolation.
+    lib = base.parent / 'Lib'
+    original = Path(sys.base_prefix) / 'Lib'
+    for package in ('encodings', 'collections', 're'):
+        shutil.copytree(original / package, lib / package, ignore=shutil.ignore_patterns('__pycache__'))
+    for source in original.glob('*.py'):
+        shutil.copyfile(source, lib / source.name)
+
+
+def _signed(path):
+    # Official Python builds can be signed. A signed x64 executable has a
+    # nonempty certificate directory, unlike the managed uv distribution.
+    import struct
+
+    data = path.read_bytes()
+    pe = struct.unpack_from('<I', data, 60)[0]
+    return struct.unpack_from('<I', data, pe + 168)[0] != 0
+
+
+def _check_label(path, original, title):
+    import win32api
+
+    native = win32api.GetFileVersionInfo
+    prefix = '\\StringFileInfo\\000004b0\\'
+    if _signed(original):
+        assert path.samefile(original)
+        return
+    assert native(str(path), prefix + 'FileDescription') == title
+    assert native(str(path), prefix + 'ProductName') == 'Daecore'
+    for key in ('LegalCopyright', 'OriginalFilename', 'FileVersion', 'ProductVersion'):
+        assert native(str(path), prefix + key) == native(str(original), prefix + key)
+    data = original.read_bytes()
+    start = data.index('VS_VERSION_INFO'.encode('utf-16-le')) - 6
+    end = start + int.from_bytes(data[start:start + 2], 'little')
+    labeled = path.read_bytes()
+    assert labeled[:start] == data[:start] and labeled[end:] == data[end:]
+
+
 def test_the_operating_system_sees_the_named_service_and_relay(layout, tmp_path):
     target, python, base = layout
-    real = Path(getattr(sys, '_base_executable', sys.executable)).resolve()
     if os.name == 'nt':
-        for file in [real, real.with_name('pythonw.exe'), *real.parent.glob('*.dll')]:
-            shutil.copyfile(file, base.parent / file.name)
-        # A small private interpreter layout, enough to start in isolation.
-        lib = base.parent / 'Lib'
-        original = Path(sys.base_prefix) / 'Lib'
-        for package in ('encodings', 'collections', 're'):
-            shutil.copytree(original / package, lib / package, ignore=shutil.ignore_patterns('__pycache__'))
-        for source in original.glob('*.py'):
-            shutil.copyfile(source, lib / source.name)
+        _copy_windows_python(base)
     else:
         python.unlink()
         python.symlink_to(sys.executable)
@@ -135,6 +168,12 @@ def test_the_operating_system_sees_the_named_service_and_relay(layout, tmp_path)
     relay = Path(render.build_render_params(daecore_version='test').mcp_command)
     assert host.name == processes.HOST_IMAGE
     assert relay.name == processes.RELAY_IMAGE
+    if os.name == 'nt':
+        # Task Manager groups a background tree by executable name. It
+        # reads each expanded label from the file's version resource.
+        assert host.name == 'Daecore.exe'
+        _check_label(host, base, 'Daecore')
+        _check_label(relay, base.with_name('pythonw.exe'), 'Daecore Agent Connection')
     for program in (host, relay):
         if program == relay and os.name != 'nt':
             args = [str(program)]
@@ -156,3 +195,100 @@ def test_the_operating_system_sees_the_named_service_and_relay(layout, tmp_path)
         assert child.returncode == 0, err
         if program == host:
             assert Path(out.decode().strip()).resolve() == python.resolve()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows process grouping')
+def test_each_role_runs_as_daecore_in_the_selected_environment(layout):
+    from daecore import windows_processes as images
+
+    target, python, base = layout
+    _copy_windows_python(base)
+    before = base.read_bytes()
+    runtime_enrollment.prepare_process_names(target)
+    service = Path(startup.service_command(_serve(python), {})[0])
+    script = 'import sys; print(sys.executable)'
+    original, _ = runtime_check_command(script, python=str(python))
+    assert Path(original[0]) == python
+    check, env = runtime_check_command(script, python=str(python), require_base=True)
+    assert env['__PYVENV_LAUNCHER__'] == str(python)
+    assert Path(check[0]) == images.worker_image(base, images.RUNTIME_CHECK)
+    for role, title in (
+        (processes.CPU_WORKER, 'Daecore CPU Worker'), (processes.GPU_WORKER, 'Daecore GPU Worker'),
+        (processes.FILE_CHECK, 'Daecore File Check'), (images.RUNTIME_CHECK, 'Daecore Runtime Check'),
+        (images.DOCUMENT_READER, 'Daecore Document Reader'),
+    ):
+        worker = images.worker_image(service, role)
+        assert worker.name == service.name == 'Daecore.exe'
+        _check_label(worker, base, title)
+        argv = [str(worker), *check[1:]]
+        result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=20, **no_window_kwargs())
+        assert result.returncode == 0, result.stderr
+        assert Path(result.stdout.strip()) == python
+    assert base.read_bytes() == before
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows loader identity')
+def test_mismatched_executables_or_libraries_never_select_another_python(layout):
+    from daecore import windows_processes as images
+
+    target, python, base = layout
+    _copy_windows_python(base)
+    runtime_enrollment.prepare_process_names(target)
+    service = Path(startup.service_command(_serve(python), {})[0])
+    worker = images.worker_image(service, processes.CPU_WORKER)
+    if not _signed(base):
+        assert worker != service
+        assert images.worker_image(service, '../other') == service
+        other = images.worker_image(service, processes.GPU_WORKER)
+        worker.write_bytes(other.read_bytes())
+        assert images.worker_image(service, processes.CPU_WORKER) == service
+        # A byte-identical DLL copy is still a different file.
+        library = other.with_name('python314.dll')
+        library.unlink()
+        shutil.copyfile(base.with_name(library.name), library)
+        assert images.worker_image(service, processes.GPU_WORKER) == service
+        helper = images.worker_image(service, processes.FILE_CHECK)
+        helper.with_name('Daecore._pth').touch()
+        assert images.worker_image(service, processes.FILE_CHECK) == service
+    original = base.read_bytes()
+    for path in (service, base.with_name(processes.RELAY_IMAGE)):
+        data = path.read_bytes()
+        path.unlink()
+        path.write_bytes(data[:80] + bytes([data[80] ^ 1]) + data[81:])
+    runtime_enrollment.prepare_process_names(target)
+    assert startup.service_command(_serve(python), {}) == _serve(python)
+    assert images.worker_image(service, processes.CPU_WORKER) == base
+    assert Path(render.build_render_params(daecore_version='test').mcp_command) == base.with_name('pythonw.exe')
+    assert base.read_bytes() == original
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows filesystem capabilities')
+def test_missing_library_links_keep_workers_on_the_verified_service(layout, monkeypatch):
+    from daecore import windows_processes as images
+
+    target, python, base = layout
+    _copy_windows_python(base)
+
+    def unavailable(*args, **kwargs):
+        raise OSError('links unavailable')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'link', unavailable)
+        runtime_enrollment.prepare_process_names(target)
+    command = startup.service_command(_serve(python), {})
+    if _signed(base):
+        assert command == _serve(python)
+    else:
+        service = Path(command[0])
+        assert service.name == 'Daecore.exe'
+        assert images.worker_image(service, processes.GPU_WORKER) == service
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows executable-specific Python paths')
+@pytest.mark.parametrize('override', ['python._pth', 'python314._pth', 'Daecore._pth'])
+def test_a_distinct_python_search_path_keeps_the_original_launcher(layout, override):
+    target, python, base = layout
+    runtime_enrollment.prepare_process_names(target)
+    assert Path(startup.service_command(_serve(python), {})[0]).name == 'Daecore.exe'
+    base.with_name(override).touch()
+    assert startup.service_command(_serve(python), {}) == _serve(python)

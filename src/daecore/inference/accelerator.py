@@ -19,7 +19,6 @@ from dataclasses import dataclass
 from daecore import exception_text, runtime_use
 from daecore._exclusive_lock import LockFault
 from daecore.inference import hardware as _hardware
-from daecore.relay_support.environment import child_environment
 from daecore.runtime_contracts import (
     WEBGPU_PROVIDER,
     RuntimeInstallPlan,
@@ -27,7 +26,7 @@ from daecore.runtime_contracts import (
     runtime_install_plan,
     runtime_mode_for_provider,
 )
-from daecore.subprocesses import no_window_kwargs, python_command
+from daecore.subprocesses import no_window_kwargs, runtime_check_command
 
 _ACCELERATED_PROVIDERS = frozenset({
     WEBGPU_PROVIDER, "CUDAExecutionProvider", "ROCMExecutionProvider", "CoreMLExecutionProvider",
@@ -126,12 +125,12 @@ def discovery_unproven(status) -> bool:
 def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
     if "onnxruntime" not in sys.modules:
         try:
+            command, env = runtime_check_command(
+                "import json; from daecore.inference.accelerator import available_provider_names;"
+                "print(json.dumps(available_provider_names()))",
+            )
             probe = runtime_use.runtime_run(
-                python_command(
-                    "import json; from daecore.inference.accelerator import available_provider_names;"
-                    "print(json.dumps(available_provider_names()))",
-                ),
-                env=child_environment(), capture_output=True,
+                command, env=env, capture_output=True,
                 text=True,
                 timeout=30.0,
                 check=False,

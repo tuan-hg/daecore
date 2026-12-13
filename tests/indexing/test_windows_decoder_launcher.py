@@ -93,10 +93,12 @@ def copy_runtime(folder, documents):
 
 @pytest.fixture(scope='module')
 def runtime(pool, documents):
+    from daecore.windows_processes import prepare_images
     from tests._helpers.windows_decoder_profile import GRANTS, grant
 
     with pool.profile() as name:
         layout = copy_runtime(pool.base / name, documents)
+        prepare_images(layout[0])
         for part in GRANTS:
             grant(pool, name, part)
         yield (name, *layout)
@@ -145,6 +147,10 @@ def test_real_entry_produces_the_same_four_wire_results_and_reports_start_times(
             start = time.perf_counter()
             with running(runtime, confined=confined) as child:
                 frames.receive(child.stdout, frames.READY, 0)
+                if confined and repeat == 0:
+                    import psutil
+
+                    assert psutil.Process(child.pid).name() == 'Daecore.exe'
                 samples.append(round((time.perf_counter() - start) * 1000, 1))
                 if repeat == 0:
                     for number, (suffix, data) in enumerate(documents.items(), 1):

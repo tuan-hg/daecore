@@ -8,12 +8,10 @@ import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
 from textwrap import indent
 
 from daecore import runtime_use
-from daecore.relay_support.environment import child_environment
-from daecore.subprocesses import no_window_kwargs, python_command
+from daecore.subprocesses import no_window_kwargs, runtime_check_command
 
 PROBE_TIMEOUT_SECONDS = 120.0
 _OUTPUT_LIMIT = 64 * 1024
@@ -45,19 +43,6 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None,
     A Windows venv redirector is not the native process. Bypass it while
     preserving its environment so kill and wait address the actual owner.
     """
-    executable = Path(python or sys.executable)
-    env = child_environment()
-    env.pop('__PYVENV_LAUNCHER__', None)
-    env['PYTHONIOENCODING'] = 'utf-8'  # matches the diagnostic decoder below
-    if os.name == 'nt':
-        from daecore.relay_support.runtime_selection import venv_base_python
-
-        base = venv_base_python(executable.parent.parent)
-        if base is not None:
-            env['__PYVENV_LAUNCHER__'] = str(executable)
-            executable = base
-        elif executable.parent.name.casefold() == 'scripts':
-            raise OSError('probe interpreter has no verified venv base')
     from daecore.inference.memory_budget import gpu_reserve_mb
 
     wrapped = (
@@ -74,8 +59,9 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None,
         '    print(json.dumps({"queue_fault": exc.to_payload()}))\n'
         '    raise SystemExit(1) from None\n'
     )
-    command = [*python_command(wrapped, python=python), *arguments]
-    command[0] = str(executable)  # Windows base bypass retains the selected venv.
+    command, env = runtime_check_command(wrapped, python=python, require_base=True)
+    command.extend(arguments)
+    env['PYTHONIOENCODING'] = 'utf-8'  # matches the diagnostic decoder below
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         process = runtime_use.runtime_popen(command, stdin=subprocess.DEVNULL, stdout=stdout,
                                    stderr=stderr, env=env, **no_window_kwargs())

@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass
 
 from daecore import exception_text
+from daecore.relay_support.processes import FILE_CHECK
 from daecore.subprocesses import windowless_spawn_context
 from daecore.workspace.filesystem import RootObservation, inspect_root
 
@@ -60,7 +61,7 @@ class RootProbePool:
 
     def _start(self) -> _Slot:
         parent, child = self._context.Pipe()
-        process = self._context.Process(target=_probe_worker, args=(child, self._probe), daemon=True)
+        process = self._context.Process(target=_probe_worker, args=(child, self._probe), name=FILE_CHECK, daemon=True)
         try:
             process.start()
         except BaseException:

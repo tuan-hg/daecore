@@ -60,7 +60,7 @@ CODE_SCRIPTS = {
 
 # The builders in daecore.subprocesses: a module command must name a module listed in MAIN_BLOCKS, and a file
 # that builds any other command is listed here with what that script runs.
-_BUILDERS = ('python_command', 'python_module_command')
+_BUILDERS = ('python_command', 'python_module_command', 'runtime_check_command')
 _BUILDER_HOME = 'src/daecore/subprocesses.py'
 BUILT_SCRIPTS = {
     'src/daecore/inference/accelerator.py': 'lists the ONNX execution providers in a child',

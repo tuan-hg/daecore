@@ -52,6 +52,39 @@ def python_module_command(module: str, *arguments: str, python: str | None = Non
     ), *arguments]
 
 
+def runtime_check_command(script: str, *, python: str | None = None,
+                          require_base: bool = False) -> tuple[list[str], dict[str, str]]:
+    """Run an interpreter check in its own environment, including the Windows venv hint.
+
+    Checks that must stop a native call need the actual interpreter's PID
+    even without a named image. Ordinary checks keep their original command
+    when no image is available.
+    """
+    command = python_command(script, python=python)
+    env = child_environment()
+    if require_base:
+        env.pop('__PYVENV_LAUNCHER__', None)
+    if os.name == 'nt':
+        from daecore.relay_support.runtime_selection import venv_base_python
+        from daecore.windows_processes import RUNTIME_CHECK, worker_image
+
+        executable = Path(command[0])
+        # Setup can be checking a different installation's launcher. Keep
+        # that exact command so a broken redirector still fails the check.
+        if not require_base and executable != Path(sys.executable):
+            return command, env
+        base = venv_base_python(executable.parent.parent)
+        if base is not None:
+            image = worker_image(base, RUNTIME_CHECK)
+            if require_base or (image != base and executable.name.lower() == 'python.exe'
+                                and executable.parent.name.lower() == 'scripts'):
+                env['__PYVENV_LAUNCHER__'] = str(executable)
+                command[0] = str(image)
+        elif require_base and executable.parent.name.casefold() == 'scripts':
+            raise OSError('probe interpreter has no verified venv base')
+    return command, env
+
+
 @contextmanager
 def _failure_log_guard(directory: Path):
     """Serialize only publication and retention, after the transcript is copied."""
@@ -348,7 +381,9 @@ if os.name == 'nt':
             command = spawn.get_command_line(parent_pid=os.getpid(), pipe_handle=read_handle)
             executable = spawn.get_executable()
             if popen_spawn_win32.WINENV and popen_spawn_win32._path_eq(executable, sys.executable):
-                command[0] = executable = sys._base_executable
+                from daecore.windows_processes import worker_image
+
+                command[0] = executable = str(worker_image(Path(sys._base_executable), process_obj.name))
                 env = {**child_environment(), '__PYVENV_LAUNCHER__': sys.executable}
             else:
                 env = child_environment()

@@ -125,6 +125,9 @@ def spawn_decoder(base_python: Path, entry: Path, libraries: tuple[Path, ...], p
 
     if not all(path.is_absolute() for path in (base_python, entry, *libraries)):
         raise ValueError('decoder program and package paths must be absolute')
+    from daecore.windows_processes import DOCUMENT_READER, worker_image
+
+    base_python = worker_image(base_python, DOCUMENT_READER)
     command = subprocess.list2cmdline([base_python, '-I', '-B', '-S', '-u', entry, '--parent-job', *libraries])
     with ExitStack() as parent:
         with ExitStack() as child:

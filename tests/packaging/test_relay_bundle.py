@@ -16,6 +16,7 @@ _SOURCES = {
     'home_location': '',
     'runtime_selection': 'def venv_base_python(runtime_root):\n    return None\n',
     'pinned_http': 'class HttpAttempt: pass\n',
+    'windows_images': 'WINDOWS_SERVICE = "Daecore"\n',
     'processes': 'def pid_is_alive(pid):\n    return False\n',
     'identity': 'from daecore.relay_support import protocol\n\n\ndef url():\n    return protocol.ROUTE\n',
     'startup_files': 'from daecore.relay_support import home_location\n',

@@ -26,7 +26,7 @@ from daecore.runtime_contracts import (
     WEBGPU_RUNTIME_REQUIREMENT,
     runtime_mode_for_provider,
 )
-from daecore.subprocesses import no_window_kwargs, python_command
+from daecore.subprocesses import no_window_kwargs, python_command, runtime_check_command
 
 _MAC_METAL_DEVICE_PROBE = '''
 import ctypes, json
@@ -217,9 +217,9 @@ def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
     try:
         from daecore.runtime_use import runtime_run
 
+        command, env = runtime_check_command(probe, python=python_executable)
         completed = runtime_run(
-            python_command(probe, python=python_executable),
-            env=child_environment(), capture_output=True,
+            command, env=env, capture_output=True,
             text=True,
             timeout=30.0,
             check=False,
