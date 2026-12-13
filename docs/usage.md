@@ -1,7 +1,7 @@
 # Everyday use
 
-Ask your agent to save the reason behind a decision. Next time you need it,
-you can ask another agent to look it up or search from the command line.
+Your agent can save the reason behind a decision as you work. Later, ask
+another connected agent why you made that choice or search from the command line.
 This guide also covers corrections, project documents and agent memory sync.
 
 Start with the [quickstart](quickstart.md) to install Daecore. The
@@ -11,8 +11,9 @@ Start with the [quickstart](quickstart.md) to install Daecore. The
 
 ## Search and save
 
-Your agents save and search through Daecore's tools. Ask them to save what
-later sessions will need:
+Daecore's [tool descriptions](reference/mcp-tools.md) help agents decide
+when to search and what to save. You can also ask an agent to remember
+something specific for later sessions:
 
 - facts and preferences;
 - events and plans;

@@ -18,6 +18,9 @@ install the host applications.
 
 ## Hosts
 
+Daecore provides built-in support for the hosts below. If your host isn't
+listed, see [manual MCP setup](#setup-skill-and-other-mcp-hosts).
+
 | Host | Setup selector | Agent memory sync |
 |---|---|---|
 | [Claude Code](claude-code.md) | `--host claude` | Yes |
@@ -36,22 +39,29 @@ the host's own memory, troubleshooting and removal.
 
 ## What a built-in helper adds
 
-An MCP host that can start a local server over standard input and output
-(stdio) can use Daecore's tools. A built-in helper sets up that connection
-and keeps it current:
+For supported hosts, setup configures the MCP connection and Daecore keeps
+it up to date.
+
+Unlisted hosts can use the same Daecore tools if they can start a local MCP
+server over standard input and output (stdio). You manage the connection
+yourself. Daecore provides no host-specific support or optimizations for
+these hosts.
 
 | | Built-in helper | Other MCP host |
 |---|---|---|
-| Daecore's tools | Available | Available |
+| Tools and usage guidance over MCP | Available | Available |
 | Connection | Written by setup | Added by you from `daecore setup --guide` |
-| Shared instructions | Loaded from a managed file | Only if you copy them into a user-level instruction file |
+| User-level instructions | Written by setup where supported | Added by you if your host supports them |
 | Updates | `daecore update` refreshes managed content | Manual |
 | Changed or stale files | Reported by `daecore setup --check` and Doctor | Not checked |
 | Removal | `daecore uninstall` removes only Daecore's content | Manual |
 | Attribution and usage counts | Recorded | Recorded |
 
-The shared instructions are the main difference. Without them an agent can reach
-the tools, but may not be told when to use them.
+Each [tool description](../reference/mcp-tools.md) explains when to use
+the tool. For example, an agent can choose `recall` for relevant decisions
+or `browse` for every exact match. The [shared instructions](#shared-host-instructions)
+give agents a common approach to saving, checking and correcting memories
+across sessions.
 
 ## Agent memory sync
 
@@ -168,8 +178,9 @@ When setup connects Copilot with `COPILOT_HOME` set, it also writes a copy to
 that home's `skills/` folder, because Copilot then reads it instead of
 `~/.agents/skills/`.
 
-To connect another MCP-compatible host, print the skill and its references,
-including a connection entry rendered for your installation:
+To connect an unlisted host manually, run this command after setup. It
+prints the skill and its references, including the MCP entry for your
+installation, without editing the host's configuration.
 
 ```bash
 daecore setup --guide
@@ -177,8 +188,8 @@ daecore setup --guide
 
 1. Copy the entry's command, arguments and environment into the host's
    supported user-level configuration. Keep the arguments as a list.
-2. Check whether the host can load the shared instructions from a persistent
-   user-level instruction file. A host without one can still use the tools.
+2. If the host supports a user-level instruction file, copy the shared
+   instructions from the guide into it. Keep your existing instructions.
 3. Start a new session and ask the agent to call Daecore's `health` tool.
 
 ## Managed files

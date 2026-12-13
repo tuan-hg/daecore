@@ -8,7 +8,7 @@
 
 <h3 align="center">What one agent learns, every agent can build on.</h3>
 
-<p align="center">Local, encrypted memory that Claude&nbsp;Code, Codex and other AI agents share via&nbsp;MCP.</p>
+<p align="center">Local, encrypted memory that Claude&nbsp;Code, Codex and other supported agents share via&nbsp;MCP.</p>
 
 <div align="center">
 
@@ -156,7 +156,7 @@ Paste this into an agent that can run local commands:
 
 ```text
 Install and set up Daecore (https://github.com/tuan-hg/daecore) on this
-machine. Daecore is a local memory that all my AI agents share. Follow its
+machine. Daecore is a local memory that my AI agents share. Follow its
 quickstart, and these steps where they say more:
 https://raw.githubusercontent.com/tuan-hg/daecore/main/docs/quickstart.md
 
@@ -164,12 +164,11 @@ https://raw.githubusercontent.com/tuan-hg/daecore/main/docs/quickstart.md
    `daecore` command as the quickstart describes, with uv unless I already
    use pipx. If your shell then cannot find `daecore`, its PATH is stale:
    run the command by its full path, and do not install it again.
-2. Ask me which agents to connect (`daecore setup --help` lists them),
+2. Ask me which supported agents to connect (`daecore setup --help` lists them),
    tell me what setup will change, and wait for my approval.
 3. Run setup with one `--host` per agent, such as
-   `daecore setup --host claude --host codex --yes`. For an agent that is
-   not listed, follow `daecore setup --guide` afterwards. Leave memory
-   sync and workspaces for me to decide later.
+   `daecore setup --host claude --host codex --yes`. Leave memory sync
+   and workspaces for me to decide later.
 4. Setup downloads large models, so give it a long timeout. If it is cut
    off or does not finish, do what any `fix:` line says and run the same
    command again; it continues from the steps that finished.
@@ -236,10 +235,8 @@ covers what search can miss, formats and operating conditions.
 
 ## Connect an agent
 
-Setup's helpers write each agent's MCP connection and the instructions it loads
-at the start of a session. `daecore setup --check`, `daecore update` and
-`daecore uninstall` keep that content current or remove it, leaving the rest of
-your configuration alone. Each agent's name links to its guide.
+Daecore supports the agents below. Run the setup command for an installed
+app or select its name to read the connection guide.
 
 | Agent | Setup command |
 |---|---|
@@ -251,12 +248,10 @@ your configuration alone. Each agent's name links to its guide.
 | [Antigravity CLI](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/antigravity.md) | `daecore setup --host antigravity` |
 | [Devin CLI](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/devin.md) | `daecore setup --host devin` |
 | [Hermes Agent](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/hermes.md) | `daecore setup --host hermes` |
-| [Other MCP agents](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/README.md#setup-skill-and-other-mcp-hosts) | `daecore setup --guide` |
 
-The helpers configure apps that are already installed. Other MCP clients can use
-the same tools; whether they load Daecore's instructions depends on the agent.
-Copilot's CLI loads them, while its VS Code Agent Host uses the tools only. Agent
-memory sync supports Claude Code and Codex.
+Setup [manages the MCP connection](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/README.md#managed-files)
+and adds shared instructions where supported. Agent memory sync is available
+only for Claude Code and Codex.
 
 ## Add project documents
 

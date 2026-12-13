@@ -73,9 +73,11 @@ If this host supports persistent user-level instructions, add the following
 Constitution as a separate section, preserving existing instructions. These
 manual entries are maintained by the user or assisting agent: Daecore's
 drift checks, template refresh and uninstall do not manage an unknown
-client's files. Reconcile them with the current guide after updates. If no
-instruction surface exists, report that automatic instruction loading is
-unavailable; MCP access can still work.
+client's files. Reconcile them with the current guide after updates.
+
+If the host lacks support for a user-level instruction file, report that
+you skipped this step. Daecore supplies tool descriptions over MCP that
+explain when to use each tool.
 
 {{continuity_constitution}}
 

@@ -138,13 +138,7 @@ cancelling keeps them too.
 Saved memories and connected agent memory are shared across your installation; workspaces scope documents, not memory.
 
 To connect one agent explicitly, use its
-[setup command](integrations/README.md#hosts). For an agent without a built-in
-helper, print the connection details without changing anything, then add the
-entry through that agent's user-level configuration:
-
-```bash
-daecore setup --guide
-```
+[setup command](integrations/README.md#hosts).
 
 ## 3. Check the connection and first memory
 
@@ -172,8 +166,9 @@ daecore setup --guide
 > the workshop outage. A plausible answer alone does not prove the agent
 > retrieved the memory.
 
-If the agent skips the tool, ask it to use Daecore explicitly; that proves tool
-access, not that the agent uses memory unprompted.
+If the agent skips the search, ask it to call `recall` to test the connection.
+To see whether it chooses the tool on its own, try the Cedar question in a
+fresh session without mentioning Daecore.
 
 <details open>
 <summary>Check memory from the command line</summary>
@@ -284,7 +279,7 @@ An agent that can run local commands can help with installation. Paste:
 
 ```text
 Install and set up Daecore (https://github.com/tuan-hg/daecore) on this
-machine. Daecore is a local memory that all my AI agents share. Follow its
+machine. Daecore is a local memory that my AI agents share. Follow its
 quickstart, and these steps where they say more:
 https://raw.githubusercontent.com/tuan-hg/daecore/main/docs/quickstart.md
 
@@ -292,12 +287,11 @@ https://raw.githubusercontent.com/tuan-hg/daecore/main/docs/quickstart.md
    `daecore` command as the quickstart describes, with uv unless I already
    use pipx. If your shell then cannot find `daecore`, its PATH is stale:
    run the command by its full path, and do not install it again.
-2. Ask me which agents to connect (`daecore setup --help` lists them),
+2. Ask me which supported agents to connect (`daecore setup --help` lists them),
    tell me what setup will change, and wait for my approval.
 3. Run setup with one `--host` per agent, such as
-   `daecore setup --host claude --host codex --yes`. For an agent that is
-   not listed, follow `daecore setup --guide` afterwards. Leave memory
-   sync and workspaces for me to decide later.
+   `daecore setup --host claude --host codex --yes`. Leave memory sync
+   and workspaces for me to decide later.
 4. Setup downloads large models, so give it a long timeout. If it is cut
    off or does not finish, do what any `fix:` line says and run the same
    command again; it continues from the steps that finished.

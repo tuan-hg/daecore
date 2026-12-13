@@ -44,15 +44,15 @@ adds two more:
 
 ## Which Copilot surfaces connect
 
-| Surface | Connection | Shared instructions |
+| Surface | Connection | User-level instruction file |
 |---|---|---|
 | Copilot CLI | `<COPILOT_HOME>/mcp-config.json` | Loaded in every session |
 | VS Code Copilot Agent Host | `~/.copilot/mcp-config.json` | Not documented to load |
 | Cloud Copilot coding agent | Not reached by this local setup | Not reached |
 
-> [!NOTE]
-> The VS Code Agent Host uses Daecore's tools, but it is not documented to load
-> the CLI's instruction file, so its agent may not be told when to use them.
+Both Copilot CLI and the VS Code Agent Host receive Daecore's
+[tool descriptions](../reference/mcp-tools.md) over MCP. Each description
+explains when to use the tool.
 
 ## Copilot's own memory
 
