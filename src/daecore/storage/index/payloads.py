@@ -155,6 +155,7 @@ class IndexPayloads:
         self._atoms: OrderedDict[str, int] = OrderedDict()
         self._durable: OrderedDict[bytes, None] = OrderedDict()
         self._vector_repairs: dict[bytes, tuple[bytes, bool]] = {}
+        self._document = None
         self._closed = False
         self._readonly = readonly
         self.path = Path(path).resolve()
@@ -249,7 +250,7 @@ class IndexPayloads:
         if len(payload) > STAGING_BYTES:
             # A caller already owns this unusually large value. Do not add a
             # second staging lifetime or change the accepted text size.
-            self.root.put([payload])
+            self.root.put([payload], document=self._document)
             return digest
         self._pending[digest] = payload
         self._pending_bytes += len(payload)
@@ -259,7 +260,7 @@ class IndexPayloads:
         self._check(write=True)
         while self._pending:
             keys = list(islice(self._pending, BATCH_ROWS))
-            self.root.put([self._pending[key] for key in keys])
+            self.root.put([self._pending[key] for key in keys], document=self._document)
             for key in keys:
                 self._pending_bytes -= len(self._pending.pop(key))
             self._remember_durable(keys)
@@ -285,6 +286,26 @@ class IndexPayloads:
         self._remember_durable(keys)
         return values
 
+    @contextmanager
+    def document_write(self):
+        """One bounded file's payloads must be durable before its index commit."""
+        from daecore.testing.crashpoints import crashpoint
+
+        self._check(write=True)
+        try:
+            with self.root.document_write() as document:
+                self._document = document
+                yield
+        except BaseException:
+            # Atom ids and staged references were provisional until the
+            # catalog committed. A retry can use the same descriptor writer.
+            self._atoms.clear()
+            self._durable.clear()
+            raise
+        finally:
+            self._document = None
+        crashpoint('search-text-catalog-committed')
+
     def prepare_texts(self, texts: Iterable[str]) -> None:
         """Allocate a staging window's stable text identities with batch commits."""
         self._check(write=True)
@@ -292,8 +313,9 @@ class IndexPayloads:
         from daecore.testing.crashpoints import crashpoint
 
         while rows := list(islice(iterator, BATCH_ROWS)):
-            atoms = self.root.texts(rows)
-            crashpoint('search-text-catalog-committed')
+            atoms = self.root.texts(rows, document=self._document)
+            if self._document is None:
+                crashpoint('search-text-catalog-committed')
             for atom, digest in atoms:
                 self._remember_durable([bytes.fromhex(digest)])
                 self._atoms[digest] = atom

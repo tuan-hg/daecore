@@ -615,12 +615,8 @@ class _Step:
         """A file that is gone, or is now a folder: its row and its passages leave together."""
         with stage('write'):
             self.conn.execute('BEGIN')
-            try:
+            with self._commit():
                 withdraw_file(self.conn, self.workspace_id, self.key)
-                self._commit()
-            except BaseException:
-                self.conn.rollback()
-                raise
         return IngestResult('withdrawn', None)
 
     def _bound(self, row: LedgerFile) -> LedgerFile:
@@ -646,18 +642,14 @@ class _Step:
             row = replace(row, pending=current.pending, queued_at=current.queued_at)
         return replace(row, mark_count=current.mark_count)
 
-    def _commit(self) -> None:
-        if self.before_publish is None:
-            self.conn.commit()
-            return
-
+    def _commit(self, *, document=False):
         def verify():
             try:
                 self.before_publish(self.row)
             except Exception as exc:  # noqa: BLE001 - roll back the file and stop the whole operation
                 raise _PublicationRefused(str(exc)) from exc
 
-        self.conn.commit(before_publish=verify)
+        return self.conn.publication(before_publish=verify if self.before_publish is not None else None, document=document)
 
     def _write(self, row: LedgerFile, change: file_passages.PassageChange | None = None) -> None:
         """Write the passage change and the row in one transaction.
@@ -670,8 +662,12 @@ class _Step:
             row = replace(row, selected_as=self.row.selected_as, selectors=self.row.selectors)
         row = replace(row, pending='read' if row.queued_at is not None else None)
         with stage('write'):
+            # Count the old passages too. A short replacement may retire a
+            # large file and must release the catalog between batches.
+            document = (change is not None and bool(change.to_insert)
+                        and len(change.existing) + len(change.to_insert) <= file_passages.TEXT_BATCH)
             self.conn.execute('BEGIN IMMEDIATE')
-            try:
+            with self._commit(document=document):
                 row = self._keeping_later_mark(row)
                 if change is not None:
                     file_passages.apply_change(self.conn, self.conn.cursor(), change)
@@ -679,11 +675,7 @@ class _Step:
                 from daecore.testing.crashpoints import crashpoint
 
                 crashpoint('ledger-file-before-commit')
-                self._commit()
-                crashpoint('ledger-file-committed')
-            except BaseException:
-                self.conn.rollback()
-                raise
+            crashpoint('ledger-file-committed')
 
 
 _NO_ATTEMPT = {'attempt_cause': None, 'attempt_fingerprint': None, 'attempt_reader': None, 'attempt_count': None,

@@ -244,21 +244,34 @@ class SharedObjects:
 
     @contextmanager
     def _transaction(self):
+        with self._lock, self._write_transaction() as conn:
+            yield conn
+
+    @contextmanager
+    def _write_transaction(self):
+        """Bracket writes without blocking native workers between statements.
+
+        Callers serialize every use of the connection with _lock. A document
+        writer releases that lock between operations so keyword merge workers
+        can read their pages while the writer waits for them.
+        """
         with self._lock:
             if self._closed:
                 raise RuntimeError('shared retrieval catalog is closed')
             if self._readonly:
                 raise RuntimeError('shared retrieval catalog is read-only')
             self._conn.execute('BEGIN IMMEDIATE')
-            try:
-                yield self._conn
+        try:
+            yield self._conn
+            with self._lock:
                 self._conn.commit()
-            except BaseException as exc:
+        except BaseException as exc:
+            with self._lock:
                 try:
                     self._conn.rollback()
                 except Exception as cleanup:  # noqa: BLE001 - the original failure is raised with this one noted
                     exc.add_note(f'Shared catalog rollback also failed: {cleanup}')
-                raise
+            raise
 
     def settle_acquisitions(self, operation: str, root: str, *, undo: bool) -> None:
         """Release only this writer's insertions. Other roots retain shared bytes."""
@@ -603,6 +616,7 @@ class Root:
         self.identity = identity
         self._exclusive = exclusive
         self._active = True
+        self._document = None
 
     def _check(self) -> None:
         if not self._active:
@@ -629,13 +643,35 @@ class Root:
                 for table, _ in entries:
                     conn.execute(f'DROP TRIGGER temp.track_{table}')
 
-    def put(self, payloads: Iterable[bytes]) -> list[bytes]:
-        """Save exact bytes and protect them in one power-loss-durable commit."""
+    @contextmanager
+    def document_write(self):
+        """Only the document's own text and payload batches can join this transaction."""
+        self._check()
+        with self._catalog._write_transaction():
+            self._document = object()
+            try:
+                yield self._document
+            finally:
+                self._document = None
+
+    @contextmanager
+    def _payload_write(self, document):
+        if document is None:
+            with self._catalog._transaction() as conn:
+                yield conn
+        else:
+            with self._catalog._lock:
+                if document is not self._document:
+                    raise RuntimeError('payload batch belongs to another or completed document')
+                yield self._catalog._conn
+
+    def put(self, payloads: Iterable[bytes], *, document=None) -> list[bytes]:
+        """Save exact bytes and protect them together, in this batch or the enclosing document write."""
         self._check()
         rows = _window(payloads)
         if any(type(payload) is not bytes for payload in rows):
             raise TypeError('shared retrieval payloads must be bytes')
-        with self._catalog._transaction() as conn:
+        with self._payload_write(document) as conn:
             return self._put(conn, rows)
 
     def _put(self, conn, rows: list[bytes], *, repaired: set[bytes] | None = None) -> list[bytes]:
@@ -686,13 +722,13 @@ class Root:
             keys = self._put(conn, rows, repaired=repaired)
         return {payload: (key, key in repaired) for payload, key in zip(rows, keys, strict=True)}
 
-    def texts(self, values: Iterable[str]) -> list[tuple[int, str]]:
+    def texts(self, values: Iterable[str], *, document=None) -> list[tuple[int, str]]:
         """Allocate stable exact-text atoms shared by every generation."""
         self._check()
         rows = _window(values)
         if any(type(value) is not str for value in rows):
             raise TypeError('retrieval text must be a string')
-        with self._catalog._transaction() as conn:
+        with self._payload_write(document) as conn:
             keys = self._put(conn, [value.encode('utf-8') for value in rows])
             if not keys:
                 return []

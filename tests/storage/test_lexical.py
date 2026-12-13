@@ -41,6 +41,20 @@ def _put(conn, atom, content, *, digest=None):
                  (atom, bytes.fromhex(digest) if digest else hashlib.sha256(content.encode()).digest(), len(content)))
 
 
+def test_nested_commit_cannot_publish_a_document_before_its_payloads(catalog):
+    conn, _, _ = catalog
+    conn.execute('BEGIN IMMEDIATE')
+    with pytest.raises(RuntimeError, match='nested'):
+        with conn.publication(document=True):
+            _put(conn, 1, 'must remain private')
+            conn.commit()
+    assert not conn.in_transaction
+    assert conn.execute('SELECT count(*) FROM search_atoms').fetchone()[0] == 0
+    _put(conn, 1, 'retry')
+    conn.commit()
+    lexical.verify_integrity(conn)
+
+
 def test_unfinished_keyword_tail_cannot_escape_its_transaction(catalog):
     conn, _, _ = catalog
     conn.execute('BEGIN')

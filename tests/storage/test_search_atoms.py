@@ -227,6 +227,28 @@ def test_projection_windows_limit_text_bytes_and_allow_a_single_large_record(mon
     assert list(projection_windows(iter(records))) == [records[:2], records[2:3], records[3:]]
 
 
+def test_memory_projection_after_document_rollback_keeps_its_own_durable_payloads(index):
+    from types import SimpleNamespace
+
+    from daecore.memory.index_projection import project_selected
+    from tests._helpers.records import make_record
+
+    index.execute('BEGIN IMMEDIATE')
+    with pytest.raises(KeyboardInterrupt), index.publication(document=True):
+        _put(index, 'docs/aborted.md', 'aborted document')
+        raise KeyboardInterrupt
+
+    vector = [0., 1., 0.]
+    embedder = SimpleNamespace(session=lambda: SimpleNamespace(embed=lambda *args, **kwargs: [vector]))
+    record = make_record('A separate memory on the same connection.')
+    project_selected(index, [record], embedder=embedder, citation_roots={})
+    assert index.in_transaction and not payloads(index).catalog._conn.in_transaction
+    reference, = index.execute('SELECT embedding_ref FROM vec_chunks').fetchone()
+    index.rollback()
+    assert not _vectors(index)
+    assert payloads(index).root.read([reference]) == [vector_encoding.pack_embedding(vector)]
+
+
 def test_projecting_a_withdrawn_mirror_acquires_no_shared_payloads(index):
     from contextlib import closing
 

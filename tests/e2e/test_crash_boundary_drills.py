@@ -411,6 +411,7 @@ def unbuilt_home(
     (
         'build-pre-manifest',
         'ledger-file-before-commit',
+        'search-text-catalog-committed',
         'ledger-file-committed',
         'build-corpus-complete',
         'build-memory-projection-committed',

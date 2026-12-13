@@ -485,6 +485,26 @@ def test_read_and_reuse_refuse_payload_identity_damage(catalog):
             access.put([b'original'])
 
 
+def test_document_payloads_are_private_until_committed_and_scoped_to_their_root(catalog):
+    with catalog.create_root() as writer, catalog.create_root() as other:
+        old = writer.put([b'existing keyword page'])
+        with (SharedObjects(catalog.path, KEY, readonly=True) as reader,
+              reader.root(writer.identity) as snapshot, ThreadPoolExecutor(max_workers=1) as worker):
+            with writer.document_write() as document:
+                writer.texts(['new text'], document=document)
+                pages = writer.put([b'new keyword page'], document=document)
+                # A native worker reads old and new pages on the writer while the owner waits for it.
+                assert worker.submit(writer.read, old + pages).result() == [b'existing keyword page', b'new keyword page']
+                assert snapshot.read(old) == [b'existing keyword page']
+                with pytest.raises(SchemaMismatchError, match='missing shared data'):
+                    snapshot.read(pages)
+                with pytest.raises(RuntimeError, match='another or completed document'):
+                    other.put([b'wrong root'], document=document)
+            assert snapshot.read(pages) == [b'new keyword page']
+            with pytest.raises(RuntimeError, match='another or completed document'):
+                writer.texts(['another text'], document=document)
+
+
 def test_concurrent_writers_share_one_exact_payload(catalog):
     roots = [_root(catalog) for _ in range(4)]
 

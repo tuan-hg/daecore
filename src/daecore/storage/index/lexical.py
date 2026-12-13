@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from functools import cache
 from threading import RLock
 
@@ -352,6 +352,7 @@ def connection_factory(connection_class, cursor_class):
 
     class IndexConnection(connection_class):
         payloads = None
+        _publishing = False
 
         def bind_payloads(self, path, key, *, readonly=False):
             """Bind encryption and generation identity after the key is verified."""
@@ -384,11 +385,22 @@ def connection_factory(connection_class, cursor_class):
             return self.cursor().executescript(script)
 
         def commit(self, *, before_publish=None):
+            with self.publication(before_publish=before_publish):
+                pass
+
+        @contextmanager
+        def publication(self, *, before_publish=None, document=False):
+            """Make payloads durable, then validate and publish the index transaction."""
+            if self._publishing:
+                raise RuntimeError('a nested commit cannot publish an unfinished index transaction')
+            self._publishing = True
             try:
-                if self.in_transaction:
-                    prepare_commit(self)
-                if self.payloads is not None and not self._payload_readonly:
-                    self.payloads.flush()
+                with self.payloads.document_write() if document else nullcontext():
+                    yield
+                    if self.in_transaction:
+                        prepare_commit(self)
+                    if self.payloads is not None and not self._payload_readonly:
+                        self.payloads.flush()
                 if before_publish is not None:
                     before_publish()
                 super().commit()
@@ -402,6 +414,8 @@ def connection_factory(connection_class, cursor_class):
                         rollback_error.add_note(f'Closing the index connection also failed: {close_error}')
                     raise publication_error from rollback_error
                 raise
+            finally:
+                self._publishing = False
 
         def rollback(self):
             try:

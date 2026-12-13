@@ -575,6 +575,103 @@ def test_a_file_run_reuses_only_the_verified_model_and_still_checks_each_write(t
         assert stage.call_count == 2
 
 
+@pytest.mark.parametrize('large', [False, True])
+def test_file_payload_batches_commit_before_the_single_index_publication(tmp_path, monkeypatch, large):
+    from daecore.storage.index import lexical, payloads
+    from daecore.testing import crashpoints
+
+    root = _workspaces(tmp_path, **{'ws-a': {'a.md': _NOTE}})['ws-a']
+    config = _served(root)
+    path = root / 'docs' / 'added.md'
+    path.write_bytes(b''.join(f'## Part {i}\n\n'.encode() + b'Explanation for a migration. ' * 30 + b'\n\n'
+                              for i in range(payloads.TEXT_BATCH + 1 if large else 4)))
+    events = []
+    original = crashpoints.crashpoint
+
+    def observe(name, *args, **kwargs):
+        original(name, *args, **kwargs)
+        if name == 'search-text-catalog-committed':
+            assert not catalog.in_transaction and conn.in_transaction
+            events.append('texts durable')
+
+    monkeypatch.setattr(crashpoints, 'crashpoint', observe)
+    with closing(connections.open_db(config.index_path)) as conn:
+        catalog = conn.payloads.catalog._conn
+        assert catalog.execute('PRAGMA synchronous').fetchone()[0] == 2
+        catalog.set_trace_callback(lambda sql: events.append('catalog') if sql == 'COMMIT' else None)
+        conn.set_trace_callback(lambda sql: events.append('index') if sql == 'COMMIT' else None)
+        result = file_ingest.ingest_file(config, config.sources[0], path, conn=conn, embed=_embed, now=_NOW)
+        assert result.action == 'indexed'
+        if large:
+            assert events.count('texts durable') >= 2
+            assert events.count('index') == 1 and events[-1] == 'index'
+            # Removing many old passages still takes work, even when only one new passage replaces them.
+            events.clear()
+            path.write_bytes(b'# A short replacement\n\nThis file replaces every earlier part.')
+            result = file_ingest.ingest_file(config, config.sources[0], path, conn=conn, embed=_embed, now=_NOW)
+            assert result.action == 'indexed'
+            assert events[:2] == ['catalog', 'texts durable'] and events.count('catalog') >= 2
+            assert events.count('index') == 1 and events[-1] == 'index'
+        else:
+            assert events == ['catalog', 'texts durable', 'index']
+    with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as reader:
+        assert file_ledger.read_file(reader, 'ws-a', 'docs/added.md').verdict == 'indexed'
+        payloads.verify_payloads(reader)
+        lexical.verify_integrity(reader)
+
+
+@pytest.mark.parametrize('stop', ['catalog commit', 'after catalog', 'keyword write'])
+def test_failed_file_write_retries_on_the_same_writer_without_stale_references(tmp_path, monkeypatch, stop):
+    from daecore.storage.index import lexical, payloads
+    from daecore.testing import crashpoints
+
+    root = _workspaces(tmp_path, **{'ws-a': {'a.md': _NOTE}})['ws-a']
+    before = _stored(root, 'a.md')
+    config = _served(root)
+    path = root / 'docs' / 'a.md'
+    path.write_bytes(b'# Replacement\n\nOnly the replacement should have this particular text.')
+    with closing(connections.open_db(config.index_path)) as conn:
+        catalog = conn.payloads.catalog._conn
+        initial = catalog.execute('SELECT count(*) FROM text_atoms').fetchone()[0]
+
+        def write():
+            return file_ingest.ingest_file(config, config.sources[0], path, conn=conn, embed=_embed, now=_NOW)
+
+        def fail(*_args, **_kwargs):
+            raise OSError('interrupted document write')
+
+        def interrupt(name):
+            if name == 'search-text-catalog-committed':
+                fail()
+
+        with monkeypatch.context() as patch:
+            if stop == 'catalog commit':
+                # A deferred violation reaches the real COMMIT after all INSERTs have succeeded.
+                catalog.execute('CREATE TEMP TABLE parent (id INTEGER PRIMARY KEY)')
+                catalog.execute('CREATE TEMP TABLE child (id INTEGER REFERENCES parent DEFERRABLE INITIALLY DEFERRED)')
+                catalog.execute('CREATE TEMP TRIGGER reject AFTER INSERT ON main.text_atoms BEGIN '
+                                'INSERT INTO child VALUES(1); END')
+                with pytest.raises(dbapi2.IntegrityError, match='FOREIGN KEY'):
+                    write()
+                catalog.execute('DROP TRIGGER reject')
+            else:
+                if stop == 'keyword write':
+                    patch.setattr(lexical.Directory, 'write', fail)
+                else:
+                    patch.setattr(crashpoints, 'crashpoint', interrupt)
+                with pytest.raises(OSError, match='interrupted document write'):
+                    write()
+        assert not catalog.in_transaction and not conn.in_transaction
+        assert _stored(root, 'a.md') == before
+        # A committed catalog may retain safe extras. Failed catalog transactions must not.
+        assert catalog.execute('SELECT count(*) FROM text_atoms').fetchone()[0] == initial + (stop == 'after catalog')
+        assert write().action == 'indexed'
+    with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as reader:
+        payloads.verify_payloads(reader)
+        lexical.verify_integrity(reader)
+        assert file_ledger.read_file(reader, 'ws-a', 'docs/a.md').stored_fingerprint == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def test_a_file_stores_its_passage_texts_in_batches_however_many_it_has(tmp_path, monkeypatch):
     from daecore.storage.index.payloads import IndexPayloads
 
