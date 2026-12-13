@@ -95,17 +95,28 @@ def exercise_quick(drive: runner.Runner) -> bool:
     )
 
     reader_ok = document_reader.exercise(drive)
+    # Quick skips setup's Doctor. The first MCP call can finish before the
+    # new daemon has created its health record. Use setup's bounded wait in
+    # the selected runtime, then let Doctor judge the record even on timeout.
+    ready = drive.probe_python(
+        'from daecore.config import load_config\n'
+        'from daecore.setup.bootstrap.doctor import await_health_record\n'
+        'await_health_record(load_config())\n',
+    )
     doctor, doctor_completed, doctor_evidence = doctor_readback.doctor_campaign_readback(
         drive, require_model_inference=True,
     )
+    doctor_evidence['health_record_wait'] = ready.receipt_evidence(operation='await_health_record')
+    doctor_completed = ready.ok and doctor_completed
     if not doctor_completed:
         drive.retain_for_diagnosis(doctor)
+        drive.attach_diagnosis('daemon-boot.log', drive.box.home / 'daemon-boot.log')
     runner.check(
         drive, "doctor_campaign", doctor_completed,
         passed="Doctor completed and verified model inference",
-        failed="Doctor could not establish a complete campaign with working model inference",
+        failed="the health record wait, complete Doctor scan or model inference check failed",
         data=doctor_evidence,
-        duration_ms=doctor.duration_ms,
+        duration_ms=ready.duration_ms + doctor.duration_ms,
     )
     return exact and routes_refused and memory_ok and reader_ok and doctor_completed
 

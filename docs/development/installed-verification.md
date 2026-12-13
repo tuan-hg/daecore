@@ -95,7 +95,8 @@ tool environment, then:
 4. checks that every protected route of the local service refuses a request
    without credentials, while its public health check answers;
 5. checks the installed document sandbox and reads the sample documents;
-6. verifies model inference in a bounded Doctor run;
+6. waits for the daemon's health record and verifies model inference in a
+   bounded Doctor run;
 7. removes the installation completely and proves shutdown.
 
 On the first run with an empty verifier cache, setup downloads and verifies the

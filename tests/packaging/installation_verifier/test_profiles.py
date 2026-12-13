@@ -2021,10 +2021,10 @@ class _QuickDrive:
     def active_runtime_python(self):
         return self.box.daecore_exe
 
-    def probe_python(self, script, *, python, **kwargs):
+    def probe_python(self, script, *, python=None, **kwargs):
         evidence = {'level': 'held', 'protections': dict.fromkeys(document_reader.PROTECTIONS, 'denied'),
                     'formats': dict.fromkeys(document_reader.FORMATS, True)}
-        return runner.Outcome(('python', '-c', script), 0, json.dumps(evidence), '', 1.0)
+        return runner.Outcome(('python', '-c', script), 0, json.dumps(evidence) if python else '', '', 1.0)
 
     def run(self, *args, **_kwargs):
         from daecore.memory.evidence_inspection import inspect_evidence
@@ -2080,6 +2080,9 @@ class _QuickDrive:
     def retain_for_diagnosis(self, outcome):
         self.diagnoses.append(outcome)
 
+    def attach_diagnosis(self, label, source):
+        self.diagnoses.append((label, source))
+
 
 _PUBLIC_HEALTH_FIELDS = [
     "drain", "pid", "protocol_version", "runtime_fingerprint", "started_at", "version",
@@ -2124,6 +2127,7 @@ def test_quick_profile_probes_the_first_call_once_after_a_cold_boundary(
     assert drive.diagnoses == []
     records = dict(drive.records)
     assert records[profiles.READER_SCENARIO]["status"] == STATUS_PASSED
+    assert records["doctor_campaign"]["data"]["health_record_wait"]["returncode"] == 0
     first = records["first_mcp_recall"]
     assert first["status"] == STATUS_PASSED
     assert first["data"]["first_call_started"] == 1
@@ -2138,7 +2142,7 @@ def test_quick_profile_probes_the_first_call_once_after_a_cold_boundary(
     assert [row["name"] for row in drive.receipt.measured] == []
 
 
-@pytest.mark.parametrize("failed", ["reader", "doctor"])
+@pytest.mark.parametrize("failed", ["reader", "wait", "doctor"])
 def test_quick_keeps_the_reader_and_doctor_results_independent(tmp_path, monkeypatch, failed):
     drive = _QuickDrive(tmp_path, _passing_probe())
     monkeypatch.setattr(daemon_readiness, "port_settles", lambda *_a, **_k: False)
@@ -2146,8 +2150,10 @@ def test_quick_keeps_the_reader_and_doctor_results_independent(tmp_path, monkeyp
 
     def reply(script, **kwargs):
         result = probe(script, **kwargs)
-        if failed == "reader":
+        if failed == "reader" and kwargs.get("python"):
             return replace(result, stdout='{"level":"moment"}')
+        if failed == "wait" and not kwargs.get("python"):
+            return replace(result, returncode=1)
         return result
 
     drive.probe_python = reply
@@ -2162,6 +2168,7 @@ def test_quick_keeps_the_reader_and_doctor_results_independent(tmp_path, monkeyp
     records = dict(drive.records)
     assert records[profiles.READER_SCENARIO]["status"] == (STATUS_FAILED if failed == "reader" else STATUS_PASSED)
     assert records["doctor_campaign"]["status"] == (STATUS_PASSED if failed == "reader" else STATUS_FAILED)
+    assert (("daemon-boot.log", drive.box.home / "daemon-boot.log") in drive.diagnoses) == (failed != "reader")
 
 
 def test_probe_route_sweep_keeps_statuses_key_names_and_refusal_kind_only(tmp_path, monkeypatch) -> None:
