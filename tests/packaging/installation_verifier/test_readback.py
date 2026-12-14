@@ -439,101 +439,88 @@ def test_release_stops_when_the_runtime_and_memory_cannot_be_verified(
     assert {claim['status'] for claim in claims} == {'not_run'}
 
 
-def test_an_unchanged_tree_is_measured_as_a_cache_aware_rebuild(
-    verify_installation,
-) -> None:
-    measured = []
+@pytest.mark.parametrize('fault', [None, 'initialize', 'health', 'readiness', 'first', 'warm', 'no-index'])
+def test_release_measures_search_only_while_a_ready_host_holds_the_daemon(tmp_path, monkeypatch, fault):
+    from installation_verifier import daemon_readiness, relay_session
+    from installation_verifier.receipt import Receipt
 
-    class Receipt:
-        payload = {'measurements': [], 'open_claims': []}
+    box = SimpleNamespace(mcp_exe=tmp_path / 'daecore-mcp', workspace=tmp_path)
+    receipt = Receipt(path=tmp_path / 'receipt.json', profile='release', run_id='measure',
+                      started_at='2026-12-13T00:00:00Z', roles={})
+    drive = runner.Runner(box, receipt)
+    monkeypatch.setattr(drive, 'child_environment', lambda: {'DAECORE_HOME': 'sandbox'})
+    connected = ready = False
+    writes, searches, launches = [], [], []
 
-        def open_claim(self, **fields):
-            self.payload['open_claims'].append(fields)
+    def close():
+        nonlocal connected
+        connected = False
 
-    class Drive:
-        receipt = Receipt()
-
-        def measure(self, name, **_kwargs):
-            measured.append(name)
-            self.receipt.payload['measurements'].append({'name': name})
-
-        def measure_outcome(self, name, *_args, **_kwargs):
-            measured.append(name)
-            self.receipt.payload['measurements'].append({'name': name})
-
-        def run(self, *args):
-            return runner.Outcome(tuple(args), 0, 'zarvintel', '', 1.0)
-
-        def assert_names(self, *_args, **_kwargs):
-            return SimpleNamespace(status='passed')
-
-        def record(self, *_args, **_kwargs):
+    def connect(server, environment, *, cwd, timeout):
+        nonlocal connected
+        assert server == (str(box.mcp_exe),) and cwd == box.workspace
+        assert environment == {'DAECORE_HOME': 'sandbox'}
+        launches.append(server)
+        if fault == 'initialize':
             return None
+        connected = True
+        return SimpleNamespace(answers=lambda **_: fault != 'health', close=close)
 
-    measurements.measure_envelope(
-        Drive(),
-        SimpleNamespace(
-            repeats=1,
-            measurement_obligations=(
-                'status_warm',
-                'memory_write_ack',
-                'version_probe',
-                'recall_first',
-                'recall_warm',
-                'refresh_warm_rebuild',
-            ),
-        ),
-        index_published=True,
-    )
+    def run(*args, **kwargs):
+        nonlocal ready
+        if args == ('status', '--json'):
+            assert connected
+            ready = fault != 'readiness'
+            status = {'daemon': {'state': 'running', 'recall_ready': ready}}
+            return runner.Outcome(args, 0, json.dumps(status), '', 500.0)
+        if args[0] == 'remember':
+            writes.append(args)
+        if args[0] == 'search':
+            assert args == ('search', runner.SEEDED_RECALL_QUERY)
+            searches.append(args)
+            if not connected or not ready:
+                return runner.Outcome(args, 1, '', 'daemon draining', 15.0)
+            if fault == 'first' and len(searches) == 1:
+                return runner.Outcome(args, 0, 'no matching document', '', 15.0)
+            if fault == 'warm' and len(searches) == 2:
+                return runner.Outcome(args, 1, '', 'models warming', 15.0)
+        return runner.Outcome(args, 0, 'zarvintel', '', 10.0)
 
-    assert 'refresh_warm_rebuild' in measured
-    assert 'refresh_noop' not in measured
-    assert 'delta_refresh' not in measured
-    assert 'recall_first' in measured
-    opened = {row['name'] for row in Drive.receipt.payload['open_claims']}
-    assert 'measurement:delta_refresh' not in opened
-
-
-def test_memory_write_measurements_use_distinct_records(
-    verify_installation,
-) -> None:
-    commands = []
-
-    class Receipt:
-        payload = {'measurements': [], 'open_claims': []}
-
-        def open_claim(self, **fields):
-            self.payload['open_claims'].append(fields)
-
-    class Drive:
-        receipt = Receipt()
-
-        def measure(self, name, *, args, repeats, **_kwargs):
-            if name == 'memory_write_ack':
-                commands.extend(args(index) for index in range(repeats))
-            self.receipt.payload['measurements'].append({'name': name})
-
-        def run(self, *args):
-            return runner.Outcome(tuple(args), 0, 'zarvintel', '', 1.0)
-
-        def assert_names(self, *_args, **_kwargs):
-            return SimpleNamespace(status='passed')
-
-        def measure_outcome(self, name, *_args, **_kwargs):
-            self.receipt.payload['measurements'].append({'name': name})
-
-        def record(self, *_args, **_kwargs):
-            return None
-
-    obligations = (
+    monkeypatch.setattr(relay_session, 'open_relay', connect)
+    monkeypatch.setattr(drive, 'run', run)
+    if fault == 'readiness':
+        # Use the real readiness check with no time for a second status read.
+        from functools import partial
+        monkeypatch.setattr(daemon_readiness, 'wait_for_daemon_readiness',
+                            partial(daemon_readiness.wait_for_daemon_readiness, timeout=0))
+    args = SimpleNamespace(repeats=3, measurement_obligations=(
         'status_warm', 'memory_write_ack', 'version_probe', 'recall_first',
         'recall_warm', 'refresh_warm_rebuild',
-    )
-    measurements.measure_envelope(
-        Drive(),
-        SimpleNamespace(repeats=3, measurement_obligations=obligations),
-        index_published=True,
-    )
-
-    assert len(commands) == 3
-    assert len(set(commands)) == 3
+    ))
+    try:
+        measurements.measure_envelope(drive, args, index_published=fault != 'no-index')
+        verdict = receipt.finish(finished_at='2026-12-13T00:01:00Z')
+    finally:
+        receipt.close()
+    assert not connected
+    assert len(writes) == len(set(writes)) == 3
+    rows = {row['name']: row for row in receipt.payload['measurements']}
+    assert 'refresh_noop' not in rows and 'delta_refresh' not in rows
+    opened = {row['name'] for row in receipt.payload['open_claims']}
+    assert 'measurement:delta_refresh' not in opened
+    if fault == 'no-index':
+        assert not launches and not searches and 'refresh_warm_rebuild' not in rows
+        assert 'measurement:recall_first' in opened
+        return
+    assert len(launches) == 1
+    assert 'refresh_warm_rebuild' in rows
+    if fault in ('initialize', 'health', 'readiness'):
+        assert verdict == 'failed' and not searches
+        assert {'measurement:recall_first', 'measurement:recall_warm'} <= opened
+        assert 'recall_first' not in rows and 'recall_warm' not in rows
+        return
+    assert len(searches) == 4
+    assert rows['recall_first']['raw'] == ([] if fault == 'first' else [10.0])
+    assert rows['recall_warm']['extra']['attempted'] == 3
+    assert rows['recall_warm']['raw'] == [10.0] * (2 if fault == 'warm' else 3)
+    assert verdict == {'first': 'failed', 'warm': 'degraded', None: 'passed'}[fault]

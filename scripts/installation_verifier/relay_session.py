@@ -1,4 +1,4 @@
-"""A relay a host started before an update, still running after it.
+"""Keep an installed relay connected for the lifetime of a host session.
 
 A host keeps its relay for as long as its session lasts, so an update meets a relay running the older
 release's code from memory. Nothing relies on the host restarting it, so that relay has to reach the newer
@@ -11,6 +11,9 @@ import os
 import queue
 import subprocess
 import threading
+from contextlib import closing, contextmanager
+
+from installation_verifier import runner
 
 _INITIALIZE = {
     'protocolVersion': '2025-06-18', 'capabilities': {},
@@ -88,4 +91,18 @@ def open_relay(server: tuple[str, ...], environment: dict[str, str], *, cwd, tim
     return None
 
 
-__all__ = ['RelaySession', 'open_relay']
+@contextmanager
+def connected_host(drive: runner.Runner):
+    """Hold demand through the installed host command, yielding a reason if it cannot answer."""
+    relay = open_relay(
+        (str(drive.box.mcp_exe),), drive.child_environment(),
+        cwd=drive.box.workspace, timeout=runner.PROBE_TIMEOUT_SEC,
+    )
+    if relay is None:
+        yield 'the host connection did not initialize'
+        return
+    with closing(relay):
+        yield None if relay.answers(timeout=runner.PROBE_TIMEOUT_SEC) else 'the daemon did not answer the host'
+
+
+__all__ = ['RelaySession', 'connected_host', 'open_relay']

@@ -4,10 +4,13 @@ from __future__ import annotations
 import argparse
 
 from installation_verifier import (
+    daemon_readiness,
     profiles,
+    relay_session,
     runner,
 )
 from installation_verifier.receipt import (
+    STATUS_FAILED,
     STATUS_NOT_RUN,
     STATUS_PASSED,
     STATUS_UNDRIVEN,
@@ -87,7 +90,7 @@ def measure_envelope(
     index with its recall obligations recorded as never run.
     """
     status_warm, memory_write_ack, version_probe = BASELINE_MEASUREMENTS
-    recall_first, recall_warm, refresh_warm_rebuild = INDEX_DERIVED_MEASUREMENTS
+    *recalls, refresh_warm_rebuild = INDEX_DERIVED_MEASUREMENTS
     drive.measure(
         status_warm,
         args=('status',),
@@ -124,30 +127,20 @@ def measure_envelope(
         _close_all_remaining(drive)
         return
 
-    # One call owns both the first-call timing and its correctness readback. A
-    # separate assertion call would warm the exact operation then mislabel the
-    # second call as cold.
-    first_recall = drive.run('search', runner.SEEDED_RECALL_QUERY)
-    first_recall_readback = drive.assert_names(
-        'recall_returns_the_seeded_document',
-        first_recall,
-        'zarvintel',
-        why='recall exited zero without returning the seeded document',
-    )
-    drive.measure_outcome(
-        recall_first,
-        first_recall,
-        valid=first_recall_readback.status == STATUS_PASSED,
-        cost_class='first-call',
-        notes='first measured recall; the same call must return the seeded document',
-    )
-    drive.measure(
-        recall_warm,
-        args=('search', runner.SEEDED_RECALL_QUERY),
-        repeats=args.repeats,
-        cost_class='warm',
-        notes='steady-state recall after the model is resident',
-    )
+    # The separate cold MCP probe already proved demand startup. Short-lived
+    # CLI processes alone can leave the daemon draining between these samples.
+    with relay_session.connected_host(drive) as problem:
+        evidence = {}
+        if not problem:
+            status, ready, evidence = daemon_readiness.wait_for_daemon_readiness(drive, require_resident=False)
+            if not ready:
+                drive.retain_for_diagnosis(status)
+                problem = 'the daemon did not become ready for recall'
+        if problem:
+            drive.record('recall_returns_the_seeded_document', status=STATUS_FAILED, detail=problem, data=evidence)
+            close_measurements(drive, recalls, problem)
+        else:
+            _measure_recalls(drive, args, *recalls)
     drive.measure(
         refresh_warm_rebuild,
         args=('refresh',),
@@ -167,4 +160,29 @@ def measure_envelope(
         passed='every release measurement obligation was driven',
         failed=f'measurement drivers missing for {missing}',
         data={'missing_count': len(missing)},
+    )
+
+
+def _measure_recalls(drive, args, recall_first, recall_warm):
+    """The first timed search also proves correctness. Never retry a measured call."""
+    first_recall = drive.run('search', runner.SEEDED_RECALL_QUERY)
+    first_recall_readback = drive.assert_names(
+        'recall_returns_the_seeded_document',
+        first_recall,
+        'zarvintel',
+        why='the first measured search did not return the seeded document',
+    )
+    drive.measure_outcome(
+        recall_first,
+        first_recall,
+        valid=first_recall_readback.status == STATUS_PASSED,
+        cost_class='first-call',
+        notes='first measured recall; the same call must return the seeded document',
+    )
+    drive.measure(
+        recall_warm,
+        args=('search', runner.SEEDED_RECALL_QUERY),
+        repeats=args.repeats,
+        cost_class='warm',
+        notes='steady-state recall after the model is resident',
     )
