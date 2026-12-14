@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import threading
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 
@@ -50,6 +51,13 @@ class Generation:
 
     def count(self):
         return self.registry.snapshot()['attachments']['conversation']
+
+    def wait_count(self, expected):
+        deadline = time.monotonic() + WAIT
+        while self.count() != expected:
+            if time.monotonic() >= deadline:
+                raise AssertionError(f'Expected {expected} live leases, saw {self.count()}')
+            time.sleep(0.05)
 
 
 class Peer:

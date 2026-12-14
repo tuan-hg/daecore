@@ -76,8 +76,10 @@ class Relay:
         return env
 
     @contextmanager
-    def connect(self, *, url=None, cwd=None, client=None, exit_code=0):
+    def connect(self, *, url=None, cwd=None, client=None, exit_code=0, use_pointer=False):
         env = self.environment(url)
+        if use_pointer:
+            env.pop('DAECORE_HOME')
         if client is not None:
             env['DAECORE_CLIENT_NAME'] = client
         with (self.home / 'relay.stderr').open('a+b') as log:

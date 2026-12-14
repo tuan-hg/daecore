@@ -7,7 +7,7 @@ import os
 import threading
 import time
 
-from daecore.relay_support import diagnostics, identity, protocol, startup
+from daecore.relay_support import diagnostics, home_location, identity, protocol, startup
 
 
 def _env_float(name: str, default: float) -> float:
@@ -156,7 +156,7 @@ class ConversationAttachment:
                 {"attachment_id": attachment_id},
                 timeout=_ATTACH_RELEASE_TIMEOUT_SEC,
             )
-        except (OSError, ValueError):
+        except (OSError, ValueError, home_location.HomePointerError):
             # A dead or replaced daemon has already discarded the in-memory
             # lease.  A live daemon expires it by TTL if this best effort fails.
             pass
@@ -281,6 +281,17 @@ class ConversationAttachment:
             renew_after = self._renew_after(renewed.get("expires_in_sec"))
 
     def _run(self) -> None:
+        # The location can become unreadable between the lifecycle check and
+        # any authenticated call. Keep the pipe alive, but never use a stale home.
+        while not self._stop.is_set():
+            try:
+                self._hold_conversation()
+                return
+            except home_location.HomePointerError:
+                self._release_current()
+                self._stop.wait(0.5)
+
+    def _hold_conversation(self) -> None:
         retry_delay = 0.5
         while not self._stop.is_set():
             # A disabled installation or workspace is neither probed nor held

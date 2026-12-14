@@ -64,6 +64,18 @@ def test_a_process_without_the_variable_follows_the_pointer_on_every_look(progra
     assert program.daecore_home() == tmp_path / 'moved'
 
 
+def test_a_cached_location_still_requires_a_single_link(program, tmp_path):
+    pointer = _point_at(program, tmp_path / 'original')
+    assert program.daecore_home() == tmp_path / 'original'
+    alias = tmp_path / 'alias'
+    os.link(pointer, alias)
+    with pytest.raises(program.HomePointerError):
+        program.daecore_home()
+    assert pointer.samefile(alias)
+    _point_at(program, tmp_path / 'replacement')
+    assert program.daecore_home() == tmp_path / 'replacement'
+
+
 def test_an_explicitly_set_variable_outranks_the_pointer(program, tmp_path, monkeypatch):
     _point_at(program, tmp_path / 'recorded')
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'override'))

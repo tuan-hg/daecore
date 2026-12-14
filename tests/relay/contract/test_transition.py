@@ -6,9 +6,10 @@ import os
 
 import pytest
 
+from daecore.relay_support import home_location
 from daecore.relay_support.protocol import update_window_refusal
 from tests.relay.contract._peer import serving
-from tests.relay.contract._process import result
+from tests.relay.contract._process import WAIT, result
 
 
 @pytest.mark.parametrize('closed', [{'/health'}, {'/attach/challenge'}, {'/health', '/attach/challenge'}])
@@ -64,6 +65,35 @@ def test_identity_must_stay_private_after_successful_discovery(relay):
         finally:
             alias.unlink()
         assert host.call('tools/call', 3, name='health') == result(3, {'echo': 3})
+        assert [f['id'] for f in peer.matching('tools/call')] == [3]
+
+
+def test_linked_location_stops_the_pipe_until_a_verified_move(relay, monkeypatch):
+    state = relay.home.parent / 'state'
+    monkeypatch.setenv('LOCALAPPDATA' if os.name == 'nt' else 'XDG_STATE_HOME', str(state))
+    pointer = home_location.home_pointer_path()
+    assert pointer.is_relative_to(state.resolve())
+    pointer.parent.mkdir(parents=True)
+    pointer.write_bytes(home_location.encode_home_pointer(relay.home))
+    with serving(relay, ttl=4) as peer, relay.connect(url=peer.url, use_pointer=True) as host:
+        assert host.call('tools/list', 1) == result(1, {'echo': 1})
+        assert peer.current.acquired.wait(WAIT)
+        peer.current.acquired.clear()
+        alias = state / 'alias'
+        os.link(pointer, alias)
+        assert host.call('tools/call', 2, name='remember')['error']['code'] == -32000
+        peer.current.wait_count(0)
+        moved = state / 'moved'
+        moved.mkdir(mode=0o700)
+        peer.home = moved
+        peer.publish()
+        (relay.home / 'daemon.pid').unlink()
+        replacement = state / 'new-location'
+        replacement.write_bytes(home_location.encode_home_pointer(moved))
+        replacement.replace(pointer)
+        assert peer.current.acquired.wait(WAIT)
+        assert peer.current.count() == 1
+        assert host.call('tools/call', 3, name='recall') == result(3, {'echo': 3})
         assert [f['id'] for f in peer.matching('tools/call')] == [3]
 
 

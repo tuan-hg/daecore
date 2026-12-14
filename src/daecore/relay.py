@@ -1843,18 +1843,20 @@ def read_home_pointer_file(path: Path) -> Path | None:
     except FileNotFoundError:
         _POINTER_HOMES.clear()
         return None
-    seen = (str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-    if seen in _POINTER_HOMES:
-        return _POINTER_HOMES[seen]
     if stat.S_ISDIR(info.st_mode):
         # Writing the record replaces a file; it never removes a folder someone put there.
         raise ValueError('a folder is in its place; move that folder away first')
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > HOME_POINTER_MAX_BYTES
             or getattr(info, 'st_file_attributes', 0) & 0x400):
         raise ValueError('it is not a plain file of the expected size')
+    # A second link can appear without changing the file's identity, size or modification time.
+    seen = (str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    if seen in _POINTER_HOMES:
+        return _POINTER_HOMES[seen]
     with path.open('rb') as stream:
         opened = os.fstat(stream.fileno())
-        if (opened.st_dev, opened.st_ino, opened.st_size) != (info.st_dev, info.st_ino, info.st_size):
+        if (opened.st_nlink != 1
+                or (opened.st_dev, opened.st_ino, opened.st_size) != (info.st_dev, info.st_ino, info.st_size)):
             raise OSError('the file changed while it was read')
         home = decode_home_pointer(stream.read(HOME_POINTER_MAX_BYTES + 1))
     _POINTER_HOMES.clear()
@@ -5558,7 +5560,11 @@ def _run_daemon_spawn_broker(request_path: Path) -> int:
 
 def native_lifecycle_state() -> str:
     """Disable state for this relay: user scope plus the launch workspace."""
-    home = daecore_home()
+    try:
+        home = daecore_home()
+    except HomePointerError:
+        # An open pipe cannot check either disable switch until the location is repaired.
+        return "indeterminate"
     candidates = [user_sentinel_path(home)]
     if _LAUNCH_CWD is not None:
         candidates.append(project_sentinel_path(home, Path(_LAUNCH_CWD)))
@@ -6463,7 +6469,7 @@ class ConversationAttachment:
                 {"attachment_id": attachment_id},
                 timeout=_ATTACH_RELEASE_TIMEOUT_SEC,
             )
-        except (OSError, ValueError):
+        except (OSError, ValueError, HomePointerError):
             # A dead or replaced daemon has already discarded the in-memory
             # lease.  A live daemon expires it by TTL if this best effort fails.
             pass
@@ -6588,6 +6594,17 @@ class ConversationAttachment:
             renew_after = self._renew_after(renewed.get("expires_in_sec"))
 
     def _run(self) -> None:
+        # The location can become unreadable between the lifecycle check and
+        # any authenticated call. Keep the pipe alive, but never use a stale home.
+        while not self._stop.is_set():
+            try:
+                self._hold_conversation()
+                return
+            except HomePointerError:
+                self._release_current()
+                self._stop.wait(0.5)
+
+    def _hold_conversation(self) -> None:
         retry_delay = 0.5
         while not self._stop.is_set():
             # A disabled installation or workspace is neither probed nor held

@@ -33,7 +33,11 @@ from daecore.relay_support import (
 
 def native_lifecycle_state() -> str:
     """Disable state for this relay: user scope plus the launch workspace."""
-    home = home_location.daecore_home()
+    try:
+        home = home_location.daecore_home()
+    except home_location.HomePointerError:
+        # An open pipe cannot check either disable switch until the location is repaired.
+        return "indeterminate"
     candidates = [identity.user_sentinel_path(home)]
     if identity._LAUNCH_CWD is not None:
         candidates.append(identity.project_sentinel_path(home, Path(identity._LAUNCH_CWD)))
