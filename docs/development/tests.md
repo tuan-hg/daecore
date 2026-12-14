@@ -44,6 +44,32 @@ Do not read production source text, count implementation statements or pin a
 private call sequence when an observable boundary exists. Mock external cost or
 nondeterminism, not the behavior being asserted.
 
+### Compare relay commands
+
+Run `python -m pytest tests/relay/contract` to check the generated relay
+through the same input and output pipes an MCP host uses. To compare a
+second command, supply the absolute path to a trusted executable or
+standalone Python script. For example, on Linux or macOS, run
+
+```text
+python -m pytest tests/relay/contract --relay-executable=/absolute/path/to/relay
+```
+
+On Windows, use a full path to an `.exe` or `.py` file. Quote paths that
+contain spaces. Pytest runs the reference and candidate separately against
+the same expectations. The candidate runs with your account's permissions.
+Temporary test homes isolate the data. They provide no sandbox for code.
+
+A local HTTPS test server checks credentials, counts deliveries and can
+drop a reply after accepting a write. A successful reply alone would miss
+a duplicate write. A separate test starts a model-free Daecore service,
+saves a memory and reads it through a new connection. It uses the test
+suite's offline token counter.
+
+Keep the rest of `tests/relay` in the checks. It covers startup races,
+platform permissions and failures that a host cannot trigger reliably.
+Run installed host and update checks separately before shipping a new relay.
+
 ## Replace an older test instead of adding beside it
 
 When a stronger test fully covers an older one, replace the older one. Keep both

@@ -1,0 +1,50 @@
+"""Run the reference unconditionally. A candidate must pass the very same assertions."""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from daecore.subprocesses import WINDOWS_RELAY_LOADER
+from tests.relay._support import RELAY_FILE
+from tests.relay.contract._process import Relay
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        '--relay-executable', metavar='PATH',
+        help='Also exercise this trusted, absolute relay executable or standalone Python script.',
+    )
+
+
+def _command(path: Path) -> list[str]:
+    if path.suffix.lower() != '.py':
+        return [str(path)]
+    if os.name == 'nt':
+        python = Path(sys._base_executable).with_name('pythonw.exe')
+        return [str(python), *WINDOWS_RELAY_LOADER, str(path)]
+    return [sys._base_executable, str(path)]
+
+
+def pytest_generate_tests(metafunc):
+    if 'relay' not in metafunc.fixturenames:
+        return
+    commands = [pytest.param(_command(RELAY_FILE), id='reference')]
+    option = metafunc.config.getoption('--relay-executable')
+    if option is not None:
+        path = Path(option)
+        if not path.is_absolute() or not path.is_file() or path.samefile(RELAY_FILE):
+            raise pytest.UsageError('--relay-executable requires a distinct file with an absolute path')
+        if (os.name == 'nt' and path.suffix.lower() not in {'.exe', '.py'}) or (
+            os.name != 'nt' and path.suffix != '.py' and not os.access(path, os.X_OK)
+        ):
+            raise pytest.UsageError('--relay-executable requires a runnable binary or Python script')
+        commands.append(pytest.param(_command(path), id='candidate'))
+    metafunc.parametrize('relay', commands, indirect=True)
+
+
+@pytest.fixture
+def relay(request, tmp_path):
+    return Relay(request.param, tmp_path)
