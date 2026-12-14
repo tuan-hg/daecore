@@ -1,0 +1,261 @@
+//! Keep the path anchored until the complete private record has been read.
+//! The Python source of the policy is relay_support/custody.py.
+use serde_json::Value;
+use std::{fs::File, io::Read, path::Path};
+
+// The location record can be absent. An alias or unreadable record must
+// never mean "keep using the last home".
+pub fn pointer(path: &Path) -> std::io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || !platform::single(&file, &meta) || meta.len() > 65536 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(file)
+}
+
+pub fn read(path: &Path, plan: &Value) -> Option<Vec<u8>> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let (_held, mut file) = platform::open(path, plan)?;
+    let before = file.metadata().ok()?;
+    if !before.is_file() || before.len() > 128 * 1024 || !platform::single(&file, &before) {
+        return None;
+    }
+    let mut bytes = vec![0; before.len() as usize];
+    file.read_exact(&mut bytes).ok()?;
+    let after = file.metadata().ok()?;
+    (after.len() == before.len()
+        && before.modified().ok()? == after.modified().ok()?
+        && platform::single(&file, &after))
+    .then_some(bytes)
+}
+
+#[cfg(unix)]
+mod platform {
+    use super::*;
+    use std::{
+        ffi::CString,
+        os::unix::{
+            ffi::OsStrExt,
+            fs::MetadataExt,
+            io::{AsRawFd, FromRawFd},
+        },
+    };
+
+    pub fn single(_: &File, m: &std::fs::Metadata) -> bool {
+        m.nlink() == 1 && m.uid() == unsafe { libc::getuid() } && m.mode() & 0o022 == 0
+    }
+
+    pub fn open(path: &Path, _: &Value) -> Option<(Vec<File>, File)> {
+        let uid = unsafe { libc::getuid() };
+        let mut held = vec![File::open("/").ok()?];
+        for part in path.parent()?.components().skip(1) {
+            let parent = held.last()?;
+            let m = parent.metadata().ok()?;
+            if (m.uid() != 0 && m.uid() != uid) || (m.mode() & 0o022 != 0 && m.mode() & 0o1000 == 0)
+            {
+                return None;
+            }
+            if !matches!(part, std::path::Component::Normal(_)) {
+                return None;
+            }
+            held.push(child(parent, part.as_os_str(), libc::O_DIRECTORY)?)
+        }
+        let parent = held.last()?;
+        let m = parent.metadata().ok()?;
+        if m.uid() != uid || m.mode() & 0o022 != 0 {
+            return None;
+        }
+        let file = child(parent, path.file_name()?, libc::O_NONBLOCK)?;
+        Some((held, file))
+    }
+    fn child(parent: &File, name: &std::ffi::OsStr, flags: i32) -> Option<File> {
+        let name = CString::new(name.as_bytes()).ok()?;
+        // SAFETY: the parent and NUL-terminated name outlive openat. Transfer the new fd once.
+        let fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | flags,
+            )
+        };
+        (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) })
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use std::{
+        ffi::c_void,
+        os::windows::{
+            fs::{MetadataExt, OpenOptionsExt},
+            io::AsRawHandle,
+        },
+        ptr::null_mut,
+    };
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{
+            ACL,
+            Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
+            GetAce,
+        },
+        Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle,
+        },
+    };
+
+    pub fn single(file: &File, m: &std::fs::Metadata) -> bool {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: info is writable and the file owns this handle.
+        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+        ok != 0
+            && info.nNumberOfLinks == 1
+            && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    }
+    pub fn open(path: &Path, plan: &Value) -> Option<(Vec<File>, File)> {
+        let home = path.parent()?;
+        let mut held = vec![];
+        for directory in home.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            let access = 0x20 | if directory == home { 0x20000 } else { 0 };
+            let file = File::options()
+                .read(true)
+                .access_mode(access)
+                .share_mode(3)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                .open(directory)
+                .ok()?;
+            let info = directory.symlink_metadata().ok()?;
+            if !info.is_dir() || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return None;
+            }
+            held.push(file);
+        }
+        let (owner, grants) = security(held.last()?)?;
+        let user = plan["owner"].as_str()?;
+        let publisher = if owner == user {
+            user
+        } else {
+            plan["profile"].as_str()?
+        };
+        trusted(&owner, &grants, publisher)?;
+        let file = File::options()
+            .read(true)
+            .access_mode(0x80020000)
+            .share_mode(1)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .ok()?;
+        let (owner, grants) = security(&file)?;
+        trusted(&owner, &grants, publisher)?;
+        Some((held, file))
+    }
+    fn trusted(owner: &str, grants: &[String], publisher: &str) -> Option<()> {
+        let owners = [publisher, "S-1-5-18", "S-1-5-32-544"];
+        (owners.contains(&owner)
+            && grants.iter().all(|sid| {
+                owners.contains(&sid.as_str()) || matches!(sid.as_str(), "S-1-3-0" | "S-1-3-4")
+            }))
+        .then_some(())
+    }
+
+    struct Descriptor(*mut c_void);
+    impl Drop for Descriptor {
+        fn drop(&mut self) {
+            unsafe {
+                LocalFree(self.0);
+            }
+        }
+    }
+
+    fn security(file: &File) -> Option<(String, Vec<String>)> {
+        let (mut owner, mut acl, mut sd) = (null_mut(), null_mut::<ACL>(), null_mut());
+        // SAFETY: GetSecurityInfo returns an OS-owned, self-relative security
+        // descriptor. Keep its allocation until all borrowed SIDs are copied.
+        unsafe {
+            if GetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                5,
+                &mut owner,
+                null_mut(),
+                &mut acl,
+                null_mut(),
+                &mut sd,
+            ) != 0
+            {
+                return None;
+            }
+            let _descriptor = Descriptor(sd);
+            if owner.is_null() || acl.is_null() {
+                return None;
+            }
+            let len = windows_sys::Win32::Security::GetLengthSid(owner) as usize;
+            let owner = sid(std::slice::from_raw_parts(owner.cast::<u8>(), len))?;
+            let mut grants = vec![];
+            for i in 0..(*acl).AceCount {
+                let mut ace = null_mut();
+                if GetAce(acl, i.into(), &mut ace) == 0 || ace.is_null() {
+                    return None;
+                }
+                let header = std::ptr::read_unaligned(
+                    ace.cast::<windows_sys::Win32::Security::ACE_HEADER>(),
+                );
+                if header.AceFlags & 8 != 0 || matches!(header.AceType, 1 | 6 | 10 | 12) {
+                    continue;
+                }
+                let data = std::slice::from_raw_parts(ace.cast::<u8>(), header.AceSize.into());
+                if let Some(writer) = write_grant(header.AceType, data)? {
+                    grants.push(writer);
+                }
+            }
+            Some((owner, grants))
+        }
+    }
+    fn write_grant(kind: u8, data: &[u8]) -> Option<Option<String>> {
+        let offset = match kind {
+            0 | 9 => 8,
+            5 | 11 => 12 + 16 * (data.get(8)? & 3).count_ones() as usize,
+            _ => return None,
+        };
+        let mask = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?);
+        if mask & (0x40000000 | 0x10000000 | 0xD0046) == 0 {
+            return Some(None);
+        }
+        Some(Some(sid(data.get(offset..)?)?))
+    }
+    fn sid(data: &[u8]) -> Option<String> {
+        if *data.first()? != 1 {
+            return None;
+        }
+        let mut authority = 0u64;
+        for byte in data.get(2..8)? {
+            authority = (authority << 8) | u64::from(*byte);
+        }
+        let mut text = format!("S-1-{authority}");
+        for chunk in data
+            .get(8..8 + 4 * usize::from(data[1]))?
+            .as_chunks::<4>()
+            .0
+        {
+            text.push_str(&format!("-{}", u32::from_le_bytes(*chunk)));
+        }
+        Some(text)
+    }
+}
