@@ -2741,7 +2741,8 @@ def _bounded_http_opener(attempt, context, before_send):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
 
-    return build_opener(ProxyHandler({}), BoundedHTTPSHandler(), NoRedirect())
+    # Otherwise HTTPSHandler loads system roots for an unused context on every request.
+    return build_opener(ProxyHandler({}), BoundedHTTPSHandler(context=context), NoRedirect())
 
 
 # --------------------------------------------------------------------------- #

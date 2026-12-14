@@ -6,6 +6,7 @@ import errno
 import json
 import os
 import socket
+import ssl
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -191,9 +192,17 @@ def test_a_daemon_that_left_its_port_reads_as_stopped(checked_daecore_home):
     assert (snapshot['alive'], snapshot['health_error']) == (False, 'daemon_credential_unproven')
 
 
-def test_real_tls_request_and_pin_mismatch(checked_daecore_home):
+def test_real_tls_request_and_pin_mismatch(checked_daecore_home, monkeypatch):
     with listener() as (port, certificate, handler):
         publish(checked_daecore_home, port, certificate)
+        default_loads = []
+        load = ssl.SSLContext.load_default_certs
+
+        def observe(context, *args, **kwargs):
+            default_loads.append(context)
+            return load(context, *args, **kwargs)
+
+        monkeypatch.setattr(ssl.SSLContext, 'load_default_certs', observe)
         url = protocol.http_url('127.0.0.1', port, '/mcp')
         payload = {'jsonrpc': '2.0', 'id': 1, 'method': 'private', 'params': {'content': 'private'}}
         assert post_jsonrpc(url, payload) == {'jsonrpc': '2.0', 'id': 1, 'result': 'served'}
@@ -203,6 +212,7 @@ def test_real_tls_request_and_pin_mismatch(checked_daecore_home):
         with pytest.raises(OSError):
             post_jsonrpc(url, payload)
         assert len(handler.received) == 1
+        assert not default_loads, 'Pinned requests must not load the system trust store'
 
 
 def test_listener_replacement_after_challenge_receives_no_private_bytes(checked_daecore_home, monkeypatch):
