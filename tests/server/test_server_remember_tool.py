@@ -125,7 +125,7 @@ def test_projection_wakeup_failure_keeps_the_successful_write(monkeypatch):
 def related_to(monkeypatch, *found):
     """Make the serving lifetime's similarity probe find ``found``, as ``(memory_id, cosine)`` pairs, in an
     index that flags none of their citations."""
-    monkeypatch.setattr(get_context(), 'probe_similar_memory', lambda _content, *, limit: list(found))
+    monkeypatch.setattr(get_context(), 'probe_similar_memory', lambda _content, *, limit, on_ready: list(found))
     monkeypatch.setattr('daecore.server.reads.links.read_support', lambda _references, _revisions, **_options: ({}, {}))
 
 
@@ -592,22 +592,42 @@ def test_a_neighbor_opening_is_bounded_in_rendered_bytes_in_any_script(long_text
     assert long_text.startswith(item['content']) and len(item['content']) > 10
 
 
-def test_related_memories_are_looked_up_after_the_save_commits_and_before_projection_wakes(monkeypatch):
+@pytest.mark.parametrize('ready', [True, False, 'first signal failed'])
+def test_only_the_search_worker_wakes_early_after_a_committed_save(monkeypatch, manual_memory_projection, ready):
     from daecore.memory.records.contracts import memory_id
 
     serving = get_context()
     store = serving.memory_store()
     order = []
 
-    def probe(content, *, limit):
+    def probe(content, *, limit, on_ready=None):
         order.append(('lookup', store.get(memory_id(content)) is not None))
+        if ready and on_ready is not None:
+            on_ready()
+            if ready is True:
+                on_ready()  # The model can retry a failed probe.
+        order.append(('finished', True))
         return []
 
     notify = serving.notify_projection
+
+    def deliver(*, index, labels):
+        if labels:
+            order.append(('labels', True))
+        elif ready == 'first signal failed':
+            raise OSError('wake failed')
+        return notify(index=index, labels=labels)
+
     monkeypatch.setattr(serving, 'probe_similar_memory', probe)
-    monkeypatch.setattr(serving, 'notify_projection', lambda: order.append(('projection woken', True)) or notify())
+    monkeypatch.setattr(OutboxDrainer, 'notify', lambda self: order.append(('index', True)))
+    monkeypatch.setattr(serving, 'notify_projection', deliver)
 
-    assert write('Saved before its related memories are looked up.')['outcome'] == 'created'
+    reply = write('Saved before its related memories are looked up.')
+    assert reply['outcome'] == 'created'
+    assert not any(n['code'] == 'projection_wakeup_deferred' for n in reply.get('notices', []))
 
-    # The lookup reads a committed memory, and its vector is waiting when projection wakes.
-    assert order == [('lookup', True), ('projection woken', True)]
+    assert order[0] == ('lookup', True)
+    assert [name for name, _ in order[1:]] == (
+        ['index', 'finished', 'labels'] if ready is True else ['finished', 'labels', 'index'])
+    assert write('Saved before its related memories are looked up.')['retry']['replayed']
+    assert order.count(('index', True)) == order.count(('labels', True)) == 1

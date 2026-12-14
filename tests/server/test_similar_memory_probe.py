@@ -84,12 +84,12 @@ def duplicate_context(tmp_path, monkeypatch):
         context.close()
 
 
-def saved(context, store, text):
+def saved(context, store, text, *, on_ready=None):
     """Save ``text``, then add what its remember reply adds once the save has committed."""
     result = store.remember(text)
     packet = {'tool': 'remember', 'ok': True, 'outcome': result.disposition.value, 'id': result.record.id,
               'memory_revision': result.memory_revision}
-    complete_write_reply(packet, store=store, context=context, cwd=None, calendar=UTC_CALENDAR)
+    complete_write_reply(packet, store=store, context=context, cwd=None, calendar=UTC_CALENDAR, on_ready=on_ready)
     return result, packet
 
 
@@ -406,6 +406,22 @@ def handoff_context(duplicate_context, monkeypatch):
 
 
 
+def test_publication_can_finish_before_the_related_search_looks_up_neighbors(handoff_context):
+    context, store, existing, _model, calls, _vector, drainer = handoff_context
+    published = []
+
+    def ready():
+        published.append(drainer.drain_once())
+
+    text = 'A committed memory before the related search is finished.'
+    result, packet = saved(context, store, text, on_ready=ready)
+    assert published == [1] and not store.database.pending_projection()
+    assert listed(packet) == [existing.id] and codes(packet) == []
+    assert calls == [((text,), 'passage')]
+    with closing(connections.open_db_readonly(context.config().index_path, allow_wal=True)) as conn:
+        assert conn.execute('SELECT 1 FROM chunks WHERE memory_id=?', (result.record.id,)).fetchone()
+
+
 def test_the_lookup_hands_the_saved_text_vector_to_projection(handoff_context, monkeypatch):
     import numpy as np
 
@@ -502,7 +518,7 @@ def test_a_memory_removed_during_the_lookup_leaves_no_vector_behind(handoff_cont
         return embed(texts, **kwargs)
 
     monkeypatch.setattr(model, 'embed', removed_first)
-    saved(context, store, text)
+    saved(context, store, text, on_ready=lambda: pytest.fail('a withdrawn vector woke the worker'))
 
     assert len(calls) == 1 and not (store.get(memory_id(text)) or SimpleNamespace(is_current=False)).is_current
     assert context._embedding_handoff.snapshot()['entries'] == 0
@@ -527,7 +543,7 @@ def test_recovery_during_the_lookup_hands_over_no_vector_for_the_old_generation(
         return result
 
     monkeypatch.setattr(model, 'embed', recovered)
-    saved(context, store, 'recovered while probing')
+    saved(context, store, 'recovered while probing', on_ready=lambda: pytest.fail('an obsolete vector woke the worker'))
     assert context._embedding_handoff.snapshot()['entries'] == 0
     assert drainer.drain_once() == 1
     assert len(calls) == 2

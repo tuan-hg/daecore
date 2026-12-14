@@ -824,7 +824,7 @@ def test_a_saves_related_memories_show_their_citation_status_from_one_read(serve
     _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
     monkeypatch.setattr(serving_context(), 'similarity_warmup_pending', lambda: False)
     monkeypatch.setattr(serving_context(), 'probe_similar_memory',
-                        lambda _content, *, limit: [(cited, 0.9), (plain, 0.8)])
+                        lambda _content, *, limit, on_ready: [(cited, 0.9), (plain, 0.8)])
     reads = []
     read_support = links.read_support
 

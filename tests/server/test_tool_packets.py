@@ -613,7 +613,7 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
 
     store = serving_context().memory_store()
     # A prior correction's publisher must not consume the outbox during this transaction check.
-    monkeypatch.setattr(serving_context(), 'notify_projection', lambda: True)
+    monkeypatch.setattr(serving_context(), 'notify_projection', lambda **kwargs: True)
     first = store.remember('The service listens on port 3001.').record
     second = store.remember('The replacement service listens on port 3002.').record
     kwargs = {

@@ -40,14 +40,14 @@ RELATED_CANDIDATES = 9
 RELATED_SECONDS = 8.0
 
 
-def complete_write_reply(packet: dict, *, store, context, cwd, calendar) -> None:
+def complete_write_reply(packet: dict, *, store, context, cwd, calendar, on_ready=None) -> None:
     """Add to a successful write's reply what its commit needs beside it."""
     from daecore.server.reads.link_upkeep import add_mutation_link_summary
 
     if not packet['ok']:
         return
     if packet['tool'] == 'remember' and 'id' in packet:
-        _remembered(packet, store=store, context=context, cwd=cwd, calendar=calendar)
+        _remembered(packet, store=store, context=context, cwd=cwd, calendar=calendar, on_ready=on_ready)
     elif packet['tool'] == 'correct_memory' and packet.get('retired'):
         with _step(packet, 'notes_left_unavailable'):
             _notes_left(packet, store=store, calendar=calendar)
@@ -59,7 +59,7 @@ def complete_write_reply(packet: dict, *, store, context, cwd, calendar) -> None
         add_mutation_link_summary(packet, store=store, context=context, cwd=cwd)
 
 
-def _remembered(packet: dict, *, store, context, cwd, calendar) -> None:
+def _remembered(packet: dict, *, store, context, cwd, calendar, on_ready) -> None:
     """A new memory's closest memories and uncited files, or the notes and support of the memory that
     already held the text."""
     created = packet['outcome'] == 'created'
@@ -70,7 +70,7 @@ def _remembered(packet: dict, *, store, context, cwd, calendar) -> None:
         return
     if created:
         with _step(packet, 'related_memories_unavailable'):
-            _related(packet, record, store=store, context=context, calendar=calendar)
+            _related(packet, record, store=store, context=context, calendar=calendar, on_ready=on_ready)
         if packet.get('neighbors'):
             with _step(packet, 'link_support_unavailable'):
                 _neighbor_citations(packet, cwd=cwd)
@@ -101,7 +101,7 @@ def _notice(packet: dict, notice: dict) -> None:
     packet.setdefault('notices', []).append(notice)
 
 
-def _related(packet: dict, record, *, store, context, calendar) -> None:
+def _related(packet: dict, record, *, store, context, calendar, on_ready) -> None:
     """The current memories closest to the new one, found within ``RELATED_SECONDS``."""
     from daecore.inference.execution import bounded_step
     from daecore.server._write_packets import memory_neighbors
@@ -111,7 +111,7 @@ def _related(packet: dict, record, *, store, context, calendar) -> None:
         return
     with bounded_step(RELATED_SECONDS) as end:
         _await_query_encoder(context, end)
-        found = context.probe_similar_memory(record.content, limit=RELATED_CANDIDATES)
+        found = context.probe_similar_memory(record.content, limit=RELATED_CANDIDATES, on_ready=on_ready)
         shown = []
         for memory_id, cosine in found:
             if memory_id == record.id or cosine < RELATED_MIN_COSINE:

@@ -189,7 +189,7 @@ def test_similarity_hint_keeps_authorship_on_the_new_memory(tools, monkeypatch) 
     ctx = _codex_ctx()
     created = _packet(tools['remember'].fn(content='The connection pool has eight slots.', model='creator', ctx=ctx))
     record_id = stored(store, created['id'])
-    monkeypatch.setattr(serving_context(), 'probe_similar_memory', lambda _content, *, limit: [(record_id, 0.99)])
+    monkeypatch.setattr(serving_context(), 'probe_similar_memory', lambda _content, *, limit, on_ready: [(record_id, 0.99)])
 
     repeated = _packet(tools['remember'].fn(content='Eight slots are available in the pool.', model='contributor', ctx=ctx))
 

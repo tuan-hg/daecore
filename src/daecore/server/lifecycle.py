@@ -602,17 +602,21 @@ class ServingContext:
             return self._memory_store
 
 
-    def notify_projection(self) -> bool:
+    def notify_projection(self, *, index: bool = True, labels: bool = True) -> bool:
         """Wake derived-data workers without changing canonical write truth."""
         with self._singleton_lock:
             drainer = self._outbox_drainer
             labeler = self._labeler
         try:
-            if drainer is not None:
+            if index and drainer is not None:
                 drainer.notify()
-            if labeler is not None:
+            if labels and labeler is not None:
                 labeler.notify()
         except Exception:  # noqa: BLE001 -- the durable outbox remains authoritative
+            return False
+        # An early index-only signal counts only when it reached a worker.
+        # The normal notification still tolerates an inactive worker.
+        if index and not labels and drainer is None:
             return False
         return True
 
@@ -630,15 +634,15 @@ class ServingContext:
             return False
         return self.config().memory.similar_memory_hints
 
-    def probe_similar_memory(self, content: str, *, limit: int) -> list[tuple[str, float]]:
+    def probe_similar_memory(self, content: str, *, limit: int, on_ready=None) -> list[tuple[str, float]]:
         """The ``limit`` projected owned memories closest to ``content``, as ``(memory_id, cosine)`` nearest
         first. The saved text's embedding is handed to projection, which then need not compute it again
         unless it ran first; a failure after the embedding leaves that hand-over in place."""
         with self.request():
             return self._model_residency.run_query(
-                lambda model: self._probe_similar(model, content, limit=limit), served_only=True)
+                lambda model: self._probe_similar(model, content, limit=limit, on_ready=on_ready), served_only=True)
 
-    def _probe_similar(self, model, content: str, *, limit: int) -> list[tuple[str, float]]:
+    def _probe_similar(self, model, content: str, *, limit: int, on_ready) -> list[tuple[str, float]]:
         searcher = self.searcher(allow_build=False)
         if searcher is None:
             raise RuntimeError('similarity resources are unavailable')
@@ -651,9 +655,10 @@ class ServingContext:
             from daecore.memory.records.contracts import memory_id
 
             record_id = memory_id(content)
-            self._embedding_handoff.put(content, identity, vector,
-                                        dimension=get_embed_spec(self.config().embedder_model).dim,
-                                        record_id=record_id)
+            accepted = self._embedding_handoff.put(
+                content, identity, vector, dimension=get_embed_spec(self.config().embedder_model).dim,
+                record_id=record_id,
+            )
             # The save committed first, so the memory may already be retired or erased, and its
             # removal found nothing to discard. Read after the hand-over lands, the memory is current
             # or the hand-over goes; a removal after this read discards it itself.
@@ -664,6 +669,10 @@ class ServingContext:
                 raise
             if saved is None or not saved.is_current:
                 self._embedding_handoff.discard_record(record_id)
+            elif accepted and on_ready is not None:
+                # The neighbor search has already pinned its index snapshot.
+                # Signal the worker without waiting for it or changing that snapshot.
+                on_ready()
 
         from daecore.inference.execution import inference_wait
 

@@ -393,7 +393,7 @@ def test_twelve_mixed_calls_match_serial_calls_with_workers_and_readers_full(wor
 
         # Substitute native model cost only. The real duplicate probe leases
         # a reader, scores projected memory, and returns actual neighbors.
-        serving_context().probe_similar_memory = lambda text, *, limit: reader.probe_memory_neighbors(
+        serving_context().probe_similar_memory = lambda text, *, limit, on_ready: reader.probe_memory_neighbors(
             text, Embedder(), limit=limit)
         return reader, encoded
 

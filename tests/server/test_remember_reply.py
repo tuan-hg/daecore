@@ -39,7 +39,7 @@ class Serving:
     def similarity_warmup_pending(self):
         return self.warming
 
-    def probe_similar_memory(self, content, *, limit):
+    def probe_similar_memory(self, content, *, limit, on_ready):
         self.probed.append((content, limit))
         return list(self.found(content) if callable(self.found) else self.found)
 

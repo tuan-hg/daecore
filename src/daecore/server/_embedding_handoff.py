@@ -47,7 +47,8 @@ class EmbeddingHandoff:
             if now - entry.at >= self.max_age or entry.identity != identity:
                 self._remove(key)
 
-    def put(self, content, identity, vector, *, dimension, record_id):
+    def put(self, content, identity, vector, *, dimension, record_id) -> bool:
+        """Report whether this vector was accepted for the indexing worker."""
         raw = content.encode('utf-8')
         array = np.asarray(vector)
         now = self.clock()
@@ -55,11 +56,11 @@ class EmbeddingHandoff:
             self._prune(now, identity)
             if (self._closed or identity is None or array.ndim != 1 or array.size != dimension
                     or array.dtype.kind not in 'fiu' or not np.isfinite(array).all()):
-                return
+                return False
             encoded = array.tobytes()
             size = len(raw) + len(encoded)
             if size > self.max_bytes or self.max_entries < 1:
-                return
+                return False
             key = (raw, identity)
             if key in self._entries:
                 self._remove(key)
@@ -67,6 +68,7 @@ class EmbeddingHandoff:
                 self._remove(next(iter(self._entries)))
             self._entries[key] = _Entry(identity, record_id, now, array.dtype.str, encoded, size)
             self._bytes += size
+            return True
 
     def take(self, content, identity, *, dimension):
         with self._lock:

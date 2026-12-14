@@ -6,14 +6,14 @@ from daecore.server._embedding_handoff import EmbeddingHandoff
 
 
 def put(owner, content='exact text', identity=('session', 0), vector=None):
-    owner.put(content, identity, np.array([1., 2.], dtype=np.float32) if vector is None else vector,
-              dimension=2, record_id='record')
+    return owner.put(content, identity, np.array([1., 2.], dtype=np.float32) if vector is None else vector,
+                     dimension=2, record_id='record')
 
 
 def test_single_use_hint_keeps_exact_content_bytes_and_vector_bytes():
     owner = EmbeddingHandoff()
     original = np.array([1., 2.], dtype=np.float32)
-    put(owner, 'é\r\ntext', vector=original)
+    assert put(owner, 'é\r\ntext', vector=original)
     original[:] = 99
     for other in ('é\ntext', 'e\u0301\r\ntext', '\ufeffé\r\ntext'):
         assert owner.take(other, ('session', 0), dimension=2) is None
@@ -33,7 +33,7 @@ def test_unknown_or_changed_execution_contract_recomputes(identity):
 @pytest.mark.parametrize('vector', [[float('nan'), 2.], [float('inf'), 2.], [[1., 2.]], [1.], ['x', 'y']])
 def test_invalid_vector_is_never_handed_off(vector):
     owner = EmbeddingHandoff()
-    put(owner, vector=vector)
+    assert not put(owner, vector=vector)
     assert owner.take('exact text', ('session', 0), dimension=2) is None
 
 
@@ -48,7 +48,7 @@ def test_work_prunes_expired_hints_and_enforces_both_bounds():
     clock[0] += 6
     put(owner, 'fresh')
     assert owner.snapshot()['entries'] == 1
-    put(owner, 'x' * 100)
+    assert not put(owner, 'x' * 100)
     assert owner.snapshot()['entries'] == 1
     assert owner.take('fresh', ('session', 0), dimension=3) is None
     assert owner.snapshot()['entries'] == 0
@@ -61,5 +61,5 @@ def test_removal_and_shutdown_leave_no_hints():
     owner.discard_record('record')
     assert owner.snapshot()['entries'] == 0
     owner.close()
-    put(owner, 'late')
+    assert not put(owner, 'late')
     assert owner.snapshot()['entries'] == owner.snapshot()['bytes'] == 0

@@ -114,7 +114,9 @@ To read a new save immediately, give its ID to `inspect`. Once the worker
 adds the record to the index, `recall` and `daecore search` can rank it
 alongside other matches. The related memories in a `remember` reply are
 existing indexed memories similar to the new one. They help the agent
-check for overlap while the new save is being indexed.
+check for overlap. When that check produces a usable vector, Daecore
+can start indexing the save while it finishes preparing the reply.
+The reply can arrive before the worker finishes.
 
 During a full refresh, Daecore can keep adding memories to the index
 you are searching while it builds the replacement. This requires a working

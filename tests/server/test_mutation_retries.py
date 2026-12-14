@@ -156,7 +156,7 @@ def test_an_unacquired_store_changes_nothing_and_identical_retry_runs_once(
         harness, monkeypatch, case, failure_type, acquisition):
     manager, store = harness
     # Keep the outbox pending: this test observes the mutation, not its independent publisher.
-    monkeypatch.setattr(get_context(), 'notify_projection', lambda: True)
+    monkeypatch.setattr(get_context(), 'notify_projection', lambda **kwargs: True)
     arguments = mutation_arguments(manager, store, case)
     operation = case.split()[0]
     before = domain_rows(store)
@@ -211,7 +211,7 @@ def test_a_retry_slot_that_cannot_be_taken_applies_nothing(harness, monkeypatch,
     from daecore.memory.canonical.retry_outcomes import _LEASE_STRIPES
 
     manager, store = harness
-    monkeypatch.setattr(get_context(), 'notify_projection', lambda: True)
+    monkeypatch.setattr(get_context(), 'notify_projection', lambda **kwargs: True)
     arguments = mutation_arguments(manager, store, 'remember')
     before = domain_rows(store)
     requests = resolve_memory_store_location(get_context().config()).home / '.mutation-requests'
@@ -433,7 +433,7 @@ def test_notification_failure_is_after_commit_and_does_not_change_the_outcome(ha
     manager, store = harness
     observed = []
 
-    def unavailable():
+    def unavailable(**kwargs):
         observed.append(counts(store))
         raise OSError('notification unavailable')
 
