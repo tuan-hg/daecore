@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 
-from daecore.memory.read_facts import MemoryReadFacts, show_note_times
+from daecore.memory.read_facts import show_note_times
 from daecore.retrieval.presentation import (
     OPTIONAL_METADATA,
 )
@@ -73,7 +73,7 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
     items = [_recall_item(atom, clock) for atom in bundle['items']]
     selection = _SELECTION_LABELS.get(bundle['selection']['status'])
     # Ranking confidence lives in `selection` and reduced coverage in the
-    # notices, so the outcome says only whether evidence came back.
+    # notices, so the outcome says whether any ranked matches came back.
     outcome = 'served' if items else 'empty'
     packet: RecallPacket = {
         **envelope('recall', outcome=outcome, duration_ms=duration_ms),
@@ -81,18 +81,6 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
         **({'selection': selection} if selection else {}),
         'items': items, 'notices': notices,
     }
-    if bundle.get('pending'):
-        from daecore.evidence_dates import shown_date
-
-        packet['pending'] = [show_note_times(
-            {'id': item['memory_id'], 'content': item['excerpt'], 'memory_revision': item['memory_revision'],
-             **shown_date(item, calendar),
-             **{key: item[key] for key in (*MemoryReadFacts.__annotations__, 'workspace_id', 'origin_workspace_ids')
-                if item.get(key) is not None},
-             **({'shortened': True, 'original_chars': item['original_length']}
-                if not item.get('excerpt_exact', True) else {})}, clock)
-            for item in bundle['pending']
-        ]
     if cursor is not None:
         packet['continuation'] = cursor
     if next_calls:

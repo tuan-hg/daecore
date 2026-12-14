@@ -181,7 +181,7 @@ def _empty_search_reply(parsed):
     """A search that answered with nothing to show."""
     return RetrievalResponse.success_search(
         parsed,
-        items=[], pending=[],
+        items=[],
         selection={'policy': 'relevance-threshold', 'status': 'calibration_unavailable',
                    'depth': 0, 'calibration_id': None, 'estimated_precision': None},
         ranking={
@@ -907,7 +907,7 @@ def _one_memory_search(parsed, *, confident):
         'rank': 1, 'score': .9, 'score_kind': 'reranker', 'excerpt': 'evidence',
         'source': None, 'source_path': None, 'section_path': None, 'origin': 'authored',
         'annotations': [], 'evidence': {},
-        'fused_rank': 0, 'hybrid_rank': 0, 'pending_projection': False,
+        'fused_rank': 0, 'hybrid_rank': 0,
         'usefulness_probability': probability, 'selection_confident': confident, 'search_text_id': None,
         'provenance': [], 'provenance_count': 1, 'original_length': 8,
         'truncated': False, 'origin_workspace_ids': None, 'recorded_at': None, 'time_basis': None, 'created_at': None,
@@ -915,7 +915,7 @@ def _one_memory_search(parsed, *, confident):
     selection = {'policy': 'relevance-threshold', 'status': 'confident' if confident else 'low_confidence_best_available',
                  'depth': 1, 'calibration_id': 'b' * 64, 'estimated_precision': probability}
     response = RetrievalResponse.success_search(
-        parsed, items=[item], pending=[], selection=selection,
+        parsed, items=[item], selection=selection,
         ranking={'pipeline': 'hybrid_rerank', 'fusion': 'rrf', 'embedder': 'embedder',
                  'reranker': 'reranker', 'reranker_state': 'served', 'generation': 1,
                  'index_signature': 'a' * 16, 'memory_pipeline': 'memory_hybrid', 'identity': 'f' * 64},

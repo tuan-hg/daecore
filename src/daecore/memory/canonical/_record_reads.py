@@ -21,7 +21,7 @@ from daecore.memory.canonical import (
 from daecore.memory.canonical._facet_labels import StoredLabel
 from daecore.memory.canonical._revisions import require_write_time
 from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
-from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS, MemoryStoreIntegrityError
+from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 from daecore.memory.canonical.record_holds import decode_or_hold, decode_record
 from daecore.memory.records.revisions import ObservedMemory
 from daecore.memory.records.schema import MemoryRecord, ProjectionObligation
@@ -542,36 +542,6 @@ class RecordReads:
 
     def label_revision(self) -> int:
         return _facet_labels.revision(self._connection())
-
-    def pending_projection_observations(self, *, limit: int | None = None) -> list[ObservedMemory]:
-        """Records behind pending upsert obligations, oldest-first.
-
-        Capped at the drainer's retry budget on purpose. A dead-lettered row
-        (attempts at or past the cap) will never be projected by the drainer,
-        so it is NOT an acknowledged-but-imminently-indexed write; serving it
-        here made a permanently failing record occupy a reserved recall slot
-        for the life of the store, invisible to the very drainer expected to
-        clear it.
-
-        ``limit`` selects the NEWEST obligations and the result is returned in
-        oldest-first order, so a bounded read cannot starve the most recent
-        write.
-        """
-        items = self.pending_projection(
-            limit=limit,
-            max_attempts=MAX_PROJECTION_ATTEMPTS,
-            newest_first=limit is not None,
-        )
-        if limit is not None:
-            items = list(reversed(items))
-        out: list[ObservedMemory] = []
-        for item in items:
-            if item.op != 'upsert':
-                continue
-            observation = self.observe_record(item.record_id)
-            if observation is not None:
-                out.append(observation)
-        return out
 
     def dates_changed_by_undo(self, canceled):
         return correction_winners.dates_changed_by_undo(self._connection(), canceled)

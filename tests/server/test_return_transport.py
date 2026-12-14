@@ -167,7 +167,7 @@ bundle['items'].append(dict(bundle['items'][0], memory_id=weak_record.id, rank=2
 bundle['selection'] = {'policy':'relevance-threshold', 'status':'confident', 'depth':2,
     'calibration_id':'a'*64, 'estimated_precision':0.55}
 def controlled_execution(request):
-    response = RetrievalResponse.success_search(request, items=read_execution._public_items(bundle), pending=[],
+    response = RetrievalResponse.success_search(request, items=read_execution._public_items(bundle),
         selection=bundle['selection'], ranking={
             'pipeline':'hybrid_rerank', 'fusion':'rrf', 'embedder':'embedder', 'reranker':'reranker',
             'reranker_state':'served', 'generation':1, 'index_signature':'b'*16,

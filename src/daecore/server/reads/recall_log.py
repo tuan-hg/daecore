@@ -26,7 +26,6 @@ def _memory_row(
         'ranking_pipeline': item.get('ranking_pipeline') or pipeline,
         'score_kind': item.get('score_kind'),
         'degradation_reason': degradation_reason,
-        'pending_projection': item.get('pending_projection'),
         'shown': shown,
     }
     if drop_reason is not None:

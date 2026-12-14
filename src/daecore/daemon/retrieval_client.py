@@ -30,8 +30,8 @@ _RESPONSE_DEADLINE_MESSAGE = (
 _PREPARATION_DEADLINE_MESSAGE = 'Daecore preparation timed out before the search could start.'
 
 _CONTROL_RESPONSE_BYTES = 65_536
-# Search returns up to ten whole 200 KiB memories, plus pending memory and
-# metadata. JSON escaping can expand each source byte to six response bytes.
+# Search can return ten whole 200 KiB memories and their metadata.
+# JSON escaping can expand each source byte to six response bytes.
 _SEARCH_RESPONSE_BYTES = 16 * 1024 * 1024
 # Inspection retains its separate transport allowance.
 _INSPECTION_RESPONSE_BYTES = 8 * 1024 * 1024

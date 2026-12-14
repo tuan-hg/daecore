@@ -268,7 +268,6 @@ def _chunk_summary(result: dict[str, Any]) -> dict[str, Any]:
     for key in (
         'memory_id', 'rank', 'ranking_pipeline', 'score_kind',
         'degradation_reason', 'drop_reason',
-        'pending_projection',
     ):
         value = result.get(key)
         if value is not None:

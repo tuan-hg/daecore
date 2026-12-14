@@ -94,7 +94,7 @@ past the refusal does not resolve the conflict.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/saving-dark.svg">
-  <img src="../../assets/diagrams/saving-light.svg" alt="A save commits the record, its history and its search task together, and the reply gives its id. A background worker then updates the index; until it does, recall can show the memory as pending, outside the ranked results. If the index refuses the update, the task is kept and retried rather than undoing the save. The reply also lists up to 3 saved memories whose cosine similarity is at least 0.40, looked up after the save, so the agent can decide whether one states the same fact; nothing is merged automatically." width="886">
+  <img src="../../assets/diagrams/saving-light.svg" alt="A save commits the record, its history and its search task together. The reply gives its ID for immediate inspection. The worker updates the index so searches can rank the memory. A failed index update is retried and the save stands. The reply can also list up to 3 indexed memories with cosine similarity of at least 0.40." width="886">
 </picture>
 
 The memory engine makes the stored change under the writer lock. The record, its
@@ -110,12 +110,11 @@ search results. The save queues its search publication, bound to that record and
 content revision. The task is stored with the record, not held in memory, so the
 background worker resumes it after a restart.
 
-For the build decision, this creates an ordinary intermediate state: the record
-exists, but its search entry is still pending. Recall can show a matching,
-recently saved record separately as `pending`, outside the ranked results. That
-small addition is bounded and does not turn all unpublished memory into a second
-ranking. To check the write itself, inspect the saved record by its returned id;
-that check does not prove that search publication has finished.
+To read a new save immediately, give its ID to `inspect`. Once the worker
+adds the record to the index, `recall` and `daecore search` can rank it
+alongside other matches. The related memories in a `remember` reply are
+existing indexed memories similar to the new one. They help the agent
+check for overlap while the new save is being indexed.
 
 During a full refresh, Daecore can keep adding memories to the index
 you are searching while it builds the replacement. This requires a working

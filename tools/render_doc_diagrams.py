@@ -401,12 +401,10 @@ def diagrams() -> list[Diagram]:
     cosine = constant('server/reads/write_reply.py', 'RELATED_MIN_COSINE')
     saving = Diagram(
         'saving', 'docs/architecture/memory.md',
-        f'A save commits the record, its history and its search task together, and the reply gives its id. A '
-        f'background worker then updates the index; until it does, recall can show the memory as pending, outside '
-        f'the ranked results. If the index refuses the update, the task is kept and retried rather than undoing the '
-        f'save. The reply also lists up to {shown} saved memories whose cosine similarity is at least {cosine:.2f}, '
-        f'looked up after the save, so the agent can decide whether one states the same fact; nothing is merged '
-        f'automatically.')
+        'A save commits the record, its history and its search task together. The reply gives its ID for '
+        'immediate inspection. The worker updates the index so searches can rank the memory. A failed index '
+        f'update is retried and the save stands. The reply can also list up to {shown} indexed memories with '
+        f'cosine similarity of at least {cosine:.2f}.')
     saving.box = 150
     saving.node('remember', 0, 0.5, ['Save', '`remember`'], 'end')
     saving.node('commit', 1, 0.5, ['Commit', 'record, history and', 'search task together'], 'accent')
@@ -414,10 +412,10 @@ def diagrams() -> list[Diagram]:
     saving.node('publish', 3, 0.5, ['Publish', 'a background worker', 'updates the index'])
     saving.node('ranked', 4, 0.5, ['Searchable', 'in ranked results'], 'end')
     saving.node('related', 1, 2, ['Related memories', f'up to {shown} with', f'cosine ≥ {cosine:.2f}'], 'quiet')
-    saving.node('pending', 2, 2, ['Pending', 'recall can show it', 'outside the ranking'], 'quiet')
+    saving.node('inspect', 2, 2, ['Read by ID', 'use `inspect`', 'immediately'], 'quiet')
     saving.node('retry', 3, 2, ['Retried', 'if the index fails;', 'the save stands'], 'quiet')
     saving.edge('remember', 'commit').edge('commit', 'saved').edge('saved', 'publish').edge('publish', 'ranked')
-    saving.edge('saved', 'pending', kind='down').edge('publish', 'retry', kind='down').edge('saved', 'related', kind='down')
+    saving.edge('saved', 'inspect', kind='down').edge('publish', 'retry', kind='down').edge('saved', 'related', kind='down')
 
     updating = Diagram(
         'updating', 'docs/usage.md',

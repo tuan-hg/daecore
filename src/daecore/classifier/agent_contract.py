@@ -87,8 +87,7 @@ TOOL_TEXT = {
 
 # Only these structural fields belong to the classifier. The same paths govern
 # rendering and public schemas; opaque retained data is untouched.
-_CLASSIFIED_ITEMS = tuple((field, '[]', name) for field in ('items', 'pending')
-                          for name in ('roles', 'focus_strength', 'classification'))
+_CLASSIFIED_ITEMS = tuple(('items', '[]', name) for name in ('roles', 'focus_strength', 'classification'))
 CLASSIFIER_ONLY_PATHS = {
     tool: (*_CLASSIFIED_ITEMS, ('record_facts', '[]', 'classification'))
     for tool in ('recall', 'recent_context', 'browse')

@@ -65,10 +65,6 @@ def shared_order(results_by_channel: dict[str, list[dict]]) -> list[dict]:
     """Reassemble the chosen order without comparing unlike scores.
 
     Reranked results carry fused_rank; fusion-only results use hybrid_rank.
-    Unranked lexical recovery keeps its supplied order after indexed results.
     """
-    entries = [
-        item for items in results_by_channel.values() for item in items
-        if not item.get('pending_projection')
-    ]
+    entries = [item for items in results_by_channel.values() for item in items]
     return sorted(entries, key=_shared_rank)

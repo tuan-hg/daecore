@@ -126,10 +126,9 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
 
     facts = READ_FACT_TIME_PATHS
     paths = (*facts, *(('items', '[]', *path) for path in facts),
-             *(('pending', '[]', *path) for path in facts),
              ('lineage', 'events', '[]', 'at'), ('lineage', 'corrections_with_forgotten_predecessors', '[]', 'at'),
              ('recorded_at',), ('files_checked_at',), ('checks_published_at',),
-             ('items', '[]', 'recorded_at'), ('pending', '[]', 'recorded_at'))
+             ('items', '[]', 'recorded_at'))
     body = shown_times(body, paths, view.calendar or UTC_CALENDAR)
     line = _evidence_line(packet)
     if line is not None:
@@ -149,12 +148,11 @@ def detail_units(packet: dict, view: ReplyView, body: dict):
     units = []
     calendar = view.calendar or UTC_CALENDAR
     holders = []
-    for field in ('items', 'pending'):
-        # A listed link names no item of its own and carries no details.
-        raw = {item['id']: item for item in packet.get(field, ()) if 'id' in item}
-        for position, item in enumerate(body.get(field, ())):
-            if item.get('id') in raw:
-                holders.append((item['id'], raw[item['id']], lambda result, f=field, p=position: result[f][p]))
+    # A listed link names no item of its own and carries no details.
+    raw = {item['id']: item for item in packet.get('items', ()) if 'id' in item}
+    for position, item in enumerate(body.get('items', ())):
+        if item.get('id') in raw:
+            holders.append((item['id'], raw[item['id']], lambda result, p=position: result['items'][p]))
     payload = packet.get('inspection') or {}
     if tool == 'inspect' and payload.get('record'):
         holders.append((body['id'], payload.get('read_facts', {}), lambda result: result))
@@ -333,11 +331,10 @@ def final_disclosure(body: dict, packet: dict) -> dict:
     if not packet['ok']:
         return body
     if tool in _ITEM_READS:
-        for field in ('items', 'pending'):
-            for item in body.get(field) or ():
-                if isinstance(item, dict):
-                    _lean(item, always_current=tool == 'recall')
-        items = [item for field in ('items', 'pending', 'full_text') for item in body.get(field) or ()
+        for item in body.get('items') or ():
+            if isinstance(item, dict):
+                _lean(item, always_current=tool == 'recall')
+        items = [item for field in ('items', 'full_text') for item in body.get(field) or ()
                  if isinstance(item, dict)]
         left_out = bool(packet.get('metadata_omitted'))
         if tool == 'recall':

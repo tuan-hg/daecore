@@ -1,10 +1,4 @@
-"""Memory-aware lexical retrieval — the labeled fallback lane.
-
-Single-record overlap checks serve the unranked pending-write sidecar. The
-standalone lexical search is retained by memory evaluation; ordinary recall
-uses the fused index and never scans the canonical store for a replacement
-ranking. Classifier confidence is not a score term.
-"""
+"""Standalone lexical scoring for evaluation and the hit type shared with ranked recall."""
 from __future__ import annotations
 
 import re
@@ -27,29 +21,6 @@ class MemorySearchHit:
     # A served hit must carry the token read with its record.
     memory_revision: str | None = None
     read_facts: dict[str, Any] | None = None
-
-
-def pending_context_hit(store, query: str, *, limit: int, admits, seen: set[str]):
-    """Choose the newest eligible pending write and read its facts together."""
-    from dataclasses import replace
-
-    from daecore.memory.consent import consent_state
-    from daecore.memory.policy import record_is_consented
-    from daecore.memory.read_facts import MemoryRead
-
-    consent = consent_state()
-    with store.database.query_snapshot() as reader:
-        for observation in reversed(reader.pending_projection_observations(limit=limit)):
-            record = observation.record
-            if not admits(record):
-                continue
-            hit = None if record.id in seen else score_memory(
-                record, query, consent=consent, memory_revision=observation.memory_revision)
-            if hit is None:
-                return None
-            read = MemoryRead(reader, admit=lambda record: record_is_consented(record, consent))
-            return replace(hit, read_facts=read.facts(observation, location=True))
-    return None
 
 
 # Separators the token regex keeps INSIDE a token so identifiers survive whole

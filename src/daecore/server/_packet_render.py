@@ -147,8 +147,9 @@ def recall_details(body: dict) -> dict:
             shown['annotations'] = {key: value for key, value in item['annotations'].items() if key != 'items'}
         return shown
 
-    return {**body, **{field: [details(item) for item in body[field]] for field in ('items', 'pending')
-                       if field in body}}
+    if 'items' not in body:
+        return body
+    return {**body, 'items': [details(item) for item in body['items']]}
 
 
 class _DetailBudget:

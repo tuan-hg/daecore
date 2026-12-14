@@ -16,7 +16,7 @@ from ._contract_primitives import REQUEST_KEYS, RetrievalContractError, exact_ke
 from ._request_validation import normalize_request
 
 # Corpus results and inspected passages no longer carry a passage's own date; a file's date dates them.
-RETRIEVAL_RESPONSE_SCHEMA_VERSION = 11
+RETRIEVAL_RESPONSE_SCHEMA_VERSION = 12
 RetrievalMode = Literal['search', 'inspect']
 
 
@@ -90,7 +90,6 @@ class RetrievalResponse:
     items: tuple[dict[str, Any], ...] = ()
     ranking: dict[str, Any] | None = None
     selection: dict[str, Any] | None = None
-    pending: tuple[dict[str, str], ...] = ()
     channels: dict[str, Any] | None = None
     notices: tuple[dict[str, Any], ...] = ()
     inspection: dict[str, Any] | None = None
@@ -129,7 +128,6 @@ class RetrievalResponse:
         ranking: dict[str, Any],
         channels: dict[str, Any],
         selection: dict[str, Any],
-        pending: list[dict[str, str]],
         notices: list[dict[str, Any]] | None = None,
     ) -> RetrievalResponse:
         return cls(
@@ -140,7 +138,6 @@ class RetrievalResponse:
             ranking=ranking,
             channels=channels,
             selection=selection,
-            pending=tuple(pending),
             notices=tuple(notices or ()),
         )
 
@@ -185,7 +182,6 @@ class RetrievalResponse:
             'items': [dict(item) for item in self.items],
             'ranking': dict(self.ranking) if self.ranking is not None else None,
             'selection': dict(self.selection) if self.selection is not None else None,
-            'pending': [dict(item) for item in self.pending],
             'channels': dict(self.channels) if self.channels is not None else None,
             'notices': [dict(item) for item in self.notices],
             'inspection': (

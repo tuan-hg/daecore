@@ -35,7 +35,7 @@ def _search_response():
                 'usefulness_probability': .86, 'recorded_at': '2026-10-18', 'time_basis': 'dated_in_document',
                 'source_path': 'docs/release.md',
                 'section_path': 'Verification', 'excerpt': 'A passing check proves only the behavior it exercises.'}],
-        pending=[], selection={'status': 'confident'}, notices=[], ranking={'reranker_state': 'served'},
+        selection={'status': 'confident'}, notices=[], ranking={'reranker_state': 'served'},
     )
 
 
@@ -60,13 +60,11 @@ def search_degraded():
 
 
 def search_none():
-    """No ranked match, with a memory saved moments ago and not yet searchable."""
+    """No ranked match."""
     from daecore.cli.commands.retrieval.search import _render_search
 
     response = _search_response()
     response.items, response.selection = [], {'status': 'no_candidates'}
-    response.pending = [{'reference': 'mem_' + 'd' * 64, 'recorded_at': '2026-10-20T15:06:00Z',
-                         'time_basis': 'recorded', 'excerpt': 'Run the full suite before a push.'}]
     _render_search(response, verbose=False)
 
 

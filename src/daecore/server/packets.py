@@ -193,9 +193,6 @@ from .packet_contracts import (
     Notice as Notice,
 )
 from .packet_contracts import (
-    PendingEvidence as PendingEvidence,
-)
-from .packet_contracts import (
     Readiness as Readiness,
 )
 from .packet_contracts import (

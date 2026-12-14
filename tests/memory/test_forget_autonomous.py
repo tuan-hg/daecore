@@ -114,7 +114,7 @@ def test_future_request_does_not_hide_pending_projection_rows(tmp_path):
         config, plan_forget(config, reference=record.id), now=_NOW,
     )
 
-    pending = {item.record.id for item in store.pending_projection_observations()}
+    pending = {item.record_id for item in store.database.pending_projection() if item.op == 'upsert'}
 
     assert record.id in pending
 

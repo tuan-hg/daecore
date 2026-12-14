@@ -40,7 +40,6 @@ def test_public_observation_can_read_an_empty_lazy_store(store):
     from daecore.memory.records.contracts import memory_id
 
     assert store.observe(memory_id('Nothing has been saved yet.')) is None
-    assert store.pending_projection_observations() == []
     assert store.observe_all() == []
 
 
@@ -91,7 +90,6 @@ def test_public_observations_never_issue_a_token_for_an_uncommitted_change(store
 
     saved = store.remember('Only committed context can be reviewed.')
     before = store.observe(saved.record.id)
-    pending_before = store.pending_projection_observations()
     with MutationInvocation(store, 'annotate_memory', {'id': saved.record.id, 'content': 'Staged context.'}):
         changed = annotate_record(store, saved.record.id, content='Staged context.',
                                   expected_revisions={saved.record.id: before.memory_revision})
@@ -99,7 +97,6 @@ def test_public_observations_never_issue_a_token_for_an_uncommitted_change(store
         observed = store.observe(saved.record.id)
         assert observed.memory_revision == before.memory_revision
         assert observed.record.to_dict() == before.record.to_dict()
-        assert store.pending_projection_observations() == pending_before
         assert store.observe_all() == [before]
         # Leave without completing the invocation: its staged note rolls back.
     assert store.observe(saved.record.id) == before

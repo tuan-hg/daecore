@@ -130,25 +130,11 @@ class EvidenceItem(PresentedEvidence):
     content: str
 
 
-class PendingEvidence(MemoryReadFacts):
-    id: str
-    memory_revision: str
-    content: str
-    recorded_at: str
-    time_basis: str
-    first_recorded_at: NotRequired[str]
-    shortened: NotRequired[bool]
-    original_chars: NotRequired[int]
-    workspace_id: NotRequired[str | None]
-    origin_workspace_ids: NotRequired[list[str]]
-
-
 class RecallPacket(ToolPacket):
     returned: int
     selection: NotRequired[str]
     items: list[EvidenceItem]
     notices: list[Notice]
-    pending: NotRequired[list[PendingEvidence]]
     # Internal: optional metadata was left out to fit; the reply states it as a notice.
     metadata_omitted: NotRequired[bool]
     # Continues to the ranked results at or above the relevance bar that this reply leaves out.

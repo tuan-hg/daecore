@@ -10,7 +10,6 @@ from typing import Any
 from daecore import exception_text, read_posture
 from daecore.evidence_identity import EvidenceKind, require_kind
 from daecore.inference.sequence_budget import QueryWindowExceeded
-from daecore.memory.records.origin_rights import recorded_time
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.retrieval.prefix_selection import MAX_SELECTED
@@ -38,7 +37,6 @@ from daecore.time_utils import (
     Calendar,
     DateSelection,
     civil_date,
-    sortable_time,
     utc_now,
 )
 
@@ -221,7 +219,7 @@ def continue_search(request: RetrievalRequest, cursor: str, *, continuations,
             request, items=items, ranking=page.ranking,
             channels=SearchFaults().channels(items, corpus_attempted=selection is not None and bool(
                 selection.workspace_ids), memory_context=memory_context),
-            selection=page.selection, pending=[], notices=[*page.notices, *workspace_notices(selection)],
+            selection=page.selection, notices=[*page.notices, *workspace_notices(selection)],
         )
         return RetrievalExecution(request=request, response=response, query=run.query,
                                   operation_now=run.operation_now, bundle=bundle, corpus_results=[],
@@ -243,7 +241,7 @@ def _search(run: _SearchRun) -> RetrievalExecution:
     faults = SearchFaults(embedder=embedder_fault, corpus_index=ranked.corpus_index_fault,
                           memory_index=ranked.memory_index_fault, rerank=ranked.rerank_fault())
     query_embedding = query_pairs[0][1]
-    memory_context = _memory_context(run, ranked, query_embedding=query_embedding, dates=dates)
+    memory_context = _memory_context(run, ranked, query_embedding=query_embedding)
     prefix, calibration_error, tail, pool_qualified = _selected_evidence(run, ranked, memory_context, faults)
     bundle = _composed_bundle(run, prefix.items, prefix.metadata(), memory_context)
     items = _public_items(bundle)
@@ -264,7 +262,6 @@ def _search(run: _SearchRun) -> RetrievalExecution:
         ranking=ranking,
         channels=faults.channels(items, corpus_attempted=corpus_attempted, memory_context=memory_context),
         selection=prefix.metadata(),
-        pending=_pending_items(bundle),
         notices=_search_notices(run, prefix, ranking_notices, selection=selection, at_least=pool_qualified,
                                 continued=page is not None and page.cursor is not None),
     )
@@ -365,9 +362,7 @@ def _ranked_channels(run: _SearchRun, query_pairs, *, selection, corpus_attempte
         # degraded channel; the request adapter returns the index-fault refusal.
         raise
     except Exception as exc:  # noqa: BLE001 - derived state can degrade independently
-        # Ranked corpus and memory share the derived index. Its failure cannot
-        # introduce unscored canonical records; only the pending-write sidecar
-        # remains available from the store.
+        # A fault in the shared index leaves neither channel with ranked candidates.
         stderr_note(
             'daecore: derived retrieval index unavailable; '
             f'serving available channels ({exception_text.reason(exc)})',
@@ -404,10 +399,9 @@ def _memory_unavailable(reason: str, detail: str, *, cause: Exception | None = N
                       filtered_reasons={reason: detail})
 
 
-def _memory_context(run: _SearchRun, ranked: _RankedChannels, *, query_embedding,
-                    dates: DateSelection | None) -> dict[str, Any]:
+def _memory_context(run: _SearchRun, ranked: _RankedChannels, *, query_embedding) -> dict[str, Any]:
     """Hydrate the fused memory rows and run live store-side eligibility."""
-    context = _hydrated_memory(run, ranked, query_embedding=query_embedding, dates=dates)
+    context = _hydrated_memory(run, ranked, query_embedding=query_embedding)
     channel_fault = getattr(ranked.corpus, 'memory_degradation', None)
     if channel_fault:
         context['degraded'] = True
@@ -415,8 +409,7 @@ def _memory_context(run: _SearchRun, ranked: _RankedChannels, *, query_embedding
     return context
 
 
-def _hydrated_memory(run: _SearchRun, ranked: _RankedChannels, *, query_embedding,
-                     dates: DateSelection | None) -> dict[str, Any]:
+def _hydrated_memory(run: _SearchRun, ranked: _RankedChannels, *, query_embedding) -> dict[str, Any]:
     from daecore.server.reads.recall import MEMORY_STORE_UNAVAILABLE
 
     if not run.request.memory_prefixes:
@@ -431,8 +424,8 @@ def _hydrated_memory(run: _SearchRun, ranked: _RankedChannels, *, query_embeddin
                                    cause=exc)
     try:
         if ranked.memory_hits is None and not store.database.has_records():
-            return _no_memory(attempted=False, pending=[])
-        context = _prepared_memory(run, store, ranked, dates=dates)
+            return _no_memory(attempted=False)
+        context = _prepared_memory(ranked)
     except Exception as exc:  # noqa: BLE001 - corpus can still answer
         context = _memory_unavailable('memory_context_unavailable', 'memory retrieval raised; see the daemon log',
                                       cause=exc)
@@ -446,24 +439,10 @@ def _hydrated_memory(run: _SearchRun, ranked: _RankedChannels, *, query_embeddin
     return context
 
 
-def _prepared_memory(run: _SearchRun, store, ranked: _RankedChannels, *, dates: DateSelection | None) -> dict[str, Any]:
-    from daecore.memory.search import pending_context_hit
-    from daecore.retrieval.context_composer import PENDING_SCAN, prepare_memory_context
+def _prepared_memory(ranked: _RankedChannels) -> dict[str, Any]:
+    from daecore.retrieval.context_composer import prepare_memory_context
 
-    request = run.request
-
-    def pending_admits(record) -> bool:
-        # A just-saved memory answers only the kinds asked for and a period that includes it, by the
-        # same selection the indexed search applies; one without a time sorts before every date.
-        at, _basis = recorded_time(record.origin, record.created_at, record.metadata)
-        position = sortable_time(at) or ''
-        return record.id.startswith(request.memory_prefixes) and (dates is None or dates.contains(position))
-
-    context = prepare_memory_context(
-        hits=ranked.memory_hits,
-        pending_hit=pending_context_hit(store, request.query or '', limit=PENDING_SCAN, admits=pending_admits,
-                                        seen={hit.record.id for hit in ranked.memory_hits or ()}),
-    )
+    context = prepare_memory_context(hits=ranked.memory_hits)
     for item in context.get('items') or []:
         metadata = ranked.memory_ranks.get(item.get('memory_id'), {})
         item.update(metadata)
@@ -524,12 +503,6 @@ def _composed_bundle(run: _SearchRun, selected, selection: dict[str, Any], memor
     except CompositionBudgetExceeded as exc:
         raise run.ended(code='composition_failed',
                         error='The selected evidence exceeds the response budget; use a more specific query.') from exc
-
-
-def _pending_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
-    return [{'reference': item['memory_id'], 'excerpt': item['excerpt'], 'memory_revision': item['memory_revision'],
-             'recorded_at': item['recorded_at'], 'time_basis': item['time_basis']}
-            for item in bundle['pending']]
 
 
 def _ranking_notices(faults: SearchFaults, memory_context: dict[str, Any], *,
@@ -653,7 +626,6 @@ def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
             'evidence': atom.get('evidence') or {},
             'fused_rank': atom.get('fused_rank'),
             'hybrid_rank': atom.get('hybrid_rank'),
-            'pending_projection': False,
             'usefulness_probability': atom.get('usefulness_probability'),
             'selection_confident': bool(atom.get('selection_confident')),
             'search_text_id': atom.get('search_text_id'),
@@ -873,7 +845,7 @@ def execute_retrieval(request: RetrievalRequest) -> RetrievalExecution:
     if request.mode == 'search':
         from daecore.time_utils import calendar
 
-        # The CLI receives whole selected passages, including pending memory.
+        # The CLI receives whole selected passages.
         # Only the MCP adapter packs evidence into a host context allowance.
         # Its dates are local days; the protocol payload keeps canonical times.
         return execute_search(request, bounded=False, result_limit=CLI_RESULT_LIMIT, selection_calendar=calendar())

@@ -523,18 +523,6 @@ class MemoryStore:
         """One index-served read of the events each record is the SUBJECT of."""
         return self._database.subject_events_for_records(record_ids)
 
-    def pending_projection_observations(self, *, limit: int | None = None) -> list[ObservedMemory]:
-        """Pending bodies and tokens from one committed snapshot.
-
-        A live ``MemoryStore`` cannot reach this method until its constructor
-        has synchronously applied every due request and reconciled the
-        ledger's generation with the canonical store. A merely pending
-        request does not suppress unrelated projection rows, while a missing,
-        unreadable, or rolled-back authority prevents construction entirely.
-        """
-        with self._observation_snapshot() as reader:
-            return reader.pending_projection_observations(limit=limit)
-
     @contextmanager
     def _observation_snapshot(self):
         # Keep normal lazy provisioning/admission, but never let a public

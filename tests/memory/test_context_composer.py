@@ -9,7 +9,6 @@ from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import (
-    PENDING_SCAN,
     compose_context_bundle,
     context_items,
     prepare_memory_context,
@@ -285,22 +284,6 @@ class ContextComposerTests:
         assert context['items'] == []
         assert context['filtered_reasons'] == {'retired_revision': 1}
         assert context['dropped'] == [{'memory_id': dead.id, 'drop_reason': 'retired_revision'}]
-
-
-    def test_the_pending_sidecar_shows_the_newest_write_the_request_could_return(self, store):
-        from daecore.memory.search import pending_context_hit
-
-        older, newest = (store.remember(f'{label} pending note about topic12').record for label in ('older', 'newest'))
-
-        def pending(admits=lambda _record: True):
-            hit = pending_context_hit(store, 'topic12', limit=PENDING_SCAN, admits=admits, seen=set())
-            context = prepare_memory_context(hits=[], pending_hit=hit)
-            return [item['memory_id'] for item in context['pending']]
-
-        assert pending() == [newest.id]
-        # Eligibility applies before the one-item choice, so an ineligible newer write cannot hide it.
-        assert pending(admits=lambda record: record.id == older.id) == [older.id]
-        assert pending(admits=lambda record: False) == []
 
 
 class CorpusFusedOrderTests:

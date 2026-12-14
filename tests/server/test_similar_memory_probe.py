@@ -424,13 +424,14 @@ def test_the_lookup_hands_the_saved_text_vector_to_projection(handoff_context, m
     result, packet = saved(context, store, content)
     assert listed(packet) == [existing.id] and codes(packet) == []
     assert store.get(result.record.id).content == content
-    assert [item.record.id for item in store.pending_projection_observations(limit=1)] == [result.record.id]
+    queued, = store.database.pending_projection(limit=1)
+    assert queued.op == 'upsert' and queued.record_id == result.record.id
     assert published == []
     assert drainer.drain_once() == 1
     # One embedding per save: the lookup's, which projection takes.
     assert published == [vector.tobytes()]
     assert calls == [((content,), 'passage')]
-    assert store.pending_projection_observations(limit=1) == []
+    assert store.database.pending_projection(limit=1) == []
     assert context._embedding_handoff.snapshot()['entries'] == 0
     # A replay after lost acknowledgment consumes no hint twice.
     context._memory_projection.project(result.record)

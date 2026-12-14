@@ -64,9 +64,6 @@ class _SnapshotStore:
     def subject_events_for_record(self, record_id):
         return self.database.subject_events_for_record(record_id)
 
-    def pending_projection_observations(self, **options):
-        return self.database.pending_projection_observations(**options)
-
 
 def _policy(registry, consent):
     return {'registry': dataclasses.asdict(registry) if registry is not None else {}, 'consent': consent}

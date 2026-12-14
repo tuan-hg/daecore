@@ -1787,20 +1787,19 @@ def test_the_poll_stops_on_a_command_that_did_not_run() -> None:
 _MARKER = 'The promotaris marker must survive installed-runtime promotion.'
 
 
-def _search_answer(*, items=(), pending=()) -> str:
-    """A ``search --json`` body: the query echo and the pending sidecar both name the marker."""
+def _search_answer(*, items=()) -> str:
+    """A search response that always echoes the query, even without results."""
     return json.dumps({
         'ok': True,
         'items': list(items),
-        'pending': [{'excerpt': text, 'reference': 'mem_pending'} for text in pending],
         'request': {'query': 'promotaris', 'mode': 'search', 'id_prefix': ['mem_', 'imp_']},
     })
 
 
-def test_the_memory_readback_keeps_asking_while_the_write_is_only_pending() -> None:
+def test_the_memory_readback_keeps_asking_until_the_save_ranks() -> None:
     answers = iter([
-        _search_answer(pending=[_MARKER]),
-        _search_answer(pending=[_MARKER]),
+        _search_answer(),
+        _search_answer(),
         _search_answer(items=[{'channel': 'memory', 'excerpt': _MARKER}]),
     ])
     calls: list[tuple[str, ...]] = []
@@ -1824,11 +1823,11 @@ def test_the_memory_readback_keeps_asking_while_the_write_is_only_pending() -> N
     assert 'promotaris' in outcome.stdout
 
 
-def test_the_memory_readback_gives_up_with_the_pending_write_on_record() -> None:
+def test_the_memory_readback_rejects_the_query_echo_at_the_deadline() -> None:
     class FakeDrive:
         def run(self, *args, **_kwargs):
             return runner.Outcome(
-                ('daecore', *args), 0, _search_answer(pending=[_MARKER]), '', 1.0,
+                ('daecore', *args), 0, _search_answer(), '', 1.0,
             )
 
     clock = iter([0.0, 30.0, 30.0])

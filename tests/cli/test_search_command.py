@@ -14,7 +14,7 @@ from tests._helpers.memory_store import store_config
 
 def _response(request, *, items, **kwargs):
     return RetrievalResponse.success_search(
-        request, items=items, pending=[],
+        request, items=items,
         selection={'policy': 'relevance-threshold', 'status': 'calibration_unavailable',
                    'depth': len(items), 'calibration_id': None, 'estimated_precision': None}, **kwargs,
     )
@@ -150,7 +150,6 @@ def _search_response(request):
             'search_text_id': None, 'provenance': [], 'provenance_count': 1,
             'original_length': 41, 'truncated': False, 'origin_workspace_ids': None, 'recorded_at': None, 'time_basis': None,
             'created_at': None,
-            'pending_projection': False,
         }],
         ranking={
             'pipeline': 'hybrid_rerank',
@@ -248,24 +247,20 @@ def _evening(monkeypatch):
 
 
 def test_json_search_shows_its_times_in_local_time(monkeypatch, capsys) -> None:
-    from dataclasses import replace
 
     _evening(monkeypatch)
 
     def served(request, **_waits):
         response = _search_response(request)
         response.items[0].update(recorded_at='2026-10-22T02:52:00.123456Z', created_at='2026-10-22T02:52:00+00:00')
-        return replace(response, pending=({'reference': 'imp_' + 'b' * 64, 'excerpt': 'Source text.',
-                                           'memory_revision': ABSENT_REVISION, 'recorded_at': '2026-10-22T02:52:00Z',
-                                           'time_basis': 'source_written'},))
+        return response
 
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', served)
     assert cmd_search(_args(json=True)) == 0
     payload = json.loads(capsys.readouterr().out)
     item = payload['items'][0]
     assert item['recorded_at'] == item['created_at'] == '2026-10-21T21:52:00-05:00'
-    assert payload['pending'][0]['recorded_at'] == item['recorded_at']
-    assert payload['pending'][0]['time_basis'] == 'source_written'
+    assert 'pending' not in payload and 'pending_projection' not in item
 
 
 def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_authority, monkeypatch, capsys):
@@ -532,13 +527,9 @@ def test_card_bodies_wrap_to_six_lines_and_pipes_ignore_width(monkeypatch):
             return self.tty
 
     body = 'Quoted: 東京資料 and e\u0301vidence. ' * 12
-    pending_reference = 'imp_' + 'b' * 64
     def execute(request, **_waits):
         response = _search_response(request)
-        return replace(response, items=({**response.items[0], 'excerpt': body, 'original_length': len(body)},),
-                       pending=({'reference': pending_reference, 'excerpt': 'Pending content.',
-                                 'memory_revision': ABSENT_REVISION,
-                                 'recorded_at': '2026-10-22T02:52:00Z', 'time_basis': 'source_written'},))
+        return replace(response, items=({**response.items[0], 'excerpt': body, 'original_length': len(body)},))
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
     monkeypatch.setenv('NO_COLOR', '1')
     for tty in (False, True):
@@ -551,10 +542,6 @@ def test_card_bodies_wrap_to_six_lines_and_pipes_ignore_width(monkeypatch):
             reference_line = f"  1. {abbreviate('mem_' + 'a' * 64)}"
             pointer = [line for line in text.splitlines() if line.lstrip().startswith('… ')]
             assert reference_line in text.splitlines()  # Copyable, including at 24 columns.
-            # A pending memory is a card too, apart from the ranked results; its kind comes from its id.
-            pending_line = f'  · {abbreviate(pending_reference)}'
-            assert pending_line in text.splitlines()
-            assert 'agent memory · awaiting indexing, not ranked' in ' '.join(text.split())
             if tty:
                 lines = text.split(reference_line)[1].splitlines()
                 start = next(i for i, line in enumerate(lines) if 'Quoted' in line)
@@ -568,7 +555,7 @@ def test_card_bodies_wrap_to_six_lines_and_pipes_ignore_width(monkeypatch):
                 assert all(line == line.rstrip() and not line[4:5].isspace() for line in lines[start:end])
                 # The pointer carries a copyable command, so it may exceed the width.
                 assert max(cell_len(line) for line in text.splitlines()
-                           if line not in (reference_line, pending_line, *pointer)) <= width
+                           if line not in (reference_line, *pointer)) <= width
             else:
                 assert body.strip() in text and not pointer
 
@@ -619,17 +606,14 @@ def test_deeply_indented_evidence_does_not_expand_into_one_row_per_character(mon
     assert len(output) < len(body) + 1000
 
 
-def test_pending_unranked_memory_and_notices_precede_the_closing_count(monkeypatch, capsys):
+def test_unavailable_index_shows_a_notice_without_inventing_a_match(monkeypatch, capsys):
     from dataclasses import replace
 
     from daecore.server.notices import tool_notice
 
     def execute(request, **_waits):
         response = _search_response(request)
-        return replace(response, items=(), pending=({'reference': 'mem_'+'b'*64,
-                       'memory_revision': ABSENT_REVISION,
-                       'recorded_at': '2026-10-22T02:52:00Z', 'time_basis': 'recorded',
-                       'excerpt': 'Saved but not searchable yet.'},),
+        return replace(response, items=(),
                        selection={'policy': 'relevance-threshold', 'status': 'no_candidates',
                                   'depth': 0, 'calibration_id': None, 'estimated_precision': None},
                        channels={name: {**state, 'delivered': 0} for name, state in response.channels.items()},
@@ -640,8 +624,7 @@ def test_pending_unranked_memory_and_notices_precede_the_closing_count(monkeypat
     assert 'corpus_index_unavailable' not in captured.err
     assert 'Files were not searched: the file index could not be read' in captured.err
     assert 'fix: daecore doctor' in captured.err
-    assert captured.out.index('Saved but not searchable yet.') < captured.out.index('No matches')
-    assert '▲ No matches · 1 awaiting indexing' in captured.out
+    assert '▲ No matches' in captured.out and 'awaiting indexing' not in captured.out
 
 
 def test_unresolved_workspace_notice_names_the_disabled_workspace(monkeypatch, capsys):

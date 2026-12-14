@@ -42,7 +42,6 @@ def test_the_evidence_lines_fit_their_bound():
     (_served('recall', returned=1, items=[{'rank': 1, 'id': 'mem_1', 'content': 'x'}], notices=[]), EVIDENCE_LINE),
     (_served('recall', returned=1, items=[{'rank': 1, 'id': 'corp_1', 'content': 'x'}], notices=[]),
      SOURCE_EVIDENCE_LINE),
-    (_served('recall', returned=0, items=[], notices=[], pending=[{'id': 'mem_2', 'content': 'y'}]), EVIDENCE_LINE),
     ({**envelope('recall', outcome='empty', duration_ms=1.0), 'returned': 0, 'items': [], 'notices': []}, None),
     (_served('recent_context', items=[{'id': 'mem_1', 'activity_at': 't', 'activity_kind': 'created'}], count=1),
      EVIDENCE_LINE),

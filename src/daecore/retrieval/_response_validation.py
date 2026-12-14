@@ -20,7 +20,7 @@ from ._contract_primitives import (
     nullable_string,
     require_object,
 )
-from ._evidence_validation import validate_inspection, validate_item, validate_pending
+from ._evidence_validation import validate_inspection, validate_item
 
 
 def validate_selection(selection: object, items: tuple[dict, ...]) -> None:
@@ -162,7 +162,7 @@ def require_failure(response):
         raise RetrievalContractError('a failed response must carry error and code')
     if response.items or response.ranking is not None or response.channels is not None:
         raise RetrievalContractError('a failed response cannot carry search results')
-    if response.notices or response.inspection is not None or response.selection is not None or response.pending:
+    if response.notices or response.inspection is not None or response.selection is not None:
         raise RetrievalContractError('a failed response cannot carry result details')
 
 
@@ -181,7 +181,6 @@ def _search_response(response, request):
     for item in response.items:
         validate_item(item)
     validate_selection(response.selection, response.items)
-    validate_pending(response.pending)
     validate_ranking(response.ranking)
     validate_channels(response.channels)
     validate_search_semantics(request, response.items, response.channels)
@@ -195,7 +194,6 @@ def _inspection_response(response, request):
         or response.items
         or response.ranking is not None
         or response.selection is not None
-        or response.pending
         or response.channels is not None
         or response.notices
     ):
@@ -225,8 +223,6 @@ def decode_response(payload):
     exact_keys(payload, RESPONSE_KEYS, field='response')
     items = payload.get('items')
     notices = payload.get('notices')
-    pending = payload.get('pending')
-    _object_array(pending, field='pending')
     _object_array(items, field='response items')
     _object_array(notices, field='response notices')
     require_object(payload.get('request'), field='response request')
@@ -243,7 +239,6 @@ def decode_response(payload):
         'channels': dict(payload['channels']) if payload.get('channels') is not None else None,
         'notices': tuple(dict(row) for row in notices),
         'selection': payload.get('selection'),
-        'pending': tuple(dict(row) for row in pending),
         'inspection': dict(payload['inspection']) if payload.get('inspection') is not None else None,
         'error': payload.get('error'),
         'code': payload.get('code'),

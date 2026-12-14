@@ -292,14 +292,9 @@ deployment procedure has changed since indexing, check the file through your
 host's file tools before relying on the excerpt. Correct a document claim at
 its source; use memory correction tools for an owned memory.
 
-A just-saved memory may also appear separately as `pending` while its search
-entry is being published. At most one eligible pending record matching the query,
-requested id prefixes and date bounds is offered, outside the ranked list. It
-does not receive a search rank or become a substitute for the ranked candidates.
-The distinction lets you see relevant
-recently saved text without pretending that indexing and normal relevance
-selection have already completed. The [memory deep dive](memory.md) explains
-that publication boundary.
+A new memory can appear in search once Daecore adds it to the index.
+To read it immediately, use the ID returned by `remember` with `inspect`.
+The [memory guide](memory.md) explains how saving and indexing work.
 
 ## Follow a failure through the same flow
 
@@ -316,13 +311,10 @@ Browse cannot filter by the question's meaning. A
 plausible passage in either reply is evidence to check, not proof that better
 evidence was absent.
 
-A search-index failure is more restrictive. The read service cannot manufacture
-a ranked list from a failed index read. It reports the problem; a separately
-available pending memory may still be shown. Conversely, if the memory store
-cannot be read but the document index is usable, search can retry the document
-lane without pretending that memory was searched successfully. “No eligible
-memory,” “no indexed memory yet” and “memory unavailable” remain different
-states, with different implications for your next step.
+If the search index fails, the service reports the problem and returns no
+ranked matches. If only the memory store is unavailable, search can still
+return documents and report that memory could not be searched. This differs
+from a successful search that found no matches.
 
 Concurrent changes are another boundary. Search ties index results to a matching
 view of memory and retries when those views change during the read. Repeated

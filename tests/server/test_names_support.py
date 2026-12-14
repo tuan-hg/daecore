@@ -472,15 +472,15 @@ def test_one_oversized_name_stays_exact_and_does_not_hide_the_next(served):
     assert 'cursor' not in second and second['code_references']['total'] == 2
 
 
-def test_a_memory_not_yet_searchable_counts_its_missing_names_as_a_ranked_one_does(served):
+def test_an_unindexed_memory_keeps_its_missing_names_on_inspect_only(served):
     tools, _, _ = served
     record = remember(served, 'The installer uses `OldInstaller`.', project=False)
     flag(served)
     page = rendered(tools['recall'](query='installer', workspaces='all'))
-    [item] = [item for item in page['pending'] if item['id'] == shown(record.id)]
-    assert item['support']['code_references'] == missing(1), item
-    assert item['recorded_at'] and item['time_basis'] == 'recorded'
-    assert rendered(tools['inspect'](id=record.id))['support']['code_references'] == missing(1)
+    assert 'pending' not in page and shown(record.id) not in [item['id'] for item in page['items']]
+    detail = rendered(tools['inspect'](id=record.id))
+    assert detail['support']['code_references'] == missing(1)
+    assert detail['recorded_at'] and detail['time_basis'] == 'recorded'
 
 
 def test_an_unreadable_project_list_leaves_the_review_queue_unknown(served, monkeypatch):

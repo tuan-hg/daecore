@@ -39,18 +39,13 @@ RESPONSE_BUDGET_BYTES = 40_000
 # and inspect a later one when they need it (operator, 2026-10-27).
 WHOLE_RANKS = 10
 TAIL_EXCERPT_BYTES = 500
-PENDING_BUDGET_BYTES = 800
-# The newest unprojected writes the pending sidecar considers; it shows at most one.
-PENDING_SCAN = 32
 
 
 class CompositionBudgetExceeded(ValueError):
     """The selected evidence cannot be framed within the packet budget."""
 
 def _hit_score_kind(hit: MemorySearchHit) -> str:
-    """Score identity of one hit. Hybrid-path hits carry a ``hybrid=`` reason;
-    the pending-write sidecar uses the lexical overlap scorer — a different quantity that
-    must never be compared or thresholded against the hybrid score."""
+    """Keep the score identity supplied by the retrieval path."""
     if any(str(reason).startswith('hybrid=') for reason in hit.reasons):
         return 'hybrid_fused'
     return 'lexical_overlap'
@@ -109,15 +104,11 @@ def _memory_item(hit: MemorySearchHit, *, pipeline: str) -> dict[str, Any]:
     return item
 
 
-def prepare_memory_context(
-    *, hits: list[MemorySearchHit] | None, pending_hit: MemorySearchHit | None = None,
-) -> dict[str, Any]:
-    """Label the fused memory candidates and one bounded pending-write sidecar.
+def prepare_memory_context(*, hits: list[MemorySearchHit] | None) -> dict[str, Any]:
+    """Label ranked memory candidates without retrieving more records.
 
-    None means projection coverage is unavailable; an empty list is a real
-    empty ranking. This stage never retrieves, expands or limits the ranked
-    set. ``pending_hit`` is the one eligible pending write already read with
-    its facts. Composition never reopens memory after ranking.
+    None means projection coverage is unavailable. An empty list is a real
+    empty ranking. Composition never reopens memory after ranking.
     """
     from daecore.retrieval.channel_fusion import RERANK_MAX
 
@@ -137,15 +128,9 @@ def prepare_memory_context(
         return consent
 
     ranking_pipeline = 'memory_hybrid' if hits is not None else 'memory_unavailable'
-    pending_ids: set[str] = set()
-    if pending_hit is not None and pending_hit.record.id not in {hit.record.id for hit in raw_hits}:
-        raw_hits.append(pending_hit)
-        pending_ids.add(pending_hit.record.id)
-
     filtered_reasons: Counter[str] = Counter()
     dropped: list[dict[str, Any]] = []
     items: list[dict[str, Any]] = []
-    pending: list[dict[str, Any]] = []
     for hit in raw_hits:
         reason = memory_context_filter_reason(hit.record, consent=consent_for(hit.record))
         if reason:
@@ -153,14 +138,10 @@ def prepare_memory_context(
             dropped.append({'memory_id': hit.record.id, 'drop_reason': reason})
             continue
         item = _memory_item(hit, pipeline=ranking_pipeline)
-        if hit.record.id in pending_ids:
-            item['pending_projection'] = True
-            pending.append(item)
-        else:
-            item['rank'] = len(items) + 1
-            items.append(item)
+        item['rank'] = len(items) + 1
+        items.append(item)
     return {
-        'channel': 'generated_memory', 'items': items, 'pending': pending,
+        'channel': 'generated_memory', 'items': items,
         'ranking_pipeline': ranking_pipeline,
         'score_kind': 'hybrid_fused' if hits is not None else None,
         'degraded': hits is None,
@@ -381,20 +362,10 @@ def compose_context_bundle(
         atom['presentation'] = present_evidence(atom, rank, focus, calendar=calendar)
     reading_map = focus_map(delivered, focus)
     context = memory_context or {}
-    pending = []
-    for item in list(context.get('pending') or ())[-1:]:
-        sidecar = {**item, 'rank': None, 'usefulness_probability': None, 'selection_confident': False}
-        body = passage_body(sidecar)
-        sidecar['excerpt'] = _bounded_prefix(body, PENDING_BUDGET_BYTES) if bounded else body
-        sidecar['original_length'] = len(body)
-        sidecar['excerpt_exact'] = sidecar['excerpt'] == body
-        for key in ('text', 'content', 'header_length'):
-            sidecar.pop(key, None)
-        pending.append(sidecar)
     return {
         'query': query,
         'focus': focus,
-        'items': delivered, 'selection': dict(selection), 'pending': pending,
+        'items': delivered, 'selection': dict(selection),
         'focus_map': reading_map,
         'budget': {
             'policy_id': CONTEXT_BUDGET_POLICY_ID if bounded else 'whole-passages', 'response_bytes': budget,

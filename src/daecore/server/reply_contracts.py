@@ -28,7 +28,7 @@ INTERNAL_FIELDS = ('tool', 'ok', 'metadata_omitted')
 # A failed reply keeps next-action facts, never an empty successful result.
 FAILURE_DETAIL_FIELDS = ('notices', 'notes', 'references', 'retirement', 'blockers', 'blockers_total', 'next')
 # Stored-text lanes receive the evidence boundary and public workspace names.
-EVIDENCE_FIELDS = {'recall': ('items', 'pending'), 'recent_context': ('items',), 'browse': ('items',),
+EVIDENCE_FIELDS = {'recall': ('items',), 'recent_context': ('items',), 'browse': ('items',),
                    'explore_link': ('items',), 'remember': ('neighbors',)}  # internal names
 # Only lists whose absence means empty are omitted. Write-list omission remains
 # derived from the operation registry, including saved outcomes from older calls.

@@ -25,10 +25,7 @@ def membership_connection(corpus=(), memory=(), retired=()):
 
 
 class StoreReaderStub:
-    """A canonical snapshot whose memories were never corrected and hold no pending write."""
-
-    def pending_projection_observations(self, *, limit):
-        return []
+    """A canonical snapshot whose memories were never corrected."""
 
     def forgotten_predecessors(self, _identity):
         return ()

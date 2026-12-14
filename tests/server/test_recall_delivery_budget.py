@@ -116,7 +116,7 @@ def test_a_maximal_browse_suggestion_comes_out_of_the_evidence_never_past_the_bo
 
 
 @pytest.mark.parametrize('unit', ['plain_name_', '界', '\\"\n\t'])
-def test_dates_survive_twenty_long_results_and_a_pending_memory(unit):
+def test_dates_survive_twenty_long_ranked_results(unit):
     # Recall carries no name-change signal (operator, 2026-11-03), so only dates
     # need to survive its response budget.
     from tests._helpers.evidence_ids import mem_ref
@@ -127,8 +127,8 @@ def test_dates_survive_twenty_long_results_and_a_pending_memory(unit):
         'memory_revision': ABSENT_REVISION,
         'selection_confident': True,
         'support': {'status': 'unavailable'},
-    } for number in range(21)])
-    bundle = compose_context_bundle('installer', atoms[:20], memory_context={'pending': atoms[20:]},
+    } for number in range(20)])
+    bundle = compose_context_bundle('installer', atoms,
                                     selection={'status': 'confident', 'depth': 20})
     packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0)
     result = PendingToolResult(packet)
@@ -139,6 +139,6 @@ def test_dates_survive_twenty_long_results_and_a_pending_memory(unit):
     body = json.loads(reply.content[0].text)
     assert [item['id'] for item in body['items']] == [shown(atom['memory_id']) for atom in atoms[:20]]
     assert [item['rank'] for item in body['items']] == list(range(1, 21))
-    assert len(body['pending']) == 1
-    for item in body['items'] + body['pending']:
+    assert 'pending' not in body
+    for item in body['items']:
         assert item['recorded_at'] and item['time_basis']

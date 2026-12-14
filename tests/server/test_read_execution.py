@@ -197,7 +197,7 @@ def test_corpus_inspection_routes_relative_paths_to_their_own_workspace(
 
 
 @pytest.mark.parametrize('id_prefix', [None, ['mem_', 'imp_']])
-def test_index_failure_keeps_pending_write_without_a_store_scan(
+def test_index_failure_does_not_substitute_a_recent_save(
     tmp_path, monkeypatch, canonical_store_authority, id_prefix,
 ):
     from daecore.memory.store import MemoryStore
@@ -222,7 +222,9 @@ def test_index_failure_keeps_pending_write_without_a_store_scan(
         response = read_execution.execute_search(RetrievalRequest.search('quoralis', id_prefix=id_prefix)).response
         assert response.ok
         assert response.items == ()
-        assert [item['reference'] for item in response.pending] == [record.id]
+        assert 'pending' not in response.to_payload()
+        assert record.content not in str(response.to_payload())
+        assert store.get(record.id).content == record.content
         assert response.ranking['memory_pipeline'] == 'memory_unavailable'
         assert response.ranking['reranker_state'] == 'not_run_no_candidates'
         assert response.channels['memory'] == {
@@ -234,7 +236,7 @@ def test_index_failure_keeps_pending_write_without_a_store_scan(
         store.close()
 
 
-def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsys):
+def test_cli_keeps_whole_selected_passages(monkeypatch, capsys):
     import time
 
     from daecore.cli.commands.retrieval.search import cmd_search
@@ -243,10 +245,8 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
     from daecore.server.packets import PendingToolResult, recall_packet
     from daecore.server.reads import execution as read_execution
     from daecore.server.reads.recall import RecallCorpusResults
-    from tests._helpers.evidence_ids import mem_ref
 
     text = 'Useful source words with exact spacing.\n' * 2_000
-    pending = 'A pending memory with its final qualification.\n' * 100
     binding = CalibrationBinding('a' * 64, 'b' * 64, 'c' * 64)
     calibration = Calibration(binding=binding, data_sha256='d' * 64, coefficients=(1., 0.))
     results = RecallCorpusResults(with_recording_dates([
@@ -259,17 +259,12 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
     _pin_workspace(monkeypatch)
     monkeypatch.setattr(read_execution, 'search_channels', lambda *_a, **_kw: (results, [], {}))
     monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
-    monkeypatch.setattr('daecore.retrieval.context_composer.prepare_memory_context', lambda *_a, **_kw: {
-        'items': [], 'pending': with_recording_dates([{'memory_id': mem_ref('pending-cli'), 'text': pending,
-                                                       'memory_revision': ABSENT_REVISION}]),
-        'attempted': True, 'ranking_pipeline': 'memory_hybrid', 'degraded': False, 'degradation_reason': None,
-    })
     request = RetrievalRequest.search('query')
     response = RetrievalResponse.from_payload(read_execution.execute_retrieval(request).response.to_payload())
     assert len(response.items) == 10
     assert [row['excerpt'] for row in response.items] == [row['text'] for row in results[:10]]
     assert all(row['truncated'] is False for row in response.items)
-    assert response.pending[0]['excerpt'] == pending
+    assert 'pending' not in response.to_payload()
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
                         lambda _request, **_waits: response)
     assert cmd_search(SimpleNamespace(query='query', inspect=None, focus='general', workspace=None,
@@ -278,7 +273,7 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
     rendered = capsys.readouterr().out
     # Captured cards read like a wide terminal: each whole passage is one
     # reflowed row with every word, and no pointer to text left out.
-    for passage in [row['text'] for row in results[:10]] + [pending]:
+    for passage in (row['text'] for row in results[:10]):
         assert rendered.count('    ' + ' '.join(passage.splitlines()) + '\n') == 1
     assert 'more line' not in rendered
     assert 'Shortened' not in rendered
@@ -289,7 +284,7 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
     assert len(result.model_dump_json(by_alias=True, exclude_none=True).encode('utf-8')) <= 40_000
     assert len(packet['items']) == 12
     assert packet['items'][0]['shortened'] and results[0]['text'].startswith(packet['items'][0]['content'])
-    assert packet['pending'][0]['shortened'] and pending.startswith(packet['pending'][0]['content'])
+    assert 'pending' not in packet
 
 
 def test_corpus_search_returns_an_empty_degraded_lane_without_an_index(
@@ -329,7 +324,7 @@ def test_corpus_search_returns_an_empty_degraded_lane_without_an_index(
     }
 
 
-def test_memory_only_search_discloses_staging_and_keeps_pending_write(
+def test_memory_only_search_discloses_staging_without_returning_unindexed_text(
     tmp_path, monkeypatch, canonical_store_authority,
 ):
     from daecore.inference.model.registry import ModelStagingInProgress
@@ -350,7 +345,9 @@ def test_memory_only_search_discloses_staging_and_keeps_pending_write(
         response = read_execution.execute_search(RetrievalRequest.search('query', id_prefix=['mem_', 'imp_'])).response
         assert response.ok
         assert response.items == ()
-        assert [item['reference'] for item in response.pending] == [record.id]
+        assert 'pending' not in response.to_payload()
+        assert record.content not in str(response.to_payload())
+        assert store.get(record.id).content == record.content
         assert response.channels['memory']['reason'] == 'no_memory_index_rows'
         assert any(notice['code'] == 'memory_embedder_unavailable' for notice in response.notices)
     finally:

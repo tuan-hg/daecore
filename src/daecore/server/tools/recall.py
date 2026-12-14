@@ -76,14 +76,11 @@ def _mark_support(bundle: dict, *, workspaces, cwd, names) -> list[dict]:
     from daecore.server.notices import tool_notice
     from daecore.server.reads.links import read_support
 
-    # A memory saved moments ago and not yet searchable carries the same support as a ranked one.
-    pending = bundle.get('pending') or []
-    if not bundle['items'] and not pending:
+    if not bundle['items']:
         return []
     revisions = {evidence_reference(atom): atom.get('memory_revision') for atom in bundle['items']
                  if atom.get('memory_revision') is not None}
-    revisions.update((item['memory_id'], item['memory_revision']) for item in pending)
-    read = read_support([*(evidence_reference(atom) for atom in bundle['items']), *(item['memory_id'] for item in pending)],
+    read = read_support([evidence_reference(atom) for atom in bundle['items']],
                         revisions, workspaces=workspaces, cwd=cwd, names=names)
     if read is None:
         return [tool_notice('link_support_unavailable')]
@@ -99,12 +96,6 @@ def _mark_support(bundle: dict, *, workspaces, cwd, names) -> list[dict]:
         if held:
             # A passage's connections are its file's; the key says so.
             atom['presentation']['file_links' if evidence_kind(reference) == 'corpus' else 'links'] = held
-    for item in pending:
-        flag = flags.get(item['memory_id'])
-        if flag is not None:
-            item['support'] = flag
-        else:
-            item.pop('support', None)
     return []
 
 
@@ -184,8 +175,8 @@ def recall(
     and `below_relevance_threshold` marks one below it; with `unconfirmed`
     or `unconfirmed_no_reranker`, judge the items yourself;
     `next` suggests calls, each with the `reason` to make it.
-    `pending` marks a memory saved moments ago and not yet searchable. An
-    empty result does not prove absence.
+    A new save can rank once indexed. To read it immediately, use
+    `inspect` with its ID. An empty result does not prove absence.
 
     Refusals: a query over about 80 words (`query_too_long`): shorten it to
     one question; past 4,000 characters it is `invalid_request`. An unknown

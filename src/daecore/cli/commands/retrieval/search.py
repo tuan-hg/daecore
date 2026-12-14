@@ -65,8 +65,7 @@ def _shown_payload(payload: dict) -> dict:
     from daecore.time_utils import calendar, shown_times
 
     local = calendar()
-    shown = shown_times(payload, tuple((field, '[]', *path) for field in ('items', 'pending')
-                                      for path in _ITEM_TIMES), local)
+    shown = shown_times(payload, tuple(('items', '[]', *path) for path in _ITEM_TIMES), local)
     if isinstance(payload.get('inspection'), dict):
         shown['inspection'] = _shown_inspection(payload['inspection'], local)
     shown.pop('schema_version')  # The daemon wire stamp is not the CLI contract.
@@ -268,27 +267,23 @@ def _render_card(head: str, label: str, detail: str, item: dict, dot: str) -> No
 def _render_search(response, *, verbose: bool) -> None:
     from daecore.evidence_identity import abbreviate_many
 
-    items, pending = list(response.items), list(response.pending)
+    items = response.items
     status = (response.selection or {}).get('status')
     reranker_state = (response.ranking or {}).get('reranker_state')
     dot = term.glyph('·', sys.stdout)
-    labels = abbreviate_many([str(entry['reference']) for entry in (*items, *pending)])
-    for item, label in zip(items, labels[:len(items)], strict=True):
+    labels = abbreviate_many([str(entry['reference']) for entry in items])
+    for item, label in zip(items, labels, strict=True):
         probability = item.get('usefulness_probability')
         estimate = (f'estimated usefulness {probability:.0%}' if probability is not None
                     else 'usefulness estimate unavailable')
         _render_card(term.style(f"{int(item['rank'])}.", 'bold'), label,
                      f"{_KINDS[item['kind']]} {dot} {estimate}", item, dot)
-    for entry, label in zip(pending, labels[len(items):], strict=True):
-        # Saved moments ago: shown apart from the ranked results and their count.
-        kind = _PREFIX_KINDS['imp_' if str(entry['reference']).startswith('imp_') else 'mem_']
-        _render_card(dot, label, f'{kind} {dot} awaiting indexing, not ranked', entry, dot)
     notices = _notice_rows(response)
     ranking = _ranking_row(status if items else None, reranker_state,
                            explained=any(row.unestimated for row in notices))
     # A failed reranker is the ranking row's to tell, when that row is shown: its model notices join it.
     ranked = notices.pop(_MODEL_FAILED, []) if ranking and ranking[1] == _RERANK_FAILED else []
-    if (items or pending) and (ranking or notices):
+    if items and (ranking or notices):
         term.block('', stream=sys.stdout)
     # -v names the codes each row tells; an unknown notice has only its code to tell.
     if ranking:
@@ -320,9 +315,7 @@ def _render_search(response, *, verbose: bool) -> None:
             stream=sys.stdout,
         )
     summary = f"{len(items):,} result{'' if len(items) == 1 else 's'}" if items else 'No matches'
-    if pending:
-        summary += f' {dot} {len(pending):,} awaiting indexing'
-    attention = bool(any(not row.informational for row in notices) or pending
+    attention = bool(any(not row.informational for row in notices)
                      or (ranking and ranking[0] == 'warn'))
     term.summary(summary, ok=None if attention else True, stream=sys.stdout)
 

@@ -5,7 +5,7 @@ import math
 from typing import Any
 
 from daecore.digests import is_sha256
-from daecore.evidence_dates import MEMORY_TIME_BASES, TIME_BASES
+from daecore.evidence_dates import TIME_BASES
 
 from ._contract_primitives import (
     ITEM_KEYS,
@@ -27,28 +27,6 @@ def validate_memory_revision(value, *, field: str) -> None:
         require_revision_token(value)
     except MemoryRevisionError as exc:
         raise RetrievalContractError(f'{field} lacks its observed memory state token') from exc
-
-
-def validate_pending(pending: tuple[dict, ...]) -> None:
-    from daecore.evidence_identity import EvidenceKind, parse_canonical
-    from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
-
-    if len(pending) > 1:
-        raise RetrievalContractError('only one pending write may accompany recall')
-    for item in pending:
-        exact_keys(item, frozenset({'reference', 'excerpt', 'memory_revision', 'recorded_at', 'time_basis'}),
-                   field='pending write')
-        validate_memory_revision(item['memory_revision'], field='pending write')
-        if not isinstance(item['recorded_at'], str) or item['time_basis'] not in MEMORY_TIME_BASES:
-            raise RetrievalContractError('pending write requires its captured memory date')
-        try:
-            identity = parse_canonical(item['reference'])
-        except ValueError as exc:
-            raise RetrievalContractError('pending write requires an exact memory reference') from exc
-        if (identity.kind not in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED)
-                or not isinstance(item['excerpt'], str) or len(item['excerpt']) > MAX_MEMORY_CONTENT_BYTES
-                or len(item['excerpt'].encode('utf-8')) > MAX_MEMORY_CONTENT_BYTES):
-            raise RetrievalContractError('pending write requires bounded memory evidence')
 
 
 def validate_item(item: dict[str, Any]) -> None:
@@ -153,10 +131,6 @@ def _item_rank_metadata(item):
         value = item.get(field)
         if value is not None:
             integer(value, field=f'retrieval item {field}')
-    if not isinstance(item.get('pending_projection'), bool):
-        raise RetrievalContractError('retrieval item pending_projection must be a boolean')
-    if item['pending_projection']:
-        raise RetrievalContractError('a pending write cannot occupy a ranked result slot')
     probability = item['usefulness_probability']
     if probability is not None and (
         type(probability) not in (int, float) or not math.isfinite(probability) or not 0 <= probability <= 1

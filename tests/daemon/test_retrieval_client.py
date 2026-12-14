@@ -14,7 +14,6 @@ from tests._helpers.memory_revisions import ABSENT_REVISION
 def _response(request: RetrievalRequest) -> RetrievalResponse:
     return RetrievalResponse.success_search(
         request,
-        pending=[],
         selection={'policy': 'relevance-threshold', 'status': 'calibration_unavailable',
                    'depth': 1, 'calibration_id': None, 'estimated_precision': None},
         items=[{
@@ -34,7 +33,6 @@ def _response(request: RetrievalRequest) -> RetrievalResponse:
             'evidence': {},
             'fused_rank': 0,
             'hybrid_rank': 0,
-            'pending_projection': False,
             'usefulness_probability': None, 'selection_confident': False,
             'search_text_id': None, 'provenance': [], 'provenance_count': 1,
             'original_length': 8, 'truncated': False, 'origin_workspace_ids': None, 'recorded_at': None, 'time_basis': None,

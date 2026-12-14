@@ -5,9 +5,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.correction_request import CorrectionRequest, Replacement
-from daecore.memory.search import MemorySearchHit, pending_context_hit
+from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
-from daecore.retrieval.context_composer import PENDING_SCAN, prepare_memory_context
+from daecore.retrieval.context_composer import prepare_memory_context
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
 from tests._helpers.read_facts import observed_facts
@@ -64,40 +64,26 @@ def test_retired_input_has_an_explicit_drop_but_long_saved_input_remains(store):
 
 @pytest.mark.parametrize('hits', [None, []], ids=['unavailable', 'empty'])
 def test_missing_or_empty_ranking_never_scans_the_store(store, monkeypatch, hits):
-    # Only the latest pending write may surface. Existing memory cannot become
-    # a new ranked result when no index supplied it.
+    # A save alone cannot supply a missing ranked result.
     for i in range(12):
-        newest = store.remember(f'anchor pending {i}', now=_NOW).record
+        store.remember(f'anchor pending {i}', now=_NOW)
 
     def refuse_scan(*args, **kwargs):
         raise AssertionError('presentation must not enumerate canonical records')
 
     monkeypatch.setattr(store, 'list_records', refuse_scan)
-    pending = pending_context_hit(store, 'anchor', limit=PENDING_SCAN, admits=lambda _record: True, seen=set())
-    context = prepare_memory_context(hits=hits, pending_hit=pending)
-    assert context['items'] == []
-    assert [item['memory_id'] for item in context['pending']] == [newest.id]
-    assert 'rank' not in context['pending'][0]
-    assert context['pending'][0]['pending_projection']
+    context = prepare_memory_context(hits=hits)
+    assert context['items'] == [] and 'pending' not in context
     assert context['degraded'] is (hits is None)
     assert context['degradation_reason'] == ('no_memory_index_rows' if hits is None else None)
 
 
-@pytest.mark.parametrize('ranked_count', [0, 3])
-def test_pending_write_cannot_evict_or_duplicate_ranked_input(store, ranked_count):
-    records = [store.remember(f'anchor ranked {i}', now=_NOW).record for i in range(ranked_count)]
-    for i in range(3):
-        pending = store.remember(f'anchor acknowledged {i}', now=_NOW).record
-    candidate = pending_context_hit(store, 'anchor', limit=PENDING_SCAN, admits=lambda _record: True,
-                                    seen={record.id for record in records})
-    context = prepare_memory_context(hits=_hits(store, [(record, .8) for record in records]),
-                                     pending_hit=candidate)
-    assert [item['memory_id'] for item in context['items']] == [record.id for record in records]
-    assert [item['memory_id'] for item in context['pending']] == [pending.id]
-    candidate = pending_context_hit(store, 'anchor', limit=PENDING_SCAN, admits=lambda _record: True, seen={pending.id})
-    context = prepare_memory_context(hits=_hits(store, [(pending, .8)]), pending_hit=candidate)
-    assert [item['memory_id'] for item in context['items']] == [pending.id]
-    assert context['pending'] == []
+def test_a_newer_unindexed_record_never_displaces_a_ranked_hit(store):
+    ranked = store.remember('A previously indexed anchor.', now=_NOW).record
+    newer = store.remember('An unindexed anchor.', now=_NOW).record
+    context = prepare_memory_context(hits=_hits(store, [(ranked, .8)]))
+    assert [item['memory_id'] for item in context['items']] == [ranked.id]
+    assert newer.id not in str(context) and 'pending' not in context
 
 
 def test_presentation_is_read_only_and_records_no_return(store):

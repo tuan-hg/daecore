@@ -178,36 +178,11 @@ def test_unbroken_passages_keep_nonempty_exact_prefixes_within_the_budget(monkey
         assert evidence_reference(packed) == evidence_reference(source)
 
 
-def test_pending_write_is_one_unranked_sidecar_and_cannot_evict_evidence():
+def test_the_composer_cannot_add_unranked_evidence_from_context():
     items = [_item(index, f'ranked passage {index}') for index in range(20)]
-    pending = with_recording_dates([{'memory_id': mem_ref(str(index)), 'text': f'pending {index} ' * 500} for index in range(3)])
-    bundle = _compose(items, memory_context={'pending': pending})
-    assert len(bundle['items']) == 20
-    assert len(bundle['pending']) == 1
-    sidecar = bundle['pending'][0]
-    assert sidecar['memory_id'] == pending[-1]['memory_id']
-    assert sidecar['rank'] is None and not sidecar['selection_confident']
-    assert sidecar['usefulness_probability'] is None
-    assert len(sidecar['excerpt']) <= composer.PENDING_BUDGET_BYTES
-
-
-@pytest.mark.parametrize('text', ['A whole pending memory.', 'A pending memory needs its full qualification. ' * 100])
-def test_pending_previews_disclose_only_actual_shortening(text):
-    pending, = with_recording_dates([{'memory_id': mem_ref('pending'), 'kind': 'owned_memory',
-                                      'text': text, 'memory_revision': ABSENT_REVISION}])
-    bundle = _compose([], memory_context={'pending': [pending]})
-    before = copy.deepcopy(bundle)
-    packet = packaged(bundle)
-    assert bundle == before
-    (preview,) = packet['pending']
-    assert preview['id'] == shown(pending['memory_id'])
-    assert preview['content'] and text.startswith(preview['content'])
-    if preview['content'] != text:
-        assert preview['shortened'] is True and preview['original_chars'] == len(text)
-        assert fuller_reads(packet) == [()]
-    else:
-        assert not {'shortened', 'original_chars'} & preview.keys()
-        assert 'next' not in packet
+    bundle = _compose(items, memory_context={'items': [{'memory_id': mem_ref('outside'), 'text': 'outside'}]})
+    assert 'pending' not in bundle
+    assert [item['chunk_id'] for item in bundle['items']] == [item['chunk_id'] for item in items]
 
 
 def test_final_shortening_disclosures_fit_the_metadata_budget(monkeypatch):

@@ -11,14 +11,9 @@ from installation_verifier.receipt import (
     STATUS_FAILED,
 )
 
-# A memory write commits the canonical record and its projection obligation;
-# the daemon's outbox drainer projects it into the served index afterwards,
-# which costs one embedding. When no daemon is running, the first search
-# also spawns the demand-lived daemon (16 to 19 seconds on the reference
-# host) and is answered while that drainer is still working: the record then
-# sits in the answer's ``pending`` sidecar, not in its items. A search issued
-# in that window is not a lost record, so a readback polls until a delivered
-# item names the marker and reports what it waited.
+# A saved memory can be read by ID before the worker has indexed it.
+# Require the marker in a ranked item, even when the first search also
+# starts the daemon. Keep the elapsed wait in the qualification evidence.
 PROJECTION_POLL_DEADLINE_SEC = 60.0
 
 
@@ -39,10 +34,8 @@ def poll_until(
 
     Returns the last outcome with ``{attempts, waited_ms}``; the caller
     decides the step from that outcome, so a marker that never appears still
-    fails with the last output retained. ``found`` must read the structured
-    answer rather than the raw text: a search echoes its own query and lists
-    an acknowledged but unprojected write in its ``pending`` sidecar, so the
-    marker's presence somewhere in the output proves nothing.
+    fails with the last output retained. Only a delivered item proves
+    search visibility. The response also echoes the question.
     """
     started = clock()
     attempts = 0
@@ -140,10 +133,8 @@ def memory_search_readback(
 ) -> tuple[runner.Outcome, bool, dict[str, object]]:
     """Read one exact memory body through the retained public search surface.
 
-    The read polls until a delivered memory item names the marker, so an
-    answer given while the daemon's outbox drainer is still projecting the
-    write, or while the demand-lived daemon the search spawned is still
-    booting, keeps asking instead of failing on the ``pending`` sidecar.
+    Allow for startup and the time between saving and publication. Poll
+    until a ranked memory contains the marker or the deadline passes.
     """
     outcome, waited = poll_until(
         lambda: drive.run(

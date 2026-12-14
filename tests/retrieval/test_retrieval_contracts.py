@@ -8,12 +8,11 @@ from daecore.retrieval.contracts import (
     RetrievalRequest,
     RetrievalResponse,
 )
-from tests._helpers.memory_revisions import ABSENT_REVISION
 
 
 def _response(request, *, items, **kwargs):
     return RetrievalResponse.success_search(
-        request, items=items, pending=[],
+        request, items=items,
         selection={'policy': 'relevance-threshold', 'status': 'calibration_unavailable',
                    'depth': len(items), 'calibration_id': None, 'estimated_precision': None}, **kwargs,
     )
@@ -44,7 +43,6 @@ def _valid_search_payload(tmp_path) -> dict:
             'search_text_id': None, 'provenance': [], 'provenance_count': 1,
             'original_length': 15, 'truncated': False, 'origin_workspace_ids': None, 'recorded_at': None, 'time_basis': None,
             'created_at': None,
-            'pending_projection': False,
         }],
         ranking={
             'pipeline': 'hybrid_rerank',
@@ -203,7 +201,6 @@ def test_response_round_trip_is_closed_and_versioned(tmp_path) -> None:
             'search_text_id': None, 'provenance': [], 'provenance_count': 1,
             'original_length': 15, 'truncated': False, 'origin_workspace_ids': None, 'recorded_at': None, 'time_basis': None,
             'created_at': None,
-            'pending_projection': False,
         }],
         ranking={
             'pipeline': 'hybrid_rerank',
@@ -395,7 +392,6 @@ def test_search_response_refuses_non_finite_scores(tmp_path, score) -> None:
             'search_text_id': None, 'provenance': [], 'provenance_count': 1,
             'original_length': 15, 'truncated': False, 'origin_workspace_ids': None, 'recorded_at': None, 'time_basis': None,
             'created_at': None,
-            'pending_projection': False,
         }],
         ranking={
             'pipeline': 'hybrid_rerank',
@@ -471,7 +467,6 @@ def test_search_response_requires_reference_kind_and_channel_to_agree(tmp_path) 
         'search_text_id': None, 'provenance': [], 'provenance_count': 1,
         'original_length': 16, 'truncated': False, 'origin_workspace_ids': None, 'recorded_at': None, 'time_basis': None,
         'created_at': None,
-        'pending_projection': False,
     }]
 
     with pytest.raises(RetrievalContractError, match='not canonical'):
@@ -521,13 +516,13 @@ def test_provenance_cannot_mislabel_or_smuggle_reference_fields(tmp_path, refere
         RetrievalResponse.from_payload(payload)
 
 
-def test_selection_status_and_pending_objects_have_closed_types(tmp_path):
+def test_selection_status_and_response_have_closed_types(tmp_path):
     payload = _valid_search_payload(tmp_path)
     payload['selection']['status'] = []
     with pytest.raises(RetrievalContractError):
         RetrievalResponse.from_payload(payload)
     payload = _valid_search_payload(tmp_path)
-    payload['pending'] = [None]
+    payload['pending'] = []
     with pytest.raises(RetrievalContractError):
         RetrievalResponse.from_payload(payload)
 
@@ -540,13 +535,10 @@ def test_retrieval_refuses_other_response_versions(tmp_path, version):
         RetrievalResponse.from_payload(payload)
 
 
-@pytest.mark.parametrize('reference, text', [
-    ('doc_' + 'a' * 64, 'not a pending memory'),
-    ('mem_' + 'a' * 64, '界' * (200 * 1024 // 3 + 1)),
-], ids=['wrong-kind', 'oversize-utf8'])
-def test_pending_memory_retains_its_identity_and_content_bounds(tmp_path, reference, text):
+@pytest.mark.parametrize('flag', [True, False])
+def test_reject_a_retired_publication_flag_even_on_a_valid_ranked_item(tmp_path, flag):
     payload = _valid_search_payload(tmp_path)
-    payload['pending'] = [{'reference': reference, 'excerpt': text, 'memory_revision': ABSENT_REVISION,
-                           'recorded_at': '2026-10-31T00:00:00Z', 'time_basis': 'recorded'}]
+    assert 'pending' not in payload
+    payload['items'][0]['pending_projection'] = flag
     with pytest.raises(RetrievalContractError):
         RetrievalResponse.from_payload(payload)

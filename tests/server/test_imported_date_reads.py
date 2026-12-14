@@ -1,4 +1,4 @@
-"""Exact and ranked reads date imported text by its source, including pending text."""
+"""Exact and ranked reads date imported text by its source."""
 from contextlib import closing
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -94,10 +94,10 @@ def test_every_reader_selects_the_local_day_of_an_evening_source_time(mirror, mo
     record.metadata[SOURCE_WRITTEN_AT_KEY] = '2026-09-05T03:00:00Z'
     set_exact_record_state(store, [record])
     evening, morning = {'recorded_from': '2026-09-04', 'recorded_to': '2026-09-04'}, {'recorded_from': '2026-09-05'}
-    # Before indexing, recall's just-saved check finds it; browse and statistics read the store.
-    assert [item['id'] for item in rendered(tools['recall']('Source clock', id_prefix=['imp_'], **evening))
-            .get('pending', [])] == [shown(record.id)]
-    assert not rendered(tools['recall']('Source clock', id_prefix=['imp_'], **morning)).get('pending')
+    # Browse and statistics can read a saved record before recall can rank it.
+    for dates in (evening, morning):
+        unindexed = rendered(tools['recall']('Source clock', id_prefix=['imp_'], **dates))
+        assert unindexed['items'] == [] and 'pending' not in unindexed
     page = rendered(tools['browse'](query={'where': {'id_prefix': ['imp_'], **evening}, 'include': ['totals']}))
     assert [item['id'] for item in page['items']] == [shown(record.id)]
     assert page['items'][0]['recorded_at'] == '2026-09-04T22:00:00-05:00'
@@ -116,19 +116,8 @@ def test_every_reader_selects_the_local_day_of_an_evening_source_time(mirror, mo
     assert not execute_retrieval(RetrievalRequest.search('Source clock', id_prefix=['imp_'], **morning)).response.items
 
 
-def test_pending_imports_use_the_same_date_filter(mirror):
-    tools, _base, _store, record = mirror
-    result = rendered(tools['recall']('Source clock', id_prefix=['imp_'],
-                                     recorded_from='2026-09-05', recorded_to='2026-09-05'))
-    assert [item['id'] for item in result.get('pending', [])] == [shown(record.id)], result
-    assert result['pending'][0]['recorded_at'] == '2026-09-05T10:00:00+00:00'
-    assert result['pending'][0]['time_basis'] == 'source_written'
-    outside = rendered(tools['recall']('Source clock', id_prefix=['imp_'], recorded_from='2026-10-21'))
-    assert not outside.get('pending')
-
-
 def test_source_dates_are_filtered_by_their_instant_not_their_written_day(mirror):
-    tools, _base, store, record = mirror
+    tools, base, store, record = mirror
     # Written on September 5 at +05:30, which is September 4 in the tests' UTC calendar.
     record.metadata[SOURCE_WRITTEN_AT_KEY] = '2026-09-05T01:30:00+05:30'
     set_exact_record_state(store, [record])
@@ -136,9 +125,13 @@ def test_source_dates_are_filtered_by_their_instant_not_their_written_day(mirror
                                               'recorded_to': '2026-09-04'}}))
     assert result['items'][0]['recorded_at'] == '2026-09-04T20:00:00+00:00'
     assert result['items'][0]['time_basis'] == 'source_written'
-    pending = rendered(tools['recall']('Source clock', id_prefix=['imp_'],
-                                      recorded_from='2026-09-04', recorded_to='2026-09-04'))
-    assert [item['id'] for item in pending['pending']] == [shown(record.id)]
+    with closing(connections.open_db(base)) as conn:
+        index_projection.project_record(conn, record, [1., 0., 0.], consent=consent_state())
+        conn.commit()
+    reply = rendered(tools['recall']('Source clock', id_prefix=['imp_'],
+                                    recorded_from='2026-09-04', recorded_to='2026-09-04'))
+    assert [item['id'] for item in reply['items']] == [shown(record.id)]
+    assert reply['items'][0]['recorded_at'] == '2026-09-04T20:00:00+00:00'
 
 
 def test_a_missing_source_stamp_is_not_presented_as_source_written(mirror):
@@ -184,11 +177,11 @@ def test_recent_memory_content_date_is_separate_from_note_activity(mirror):
     assert item['activity_at'] != item['recorded_at']
 
 
-def test_imported_openings_drop_blank_lines_in_browse_and_pending_recall(mirror):
+def test_imported_openings_drop_blank_lines_in_browse_and_ranked_recall(mirror):
     from daecore.memory.records.contracts import correction_revision_identity
     from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
 
-    tools, _base, store, record = mirror
+    tools, base, store, record = mirror
     record.content = 'File title\n\n\n\n   Indented source fact.'
     record.metadata[HEADER_LENGTH_KEY] = len('File title\n\n')
     record.correction_revision_identity = correction_revision_identity(record.id, record.content)
@@ -196,8 +189,11 @@ def test_imported_openings_drop_blank_lines_in_browse_and_pending_recall(mirror)
     before = store.get(record.id).to_dict()
     browse = rendered(tools['browse'](query={'where': {'id_prefix': ['imp_'], 'contains': 'source fact'}}))
     assert browse['items'][0]['content'] == '   Indented source fact.'
+    with closing(connections.open_db(base)) as conn:
+        index_projection.project_record(conn, record, [1., 0., 0.], consent=consent_state())
+        conn.commit()
     recall = rendered(tools['recall']('source fact', id_prefix=['imp_']))
-    assert recall['pending'][0]['content'] == '   Indented source fact.'
+    assert recall['items'][0]['content'] == '   Indented source fact.'
     assert store.get(record.id).to_dict() == before
 
 
