@@ -1,1 +1,0 @@
-MCP `recall` and `daecore search` now return only ranked matches. The separate `pending` list and the `pending_projection` field in search JSON are gone. Use `inspect` with the ID from `remember` to read a new save immediately.

@@ -5,6 +5,52 @@ a breaking change can ship in any of them and is listed first, under Breaking.
 
 <!-- towncrier release notes start -->
 
+## 0.3.6 — 2026-12-14
+
+### Breaking
+
+- When citing a file from an unregistered Git worktree, use an indexed `target_id` or an absolute `target_path` in a registered checkout. Relative paths are refused because the two copies can differ.
+
+### Changed
+
+#### Memory
+
+- Daecore can reuse verified agent memory passages across restarts. In a Windows test, it checked 370 unchanged files about 90% faster after the first sync.
+- Daecore keeps less RAM in use after syncing agent memory. In a Windows test with 370 files and searches running during sync, the service held about 28% less private RAM afterward.
+- MCP `recall` and `daecore search` now return only ranked matches. The separate `pending` list and the `pending_projection` field in search JSON are gone. Use `inspect` with the ID from `remember` to read a new save immediately.
+- New memories can become searchable sooner. Daecore can start indexing a save while `remember` finishes looking up related memories.
+
+#### Search
+
+- In an unregistered Git worktree, search now uses the verified main checkout's index and names the project. New memories use that project's origin, including for `daecore forget --workspace`.
+
+#### System
+
+- On Windows, each new Daecore Agent Connection used about 18 MiB less private RAM in local tests. Existing connections pick up the savings when the agent reconnects after an update.
+
+#### Integrations
+
+- Agents spent about 40% less time listing Daecore’s tools in local Windows tests. Each request now skips an unnecessary read of the system certificate store.
+
+### Fixed
+
+#### Memory
+
+- An absolute citation path that misses its file can no longer silently cite another file with the same name. Use the exact indexed path or the document ID.
+- New memories can appear in ranked search during a full refresh when the current index uses the same embedding settings. Previously they could stay pending until the refresh finished.
+
+#### Documents
+
+- On Windows, Daecore can read PDF, Word, PowerPoint and HTML files again after an update to 0.3.5 left the document reader paused even after a restart.
+
+#### Search
+
+- Automatic backups wait for a quiet period before starting. In a Windows test during a full refresh, p95 latency for new searches fell by about 56%.
+
+#### Integrations
+
+- On Windows, an agent could be asked to retry while Daecore still had time to reply. The connection now stays open until the deadline if the timer wakes early.
+
 ## 0.3.5 — 2026-12-13
 
 ### Added
