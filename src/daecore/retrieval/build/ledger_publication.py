@@ -1,8 +1,8 @@
 """Publish a sealed ledger candidate: hand it what is still due, switch to it, and complete its publication.
 
-A build holds the index's generation lease from before it copies or reads anything until its candidate is published,
-and every writer of a served generation takes that lease, so while one run builds and publishes, nothing reaches the
-generation it replaces. What the candidate can still miss is a change to a folder after the build last compared it,
+A build holds the generation lease through publication. A full build can admit memory writes to the predecessor
+until it closes the projection window and reconciles the journal before sealing. No other writer can change
+the served index during the build. The candidate can still miss a folder edit after the build last compared it,
 and, when its build stopped and was resumed or its sealed candidate waited for a later run, whatever happened to the
 files and the served generation meanwhile. The publication owes each such workspace a sweep in the candidate before
 the switch, so the debt is in the served generation's own ledger from the moment it is served, and carries the

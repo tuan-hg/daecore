@@ -416,6 +416,7 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         raise ValueError('a restore build names its restore and gives its proof together')
     from daecore.retrieval import ingest_governor
     from daecore.retrieval.build import cancellation
+    from daecore.storage.index import generations
 
     with ExitStack() as stack:
         cancelled = stack.enter_context(cancellation.defer_first_sigint())
@@ -456,6 +457,12 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
 
             crashpoint('build-pre-manifest')
             watermark = _begun(conn, contract, basis, start=start, serving=serving)
+        projections = stack.enter_context(ExitStack())
+        window = None
+        if (serving is not None and scope is None and restore is None and not approvals
+                and target_encryption_key is None and _holds_ledger(serving)
+                and (lends or pipeline.serving_vectors_compatible(serving, contract, for_reuse=True))):
+            window = projections.enter_context(generations.projection_window(root_config.index_path))
         allow_loss = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
 
         @cache
@@ -569,7 +576,8 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         )
         result = run.finish(embedder=embedder, count=embedded.count + repaired.embedded, seconds=embedded.seconds,
                             scoped=scope is not None, checkpoint=checkpoint, corpus_proof=proved,
-                            decision=residency_decision, reader_rules=start != 'copy')
+                            decision=residency_decision, reader_rules=start != 'copy',
+                            close_projections=projections.close, window=window)
         return {**result, 'outcomes': outcomes,
                 'start': start, 'start_reason': reason, 'dropped': dropped,
                 'build_id': state.read_finalized_build_receipt(conn).build_id}

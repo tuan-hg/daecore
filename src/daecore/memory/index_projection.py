@@ -398,6 +398,13 @@ def project_linked_citations(conn, records, scopes, roots, digest, *, verify=Fal
         digest.update(row_digest(row))
 
 
+def verify_projection_absent(conn, identities):
+    """Prove an erased, held or no longer eligible memory has no searchable projection."""
+    indexed, links, statuses = _read_projection_rows(conn, list(identities))
+    if indexed or links or statuses:
+        raise RuntimeError('a withdrawn memory remains in the candidate')
+
+
 def verify_selected_projection(conn, records, *, dimensions, citation_roots):
     """Verify served payloads and links for precisely this batch, including retired absences."""
     from daecore.documents.resolution import LinkSource, link_keys

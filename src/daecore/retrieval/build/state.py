@@ -284,6 +284,12 @@ def record_ledger_resumed(conn: sqlite3.Connection, fork: Mapping) -> None:
                  (canonical_json(dict(fork)),))
 
 
+def record_projection_revision(conn, fork: Mapping, revision: str | None) -> None:
+    """Advance only the memory writer's proven boundary before the candidate is sealed."""
+    conn.execute('UPDATE build_handoff SET fork_json = ? WHERE singleton = 1',
+                 (canonical_json({**fork, 'search_revision': revision}),))
+
+
 def read_ledger_handoff(conn: sqlite3.Connection) -> LedgerHandoff | None:
     """Read a ledger build's handoff, or None when the candidate holds none."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'build_handoff'").fetchone() is None:

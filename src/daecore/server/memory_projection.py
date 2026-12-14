@@ -1,4 +1,4 @@
-"""Canonical-memory projection into the served index under its generation lease."""
+"""Canonical-memory projection into the served index under its writer lease."""
 from __future__ import annotations
 
 from daecore.storage.database import DB_ERRORS
@@ -33,11 +33,11 @@ class MemoryProjection:
         db_path = str(cfg.index_path)
         from daecore.memory.projection_outbox import ProjectionDeferred
 
-        # Check under the same publication lease used by full builds. If no index
+        # Check for an eligible write before spending a model turn. If no index
         # exists yet, leave the obligation pending: a first build may already have
         # passed its memory snapshot, so acknowledging here could lose the record
         # when that build publishes.
-        with gens.generation_lease(cfg.index_path):
+        with gens.memory_projection_lease(cfg.index_path):
             if not gens.index_exists(cfg.index_path):
                 raise ProjectionDeferred('no serving index exists yet')
         # index_exists resolves the pointer: the generational layout retires the
@@ -73,7 +73,7 @@ class MemoryProjection:
             vec = next(iter(embedding))
         vec = vec.tolist() if hasattr(vec, 'tolist') else list(vec)
         roots = self._citation_roots(record)
-        with gens.generation_lease(cfg.index_path):
+        with gens.memory_projection_lease(cfg.index_path) as window:
             if not gens.index_exists(cfg.index_path):
                 raise ProjectionDeferred('serving index disappeared before projection')
             conn = connections.open_db(db_path)
@@ -81,7 +81,8 @@ class MemoryProjection:
                 from daecore.storage.index.search_atoms import chunk_vector_relation
 
                 chunk_vector_relation(conn)
-                index_projection.project_record(conn, record, vec, citation_roots=roots)
+                with window.write(conn, record.id):
+                    index_projection.project_record(conn, record, vec, citation_roots=roots)
                 conn.commit()
             finally:
                 try:
@@ -99,12 +100,13 @@ class MemoryProjection:
 
         cfg = self.config()
         roots = self._citation_roots(record)
-        with gens.generation_lease(cfg.index_path):
+        with gens.memory_projection_lease(cfg.index_path) as window:
             if not gens.index_exists(cfg.index_path):
                 raise ProjectionDeferred('no serving index exists yet')
             conn = connections.open_db(str(cfg.index_path))
             try:
-                index_projection.project_links(conn, record, citation_roots=roots)
+                with window.write(conn, record.id):
+                    index_projection.project_links(conn, record, citation_roots=roots)
                 conn.commit()
             finally:
                 conn.close()
@@ -122,7 +124,7 @@ class MemoryProjection:
         db_path = str(cfg.index_path)
         from daecore.memory.projection_outbox import ProjectionDeferred
 
-        with gens.generation_lease(cfg.index_path):
+        with gens.memory_projection_lease(cfg.index_path) as window:
             if not gens.index_exists(cfg.index_path):
                 raise ProjectionDeferred('no serving index exists yet')
             conn = connections.open_db(db_path)
@@ -130,7 +132,8 @@ class MemoryProjection:
                 from daecore.storage.index.search_atoms import chunk_vector_relation
 
                 chunk_vector_relation(conn)
-                index_projection.remove_record(conn, memory_id)
+                with window.write(conn, memory_id):
+                    index_projection.remove_record(conn, memory_id)
                 conn.commit()
             finally:
                 try:

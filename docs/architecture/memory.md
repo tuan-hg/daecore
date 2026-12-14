@@ -117,6 +117,13 @@ small addition is bounded and does not turn all unpublished memory into a second
 ranking. To check the write itself, inspect the saved record by its returned id;
 that check does not prove that search publication has finished.
 
+During a full refresh, Daecore can keep adding memories to the index
+you are searching while it builds the replacement. This requires a working
+index with the same embedding settings. Before switching, Daecore checks
+the updated memories against the saved records, including corrections and
+removals. If it cannot account for an index change, it keeps the current
+index. Saves made during the switch stay queued for the selected index.
+
 ## Follow a publication failure
 
 Suppose the build decision is saved, then the search index cannot accept its

@@ -77,7 +77,8 @@ def observe_generation_artifacts(base: Path, budget):
     children = budget.children(base.parent)
     primaries = {os.path.normcase(path.name) for path in children if pattern.fullmatch(path.name)}
     controls = {os.path.normcase(base.name + suffix) for suffix in
-                (_pointer.POINTER_SUFFIX, _pointer.ACTIVATION_SUFFIX, '.generation.lock')}
+                (_pointer.POINTER_SUFFIX, _pointer.ACTIVATION_SUFFIX, '.generation.lock',
+                 _MEMORY_TURN, _MEMORY_WINDOW)}
     for path in children:
         budget.check()
         if str(path) in diagnostic_paths or path == record_directory(base):
@@ -211,6 +212,95 @@ def generation_lease_path(base: str | Path) -> Path:
 
 
 _LEASE_RETRY_SECONDS = 0.02
+_MEMORY_TURN = '.projection.lock'
+_MEMORY_WINDOW = '.projection-window.lock'
+_owners = threading.local()
+
+
+def _control(base: Path, suffix: str) -> Path:
+    return base.with_name(base.name + suffix)
+
+
+@contextmanager
+def _projection_turn(base: Path, *, wait: float = 0):
+    """Exclude a single served write. Never hold this across a model call."""
+    from daecore._exclusive_lock import LockHeldError, acquire_lease
+
+    deadline = time.monotonic() + wait
+    with ExitStack() as stack:
+        while True:
+            try:
+                stack.enter_context(acquire_lease(_control(base, _MEMORY_TURN), exclusive=True))
+                break
+            except LockHeldError as exc:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise GenerationLeaseHeldError(f'memory projection active for {base}') from exc
+                time.sleep(min(_LEASE_RETRY_SECONDS, remaining))
+        yield
+
+
+@contextmanager
+def projection_window(base: str | Path):
+    """Let the drainer update memory during an unsealed, whole-index rebuild.
+
+    Only a thread owning the generation lease can open the window. Revocation
+    precedes draining the last writer, so a busy queue cannot starve cutover.
+    A standalone candidate constructor has no publication authority.
+    """
+    from uuid import uuid4
+
+    from daecore._exclusive_lock import acquire_lease
+    from daecore.storage.index.memory_journal import ProjectionJournal
+
+    path = Path(base).resolve(strict=False)
+    if path not in getattr(_owners, 'held', ()):
+        yield None
+        return
+    token = uuid4().hex
+    with ExitStack() as grant:
+        with _projection_turn(path, wait=5):
+            f = grant.enter_context(acquire_lease(_control(path, _MEMORY_WINDOW), exclusive=True))
+            f.write(token.encode('ascii'))
+            f.truncate()
+            f.flush()
+        try:
+            yield ProjectionJournal(token)
+        finally:
+            grant.close()
+            with _projection_turn(path, wait=5):
+                pass
+
+
+@contextmanager
+def memory_projection_lease(base: str | Path):
+    """Take the ordinary lease, or one journalled write approved by its owner."""
+    from daecore._exclusive_lock import LockHeldError, acquire_lease
+    from daecore.private_files import control_descriptor
+    from daecore.storage.index.memory_journal import ProjectionJournal
+
+    path = Path(base).resolve(strict=False)
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(generation_lease(path))
+        except GenerationLeaseHeldError as busy:
+            stack.enter_context(_projection_turn(path))
+            window = _control(path, _MEMORY_WINDOW)
+            # A leftover file (including after a crash) is never a grant.
+            try:
+                with acquire_lease(window, exclusive=True, create=False):
+                    raise busy
+            except FileNotFoundError:
+                raise busy from None
+            except LockHeldError:
+                with control_descriptor(window) as fd:
+                    value = os.read(fd, 33)
+                if len(value) != 32 or any(c not in b'0123456789abcdef' for c in value):
+                    raise busy from None
+            token = value.decode('ascii')
+        else:
+            token = None
+        yield ProjectionJournal(token)
 
 
 def _try_generation_lease(local: threading.Lock, lock_path: Path) -> ExitStack | None:
@@ -256,7 +346,17 @@ def generation_lease(base: str | Path, *, wait_seconds: float = 0.0):
             raise GenerationLeaseHeldError(f'generation lifecycle already active for {base_path}')
         time.sleep(min(_LEASE_RETRY_SECONDS, remaining))
     with held:
-        yield
+        # If the builder died inside a projection window, its last writer may
+        # still be committing. No successor can start until that turn ends.
+        if file_probe.path_exists(_control(base_path, _MEMORY_TURN)):
+            with _projection_turn(base_path, wait=max(0, deadline - time.monotonic())):
+                pass
+        previous = getattr(_owners, 'held', ())
+        _owners.held = (*previous, base_path)
+        try:
+            yield
+        finally:
+            _owners.held = previous
 
 
 # --------------------------------------------------------------------------- #

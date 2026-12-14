@@ -204,10 +204,16 @@ class CandidateRun:
     reuse_inference_artifacts: bool
 
 
-    def finish(self, *, embedder, count, seconds, scoped, checkpoint, corpus_proof, decision, reader_rules):
+    def finish(self, *, embedder, count, seconds, scoped, checkpoint, corpus_proof, decision, reader_rules,
+               close_projections, window):
         """Finish memory projection, verify the sealed documents and return the recorded build results."""
         checkpoint()
         memory = None if scoped else _project_candidate_memories(self, embedder)
+        close_projections()
+        if window is not None:
+            with self.metrics.measure('memory'):
+                memory = _reconcile_writes(self, window, memory, embedder)
+                window.discard(self.serving, self.root_config.index_path, self.conn)
         checkpoint()
         embedded = _Embedded(embedder, count, seconds)
         if corpus_proof is not None and state.corpus_payload_sha256(self.conn) != corpus_proof:
@@ -215,6 +221,81 @@ class CandidateRun:
         _seal_candidate(self, memory=memory, embedded=embedded, decision=decision, reader_rules=reader_rules)
         term.step('ok', 'Corpus checked', detail=f'{term.count(count, "passage text")} embedded', stream=sys.stderr)
         return _candidate_result(self, memory=memory, embedded=embedded)
+
+
+def _reconcile_writes(run, window, memory, embedder):
+    """Replay only identities acknowledged by the serving worker before sealing.
+
+    Never copy the old index's text, vectors or consent decisions into the new
+    generation. A cold build may be replacing its model. A failed reconciliation
+    leaves the old pointer and the unsealed candidate available for recovery.
+    """
+    from contextlib import closing
+    from dataclasses import replace
+    from itertools import batched, chain
+
+    from daecore.memory import index_projection
+    from daecore.memory.index_projection import (
+        project_selected,
+        remove_record,
+        verify_selected_projection,
+    )
+    from daecore.memory.store import MemoryStore
+    from daecore.retrieval.build.memory import _projectable
+
+    target = run.conn
+    fork = state.read_ledger_handoff(target).fork
+    final_revision = metadata.get_meta(run.serving, 'search_revision')
+    changes = window.changes(run.serving, fork['search_revision'], final_revision)
+    first = next(changes, None)
+    if first is None:
+        return memory
+    if memory.degraded:
+        raise MemoryProjectionCleanupError('a degraded rebuild cannot replace live memory updates')
+
+    from daecore.memory.citation_upkeep import workspace_roots
+    from daecore.memory.consent import consent_state
+
+    embedded = 0
+
+    def count_embedding(done, _total):
+        nonlocal embedded
+        embedded += done
+        run.metrics.memory_vectors_embedded += done
+
+    def check(records):
+        if records:
+            verify_selected_projection(target, records, dimensions=run.contract.embedder_dim, citation_roots=roots)
+
+    with closing(MemoryStore(run.root_config, create=False)) as store:
+        roots = workspace_roots(store=store)
+        consent = consent_state()
+        try:
+            for part in batched(chain([first], changes), 64):
+                ids = list(dict.fromkeys(part))
+                records = [r for key in ids if (r := store.get(key)) is not None]
+                admitted, = _erasure_admitted_batches(run.root_config, store, [records])
+                live = _projectable(admitted, consent=consent)
+                missing = set(ids) - {r.id for r in live}
+                target.execute('BEGIN')
+                for key in missing:
+                    remove_record(target, key)
+                if missing:
+                    index_projection.verify_projection_absent(target, missing)
+                # The live drainer embeds one save at a time. Preserve that shape for
+                # late arrivals. Earlier saves can reuse the candidate's own vectors.
+                for record in live:
+                    project_selected(target, [record], embedder=embedder, citation_roots=roots,
+                                     on_embed=count_embedding)
+                # The index commit prepares lexical entries before checking coverage.
+                target.commit(before_publish=lambda records=live: check(records))
+            state.record_projection_revision(target, fork, final_revision)
+            projected = target.execute('SELECT COUNT(*) FROM chunks WHERE memory_id IS NOT NULL').fetchone()[0]
+            target.commit()
+        except BaseException:
+            target.rollback()
+            raise
+    return replace(memory, projected=projected, embedded=memory.embedded + embedded)
 
 
 def open_serving(
