@@ -270,6 +270,9 @@ folder, which can mean the app changed where it keeps memory.
 
 ### When files change or go missing
 
+- Daecore checks the file contents on each sync. If the file, its saved
+  passages and the rules for splitting it still match, Daecore can reuse
+  those passages even after a restart.
 - A changed file updates Daecore's copy. Agent memory is searchable as memory,
   not as a workspace document.
 - An unavailable source is reported and kept, not treated as deleted.

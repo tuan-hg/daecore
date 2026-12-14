@@ -24,6 +24,7 @@ from daecore.memory.native_import.contracts import (
     NativeMemorySource,
     SkippedItem,
 )
+from daecore.memory.native_import.packing import packing_input, packing_receipt, verified_chunks
 from daecore.memory.records.contracts import (
     ANNOTATIONS_KEY,
     MAX_MEMORY_CONTENT_BYTES,
@@ -74,6 +75,52 @@ def _source_written_at(mtime: float) -> str:
     return written.isoformat(timespec='seconds').replace('+00:00', 'Z')
 
 
+def _parse_chunks(raw: bytes, item: NativeMemoryFile, geometry: Any,
+                  report: NativeImportReport) -> list[NativeMemoryChunk] | None:
+    t_parse = time.perf_counter()
+    try:
+        document = import_markdown.read_import_markdown(raw, item.path)
+    except ValueError as exc:
+        report.file_error(item.path, str(exc))
+        return None
+    except InputBudgetExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a file the parser cannot read keeps its previous passages
+        report.file_error(item.path, f'could not be read into passages: {exception_text.reason(exc)}')
+        return None
+    try:
+        packed = import_packer.pack_import(
+            document,
+            counter=geometry.counter,
+            max_total_tokens=geometry.max_total_tokens,
+            member_byte_limit=MAX_MEMORY_CONTENT_BYTES,
+        )
+    except InputBudgetExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a file the packer cannot read keeps its previous passages
+        report.file_error(item.path, f'could not be read into passages: {exception_text.reason(exc)}')
+        return None
+    report.add_stage_ms('parse', (time.perf_counter() - t_parse) * 1000.0)
+    if packed.limit is not None:
+        if packed.limit.cause == 'file_limit':
+            report.skipped.append(SkippedItem(item.path, packed.limit.reason))
+        else:
+            report.file_error(item.path, packed.limit.reason)
+        return None
+    return [
+        NativeMemoryChunk(
+            content=member.content,
+            index=member.index,
+            chunk_hash=member.chunk_hash,
+            section_path=member.section_path,
+            header_length=member.header_length,
+            words_start=member.words_start,
+            words_end=member.words_end,
+        )
+        for member in packed.members
+    ]
+
+
 def _import_file(
     store: MemoryStore,
     source: NativeMemorySource,
@@ -82,6 +129,7 @@ def _import_file(
     *,
     source_id: str,
     reproject_unchanged: bool,
+    touch_unchanged: bool,
     geometry: Any,
 ) -> tuple[set[str], bool]:
     """Import one file as one unit: the passages it holds and its accepted version, or nothing of it.
@@ -101,49 +149,21 @@ def _import_file(
     digest = hashlib.sha256(raw).hexdigest()
     report.add_stage_ms('read', (time.perf_counter() - t_read) * 1000.0)
     source_path = str(item.path)
+    relative_path = _source_relative_key(source, item)
 
-    t_parse = time.perf_counter()
-    try:
-        document = import_markdown.read_import_markdown(raw, item.path)
-    except ValueError as exc:
-        report.file_error(item.path, str(exc))
-        return set(), False
-    except InputBudgetExceeded:
-        raise
-    except Exception as exc:  # noqa: BLE001 - a file the parser cannot read keeps its previous passages
-        report.file_error(item.path, f'could not be read into passages: {exception_text.reason(exc)}')
-        return set(), False
-    try:
-        packed = import_packer.pack_import(
-            document,
-            counter=geometry.counter,
-            max_total_tokens=geometry.max_total_tokens,
-            member_byte_limit=MAX_MEMORY_CONTENT_BYTES,
-        )
-    except InputBudgetExceeded:
-        raise
-    except Exception as exc:  # noqa: BLE001 - a file the packer cannot read keeps its previous passages
-        report.file_error(item.path, f'could not be read into passages: {exception_text.reason(exc)}')
-        return set(), False
-    report.add_stage_ms('parse', (time.perf_counter() - t_parse) * 1000.0)
-    if packed.limit is not None:
-        if packed.limit.cause == 'file_limit':
-            report.skipped.append(SkippedItem(item.path, packed.limit.reason))
-        else:
-            report.file_error(item.path, packed.limit.reason)
-        return set(), False
-    chunks = [
-        NativeMemoryChunk(
-            content=member.content,
-            index=member.index,
-            chunk_hash=member.chunk_hash,
-            section_path=member.section_path,
-            header_length=member.header_length,
-            words_start=member.words_start,
-            words_end=member.words_end,
-        )
-        for member in packed.members
-    ]
+    t_verify = time.perf_counter()
+    inputs = packing_input(source, source_id, source_path, relative_path, digest, geometry, MAX_MEMORY_CONTENT_BYTES)
+    chunks = None
+    if not reproject_unchanged and inputs is not None:
+        chunks = verified_chunks(store.database, source, source_id, source_path, relative_path, digest, inputs)
+    report.add_stage_ms('verify', (time.perf_counter() - t_verify) * 1000.0)
+    reused = chunks is not None
+    if chunks is None:
+        chunks = _parse_chunks(raw, item, geometry, report)
+        if chunks is None:
+            return set(), False
+    else:
+        report.add_stage_ms('parse', 0.0)
     # Import mode bounds every member to the token and stored-byte ceilings.
     # Anything that still fails memory validation refuses its file before
     # anything is written; content is never truncated to fit, and a member over
@@ -174,7 +194,6 @@ def _import_file(
     # Identity is decided for the WHOLE file before a single passage is written:
     # matching one passage at a time cannot tell "this heading was renamed" from
     # "this passage was deleted and another appeared".
-    relative_path = _source_relative_key(source, item)
     imported = store.database.read_imported_file(source_id, relative_path)
     member_ids = [*(member.record_id for member in imported.members), *imported.awaiting] if imported else []
     # The file's members, wherever they were recorded from, as after their folder moved.
@@ -202,8 +221,13 @@ def _import_file(
                             else not members)
     if held:
         if members:
+            # An unattended setup rerun must leave an unchanged store alone.
+            backfill = touch_unchanged and not (reused or imported.awaiting or reproject_unchanged)
             with store._locked():
-                store.database.clear_native_absence([member.record_id for member in members])
+                store.database.confirm_native_file(
+                    source_id, relative_path, imported,
+                    packing_receipt=packing_receipt(inputs, members, chunks) if backfill else None,
+                )
     else:
         listed = {member.record_id for member in members}
         departing = [member.record_id for member in (imported.members if imported else ())
@@ -213,7 +237,7 @@ def _import_file(
         t_write = time.perf_counter()
         try:
             _write_file(store, changed, departing, source_id=source_id, path=relative_path, digest=digest,
-                        members=members, awaiting=awaiting)
+                        members=members, awaiting=awaiting, receipt=packing_receipt(inputs, members, chunks))
             report.files_written += 1
         finally:
             report.add_stage_ms('write', (time.perf_counter() - t_write) * 1000.0)
@@ -231,8 +255,7 @@ def _import_file(
             for record_id in kept:
                 store.database.enqueue_projection(record_id)
     if chunks and held:
-        # Every passage of this replayed file was byte-unchanged: the sync paid
-        # read, parse, and compare for nothing new. Telemetry only.
+        # A verified replay and a full parse can both confirm the same version.
         report.unchanged_replays += 1
     return {passage.record_id for passage in planned}, True
 
@@ -511,6 +534,7 @@ def _write_file(
     digest: str,
     members: list[FileMember],
     awaiting: list[str],
+    receipt: str | None,
 ) -> None:
     """Write one file's changed passages, their entries, its accepted version and the memories awaiting withdrawal
     in one canonical transaction.
@@ -561,7 +585,8 @@ def _write_file(
         if refreshed or departing:
             store.database.require_write_time([*refreshed, *departing], now)
         store.database.commit_native_file(records, events, source_id=source_id, path=path, digest=digest,
-                                          imported_at=now.timestamp(), members=members, awaiting=awaiting)
+                                          imported_at=now.timestamp(), members=members, awaiting=awaiting,
+                                          packing_receipt=receipt)
 
 
 def native_source_identities(store: MemoryStore, consent_key: str, *, held: bool = False) -> frozenset[str]:

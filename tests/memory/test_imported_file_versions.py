@@ -162,12 +162,138 @@ def test_a_replayed_file_keeps_its_version_and_an_edit_accepts_the_next(folder):
     assert [member.record_id for member in second.members] == [member.record_id for member in first.members]
 
 
+def _packing_rows(folder):
+    with closing(MemoryStore(folder.config)) as store:
+        return dict(store.database._connection().execute(
+            "SELECT key, value FROM runtime_state WHERE key GLOB 'native_packing:*'"))
+
+
+@pytest.mark.parametrize('damage', ['absent', 'truncated', 'different'])
+def test_missing_or_stale_proof_costs_a_parse_and_never_changes_history(folder, monkeypatch, damage):
+    from daecore.documents import import_markdown
+
+    assert folder.sync().files_written == 1
+    before = folder.state()
+    receipts = _packing_rows(folder)
+    (key,) = receipts
+    with closing(MemoryStore(folder.config)) as store:
+        db = store.database
+        pending = db.pending_file_publications()
+        assert pending
+        conn = db._connection()
+        if damage == 'absent':
+            conn.execute('DELETE FROM runtime_state WHERE key=?', (key,))
+        else:
+            value = 'short' if damage == 'truncated' else 'f' * 64
+            conn.execute('UPDATE runtime_state SET value=? WHERE key=?', (value, key))
+        conn.commit()
+
+    calls = []
+    original = import_markdown.read_import_markdown
+
+    def observed(raw, path):
+        calls.append(path)
+        return original(raw, path)
+
+    monkeypatch.setattr(import_markdown, 'read_import_markdown', observed)
+    damaged = _packing_rows(folder)
+    assert folder.sync(touch_unchanged=False).unchanged_replays == 1
+    assert _packing_rows(folder) == damaged
+    assert folder.sync().unchanged_replays == 1
+    assert _packing_rows(folder) == receipts
+    assert folder.sync().unchanged_replays == 1
+    assert calls == [folder.path / 'MEMORY.md'] * 2
+    assert folder.state() == before
+    with closing(MemoryStore(folder.config)) as store:
+        assert store.database.pending_file_publications() == pending
+
+
+def test_unchanged_file_with_wrong_member_span_is_reparsed_and_repaired(folder):
+    assert folder.sync().files_written == 1
+    first = _version(folder)
+    with closing(MemoryStore(folder.config)) as store:
+        conn = store.database._connection()
+        conn.execute('UPDATE imported_file_members SET words_end=words_end-1')
+        conn.commit()
+    assert _version(folder).members != first.members
+    assert folder.sync().files_written == 1
+    assert _version(folder).members == first.members
+
+
+def test_new_reader_or_packer_must_earn_a_new_receipt(folder, monkeypatch):
+    from daecore.chunking import contract
+    from daecore.documents import import_markdown, readers
+
+    assert folder.sync().files_written == 1
+    before = folder.state()
+    calls = []
+    original = import_markdown.read_import_markdown
+
+    def observe(raw, path):
+        calls.append(path)
+        return original(raw, path)
+
+    monkeypatch.setattr(import_markdown, 'read_import_markdown', observe)
+    for owner, name in ((readers, 'READER_CONTRACT_VERSION'), (contract, 'CHUNKING_CONTRACT_VERSION')):
+        calls.clear()
+        prior = _packing_rows(folder)
+        monkeypatch.setattr(owner, name, getattr(owner, name) + 1)
+        assert folder.sync().unchanged_replays == 1
+        assert _packing_rows(folder) != prior
+        assert folder.sync().unchanged_replays == 1
+        assert calls == [folder.path / 'MEMORY.md']
+        assert folder.state() == before
+
+
+def test_verified_replay_rechecks_the_capture_before_clearing_absence(folder, monkeypatch):
+    from daecore import file_read
+
+    folder.write('memory_summary.md', 'A second file.')
+    assert folder.sync().files_written == 2
+    path = folder.path / 'memory_summary.md'
+    original = path.read_bytes()
+    before = folder.state()
+    path.unlink()
+    assert folder.sync(reconciliation=_look('missing')).records_pending_removal == 1
+    missing = folder.missing()
+    path.write_bytes(original)
+    read = file_read.read_bounded_regular
+
+    def change_just_before_check(candidate, **options):
+        if candidate == path:
+            path.write_bytes(b'Edited during sync.')
+        return read(candidate, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(file_read, 'read_bounded_regular', change_just_before_check)
+        report = folder.sync(file=path, reconciliation=_look('changed'))
+    assert len(report.errors) == 1 and 'source changed' in report.errors[0]
+    assert report.unchanged_replays == 0 and folder.missing() == missing
+    assert folder.state() == before
+    assert folder.sync().records_updated == 1
+
+
+def test_file_receipt_leaves_with_the_last_member_or_disconnect(folder):
+    folder.write('memory_summary.md', 'A second file.')
+    assert folder.sync().files_written == 2
+    assert len(_packing_rows(folder)) == 2
+    (folder.path / 'memory_summary.md').unlink()
+    assert folder.sync(reconciliation=_look('gone-1')).records_pending_removal == 1
+    assert folder.sync(reconciliation=_look('gone-2')).records_withdrawn == 1
+    assert len(_packing_rows(folder)) == 1
+    source = discover_native_memory_sources(folder.home)[0]
+    _revoke_consent(source)
+    remove_native_mirror(folder.config, source.consent_key, native_mirror_record_ids(folder.config, source.consent_key))
+    assert not _packing_rows(folder)
+
+
 def test_a_version_the_store_cannot_accept_keeps_none_of_its_files_writes(folder, monkeypatch):
     """The passages and the version commit together: when the version names a memory wrongly, the passages
     written before it in that transaction are not kept either."""
     folder.write('MEMORY.md', '## A\n\nAlpha.\n\n## B\n\nBeta.\n')
     folder.sync()
     before = folder.state()
+    receipts = _packing_rows(folder)
     commit = CanonicalDatabase.commit_native_file
 
     def misnamed(self, records, events, *, members, **written):
@@ -181,6 +307,7 @@ def test_a_version_the_store_cannot_accept_keeps_none_of_its_files_writes(folder
 
     assert len(report.errors) == 1 and 'names a memory' in report.errors[0]
     assert folder.state() == before
+    assert _packing_rows(folder) == receipts
 
 
 def test_one_refused_passage_leaves_its_whole_file_as_it_was(folder):

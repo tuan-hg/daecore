@@ -239,6 +239,7 @@ class CanonicalDatabase(StoreConnections):
         imported_at: float,
         members: list[_imported_files.FileMember],
         awaiting: list[str],
+        packing_receipt: str | None = None,
     ) -> None:
         """Persist one refreshed imported file at once: the passages that changed, with their entries and
         projection work, then the file's accepted version and the memories awaiting withdrawal, or none of it. A
@@ -250,7 +251,7 @@ class CanonicalDatabase(StoreConnections):
                 _rows.upsert_record(conn, record, force_projection=True)
             _rows.insert_events(conn, events)
             _imported_files.write_file(conn, source_id, path, digest=digest, imported_at=imported_at,
-                                       members=members, awaiting=awaiting)
+                                       members=members, awaiting=awaiting, packing_receipt=packing_receipt)
             _mirrors.clear_absence(conn, (member.record_id for member in members))
 
     def native_source_identities(self, consent_key: str, *, held: bool = False) -> frozenset[str]:
@@ -277,15 +278,21 @@ class CanonicalDatabase(StoreConnections):
             _imported_files.move_source(conn, from_id, to_id, moving={record.id for record in records})
 
     @_requires_store_effect(Effect.MUTATE)
-    def clear_native_absence(self, record_ids: list[str]) -> None:
-        """Forget the absence evidence of passages a refresh found unchanged in their file, writing only when some
-        exists: the reconciliation that follows would clear it, and a crash before that must not leave a passage
-        that came back one look from deletion."""
+    def confirm_native_file(self, source_id: str, path: str, accepted: _imported_files.ImportedFile,
+                            *, packing_receipt: str | None) -> None:
+        """Clear absence before a crash can leave a returned passage one look from deletion.
+
+        A full parse can also supply a missing receipt for a file accepted by an earlier runtime.
+        Neither action rewrites the file, its history or its pending publication.
+        """
         conn = self._connection()
-        if not _mirrors.has_absence(conn, record_ids):
+        record_ids = [member.record_id for member in accepted.members]
+        if packing_receipt is None and not _mirrors.has_absence(conn, record_ids):
             return
         try:
             conn.execute('BEGIN IMMEDIATE')
+            if packing_receipt is not None and _imported_files.read_file(conn, source_id, path) == accepted:
+                _imported_files.set_packing_receipt(conn, source_id, path, packing_receipt)
             _mirrors.clear_absence(conn, record_ids)
             conn.commit()
         except BaseException:

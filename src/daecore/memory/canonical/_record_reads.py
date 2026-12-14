@@ -152,6 +152,23 @@ class RecordReads:
         """One imported file's members, or None while it has none."""
         return _imported_files.read_file(self._connection(), source_id, path)
 
+    def read_packing_candidate(
+        self, source_id: str, path: str, digest: str,
+    ) -> tuple[str, _imported_files.ImportedFile, list[MemoryRecord]] | None:
+        """Read only. A damaged member belongs to the ordinary refresh and its hold policy."""
+        receipt = _imported_files.packing_receipt(self._connection(), source_id, path)
+        if receipt is None:
+            return None
+        accepted = self.read_imported_file(source_id, path)
+        if not accepted or accepted.digest != digest or not accepted.members or accepted.awaiting:
+            return None
+        try:
+            with reads_without_holds():
+                records = self.read_native_records([member.record_id for member in accepted.members])
+        except MemoryStoreIntegrityError:
+            return None
+        return receipt, accepted, records
+
     def read_file_place(self, record_id: str) -> _imported_files.FilePlace | None:
         """Where one imported memory is in its file, or None for a memory of no file."""
         return _imported_files.read_place(self._connection(), record_id)

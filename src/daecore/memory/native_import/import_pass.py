@@ -241,6 +241,7 @@ class _ImportPass:
                         imported, file_complete = _import_file(
                             self.store, source, item, report, source_id=state.source_id,
                             reproject_unchanged=state.reproject_unchanged,
+                            touch_unchanged=self.touch_unchanged,
                             geometry=geometry,
                         )
                         state.seen_record_ids.update(imported)

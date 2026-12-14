@@ -5,6 +5,8 @@ The schema and what a record holds are in ``imported_file_schema``.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterable, Sequence
 
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
@@ -80,11 +82,36 @@ def require_transition(conn, source_id: str, path: str, *, written: Iterable[str
         raise MemoryStoreIntegrityError('an imported file would gain or lose a memory it neither writes nor deletes')
 
 
+def _packing_key(source_id: str, path: str) -> str:
+    identity = json.dumps([source_id, path], separators=(',', ':')).encode()
+    return 'native_packing:' + hashlib.sha256(identity).hexdigest()
+
+
+def packing_receipt(conn, source_id: str, path: str) -> str | None:
+    """Optional proof of the last complete parse. A missing or damaged value is a cache miss."""
+    row = conn.execute(
+        "SELECT CAST(value AS BLOB) FROM runtime_state WHERE key=? AND typeof(value)='text' "
+        "AND length(CAST(value AS BLOB))=64", (_packing_key(source_id, path),),
+    ).fetchone()
+    return row[0].decode('ascii', errors='replace') if row else None
+
+
+def set_packing_receipt(conn, source_id: str, path: str, receipt: str | None) -> None:
+    """Keep at most one digest per accepted file, in the same transaction as its membership."""
+    key = _packing_key(source_id, path)
+    if receipt is None:
+        conn.execute('DELETE FROM runtime_state WHERE key=?', (key,))
+    else:
+        conn.execute('INSERT INTO runtime_state(key,value) VALUES(?,?) '
+                     'ON CONFLICT(key) DO UPDATE SET value=excluded.value', (key, receipt))
+
+
 def write_file(conn, source_id: str, path: str, *, digest: str, imported_at: float,
-               members: Sequence[FileMember], awaiting: Sequence[str]) -> None:
+               members: Sequence[FileMember], awaiting: Sequence[str], packing_receipt: str | None = None) -> None:
     """Make ``members`` the file's accepted version and ``awaiting`` the memories that left it; a file with neither
     keeps no record. Runs in the transaction that writes the passages, after them."""
     _owe_publication(conn, source_id, path)
+    set_packing_receipt(conn, source_id, path, packing_receipt if members and not awaiting else None)
     conn.execute('DELETE FROM imported_file_members WHERE source_id=? AND path=?', (source_id, path))
     if not members and not awaiting:
         conn.execute('DELETE FROM imported_files WHERE source_id=? AND path=?', (source_id, path))
@@ -128,6 +155,7 @@ def forget_records(conn, record_ids: Iterable[str]) -> None:
         conn.execute('UPDATE imported_file_members SET ordinal=NULL,incarnation_id=NULL,passage_digest=NULL,'
                      'words_start=NULL,words_end=NULL WHERE source_id=? AND path=?', (source_id, path))
     for source_id, path in sorted(files):
+        set_packing_receipt(conn, source_id, path, None)
         conn.execute('DELETE FROM imported_files WHERE source_id=? AND path=? AND NOT EXISTS (SELECT 1 FROM '
                      'imported_file_members AS m WHERE m.source_id=? AND m.path=?)', (source_id, path, source_id, path))
 
@@ -156,6 +184,7 @@ def move_source(conn, from_id: str, to_id: str, *, moving: set[str]) -> None:
 def forget_source(conn, source_id: str) -> None:
     """Drop every file record of one source, each owing the publication that takes its document out of search."""
     for (path,) in conn.execute('SELECT path FROM imported_files WHERE source_id=?', (source_id,)).fetchall():
+        set_packing_receipt(conn, source_id, path, None)
         _owe_publication(conn, source_id, path)
     conn.execute('DELETE FROM imported_file_members WHERE source_id=?', (source_id,))
     conn.execute('DELETE FROM imported_files WHERE source_id=?', (source_id,))

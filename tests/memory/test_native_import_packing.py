@@ -142,6 +142,62 @@ def _snapshot(config: SimpleNamespace):
         return by_id, events, files
 
 
+def test_only_matching_bytes_and_packing_rules_skip_parsing_after_reopen(tmp_path, monkeypatch):
+    import os
+
+    from daecore.chunking import import_packer
+    from daecore.documents import import_markdown
+
+    home = _wire_home(monkeypatch, tmp_path)
+    folder = home / '.codex' / 'memories'
+    folder.mkdir(parents=True)
+    note = folder / 'MEMORY.md'
+    note.write_bytes(b'## One\n\n' + b'x ' * 90 + b'\n\n## Two\n\nAlso here.\n')
+    sources = discover_native_memory_sources(home)
+    _grant_consent(*sources)
+    observed = []
+    for owner, name in ((import_markdown, 'read_import_markdown'), (import_packer, 'pack_import')):
+        original = getattr(owner, name)
+
+        def observe(*args, func=original, **kwargs):
+            observed.append(func.__name__)
+            return func(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, observe)
+
+    def configure(limit, word='x'):
+        return _wire_tokenizers(
+            tmp_path, monkeypatch, retrieval=_whitespace_tokenizer(template=True),
+            reranker=_whitespace_tokenizer({word: 3}, template=True), passage_total_tokens=limit,
+        )[0]
+
+    def sync(config, *, parse, **options):
+        observed.clear()
+        report = import_native_memory_sources(config, sources, **options)
+        assert not report.errors and not report.skipped
+        assert observed == (['read_import_markdown', 'pack_import'] if parse else [])
+        return report
+
+    config = configure(256)
+    assert sync(config, parse=True).records_imported == 2
+    before = _snapshot(config)
+    assert sync(config, parse=False).skipped_unchanged == 2
+    assert sync(config, parse=False, file=note).unchanged_replays == 1
+    assert _snapshot(config) == before
+
+    stamp = note.stat()
+    note.write_bytes(note.read_bytes().replace(b'Also', b'Stay'))
+    os.utime(note, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert sync(config, parse=True).records_updated == 1
+    assert sync(config, parse=False).skipped_unchanged == 2
+    config = configure(256, word='y')
+    assert sync(config, parse=True).unchanged_replays == 1
+    assert sync(config, parse=False).skipped_unchanged == 2
+    config = configure(32, word='y')
+    assert sync(config, parse=True).files_written == 1
+    assert len(_snapshot(config)[0]) > 2
+
+
 def test_imported_members_never_exceed_the_1024_token_limit(tmp_path, monkeypatch) -> None:
     """A section under the old 6,000-character ceiling but over 1,024 tokens is split under both active tokenizers."""
     fake_home = _wire_home(monkeypatch, tmp_path)
