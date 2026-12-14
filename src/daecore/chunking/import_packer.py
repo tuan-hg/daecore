@@ -207,7 +207,9 @@ def pack_import(file: ImportDocument, *, counter: CompositeTotalTokenCounter,
     """Fit every member to the active tokenizers and the store's supplied memory byte ceiling."""
     if min(max_total_tokens, member_byte_limit) < 1:
         raise ValueError('passage token and stored byte limits must be positive')
-    fit = Fit(counter, max_total_tokens, file.document)
+    # Tokenizers cache words per worker. Avoid spreading imports across the pool
+    # without changing the shared counter or other callers' parallelism.
+    fit = Fit(counter, max_total_tokens, file.document, parallel=False)
     with parsing_budget(file.path):
         try:
             charge()

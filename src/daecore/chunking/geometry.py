@@ -18,7 +18,9 @@ class TotalTokenCounter(Protocol):
 
     def count_total(self, text: str) -> int: ...
 
-    def measure_batch(self, texts: Sequence[str], *, offset_tokenizer: str | None = None) -> TokenBatch: ...
+    def measure_batch(
+        self, texts: Sequence[str], *, offset_tokenizer: str | None = None, parallel: bool = True,
+    ) -> TokenBatch: ...
 
 
 class PassageGeometry:

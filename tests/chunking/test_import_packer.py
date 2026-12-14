@@ -45,6 +45,30 @@ def members(file, counter, limit=512):
     return result.members
 
 
+def test_import_uses_one_text_per_batch_without_changing_the_shared_counter():
+    class ObservedTokenizer:
+        def __init__(self):
+            self.tokenizer = Tokenizer(WordLevel(vocab={'?': 0}, unk_token='?'))
+            self.tokenizer.pre_tokenizer = Split('', behavior='isolated')
+            self.batches = []
+
+        def encode_batch(self, texts, *, add_special_tokens):
+            self.batches.append(list(texts))
+            return self.tokenizer.encode_batch(texts, add_special_tokens=add_special_tokens)
+
+    encoder = ObservedTokenizer()
+    counter = CompositeTotalTokenCounter(encoders={'chars': encoder}, artifact_sha256={'chars': 'a'})
+    file = read_import_markdown(('## Notes\n\n' + 'café 🦊\n\n' * 40).encode(), 'MEMORY.md')
+    packed = pack_import(file, counter=counter, max_total_tokens=48, member_byte_limit=MAX_MEMORY_CONTENT_BYTES)
+    assert packed.limit is None and len(packed.members) > 1
+    assert encoder.batches and all(len(batch) == 1 for batch in encoder.batches)
+    texts = [m.content for m in packed.members]
+    assert encoder.batches[-len(texts):] == [[text] for text in texts]
+    encoder.batches.clear()
+    assert counter.measure_batch(texts).totals == tuple(m.total_tokens for m in packed.members)
+    assert encoder.batches == [texts]
+
+
 def test_file_metadata_and_written_heading_frame_have_distinct_coordinates(counter):
     text = '---\nname: Atlas\ndescription: file summary\n---\n# Café\n  ## *Nœud*  \n\nété🦊\n'
     raw = codecs.BOM_UTF16_BE + text.replace('\n', '\r\n').encode('utf-16-be')

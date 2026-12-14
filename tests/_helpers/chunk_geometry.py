@@ -26,7 +26,7 @@ class CharacterCounter:
     def spans(self, text):
         return tuple((i, i + 1) for i in range(len(text)))
 
-    def measure_batch(self, texts, *, offset_tokenizer=None):
+    def measure_batch(self, texts, *, offset_tokenizer=None, parallel=True):
         offsets = None if offset_tokenizer is None else tuple(
             TokenOffsets(offset_tokenizer, self.spans(text), len(text), 0) for text in texts
         )

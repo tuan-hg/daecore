@@ -38,9 +38,11 @@ def test_impossible_prefix_search_spends_the_shared_work_budget(counter):
         calls = 0
         offset_tokenizer = counter.offset_tokenizer
 
-        def measure_batch(self, texts, *, offset_tokenizer=None):
+        def measure_batch(self, texts, *, offset_tokenizer=None, parallel=True):
             self.calls += 1
-            offsets = counter.measure_batch(texts, offset_tokenizer=offset_tokenizer).offsets if offset_tokenizer else None
+            offsets = None
+            if offset_tokenizer:
+                offsets = counter.measure_batch(texts, offset_tokenizer=offset_tokenizer, parallel=parallel).offsets
             return TokenBatch((100,) * len(texts), offsets)
 
     meter = NeverFits()
@@ -150,9 +152,10 @@ def test_second_tokenizer_cannot_fit_one_new_character_discards_prior_passages()
 
 def test_source_units_and_final_renderings_are_each_measured_as_a_batch():
     class RecordingCounter(CompositeTotalTokenCounter):
-        def measure_batch(self, texts, *, offset_tokenizer=None):
+        def measure_batch(self, texts, *, offset_tokenizer=None, parallel=True):
+            assert parallel
             calls.append((list(texts), offset_tokenizer))
-            return super().measure_batch(texts, offset_tokenizer=offset_tokenizer)
+            return super().measure_batch(texts, offset_tokenizer=offset_tokenizer, parallel=parallel)
 
     calls = []
     chars = Tokenizer(WordLevel(vocab={'?': 0}, unk_token='?'))

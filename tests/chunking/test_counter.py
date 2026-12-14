@@ -111,6 +111,7 @@ def test_batch_padding_keeps_the_length_each_text_would_have_alone(length):
     counter = CompositeTotalTokenCounter(encoders={"words": tok}, artifact_sha256={"words": "digest"})
     texts = ["", "a", "a b c d e f g h i"]
     measured = counter.measure_batch(texts, offset_tokenizer="words")
+    assert counter.measure_batch(texts, offset_tokenizer="words", parallel=False) == measured
     assert measured.totals == tuple(counter.count_total(text) for text in texts)
     assert measured.offsets[1].spans == ((0, 1),)
     assert measured.offsets[1].special_tokens == 0
@@ -149,6 +150,10 @@ def test_proposals_reuse_the_named_encoders_original_character_offsets():
     assert spaces.propose_prefix(1) is None and spaces.propose_prefix(2) == 2
     assert counter.measure_batch([], offset_tokenizer="words").offsets == ()
     assert punctuation.calls == words.calls == [(tuple(texts), True)]
+    punctuation.calls.clear()
+    words.calls.clear()
+    assert counter.measure_batch(texts, offset_tokenizer="alias", parallel=False) == batch
+    assert punctuation.calls == words.calls == [((text,), True) for text in texts]
     with pytest.raises(ValueError, match="tokenizer"):
         counter.measure_batch(texts, offset_tokenizer="missing")
 
@@ -262,10 +267,10 @@ def test_every_packer_uses_the_counters_offset_tokenizer():
                 return self._forced_offset
             return super().offset_tokenizer
 
-        def measure_batch(self, texts, *, offset_tokenizer=None):
+        def measure_batch(self, texts, *, offset_tokenizer=None, parallel=True):
             if offset_tokenizer is not None:
                 self.offset_calls.append(offset_tokenizer)
-            return super().measure_batch(texts, offset_tokenizer=offset_tokenizer)
+            return super().measure_batch(texts, offset_tokenizer=offset_tokenizer, parallel=parallel)
 
     prose_body = b"# Heading\n\n" + b"alpha beta gamma " * 12
     markdown_reader = read_markdown(prose_body, "guide.md")

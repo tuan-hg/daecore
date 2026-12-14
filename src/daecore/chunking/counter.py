@@ -60,6 +60,14 @@ class TokenBatch:
     offsets: tuple[TokenOffsets, ...] | None
 
 
+def _encode_one_at_a_time(encoder, texts: Sequence[str]):
+    # The batch API releases Python's interpreter lock during tokenization.
+    # A direct encode() can stall foreground searches while large files sync.
+    for text in texts:
+        encoding, = encoder.encode_batch([text], add_special_tokens=True)
+        yield text, encoding
+
+
 class CompositeTotalTokenCounter:
     """Use the largest exact single-passage length across named tokenizers."""
 
@@ -133,11 +141,14 @@ class CompositeTotalTokenCounter:
     def count_total(self, text: str) -> int:
         return max(value for _name, value in self._cached_counts(text))
 
-    def measure_batch(self, texts: Sequence[str], *, offset_tokenizer: str | None = None) -> TokenBatch:
-        """Measure complete texts with one batch per distinct encoder, including special tokens.
+    def measure_batch(
+        self, texts: Sequence[str], *, offset_tokenizer: str | None = None, parallel: bool = True,
+    ) -> TokenBatch:
+        """Measure complete texts with every distinct encoder, including special tokens.
 
         Pass the name of an active tokenizer to keep its offsets from that same encode.
         Omitting the name only computes totals, as when verifying final rendered pieces.
+        Serial calls give the tokenizer one text per batch and use the same accounting.
         """
         if isinstance(texts, str):
             raise TypeError("measure_batch requires a sequence of texts")
@@ -153,7 +164,10 @@ class CompositeTotalTokenCounter:
                 continue
             seen.add(id(encoder))
             padding = getattr(encoder, "padding", None)
-            encodings = zip(texts, encoder.encode_batch(texts, add_special_tokens=True), strict=True)
+            if parallel:
+                encodings = zip(texts, encoder.encode_batch(texts, add_special_tokens=True), strict=True)
+            else:
+                encodings = _encode_one_at_a_time(encoder, texts)
             for i, (text, encoding) in enumerate(encodings):
                 size = len(encoding)
                 unpadded = sum(encoding.attention_mask) if padding else size

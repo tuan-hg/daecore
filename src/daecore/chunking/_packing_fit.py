@@ -23,8 +23,9 @@ class Frame:
 
 
 class Fit:
-    def __init__(self, counter: CompositeTotalTokenCounter, limit: int, document: DocumentText):
+    def __init__(self, counter: CompositeTotalTokenCounter, limit: int, document: DocumentText, *, parallel: bool = True):
         self.counter = counter
+        self.parallel = parallel
         self.name = counter.offset_tokenizer
         self.limit = limit
         self.empty = Passage(document, ())
@@ -34,7 +35,7 @@ class Fit:
     def measure(self, texts, *, offset_tokenizer=None, search=False):
         """Charge prefix search by input characters. All encodes observe the file deadline."""
         charge(work=sum(map(len, texts)) + len(texts) if search else 0)
-        result = self.counter.measure_batch(texts, offset_tokenizer=offset_tokenizer)
+        result = self.counter.measure_batch(texts, offset_tokenizer=offset_tokenizer, parallel=self.parallel)
         charge()
         return result
 
