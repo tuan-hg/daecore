@@ -17,18 +17,25 @@ from tests._helpers.processes import kill_process_tree
 from tests.e2e._drill_harness import drill_env
 
 
-@contextmanager
 def _model_free_service(home):
+    return _source_service(home, models=None)
+
+
+@contextmanager
+def _source_service(home, *, models):
     env = drill_env(home, starts_service=True)
     env['PYTHONPATH'] = str(Path(__file__).resolve().parents[3]) + os.pathsep + env['PYTHONPATH']
     port = env['DAECORE_DAEMON_PORT']
-    (home / 'memory').mkdir()
+    command = [sys.executable, str(Path(__file__).with_name('_service.py'))]
+    if models is not None:
+        env.update(DAECORE_MODELS_HOME=str(models), DAECORE_MODELS_READ_ONLY='1')
+        command = [sys.executable, '-m', 'daecore.cli']
+    (home / 'memory').mkdir(exist_ok=True)
     (home / 'daecore.toml').write_text('schema_version = 2\n', encoding='utf-8')
     path = home / 'daemon.pid'
     with (home.parent / 'serve.log').open('w+b') as log:
         service = subprocess.Popen(
-            [sys.executable, str(Path(__file__).with_name('_service.py')), 'serve',
-             '--host', '127.0.0.1', '--port', port],
+            [*command, 'serve', '--host', '127.0.0.1', '--port', port],
             env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL,
         )
         try:

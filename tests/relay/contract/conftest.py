@@ -13,6 +13,8 @@ from tests.relay.contract._process import Relay
 
 
 def pytest_addoption(parser):
+    parser.addoption('--relay-models', metavar='DIR', help='Prepared models for the explicit quiet search drill.')
+    parser.addoption('--relay-previous', metavar='PATH', help='Trusted older Python relay for the quiet search drill.')
     parser.addoption(
         '--relay-executable', metavar='PATH',
         help='Also exercise this trusted, absolute relay executable or standalone Python script.',
@@ -47,6 +49,17 @@ def pytest_generate_tests(metafunc):
     if 'relay' in metafunc.fixturenames:
         commands = _commands(metafunc.config)
         metafunc.parametrize('relay', list(commands.values()), ids=list(commands), indirect=True)
+
+
+@pytest.fixture
+def quiet_inputs(pytestconfig):
+    models = Path(pytestconfig.getoption('--relay-models') or '')
+    previous = Path(pytestconfig.getoption('--relay-previous') or '')
+    if not models.is_absolute() or not models.is_dir():
+        raise pytest.UsageError('The quiet drill requires --relay-models with an absolute models directory')
+    if not previous.is_absolute() or not previous.is_file() or previous.suffix != '.py' or previous.samefile(RELAY_FILE):
+        raise pytest.UsageError('The quiet drill requires --relay-previous with a trusted older Python script')
+    return models, _command(previous)
 
 
 @pytest.fixture

@@ -51,6 +51,24 @@ machine. The sampled launch peak includes observed child processes and can
 miss short peaks. Linux proportional memory divides shared pages among their
 users. Private memory alone can drop when a second process shares code pages.
 
+## Check a quiet connection
+
+Run the following drill separately on a machine with prepared CPU models.
+Use a trusted Python relay from an earlier release for the third connection.
+All three paths must be absolute. The service opens the model directory
+read-only. Run one model service at a time.
+
+```text
+python -m pytest tests/relay/contract/quiet.py --relay-executable=PATH --relay-previous=SCRIPT --relay-models=DIR
+```
+
+The drill creates a temporary home and a synthetic Codex memory file.
+It checks that three processes each hold one lease and find the same
+memory with both models ready. It then closes both Python connections
+and leaves the candidate alone for 65 seconds. A file edit must trigger
+automatic sync before the next search. The service must release the last
+lease and shut down after the candidate closes.
+
 ## How the connection works
 
 - At build time, `contract.py` takes wire constants and a ticket test vector
@@ -68,6 +86,10 @@ users. Private memory alone can drop when a second process shares code pages.
   ticket. Its health check, challenge and request can share one pinned TLS
   connection. A peer that asks to close between steps gets a new pinned
   connection. A lost reply never authorizes a second tool execution.
+- Each connection uses a private random key when it asks for a conversation
+  lease. If an answer goes missing, a fresh authenticated request can recover
+  that same lease until it expires or the relay releases it. Earlier relays
+  that omit the key can still connect.
 - The service retains responsibility for permissions, workspace selection,
   tool effects and model calls. A passing comparison covers the tested
   connection behavior. Installed host, packaging, update and recovery
