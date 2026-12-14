@@ -9,6 +9,7 @@ from daecore.memory.canonical.errors import MemoryQueryChanged
 from daecore.retrieval.contracts import RetrievalRequest
 from daecore.retrieval.searcher import RetrievalStateChanged
 from daecore.server.lifecycle import ServingWarming, get_context
+from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.storage.database import ReadPoolRetired
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 from tests._helpers.evidence_ids import corp_ref, doc_ref, mem_ref
@@ -16,6 +17,11 @@ from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.memory_store import store_config
 from tests._helpers.recall_packet import with_recording_dates
 from tests._helpers.search_membership import memory_store_stub
+
+
+def _pin_workspace(monkeypatch):
+    monkeypatch.setattr('daecore.server.reads.execution.resolve_workspace_selection',
+                        lambda *_args, **_kwargs: CorpusWorkspaceSelection.pinned('test'))
 
 
 def _config():
@@ -42,8 +48,7 @@ def test_ranking_describes_the_operation_after_scored_memory_is_filtered(monkeyp
     monkeypatch.setattr(get_context(), 'config', _config)
     monkeypatch.setattr(get_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
     monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
-    monkeypatch.setattr(read_execution, 'resolve_workspace_selection',
-                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    _pin_workspace(monkeypatch)
     monkeypatch.setattr(read_execution, 'search_channels', lambda *_a, **_kw: (
         results, [], {'filtered-memory': {'fused_rank': 1}} if served else {},
     ))
@@ -69,8 +74,7 @@ def _search_ranked(monkeypatch, results):
     monkeypatch.setattr(get_context(), 'config', _config)
     monkeypatch.setattr(get_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
     monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
-    monkeypatch.setattr(read_execution, 'resolve_workspace_selection',
-                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    _pin_workspace(monkeypatch)
     monkeypatch.setattr(read_execution, 'search_channels', lambda *_a, **_kw: (results, [], {}))
     monkeypatch.setattr('daecore.retrieval.context_composer.prepare_memory_context',
                         lambda *_a, **_kw: {'items': [], 'ranking_pipeline': 'memory_hybrid'})
@@ -204,8 +208,7 @@ def test_index_failure_keeps_pending_write_without_a_store_scan(
         record = store.remember('quoralis acknowledged pending evidence').record
         monkeypatch.setattr(get_context(), 'config', _config)
         monkeypatch.setattr(get_context(), 'memory_store', lambda: store)
-        monkeypatch.setattr('daecore.server.reads.execution.resolve_workspace_selection',
-                            lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+        _pin_workspace(monkeypatch)
 
         def broken_index(*args, **kwargs):
             raise RuntimeError('no verified generation')
@@ -253,8 +256,7 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
     monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration', lambda _binding: calibration)
     monkeypatch.setattr(get_context(), 'config', _config)
     monkeypatch.setattr(get_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
-    monkeypatch.setattr(read_execution, 'resolve_workspace_selection',
-                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    _pin_workspace(monkeypatch)
     monkeypatch.setattr(read_execution, 'search_channels', lambda *_a, **_kw: (results, [], {}))
     monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
     monkeypatch.setattr('daecore.retrieval.context_composer.prepare_memory_context', lambda *_a, **_kw: {
@@ -296,10 +298,7 @@ def test_corpus_search_returns_an_empty_degraded_lane_without_an_index(
     from daecore.server.reads import execution as read_execution
 
     monkeypatch.setattr(get_context(), 'config', _config)
-    monkeypatch.setattr(
-        'daecore.server.reads.execution.resolve_workspace_selection',
-        lambda *_args, **_kwargs: SimpleNamespace(state='pinned', workspace_ids=('test',)),
-    )
+    _pin_workspace(monkeypatch)
     monkeypatch.setattr(
         'daecore.server.reads.execution.search_channels',
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
@@ -371,10 +370,7 @@ def test_search_binds_ranking_to_the_generation_that_served(monkeypatch) -> None
     )
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setattr(get_context(), 'config', _config)
-    monkeypatch.setattr(
-        'daecore.server.reads.execution.resolve_workspace_selection',
-        lambda *_args, **_kwargs: SimpleNamespace(state='pinned', workspace_ids=('test',)),
-    )
+    _pin_workspace(monkeypatch)
     monkeypatch.setattr(
         'daecore.server.reads.execution.search_channels',
         lambda *_args, **_kwargs: (results, None, {}),
@@ -408,10 +404,7 @@ def test_reranker_failure_marks_each_attempted_ranking_channel(monkeypatch) -> N
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setattr(get_context(), 'config', _config)
     monkeypatch.setattr(get_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
-    monkeypatch.setattr(
-        'daecore.server.reads.execution.resolve_workspace_selection',
-        lambda *_args, **_kwargs: SimpleNamespace(state='pinned', workspace_ids=('test',)),
-    )
+    _pin_workspace(monkeypatch)
     monkeypatch.setattr(
         'daecore.server.reads.execution.search_channels',
         lambda *_args, **_kwargs: (results, [], {}),
@@ -457,8 +450,7 @@ def test_recall_limit_notice_survives_service_wire_and_packet_without_degradatio
          'fused_rank': i + 1} for i in range(total)
     ], calibration_binding=binding)
     monkeypatch.setattr(get_context(), 'config', _config)
-    monkeypatch.setattr(read_execution, 'resolve_workspace_selection',
-                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    _pin_workspace(monkeypatch)
     monkeypatch.setattr(read_execution, 'search_channels', lambda *_a, **_kw: (results, None, {}))
     monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
     monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration', lambda _binding: calibration)
@@ -499,8 +491,7 @@ def test_gpu_embedding_failure_preserves_lexical_evidence_and_its_actual_cause(m
 
     monkeypatch.setattr(get_context(), 'config', _config)
     monkeypatch.setattr(get_context(), 'embed', failed_embedding)
-    monkeypatch.setattr(read_execution, 'resolve_workspace_selection',
-                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    _pin_workspace(monkeypatch)
     monkeypatch.setattr(read_execution, 'search_channels', lexical_search)
     execution = read_execution.execute_search(RetrievalRequest.search('query', id_prefix=['corp_']))
     response = execution.response
@@ -529,8 +520,7 @@ def test_gpu_failure_without_a_safe_search_path_is_a_typed_refusal(monkeypatch):
         raise AcceleratorError('gpu_queue_timeout', provider='WebGpuExecutionProvider', operation='search admission')
 
     monkeypatch.setattr(get_context(), 'config', _config)
-    monkeypatch.setattr(read_execution, 'resolve_workspace_selection',
-                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    _pin_workspace(monkeypatch)
     monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
     monkeypatch.setattr(read_execution, 'search_channels', unavailable)
     response = read_execution.execute_search(RetrievalRequest.search('query', id_prefix=['corp_'])).response
@@ -556,8 +546,7 @@ def test_a_query_a_ranking_model_cannot_read_whole_is_refused_not_cut(monkeypatc
         raise QueryWindowExceeded(model='reranker', tokens=160, limit=128)
 
     monkeypatch.setattr(get_context(), 'config', _config)
-    monkeypatch.setattr(read_execution, 'resolve_workspace_selection',
-                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    _pin_workspace(monkeypatch)
     monkeypatch.setattr(get_context(), 'embed', embed)
     monkeypatch.setattr(read_execution, 'search_channels', channels)
     response = read_execution.execute_search(RetrievalRequest.search(' '.join(['word'] * 150))).response
@@ -577,8 +566,7 @@ def test_a_long_question_written_without_spaces_is_measured_in_characters(monkey
         raise QueryWindowExceeded(model='embedder', tokens=300, limit=128)
 
     monkeypatch.setattr(get_context(), 'config', _config)
-    monkeypatch.setattr(read_execution, 'resolve_workspace_selection',
-                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    _pin_workspace(monkeypatch)
     monkeypatch.setattr(get_context(), 'embed', embed)
     question = 'Daecore の' + '設計について説明してください' * 15
     response = read_execution.execute_search(RetrievalRequest.search(question)).response
@@ -601,8 +589,7 @@ def _search_context(monkeypatch, channels):
     monkeypatch.setattr(get_context(), 'config', _config)
     monkeypatch.setattr(get_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
     monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
-    monkeypatch.setattr(read_execution, 'resolve_workspace_selection',
-                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    _pin_workspace(monkeypatch)
     monkeypatch.setattr(read_execution, 'search_channels', channels)
     return read_execution
 
