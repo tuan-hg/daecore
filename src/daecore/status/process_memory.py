@@ -108,6 +108,7 @@ def _connections() -> tuple[list, bool]:
 
     from daecore.paths import relay_script_path
     from daecore.relay_support.processes import RELAY_IMAGE
+    from daecore.subprocesses import WINDOWS_RELAY_LOADER
 
     script = os.path.normcase(os.path.abspath(relay_script_path()))
     found = []
@@ -125,7 +126,9 @@ def _connections() -> tuple[list, bool]:
                 inspected = False
             continue
         # A script mentioned as data (e.g. by a test or editor) is not a relay.
-        if arguments and arguments[0] == '-I':
+        if tuple(arguments[:-1]) == WINDOWS_RELAY_LOADER:
+            arguments = arguments[-1:]
+        elif arguments and arguments[0] == '-I':
             arguments = arguments[1:]
         if arguments and os.path.isabs(arguments[0]) and os.path.normcase(os.path.abspath(arguments[0])) == script:
             found.append(process)

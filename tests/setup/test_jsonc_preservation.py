@@ -7,6 +7,15 @@ import pytest
 from daecore.setup.merge import jsonc
 
 
+def test_replacing_launch_arguments_keeps_the_surrounding_indent_and_comments():
+    source = '{\n  // keep\n  "server": {\n    "args": [\n      "relay.py"\n    ]\n  }\n}\n'
+    wanted = jsonc.loads(source)
+    wanted['server']['args'] = ['-I', '-c', 'loader', 'relay.py']
+    refreshed = jsonc.rewrite(source, wanted)
+    assert refreshed == source.replace('"relay.py"', '"-I",\n      "-c",\n      "loader",\n      "relay.py"')
+    assert jsonc.rewrite(refreshed, jsonc.loads(source)) == source
+
+
 def test_jsonc_edits_keep_unrelated_text_and_comments():
     source = '{\n // model preference\n "model" : "example/model",\n "mcp": { /* other server */ "other": {"command": ["keep"]}, },\n}\n'
     wanted = jsonc.loads(source)

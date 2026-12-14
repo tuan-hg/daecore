@@ -1,6 +1,7 @@
 """What setup writes into a host configuration, and what it must leave alone."""
 from __future__ import annotations
 
+import os
 import tomllib
 from pathlib import Path
 
@@ -41,6 +42,9 @@ def host_mcp_command(drive) -> tuple[tuple[str, ...], dict[str, str]] | None:
 
 def _codex_host_readback(drive: runner.Runner) -> tuple[bool, dict[str, bool]]:
     """Read the isolated host files the install claims it converged."""
+    from daecore.relay_support.processes import RELAY_IMAGE
+    from daecore.subprocesses import WINDOWS_RELAY_LOADER
+
     config_path = drive.box.profile / "codex" / "config.toml"
     agents_path = drive.box.profile / "codex" / "AGENTS.md"
     server = _codex_mcp_server(drive)
@@ -63,8 +67,13 @@ def _codex_host_readback(drive: runner.Runner) -> tuple[bool, dict[str, bool]]:
         relay_transport_matches = bool(
             Path(str(command)).is_file()
             and isinstance(args, list)
-            and len(args) == 1
-            and Path(str(args[0])).resolve(strict=False)
+            # Predecessors and installations without a verified Windows image
+            # still run the script directly. Accept no other inline program.
+            and (len(args) == 1 or (
+                os.name == 'nt' and Path(str(command)).name.casefold() == RELAY_IMAGE
+                and tuple(args[:-1]) == WINDOWS_RELAY_LOADER
+            ))
+            and Path(str(args[-1])).resolve(strict=False)
             == relay.resolve(strict=False)
             and relay.is_file()
         )

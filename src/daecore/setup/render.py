@@ -210,7 +210,12 @@ def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
         base_python = _mcp_python_executable(base_python or python_executable)
     if relay is not None and base_python is not None:
         image = processes.named_interpreter(Path(base_python), relay=True)
-        return str(image), [str(relay_script_path())]
+        args = [str(relay_script_path())]
+        if sys.platform == 'win32' and image != Path(base_python):
+            from daecore.subprocesses import WINDOWS_RELAY_LOADER
+
+            args = [*WINDOWS_RELAY_LOADER, *args]
+        return str(image), args
 
     command = _console_script('daecore-mcp')
     if command:

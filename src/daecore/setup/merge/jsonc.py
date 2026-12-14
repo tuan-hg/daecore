@@ -124,6 +124,10 @@ def rewrite(text: str, value: object) -> str:
     def encode(item):
         return json.dumps(item, ensure_ascii=False, indent=2, allow_nan=False)
 
+    def line_indent(start):
+        line_start = text.rfind('\n', 0, start) + 1
+        return re.match(r'[ \t]*', text[line_start:start]).group()
+
     def own_lines_start(start, end):
         """The line break before an item alone on its lines, else ``start``.
 
@@ -153,8 +157,7 @@ def rewrite(text: str, value: object) -> str:
         # Insert after the last content: user comments stay above the new
         # items, and an existing line break still leads to the delimiter.
         at = len(text[:node.end - 1].rstrip())
-        line_start = text.rfind('\n', 0, node.start) + 1
-        indent = re.match(r'[ \t]*', text[line_start:]).group() + '  '
+        indent = line_indent(node.start) + '  '
         if last is not None and last[3] is None:
             end = last[2].end
             edits.append((end, end, ','))
@@ -195,7 +198,8 @@ def rewrite(text: str, value: object) -> str:
                     # A changed owned array is replaced as one value. Arrays
                     # shared with the user only use append/delete operations.
                     edits[:] = [edit for edit in edits if not node.start <= edit[0] < node.end]
-                    edits.append((node.start, node.end, encode(new)))
+                    replacement = encode(new).replace('\n', '\n' + line_indent(node.start))
+                    edits.append((node.start, node.end, replacement))
                     break
             else:
                 splice(node, deleted, added)

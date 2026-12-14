@@ -13,6 +13,13 @@ from pathlib import Path
 from daecore import file_probe, runtime_use
 from daecore.relay_support.environment import child_environment
 
+# Loading the large, standalone relay through runpy leaves much less private
+# memory resident on Windows. Keep the path out of the code, preserve script
+# argv and isolate imports from the host's working directory and PYTHONPATH.
+WINDOWS_RELAY_LOADER = (
+    '-I', '-c', "import runpy, sys; del sys.argv[0]; runpy.run_path(sys.argv[0], run_name='__main__')",
+)
+
 FAILURE_LOGS_KEPT = 5
 _MAX_FAILURE_LOGS = 4096
 _FAILURE_CENSUS_SECONDS = 2.0

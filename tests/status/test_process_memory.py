@@ -16,7 +16,7 @@ from daecore.lifecycle_gate import lifecycle_control_dir
 from daecore.paths import relay_script_path
 from daecore.relay_support import processes
 from daecore.status.process_memory import measure_process_memory
-from daecore.subprocesses import no_window_kwargs
+from daecore.subprocesses import WINDOWS_RELAY_LOADER, no_window_kwargs
 from tests._helpers.processes import correct_wall_clock, publish_service
 
 
@@ -41,7 +41,8 @@ def _others_private_memory_readable(pid) -> bool:
     return True
 
 
-def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start(tmp_path):
+@pytest.mark.parametrize('loader', [('-I',), WINDOWS_RELAY_LOADER], ids=['script', 'runpy'])
+def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start(tmp_path, loader):
     script = relay_script_path()
     script.parent.mkdir(parents=True)
     script.write_text('import time\ntime.sleep(60)\n', encoding='utf-8')
@@ -53,7 +54,7 @@ def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start
                                          **no_window_kwargs()))
         children.append(subprocess.Popen([interpreter, '-I', '-c', 'import time; time.sleep(60)', str(script)],
                                          **no_window_kwargs()))
-        children.append(subprocess.Popen([interpreter, '-I', str(script)], **no_window_kwargs()))
+        children.append(subprocess.Popen([interpreter, *loader, str(script)], **no_window_kwargs()))
         _started(children[-1].pid, script)
         # Where the system refuses, status reports another process's private memory as unknown, never as zero.
         readable = _others_private_memory_readable(children[-1].pid)
@@ -153,9 +154,17 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
     with monkeypatch.context() as patch:
         named = Fake(7, processes.RELAY_IMAGE, cmdline=[processes.RELAY_IMAGE, str(relay_script_path())])
         unrelated = Fake(8, processes.RELAY_IMAGE, cmdline=[processes.RELAY_IMAGE, 'other.py'])
-        patch.setattr(psutil, 'process_iter', lambda attrs=None: [named, unrelated, relay])
+        command = [processes.RELAY_IMAGE, *WINDOWS_RELAY_LOADER, str(relay_script_path())]
+        loaded = Fake(9, processes.RELAY_IMAGE, cmdline=command)
+        extra = Fake(10, processes.RELAY_IMAGE, cmdline=[*command, 'extra'])
+        other = Fake(11, processes.RELAY_IMAGE, cmdline=[*command[:-1], str(tmp_path / 'mcp_relay.py')])
+        patch.setattr(psutil, 'process_iter', lambda attrs=None: [named, unrelated, relay, extra, other])
         both = measure_process_memory(1, tmp_path)
         assert both['connections']['processes'] == 2 and both['total']['private_bytes'] == 14 << 20
+        with monkeypatch.context() as mixed:
+            mixed.setattr(psutil, 'process_iter', lambda attrs=None: [loaded, named, relay, extra, other])
+            total = measure_process_memory(1, tmp_path)
+            assert total['connections']['processes'] == 3 and total['total']['private_bytes'] == 23 << 20
 
         def denied():
             raise psutil.AccessDenied()

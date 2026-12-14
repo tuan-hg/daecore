@@ -39,6 +39,35 @@ def test_no_host_configuration_launches_from_the_home(wired, tmp_path, host, _se
     assert inspection.targets and inspection.entries_inside_home == ()
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows named relay')
+@pytest.mark.parametrize('host', HOST_KEYS)
+def test_refresh_switches_to_the_named_windows_loader_and_back(
+    wired, tmp_path, host, _setup_operation, monkeypatch, relay_renderer,
+):
+    from daecore.relay_support.processes import RELAY_IMAGE
+    from daecore.setup.record import read_record
+
+    _wire(host, tmp_path, monkeypatch)
+    original = {}
+    for target in read_record():
+        path = target.target_path
+        if path.is_file() and b'mcp_relay.py' in (data := path.read_bytes()):
+            original[path] = data
+    assert original and all(b'runpy' not in data for data in original.values())
+    alias = relay_renderer.with_name(RELAY_IMAGE)
+    alias.hardlink_to(relay_renderer)
+    assert run_host_setup(['--host', host, '--check']) == 1
+    assert all(path.read_bytes() == data for path, data in original.items())
+    assert run_host_setup(['--host', host, '--refresh-templates', '--yes']) == 0
+    assert run_host_setup(['--host', host, '--check']) == 0
+    for path in original:
+        data = path.read_bytes()
+        assert RELAY_IMAGE.encode() in data and b'runpy.run_path' in data and b'mcp_relay.py' in data
+    alias.unlink()
+    assert run_host_setup(['--host', host, '--refresh-templates', '--yes']) == 0
+    assert all(path.read_bytes() == data for path, data in original.items())
+
+
 def test_doctor_names_an_entry_that_still_launches_from_the_home(wired, tmp_path, monkeypatch):
     """Such an entry stops working when the home moves, and only its author can change a hand edit."""
     from daecore.doctor.session import run_doctor
