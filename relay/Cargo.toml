@@ -5,6 +5,11 @@ edition = "2024"
 publish = false
 license = "Apache-2.0"
 
+[package.metadata.daecore]
+# Relative to this crate. The exporter also supplies Daecore's generated
+# launcher, license and notices from their canonical locations.
+build-inputs = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "build.rs", "contract.py", "bootstrap.py", "src/"]
+
 [dependencies]
 aws-lc-rs = "1.20"
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }

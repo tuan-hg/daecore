@@ -12,27 +12,25 @@ release packages.
 
 ## Build and compare
 
-Use a [development environment](../CONTRIBUTING.md) and the Rust version in
-[`core/rust-toolchain.toml`](../core/rust-toolchain.toml). Run the commands
-from the repository root. On Windows, select the interpreter in PowerShell.
-
-```powershell
-$env:PYTHON_SYS_EXECUTABLE = (Get-Command python.exe).Source
-```
-
-On Linux or macOS, use the absolute path to the development interpreter.
-
-```sh
-export PYTHON_SYS_EXECUTABLE="$(command -v python)"
-```
-
-Check the generated Python relay before building.
+Use a [development environment](../CONTRIBUTING.md) and the Rust toolchain
+in [rust-toolchain.toml](rust-toolchain.toml). From the repository root,
+check the generated launcher, formatting, Clippy, Rust tests and release
+build with one command.
 
 ```text
-python scripts/relay_bundle.py --check
-cargo build --locked --release --manifest-path relay/Cargo.toml
-cargo test --locked --release --manifest-path relay/Cargo.toml
+python scripts/relay_build.py check
 ```
+
+The command runs Cargo inside `relay/` with the selected Python. Relay and
+Core keep independent Cargo manifests, locks, compiler pins and release
+profiles. Keep compiler versions aligned unless a separate compatibility
+review changes the check. A Relay dependency update leaves Core's build
+inputs and release lock alone.
+
+`python scripts/relay_build.py identity` prints a fingerprint of the files
+declared in [Cargo.toml](Cargo.toml), the generated launcher and the
+license and notices. A build also depends on its target, compiler and
+Python environment. The fingerprint alone cannot identify a binary.
 
 Pass the absolute path of the trusted binary to the
 [relay comparison](../docs/development/tests.md#compare-relay-commands).
