@@ -32,7 +32,7 @@ from email.parser import BytesParser
 from pathlib import Path
 from zipfile import ZipFile
 
-from installation_verifier import equivalence, local_index, sandbox
+from installation_verifier import equivalence, local_index, profiles, sandbox
 from installation_verifier.receipt import (
     STATUS_DEGRADED,
     STATUS_FAILED,
@@ -98,18 +98,6 @@ def _last_json_line(stdout: str) -> dict[str, object] | None:
     except (IndexError, TypeError, ValueError):
         return None
     return candidate if isinstance(candidate, dict) else None
-
-# Approved in advance, and only these. Everything else this run measures has no
-# approved limit, and inventing one after seeing the numbers would convert an
-# observation into a gate that cannot fail. Each entry states its own
-# provenance, so a reader of the receipt can judge the limit without resolving
-# a document they may not have.
-APPROVED_THRESHOLDS_MS = {
-    'recall_warm': (
-        3000.0,
-        'canonical recall p95 ceiling, project evaluation reference target',
-    ),
-}
 
 
 @dataclass
@@ -1082,9 +1070,7 @@ class Runner:
             else:
                 failures += 1
                 last_failure = outcome.receipt_evidence()['output_sha256']
-        threshold, source = APPROVED_THRESHOLDS_MS.get(
-            name, (None, 'no approved limit; measurement is open')
-        )
+        threshold, source = profiles.measurement_limit(name)
         row = self.receipt.measure(
             name=name,
             unit='ms',
@@ -1133,9 +1119,7 @@ class Runner:
         notes: str = '',
     ) -> dict:
         """Bank one already-observed call, including its correctness verdict."""
-        threshold, source = APPROVED_THRESHOLDS_MS.get(
-            name, (None, 'no approved limit; measurement is open')
-        )
+        threshold, source = profiles.measurement_limit(name)
         samples = [outcome.duration_ms] if outcome.ok and valid else []
         row = self.receipt.measure(
             name=name,
@@ -1227,7 +1211,6 @@ def workspace_seed(workspace: Path) -> None:
 
 
 __all__ = [
-    'APPROVED_THRESHOLDS_MS',
     'Outcome',
     'Runner',
     'directory_bytes',

@@ -12,6 +12,8 @@ import zipfile
 
 import pytest
 import release_run
+from installation_verifier import profiles
+from installation_verifier.receipt import Receipt, Step
 from release_run import API, ReleaseRunError
 
 REPO = 'owner/daecore'
@@ -156,12 +158,21 @@ def installed_profiles(tmp_path):
         core = cores / filename
         core.write_bytes(filename.encode())
         dependency = {'name': 'daecore-core', 'wheel': filename, 'sha256': _sha(core.read_bytes())}
-        receipt = {'schema': 'daecore.installation-verification.v1', 'profile': 'release', 'verdict': 'passed',
-                   'artifact': dict(artifact, candidate_dependency_wheels=[dependency]),
-                   'host': {'system': system}, 'scenario_coverage': {'complete': True}}
         folder = receipts / f'release-profile-receipt-{runner}'
         folder.mkdir(parents=True)
-        (folder / 'release-receipt.json').write_bytes(json.dumps(receipt).encode())
+        profile = profiles.resolve('release')
+        required = profile.required_scenarios(crash_at=None, accelerator='cpu',
+                                              macos_keychain=system == 'Darwin', linux_keyring=system == 'Linux')
+        book = Receipt(path=folder / 'release-receipt.json', profile='release', required_scenarios=required,
+                       roles={}, run_id=runner, started_at='2026-12-01T10:00:00Z', path_is_unique=True)
+        book.payload['host']['system'] = system
+        book.artifact(**artifact, candidate_dependency_wheels=[dependency], requested_accelerator='cpu')
+        for name in (*required, 'sandbox_removed'):
+            book.step(Step(name=name, status='passed'))
+        for name in profile.measurements:
+            book.measure(name=name, samples=[1.0, 2.0], unit='ms', cost_class='warm',
+                         threshold=3000 if name == 'recall_warm' else None, threshold_source='test')
+        assert book.finish(finished_at='2026-12-01T10:00:01Z') == 'passed'
     return receipts, dist, cores
 
 
@@ -181,6 +192,79 @@ def test_the_tag_requires_the_exact_files_all_installed_profiles_passed(installe
     extra.unlink()
     (dist / 'extra.whl').touch()
     with pytest.raises(ReleaseRunError, match='distributions'):
+        release_run.verify_profiles(receipts, SHA, dist, cores)
+
+
+@pytest.mark.parametrize(('runner', 'omitted'), [
+    ('windows-latest', 'unauthenticated_routes_refused'),
+    ('macos-latest', 'macos_keychain_restored'),
+    ('ubuntu-latest', 'linux_keyring_roundtrip'),
+])
+def test_the_receipt_cannot_choose_its_own_release_obligations(installed_profiles, runner, omitted):
+    receipts, dist, cores = installed_profiles
+    path = receipts / f'release-profile-receipt-{runner}' / 'release-receipt.json'
+    doc = json.loads(path.read_bytes())
+    doc['required_scenarios'].remove(omitted)
+    doc['scenario_coverage']['satisfied'].remove(omitted)
+    doc['steps'] = [row for row in doc['steps'] if row['name'] != omitted]
+    path.write_text(json.dumps(doc), encoding='utf-8')
+    with pytest.raises(ReleaseRunError, match=runner):
+        release_run.verify_profiles(receipts, SHA, dist, cores)
+
+
+def test_a_passing_summary_cannot_hide_missing_or_conflicting_evidence(installed_profiles):
+    receipts, dist, cores = installed_profiles
+    path = receipts / 'release-profile-receipt-windows-latest' / 'release-receipt.json'
+    doc = json.loads(path.read_bytes())
+    steps = doc['steps']
+    failed = dict(steps[0], status='failed')
+    coverage = doc['scenario_coverage']
+    for change in (
+        {'steps': []}, {'steps': steps[1:]}, {'steps': [None]},
+        {'steps': [failed, *steps]}, {'steps': [*steps, failed]},
+        {'steps': [*steps, {'name': 'extra', 'status': 'not_run'}]},
+        {'scenario_coverage': {'complete': True}},
+        {'scenario_coverage': dict(coverage, complete=1)},
+        {'scenario_coverage': dict(coverage, missing=[steps[0]['name']])},
+        {'scenario_coverage': dict(coverage, satisfied=coverage['satisfied'][1:])},
+        {'finished_at': None}, {'leaked_operator_paths': ['<operator_home>']},
+        {'open_claims': [{'status': 'undriven'}]},
+        {'measurements': []}, {'measurements': doc['measurements'][1:]},
+        {'measurements': [*doc['measurements'], doc['measurements'][0]]},
+        {'artifact': dict(doc['artifact'], requested_accelerator='metal')},
+        {'artifact': dict(doc['artifact'], update_crash_boundary='during-update')},
+    ):
+        path.write_text(json.dumps({**doc, **change}), encoding='utf-8')
+        with pytest.raises(ReleaseRunError, match='windows-latest'):
+            release_run.verify_profiles(receipts, SHA, dist, cores)
+
+
+def test_the_tag_rechecks_the_samples_behind_a_passing_measurement(installed_profiles):
+    receipts, dist, cores = installed_profiles
+    path = receipts / 'release-profile-receipt-ubuntu-latest' / 'release-receipt.json'
+    doc = json.loads(path.read_bytes())
+    row = next(m for m in doc['measurements'] if m['name'] == 'recall_warm')
+    original = row.copy()
+    for change in (
+        {'raw': [1, 4000]}, {'raw': [True, 2]}, {'raw': []}, {'samples': 1}, {'samples': 2.0},
+        {'raw': [float('inf'), 2]}, {'unit': 's'}, {'min': True}, {'raw': None},
+        {'p95': 3}, {'verdict': 'failed'}, {'threshold': None, 'verdict': 'open'},
+        {'raw': [1, 4000], 'p95': 4000, 'p99': 4000, 'max': 4000},
+    ):
+        row.update({**original, **change})
+        path.write_text(json.dumps(doc), encoding='utf-8')
+        with pytest.raises(ReleaseRunError, match='ubuntu-latest'):
+            release_run.verify_profiles(receipts, SHA, dist, cores)
+
+
+def test_a_second_json_field_cannot_hide_failed_evidence(installed_profiles):
+    receipts, dist, cores = installed_profiles
+    path = receipts / 'release-profile-receipt-macos-latest' / 'release-receipt.json'
+    original = path.read_text(encoding='utf-8')
+    contradictory = original.replace('"status": "passed"', '"status": "failed", "status": "passed"', 1)
+    assert contradictory != original
+    path.write_text(contradictory, encoding='utf-8')
+    with pytest.raises(ReleaseRunError, match='macos-latest.*duplicate'):
         release_run.verify_profiles(receipts, SHA, dist, cores)
 
 

@@ -325,8 +325,12 @@ On `main`, CI runs this profile on Windows x64, macOS on Apple silicon and
 Linux x64 when the commit uses the released core. Each machine installs the
 same package with its own core wheel. Before uploading to TestPyPI, the release
 workflow compares the tagged wheel, source archive and each platform's core
-against the files that passed for that commit. [Releasing](releasing.md) has
-the steps.
+against the files that passed for that commit. It also checks each receipt
+against the scenarios required on that platform, including the macOS
+keychain and Linux keyring checks. Every recorded step must pass. The
+workflow recalculates the timing summaries from the samples and applies
+the same approved limits as the verifier. A measurement without a limit
+still needs samples. [Releasing](releasing.md) has the steps.
 
 The `isolated_update_preserves_runtime_and_memory` receipt step runs plain
 `daecore update` against a local index containing only the candidate wheel. uv

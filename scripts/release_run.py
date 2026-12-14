@@ -43,6 +43,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from installation_verifier.release_evidence import read_release_receipt, verify_release_evidence
+
 ROOT = Path(__file__).resolve().parents[1]
 API = 'https://api.github.com'
 INDEXES = {'pypi': 'https://pypi.org', 'testpypi': 'https://test.pypi.org'}
@@ -197,12 +199,10 @@ def profile_wheel(core_dir: Path, runner: str) -> Path:
 
 def verify_profile(receipt: dict, sha: str, files: dict[str, str], system: str, core: Path) -> None:
     """Bind one receipt to the shared package and this system's released core."""
-    if (not isinstance(receipt, dict) or receipt.get('schema') != 'daecore.installation-verification.v1'
-            or receipt.get('profile') != 'release' or receipt.get('verdict') != 'passed'
-            or not isinstance(receipt.get('host'), dict) or receipt['host'].get('system') != system
-            or not isinstance(receipt.get('scenario_coverage'), dict)
-            or receipt['scenario_coverage'].get('complete') is not True):
-        raise ReleaseRunError('CI did not record a passing installed release profile')
+    try:
+        verify_release_evidence(receipt, system)
+    except ValueError as exc:
+        raise ReleaseRunError(str(exc)) from exc
     artifact = receipt.get('artifact')
     if (not isinstance(artifact, dict) or artifact.get('candidate_source_revision') != sha
             or artifact.get('candidate_source_dirty') is not False):
@@ -231,7 +231,7 @@ def verify_profiles(receipts: Path, sha: str, dist: Path, core_dir: Path) -> Non
         path = receipts / f'release-profile-receipt-{runner}' / 'release-receipt.json'
         core = profile_wheel(core_dir, runner)
         try:
-            receipt = json.loads(path.read_text(encoding='utf-8'))
+            receipt = read_release_receipt(path)
             verify_profile(receipt, sha, files, system, core)
         except (OSError, ValueError, ReleaseRunError) as exc:
             raise ReleaseRunError(f'{runner} verifier receipt: {exc}') from exc

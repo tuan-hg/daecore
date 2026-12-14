@@ -17,6 +17,8 @@ Modules:
   installed payload comparison;
 * :mod:`~installation_verifier.profiles` — closed quick, update, and release
   obligation sets;
+* :mod:`~installation_verifier.release_evidence` — the release workflow's
+  independent check of recorded steps and measurements;
 * :mod:`~installation_verifier.tooling` — pinned verifier pipx, a bounded
   digest-checked model transfer cache, and local failure diagnostics;
 * :mod:`~installation_verifier.runner` — installed command execution and

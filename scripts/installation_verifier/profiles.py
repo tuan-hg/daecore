@@ -41,6 +41,19 @@ WORKER_RECOVERY_LANES = frozenset({"cuda", "vulkan"})
 #: installer's own removal, and proof that nothing setup installed remains.
 FULL_REMOVAL_SCENARIOS = ("purge_removes_installation", "installer_removes_package", "no_installation_residue")
 
+# Only limits approved before the run can decide its outcome. Both the
+# measuring process and the release reader use this policy.
+APPROVED_THRESHOLDS_MS = {
+    'recall_warm': (
+        3000.0,
+        'canonical recall p95 ceiling, project evaluation reference target',
+    ),
+}
+
+
+def measurement_limit(name: str) -> tuple[float | None, str]:
+    return APPROVED_THRESHOLDS_MS.get(name, (None, 'no approved limit; measurement is open'))
+
 
 @dataclass(frozen=True)
 class Profile:
@@ -249,6 +262,7 @@ def resolve(name: str) -> Profile:
 
 
 __all__ = [
+    "APPROVED_THRESHOLDS_MS",
     "FULL_REMOVAL_SCENARIOS",
     "INTERRUPTED_UPDATE_SCENARIO",
     "MACOS_KEYCHAIN_SCENARIOS",
@@ -259,6 +273,7 @@ __all__ = [
     "UPDATE",
     "Profile",
     "choices",
+    "measurement_limit",
     "names",
     "resolve",
 ]

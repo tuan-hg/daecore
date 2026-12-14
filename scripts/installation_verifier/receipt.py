@@ -219,6 +219,31 @@ class Step:
         return payload
 
 
+def scenario_coverage(required: tuple[str, ...], steps: list[dict]) -> dict:
+    """Count the first attempt at each scenario. Every failure still affects the verdict."""
+    first = {}
+    for step in steps:
+        if step.get('name'):
+            first.setdefault(step['name'], step.get('status'))
+    missing = [name for name in required if name not in first]
+    unsatisfied = [name for name in required if name in first and first[name] != STATUS_PASSED]
+    return {
+        'complete': not missing and not unsatisfied,
+        'satisfied': [name for name in required if first.get(name) == STATUS_PASSED],
+        'missing': missing,
+        'unsatisfied': unsatisfied,
+    }
+
+
+def measurement_verdict(p95: float | None, threshold: float | None) -> str:
+    # An empty row is a gap even when the measurement has no approved limit.
+    if p95 is None:
+        return STATUS_NOT_RUN
+    if threshold is None:
+        return 'open'
+    return STATUS_PASSED if p95 <= threshold else STATUS_FAILED
+
+
 class Receipt:
     """One run's accumulating, atomically-flushed evidence."""
 
@@ -416,17 +441,7 @@ class Receipt:
             'threshold': threshold,
             'threshold_source': threshold_source,
         })
-        if row['p95'] is None:
-            # No successful sample. Tested before the threshold, because an
-            # unjudged empty row would otherwise read `open` — the same word a
-            # clean measurement with no approved limit carries.
-            row['verdict'] = STATUS_NOT_RUN
-        elif threshold is None:
-            row['verdict'] = 'open'
-        else:
-            row['verdict'] = (
-                STATUS_PASSED if row['p95'] <= threshold else STATUS_FAILED
-            )
+        row['verdict'] = measurement_verdict(row['p95'], threshold)
         if notes:
             row['notes'] = notes
         if extra:
@@ -461,28 +476,9 @@ class Receipt:
 
         statuses = {row['status'] for row in self._payload['steps']}
         required = tuple(self._payload.get('required_scenarios') or ())
-        latest_steps = {}
-        for row in self._payload['steps']:
-            if isinstance(row, dict) and row.get('name'):
-                latest_steps.setdefault(row['name'], row)
-        missing = [name for name in required if name not in latest_steps]
-        unsatisfied = [
-            name for name in required
-            if name in latest_steps
-            and latest_steps[name].get('status') != STATUS_PASSED
-        ]
-        satisfied = [
-            name for name in required
-            if name in latest_steps
-            and latest_steps[name].get('status') == STATUS_PASSED
-        ]
-        self._payload['scenario_coverage'] = {
-            'complete': not missing and not unsatisfied,
-            'satisfied': satisfied,
-            'missing': missing,
-            'unsatisfied': unsatisfied,
-        }
-        if missing or unsatisfied:
+        coverage = scenario_coverage(required, self._payload['steps'])
+        self._payload['scenario_coverage'] = coverage
+        if not coverage['complete']:
             statuses.add(STATUS_NOT_RUN)
         # `open` is not a status: an unjudged measurement carries no verdict
         # into the run's own, which is the point of leaving it open. `not_run`
@@ -574,5 +570,7 @@ __all__ = [
     'STATUS_PASSED',
     'Step',
     'distribution',
+    'measurement_verdict',
     'percentile',
+    'scenario_coverage',
 ]

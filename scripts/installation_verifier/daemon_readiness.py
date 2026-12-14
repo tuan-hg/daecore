@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from installation_verifier import (
+    profiles,
     runner,
     sandbox,
 )
@@ -178,12 +179,13 @@ def _bank_recall_cold(drive, *, exact: bool, payload: dict | None) -> dict:
         else []
     )
     first_call = (payload or {}).get("first_call") or "recent_context"
+    threshold, source = profiles.measurement_limit("recall_cold")
     return drive.receipt.measure(
         name="recall_cold",
         unit="ms",
         samples=samples,
-        threshold=None,
-        threshold_source="no approved limit; measurement is open",
+        threshold=threshold,
+        threshold_source=source,
         cost_class="cold-start",
         notes=(
             f"first tools/call ({first_call}) through the installed stdio relay on a "
