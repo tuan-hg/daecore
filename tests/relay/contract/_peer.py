@@ -45,6 +45,7 @@ class Generation:
         self.frames = []
         self.tickets = []
         self.challenges = []
+        self.connections = []
         self.health_pid = os.getpid()
 
     def count(self):
@@ -65,6 +66,7 @@ class Peer:
         self.readiness = None
         self.refuse_bare_discovery = False
         self.drop_renewal = False
+        self.close_after = set()
         self.publish()
 
     @property
@@ -92,6 +94,9 @@ class Peer:
         log = self.home / 'relay.stderr'
         output = log.read_bytes() if log.exists() else b''
         for generation in self.generations:
+            for routes in generation.connections:
+                assert routes.count('/attach/challenge') <= 1
+                assert all(path in {'/health', '/attach/challenge'} for path in routes[:-1])
             assert len(set(generation.challenges)) == len(generation.challenges)
             assert len(set(generation.tickets)) == len(generation.tickets)
             assert generation.token.encode() not in output
@@ -109,6 +114,7 @@ class _Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(WAIT)
         self.generation = self.peer.current
+        self.routes = []
         # The loopback server defers the handshake until the first read.
         if self.generation.context is not None:
             self.connection.context = self.generation.context
@@ -116,14 +122,23 @@ class _Handler(BaseHTTPRequestHandler):
     def reply(self, value, *, status=200, media='application/json'):
         data = value if isinstance(value, bytes) else json.dumps(value).encode()
         self.send_response(status)
+        if self.path in self.peer.close_after:
+            self.send_header('Connection', 'close')
+            self.close_connection = True
         self.send_header('Content-Type', media)
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()
         self.wfile.write(data)
         return True
 
-    def do_GET(self):
+    def record(self):
         self.peer.requests.append(self.path)
+        if not self.routes:
+            self.generation.connections.append(self.routes)
+        self.routes.append(self.path)
+
+    def do_GET(self):
+        self.record()
         if self.generation.token in str(self.headers):
             self.peer.errors.append('raw secret in health request')
         if self.path != '/health' or 'Authorization' in self.headers:
@@ -131,7 +146,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.reply({'pid': self.generation.health_pid, 'drain': {'state': 'running'}, 'version': '1'})
 
     def do_POST(self):
-        self.peer.requests.append(self.path)
+        self.record()
         try:
             self.dispatch()
         except Exception as exc:  # noqa: BLE001 - propagate handler failures to the pytest thread

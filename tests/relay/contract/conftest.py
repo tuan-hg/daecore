@@ -28,11 +28,9 @@ def _command(path: Path) -> list[str]:
     return [sys._base_executable, str(path)]
 
 
-def pytest_generate_tests(metafunc):
-    if 'relay' not in metafunc.fixturenames:
-        return
-    commands = [pytest.param(_command(RELAY_FILE), id='reference')]
-    option = metafunc.config.getoption('--relay-executable')
+def _commands(config):
+    commands = {'reference': _command(RELAY_FILE)}
+    option = config.getoption('--relay-executable')
     if option is not None:
         path = Path(option)
         if not path.is_absolute() or not path.is_file() or path.samefile(RELAY_FILE):
@@ -41,8 +39,22 @@ def pytest_generate_tests(metafunc):
             os.name != 'nt' and path.suffix != '.py' and not os.access(path, os.X_OK)
         ):
             raise pytest.UsageError('--relay-executable requires a runnable binary or Python script')
-        commands.append(pytest.param(_command(path), id='candidate'))
-    metafunc.parametrize('relay', commands, indirect=True)
+        commands['candidate'] = _command(path)
+    return commands
+
+
+def pytest_generate_tests(metafunc):
+    if 'relay' in metafunc.fixturenames:
+        commands = _commands(metafunc.config)
+        metafunc.parametrize('relay', list(commands.values()), ids=list(commands), indirect=True)
+
+
+@pytest.fixture
+def relay_commands(pytestconfig):
+    commands = _commands(pytestconfig)
+    if 'candidate' not in commands:
+        raise pytest.UsageError('The comparison requires --relay-executable')
+    return commands
 
 
 @pytest.fixture
