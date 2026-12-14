@@ -76,8 +76,12 @@ class Relay:
         return env
 
     @contextmanager
-    def connect(self, *, url=None, cwd=None, client=None, exit_code=0, use_pointer=False, command=None):
+    def connect(self, *, url=None, cwd=None, client=None, exit_code=0, use_pointer=False, command=None, broker=False):
         env = self.environment(url)
+        if broker and os.name == 'nt':
+            # A cold start inside a Windows job requires the system broker.
+            # Keep the user's installed Daecore and other PATH entries hidden.
+            env['PATH'] = str(Path(os.environ['SystemRoot']) / 'System32' / 'WindowsPowerShell' / 'v1.0')
         if use_pointer:
             env.pop('DAECORE_HOME')
         if client is not None:

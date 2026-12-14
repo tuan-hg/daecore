@@ -7,6 +7,7 @@ mod wire {
 }
 mod custody;
 mod http;
+mod installation;
 mod launch;
 mod tls;
 

@@ -1,4 +1,4 @@
-"""Opt-in paired benchmark. Invoke explicitly via pytest with -s and --relay-executable."""
+"""Opt-in paired benchmark. Use pytest with -s and --native-relay or --relay-executable."""
 from __future__ import annotations
 
 import json

@@ -60,6 +60,10 @@ contain spaces. Pytest runs the reference and candidate separately against
 the same expectations. The candidate runs with your account's permissions.
 Temporary test homes isolate the data. They provide no sandbox for code.
 
+For the [Rust relay pilot](../../relay/README.md#build-and-compare), use
+`--native-relay=PATH` instead. It supplies the installation arguments the
+pilot requires. Run its portable installation checks separately.
+
 A local HTTPS test server checks credentials, counts deliveries and can
 drop a reply after accepting a write. A successful reply alone would miss
 a duplicate write. A separate test starts a model-free Daecore service,

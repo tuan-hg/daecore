@@ -1,4 +1,4 @@
-//! Source-only pilot. Bind both the interpreter and the generated launcher at build time.
+//! Extract the wire contract and bind the generated launcher by content.
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {

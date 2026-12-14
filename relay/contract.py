@@ -9,17 +9,14 @@ from pathlib import Path
 
 bundle = Path(__file__).resolve().parents[1] / 'src' / 'daecore' / 'relay.py'
 source = bundle.read_bytes()
-code = compile(source, str(bundle), 'exec', dont_inherit=True)
+# The code object's filename travels inside the compressed program. Only
+# __file__ at execution time should name an actual installation.
+code = compile(source, 'mcp_relay.py', 'exec', dont_inherit=True)
 relay = {'__name__': 'relay_contract', '__file__': str(bundle)}
 exec(code, relay)
 packed = importlib.util.MAGIC_NUMBER + zlib.compress(marshal.dumps(code))
 Path(sys.argv[1]).with_name('launcher.bin').write_bytes(packed)
-python = Path(sys._base_executable).absolute()
-if sys.platform == 'win32' and python.with_name('pythonw.exe').is_file():
-    python = python.with_name('pythonw.exe')
 strings = {
-    'PYTHON': str(python),
-    'BUNDLE': str(bundle),
     'DIGEST': hashlib.sha256(source).hexdigest(),
     'PACKED_DIGEST': hashlib.sha256(packed).hexdigest(),
 }
@@ -37,6 +34,7 @@ for key in (
     value = relay[key]
     strings[key.lstrip('_')] = value.decode('ascii') if isinstance(value, bytes) else value
 with Path(sys.argv[1]).open('w', encoding='utf-8', newline='\n') as output:
+    print(f'pub const LAUNCHER_SIZE: u64 = {len(source)};', file=output)
     for key, value in strings.items():
         print(f'pub const {key}: &str = {json.dumps(value, ensure_ascii=False)};', file=output)
     nonce = '0123456789abcdef' * 2

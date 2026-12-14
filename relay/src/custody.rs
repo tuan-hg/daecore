@@ -3,6 +3,16 @@
 use serde_json::Value;
 use std::{fs::File, io::Read, path::Path};
 
+// Installation files have content pins, unlike live service records. Share
+// the no-link directory walk, but permit system Python on Unix. Keep all
+// handles until the child has finished with the files.
+pub fn installation_file(path: &Path) -> Option<(Vec<File>, File)> {
+    if !path.is_absolute() {
+        return None;
+    }
+    platform::installation_file(path)
+}
+
 // The location record can be absent. An alias or unreadable record must
 // never mean "keep using the last home".
 pub fn pointer(path: &Path) -> std::io::Result<File> {
@@ -60,7 +70,7 @@ mod platform {
         m.nlink() == 1 && m.uid() == unsafe { libc::getuid() } && m.mode() & 0o022 == 0
     }
 
-    pub fn open(path: &Path, _: &Value) -> Option<(Vec<File>, File)> {
+    fn anchored(path: &Path, system_allowed: bool) -> Option<(Vec<File>, File)> {
         let uid = unsafe { libc::getuid() };
         let mut held = vec![File::open("/").ok()?];
         for part in path.parent()?.components().skip(1) {
@@ -77,10 +87,25 @@ mod platform {
         }
         let parent = held.last()?;
         let m = parent.metadata().ok()?;
-        if m.uid() != uid || m.mode() & 0o022 != 0 {
+        if (m.uid() != uid && !(system_allowed && m.uid() == 0)) || m.mode() & 0o022 != 0 {
             return None;
         }
         let file = child(parent, path.file_name()?, libc::O_NONBLOCK)?;
+        Some((held, file))
+    }
+    pub fn open(path: &Path, _: &Value) -> Option<(Vec<File>, File)> {
+        anchored(path, false)
+    }
+    pub fn installation_file(path: &Path) -> Option<(Vec<File>, File)> {
+        let (held, file) = anchored(path, true)?;
+        let m = file.metadata().ok()?;
+        if !m.is_file()
+            || m.nlink() != 1
+            || m.mode() & 0o022 != 0
+            || (m.uid() != 0 && m.uid() != unsafe { libc::getuid() })
+        {
+            return None;
+        }
         Some((held, file))
     }
     fn child(parent: &File, name: &std::ffi::OsStr, flags: i32) -> Option<File> {
@@ -129,7 +154,7 @@ mod platform {
             && info.nNumberOfLinks == 1
             && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
     }
-    pub fn open(path: &Path, plan: &Value) -> Option<(Vec<File>, File)> {
+    fn directories(path: &Path) -> Option<Vec<File>> {
         let home = path.parent()?;
         let mut held = vec![];
         for directory in home.ancestors().collect::<Vec<_>>().into_iter().rev() {
@@ -147,6 +172,21 @@ mod platform {
             }
             held.push(file);
         }
+        Some(held)
+    }
+    pub fn installation_file(path: &Path) -> Option<(Vec<File>, File)> {
+        let held = directories(path)?;
+        let file = File::options()
+            .read(true)
+            .share_mode(1)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .ok()?;
+        let m = file.metadata().ok()?;
+        (m.is_file() && single(&file, &m)).then_some((held, file))
+    }
+    pub fn open(path: &Path, plan: &Value) -> Option<(Vec<File>, File)> {
+        let held = directories(path)?;
         let (owner, grants) = security(held.last()?)?;
         let user = plan["owner"].as_str()?;
         let publisher = if owner == user {

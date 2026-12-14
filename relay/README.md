@@ -5,9 +5,10 @@ MCP connection. The [compiled core](../core/README.md) is a Python extension.
 The relay needs its own process so an open chat can stay connected while
 Daecore replaces a runtime.
 
-Setup still writes the Python relay command. The Rust executable is a local
-development build. Keep it out of host configurations and release packages.
-It contains paths to this checkout and the selected Python installation.
+Setup still writes the Python relay command. The Rust pilot can run with
+a different installation on the same platform. Only the test harness
+supplies its launch arguments. Keep it out of host configurations and
+release packages.
 
 ## Build and compare
 
@@ -40,11 +41,19 @@ For example, in PowerShell, run
 
 ```powershell
 $binary = (Resolve-Path relay/target/release/daecore-relay.exe).Path
-python -m pytest tests/relay/contract --relay-executable="$binary"
-python -m pytest tests/relay/contract/measure.py -s --relay-executable="$binary"
+python -m pytest tests/relay/contract --native-relay="$binary"
+python -m pytest tests/relay/contract/portable.py --native-relay="$binary"
+python -m pytest tests/relay/contract/measure.py -s --native-relay="$binary"
 ```
 
-The second command alternates Python and Rust on the same test service. It
+The first test run compares the two commands. The second copies the
+executable into a temporary installation. It exercises the launcher
+publisher, runtime switch and rollback with open connections. A cold start
+reaches a test program that records the arguments the service would receive.
+These tests use temporary runtime layouts. They do not install a release
+or update a live host.
+
+The last command alternates Python and Rust on the same test service. It
 measures launch, tool listing, calls and memory across open pipes. A second
 workload uses a real model-free service. Compare identical cases on a quiet
 machine. The sampled launch peak includes observed child processes and can
@@ -59,7 +68,7 @@ All three paths must be absolute. The service opens the model directory
 read-only. Run one model service at a time.
 
 ```text
-python -m pytest tests/relay/contract/quiet.py --relay-executable=PATH --relay-previous=SCRIPT --relay-models=DIR
+python -m pytest tests/relay/contract/quiet.py --native-relay=PATH --relay-previous=SCRIPT --relay-models=DIR
 ```
 
 The drill creates a temporary home and a synthetic Codex memory file.
@@ -73,8 +82,16 @@ lease and shut down after the candidate closes.
 
 - At build time, `contract.py` takes wire constants and a ticket test vector
   from the generated Python relay. It also compiles that file once for the
-  launch helper. Rebuild after changing the relay, moving the checkout or
-  replacing the interpreter.
+  launch helper. The executable pins the generated script by content.
+  Changing the script requires a matching build. Moving the checkout does
+  not. If Python uses a different bytecode format, the helper compiles
+  the verified source.
+- The test harness supplies the absolute base Python path, its SHA-256
+  digest and the absolute launcher path. These arguments carry the same
+  trust as the host command. Use a trusted Python installation. The digest
+  covers the executable alone. Before each helper runs, Rust checks the
+  paths and the interpreter against the original arguments. A replacement
+  interpreter with different bytes needs an updated command.
 - At startup, the executable gives the helper its own input pipe. The helper
   verifies both the embedded program and the generated file before loading
   code. It resolves the home, workspace switch and endpoint, then exits.

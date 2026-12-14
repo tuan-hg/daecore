@@ -1,53 +1,20 @@
 //! The helper owns location, configuration, repair and process election. Only
 //! Rust holds host stdio. No host frames, credentials or tickets enter argv.
-use crate::{custody, http::hex, wire::*};
+use crate::{custody, http::hex, installation::Installation, wire::*};
 use aws_lc_rs::digest::{SHA256, digest};
 use serde_json::Value;
 use std::{
     env,
-    io::{Read, Write},
+    io::Read,
     net::{TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{Arc, Mutex, RwLock},
     thread,
     time::{Duration, Instant},
 };
 
-fn helper(op: &str, timeout: Duration) -> Option<Value> {
-    let mut command = Command::new(PYTHON);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    let mut child = command
-        .args([
-            "-I",
-            "-S",
-            "-c",
-            include_str!("../bootstrap.py"),
-            BUNDLE,
-            DIGEST,
-            op,
-            &timeout.as_secs_f64().to_string(),
-            PACKED_DIGEST,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .ok()?;
-    let packed = include_bytes!(concat!(env!("OUT_DIR"), "/launcher.bin"));
-    let sent = child.stdin.take()?.write_all(packed);
-    let result = child.wait_with_output().ok()?;
-    if sent.is_err() || !result.status.success() {
-        return None;
-    }
-    serde_json::from_slice(&result.stdout).ok()
-}
-
 pub struct Launch {
+    installation: Installation,
     plan: RwLock<Arc<Value>>,
     starting: Mutex<()>,
     pub explicit: bool,
@@ -92,10 +59,14 @@ fn present(path: &Path) -> bool {
 
 impl Launch {
     pub fn load() -> Option<Self> {
-        let p = helper("plan", Duration::ZERO)?;
+        let Some((installation, p)) = Installation::from_host() else {
+            eprintln!("Daecore could not verify the relay installation. Run daecore doctor.");
+            return None;
+        };
         let duration = |key: &str| Duration::try_from_secs_f64(p[key].as_f64()?.min(86400.)).ok();
         let updating = p["updating"] == true;
         let this = Self {
+            installation,
             explicit: p["explicit"].as_bool()?,
             timeout: duration("timeout")?,
             budget: duration("budget")?,
@@ -123,7 +94,7 @@ impl Launch {
         if let Some(path) = plan["pointer"].as_str()
             && stamp(Path::new(path))? != plan["stamp"]
         {
-            let new = Arc::new(helper("plan", Duration::ZERO)?);
+            let new = Arc::new(self.installation.plan()?);
             *self.plan.write().ok()? = new.clone();
             return Some(new);
         }
@@ -159,7 +130,9 @@ impl Launch {
             return false;
         }
         // The persistent lock's existence alone does not establish ownership.
-        helper("plan", Duration::ZERO).is_none_or(|p| p["updating"] != false)
+        self.installation
+            .plan()
+            .is_none_or(|p| p["updating"] != false)
     }
     pub fn peer(&self) -> Option<Peer> {
         let plan = self.current()?;
@@ -234,7 +207,7 @@ impl Launch {
         let Ok(_guard) = self.starting.try_lock() else {
             return false;
         };
-        helper("start", budget).is_some_and(|v| v == true)
+        self.installation.start(budget)
     }
     pub fn cold(self: &Arc<Self>) {
         if self.explicit || !self.enabled() || self.peer().is_some() && self.alive() {
