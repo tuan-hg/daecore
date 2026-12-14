@@ -54,7 +54,27 @@ def test_counter_identity_ignores_consumer_labels_for_shared_tokenizer(tmp_path)
     assert first.identity == hashlib.sha256(stored_material).hexdigest()
 
 
-def test_consumers_share_one_parse_until_the_bytes_change_or_the_last_owner_leaves(tmp_path):
+@pytest.mark.parametrize('legacy', [False, True], ids=['native', 'without-weakrefs'])
+def test_consumers_share_one_parse_until_the_bytes_change_or_the_last_owner_leaves(tmp_path, monkeypatch, legacy):
+    if legacy:
+        import tokenizers
+
+        # Exercise the 0.22 binding's lifetime on CI's newer wheel. Keep the
+        # real parser, vocabulary and encoding methods behind a slotted owner.
+        class LegacyTokenizer:
+            __slots__ = ('native',)
+
+            @classmethod
+            def from_buffer(cls, raw):
+                instance = cls()
+                instance.native = Tokenizer.from_buffer(raw)
+                return instance
+
+            def __getattr__(self, name):
+                return getattr(self.native, name)
+
+        monkeypatch.setattr(tokenizers, 'Tokenizer', LegacyTokenizer)
+
     path = tmp_path / 'tokenizer.json'
     _word_tokenizer(Whitespace()).save(str(path))
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -66,6 +86,10 @@ def test_consumers_share_one_parse_until_the_bytes_change_or_the_last_owner_leav
     del encoder, parsed
     assert reference() is not None
     assert counter.count_total('a,b') == 3
+    texts = ['a,b', 'café 水', '']
+    parallel = counter.measure_batch(texts, offset_tokenizer='retrieval')
+    assert parallel.totals == (3, 2, 0)
+    assert counter.measure_batch(texts, offset_tokenizer='retrieval', parallel=False) == parallel
     _word_tokenizer(WhitespaceSplit()).save(str(path))
     new, new_digest = load_untruncated_tokenizer(path)
     assert new_digest != digest and new is not reference()

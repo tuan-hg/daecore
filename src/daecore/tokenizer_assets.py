@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import threading
 from pathlib import Path
-from weakref import WeakValueDictionary
+from weakref import WeakValueDictionary, ref
 
 _untruncated_tokenizers = WeakValueDictionary()
 _tokenizer_lock = threading.Lock()
@@ -22,6 +22,14 @@ def load_untruncated_tokenizer(path: Path):
             tokenizer = Tokenizer.from_buffer(raw)
             tokenizer.no_padding()
             tokenizer.no_truncation()
+            try:
+                ref(tokenizer)
+            except TypeError:
+                # The 0.22 evaluation binding cannot be weakly referenced.
+                # Share its Python owner without copying the native vocabulary.
+                from tokenizers.implementations import BaseTokenizer
+
+                tokenizer = BaseTokenizer(tokenizer)
             _untruncated_tokenizers[digest] = tokenizer
     return tokenizer, digest
 

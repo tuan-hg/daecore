@@ -9,6 +9,16 @@ from packaging.requirements import Requirement
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_tokenizers_window_supports_the_evaluation_and_release_bindings() -> None:
+    data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+    runtime = map(Requirement, data['dependency-groups']['runtime'])
+    versions = next(dep.specifier for dep in runtime if dep.name == 'tokenizers')
+    assert '0.22.1' not in versions
+    assert '0.22.2' in versions  # Transformers 4.57.6 in the evaluation environment.
+    assert '0.23.3' in versions
+    assert '1.0.0' not in versions
+
+
 def test_huggingface_hub_window_carries_xet_and_the_evaluation_toolchain() -> None:
     """Model staging downloads through hf_hub_download. The hub range must
     admit the 1.x line and the 0.32+ releases that integrate hf-xet on
