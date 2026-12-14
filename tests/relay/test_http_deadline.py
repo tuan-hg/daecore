@@ -46,6 +46,24 @@ def test_trickling_http_ends_at_one_deadline(monkeypatch, phase):
         assert time.monotonic() - started < .8
 
 
+def test_early_timer_wakeup_cannot_look_like_an_empty_response():
+    import socket
+
+    relay = load_relay()
+    local, peer = socket.socketpair()
+    with local, peer:
+        peer.settimeout(2)
+        attempt = relay.HttpAttempt(time.monotonic() + .1)
+        attempt.active_socket = local
+        # Simulate an early wake without relying on the OS to schedule one.
+        # A reader seeing EOF must already be able to identify the timeout.
+        attempt.timer.interval = 0
+        attempt.timer.run()
+        assert peer.recv(1) == b''
+        with pytest.raises(TimeoutError):
+            attempt.check()
+
+
 def test_completed_http_is_parsed_and_does_not_poison_the_next_connection(monkeypatch):
     relay = load_relay()
 

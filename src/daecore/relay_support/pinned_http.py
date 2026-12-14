@@ -106,7 +106,7 @@ class HttpAttempt:
         self.finished = False
         self.cancelled = False
         self.timer = (None if self.deadline is None else
-                      threading.Timer(max(0., self.deadline - time.monotonic()), self.expire))
+                      threading.Timer(max(0., self.deadline - time.monotonic()), self._expire_at_deadline))
 
     def check(self):
         if self.cancelled:
@@ -117,6 +117,14 @@ class HttpAttempt:
     def cancel(self):
         # Sticky: closing one socket alone would let connection setup try the next address.
         self.cancelled = True
+        self.expire()
+
+    def _expire_at_deadline(self):
+        # On Windows a timer can wake just before the monotonic deadline.
+        # Closing then lets a reader mistake the interrupted body for EOF.
+        remaining = self.deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(remaining)
         self.expire()
 
     def expire(self):
