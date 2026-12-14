@@ -67,6 +67,21 @@ def _registry(**kwargs) -> tuple[AttachmentRegistry, _Clock]:
     return registry, clock
 
 
+def test_one_finished_request_cannot_hide_another_and_expiry_needs_no_poll():
+    registry, clock = _registry()
+    registry.acquire('conversation')
+    registry.begin_request()
+    registry.begin_request()
+    clock.now += 1
+    registry.end_request(content_call=True)
+    assert registry.request_quiet() is None
+    clock.now += 1
+    registry.end_request(content_call=True)
+    assert registry.request_quiet() == (0, True)
+    clock.now += 29
+    assert registry.request_quiet() == (29, False)
+
+
 def test_grace_constant_is_the_product_owned_thirty_seconds():
     # The final-detach grace is a product decision, not configuration; no
     # environment variable or config key may change it.

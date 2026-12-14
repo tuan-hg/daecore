@@ -157,6 +157,98 @@ def test_monitor_loop_without_master_key_is_inert(tmp_path) -> None:
     assert not any(tmp_path.iterdir())
 
 
+def test_managed_backup_waits_through_short_gaps_and_runs_in_a_quiet_conversation(
+    tmp_path, monkeypatch, canonical_store_authority,
+):
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.daemon import attachments
+    from daecore.daemon.quiescence import background_mutation_unit
+    from daecore.daemon_process import services
+    from daecore.storage.meta_store import open_meta_store
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    key = b'd' * 32
+    store = open_meta_store(tmp_path, key)
+    try:
+        store.assurance_ledger().append(
+            AssuranceEventType.DECISION_COMMITTED, {'decision_kind': 'fixture', 'outcome': 'accepted'},
+            correlation_id='scheduled-checkpoint-fixture')
+    finally:
+        store.close()
+
+    now = 0.0
+    registry = attachments.AttachmentRegistry(monotonic=lambda: now, lease_ttl_sec=180)
+    monkeypatch.setattr(attachments, 'get_registry', lambda: registry)
+    lease = registry.acquire('conversation')
+    engine = CanonicalCheckpointEngine(tmp_path, key)
+    # Drive real monitor polls without making the outcome depend on sleep timing.
+    from queue import Queue
+
+    completed = Queue()
+    resume = threading.Event()
+
+    class Polls(threading.Event):
+        def wait(self, timeout=None):
+            completed.put(threading.current_thread())
+            resume.wait()
+            resume.clear()
+            return self.is_set()
+
+    def poll():
+        resume.set()
+        completed.get(timeout=30)
+
+    stop = Polls()
+    services.start_assurance_monitor(home=tmp_path, master_key=key, stop_event=stop)
+    thread = completed.get(timeout=30)
+    try:
+        assert not engine.managed_inventory()
+        now = 40
+        registry.begin_request()
+        now = 85
+        poll()
+        assert not engine.managed_inventory()
+        registry.end_request(content_call=True)
+        now = 100
+        registry.begin_request()
+        assert registry.renew(lease['attachment_id'])
+        registry.end_request()
+        now = 144
+        poll()
+        assert not engine.managed_inventory()
+        now = 145
+        with background_mutation_unit('projection-outbox') as projecting:
+            assert projecting
+            poll()
+            assert not engine.managed_inventory()
+        poll()
+        assert len(engine.managed_inventory()) == 1
+    finally:
+        stop.set()
+        resume.set()
+        thread.join(30)
+        assert not thread.is_alive()
+
+
+def test_busy_sessions_get_the_next_idle_gap_after_five_minutes_and_retries_start_fresh():
+    from daecore.daemon_process.services import _ManagedCheckpointSchedule
+
+    schedule = _ManagedCheckpointSchedule(60, 60, 3600)
+    assert not schedule.quiet_enough(1000, (3, True))
+    assert not schedule.quiet_enough(1299, (1, True))
+    assert not schedule.quiet_enough(1300, None)
+    assert schedule.quiet_enough(1301, (0.2, True))
+    schedule.record_failure(1302)
+    assert not schedule.due(1361)
+    assert schedule.due(1362)
+    assert not schedule.quiet_enough(1362, (3, True))
+    assert schedule.quiet_enough(1363, (10, False))
+    schedule.record_success(1364)
+    assert not schedule.quiet_enough(1424, (5, False))
+    assert schedule.quiet_enough(1429, (10, False))
+
+
 def test_monitor_loop_creates_first_managed_checkpoint_for_governed_state(
     tmp_path,
     monkeypatch,

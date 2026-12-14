@@ -249,6 +249,14 @@ installation's model assets and enabled workspaces.
 
 ## Capturing and checking a checkpoint
 
+When an automatic backup is due, Daecore looks for a quiet period so the
+copy and its checks are less likely to slow a search. It waits for a minute
+without a new session or completed call while a client is connected, or
+10 seconds if all clients have disconnected. After five minutes of waiting,
+the next idle check can start the backup even after a shorter gap.
+An active request still takes priority. This delay does not apply to manual
+backups or checkpoints taken before an update.
+
 The [checkpoint engine](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/engine.py)
 pins participating database snapshots under coordinated access and copies them
 into private working storage so ordinary writers can continue. It checks key

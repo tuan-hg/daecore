@@ -131,6 +131,23 @@ def test_a_get_stream_holds_neither_lifetime_nor_drain(monkeypatch):
     assert observed['drain_in_flight'] == 0
 
 
+def test_new_sessions_and_completed_calls_restart_the_quiet_period(monkeypatch):
+    clock = 1000.0
+    registry = _authenticated_registry(AttachmentRegistry(monotonic=lambda: clock))
+    app = _build_wrapped_app(monkeypatch, {})
+    clock += 80
+    assert _status(_drive(app, 'GET', '/mcp')) == 200
+    assert registry.request_quiet() == (80, False)
+    assert _status(_drive(app, 'POST', '/mcp')) == 200
+    assert registry.request_quiet() == (0, False)
+    clock += 12
+    lease = registry.acquire('conversation')
+    assert registry.request_quiet() == (0, True)
+    clock += 5
+    assert registry.release(lease['attachment_id'])
+    assert registry.request_quiet() == (5, False)
+
+
 def test_a_post_call_holds_the_full_admitted_span(monkeypatch):
     _authenticated_registry()
     observed: dict = {}

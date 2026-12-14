@@ -57,6 +57,10 @@ class ClientLeftASGI:
             await Response(status_code=499)(scope, receive, send)
 
 
+def _content_call(scope) -> bool:
+    return scope.get('path') in (MCP_ROUTE, '/retrieval') and scope.get('method') == 'POST'
+
+
 class DrainGateMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, *, maintenance_cache):
         super().__init__(app)
@@ -166,7 +170,7 @@ class DrainGateMiddleware(BaseHTTPMiddleware):
         finally:
             controller.finish_request()
             if registry is not None:
-                registry.end_request()
+                registry.end_request(content_call=_content_call(request.scope))
 
 
 class RequestSpanASGI:
@@ -194,7 +198,7 @@ class RequestSpanASGI:
         scope['daecore.request_span'] = span
         from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite
 
-        written = ResponseWrite() if scope.get('path') in (MCP_ROUTE, '/retrieval') and scope.get('method') == 'POST' else None
+        written = ResponseWrite() if _content_call(scope) else None
         if written is not None:
             scope[RESPONSE_WRITE_SCOPE_KEY] = written
         response_status, content_type = 0, ''
@@ -210,7 +214,7 @@ class RequestSpanASGI:
             drain.get_controller().finish_request()
             registry = server_attachments.attachment_registry()
             if registry is not None:
-                registry.end_request()
+                registry.end_request(content_call=written is not None)
 
         async def _transport_send(message):
             if 'frozen' in span:

@@ -294,6 +294,11 @@ ASSURANCE_MONITOR_UNIT = "assurance-monitor"
 _MANAGED_CHECKPOINT_POLL_SECONDS = 60.0
 _MANAGED_CHECKPOINT_FAILURE_BASE_SECONDS = 60.0
 _MANAGED_CHECKPOINT_FAILURE_CAP_SECONDS = 3600.0
+# A gap between calls in a conversation can be shorter than a checkpoint.
+# After detachment leave enough of the 30 s shutdown grace to get a turn.
+_SESSION_QUIET_SECONDS = 60.0
+_DETACHED_QUIET_SECONDS = 10.0
+_CHECKPOINT_MAX_DEFERRAL_SECONDS = 300.0
 
 
 @dataclass(slots=True)
@@ -305,6 +310,7 @@ class _ManagedCheckpointSchedule:
     failure_cap: float
     _next_attempt: float = 0.0
     _failure_delay: float = 0.0
+    _deferred_since: float | None = None
 
     def __post_init__(self) -> None:
         if self.normal_interval <= 0 or self.failure_base <= 0:
@@ -315,11 +321,23 @@ class _ManagedCheckpointSchedule:
     def due(self, now: float) -> bool:
         return now >= self._next_attempt
 
+    def quiet_enough(self, now: float, demand: tuple[float, bool] | None) -> bool:
+        """After a bounded wait accept the next idle gap, never an active call."""
+        if self._deferred_since is None:
+            self._deferred_since = now
+        if demand is None:
+            return False
+        seconds, attached = demand
+        minimum = _SESSION_QUIET_SECONDS if attached else _DETACHED_QUIET_SECONDS
+        return seconds >= minimum or now - self._deferred_since >= _CHECKPOINT_MAX_DEFERRAL_SECONDS
+
     def record_success(self, now: float) -> None:
+        self._deferred_since = None
         self._failure_delay = 0.0
         self._next_attempt = now + self.normal_interval
 
     def record_failure(self, now: float) -> None:
+        self._deferred_since = None
         self._failure_delay = min(
             max(self.failure_base, self._failure_delay * 2),
             self.failure_cap,
@@ -487,20 +505,20 @@ class _AssurancePasses:
 
     def _checkpoint_when_due_and_idle(self) -> bool:
         """Make the managed checkpoint when one is due and nothing else is running; whether it changed anything."""
-        if not self.checkpoint_schedule.due(time.monotonic()):
-            return False
         checkpoint_now = time.monotonic()
+        if not self.checkpoint_schedule.due(checkpoint_now):
+            return False
         changed = False
         idle = False
         try:
-            from daecore.daemon.quiescence import (
-                get_quiescence_controller,
-            )
+            from daecore.daemon.attachments import get_registry
+            from daecore.daemon.quiescence import get_quiescence_controller
 
-            active = (
-                get_quiescence_controller().snapshot().active_units
-            )
-            idle = active == ((ASSURANCE_MONITOR_UNIT, 1),)
+            registry = get_registry()
+            quiet = registry is None or self.checkpoint_schedule.quiet_enough(
+                checkpoint_now, registry.request_quiet())
+            active = get_quiescence_controller().snapshot().active_units
+            idle = quiet and active == ((ASSURANCE_MONITOR_UNIT, 1),)
             if idle:
                 changed = (
                     self.checkpoint_engine.maybe_create_managed(idle=True)

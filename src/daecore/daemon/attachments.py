@@ -69,6 +69,7 @@ class AttachmentRegistry:
         self._cond = threading.Condition()
         self._leases: dict[str, dict] = {}
         self._active_requests = 0
+        self._last_demand = self._monotonic()
         self._service_started = False
         self._force_nonresident = False
         self._grace_armed_at: float | None = None
@@ -231,9 +232,10 @@ class AttachmentRegistry:
                 return None
             self._prune_locked()
             attachment_id = uuid.uuid4().hex
+            self._last_demand = self._monotonic()
             self._leases[attachment_id] = {
                 'kind': kind,
-                'deadline': self._monotonic() + self._lease_ttl_sec,
+                'deadline': self._last_demand + self._lease_ttl_sec,
             }
             self._grace_armed_at = None
             self._cond.notify_all()
@@ -268,13 +270,28 @@ class AttachmentRegistry:
             self._grace_armed_at = None
             self._cond.notify_all()
 
-    def end_request(self) -> None:
+    def end_request(self, *, content_call: bool = False) -> None:
         with self._cond:
             if self._active_requests > 0:
                 self._active_requests -= 1
+                if content_call:
+                    self._last_demand = self._monotonic()
             self._cond.notify_all()
 
     # ----------------------------------------------------------- observing
+
+    def request_quiet(self) -> tuple[float, bool] | None:
+        """Time since a session opened or a call finished, and whether a session is live.
+
+        In-flight requests always count as busy. Renewing a session between
+        calls keeps it attached without resetting the quiet period.
+        """
+        with self._cond:
+            if self._active_requests or self._closed:
+                return None
+            now = self._monotonic()
+            return max(0.0, now - self._last_demand), any(
+                lease['deadline'] > now for lease in self._leases.values())
 
     def snapshot(self) -> dict:
         """Content-free lifetime facts for /health and status."""
