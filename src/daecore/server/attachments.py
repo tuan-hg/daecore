@@ -172,13 +172,16 @@ async def handle_attach_request(request, json_response, *, action: str):
             return server_http_admission._run_http_operation(route, lambda: ({'readiness': readiness}, 200))
         if action == 'acquire':
             kind = payload.get('kind')
-            if kind not in ATTACHMENT_KINDS:
+            if not isinstance(kind, str) or kind not in ATTACHMENT_KINDS:
                 return {'error': f'unknown attachment kind: {kind!r}'}, 400
+            if 'lease_key' in payload and payload['lease_key'] is None:
+                return {'error': 'invalid conversation lease key'}, 400
 
             def _acquire_admitted():
-
-
-                lease = registry.acquire(kind)
+                try:
+                    lease = registry.acquire(kind, lease_key=payload.get('lease_key'))
+                except ValueError:
+                    return {'error': 'invalid conversation lease key'}, 400
                 if lease is None:
                     return {'error': 'daemon shutting down', 'retryable': True}, 503
                 # A host session is demand even while models warm or the

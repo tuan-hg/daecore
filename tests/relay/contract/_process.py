@@ -76,7 +76,7 @@ class Relay:
         return env
 
     @contextmanager
-    def connect(self, *, url=None, cwd=None, client=None, exit_code=0, use_pointer=False):
+    def connect(self, *, url=None, cwd=None, client=None, exit_code=0, use_pointer=False, command=None):
         env = self.environment(url)
         if use_pointer:
             env.pop('DAECORE_HOME')
@@ -85,7 +85,7 @@ class Relay:
         with (self.home / 'relay.stderr').open('a+b') as log:
             offset = log.tell()
             child = subprocess.Popen(
-                self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+                command or self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
                 cwd=cwd or self.workspace, env=env,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
             )

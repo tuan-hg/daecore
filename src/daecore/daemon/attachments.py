@@ -223,18 +223,33 @@ class AttachmentRegistry:
 
     # ------------------------------------------------------------- leases
 
-    def acquire(self, kind: str) -> dict | None:
-        """Grant one renewable lease; None once shutdown has begun."""
+    def acquire(self, kind: str, *, lease_key: str | None = None) -> dict | None:
+        """Grant a lease, or recover the live one whose reply this pipe missed.
+
+        Only an authenticated conversation can supply a retry key. Keep it
+        with the lease so release and expiry also discard the association.
+        """
         if kind not in ATTACHMENT_KINDS:
             raise ValueError(f'unknown attachment kind: {kind!r}')
+        if lease_key is not None:
+            from daecore.relay_support.protocol import is_nonce
+
+            if kind != 'conversation' or not is_nonce(lease_key):
+                raise ValueError('invalid conversation lease key')
         with self._cond:
             if self._closed:
                 return None
             self._prune_locked()
-            attachment_id = uuid.uuid4().hex
+            attachment_id = None
+            if lease_key is not None:
+                attachment_id = next((aid for aid, lease in self._leases.items()
+                                      if lease['lease_key'] == lease_key), None)
+            if attachment_id is None:
+                attachment_id = uuid.uuid4().hex
             self._last_demand = self._monotonic()
             self._leases[attachment_id] = {
                 'kind': kind,
+                'lease_key': lease_key,
                 'deadline': self._last_demand + self._lease_ttl_sec,
             }
             self._grace_armed_at = None

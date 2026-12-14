@@ -6415,6 +6415,9 @@ class ConversationAttachment:
         self._spawn_attempts = 0
         self._spawn_give_up_reported = False
         self._stop = threading.Event()
+        # A lost acquire reply must not leave a second lease for this pipe.
+        # This value never doubles as a ticket nonce or a host-visible ID.
+        self._lease_key = new_nonce()
         self._lock = threading.Lock()
         self._lease: tuple[str, int, str, str] | None = None
         self._thread = threading.Thread(
@@ -6547,7 +6550,7 @@ class ConversationAttachment:
                 attach_port,
                 ATTACH_ROUTE_ACQUIRE,
                 token,
-                {"kind": "conversation"},
+                {"kind": "conversation", "lease_key": self._lease_key},
                 timeout=_ATTACH_CONTROL_TIMEOUT_SEC,
             )
         except (OSError, ValueError):

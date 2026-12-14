@@ -41,6 +41,7 @@ class Generation:
         self.renewed = threading.Event()
         self.released = threading.Event()
         self.leases = []
+        self.lease_keys = []
         self.renewals = []
         self.releases = []
         self.frames = []
@@ -74,6 +75,7 @@ class Peer:
         self.readiness = None
         self.refuse_bare_discovery = False
         self.drop_renewal = False
+        self.drop_acquire_reply = False
         self.close_after = set()
         self.publish()
 
@@ -109,6 +111,9 @@ class Peer:
             assert len(set(generation.tickets)) == len(generation.tickets)
             assert generation.token.encode() not in output
             assert all(ticket.encode() not in output for ticket in generation.tickets)
+            for key in set(generation.lease_keys) - {None}:
+                assert key.encode() not in output
+                assert key not in generation.challenges and key not in json.dumps(generation.frames)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -188,8 +193,14 @@ class _Handler(BaseHTTPRequestHandler):
         g.tickets.append(headers['authorization'].split()[-1])
         if self.path == '/attach':
             assert payload['kind'] == 'conversation'
-            lease = g.registry.acquire('conversation')
+            key = payload.get('lease_key')
+            lease = g.registry.acquire('conversation', lease_key=key)
+            g.lease_keys.append(key)
             g.leases.append(lease['attachment_id'])
+            if self.peer.drop_acquire_reply:
+                self.peer.drop_acquire_reply = False
+                self.close_connection = True
+                return
             self.reply(lease)
             g.acquired.set()
         elif self.path == '/attach/renew':

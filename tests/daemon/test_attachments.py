@@ -67,6 +67,30 @@ def _registry(**kwargs) -> tuple[AttachmentRegistry, _Clock]:
     return registry, clock
 
 
+def test_concurrent_retries_share_only_a_live_conversation():
+    from concurrent.futures import ThreadPoolExecutor
+
+    registry, clock = _registry()
+    key = 'a' * 32
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        leases = list(pool.map(lambda _: registry.acquire('conversation', lease_key=key), range(16)))
+    first = leases[0]['attachment_id']
+    assert {lease['attachment_id'] for lease in leases} == {first}
+    assert registry.snapshot()['attachments']['conversation'] == 1
+    clock.now += 29
+    assert registry.acquire('conversation', lease_key=key)['attachment_id'] == first
+    clock.now += 2
+    assert registry.snapshot()['attachments']['conversation'] == 1
+    assert registry.release(first)
+    second = registry.acquire('conversation', lease_key=key)['attachment_id']
+    assert second != first
+    clock.now += 30
+    third = registry.acquire('conversation', lease_key=key)['attachment_id']
+    assert third not in {first, second}
+    assert not registry.release(first) and registry.renew(second) is None
+    assert registry.snapshot()['attachments']['conversation'] == 1
+
+
 def test_one_finished_request_cannot_hide_another_and_expiry_needs_no_poll():
     registry, clock = _registry()
     registry.acquire('conversation')

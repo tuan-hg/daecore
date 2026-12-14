@@ -50,6 +50,11 @@ def pytest_generate_tests(metafunc):
 
 
 @pytest.fixture
+def reference_command():
+    return _command(RELAY_FILE)
+
+
+@pytest.fixture
 def relay_commands(pytestconfig):
     commands = _commands(pytestconfig)
     if 'candidate' not in commands:

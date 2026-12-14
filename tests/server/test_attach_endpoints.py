@@ -301,6 +301,33 @@ def test_shutdown_timeout_preserves_a_running_attachment_request(monkeypatch, re
 class AttachAcquireTests:
     """An acquire records session demand and reports readiness separately."""
 
+    def test_a_lost_reply_can_be_recovered_only_by_an_authenticated_owner(self, monkeypatch, registry):
+        _pin_ready(monkeypatch)
+        key = '0123456789abcdef' * 2
+        payload = {'kind': 'conversation', 'lease_key': key}
+        first, status = _call('acquire', payload=payload)
+        assert status == 200
+        assert _call('acquire', payload=payload, token=None)[1] == 403
+        again, status = _call('acquire', payload=payload)
+        assert status == 200 and again['attachment_id'] == first['attachment_id']
+        assert key not in str(again) and key not in str(registry.snapshot())
+        assert registry.snapshot()['attachments']['conversation'] == 1
+        # Older clients supply no key. Their sessions must remain independent.
+        for expected in (2, 3):
+            assert _call('acquire', payload={'kind': 'conversation'})[1] == 200
+            assert registry.snapshot()['attachments']['conversation'] == expected
+
+    @pytest.mark.parametrize('key', [None, [], '', 'z' * 32, '1' * 31, '2' * 33])
+    def test_an_invalid_lease_key_cannot_create_an_untracked_lease(self, monkeypatch, registry, key):
+        _pin_ready(monkeypatch)
+        assert _call('acquire', payload={'kind': 'conversation', 'lease_key': key})[1] == 400
+        assert registry.snapshot()['attachments']['conversation'] == 0
+
+    def test_only_conversations_can_retry_with_a_key(self, monkeypatch, registry):
+        _pin_ready(monkeypatch)
+        assert _call('acquire', payload={'kind': 'operation', 'lease_key': 'a' * 32})[1] == 400
+        assert registry.snapshot()['attachments']['operation'] == 0
+
     def test_a_ready_daemon_grants_a_lease_and_reports_its_readiness(
         self, monkeypatch, registry,
     ):

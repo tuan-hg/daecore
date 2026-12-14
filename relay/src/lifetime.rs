@@ -1,6 +1,6 @@
 //! Quiet host demand survives independently of RPC traffic.
 use crate::{
-    http::Exchange,
+    http::{Exchange, hex, random},
     launch::{Launch, Peer},
     pump::Pump,
     wire::*,
@@ -122,6 +122,12 @@ fn renew(pump: &Pump, stop: &Receiver<()>, peer: &Peer, mut lease: Value) -> boo
 
 fn hold(pump: Arc<Pump>, stop: Receiver<()>) {
     let launch = &pump.launch;
+    // Private to this connection. Never reuse a challenge or the MCP episode.
+    let Some(key) = random() else {
+        eprintln!("Daecore could not attach this session. Reconnect the MCP server.");
+        return;
+    };
+    let acquire = json!({"kind":"conversation", "lease_key":hex(&key)});
     let mut delay = 0.5_f64;
     let mut first = None;
     let mut attempts = 0;
@@ -132,7 +138,7 @@ fn hold(pump: Arc<Pump>, stop: Receiver<()>) {
                     launch,
                     &peer,
                     ATTACH_ROUTE_ACQUIRE,
-                    json!({"kind":"conversation"}),
+                    acquire.clone(),
                     ATTACH_CONTROL_TIMEOUT_SEC,
                 );
                 match answer {
